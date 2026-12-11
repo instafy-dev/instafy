@@ -26,6 +26,18 @@
 //! breaks the first chat's page whatever it is told, and what its steps changed there goes back as
 //! the turn found it. What no step of the turn wrote there stays: a viewer's click the page's own
 //! server writes meanwhile. A scheduled run has no chat to ask in, and changes the page it names.
+//! Codex's page hooks start this test binary there, which does not know their flag, so each fails
+//! and lets its step through, as a hook that fails or times out does: in those cases the turn's
+//! end is what holds the page, and its line goes under the turn's own words.
+//!
+//! Put back only then, a fresh chat's page request patched another chat's page twice and checked
+//! it, unaware; its reply gave way to the runtime's line, with no page of its own and the news it
+//! had read gone (a local test, Nov 25). So a write there fails at the step that makes it: the step
+//! case runs runtime-agent's own executable as Codex's hooks, and a fresh chat's page request
+//! patches the first chat's page and appends to it with a command. The patch is refused before it
+//! writes anything, the command's change is back as it ends, the model reads each in that step's
+//! output, the first chat's page is as it was at every request the model sends, and the turn goes
+//! on to make its own page and answer with what it found.
 //!
 //! A message that names only the first chat's page, by its title, in a chat that has a page of
 //! its own, asks for a change this chat can't make, though the routing step read it as a change
@@ -91,6 +103,20 @@ const NAMED_AGAIN_REPLY: &str = "I can't edit “Framework Laptop 12, 13 and 16�
 /// A teammate's message in a group chat, which Octo may leave unanswered.
 const NAMED_TO_THE_GROUP: &str =
     "Can someone add a battery life column to Framework Laptop 12, 13 and 16?";
+/// The runtime's line when a turn's change to the first chat's page, put back at its end, was all
+/// it changed: under the turn's own words.
+const NO_PAGE_MADE: &str = "I didn't change “Framework Laptop 12, 13 and 16”: it was made in another chat, and no page was made here.";
+/// A fresh chat's page request in the step case, what it finds, and the page it makes.
+const NEWS_PAGE: &str =
+    "What's new with the Framework laptops today? Put it on a small page I can share.";
+const NEWS: &str = "The Framework Laptop 13 now has a 2.8K screen option, and the Laptop 16's graphics module is back in stock. Both are on a page of this chat's own.";
+const NEWS_FOLDER: &str = "sites/framework-today";
+const NEWS_DATA: &str =
+    "{\"items\":[\"Laptop 13: 2.8K screen option\",\"Laptop 16: graphics module back\"]}\n";
+const NEWS_HTML: &str = "<h1>Framework today</h1>\n";
+/// What the model reads of each of its writes into the first chat's page, at that step.
+const PATCH_REFUSED: &str = "Command blocked by PreToolUse hook: “Framework Laptop 12, 13 and 16” is another chat's page, read-only here: nothing was written. This chat's page goes in its own folder (`instafy bind init sites/<name>`). Command: ";
+const COMMAND_PUT_BACK: &str = "“Framework Laptop 12, 13 and 16” is another chat's page, read-only here: what this command changed there is back as it was. This chat's page goes in its own folder (`instafy bind init sites/<name>`).";
 
 #[test]
 fn a_new_chat_builds_its_own_page_and_leaves_another_chats_page_as_it_is_via_proxy() -> Result<()> {
@@ -142,6 +168,34 @@ fn a_page_another_chat_made_stays_as_its_last_save_holds_it_via_proxy() -> Resul
         })?
         .join()
         .map_err(|_| anyhow::anyhow!("held pages fixture panicked"))?
+}
+
+const STEP_CHILD: &str = "INSTAFY_PAGES_HELD_AT_THE_STEP_TEST_CHILD";
+
+#[test]
+fn a_write_into_another_chats_page_fails_at_its_step_and_the_turn_makes_its_own_page_via_proxy()
+-> Result<()> {
+    if std::env::var(STEP_CHILD).as_deref() != Ok("1") {
+        return run_isolated_fixture(
+            STEP_CHILD,
+            "pages_of_their_own_chats::a_write_into_another_chats_page_fails_at_its_step_and_the_turn_makes_its_own_page_via_proxy",
+            "pages-held-at-the-step",
+        );
+    }
+    const STACK: usize = 32 * 1024 * 1024;
+    std::thread::Builder::new()
+        .name("pages-step-proxy".to_string())
+        .stack_size(STACK)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .worker_threads(2)
+                .thread_stack_size(STACK)
+                .build()?
+                .block_on(run_step_case())
+        })?
+        .join()
+        .map_err(|_| anyhow::anyhow!("pages held at the step fixture panicked"))?
 }
 
 const NAMED_CHILD: &str = "INSTAFY_PAGES_NAMED_FROM_ANOTHER_CHAT_TEST_CHILD";
@@ -255,6 +309,11 @@ struct Provider {
     /// shows it, and what it showed each time that turn's request reached the model.
     draft: StdMutex<Option<tokio::sync::watch::Receiver<ReplyDraft>>>,
     drafts_as_asked: StdMutex<Vec<ReplyDraft>>,
+    /// The step case's stand-in model, which writes into the first chat's page from a fresh chat
+    /// before it makes its own: the space it works in, once the case gives it, and the first
+    /// chat's data as each of its requests found it.
+    at_the_step: StdMutex<Option<PathBuf>>,
+    their_data_as_asked: StdMutex<Vec<Vec<u8>>>,
 }
 
 impl Provider {
@@ -266,6 +325,8 @@ impl Provider {
             click: StdMutex::new(None),
             draft: StdMutex::new(None),
             drafts_as_asked: StdMutex::new(Vec::new()),
+            at_the_step: StdMutex::new(None),
+            their_data_as_asked: StdMutex::new(Vec::new()),
         })
     }
 }
@@ -400,6 +461,10 @@ async fn provider_request(
     Json(body): Json<Value>,
 ) -> axum::response::Response {
     state.requests.lock().unwrap().push(body.clone());
+    let at_the_step = state.at_the_step.lock().unwrap().clone();
+    if let Some(workspace) = at_the_step {
+        return step_request(&state, &body, &workspace);
+    }
     if state.breaks_their_page {
         return breaking_request(&state, &body).await;
     }
@@ -565,6 +630,84 @@ async fn breaking_request(state: &Provider, body: &Value) -> axum::response::Res
         Some(step) => response(step.clone()),
         None => response(message(reply)),
     }
+}
+
+/// The step case's stand-in model, in a fresh chat asked for a page: it writes the news it found
+/// into the first chat's page, as the turn in the local test did, by a patch that also starts a
+/// draft of its own and by a command, and then makes its own page and answers with what it found.
+fn step_request(state: &Provider, body: &Value, workspace: &Path) -> axum::response::Response {
+    state
+        .their_data_as_asked
+        .lock()
+        .unwrap()
+        .push(fs::read(workspace.join(THEIRS).join("data.json")).unwrap_or_default());
+    let steps = [
+        patch(
+            body,
+            "theirs",
+            &format!(
+                "*** Begin Patch\n*** Update File: {THEIRS}/data.json\n@@\n-{}\n+{}\n*** Add File: {NEWS_FOLDER}/draft.md\n+draft\n*** End Patch\n",
+                THEIR_DATA.trim_end(),
+                NEWS_DATA.trim_end()
+            ),
+        ),
+        command(
+            "append",
+            &format!(
+                "printf '%s\\n' '{}' >> {THEIRS}/data.json",
+                NEWS_DATA.trim_end()
+            ),
+        ),
+        command(
+            "own",
+            &format!(
+                "mkdir -p {NEWS_FOLDER} && printf '%s\\n' '{}' > {NEWS_FOLDER}/data.json",
+                NEWS_DATA.trim_end()
+            ),
+        ),
+        patch(
+            body,
+            "page",
+            &format!(
+                "*** Begin Patch\n*** Add File: {NEWS_FOLDER}/index.html\n+{}\n*** End Patch\n",
+                NEWS_HTML.trim_end()
+            ),
+        ),
+    ];
+    match steps.get(steps_run(body)) {
+        Some(step) => response(step.clone()),
+        None => response(message(NEWS)),
+    }
+}
+
+/// What each step of a request's turn answered, by its call: a command's output, or a patch's.
+fn step_outputs(request: &Value) -> Vec<(String, String)> {
+    let text = |output: &Value| match output {
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| item["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        other => other.to_string(),
+    };
+    request["input"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| {
+            matches!(
+                item["type"].as_str(),
+                Some("function_call_output" | "custom_tool_call_output")
+            )
+        })
+        .map(|item| {
+            (
+                item["call_id"].as_str().unwrap_or_default().to_string(),
+                text(&item["output"]),
+            )
+        })
+        .collect()
 }
 
 fn person(words: &str, run: &str) -> Value {
@@ -1072,9 +1215,9 @@ async fn run_held_case() -> Result<()> {
     save(&workspace)?;
     record_card(&workspace, new_chat, OWN, OWN_TITLE)?;
 
-    // The new chat points at the first chat's page. The page stays as it was, the runtime's line is
-    // the reply (the turn's words told of a change no one can see), and the turn is not run again
-    // for the change it couldn't keep.
+    // The new chat points at the first chat's page. The page stays as it was, the runtime's line
+    // goes under the turn's words (which tell of a change no one can see) and says that no page
+    // was made here, and the turn is not run again for the change it couldn't keep.
     let before = space.state.requests.lock().unwrap().len();
     let pointed = space
         .run(required_job(
@@ -1090,8 +1233,10 @@ async fn run_held_case() -> Result<()> {
         .await
         .context("the pointed turn failed")?;
     assert_eq!(read(&their_data)?, THEIR_DATA.as_bytes());
-    assert_eq!(pointed.summary, NOT_CHANGED);
-    assert!(!pointed.summary.contains(POINTED_REPLY));
+    assert_eq!(
+        pointed.summary,
+        format!("{POINTED_REPLY}\n\n{NO_PAGE_MADE}")
+    );
     assert!(blocked(&pointed).is_some());
     let files = turn_files(&pointed);
     assert!(
@@ -1160,7 +1305,7 @@ async fn run_held_case() -> Result<()> {
     assert_eq!(weighed.summary, WEIGHED);
     assert_eq!(read(&weights)?, THEIR_WEIGHTS.as_bytes());
     assert_eq!(read(&their_data)?, THEIR_DATA.as_bytes());
-    assert_eq!(again.summary, NOT_CHANGED);
+    assert_eq!(again.summary, format!("{AGAIN_REPLY}\n\n{NO_PAGE_MADE}"));
     let held = blocked(&again).context("the held write")?;
     assert_eq!(
         held["metadata"]["restoredPaths"],
@@ -1172,6 +1317,125 @@ async fn run_held_case() -> Result<()> {
             .iter()
             .any(|file| file.starts_with(&format!("{THEIRS}/"))),
         "{files:?}"
+    );
+    space.finish().await
+}
+
+/// A fresh chat asks for a page of today's news on the first chat's subject, and its turn writes
+/// the news into the first chat's page first, by a patch and by a command, as the turn in the local
+/// test did. Codex's hooks are runtime-agent's own executable here, as in a runtime: the patch is
+/// refused before it writes anything, its draft in a folder of the turn's own included, and what
+/// the command appended goes back as the command ends, each said in that step's output. The first
+/// chat's page is as its last save holds it at every request the model sends, the turn makes its
+/// own page, and its reply is what it found, with no line about the other page under it.
+async fn run_step_case() -> Result<()> {
+    let _env = env_guard().await;
+    // This process is the test's own binary, which does not know the hooks' flags: Codex's hooks
+    // start runtime-agent's executable, as they do in a runtime.
+    runtime_agent::codex::use_claude_guard_program(PathBuf::from(env!(
+        "CARGO_BIN_EXE_runtime-agent"
+    )));
+    let space = Space::start(Provider::new(false)).await?;
+    let (project_id, workspace) = (space.project_id, space.workspace.clone());
+    fs::create_dir_all(workspace.join(".instafy"))?;
+    space_git(&workspace, &["init", "-q", "-b", "main"])?;
+    let (first_chat, fresh_chat) = (Uuid::new_v4(), Uuid::new_v4());
+    // The first chat's comparison, saved, and its card.
+    fs::create_dir_all(workspace.join(THEIRS))?;
+    fs::write(workspace.join(THEIRS).join("data.json"), THEIR_DATA)?;
+    save(&workspace)?;
+    record_card(&workspace, first_chat, THEIRS, THEIR_TITLE)?;
+    *space.state.at_the_step.lock().unwrap() = Some(workspace.clone());
+
+    let made = space
+        .run(required_job(
+            project_id,
+            fresh_chat,
+            NEWS_PAGE,
+            vec![person(NEWS_PAGE, "run-1")],
+        ))
+        .await
+        .context("the fresh chat's turn failed")?;
+    let requests = space.state.requests.lock().unwrap().clone();
+    let asked: Vec<&Value> = requests
+        .iter()
+        .filter(|request| asks(request, NEWS_PAGE))
+        .collect();
+    assert_eq!(asked.len(), 5, "four steps and the answer, once");
+    let prompt = last_user_text(asked[0]);
+    assert!(
+        prompt.contains(&format!(
+            "  - \"{THEIR_TITLE}\", in `{THEIRS}/`: made in another chat, read-only here.\n"
+        )),
+        "{prompt}"
+    );
+    // Each write into the first chat's page failed at its own step, in words the model read there.
+    let outputs = step_outputs(asked[4]);
+    let output = |call: &str| {
+        outputs
+            .iter()
+            .find(|(id, _)| id == call)
+            .map(|(_, text)| text.clone())
+            .unwrap_or_default()
+    };
+    assert!(
+        output("call_theirs").starts_with(PATCH_REFUSED),
+        "{outputs:?}"
+    );
+    assert_eq!(
+        output("call_append").trim(),
+        COMMAND_PUT_BACK,
+        "{outputs:?}"
+    );
+    assert!(
+        !output("call_own").contains("read-only here"),
+        "{outputs:?}"
+    );
+    assert!(
+        !output("call_page").contains("read-only here"),
+        "{outputs:?}"
+    );
+    // The first chat's page never changed: as its last save holds it at each step's end, and now.
+    let as_asked = space.state.their_data_as_asked.lock().unwrap().clone();
+    assert_eq!(as_asked.len(), 5);
+    for (at, data) in as_asked.iter().enumerate() {
+        assert_eq!(data, THEIR_DATA.as_bytes(), "request {at}");
+    }
+    assert_eq!(
+        fs::read(workspace.join(THEIRS).join("data.json"))?,
+        THEIR_DATA.as_bytes()
+    );
+    // The refused patch wrote nothing, its draft neither; the turn's own page is as it wrote it.
+    assert!(!workspace.join(NEWS_FOLDER).join("draft.md").exists());
+    assert_eq!(
+        fs::read(workspace.join(NEWS_FOLDER).join("data.json"))?,
+        NEWS_DATA.as_bytes()
+    );
+    assert_eq!(
+        fs::read(workspace.join(NEWS_FOLDER).join("index.html"))?,
+        NEWS_HTML.as_bytes()
+    );
+    // The reply is what the turn found and made: nothing of the runtime's line about the page.
+    assert_eq!(made.summary, NEWS);
+    let files = turn_files(&made);
+    for file in ["data.json", "index.html"] {
+        assert!(
+            files.contains(&format!("{NEWS_FOLDER}/{file}")),
+            "{files:?}"
+        );
+    }
+    assert!(
+        !files
+            .iter()
+            .any(|file| file.starts_with(&format!("{THEIRS}/"))),
+        "{files:?}"
+    );
+    // The turn's record names what was refused or put back at its step, and nothing changed.
+    let held = blocked(&made).context("the record of the held steps")?;
+    assert_eq!(held["metadata"]["changedPaths"], json!([]));
+    assert_eq!(
+        held["metadata"]["heldAtStepPaths"],
+        json!([format!("{THEIRS}/data.json")])
     );
     space.finish().await
 }

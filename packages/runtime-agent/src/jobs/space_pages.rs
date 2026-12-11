@@ -40,13 +40,16 @@
 //! A page another chat made is read-only here, and the runtime holds it to that ([`HeldPages`]).
 //! Told so in words, a new chat's turn still deleted another chat's comparison data and typed it
 //! again with a stray character, and that page was broken until a later turn mended it in passing
-//! (a local test, Nov 9). So what a turn's own steps change under such a page's folder goes back as
-//! it was when the turn began once the turn's model is done, a file the turn returns there is never
-//! written, and the reply says which page it didn't change. The person changes that page in the
-//! chat that made it, as an artifact belongs to its conversation in other chat apps. An
+//! (a local test, Nov 9). So a step that would change such a page fails at that step
+//! ([`page_hold`]): a patch there is refused before it writes anything, and what a command wrote
+//! there goes back as the command ends, each saying so in the step's own output, so the turn goes
+//! on and makes its own page. What a step changed there anyway goes back as it was when the turn
+//! began once the turn's model is done, a file the turn returns there is never written, and the
+//! reply says which page it didn't change, under what the turn found. The person changes that page
+//! in the chat that made it, as an artifact belongs to its conversation in other chat apps. An
 //! automation's run has no chat to ask in: nothing holds a page for it. Holding can be switched
-//! off on a runtime ([`HOLD_PAGES_ENV`]): a turn is then told the same, and nothing is put back
-//! or kept from being written.
+//! off on a runtime ([`HOLD_PAGES_ENV`]): a turn is then told the same, and nothing is refused, put
+//! back or kept from being written.
 //!
 //! A page whose chat is not recorded is a page from before the record: a wake that starts its site
 //! again ([`record_woken_page`]) writes it down with no chat, so no later open claims it. Nothing
@@ -63,11 +66,15 @@ use std::io::Read;
 use std::path::{Component, Path};
 
 use origin_http_server::workspace_fs::WorkspaceDir;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use tracing::{info, warn};
 use uuid::Uuid;
 
 use super::{CodexFileDescriptor, GitStatusEntry};
+
+#[path = "page_hold.rs"]
+pub(crate) mod page_hold;
 
 /// The space's record of its pages, relative to its workspace. `instafy preview open` writes it
 /// (the CLI's `space-pages.ts`), and so does a wake ([`record_woken_page`]).
@@ -497,7 +504,7 @@ fn entry_folder(entry: &JsonValue) -> Option<String> {
 
 /// A page made for the person, as the record keeps it: its folder, its title, and the chat that
 /// made it, when the record says, with its entry and that entry's place in the record.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct RecordedPage {
     folder: String,
     title: Option<String>,
@@ -1302,10 +1309,14 @@ pub(super) struct PutBackEdit {
 /// The pages another chat made, held for a turn of this chat that may write files: they are
 /// read-only here ([`super::PAGE_OF_ITS_OWN_CHAT_RULE`]).
 ///
+/// - A step that would change such a page fails at that step ([`page_hold`]): the turn's Codex
+///   runs refuse a patch there before it writes anything, and put back what a command changed
+///   there as the command ends, each saying so in the step's own output, so the turn goes on and
+///   makes its own page. The turn's artifacts record each such step.
 /// - Once the turn's model is done, ended well or not, what the turn changed under such a page's
-///   folder goes back as it was when the turn began ([`Self::put_back`]): a file that was saved
-///   then as the space's latest save holds it, through the space's own repository; one that wasn't
-///   to the bytes it held then, which the turn kept as it began.
+///   folder anyway goes back as it was when the turn began ([`Self::put_back`]): a file that was
+///   saved then as the space's latest save holds it, through the space's own repository; one that
+///   wasn't to the bytes it held then, which the turn kept as it began.
 /// - What the turn changed is what its own steps reached ([`TurnSteps`]): a path one of its edit
 ///   steps named, or anything in a page's folder that one of its commands pointed at. Nothing
 ///   else there is touched: a page's own server saving a viewer's click while the turn ran, or
@@ -1318,7 +1329,7 @@ pub(super) struct PutBackEdit {
 ///   gone at that moment, and the record is outside every save: each held page's entry goes back
 ///   as the turn began.
 /// - The turn's artifacts record a change put back as a blocked write, and its reply says which
-///   page it didn't change ([`Self::reply`]).
+///   page it didn't change, under what the turn found ([`Self::reply`]).
 /// - A change that could not go back is said too, never only logged: the page is then part
 ///   changed and not saved, and the person has to know to look at it. So is a page an edit step
 ///   named a path in when nothing could say what changed there (the folder's status could not
@@ -1344,6 +1355,11 @@ pub(crate) struct HeldPages {
     unchecked: BTreeSet<String>,
     /// The files under a held page the turn returned with their contents, never written.
     returned: BTreeSet<String>,
+    /// What the turn's Codex runs give their page hooks ([`page_hold`]), kept while the turn runs.
+    hold: Option<tempfile::TempDir>,
+    /// The paths under a held page a step was refused, or had put back as it ended
+    /// ([`page_hold`]), as the hooks wrote them down.
+    held_at_step: BTreeSet<String>,
 }
 
 impl HeldPages {
@@ -1512,6 +1528,7 @@ impl HeldPages {
         if !self.holds_any() {
             return;
         }
+        self.take_down_held_steps();
         self.steps.add(steps);
         self.keep_rows(workspace_dir);
         let now = match start {
@@ -1751,11 +1768,12 @@ impl HeldPages {
         !self.changed.is_empty() || !self.returned.is_empty() || !self.unchecked.is_empty()
     }
 
-    /// The blocked write a turn's artifacts record when it changed a held page: the paths it
-    /// changed and those put back (a path in the first and not in the second is still changed),
-    /// and the pages nothing could check.
+    /// The blocked write a turn's artifacts record when it changed a held page, or a step of it
+    /// would have: the paths it changed and those put back (a path in the first and not in the
+    /// second is still changed), the pages nothing could check, and the paths a step was refused
+    /// or had put back as it ended ([`page_hold`]).
     pub(super) fn artifact(&self) -> Option<JsonValue> {
-        if !self.changed_a_page() {
+        if !self.changed_a_page() && self.held_at_step.is_empty() {
             return None;
         }
         let mut artifact = super::build_read_only_write_blocked_artifact(
@@ -1776,6 +1794,9 @@ impl HeldPages {
                 .iter()
                 .map(|folder| format!("{folder}/"))
                 .collect();
+        }
+        if !self.held_at_step.is_empty() {
+            artifact["metadata"]["heldAtStepPaths"] = self.held_at_step.iter().cloned().collect();
         }
         Some(artifact)
     }
@@ -1823,8 +1844,15 @@ impl HeldPages {
     /// - A page a step reached that nothing could check: "I may have changed “<title>” and
     ///   couldn't check it or put it back: it was made in another chat."
     /// - A change that went back, or a file never written: "I didn't change “<title>”: it was made
-    ///   in another chat."
-    fn reply_lines(&self) -> Vec<String> {
+    ///   in another chat." Under the turn's own words, when that was all the turn changed
+    ///   (`no_page_made`), it ends ", and no page was made here.": the words above it may tell of a
+    ///   change no one can see.
+    fn reply_lines(&self, no_page_made: bool) -> Vec<String> {
+        let nothing_here = if no_page_made {
+            ", and no page was made here"
+        } else {
+            ""
+        };
         let names = |pages: &[&RecordedPage]| -> Vec<String> {
             pages
                 .iter()
@@ -1863,10 +1891,10 @@ impl HeldPages {
         match names(&back).as_slice() {
             [] => {}
             [name] => lines.push(format!(
-                "I didn't change {name}: it was made in another chat."
+                "I didn't change {name}: it was made in another chat{nothing_here}."
             )),
             [first @ .., last] => lines.push(format!(
-                "I didn't change {} or {last}: each was made in another chat.",
+                "I didn't change {} or {last}: each was made in another chat{nothing_here}.",
                 first.join(", ")
             )),
         }
@@ -1876,22 +1904,27 @@ impl HeldPages {
     /// [`Self::reply_lines`] as one line, or None when the turn changed no held page.
     #[cfg(test)]
     pub(super) fn reply_line(&self) -> Option<String> {
-        let lines = self.reply_lines();
+        let lines = self.reply_lines(false);
         (!lines.is_empty()).then(|| lines.join(" "))
     }
 
-    /// Ends a turn's reply on [`Self::reply_lines`] when the turn changed a held page. When that
-    /// was the turn's only change (`files`, its own, hold none) and all of it went back, the line
-    /// is the reply: the model's words would tell of a change no one can see. A change that is
-    /// still there, or may be, can be seen: the lines go under the model's reply, never in its
-    /// place.
+    /// Ends a turn's reply on [`Self::reply_lines`] when the turn changed a held page: under the
+    /// model's reply, never in its place, so what the turn found stays. When that was the turn's
+    /// only change (`files`, its own, hold none) and all of it went back, the line also says that
+    /// no page was made here. Put in place of the reply, it dropped what a page request's turn had
+    /// found to put on its page (a local test, Nov 25). A reply that says nothing to the person
+    /// (none, Codex's own placeholder, or a decline) is still replaced by that line alone, as a
+    /// Claude Code turn's note of it is.
     pub(super) fn reply(&self, summary: &mut String, files: &[CodexFileDescriptor]) {
-        let lines = self.reply_lines();
+        let says_something = super::reply_says_something(summary)
+            && summary.trim() != super::DEFAULT_CODEX_OUTCOME_SUMMARY;
+        let all_back = self.left().next().is_none() && self.unchecked.is_empty();
+        let only_change = all_back && !files.iter().any(|file| !file.is_read_reference());
+        let lines = self.reply_lines(only_change && says_something);
         if lines.is_empty() {
             return;
         }
-        let all_back = self.left().next().is_none() && self.unchecked.is_empty();
-        if all_back && !files.iter().any(|file| !file.is_read_reference()) {
+        if only_change && !says_something {
             *summary = lines.join(" ");
         } else {
             super::save_report::append_not_saved(summary, &lines);
@@ -3593,11 +3626,12 @@ mod tests {
         assert_eq!(reply, format!("Done.\n\n{}", lines.join("\n\n")));
     }
 
-    /// When the turn's change to another chat's page was all it changed, the runtime's line is its
-    /// reply: the model's words would tell of a change no one can see. With a change of its own,
-    /// the line ends the reply.
+    /// The runtime's line goes under the turn's reply, never in its place, so what the turn found
+    /// stays. When the turn's change to another chat's page was all it changed, the line also says
+    /// that no page was made here: the words above may tell of a change no one can see. A reply that
+    /// says nothing gets the line alone.
     #[test]
-    fn the_line_is_the_reply_when_that_change_was_all_the_turn_made() {
+    fn the_line_goes_under_the_reply_and_says_when_no_page_was_made() {
         let (this, other) = (Uuid::new_v4(), Uuid::new_v4());
         let workspace = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(workspace.path().join("sites/framework-laptops")).unwrap();
@@ -3616,20 +3650,318 @@ mod tests {
             Some("{}\n"),
         )];
         held.leave_out_returned(workspace.path(), &mut files);
-        let mut reply = "I added each one's weight to the comparison.".to_string();
+        let found = "The Laptop 12 weighs 1.3 kg and the Laptop 16 2.1 kg.";
+        let mut reply = found.to_string();
         held.reply(&mut reply, &files);
-        assert_eq!(reply, NOT_CHANGED);
+        assert_eq!(reply, format!("{found}\n\n{NO_PAGE_MADE}"));
         let mut reply = "I made a page of my own.".to_string();
         held.reply(
             &mut reply,
             &[returned_file("sites/framework-13-16/index.html", None)],
         );
         assert_eq!(reply, format!("I made a page of my own.\n\n{NOT_CHANGED}"));
+        // a reply that says nothing to the person, as a Claude Code turn's note starts: the line
+        // alone, as before
+        for nothing in [
+            "",
+            "NO_RESPONSE",
+            super::super::DEFAULT_CODEX_OUTCOME_SUMMARY,
+        ] {
+            let mut reply = nothing.to_string();
+            held.reply(&mut reply, &files);
+            assert_eq!(reply, NOT_CHANGED, "{nothing:?}");
+        }
         // nothing held back: the reply is the model's
         let quiet = HeldPages::of_turn(workspace.path(), Some(&other), &[], None);
         let mut reply = "I added each one's weight.".to_string();
         quiet.reply(&mut reply, &[]);
         assert_eq!(reply, "I added each one's weight.");
+    }
+
+    const NO_PAGE_MADE: &str = "I didn't change “Framework Laptop 12, 13 and 16”: it was made in another chat, and no page was made here.";
+
+    /// What Codex's page hook reads: a hook's input as Codex writes it on stdin.
+    fn hook_input(event: &str, tool: &str, command: &str, cwd: &Path) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "session_id": "thread", "turn_id": "turn", "transcript_path": null,
+            "cwd": cwd.display().to_string(), "hook_event_name": event, "model": "gpt-5.5",
+            "permission_mode": "bypassPermissions", "tool_name": tool,
+            "tool_input": { "command": command }, "tool_use_id": "call",
+        }))
+        .unwrap()
+    }
+
+    /// What the model reads of a patch the hook refused, after Codex's own "Command blocked by
+    /// PreToolUse hook: ".
+    const REFUSED_PATCH: &str = "“Framework Laptop 12, 13 and 16” is another chat's page, read-only here: nothing was written. This chat's page goes in its own folder (`instafy bind init sites/<name>`)";
+
+    /// What the model reads of a command whose change to the other chat's page went back as it
+    /// ended.
+    const PUT_BACK_COMMAND: &str = "“Framework Laptop 12, 13 and 16” is another chat's page, read-only here: what this command changed there is back as it was. This chat's page goes in its own folder (`instafy bind init sites/<name>`).";
+
+    /// A patch that would change another chat's page is refused at its step, whole, before it
+    /// writes anything: by Codex's patch tool, by a path from the workspace or an absolute one, by a
+    /// file it moves there, and by a command that is a patch Codex applies itself. A patch of this
+    /// chat's own page, or of no page, and any other command, pass. The turn's end has nothing to
+    /// put back and no line to add, and its record names what was refused.
+    #[tokio::test]
+    async fn a_patch_in_another_chats_page_is_refused_at_its_step() {
+        let (this, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let workspace = space_with_two_pages(&this, &other);
+        let ws = workspace.path();
+        let start = super::super::collect_git_status_porcelain(ws)
+            .await
+            .unwrap();
+        let mut held = HeldPages::of_turn(ws, Some(&this), &[], Some(&start));
+        let hold = held.hold_steps(ws, Some(&start)).expect("the turn's hold");
+        let answer = |tool: &'static str, command: String, cwd: std::path::PathBuf| {
+            let hold = hold.clone();
+            async move {
+                page_hold::answer(&hold, &hook_input("PreToolUse", tool, &command, &cwd)).await
+            }
+        };
+        let theirs = ws.join("sites/framework-laptops/data.json");
+        let refused = [
+            // the other chat's data, beside this chat's own page: the whole patch
+            (
+                "apply_patch",
+                "*** Begin Patch\n*** Update File: sites/framework-laptops/data.json\n@@\n-{\"items\":[\"Laptop 12\",\"Laptop 13\",\"Laptop 16\"]}\n+{\"items\":[]}\n*** Add File: sites/framework-13-16/notes.md\n+mine\n*** End Patch\n".to_string(),
+                ws.to_path_buf(),
+            ),
+            // by its absolute path
+            (
+                "apply_patch",
+                format!(
+                    "*** Begin Patch\n*** Delete File: {}\n*** End Patch\n",
+                    theirs.display()
+                ),
+                ws.to_path_buf(),
+            ),
+            // a file of this chat's page moved into it
+            (
+                "apply_patch",
+                "*** Begin Patch\n*** Update File: sites/framework-13-16/data.json\n*** Move to: sites/framework-laptops/data.json\n@@\n-{}\n+{\"from\":\"memory\"}\n*** End Patch\n".to_string(),
+                ws.to_path_buf(),
+            ),
+            // a command that is a patch, from the folder above the page
+            (
+                "Bash",
+                "cd sites && apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: framework-laptops/weights.json\n+{}\n*** End Patch\nEOF\n".to_string(),
+                ws.to_path_buf(),
+            ),
+            // from inside the page's folder
+            (
+                "apply_patch",
+                "*** Begin Patch\n*** Add File: ../framework-laptops/prices.json\n+{}\n*** End Patch\n".to_string(),
+                ws.join("sites/framework-13-16"),
+            ),
+        ];
+        for (tool, command, cwd) in refused {
+            assert_eq!(
+                answer(tool, command.clone(), cwd).await.as_deref(),
+                Some(REFUSED_PATCH),
+                "{command}"
+            );
+        }
+        for (tool, command) in [
+            (
+                "apply_patch",
+                "*** Begin Patch\n*** Update File: sites/framework-13-16/data.json\n@@\n-{}\n+{\"from\":\"memory\"}\n*** End Patch\n",
+            ),
+            (
+                "apply_patch",
+                "*** Begin Patch\n*** Add File: notes/today.md\n+today\n*** End Patch\n",
+            ),
+            ("Bash", "printf x >> sites/framework-laptops/data.json"),
+            ("Bash", "cat sites/framework-laptops/data.json"),
+            // the page's own server's folder is the runtime's
+            (
+                "apply_patch",
+                "*** Begin Patch\n*** Add File: sites/framework-laptops/.bind/state.json\n+{}\n*** End Patch\n",
+            ),
+        ] {
+            assert_eq!(
+                answer(tool, command.to_string(), ws.to_path_buf()).await,
+                None,
+                "{command}"
+            );
+        }
+        // Nothing was written: the hook refused each patch before it ran.
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), THEIRS);
+        // The turn's end: nothing to put back, and the reply is the turn's own.
+        held.put_back(ws, Some(&start), TurnSteps::default()).await;
+        assert!(!held.changed_a_page());
+        let mut reply = "I made the comparison in its own folder.".to_string();
+        held.reply(
+            &mut reply,
+            &[returned_file("sites/framework-13-16/data.json", None)],
+        );
+        assert_eq!(reply, "I made the comparison in its own folder.");
+        let artifact = held.artifact().expect("the record of the refused steps");
+        assert_eq!(artifact["kind"], "write-scope/read-only-blocked");
+        assert_eq!(artifact["metadata"]["changedPaths"], json!([]));
+        assert_eq!(
+            artifact["metadata"]["heldAtStepPaths"],
+            json!([
+                "sites/framework-laptops/data.json",
+                "sites/framework-laptops/prices.json",
+                "sites/framework-laptops/weights.json",
+            ])
+        );
+        // A hold that is gone lets every step be, and the turn's end puts back.
+        drop(held);
+        assert!(!hold.exists());
+        assert_eq!(
+            page_hold::answer(
+                &hold,
+                &hook_input(
+                    "PreToolUse",
+                    "apply_patch",
+                    "*** Begin Patch\n*** Delete File: sites/framework-laptops/data.json\n*** End Patch\n",
+                    ws,
+                ),
+            )
+            .await,
+            None
+        );
+    }
+
+    /// What a command changed in another chat's page goes back as the command ends, and the model
+    /// reads that in place of what the command printed: a file saved when the turn began, as the
+    /// latest save holds it; one the command added goes; one not saved then, to its bytes then.
+    /// What the same command wrote in this chat's own page stays. A command that only read the
+    /// page, or reached no held page, has nothing to answer, and a change to the page no command
+    /// reached stays (a viewer's click its server saved); a command that names a path of the page
+    /// reaches all of it, as at the turn's end.
+    #[tokio::test]
+    async fn what_a_command_wrote_in_another_chats_page_goes_back_as_it_ends() {
+        let (this, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let workspace = space_with_two_pages(&this, &other);
+        let ws = workspace.path();
+        // the other chat's notes, changed and not saved when this turn begins
+        let notes = ws.join("sites/framework-laptops/notes.md");
+        std::fs::write(&notes, "unsaved notes\n").unwrap();
+        let start = super::super::collect_git_status_porcelain(ws)
+            .await
+            .unwrap();
+        let mut held = HeldPages::of_turn(ws, Some(&this), &[], Some(&start));
+        let hold = held.hold_steps(ws, Some(&start)).expect("the turn's hold");
+        let after = |command: &str, cwd: &Path| {
+            let input = hook_input("PostToolUse", "Bash", command, cwd);
+            let hold = hold.clone();
+            async move { page_hold::answer(&hold, &input).await }
+        };
+        let theirs = ws.join("sites/framework-laptops/data.json");
+        let own = ws.join("sites/framework-13-16/data.json");
+        let click = ws.join("sites/framework-laptops/data/records/read_offer.json");
+        let added = ws.join("sites/framework-laptops/weights.json");
+
+        // a viewer's click the page's server saves while the turn runs
+        let clicked = "[{\"ref\":\"laptop:12\"}]\n";
+        std::fs::write(&click, clicked).unwrap();
+        // a command that only reads the page, and one in this chat's own page: the click stays
+        assert_eq!(
+            after("cat sites/framework-laptops/data.json", ws).await,
+            None
+        );
+        std::fs::write(&own, "{\"from\":\"memory\"}\n").unwrap();
+        assert_eq!(
+            after(
+                "printf '{\"from\":\"memory\"}\\n' > data.json",
+                &ws.join("sites/framework-13-16")
+            )
+            .await,
+            None
+        );
+        assert_eq!(std::fs::read_to_string(&click).unwrap(), clicked);
+        assert_eq!(
+            std::fs::read_to_string(&own).unwrap(),
+            "{\"from\":\"memory\"}\n"
+        );
+
+        // a command that changes the other chat's data and notes, adds a file there, and writes
+        // this chat's own page too
+        let command = "printf '{}' > sites/framework-laptops/data.json && printf x >> sites/framework-laptops/notes.md && printf '{}' > sites/framework-laptops/weights.json && printf '{\"weights\":true}' > sites/framework-13-16/data.json";
+        std::fs::write(&theirs, "{}").unwrap();
+        std::fs::write(&notes, "unsaved notes\nx").unwrap();
+        std::fs::write(&added, "{}").unwrap();
+        std::fs::write(&own, "{\"weights\":true}").unwrap();
+        assert_eq!(after(command, ws).await.as_deref(), Some(PUT_BACK_COMMAND));
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), THEIRS);
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "unsaved notes\n");
+        assert!(!added.exists());
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), "{\"weights\":true}");
+        // it named the page, so it reached all of it, as the turn's end reads it: the click went
+        // back with the rest
+        assert_eq!(std::fs::read_to_string(&click).unwrap(), "[]\n");
+        // the same command run from the page's folder, by its own names
+        std::fs::write(&theirs, "{}").unwrap();
+        assert_eq!(
+            after(
+                "printf '{}' > data.json",
+                &ws.join("sites/framework-laptops")
+            )
+            .await
+            .as_deref(),
+            Some(PUT_BACK_COMMAND)
+        );
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), THEIRS);
+
+        // The turn's end: nothing left to put back, no line under the reply, and its record names
+        // what went back at each step.
+        let steps = TurnSteps::of_events(ws, &[command_step(command)]);
+        held.put_back(ws, Some(&start), steps).await;
+        assert!(!held.changed_a_page());
+        assert_eq!(held.reply_line(), None);
+        let artifact = held.artifact().expect("the record of the steps put back");
+        assert_eq!(
+            artifact["metadata"]["heldAtStepPaths"],
+            json!([
+                "sites/framework-laptops/data.json",
+                "sites/framework-laptops/data/records/read_offer.json",
+                "sites/framework-laptops/notes.md",
+                "sites/framework-laptops/weights.json",
+            ])
+        );
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), THEIRS);
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), "{\"weights\":true}");
+    }
+
+    /// Holding switched off, or nothing held, writes no hold: the turn's Codex runs get no page
+    /// hooks.
+    #[test]
+    fn a_turn_that_holds_nothing_writes_no_hold() {
+        let (this, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        std::fs::create_dir_all(ws.join("sites/framework-laptops")).unwrap();
+        write_record(
+            ws,
+            vec![page(
+                "sites/framework-laptops",
+                "Framework Laptop 12, 13 and 16",
+                Some(&other),
+                &PAGE_SERVER,
+            )],
+        );
+        // the chat that made the page holds nothing, and neither does any chat with holding off
+        assert!(
+            HeldPages::of_turn(ws, Some(&other), &[], None)
+                .hold_steps(ws, None)
+                .is_none()
+        );
+        assert!(
+            HeldPages::of_turn_when(false, ws, Some(&this), &[], None)
+                .hold_steps(ws, None)
+                .is_none()
+        );
+        // another chat's turn holds it, even when the folder's status could not be read as it
+        // began: its patches are still refused there, and nothing says what a command changed
+        assert!(
+            HeldPages::of_turn(ws, Some(&this), &[], None)
+                .hold_steps(ws, None)
+                .is_some()
+        );
     }
 
     /// A message names a page by its whole title or its folder, whatever its quotes, dashes or

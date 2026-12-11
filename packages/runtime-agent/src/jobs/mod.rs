@@ -496,6 +496,9 @@ pub type JobMessageSender = UnboundedSender<JobMessage>;
 /// each turn (`agent::complete_job`); public for the stub-provider tests.
 pub use browser_hand_back::move_findings_into_details;
 pub use reply_draft::{ReplyDraft, ReplyDraftSender};
+/// Codex's page hooks, which runtime-agent's own executable runs for a turn that holds a page
+/// another chat made (`space_pages::page_hold`).
+pub use space_pages::page_hold::{PAGE_HOLD_FLAG, run_page_hold_hook};
 
 #[derive(Clone)]
 pub struct JobProgress {
@@ -9263,6 +9266,8 @@ impl JobProcessor {
             turn_wrap_up: turn_files.wrap_up(),
             turn_continue_note: turn_files.continue_note_path(),
             turn_given_dir: turn_files.given_dir(),
+            // Given once the turn knows which pages it holds (below).
+            held_pages_hold: None,
             // A team's turn ends by the team's deadline (`turn_continuation`).
             run_timeout: turn_files.limit(),
             run_deadline: turn_files.deadline(),
@@ -9536,9 +9541,10 @@ impl JobProcessor {
                 turn_continuation::continued_job_id(&job.payload).as_ref(),
             );
         }
-        // A page another chat made is read-only here, and held: what the model's own steps change
-        // there goes back as it was when this attempt began, once the model is done. An
-        // automation's run has no chat to ask in: it changes what its standing request names.
+        // A page another chat made is read-only here, and held: a step that would change it fails
+        // at that step, and what a step changed there anyway goes back as it was when this
+        // attempt began, once the model is done. An automation's run has no chat to ask in: it
+        // changes what its standing request names.
         let mut held_pages =
             if read_only_workspace || is_browser_turn(job) || job_is_an_automations_run(job) {
                 space_pages::HeldPages::default()
@@ -9550,6 +9556,8 @@ impl JobProcessor {
                     git_status_before.as_ref(),
                 )
             };
+        codex_run_options.held_pages_hold =
+            held_pages.hold_steps(&workspace_dir, git_status_before.as_ref());
         let codex_guard = CODEX_EXECUTION_LOCK.lock().await;
         {
             let _step = crate::turn_phases::span(job.id, crate::turn_phases::Phase::MainLeaseCheck);
@@ -10135,7 +10143,9 @@ impl JobProcessor {
             );
         }
         // A change to another chat's page, put back or not, is the turn's result, which its reply
-        // says: run again, the turn would make it again.
+        // says: run again, the turn would make it again. A step refused there, or put back as it
+        // ended, told the turn so at that step, so a turn that still made no page of its own keeps
+        // its second pass.
         let no_files_for_a_required_change = expects_workspace_file_changes_after_actions
             && outcome.files.is_empty()
             && !workspace_file_changes_satisfied_by_patch_apply
