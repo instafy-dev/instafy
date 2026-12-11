@@ -926,6 +926,10 @@ const LEGACY_GETTING_AROUND_SHA256: &[&str] = &[
     // to decline, highlighted for them after the place's own getting-there lines, and a planner
     // a notice covered wasn't typed into again in the chat until they had.
     "4dd675492cbac099e2a8f770d799ec8c77f9fbdbf8ab157824a82f79d4c115ac", // v5
+    // From before a cookie notice still over a planner after a fresh snapshot was named for the
+    // person in words, after the place's own getting-there lines, instead of highlighted, and a
+    // planner a notice covered was typed into again once no such notice covered it.
+    "78dc1fdcb90b221bf3587e33c58cf13219269d615a30742c82516d99ce0b4e46", // v6
 ];
 const WEB_RESEARCH_LINK_ONLY_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
