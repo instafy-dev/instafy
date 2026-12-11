@@ -557,6 +557,29 @@ async fn a_claude_that_ignores_sigterm_is_killed_after_the_grace() {
     assert!(turn.outcome.cleanup_confirmed);
 }
 
+/// At the end of a turn the runtime stops `claude` with its own SIGTERM. A `claude` that is
+/// still there when the grace runs out, as on a busy computer, is killed, and that kill says
+/// nothing about the turn: its reply's `result` was read, and says it succeeded (3.6). Before,
+/// the kill failed the turn as a crash, and nothing it did was saved.
+#[tokio::test]
+async fn a_claude_that_outlives_the_grace_after_its_turn_ended_still_succeeds() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    let machine = Machine::new().await;
+    let turn = Run::new(&machine, &LATCH)
+        .limits(|limits| limits.with_stop_grace(Duration::from_millis(300)))
+        .turn("result-ignore-term")
+        .await;
+    turn.succeeded();
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(
+            turn.outcome.exit_status.and_then(|status| status.signal()),
+            Some(libc::SIGKILL)
+        );
+    }
+    assert!(turn.outcome.cleanup_confirmed);
+}
+
 #[tokio::test]
 async fn shutdown_reports_nothing() {
     static LATCH: AtomicBool = AtomicBool::new(false);
@@ -1528,6 +1551,16 @@ async fn sign_in_and_plan_limit_failures_are_classified() {
         matches!(signed_out.exit_code(), Some(1 | 143)),
         "{:?}",
         signed_out.outcome
+    );
+
+    // A subscription Claude Code cannot use, as one whose payment is past due (11.24, D60).
+    let unusable = run.turn("subscription-unusable").await;
+    let failure = unusable.failed_with(FailureCode::SubscriptionUnusable);
+    assert!(
+        failure
+            .message
+            .starts_with("Claude Code can't use your Claude subscription"),
+        "{failure:?}"
     );
 
     let limited = run.turn("plan-limit").await;

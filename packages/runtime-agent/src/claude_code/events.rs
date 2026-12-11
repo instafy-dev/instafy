@@ -118,6 +118,16 @@ const SIGN_IN_PHRASES: [&str; 5] = [
     "oauth token has expired",
     "authentication_error",
 ];
+/// The `error` of the `assistant` message Claude Code writes when it cannot use the login's
+/// Claude subscription, as 2.1.325 does for one whose payment is past due (11.24, D60).
+const SUBSCRIPTION_UNUSABLE_ERROR: &str = "oauth_org_not_allowed";
+/// The same failure, read from text only when no structured field says (2.6): Claude Code's
+/// "Claude Code can't use your Claude subscription, usually because a payment is past due".
+const SUBSCRIPTION_UNUSABLE_PHRASES: [&str; 3] = [
+    "can't use your claude subscription",
+    "can\u{2019}t use your claude subscription",
+    "cannot use your claude subscription",
+];
 /// A Claude plan's usage limit, read from text only when no `rate_limit_event` says (2.6). A
 /// rate limit an API key or cloud account hit reads differently, and is no plan limit.
 const PLAN_LIMIT_PHRASES: [&str; 4] = [
@@ -1599,6 +1609,8 @@ pub struct EventAdapter {
     /// The permission denials Claude Code reported.
     denials: ReportedDenials,
     auth_failed: bool,
+    /// An `assistant` message's `error` said Claude Code cannot use the login's subscription.
+    subscription_unusable: bool,
     rejection: Option<RateLimitRejection>,
     assistant_errors: Vec<AssistantError>,
     /// The tools of tool results that reported a denial, for a turn Claude Code reported none of.
@@ -1642,6 +1654,7 @@ impl EventAdapter {
             usage: None,
             denials: ReportedDenials::default(),
             auth_failed: false,
+            subscription_unusable: false,
             rejection: None,
             assistant_errors: Vec::new(),
             denied: Vec::new(),
@@ -2020,8 +2033,10 @@ impl EventAdapter {
             Some(error) => str_field(error, "type").or_else(|| str_field(error, "error")),
             None => None,
         };
-        if kind == Some("authentication_failed") {
-            self.auth_failed = true;
+        match kind {
+            Some("authentication_failed") => self.auth_failed = true,
+            Some(SUBSCRIPTION_UNUSABLE_ERROR) => self.subscription_unusable = true,
+            _ => {}
         }
         if self.assistant_errors.len() < MAX_KEPT_ERRORS {
             let text = line.get("message").map(message_text).unwrap_or_default();
@@ -2572,8 +2587,12 @@ impl EventAdapter {
             (Some(FailureCode::PlanLimit), rejection.resets_at)
         } else if self.auth_failed {
             (Some(FailureCode::NotSignedIn), None)
+        } else if self.subscription_unusable {
+            (Some(FailureCode::SubscriptionUnusable), None)
         } else if mentions(&SIGN_IN_PHRASES) {
             (Some(FailureCode::NotSignedIn), None)
+        } else if mentions(&SUBSCRIPTION_UNUSABLE_PHRASES) {
+            (Some(FailureCode::SubscriptionUnusable), None)
         } else if mentions(&PLAN_LIMIT_PHRASES) {
             (
                 Some(FailureCode::PlanLimit),
@@ -5504,6 +5523,49 @@ mod tests {
             exited_ok: code == 0,
             stderr: "",
         }
+    }
+
+    /// Claude Code 2.1.325, signed in to a Claude subscription whose payment is past due, as a
+    /// drive met it (11.24, D60): a synthetic `assistant` message with `error`
+    /// `oauth_org_not_allowed`, then an error `result` with the same words.
+    #[test]
+    fn an_unusable_subscription_is_a_failure_of_its_own() {
+        const WORDS: &str = "Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly), or use an Anthropic API key instead";
+        let classify = |lines: &[Value]| {
+            let (_temp, folder, mut adapter) = adapter();
+            adapter.feed(&init(&folder));
+            for line in lines {
+                adapter.feed(line);
+            }
+            adapter.classify_failure(&exit(1))
+        };
+        let structured = classify(&[
+            json!({"type": "assistant", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": WORDS}]}, "error": "oauth_org_not_allowed", "api_error_status": 403}),
+            result(WORDS, true),
+        ]);
+        assert_eq!(structured.code, Some(FailureCode::SubscriptionUnusable));
+        assert!(
+            structured
+                .message
+                .starts_with("Claude Code can't use your Claude subscription"),
+            "{}",
+            structured.message
+        );
+        // Text, only as a fallback, in either apostrophe.
+        for words in [WORDS.to_string(), WORDS.replace("can't", "can\u{2019}t")] {
+            let text = classify(&[result(&words, true)]);
+            assert_eq!(
+                text.code,
+                Some(FailureCode::SubscriptionUnusable),
+                "{words}"
+            );
+        }
+        // A sign-in failure stays one, whatever else the turn printed.
+        let sign_in = classify(&[
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Not logged in · Please run /login"}]}, "error": "authentication_failed"}),
+            result(WORDS, true),
+        ]);
+        assert_eq!(sign_in.code, Some(FailureCode::NotSignedIn));
     }
 
     #[test]

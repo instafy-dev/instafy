@@ -1,6 +1,18 @@
 import { shouldSuppressAgentEvaluationRunPresence } from "../../../conversations/groupParticipation";
+import { readControllerStampedTurnEngine } from "../../../conversations/runFailurePresentation";
 import type { RunRecord } from "../../../types";
 import type { ChatMessage } from "../types";
+
+/**
+ * Whether a run takes a steer, words added while it runs. A turn engine's
+ * turn, such as a Claude Code turn on its person's computer, takes none
+ * (docs/Local-Engine-Turns.md 2.8): the composer sends or queues a message to
+ * its agent instead of offering Steer, which would only be refused. Stop still
+ * reaches such a turn.
+ */
+export function runTakesSteering(run: Pick<RunRecord, "metadata">): boolean {
+  return readControllerStampedTurnEngine(run.metadata) === null;
+}
 
 export function resolveSteerableComposerRuns<T extends Pick<RunRecord, "id" | "metadata">>(
   runs: readonly T[],

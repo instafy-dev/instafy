@@ -43,6 +43,7 @@ import {
   getAutomationScheduleLabel,
   getAutomationsRefreshDelay,
   isAutomationLaunching,
+  isOneTimeRunAhead,
   isOneTimeScheduleOver,
 } from "./automationRunPresentation";
 import {
@@ -785,6 +786,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
             {sortedAutomations.map((automation) => {
               const nextRun = formatWhen(automation.nextRunAt);
               const lastRun = formatWhen(automation.lastRunAt);
+              const oneTimeRun = automation.scheduleKind === "once" ? formatWhen(automation.runAt) : null;
               const schedule = formatSchedule(automation);
               const mutedMetaParts = [
                 schedule,
@@ -871,7 +873,10 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
                               }}
                             >
                               <StudioMenuItem id="run" data-testid={`automation-run-${automation.id}`}>
-                                <MenuItemContent start={<Play className="h-4 w-4" aria-hidden={true} />}>
+                                <MenuItemContent
+                                  start={<Play className="h-4 w-4" aria-hidden={true} />}
+                                  description={isOneTimeRunAhead(automation) ? `Instead of ${nextRun}` : undefined}
+                                >
                                   Run now
                                 </MenuItemContent>
                               </StudioMenuItem>
@@ -882,7 +887,10 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
                               </StudioMenuItem>
                               {automation.status === "paused" && isOneTimeScheduleOver(automation) ? null : (
                                 <StudioMenuItem id="toggle">
-                                  <MenuItemContent start={automation.status === "paused" ? <Play className="h-4 w-4" aria-hidden={true} /> : <Pause className="h-4 w-4" aria-hidden={true} />}>
+                                  <MenuItemContent
+                                    start={automation.status === "paused" ? <Play className="h-4 w-4" aria-hidden={true} /> : <Pause className="h-4 w-4" aria-hidden={true} />}
+                                    description={automation.status === "paused" && oneTimeRun ? `Runs on ${oneTimeRun}` : undefined}
+                                  >
                                     {automation.status === "paused" ? "Resume" : "Pause"}
                                   </MenuItemContent>
                                 </StudioMenuItem>
