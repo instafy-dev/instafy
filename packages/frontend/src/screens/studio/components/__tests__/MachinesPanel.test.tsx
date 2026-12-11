@@ -194,12 +194,12 @@ describe("MachinesPanel: the machine each agent is listed under", () => {
     expect(agentsIn("hosted")).toEqual(["@octo"]);
   });
 
-  it("is the selected hosted machine at once, whatever AI an agent is on", async () => {
+  it("is the selected hosted machine at once, except for one on Claude Code, which never runs there", async () => {
     mocks.menu = { runtimeOptions: [hosted, computer], currentRuntime: hosted };
     mocks.getCredentialRequirements.mockReturnValue(new Promise(() => undefined));
     await renderPanel();
 
-    expect(agentsIn("hosted")).toEqual(["@octo", "@reviewer", "@claude"]);
+    expect(agentsIn("hosted")).toEqual(["@octo", "@reviewer"]);
     expect(titleOf("octo")).toBe("@octo rides the shared machine (default)");
     expect(agentsIn("computer")).toEqual([]);
   });

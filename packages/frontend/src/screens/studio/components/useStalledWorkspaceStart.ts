@@ -14,7 +14,8 @@ import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
 import type { StatusIntent } from "../../../status/useStatus";
 import type { RunRecord } from "../../../types";
 import type { ChatMessage } from "../types";
-import { isRuntimeLimitWaitAlert, runWaitsForHostedMachine } from "./runtimeAlertPresentation";
+import { runWaitsForHostedMachine } from "./runtimeAlertPresentation";
+import { runWaitsOnRuntimeLimit } from "./runtimeLimitWait";
 
 export interface StalledWorkspaceStartInput {
   runtimeStatuses: readonly ControllerRuntimeStatusEntry[];
@@ -46,28 +47,6 @@ export interface StalledWorkspaceStartState {
   showNotice: boolean;
   /** When a launch still under the bound reaches it; null when none will. */
   nextCheckAtMs: number | null;
-}
-
-function readRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-/**
- * A run keeps the limit refusal it was given, so the refusal still counts
- * only when the stalled launch did not start after it: a launch requested
- * later means the space got past the limit. Without a time, it still counts.
- */
-function isLiveRuntimeLimitWait(
-  alert: Record<string, unknown> | null,
-  launchRequestedAtMs: number,
-): boolean {
-  if (!isRuntimeLimitWaitAlert(alert)) {
-    return false;
-  }
-  const alertAtMs = typeof alert?.updatedAt === "string" ? Date.parse(alert.updatedAt) : Number.NaN;
-  return !Number.isFinite(alertAtMs) || alertAtMs >= launchRequestedAtMs;
 }
 
 /**
@@ -134,7 +113,7 @@ export function resolveStalledWorkspaceStart(
   }
   const launchRequestedAtMs = stalledLaunchRequestedAtMs;
   const waitingOnRuntimeLimit = pendingRuns.some((run) =>
-    isLiveRuntimeLimitWait(readRecord(run.metadata?.runtimeAlert), launchRequestedAtMs),
+    runWaitsOnRuntimeLimit(run, input.messages, launchRequestedAtMs),
   );
   return {
     showNotice: pendingRuns.length > 0 && !waitingOnRuntimeLimit,

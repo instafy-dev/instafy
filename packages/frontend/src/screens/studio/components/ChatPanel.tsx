@@ -132,7 +132,7 @@ import {
   requestCurrentLocation,
   type LocationSharePrecision,
 } from "../../../location/requestCurrentLocation";
-import { resolveInstafyAiMachine } from "./agentMachine";
+import { agentRunsOnInstafyAi, resolveInstafyAiMachine } from "./agentMachine";
 import { setPendingAgentProfileTarget } from "./agentProfileDeepLink";
 import { ChatBubbleRow } from "./ChatBubbleRow";
 import { AssistantSpeakerIdentityLabel } from "./AssistantSpeakerIdentityPill";
@@ -364,6 +364,7 @@ import {
   resolveTurnRuntimeReady,
   resolveWorkspaceStarting,
 } from "./runtimeAlertPresentation";
+import { resolveTurnRuntimeLimit, runIdsWaitingOnRuntimeLimit } from "./runtimeLimitWait";
 import {
   formatPromptContextModeLabel,
   isCurrentUserChatMessage,
@@ -3562,9 +3563,28 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       return previous ?? Date.now();
     });
   }, [workspaceStarting]);
+  // The chat's messages the team's runtime limit holds back, as the controller
+  // recorded it. This page's own request for a machine (runtimeEnsureLimit)
+  // misses the ones the controller made, as it does while the viewer's own
+  // computer is up. The ids go through a string so that the chat's rows are
+  // drawn again only when one of them changes.
+  const runtimeLimitRunKey = useMemo(
+    () =>
+      runIdsWaitingOnRuntimeLimit({
+        runs,
+        conversationId: activeConversationEntry?.controllerId ?? null,
+        messages,
+        runtimeStatuses,
+      }).join(" "),
+    [activeConversationEntry?.controllerId, messages, runs, runtimeStatuses],
+  );
+  const runtimeLimitRunIds = useMemo(
+    () => new Set(runtimeLimitRunKey ? runtimeLimitRunKey.split(" ") : []),
+    [runtimeLimitRunKey],
+  );
   const chatRuntimeActivityValue = useMemo(
-    () => ({ workspaceStarting, workspaceStartingSince }),
-    [workspaceStarting, workspaceStartingSince],
+    () => ({ workspaceStarting, workspaceStartingSince, runtimeLimitRunIds }),
+    [runtimeLimitRunIds, workspaceStarting, workspaceStartingSince],
   );
   // A hosted launch that has not come up in five minutes turns the
   // "Starting…" status into a notice with Try again.
@@ -3657,14 +3677,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       : [typingAgentDisplayName],
     workspaceStarting,
     queued: activeConversationRun?.status === "queued",
-    runtimeLimit:
-      !turnRuntimeReady && runtimeEnsureLimit?.limitReached
-        ? {
-            limitReached: true,
-            blockerProjectLabel: runtimeEnsureLimit.blockerProjectLabel,
-            blockerRuntimeLabel: runtimeEnsureLimit.blockerRuntimeLabel,
-          }
-        : null,
+    runtimeLimit: resolveTurnRuntimeLimit({
+      turnRuntimeReady,
+      ensureLimit: runtimeEnsureLimit,
+      activeRuns: activeConversationRuns,
+      waitingRunIds: runtimeLimitRunIds,
+    }),
     turnEngineStartingLine: typingTurnEngineStartingLine,
   });
   // The row before a turn's first step, which the turn's own line takes over
@@ -3693,7 +3711,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         isAssistantTyping,
         typingPhase: typingIndicatorState?.phase ?? null,
         runtimeControllerEnabled,
-        runtimeReady: turnRuntimeReady,
+        // The machine the chat uses, not the turn's: with the viewer's own
+        // computer up the controller starts the hosted machine and no event
+        // tells the page, so this check is what reads the list again.
+        runtimeReady,
         waitingForPreferredRuntime,
         hostedRuntimeEnsuring,
         runtimeEnsureError,
@@ -3708,7 +3729,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       hostedRuntimeEnsuring,
       isAssistantTyping,
       runtimeEnsureError,
-      turnRuntimeReady,
+      runtimeReady,
       typingIndicatorState?.phase,
       waitingForPreferredRuntime,
     ],
@@ -5535,6 +5556,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         resourcesSummary: formatRuntimeCapacity(option.resources),
       };
     };
+    const defaultAi = {
+      hasDefaultCredential: credentialRequirements.hasDefaultCredential || Boolean(defaultAiCredential),
+      managedAi: credentialRequirements.managedAi,
+    };
     return conversationRosterAgents.map((rosterAgent) => {
       const profile = rosterAgent.agentId
         ? availableAgents.find((candidate) => candidate.id === rosterAgent.agentId) ?? null
@@ -5599,7 +5624,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         model,
         modelLabel: resolution?.modelLabel ?? null,
         reasoningEffort: profile?.reasoningEffort ?? null,
-        runtime: profile ? resolveRuntime(profile.runtimeId ?? null, credentialState === "managed") : null,
+        runtime: profile
+          ? resolveRuntime(profile.runtimeId ?? null, agentRunsOnInstafyAi(profile, defaultAi) === true)
+          : null,
         providerLabel: profile ? formatProviderLabel(providerId) : null,
         credentialId: effectiveCredential?.id ?? null,
         credentialLabel,
@@ -5612,6 +5639,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     availableAgents,
     availableCredentials,
     conversationRosterAgents,
+    credentialRequirements.hasDefaultCredential,
     credentialRequirements.managedAi,
     defaultAiCredential,
     runtimeMenu,

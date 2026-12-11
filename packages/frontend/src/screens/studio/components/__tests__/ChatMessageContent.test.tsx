@@ -2082,7 +2082,7 @@ describe("ChatMessageContent", () => {
     await act(async () => {
       root.render(
         <ChatRuntimeActivityContext.Provider
-          value={{ workspaceStarting: true, workspaceStartingSince: Date.now() }}
+          value={{ workspaceStarting: true, workspaceStartingSince: Date.now(), runtimeLimitRunIds: new Set() }}
         >
           <AssistantMessageEntry message={message} conversationMessages={[message]} />
         </ChatRuntimeActivityContext.Provider>,
@@ -2116,7 +2116,7 @@ describe("ChatMessageContent", () => {
     await act(async () => {
       root.render(
         <ChatRuntimeActivityContext.Provider
-          value={{ workspaceStarting: true, workspaceStartingSince: Date.now() }}
+          value={{ workspaceStarting: true, workspaceStartingSince: Date.now(), runtimeLimitRunIds: new Set() }}
         >
           <AssistantMessageEntry message={message} conversationMessages={[message]} />
         </ChatRuntimeActivityContext.Provider>,
@@ -2129,6 +2129,46 @@ describe("ChatMessageContent", () => {
     expect(notice?.textContent).not.toContain("A new workspace start is in progress");
     expect(notice?.textContent).toContain("Starting the workspace");
     expect(notice?.textContent).toContain("queued request will continue automatically");
+  });
+
+  it("keeps the card of a message that still waits for a free machine, also on a page opened later", async () => {
+    const message: ChatMessage = {
+      id: "runtime-limit-wait",
+      role: "assistant",
+      content:
+        "Waiting for a free hosted machine. All of this team’s hosted machines are in use; stop one in Machines and this request will send.",
+      timestamp: Date.now() - 4 * 60 * 1000,
+      metadata: {
+        source: "controller",
+        kind: "runtime_alert",
+        runId: "run-1",
+        details: {
+          reason: "runtime_not_ready",
+          reconnect: { status: "failed", code: "runtime_limit_reached" },
+        },
+      },
+    };
+    const render = (runtimeLimitRunIds: ReadonlySet<string>) =>
+      act(async () => {
+        root.render(
+          <ChatRuntimeActivityContext.Provider
+            value={{ workspaceStarting: true, workspaceStartingSince: Date.now(), runtimeLimitRunIds }}
+          >
+            <AssistantMessageEntry message={message} conversationMessages={[message]} />
+          </ChatRuntimeActivityContext.Provider>,
+        );
+      });
+    const folded = () =>
+      container.querySelector('[data-testid="chat-controller-notice"] [data-runtime-alert-superseded="true"]');
+
+    await render(new Set(["run-1"]));
+    expect(folded()).toBeNull();
+    expect(container.textContent).toContain("Waiting for a free hosted machine");
+
+    // Its machine starts now, or another message is the one that waits.
+    await render(new Set(["run-2"]));
+    expect(folded()).not.toBeNull();
+    expect(container.textContent).toContain("A new workspace start is in progress");
   });
 
   it("does not render a human-authored nested runtime-alert claim as a controller notice", async () => {

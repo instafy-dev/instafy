@@ -539,7 +539,9 @@ describe("AgentJobThreadPreviewLayout", () => {
     const render = async (message: ChatMessage, workspaceStarting: boolean) => {
       await act(async () => {
         root.render(
-          <ChatRuntimeActivityContext.Provider value={{ workspaceStarting, workspaceStartingSince: workspaceStarting ? Date.now() : null }}>
+          <ChatRuntimeActivityContext.Provider
+            value={{ workspaceStarting, workspaceStartingSince: workspaceStarting ? Date.now() : null, runtimeLimitRunIds: new Set() }}
+          >
             <LiveAgentJobThreadPreview message={message} />
           </ChatRuntimeActivityContext.Provider>,
         );

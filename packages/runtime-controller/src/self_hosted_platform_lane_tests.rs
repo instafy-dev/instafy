@@ -4901,5 +4901,62 @@ async fn a_shared_chat_takes_only_its_owner_to_the_computer_it_remembers() -> an
     teammate_cleanup
 }
 
+/// Desktop selects a person's own computer for them alone when it connects,
+/// and that stands before the machine selected for the space. Picking a hosted
+/// machine in Machines ends it: the app's own request does, not only the
+/// function behind it.
+#[tokio::test]
+async fn picking_a_hosted_machine_selects_it_for_the_person_who_picked_it() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping hosted machine pick test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let label = "hosted-machine-pick";
+    let space = ManagedSpace::seed(pool, label).await?;
+    let test_result: anyhow::Result<()> = async {
+        let config = space.config(label);
+        let token = crate::auth::issue_controller_token(&config, &space.owner_user_id)
+            .map_err(|error| controller_error("sign the person in", error))?
+            .token;
+        let bearer = format!("Bearer {token}");
+        let state = build_test_state(space.pool.clone(), config);
+        state
+            .runtime_preferences
+            .set_private(
+                space.project_id,
+                space.owner_user_id,
+                Some(space.desktop_runtime_id),
+                Some("auto".to_string()),
+                None,
+            )
+            .await;
+        let app = runtime::router().with_state(state);
+        let path = format!("/projects/{}/runtime", space.project_id);
+        let selected = || async {
+            let (status, machines) =
+                call_router(&app, Some(&bearer), "GET", format!("{path}/status"), None).await?;
+            anyhow::ensure!(status == StatusCode::OK, "the machines can be read");
+            Ok::<_, anyhow::Error>(machines["preferredRuntimeId"].clone())
+        };
+
+        assert_eq!(selected().await?, json!(space.desktop_runtime_id));
+        let (status, _) = call_router(
+            &app,
+            Some(&bearer),
+            "POST",
+            format!("{path}/preference"),
+            Some(json!({ "runtimeId": space.hosted_runtime_id })),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(selected().await?, json!(space.hosted_runtime_id));
+        Ok(())
+    }
+    .await;
+    let cleanup = space.cleanup().await;
+    test_result?;
+    cleanup
+}
+
 #[path = "turn_rate_limit_retry_tests.rs"]
 mod turn_rate_limit_retry_tests;

@@ -89,16 +89,20 @@ export function isRecoverableRuntimeStartAlert(
  * A persisted runtime alert is demoted to a history line only when a newer
  * workspace start clearly post-dates it. The grace absorbs client/server
  * clock skew on persisted timestamps and keeps the alert that belongs to the
- * very ensure now in progress at full volume.
+ * very ensure now in progress at full volume. A message the team's runtime
+ * limit still holds back keeps its card however old it is: no start is under
+ * way for it, and a reload counts one from the moment the page opened.
  */
 export const RUNTIME_ALERT_SUPERSEDE_GRACE_MS = 30_000;
 
 export function isRuntimeAlertSupersededByStart(input: {
   alertTimestamp: number | null | undefined;
+  /** The alert's message still waits on the team's runtime limit (runIdsWaitingOnRuntimeLimit). */
+  waitsOnRuntimeLimit: boolean;
   workspaceStarting: boolean;
   workspaceStartingSince: number | null;
 }): boolean {
-  if (!input.workspaceStarting || input.workspaceStartingSince === null) {
+  if (input.waitsOnRuntimeLimit || !input.workspaceStarting || input.workspaceStartingSince === null) {
     return false;
   }
   if (typeof input.alertTimestamp !== "number" || !Number.isFinite(input.alertTimestamp)) {

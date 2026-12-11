@@ -2,10 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { RuntimeMenuOption } from "../../../../runtime/useRuntimeMenu";
-import { resolveInstafyAiMachine } from "../agentMachine";
+import { agentRunsOnInstafyAi, resolveInstafyAiMachine } from "../agentMachine";
+
+vi.mock("../../../../features/turnEngineRegistry", () => ({
+  turnEngineAgentAiOf: (provider: string | null) => (provider === "claude-code" ? { engineId: provider } : null),
+}));
 
 describe("resolveInstafyAiMachine", () => {
   type Machine = Pick<RuntimeMenuOption, "id" | "isAuto" | "isPrivateSelfHosted" | "state">;
@@ -44,6 +48,32 @@ describe("resolveInstafyAiMachine", () => {
     expect(chatPanel).toMatch(
       /if \(!pinnedId && onInstafyAi\) \{\s*option = resolveInstafyAiMachine\(option, runtimeMenu\.runtimeOptions\);\s*\}/,
     );
-    expect(chatPanel).toContain('resolveRuntime(profile.runtimeId ?? null, credentialState === "managed")');
+    expect(chatPanel).toContain(
+      "resolveRuntime(profile.runtimeId ?? null, agentRunsOnInstafyAi(profile, defaultAi) === true)",
+    );
+  });
+});
+
+describe("agentRunsOnInstafyAi", () => {
+  const instafyAi = { hasDefaultCredential: false, managedAi: { enabled: true } };
+
+  it("is an agent with no AI of its own, for a person with no default connection", () => {
+    expect(agentRunsOnInstafyAi({}, instafyAi)).toBe(true);
+    expect(agentRunsOnInstafyAi({ provider: "openai", credentialId: null }, instafyAi)).toBe(true);
+    // Its prompts for the day are used up: the next one runs there all the same.
+    const usedUp = { hasDefaultCredential: false, managedAi: { enabled: true, available: false } };
+    expect(agentRunsOnInstafyAi({}, usedUp)).toBe(true);
+
+    expect(agentRunsOnInstafyAi({}, { ...instafyAi, hasDefaultCredential: true })).toBe(false);
+    expect(agentRunsOnInstafyAi({}, { hasDefaultCredential: false, managedAi: { enabled: false } })).toBe(false);
+    expect(agentRunsOnInstafyAi({}, { hasDefaultCredential: false, managedAi: null })).toBe(false);
+  });
+
+  it("is unknown until the page has read the account, but never for an agent with its own AI", () => {
+    expect(agentRunsOnInstafyAi({}, null)).toBeNull();
+    for (const own of [{ credentialId: "credential-1" }, { provider: "claude-code" }]) {
+      expect(agentRunsOnInstafyAi(own, null)).toBe(false);
+      expect(agentRunsOnInstafyAi(own, instafyAi)).toBe(false);
+    }
   });
 });

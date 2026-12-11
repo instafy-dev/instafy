@@ -42,6 +42,7 @@ import { ConversationThreadPreviewEntry } from "./ConversationThreadPreviewEntry
 import { MultiAgentPlanEntry } from "./MultiAgentPlanEntry";
 import { TimelineEntry } from "./ChatTimelineEntry";
 import { resolveRunFailurePresentation } from "../../../conversations/runFailurePresentation";
+import { extractRunIdFromMetadata } from "./chatAssistantIdentity";
 import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
 import { shouldRenderLocalCapabilityStatusAsTimeline } from "./chatMessagePresentation";
 import { RunFailureMessageBody, useRunFailureAutoRetryActive } from "./RunFailureNotice";
@@ -702,15 +703,18 @@ function ControllerConversationNoticeEntry({
   onClickCapture?: (event: MouseEvent<HTMLDivElement>) => void;
 }) {
   const isRuntimeAlert = messageType === "runtime_alert";
-  const { workspaceStarting, workspaceStartingSince } = useContext(ChatRuntimeActivityContext);
+  const { workspaceStarting, workspaceStartingSince, runtimeLimitRunIds } = useContext(ChatRuntimeActivityContext);
   // While a workspace start is live, the activity row by the composer is the
   // source of truth; older runtime alerts demote to a quiet history line so
   // the transcript never says "failed" and "starting" at full volume at once.
-  // The alert this very start just produced stays at full volume.
+  // The alert this very start just produced stays at full volume, and so does
+  // the card of a message that still waits for a free machine.
+  const alertRunId = extractRunIdFromMetadata(message.metadata);
   const superseded =
     isRuntimeAlert &&
     isRuntimeAlertSupersededByStart({
       alertTimestamp: message.timestamp,
+      waitsOnRuntimeLimit: alertRunId !== null && runtimeLimitRunIds.has(alertRunId),
       workspaceStarting,
       workspaceStartingSince,
     });

@@ -45,6 +45,7 @@ describe("isRuntimeAlertSupersededByStart", () => {
     expect(
       isRuntimeAlertSupersededByStart({
         alertTimestamp: since - 60 * 60 * 1000,
+        waitsOnRuntimeLimit: false,
         workspaceStarting: false,
         workspaceStartingSince: null,
       }),
@@ -52,6 +53,7 @@ describe("isRuntimeAlertSupersededByStart", () => {
     expect(
       isRuntimeAlertSupersededByStart({
         alertTimestamp: since - 60 * 60 * 1000,
+        waitsOnRuntimeLimit: false,
         workspaceStarting: false,
         workspaceStartingSince: since,
       }),
@@ -62,6 +64,7 @@ describe("isRuntimeAlertSupersededByStart", () => {
     expect(
       isRuntimeAlertSupersededByStart({
         alertTimestamp: since - 60 * 60 * 1000,
+        waitsOnRuntimeLimit: false,
         workspaceStarting: true,
         workspaceStartingSince: null,
       }),
@@ -72,6 +75,7 @@ describe("isRuntimeAlertSupersededByStart", () => {
     expect(
       isRuntimeAlertSupersededByStart({
         alertTimestamp: since + 2_000,
+        waitsOnRuntimeLimit: false,
         workspaceStarting: true,
         workspaceStartingSince: since,
       }),
@@ -79,6 +83,7 @@ describe("isRuntimeAlertSupersededByStart", () => {
     expect(
       isRuntimeAlertSupersededByStart({
         alertTimestamp: since - RUNTIME_ALERT_SUPERSEDE_GRACE_MS + 1,
+        waitsOnRuntimeLimit: false,
         workspaceStarting: true,
         workspaceStartingSince: since,
       }),
@@ -89,6 +94,7 @@ describe("isRuntimeAlertSupersededByStart", () => {
     expect(
       isRuntimeAlertSupersededByStart({
         alertTimestamp: since - RUNTIME_ALERT_SUPERSEDE_GRACE_MS - 1,
+        waitsOnRuntimeLimit: false,
         workspaceStarting: true,
         workspaceStartingSince: since,
       }),
@@ -96,16 +102,32 @@ describe("isRuntimeAlertSupersededByStart", () => {
     expect(
       isRuntimeAlertSupersededByStart({
         alertTimestamp: since - 45 * 60 * 1000,
+        waitsOnRuntimeLimit: false,
         workspaceStarting: true,
         workspaceStartingSince: since,
       }),
     ).toBe(true);
   });
 
+  // A reload counts the start from the moment the page opened, so the card of
+  // a message that has waited for a minute read "Earlier: … A new workspace
+  // start is in progress below." while no machine was starting at all.
+  it("keeps the card of a message that still waits on the team's runtime limit", () => {
+    expect(
+      isRuntimeAlertSupersededByStart({
+        alertTimestamp: since - 20 * 60 * 1000,
+        waitsOnRuntimeLimit: true,
+        workspaceStarting: true,
+        workspaceStartingSince: since,
+      }),
+    ).toBe(false);
+  });
+
   it("keeps an alert without a usable timestamp visible", () => {
     expect(
       isRuntimeAlertSupersededByStart({
         alertTimestamp: undefined,
+        waitsOnRuntimeLimit: false,
         workspaceStarting: true,
         workspaceStartingSince: since,
       }),

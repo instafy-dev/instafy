@@ -1,3 +1,4 @@
+import { turnEngineAgentAiOf } from "../../../features/turnEngineRegistry";
 import type { RuntimeMenuOption } from "../../../runtime/useRuntimeMenu";
 
 type AgentMachineOption = Pick<RuntimeMenuOption, "id" | "isAuto" | "isPrivateSelfHosted" | "state">;
@@ -20,4 +21,27 @@ export function resolveInstafyAiMachine<Option extends AgentMachineOption>(
     (option) => Boolean(option.id) && !option.isAuto && option.isPrivateSelfHosted !== true,
   );
   return hosted.find((option) => option.state !== "offline") ?? hosted[0] ?? null;
+}
+
+/** What decides the AI of an agent with none of its own, from the controller's credential requirements. */
+export interface AgentDefaultAi {
+  hasDefaultCredential: boolean;
+  managedAi?: { enabled: boolean } | null;
+}
+
+/**
+ * Whether an agent's turns run on Instafy AI, as the controller decides it for
+ * a message: the agent has no AI of its own (a connection, or a turn engine
+ * such as Claude Code), the person has no default connection, and Instafy AI is
+ * on. That holds also while its prompts for the day are used up. Null while the
+ * page has not read `defaultAi` yet.
+ */
+export function agentRunsOnInstafyAi(
+  agent: { credentialId?: string | null; provider?: string | null },
+  defaultAi: AgentDefaultAi | null,
+): boolean | null {
+  if (agent.credentialId || turnEngineAgentAiOf(agent.provider)) {
+    return false;
+  }
+  return defaultAi && defaultAi.managedAi?.enabled === true && !defaultAi.hasDefaultCredential;
 }

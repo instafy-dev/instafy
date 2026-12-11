@@ -5,7 +5,7 @@ import {
   DialogTrigger,
   MenuTrigger,
 } from "react-aria-components";
-import { resolveInstafyAiMachine } from "./agentMachine";
+import { agentRunsOnInstafyAi, resolveInstafyAiMachine, type AgentDefaultAi } from "./agentMachine";
 import { AgentProfilePopoverCard } from "./AssistantAvatarPopover";
 import { ChatMessageAvatar } from "./ChatMessageAvatar";
 import { formatRuntimeResourcesSummary } from "./chatRuntimeResources";
@@ -170,24 +170,23 @@ export function MachinesPanel() {
     refreshAgents();
   }, [refreshAgents]);
 
-  // Whether an agent with no AI connection of its own runs on Instafy AI, as
-  // the controller decides it for a message: the person has no default
-  // connection, and Instafy AI is on. Null until the page knows.
-  const [instafyAiIsDefault, setInstafyAiIsDefault] = useState<boolean | null>(null);
+  // The AI of an agent with none of its own. Null until the page knows; one
+  // that can't be read counts as no Instafy AI.
+  const [defaultAi, setDefaultAi] = useState<AgentDefaultAi | null>(null);
   useEffect(() => {
     let current = true;
+    const unread: AgentDefaultAi = { hasDefaultCredential: false };
     void getCredentialRequirements()
-      .then((result) => result.success && result.managedAi?.enabled === true && !result.hasDefaultCredential)
-      .catch(() => false)
-      .then((isDefault) => {
-        if (current) setInstafyAiIsDefault(isDefault);
+      .then((result): AgentDefaultAi => (result.success ? result : unread))
+      .catch(() => unread)
+      .then((read) => {
+        if (current) setDefaultAi(read);
       });
     return () => {
       current = false;
     };
   }, []);
-  const runsOnInstafyAi = (agent: ControllerAgentProfile) =>
-    agent.credentialId || turnEngineAgentAiOf(agent.provider) ? false : instafyAiIsDefault;
+  const runsOnInstafyAi = (agent: ControllerAgentProfile) => agentRunsOnInstafyAi(agent, defaultAi);
 
   // Pin/unpin write path — the same updateMyAgent rail every agent setting
   // uses. Default stays unpinned (runtimeId null = ride the shared machine);
@@ -225,15 +224,22 @@ export function MachinesPanel() {
     return concrete ?? current ?? null;
   })();
   const instafyAiMachine = resolveInstafyAiMachine(sharedMachine, runtimeOptions);
+  const unpinnedMachineOf = (agent: ControllerAgentProfile) => {
+    // A turn engine runs on the person's own computer, never on a hosted
+    // machine (docs/Local-Engine-Turns.md).
+    if (turnEngineAgentAiOf(agent.provider)) {
+      return sharedMachine?.isPrivateSelfHosted === true ? sharedMachine : null;
+    }
+    const onInstafyAi = runsOnInstafyAi(agent);
+    // While the page does not know an agent's AI, it is left out where that
+    // decides the machine, so that no chip jumps from one to another.
+    if (onInstafyAi === null && instafyAiMachine !== sharedMachine) return null;
+    return onInstafyAi === false ? sharedMachine : instafyAiMachine;
+  };
 
   const agentsByRuntimeId = new Map<string, ControllerAgentProfile[]>();
   for (const agent of agents) {
-    const onInstafyAi = runsOnInstafyAi(agent);
-    const unpinnedMachine = onInstafyAi === false ? sharedMachine : instafyAiMachine;
-    // While the page does not know an agent's AI, it is left out where that
-    // decides the machine, so that no chip jumps from one to another.
-    const waits = onInstafyAi === null && instafyAiMachine !== sharedMachine;
-    const runtimeId = agent.runtimeId?.trim() || (waits ? null : unpinnedMachine?.id);
+    const runtimeId = agent.runtimeId?.trim() || unpinnedMachineOf(agent)?.id;
     if (!runtimeId) continue;
     const bucket = agentsByRuntimeId.get(runtimeId);
     if (bucket) bucket.push(agent);
