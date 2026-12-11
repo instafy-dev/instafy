@@ -238,8 +238,8 @@
     "(?:page|site|website|article|review|server|planner|[\\w-]+(?:\\.[\\w-]+)*\\.[a-z]{2,})s?";
   var UNREAD_HOW = "(?:" + [
     "(?:was|were|is|are)(?: not|n['\u2019]t) (?:read|opened)",
-    "(?:could|can)(?:not| not|n['\u2019]t) be (?:read|reached|opened|loaded)",
-    "(?:did|does)(?: not|n['\u2019]t) (?:answer|respond|load)(?: in time)?",
+    "(?:could(?: not|n['\u2019]t)|cannot|can not|can['\u2019]t) be (?:read|reached|opened|loaded)",
+    "(?:did|does)(?: not|n['\u2019]t) (?:answer|respond|load)(?: in time)?(?: at [\\w-]+(?:\\.[\\w-]+)+)?",
     "timed out",
     "(?:was |were )?(?:refused|blocked|disallowed)(?: by (?:the )?(?:robots\\.txt|reader|browser))?",
     "refused (?:the )?(?:read|reader|browser|request)",
@@ -252,9 +252,9 @@
     "(?:is|was)(?: not|n['\u2019]t) at the address octo tried",
     "(?:is|was) covered by a (?:cookie )?(?:notice|dialog)(?: or dialog)?(?: the browser couldn['\u2019]t close)?"
   ].join("|") + ")";
-  var UNREAD_BY = "(?:refused|blocked|disallowed) by (?:the )?(?:robots\\.txt|reader|browser)";
+  var UNREAD_BY = "(?:refused|blocked|disallowed) by (?:the )?(?:robots(?:\\.txt)?|reader|browser|site|page|server)";
   var UNREAD_NOT = "not (?:yet )?(?:read|checked)(?: yet)?";
-  var UNREAD_WHY = "(?:(?:\\s*[:\u00b7(,;]|\\s+[-\u2013\u2014]).*)?";
+  var UNREAD_WHY = "(?:(?:\\s*[:\u00b7(,;]|\\s+[-\u2013\u2014]|\\s+(?:because|due to)\\b).*)?";
   var UNREAD_VALUE = new RegExp("^\\s*(?:" + UNREAD_NOT + UNREAD_WHY + "|" + UNREAD_BY + UNREAD_WHY +
     "|robots\\.txt (?:refused|refuses|disallows|blocked|blocks)\\b.*|" + UNREAD_SUBJECT + "\\s+" + UNREAD_HOW + "(?:\\s*\\([^)]*\\))?)\\s*[.!]?\\s*$", "i");
   var UNREAD_NOTE = new RegExp(["\\b" + UNREAD_NOT + "\\b", "\\b" + UNREAD_BY, "\\brobots\\.txt\\b",

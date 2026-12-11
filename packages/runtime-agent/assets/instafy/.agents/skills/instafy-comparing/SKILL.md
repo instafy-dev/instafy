@@ -41,4 +41,4 @@ For every reader and browser. Pages are found as "Finding a page" in `instafy-br
 ## A value nobody found
 
 - What a page read says of a value, even in part, fills its cell in the page's words ("in the device's settings; the terms differ by country"), never "I didn't find".
-- It reads `Unknown`, with why. One you looked for yourself says where you looked ("price not found on the shop's page"). One Octo's browser looked for and didn't find (`notFound`) is a note that cites no page, since nothing says which page it was looked for on: a page that would give it stopped the browser, which and why, else "not found on the pages read". "I didn't find" is only for a reply, of a value looked for on a page read or in a search that ran.
+- It reads `Unknown`, with why. One you looked for yourself says where you looked ("price not found on the shop's page"). One Octo's browser looked for and didn't find is a note saying why, with no page; it is "Not found" with a page only when a finding itself says it was looked for there. "I didn't find" is only for a reply, of a value looked for on a page read or in a search that ran.

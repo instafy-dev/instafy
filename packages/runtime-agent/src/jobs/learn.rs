@@ -893,10 +893,11 @@ const LEGACY_COMPARING_SHA256: &[&str] = &[
     // missing, one a notice covered was "not checked", a spec toggle was opened before a spec was
     // missing, a page's part of a value filled its cell, and a sibling's page was no item's source.
     "5fa35c1d6eecce3ce207cfecdb2a9c611c39b790fba8cdb48ffe402ef79907cc", // v4
-    // From before a value Octo's browser didn't find was a note that cites no page and says why,
-    // instead of "I didn't find", a value in a part of a page nobody saw was "not checked", the
-    // review links an item's own page gives were taken first, and a named item's own page never
-    // came from a booking or review site nobody named.
+    // From before a value Octo's browser didn't find was a note saying why, or "Not found" with
+    // a page only when a finding says it was looked for there, instead of "I didn't find", a
+    // value in a part of a page nobody saw was "not checked", the review links an item's own page
+    // gives were taken first, and a named item's own page never came from a booking or review
+    // site nobody named.
     "2becbcbc5d228d86b03d3a0076be1dd66e633a97a90d8dffee490320effbe1f1", // v5
 ];
 /// How Octo finds and gives a route between places, for every reader and browser. A topic of the

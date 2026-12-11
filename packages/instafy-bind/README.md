@@ -218,14 +218,20 @@ comparison's check ends with one line for the reply, which the reply's first lin
 1 of 9 values: Location 1 of 3, What reviewers say 0 of 3, Price 0 of 3."), counted as the compare starter draws them:
 a value with its page, an estimate, or a price a check read, and on a page from what Octo knows every value, with "none
 checked". A value that is only words that say its page wasn't read ("Not read", "The page didn't answer in time",
-"Refused by robots.txt"), or such a note on a fact with no value, is a note: it counts as none, cites no page, and the
-starters draw it as a note with where to check, never "checked" or "seen"; a value with no source reads "<value>, not
-checked". A check that fails for something the page doesn't show (an item, a column past the fifth, files from outside
-its folder) gives one line for the person in plain words (with `--json`, `for_the_person`), which the runtime puts
-under a reply that changed the page; `--files-only` reads the files only, posting no card and never loading the page. On a page of options (the compare and ranked starters' `data.json`) it also exits 1 for a
-value that only says nothing (`"—"`, `"n/a"`: leave out `v` and say why in `note`), a value without the page and day
-it was read (`src`, `url`, `date`), a filter applied without `site.byFilter`, a comparison's column past its fifth (the compare starter draws five: the
-check names it, for its values to go in each item's Details or in place of a column), and a comparison of two or more options
+"Refused by robots.txt", the browser's words for any page that stopped it), or such a `note` on a fact with no value, is
+a note: it counts as none, cites no page, and the starters draw it as a note with where to check, never "checked" or
+"seen"; a value read on its page stays a value, whatever words it holds or its note says of another page. A value with
+no source reads "<value>, not checked". A page keeps the `site.js` it was made with, and one before 1.13 cites the page
+of such words, so the check names them there, to be left as `url` and `note`. A check that fails for something the
+page doesn't show gives one line for the person in plain words (with `--json`, `for_the_person`, as Markdown), which
+the runtime puts under a reply that changed the page (not yet under a Claude Code turn's): an item, a column past the
+fifth, values with no source that a page made before draws "Unknown", a row that says nowhere where it comes from, or a
+page that can't open since its HTML loads files from outside its folder. `--files-only` reads the files only, posting
+no card and never loading the page. On a page of options (the compare and ranked starters' `data.json`) it also exits
+1 for a value that only says nothing (`"—"`, `"n/a"`: leave out `v` and say why in `note`), a value without the page and day
+it was read (`src`, `url`, `date`), a filter applied without `site.byFilter`, a comparison's column past its fifth (the
+compare starter draws five: the check names it, for its values to go in each item's Details or in place of a
+column), and a comparison of two or more options
 with no `sort` entry by a column that reads as a number, while one reads as a number in every row (the line under its
 title names the option each `sort` entry puts first: the check names the columns that read as a number, for an entry
 with its `dir` for each amount the person compares by among them, never for a number in a name such as a chip's); and

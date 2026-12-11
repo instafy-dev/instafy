@@ -11663,21 +11663,18 @@ impl JobProcessor {
             }
             // A page it changed whose check fails: the check's own line for the person, under a
             // reply that says something to them.
-            let retry_failing_pages = if reply_says_something(&retry_outcome.summary) {
-                page_cards::check_changed_pages(
-                    &workspace_dir,
-                    read_only_workspace,
-                    retry_picture_files
-                        .as_deref()
-                        .unwrap_or(&retry_outcome.files),
-                    &[&output.events, &retry_output.events],
-                    &held_pages,
-                    cancel_signal.as_ref(),
-                )
-                .await
-            } else {
-                Vec::new()
-            };
+            let retry_failing_pages = page_cards::check_changed_pages(
+                &workspace_dir,
+                read_only_workspace,
+                !reply_says_something(&retry_outcome.summary),
+                retry_picture_files
+                    .as_deref()
+                    .unwrap_or(&retry_outcome.files),
+                &[&output.events, &retry_output.events],
+                &held_pages,
+                cancel_signal.as_ref(),
+            )
+            .await;
             // The page another chat made that it didn't change, a page it made that nobody can
             // open, and a page it changed whose check fails, each on a line of its own.
             held_pages.reply(&mut retry_outcome.summary, &retry_outcome.files);
@@ -11974,19 +11971,16 @@ impl JobProcessor {
         }
         // A page it changed whose check fails: the check's own line for the person, under a reply
         // that says something to them.
-        let failing_pages = if reply_says_something(&outcome.summary) {
-            page_cards::check_changed_pages(
-                &workspace_dir,
-                read_only_workspace,
-                picture_files.as_deref().unwrap_or(&outcome.files),
-                &[&output.events],
-                &held_pages,
-                cancel_signal.as_ref(),
-            )
-            .await
-        } else {
-            Vec::new()
-        };
+        let failing_pages = page_cards::check_changed_pages(
+            &workspace_dir,
+            read_only_workspace,
+            !reply_says_something(&outcome.summary),
+            picture_files.as_deref().unwrap_or(&outcome.files),
+            &[&output.events],
+            &held_pages,
+            cancel_signal.as_ref(),
+        )
+        .await;
         // The page another chat made that it didn't change, a page it made that nobody can open,
         // and a page it changed whose check fails, each on a line of its own.
         held_pages.reply(&mut outcome.summary, &outcome.files);

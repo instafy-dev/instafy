@@ -54,7 +54,7 @@ const BROWSER_RUN_FINDINGS_MAX_CHARS: usize = 6_000;
 /// what a finding says it doesn't confirm goes with its fact, as the hand-back says them
 /// (`browser_hand_back::stopped_finding`, `browser_hand_back::FINDING_LIMITS_LINE`). With
 /// `not_found` (a turn it quotes names what it didn't find), what it didn't find is read as data and
-/// written as a note that cites no page, as the hand-back reads it
+/// written as a note saying why, with no page, as the hand-back reads it
 /// (`browser_hand_back::NOT_FOUND_LINE`): quoted with its findings alone, a metro turn's "did not
 /// show a route" was printed on the page people share as what the planner returned (a local test,
 /// Nov 9).
@@ -2807,7 +2807,7 @@ mod tests {
         // gave.
         assert!(
             text.contains(
-                "Unless the person gave it, or a finding or a page you read this turn gives it, write such a value as a `\"note\"` alone"
+                "Unless the person gave it, or a finding or a page you read this turn gives it, write such a value as a page shows one nobody found"
             ),
             "{text}"
         );
