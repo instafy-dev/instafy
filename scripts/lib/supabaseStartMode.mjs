@@ -1,3 +1,6 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+
 // Supabase CLI v2.92.0 --exclude uses image basenames. Auth email needs
 // Postgres, GoTrue, Kong, Mailpit and PostgREST (status exposes API_URL through
 // PostgREST). Keep this fixed profile coupled to the serial image selection.
@@ -58,4 +61,40 @@ export function buildSupabaseStartArgs(
   if (mode === "browser-test") args.push("--exclude", BROWSER_TEST_EXCLUDED_CONTAINERS.join(","));
   if (ignoreHealthCheck) args.push("--ignore-health-check");
   return args;
+}
+
+// The host ports supabase/supabase/config.toml gives the stack's containers.
+export const SUPABASE_PORTS = "54320-54329";
+const RESERVED_PORTS = "net.ipv4.ip_local_reserved_ports";
+
+/**
+ * Keeps the stack's ports free on a GitHub-hosted Linux runner. Linux hands out
+ * 32768 to 60999 for outgoing connections, so one that an image pull still
+ * holds open can sit on Postgres's port, and the stack then fails to start with
+ * "address already in use", the retry a few seconds later too. Linux hands a
+ * reserved port to nobody who doesn't ask for it by number, as the containers
+ * do. Any other machine keeps its own network settings.
+ */
+export function reserveSupabasePorts({
+  platform = process.platform, env = process.env,
+  readFile = fs.readFileSync, run = spawnSync, warn = console.warn,
+} = {}) {
+  if (platform !== "linux" || env.GITHUB_ACTIONS !== "true" || env.RUNNER_ENVIRONMENT !== "github-hosted") {
+    return false;
+  }
+  let others = "";
+  try {
+    others = readFile(`/proc/sys/${RESERVED_PORTS.replaceAll(".", "/")}`, "utf8").trim();
+  } catch {
+    // Nothing to keep.
+  }
+  const ports = [others, SUPABASE_PORTS].filter(Boolean).join(",");
+  const result = run("sudo", ["-n", "sysctl", "-q", "-w", `${RESERVED_PORTS}=${ports}`], {
+    stdio: "ignore",
+    timeout: 10_000,
+  });
+  if (result.status !== 0) {
+    warn(`[supabase-stack] Could not reserve ports ${SUPABASE_PORTS}; an outgoing connection may hold one of them.`);
+  }
+  return result.status === 0;
 }
