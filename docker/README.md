@@ -21,6 +21,8 @@ This folder hosts files related to the **runtime container** that executes agent
    the controller by hand instead (`pnpm dev:controller`), export `USER_TOKEN_SECRET` and
    `CREDENTIAL_ENCRYPTION_KEY` first, or set `DEV_MODE=1` on a machine nobody else can reach: outside
    `DEV_MODE` it refuses to start without them, and `DEV_MODE` signs sessions with a published value.
+   Export `SELF_HOSTED_ORIGIN_NETWORKS=private` too, because the runtime below serves its files at a
+   local address and not through a tunnel.
 2. Configure an absolute protected env root, then copy the base env file:
    ```bash
    export INSTAFY_ENV_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/instafy/env"

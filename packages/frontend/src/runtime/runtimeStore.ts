@@ -94,6 +94,8 @@ export type RuntimeAction =
       derivedPresence: LocalWorkspacePresence | null;
       /** The project the summary belongs to. */
       projectId?: string | null;
+      /** Only the computer's folder is gone: the gateway serves without it. */
+      keepGateway?: boolean;
     }
   | {
       /**
@@ -676,6 +678,9 @@ export function runtimeReducer(
       };
     }
     case "applyOriginSummary": {
+      if (action.keepGateway && state.desktopOrigin?.mode === "hosted") {
+        return state;
+      }
       const nextOrigin = action.summary;
       let nextWorkspace = state.localWorkspace;
       if (nextOrigin && action.derivedPresence) {

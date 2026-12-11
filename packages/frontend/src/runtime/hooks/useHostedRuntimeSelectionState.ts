@@ -28,6 +28,7 @@ import {
   resolveSessionRuntimeEntry,
   resolveShouldPromptCloudFallback,
   resolveWaitingForPreferredRuntime,
+  type EffectiveRuntimeSource,
 } from "./hostedRuntimePolicySelectors";
 import { stopUnderManualHold } from "./manualStopDecisions";
 import type { EnsureHostedRuntimeOptions } from "./useHostedRuntimeEnsure";
@@ -62,7 +63,7 @@ export interface HostedRuntimeSelectionState {
   recommendedCloudRuntimeId: string | null;
   waitingForPreferredRuntime: boolean;
   effectiveRuntimeId: string | null;
-  effectiveRuntimeSource: "session" | "preference" | "auto";
+  effectiveRuntimeSource: EffectiveRuntimeSource;
   runtimeReady: boolean;
   readyRuntimeCount: number;
   hasLocalRuntime: boolean;
@@ -125,22 +126,28 @@ export function useHostedRuntimeSelectionState({
     () => resolveRecommendedCloudRuntime(readyRuntimeEntries),
     [readyRuntimeEntries],
   );
-  const waitingForPreferredRuntime = useMemo(
-    () =>
-      resolveWaitingForPreferredRuntime({
-        preferredRuntimeId: resolvedPreferredRuntimeId,
-        sessionRuntimeId,
-        preferredRuntimeEntry,
-      }),
-    [preferredRuntimeEntry, resolvedPreferredRuntimeId, sessionRuntimeId],
-  );
   const { effectiveRuntimeId, effectiveRuntimeSource } = useMemo(
     () =>
       resolveEffectiveRuntimeSelection({
         sessionRuntimeId,
+        sessionRuntimeEntry,
         preferredRuntimeId: resolvedPreferredRuntimeId,
+        preferredRuntimeEntry,
+        readyRuntimeEntries,
+        hostedRuntimeRefused: runtimeEnsureError !== null,
       }),
-    [resolvedPreferredRuntimeId, sessionRuntimeId],
+    [
+      preferredRuntimeEntry,
+      readyRuntimeEntries,
+      resolvedPreferredRuntimeId,
+      runtimeEnsureError,
+      sessionRuntimeEntry,
+      sessionRuntimeId,
+    ],
+  );
+  const waitingForPreferredRuntime = useMemo(
+    () => resolveWaitingForPreferredRuntime({ effectiveRuntimeSource, preferredRuntimeEntry }),
+    [effectiveRuntimeSource, preferredRuntimeEntry],
   );
   const runtimeReady = useMemo(
     () =>

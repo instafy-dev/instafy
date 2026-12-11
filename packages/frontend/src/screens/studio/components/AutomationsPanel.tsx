@@ -92,14 +92,16 @@ const WORKDAYS = ["mo", "tu", "we", "th", "fr"];
 // provider: dispatch.rs gives the run the controller's runtime preference, the
 // machine selected in Machines ("Use this machine"; the owner's own selection
 // comes first). The controller keeps that selection only in memory, so a
-// restart loses it, and clears it when its machine is removed or found
-// unavailable; without one the run is queued unpinned and the space's default
-// machine may be started for it. So the choice is "Default": not "Selected",
-// which a screen reader announces like the radio's own state and which
-// promised a pin that does not hold, nor "Like chat", since the Studio names a
-// machine for a chat message itself (a ready one when none is selected). The
-// choices stay one or two words: three to a row fit a 320px phone's editor,
-// about 72px a label.
+// restart loses it, and clears it when its machine is removed, is off and no
+// message can start it, or failed to start and left a lease that still reads
+// as a start. When the selected machine can't start, another one that is up
+// takes the run; without a selection the run is queued unpinned and the
+// space's default machine may be started for it. So the choice is "Default":
+// not "Selected", which a screen reader announces like the radio's own state
+// and which promised a pin that does not hold, nor "Like chat", since the
+// Studio names a machine for a chat message itself (a ready one when none is
+// selected). The choices stay one or two words: three to a row fit a 320px
+// phone's editor, about 72px a label.
 const MACHINE_LABELS: Record<
   ControllerAutomationRuntimeMode,
   { choice: string; row: string; ariaLabel?: string }

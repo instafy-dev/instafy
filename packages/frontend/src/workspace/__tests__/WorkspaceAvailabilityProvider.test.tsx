@@ -70,6 +70,19 @@ describe("shared workspace availability", () => {
     await render(); await act(async () => latest.reportFailure()); await act(async () => latest.retry());
     expect(latest.issue?.kind).toBe("connection"); expect(latest.recoveryVersion).toBe(0);
   });
+  it("keeps the sentence that came with the failure in place while it goes on checking", async () => {
+    const message = "This machine isn't using its tunnel.";
+    let resolve!: (value: { kind: string }) => void;
+    mocks.probe.mockResolvedValueOnce({ kind: "connection", message })
+      .mockReturnValue(new Promise((done) => { resolve = done; }));
+    await render(); await act(async () => latest.reportFailure());
+    const status = container.querySelector('[role="status"]');
+    expect(status?.textContent).toBe(message);
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(latest.checking).toBe(true); expect(status?.textContent).toBe(message);
+    await act(async () => resolve({ kind: "available" }));
+    expect(latest.issue).toBeNull();
+  });
   it("does not loop unauthorized requests", async () => {
     mocks.probe.mockResolvedValue({ kind: "access" });
     await render(); await act(async () => latest.reportFailure());

@@ -2,6 +2,7 @@ import { parseHostedRuntimeLimitError } from "../../../runtime/hostedRuntimeLimi
 import { runtimeEntryIsReady } from "../../../runtime/utils/runtimeEntry";
 import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
 import type { RunRecord } from "../../../types";
+import { isRecord } from "../../../utils/isRecord";
 
 const RECOVERABLE_RUNTIME_START_STATUSES = new Set([
   "requested",
@@ -28,17 +29,36 @@ function statusFromDetail(value: unknown): string | null {
   return normalizeStatus(match?.[1]);
 }
 
+/** Where a message runs when the hosted machine it asked for did not start. */
+export type RunsInstead = { kind: "computer"; ownerUserId: string | null } | { kind: "machine" };
+
+/**
+ * What the controller records of that in an alert (`RunsInstead` in
+ * runtime/picked_runtime.rs): on the sender's own computer, or on another
+ * machine of the space. Null while the message waits.
+ */
+export function readRunsInstead(details: Record<string, unknown> | null | undefined): RunsInstead | null {
+  const runsOn = details?.runsOn;
+  if (!isRecord(runsOn)) {
+    return null;
+  }
+  return normalizeStatus(runsOn.kind) === "computer"
+    ? { kind: "computer", ownerUserId: normalizeStatus(runsOn.ownerUserId) }
+    : { kind: "machine" };
+}
+
 /**
  * A reconnect the team's runtime limit refused. The start did not fail: every
  * cloud runtime the team's plan allows is in use, in another space or in this
  * one, and the request waits for one to stop. It used to read "Workspace
  * startup failed", beside a live line saying the machine was busy. The
  * controller now records the refusal's code; older records carry only the
- * text, which names the limit.
+ * text, which names the limit. A request that another machine runs waits for
+ * none.
  */
 export function isRuntimeLimitWaitAlert(details: Record<string, unknown> | null | undefined): boolean {
   const reconnect = details?.reconnect;
-  if (typeof reconnect !== "object" || reconnect === null || Array.isArray(reconnect)) {
+  if (typeof reconnect !== "object" || reconnect === null || Array.isArray(reconnect) || readRunsInstead(details)) {
     return false;
   }
   const record = reconnect as Record<string, unknown>;
@@ -129,9 +149,10 @@ export function runWaitsForHostedMachine(
 
 /**
  * Whether the machine of the chat's live turns is up. `runtimeReady` is about
- * the machine the viewer's messages go to, and turns that all wait for a hosted
- * one are on none yet. While another agent's turn is at work, the row says what
- * each of them does.
+ * the machine the viewer's messages go to, or another one that runs a turn in
+ * its place (turnRunsOnAnotherMachine), and turns that all wait for a hosted one
+ * are on none yet. While another agent's turn is at work, the row says what each
+ * of them does.
  */
 export function resolveTurnRuntimeReady(input: {
   runtimeReady: boolean;
@@ -150,9 +171,10 @@ export function resolveTurnRuntimeReady(input: {
  * start this page asked for, a queued run while no machine is ready, or a turn
  * on its way with no run yet while none is (its send starts one). Only then
  * does the turn read "Starting…"; on a running machine it reads "Thinking…".
+ * That the picked machine is not up says nothing of a turn: the pick stays
+ * after a start that was refused and after a Stop, and others do its work then.
  */
 export function resolveWorkspaceStarting(input: {
-  waitingForPreferredRuntime: boolean;
   hostedRuntimeEnsuring: boolean;
   /** The turn's machine is up (resolveTurnRuntimeReady). */
   runtimeReady: boolean;
@@ -161,7 +183,7 @@ export function resolveWorkspaceStarting(input: {
   /** A turn of the chat is on its way or running (the typing row shows). */
   turnPending: boolean;
 }): boolean {
-  if (input.waitingForPreferredRuntime || input.hostedRuntimeEnsuring) {
+  if (input.hostedRuntimeEnsuring) {
     return true;
   }
   if (input.runtimeReady) {

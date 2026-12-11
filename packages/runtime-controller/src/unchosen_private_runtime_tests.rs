@@ -8,6 +8,9 @@
 
 use super::*;
 
+#[path = "picked_runtime_tests.rs"]
+mod picked_runtime_tests;
+
 /// The agent on the owner's own key. `octo` is on Instafy AI.
 const OWN_AI: &str = "reviewer";
 

@@ -365,7 +365,7 @@ import {
   resolveTurnRuntimeReady,
   resolveWorkspaceStarting,
 } from "./runtimeAlertPresentation";
-import { resolveTurnRuntimeLimit, runIdsWaitingOnRuntimeLimit } from "./runtimeLimitWait";
+import { resolveTurnRuntimeLimit, runIdsWaitingOnRuntimeLimit, turnRunsOnAnotherMachine } from "./runtimeLimitWait";
 import {
   formatPromptContextModeLabel,
   isCurrentUserChatMessage,
@@ -1777,7 +1777,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     onRemoveAgentHandle,
     runs,
     runtimeOptionsById,
-    preferredRuntimeId,
     setChatSendQueue,
     showStatus,
     stickyMentionedAgentByConversationRef,
@@ -3359,7 +3358,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     if (!assistantTurnPending) {
       return null;
     }
-    if (waitingForPreferredRuntime || hostedRuntimeEnsuring) {
+    if (hostedRuntimeEnsuring) {
       return { phase: "waiting", label: null };
     }
 
@@ -3380,7 +3379,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }
 
     return null;
-  }, [activeConversationRun, assistantTurnPending, hostedRuntimeEnsuring, waitingForPreferredRuntime]);
+  }, [activeConversationRun, assistantTurnPending, hostedRuntimeEnsuring]);
 
   const typingIndicatorState = useMemo(() => {
     if (!assistantTurnPending) {
@@ -3556,15 +3555,22 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     status: run.status,
     displayName: typingLanes.agentByRunId.get(run.id)?.displayName ?? "Agent",
   }))), [activeConversationRuns, typingLanes]);
-  // With the viewer's own computer up, a turn on Instafy AI still waits for a
-  // hosted machine, so what the row says of the turn goes by that machine.
+  // What the row says of the turn goes by the turn's machine. With the viewer's
+  // own computer up, a turn on Instafy AI still waits for a hosted machine, and
+  // while the picked machine is off, another one that is up can have the turn.
   const turnRuntimeReady = resolveTurnRuntimeReady({
-    runtimeReady,
+    runtimeReady:
+      runtimeReady ||
+      turnRunsOnAnotherMachine({
+        activeRuns: activeConversationRuns,
+        messages,
+        runtimeStatuses,
+        viewerUserId: currentUserId,
+      }),
     activeRuns: activeConversationRuns,
     runtimeStatuses,
   });
   const workspaceStarting = resolveWorkspaceStarting({
-    waitingForPreferredRuntime,
     hostedRuntimeEnsuring,
     runtimeReady: turnRuntimeReady,
     activeRunStatus: activeConversationRun?.status ?? null,
@@ -3730,8 +3736,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         typingPhase: typingIndicatorState?.phase ?? null,
         runtimeControllerEnabled,
         // The machine the chat uses, not the turn's: with the viewer's own
-        // computer up the controller starts the hosted machine and no event
-        // tells the page, so this check is what reads the list again.
+        // computer up the controller starts the hosted machine itself, and a
+        // page that missed the event that says so reads the list again here.
         runtimeReady,
         waitingForPreferredRuntime,
         hostedRuntimeEnsuring,
