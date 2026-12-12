@@ -37,6 +37,50 @@ export function resolveInstafyAiMachine<Option extends AgentMachineOption>(
   return hosted.find((option) => option.state !== "offline") ?? hosted[0] ?? null;
 }
 
+type TurnMachineOption = AgentMachineOption & Pick<RuntimeMenuOption, "runsItsAgents">;
+
+/** A space's machines as the page knows them (useRuntimeMenu). */
+export interface AgentMachines<Option> {
+  currentRuntime: Option;
+  runtimeOptions: readonly Option[];
+  runtimeOptionsById: ReadonlyMap<string, Option>;
+}
+
+const UP_STATES = new Set(["ready", "online", "healthy"]);
+
+/**
+ * The machine an agent's turns run on, wherever the chat names it (the people
+ * list, the agent's card): its own machine (resolveOwnMachine), else the
+ * space's selected one, where "Auto" stands for the machine that is up, and
+ * for an agent on Instafy AI the hosted machine resolveInstafyAiMachine names.
+ * `pinned` is true for its own machine. No machine for an agent on Instafy AI
+ * in a space that has no hosted machine yet.
+ */
+export function resolveAgentTurnMachine<Option extends TurnMachineOption>(
+  runtimeId: string | null | undefined,
+  onInstafyAi: boolean,
+  machines: AgentMachines<Option>,
+): { machine: Option | null; pinned: boolean } {
+  const ownMachine = resolveOwnMachine(runtimeId, machines.runtimeOptionsById);
+  if (ownMachine) {
+    return { machine: ownMachine, pinned: true };
+  }
+  // "Auto" is a policy, not a machine: name the one that is up, and the
+  // policy only while none is.
+  const shared = machines.currentRuntime.isAuto
+    ? machines.runtimeOptions.find(
+        (candidate) =>
+          Boolean(candidate.id) &&
+          !candidate.isAuto &&
+          UP_STATES.has(String(candidate.state ?? "").toLowerCase()),
+      ) ?? machines.currentRuntime
+    : machines.currentRuntime;
+  return {
+    machine: onInstafyAi ? resolveInstafyAiMachine(shared, machines.runtimeOptions) : shared,
+    pinned: false,
+  };
+}
+
 /** What decides the AI of an agent with none of its own, from the controller's credential requirements. */
 export interface AgentDefaultAi {
   hasDefaultCredential: boolean;

@@ -5,7 +5,12 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 import type { RuntimeMenuOption } from "../../../../runtime/useRuntimeMenu";
-import { agentRunsOnInstafyAi, resolveInstafyAiMachine, resolveOwnMachine } from "../agentMachine";
+import {
+  agentRunsOnInstafyAi,
+  resolveAgentTurnMachine,
+  resolveInstafyAiMachine,
+  resolveOwnMachine,
+} from "../agentMachine";
 
 vi.mock("../../../../features/turnEngineRegistry", () => ({
   turnEngineAgentAiOf: (provider: string | null) => (provider === "claude-code" ? { engineId: provider } : null),
@@ -26,6 +31,56 @@ describe("resolveOwnMachine", () => {
     for (const runtimeId of ["off", "gone", "", null, undefined]) {
       expect(resolveOwnMachine(runtimeId, machines)).toBeNull();
     }
+  });
+});
+
+describe("resolveAgentTurnMachine", () => {
+  type Machine = Pick<RuntimeMenuOption, "id" | "isAuto" | "isPrivateSelfHosted" | "runsItsAgents" | "state">;
+  const machinesOf = (currentRuntime: Machine, runtimeOptions: Machine[]) => ({
+    currentRuntime,
+    runtimeOptions,
+    runtimeOptionsById: new Map(runtimeOptions.flatMap((machine) => (machine.id ? [[machine.id, machine] as const] : []))),
+  });
+  const computer: Machine = { id: "computer", state: "online", isPrivateSelfHosted: true };
+  const hosted: Machine = { id: "hosted", state: "online", isPrivateSelfHosted: false };
+  const starting: Machine = { id: "starting", state: "booting", isPrivateSelfHosted: false, runsItsAgents: true };
+  const off: Machine = { id: "off", state: "offline", isPrivateSelfHosted: false, runsItsAgents: false };
+
+  it("is the agent's own machine while that one runs its agents, on any AI, and else the space's", () => {
+    const machines = machinesOf(computer, [computer, hosted, starting, off]);
+    for (const onInstafyAi of [false, true]) {
+      expect(resolveAgentTurnMachine("starting", onInstafyAi, machines)).toEqual({ machine: starting, pinned: true });
+    }
+    expect(resolveAgentTurnMachine("off", false, machines)).toEqual({ machine: computer, pinned: false });
+    // Instafy AI does not run on a person's own computer.
+    expect(resolveAgentTurnMachine("off", true, machines)).toEqual({ machine: hosted, pinned: false });
+    expect(resolveAgentTurnMachine(null, true, machinesOf(computer, [computer]))).toEqual({ machine: null, pinned: false });
+  });
+
+  it("names the machine that is up for Auto, and Auto only while none is", () => {
+    const auto: Machine = { id: null, state: "online", isAuto: true };
+    expect(resolveAgentTurnMachine(null, false, machinesOf(auto, [off, hosted])).machine).toBe(hosted);
+    expect(resolveAgentTurnMachine(null, false, machinesOf(auto, [off])).machine).toBe(auto);
+    expect(resolveAgentTurnMachine(null, false, machinesOf(off, [off, hosted])).machine).toBe(off);
+  });
+
+  // MachinesPanel.test.tsx mounts the Machines page, and
+  // useChatAgentRoster.profiles.test.tsx the agent's card. ChatPanel cannot be
+  // mounted in jsdom (see chatPanelTurnEngineWiring.test.ts), so this reads
+  // its source.
+  it("places each agent in the chat's people list, and on its card, by the same machines and AI", () => {
+    const componentsDir = path.dirname(fileURLToPath(import.meta.url)) + "/..";
+    const chatPanel = fs.readFileSync(path.resolve(componentsDir, "ChatPanel.tsx"), "utf8");
+    expect(chatPanel).toContain(
+      "const { machine: option, pinned } = resolveAgentTurnMachine(runtimeId, onInstafyAi, runtimeMenu);",
+    );
+    expect(chatPanel).toMatch(
+      /: pinned\s*\? "dedicated"\s*: "shared";\s*return \{\s*id: option\.id \?\? "shared-runtime",/,
+    );
+    expect(chatPanel).toContain(
+      "resolveRuntime(profile.runtimeId ?? null, agentRunsOnInstafyAi(profile, agentDefaultAi) === true)",
+    );
+    expect(chatPanel).toMatch(/useAgentProfileCards\(\{[^}]*defaultAi: agentDefaultAi,\s*machines: runtimeMenu,/);
   });
 });
 
@@ -55,27 +110,6 @@ describe("resolveInstafyAiMachine", () => {
     expect(resolveInstafyAiMachine(computer, [computer, stoppedHosted, starting])).toBe(starting);
     expect(resolveInstafyAiMachine(computer, [computer, othersComputer, auto, stoppedHosted])).toBe(stoppedHosted);
     expect(resolveInstafyAiMachine(computer, [computer, othersComputer, auto])).toBeNull();
-  });
-
-  // MachinesPanel.test.tsx mounts the Machines page. ChatPanel cannot be
-  // mounted in jsdom (see chatPanelTurnEngineWiring.test.ts), so this reads
-  // its source.
-  it("places each agent in the chat's people list too", () => {
-    const componentsDir = path.dirname(fileURLToPath(import.meta.url)) + "/..";
-    const chatPanel = fs.readFileSync(path.resolve(componentsDir, "ChatPanel.tsx"), "utf8");
-    expect(chatPanel).toMatch(
-      /const ownMachine = resolveOwnMachine\(runtimeId, runtimeMenu\.runtimeOptionsById\);\s*let option: RuntimeMenuOption \| null = ownMachine \?\? runtimeMenu\.currentRuntime;/,
-    );
-    expect(chatPanel).toMatch(/if \(!ownMachine && option\?\.isAuto\) \{/);
-    expect(chatPanel).toMatch(
-      /if \(!ownMachine && onInstafyAi\) \{\s*option = resolveInstafyAiMachine\(option, runtimeMenu\.runtimeOptions\);\s*\}/,
-    );
-    expect(chatPanel).toMatch(
-      /: ownMachine\s*\? "dedicated"\s*: "shared";\s*return \{\s*id: option\.id \?\? "shared-runtime",/,
-    );
-    expect(chatPanel).toContain(
-      "resolveRuntime(profile.runtimeId ?? null, agentRunsOnInstafyAi(profile, defaultAi) === true)",
-    );
   });
 });
 

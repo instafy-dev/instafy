@@ -33,7 +33,13 @@ import {
   resolveObservedAgentIdentity,
 } from "./chatAssistantIdentity";
 import type { QueuedChatSendItem } from "./chatSendQueueStorage";
-import { resolveOwnMachine } from "./agentMachine";
+import {
+  type AgentDefaultAi,
+  type AgentMachines,
+  agentRunsOnInstafyAi,
+  resolveAgentTurnMachine,
+} from "./agentMachine";
+import type { RuntimeMenuOption } from "../../../runtime/useRuntimeMenu";
 import { formatRuntimeResourcesSummary } from "./chatRuntimeResources";
 import { isRecord } from "../../../utils/isRecord";
 
@@ -41,21 +47,20 @@ const { enabled: runtimeControllerEnabled } = controllerClient.core;
 const { list: listMyAgents } = controllerClient.agents;
 
 type ShowStatus = (message: string, intent: StatusIntent, durationMs?: number) => void;
-type RuntimeLike = { label: string; state: string; resources?: unknown | null };
-type RuntimeOptionLike = RuntimeLike & { runsItsAgents?: boolean };
+type CardMachine = Pick<
+  RuntimeMenuOption,
+  "id" | "isAuto" | "isPrivateSelfHosted" | "label" | "resources" | "runsItsAgents" | "state"
+>;
 
 export function useChatAgentRoster({
   activeConversationId,
   activeProjectId,
   agentHandles,
   assistantEnabled,
-  currentRuntime,
   currentUserId,
   extraAgentHandles,
-  onOpenAgentProfileSettings,
   onRemoveAgentHandle,
   runs,
-  runtimeOptionsById,
   setChatSendQueue,
   showStatus,
   stickyMentionedAgentByConversationRef,
@@ -64,13 +69,10 @@ export function useChatAgentRoster({
   activeProjectId: string | null;
   agentHandles: string[];
   assistantEnabled: boolean;
-  currentRuntime: RuntimeLike;
   currentUserId: string | null;
   extraAgentHandles: string[];
-  onOpenAgentProfileSettings: (handle: string) => void;
   onRemoveAgentHandle: (conversationId: string, handle: string) => void;
   runs: Record<string, RunRecord> | null | undefined;
-  runtimeOptionsById: Map<string, RuntimeOptionLike>;
   setChatSendQueue: Dispatch<SetStateAction<QueuedChatSendItem[]>>;
   showStatus: ShowStatus;
   stickyMentionedAgentByConversationRef: MutableRefObject<Map<string, string>>;
@@ -249,6 +251,43 @@ export function useChatAgentRoster({
     stickyMentionedAgentByConversationRef,
   ]);
 
+  return {
+    agentByHandle,
+    availableAgents,
+    mentionableAgentHandles,
+    primaryAgentHandleForPopover,
+    refreshAvailableAgents,
+    runAgentHandleByRunId,
+    runAgentIdentityByRunId,
+  };
+}
+
+/**
+ * An agent's profile card, and the avatar that opens it. Apart from
+ * useChatAgentRoster because the card names the machine the agent's turns run
+ * on, which for an agent with no AI of its own the person's default AI decides
+ * (`defaultAi`), and the chat reads that only after the roster: its AI check
+ * refreshes the roster's agents.
+ */
+export function useAgentProfileCards({
+  activeProjectId,
+  agentByHandle,
+  availableAgents,
+  defaultAi,
+  machines: { currentRuntime, runtimeOptions, runtimeOptionsById },
+  onOpenAgentProfileSettings,
+  primaryAgentHandleForPopover,
+  runAgentIdentityByRunId,
+}: {
+  activeProjectId: string | null;
+  agentByHandle: Map<string, ControllerAgentProfile>;
+  availableAgents: ControllerAgentProfile[];
+  defaultAi: AgentDefaultAi | null;
+  machines: AgentMachines<CardMachine>;
+  onOpenAgentProfileSettings: (handle: string) => void;
+  primaryAgentHandleForPopover: string | null;
+  runAgentIdentityByRunId: Map<string, AssistantAgentIdentity>;
+}) {
   // Handles belong to an owner, so only an exact observed ID can match an
   // editable profile in the current user's roster.
   const resolveAgentProfileCardProps = useCallback(
@@ -263,7 +302,15 @@ export function useChatAgentRoster({
       const displayName =
         getBuiltInAssistantDisplayName(agentHandle) ??
         (agent?.displayName?.trim() ? agent.displayName.trim() : `@${agentHandle}`);
-      const ownMachine = resolveOwnMachine(agent?.runtimeId, runtimeOptionsById);
+      // The machine the people list names for it, with that machine's own
+      // load: one that is starting has none yet.
+      const { machine, pinned } = agent
+        ? resolveAgentTurnMachine(agent.runtimeId, agentRunsOnInstafyAi(agent, defaultAi) === true, {
+            currentRuntime,
+            runtimeOptions,
+            runtimeOptionsById,
+          })
+        : { machine: null, pinned: false };
       return {
         projectId: activeProjectId,
         agentHandle,
@@ -271,23 +318,20 @@ export function useChatAgentRoster({
         canEditProfile: Boolean(agent),
         agentAvatarSeed,
         displayName,
-        pinnedRuntimeId: ownMachine ? agent?.runtimeId ?? null : null,
-        runtimeLabel: agent ? ownMachine?.label ?? currentRuntime.label : "Unknown",
-        runtimeState: agent ? ownMachine?.state ?? currentRuntime.state : "unknown",
-        resourcesSummary: agent
-          ? formatRuntimeResourcesSummary(ownMachine?.resources ?? null) ??
-            formatRuntimeResourcesSummary(currentRuntime.resources ?? null)
-          : null,
+        pinnedRuntimeId: pinned ? agent?.runtimeId ?? null : null,
+        runtimeLabel: agent ? machine?.label ?? "Instafy Cloud" : "Unknown",
+        runtimeState: agent ? machine?.state ?? "unknown" : "unknown",
+        resourcesSummary: formatRuntimeResourcesSummary(machine?.resources ?? null),
         onOpenSettings: agent ? onOpenAgentProfileSettings : undefined,
       };
     },
     [
       activeProjectId,
       availableAgents,
-      currentRuntime.label,
-      currentRuntime.resources,
-      currentRuntime.state,
+      currentRuntime,
+      defaultAi,
       onOpenAgentProfileSettings,
+      runtimeOptions,
       runtimeOptionsById,
     ],
   );
@@ -332,15 +376,5 @@ export function useChatAgentRoster({
     ],
   );
 
-  return {
-    agentByHandle,
-    availableAgents,
-    mentionableAgentHandles,
-    primaryAgentHandleForPopover,
-    refreshAvailableAgents,
-    renderAssistantAvatar,
-    resolveAgentProfileCardProps,
-    runAgentHandleByRunId,
-    runAgentIdentityByRunId,
-  };
+  return { renderAssistantAvatar, resolveAgentProfileCardProps };
 }
