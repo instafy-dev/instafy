@@ -572,8 +572,12 @@ above. The pin stays, so the machine gets the agent's turns again once it is bac
 - Each machine in the status answer says whether its agents run there (`runsItsAgents`), and the
   Studio goes by that: Machines lists a pinned agent under the machine that runs its turns, with the
   reason in the chip's title, and the chat's people list and the agent's card name that machine. For
-  an agent on Instafy AI while a person's own computer is selected, that is the space's hosted
-  machine. The card shows the load of the machine it names, so none while that one starts.
+  an agent on Instafy AI while a person's own computer is selected because it connected, that is the
+  space's hosted machine. When the person picked their computer in Machines, such a turn is refused
+  while that computer is up ([Credits and Billing](Credits-Billing.md#credits-only-managed-ai)); the
+  status answer does not say who picked a machine, so the Studio names the hosted machine then too.
+  The card shows the last load the machine it names reported while that machine is online or idle,
+  and none while it is off or starts.
 - A Claude Code agent's turns go by their own rule, whatever it is pinned to
   ([Local-engine turns](Local-Engine-Turns.md)).
 
