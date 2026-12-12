@@ -68,10 +68,7 @@ describe("a failure at a plan's limit with a next sign-in", () => {
     expect(nextSignInForViewer(stamped, { owner: VIEWER, signIns: viewerSignInsSnapshot() })).toEqual({
       sentence: "Work ChatGPT reached its plan's limit, so this turn stopped. Reviewer's next turns use Personal.",
     });
-    // An owner the chat cannot tell: only the viewer's own ids name anything.
-    expect(nextSignInForViewer(stamped, { owner: null, signIns: viewerSignInsSnapshot() })?.sentence).toContain(
-      "Work ChatGPT reached",
-    );
+    expect(nextSignInForViewer(stamped, { owner: null, signIns: viewerSignInsSnapshot() })).toBeNull();
   });
 
   it("names nothing for anyone else, or for a sign-in that is not the viewer's", () => {

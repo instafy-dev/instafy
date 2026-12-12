@@ -57,7 +57,7 @@ function normalizeText(value: string | null | undefined): string {
 function chatWords(message: ChatMessage, reader: ChatCopyReader | undefined): string {
   if (message.role === "assistant" && (normalizeMessageType(message) === "error" || hasFailedRunMetadata(message.metadata))) {
     const failure = resolveRunFailurePresentation({ metadata: message.metadata, content: message.content, assumeFailed: true });
-    const owner = failure?.turnEngine || failure?.nextSignIn ? reader?.turnEngineOwnerOf?.(message) ?? null : null;
+    const owner = failure ? reader?.turnEngineOwnerOf?.(message) ?? null : null;
     // A turn that stopped at its sign-in's plan's limit names the agent's next
     // sign-in for its owner alone, as its card does (11.20).
     const nextSignIn = failure?.nextSignIn
@@ -65,7 +65,8 @@ function chatWords(message: ChatMessage, reader: ChatCopyReader | undefined): st
       : null;
     const sentence = failure
       ? normalizeText(nextSignIn?.sentence ?? runFailureSentenceForViewer(failure, {
-        owner: failure.turnEngine ? owner : null,
+        owner,
+        managed: message.metadata?.aiAccessMode === "managed",
         runtime: runtimeEntryOfTurn(message, reader?.runtimeStatuses),
       }))
       : "";

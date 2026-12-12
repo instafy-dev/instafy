@@ -134,9 +134,10 @@ describe("a failure at a plan's limit, with backups", () => {
     expect(retry()).toBeNull();
   });
 
-  it("names no sign-in to anyone else, who reads it as before", async () => {
+  it("keeps account guidance, plan limits and reset times private", async () => {
     await render(failure({ aiSignInNext: { credentialId: PERSONAL } }), TEAMMATE);
-    expect(sentence()).toContain("has reached its usage limit, so this turn stopped.");
+    expect(sentence()).toContain("The sender can check their connection.");
+    expect(container.textContent).not.toMatch(/usage limit|2026|Manage AI|Details/);
     expect(sentence()).not.toContain("Work ChatGPT");
     expect(sentence()).not.toContain("Personal");
     expect(retry()).toBeNull();
@@ -145,7 +146,8 @@ describe("a failure at a plan's limit, with backups", () => {
       failure({ aiSignIn: { credentialId: "8d0c4f5e-1a2b-4c3d-8e9f-0a1b2c3d4e99" }, aiSignInNext: { credentialId: PERSONAL } }),
       null,
     );
-    expect(sentence()).toContain("has reached its usage limit, so this turn stopped.");
+    expect(sentence()).toContain("The sender can check their connection.");
+    expect(container.textContent).not.toMatch(/usage limit|2026|Manage AI|Details/);
     expect(sentence()).not.toContain("reached its plan's limit");
     expect(retry()).toBeNull();
   });
@@ -171,6 +173,7 @@ describe("a failure at a plan's limit, with backups", () => {
     expect(sentence()).toBe(
       "Your Claude plan's usage limit was reached, so this turn stopped. Send your message again after it resets.",
     );
+    expect(retry()).toBeNull();
   });
 
   it("carries the same sentence into a copy of the chat, for its owner alone", () => {

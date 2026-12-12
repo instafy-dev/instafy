@@ -148,7 +148,8 @@ function engineItem(entry: AgentBackupEngineSignIns, signIn: TurnEngineSignIn): 
     return null;
   }
   const ref = turnEngineSignIn(refKey, signIn.id);
-  return { key: signInKey(ref), signIn: ref, label: signIn.label, description: entry.engine.agentAi?.label ?? null };
+  const engineLabel = entry.engine.agentAi?.label;
+  return { key: signInKey(ref), signIn: ref, label: signIn.label, description: engineLabel === signIn.label ? null : engineLabel ?? null };
 }
 
 /**

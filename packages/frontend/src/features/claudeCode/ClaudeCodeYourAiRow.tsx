@@ -141,7 +141,7 @@ function writeFirstUseNoteRead(): void {
  * While Desktop replaces the runtime after a change (`settling`), a runtime
  * not yet listed, or listed without what it reports, is still being checked.
  */
-function readinessSentence(readings: Readings, settling: boolean): string {
+function readinessSentence(readings: Readings, settling: boolean, now: number): string {
   if (!readings.runtimeListed) {
     return settling ? COPY.checking : COPY.notRunning;
   }
@@ -149,10 +149,23 @@ function readinessSentence(readings: Readings, settling: boolean): string {
   if (!capability) {
     return settling ? COPY.checking : COPY.notReadyYet;
   }
-  if (capability.ready) {
-    return COPY.ready;
+  if (!capability.ready) {
+    return capability.reason ? COPY.notReady[capability.reason] : COPY.notReadyYet;
   }
-  return capability.reason ? COPY.notReady[capability.reason] : COPY.notReadyYet;
+  // A working program can still have no usable login. Keep the specific
+  // remedy visible for one login and put per-login detail under Manage.
+  const logins = readings.desktop.logins;
+  if (logins.length === 0) {
+    return COPY.noLogins;
+  }
+  if (logins.length === 1 && logins[0]) {
+    return loginReadinessSentence(logins[0], readings, settling, now, "summary") ?? COPY.notReadyYet;
+  }
+  const ready = logins.filter((login) => {
+    const attested = claudeCodeRuntimeLogin(capability, login.id);
+    return !login.problem && attested?.ready && attested.signedIn !== false;
+  });
+  return COPY.loginsReady(ready.length, logins.length);
 }
 
 /**
@@ -166,6 +179,7 @@ function loginReadinessSentence(
   readings: Readings,
   settling: boolean,
   now: number,
+  display: "summary" | "detail" = "detail",
 ): string | null {
   if (here.problem) {
     return LOGINS.folderUnusable;
@@ -182,9 +196,10 @@ function loginReadinessSentence(
     // A sign-out never makes a login not ready (3.2): its turn would fail as
     // not signed in, so the row says so first.
     if (attested.signedIn === false) {
-      return here.folder ? LOGINS.notSignedIn : LOGINS.notSignedInUsualFolder;
+      if (!here.folder) return LOGINS.notSignedInUsualFolder;
+      return display === "summary" ? COPY.signInFolder : LOGINS.notSignedIn;
     }
-    return LOGINS.ready;
+    return display === "summary" ? COPY.ready : LOGINS.ready;
   }
   if (attested.reason === "plan_limit") {
     const resetsAt = attested.resetsAt ? Date.parse(attested.resetsAt) : Number.NaN;
@@ -207,7 +222,7 @@ function planSignInHere(readings: Readings): boolean {
   const attested = readings.desktop.logins
     .map((login) => claudeCodeRuntimeLogin(readings.capability, login.id))
     .filter((login) => login !== null);
-  return attested.length > 0 && attested.every((login) => login.planSignIn);
+  return attested.length > 0 && attested.every((login) => login.planSignIn && login.signedIn !== false);
 }
 
 /** The person's logins in the controller's order, oldest first, then any this computer still has that they deleted. */
@@ -678,12 +693,10 @@ export function ClaudeCodeYourAiRow({ fetchRuntimeStatus, resolveControllerUrl }
   // describes the shell, and its step is done: the candidate says what is left.
   const problem = candidate?.renewsInUse ? null : inUseProblemSentence(desktop);
   const planSignIn = planSignInHere(readings);
-  // The note asks for a sign-in. A Claude plan sign-in, the one kind this
-  // computer's runtime reports (2.10), shows Claude Code is signed in, so the
-  // note is left out while every login here reports one, and while the row
-  // checks a new runtime, which may report one. Other sign-ins still see it
-  // until it is read.
-  const showFirstUseNote = desktop.consented && !firstUseNoteRead && !planSignIn && !settling;
+  // The active login's status already gives the exact next step after
+  // sign-out. A non-plan login can also be signed in.
+  const showFirstUseNote = desktop.consented && !firstUseNoteRead && !planSignIn && !settling &&
+    !problem && !readings.capability;
   const rows = loginRows(logins, desktop.logins);
   const personHasLogins = (logins?.length ?? 0) > 0;
   const atLoginLimit = (logins?.length ?? 0) >= MAX_LOGINS;
@@ -942,7 +955,6 @@ export function ClaudeCodeYourAiRow({ fetchRuntimeStatus, resolveControllerUrl }
         density="rich"
         className="items-start"
         startClassName="pt-0.5"
-        subtitleClassName="!whitespace-normal break-all"
         start={
           <span
             className="flex h-9 w-9 items-center justify-center rounded-full bg-white/90 text-slate-900 ring-1 ring-black/5 dark:bg-slate-950/40 dark:text-slate-50 dark:ring-white/10"
@@ -952,9 +964,6 @@ export function ClaudeCodeYourAiRow({ fetchRuntimeStatus, resolveControllerUrl }
           </span>
         }
         title={COPY.title}
-        subtitle={
-          <span data-testid="credentials-claude-code-path">{path ? `${COPY.foundAt} ${path}` : COPY.notFound}</span>
-        }
         detail={
           <div className="space-y-1.5">
             <Text as="div" variant="caption" tone="muted" data-testid="credentials-claude-code-sign-in">
@@ -963,17 +972,12 @@ export function ClaudeCodeYourAiRow({ fetchRuntimeStatus, resolveControllerUrl }
             <Text as="div" variant="caption" tone="muted" data-testid="credentials-claude-code-status" role="status">
               {problem ??
                 (desktop.consented
-                  ? readinessSentence(readings, settling)
+                  ? readinessSentence(readings, settling, now)
                   : // Use Claude Code on this computer consents to a program found: before one is, it can't be chosen.
                     desktop.found
                     ? COPY.off
                     : COPY.offNotFound)}
             </Text>
-            {desktop.consented && !problem ? (
-              <Text as="div" variant="caption" tone="muted">
-                {COPY.on}
-              </Text>
-            ) : null}
             {candidate ? (
               <div data-testid="credentials-claude-code-candidate" className="space-y-0.5">
                 {candidate.path ? (
@@ -1029,65 +1033,69 @@ export function ClaudeCodeYourAiRow({ fetchRuntimeStatus, resolveControllerUrl }
                   ),
                 })
               : null}
-            <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              {desktop.consented
-                ? actionButton("disable", COPY.disable, { variant: "secondary" })
-                : // Desktop's consent dialog names the program it found or was shown.
-                  enableForm
-                  ? null
-                  : actionButton("enable", COPY.enable, { variant: "secondary", unavailable: !desktop.found })}
-              {/* While it is on, another copy Find or Locate turned up, or new
-                  login-shell settings Find read for the copy in use, are used
-                  only once the person confirms them in Desktop's consent dialog. */}
-              {desktop.consented && candidate?.usable ? actionButton("enable", COPY.enable, { variant: "secondary" }) : null}
-              {actionButton("detect", COPY.find)}
-              {actionButton("locate", COPY.locate)}
-            </div>
-            {showLogins ? (
-              <div className="space-y-1 pt-2" data-testid="credentials-claude-code-logins">
-                <Text as="div" variant="captionStrong" tone="secondary">
-                  {LOGINS.title}
-                </Text>
-                {loginsFailed && !logins ? (
-                  <Text as="div" variant="caption" tone="danger" data-testid="credentials-claude-code-logins-error">
-                    {LOGINS.errors.listFailed}
-                  </Text>
-                ) : null}
-                {rows.length > 0 ? <ul className="min-w-0">{rows.map(loginItem)}</ul> : null}
-                {/* Another login needs Claude Code on here: the first one turns it on. */}
-                {desktop.consented && logins ? (
-                  addForm ? (
-                    smallForm({
-                      testId: "credentials-claude-code-login-add-form",
-                      key: "add",
-                      canSubmit: addForm.name.trim().length > 0,
-                      submit: () => addLogin(addForm.name, addForm.folder),
-                      submitLabel: LOGINS.addSubmit,
-                      children: (
-                        <>
-                          {nameField("credentials-claude-code-login-add-name", addForm.name, (name) =>
-                            setForm({ ...addForm, name }),
-                          )}
-                          {folderChoice("credentials-claude-code-login-add-folder", addForm.folder, (folder) =>
-                            setForm({ ...addForm, folder }),
-                          )}
-                        </>
-                      ),
-                    })
-                  ) : atLoginLimit ? (
-                    <Text as="div" variant="caption" tone="muted" data-testid="credentials-claude-code-login-limit">
-                      {LOGINS.atLimit}
-                    </Text>
-                  ) : (
-                    <div className="pt-1">
-                      {loginButton("add", "credentials-claude-code-login-add", LOGINS.add, () =>
-                        setForm({ kind: "add", name: "", folder: defaultFolder }),
-                      )}
-                    </div>
-                  )
-                ) : null}
+            {/* Only the explicit consent action can turn Claude Code on or
+                adopt a different program that Find or Locate turned up. */}
+            {desktop.consented
+              ? candidate?.usable ? actionButton("enable", COPY.enable, { variant: "secondary" }) : null
+              : !enableForm ? actionButton("enable", COPY.enable, { variant: "secondary", unavailable: !desktop.found }) : null}
+            <details className="space-y-1.5" data-testid="credentials-claude-code-manage">
+              <summary className="w-fit cursor-pointer rounded-lg py-1 text-xs font-medium">
+                {COPY.manage}
+              </summary>
+              <Text as="div" variant="caption" tone="muted" className="break-all" data-testid="credentials-claude-code-path">
+                {path ? `${COPY.foundAt} ${path}` : COPY.notFound}
+              </Text>
+              <div className="flex flex-wrap items-center gap-2">
+                {actionButton("detect", COPY.find)}
+                {actionButton("locate", COPY.locate)}
+                {desktop.consented ? actionButton("disable", COPY.disable) : null}
               </div>
-            ) : null}
+              {showLogins ? (
+                <div className="space-y-1 pt-2" data-testid="credentials-claude-code-logins">
+                  <Text as="div" variant="captionStrong" tone="secondary">
+                    {LOGINS.title}
+                  </Text>
+                  {loginsFailed && !logins ? (
+                    <Text as="div" variant="caption" tone="danger" data-testid="credentials-claude-code-logins-error">
+                      {LOGINS.errors.listFailed}
+                    </Text>
+                  ) : null}
+                  {rows.length > 0 ? <ul className="min-w-0">{rows.map(loginItem)}</ul> : null}
+                  {/* Another login needs Claude Code on here: the first one turns it on. */}
+                  {desktop.consented && logins ? (
+                    addForm ? (
+                      smallForm({
+                        testId: "credentials-claude-code-login-add-form",
+                        key: "add",
+                        canSubmit: addForm.name.trim().length > 0,
+                        submit: () => addLogin(addForm.name, addForm.folder),
+                        submitLabel: LOGINS.addSubmit,
+                        children: (
+                          <>
+                            {nameField("credentials-claude-code-login-add-name", addForm.name, (name) =>
+                              setForm({ ...addForm, name }),
+                            )}
+                            {folderChoice("credentials-claude-code-login-add-folder", addForm.folder, (folder) =>
+                              setForm({ ...addForm, folder }),
+                            )}
+                          </>
+                        ),
+                      })
+                    ) : atLoginLimit ? (
+                      <Text as="div" variant="caption" tone="muted" data-testid="credentials-claude-code-login-limit">
+                        {LOGINS.atLimit}
+                      </Text>
+                    ) : (
+                      <div className="pt-1">
+                        {loginButton("add", "credentials-claude-code-login-add", LOGINS.add, () =>
+                          setForm({ kind: "add", name: "", folder: defaultFolder }),
+                        )}
+                      </div>
+                    )
+                  ) : null}
+                </div>
+              ) : null}
+            </details>
           </div>
         }
       />

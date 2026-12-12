@@ -85,13 +85,13 @@ function computer(logins: Record<string, ControllerRuntimeClaudeCodeLogin>, runt
 // docs/Local-Engine-Turns.md 5.5, one row per code.
 const EXPECTED: Record<ClaudeCodeFailureCode, string> = {
   not_signed_in:
-    "Claude Code isn't signed in on this computer. Open a terminal, run claude and sign in, then send your message again.",
+    "Claude Code isn't signed in on the computer running this space. Open a terminal there, run claude and sign in, then send your message again.",
   plan_limit:
     "Your Claude plan's usage limit was reached, so this turn stopped. Send your message again after it resets.",
   subscription_unusable:
     "Claude Code can't use your Claude subscription, usually because a payment is past due. Pay or renew at claude.ai/settings/billing, or give this agent another Claude Code login in Your AI, then send your message again.",
   binary_missing:
-    "Instafy Desktop can't find Claude Code on this computer. Set it up again in Your AI, then send your message again.",
+    "Instafy Desktop can't find Claude Code on the computer running this space. Set it up again in Your AI, then send your message again.",
   // The runtime gives this one code for the copy and for a login-shell
   // setting Desktop granted with it (D26), so the sentence names both.
   binary_unsafe:

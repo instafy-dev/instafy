@@ -37,6 +37,11 @@ export type RunFailureKind =
   | "needs_ai"
   | "provider_rate_limited"
   | "provider_usage_limit"
+  | "persistent_request_limit"
+  | "persistent_unavailable"
+  | "persistent_job_ended"
+  | "persistent_not_allowed"
+  | "dependency_failed"
   | "response_incomplete"
   | "browser_page_missing"
   | "interrupted_run_expired"
@@ -50,6 +55,8 @@ export type RunFailurePresentation = {
   rawText: string;
   /** The failure block offers "Manage AI": the person's own AI connection can fix it. */
   manageAi?: boolean;
+  /** Resending to this sign-in cannot work until its plan resets. */
+  planLimit?: boolean;
   /**
    * A failed turn of a turn engine (kind `turn_engine`): its engine words it,
    * by viewer (docs/Local-Engine-Turns.md 5.5). `friendlyText` is the
@@ -349,6 +356,11 @@ const RUN_FAILURE_FRIENDLY_TEXT: Record<Exclude<RunFailureKind, "turn_engine">, 
   // marked Not saved (extractUnsavedReasonFromMetadata). Used when the
   // failure names no agent; see notSavedFriendlyText.
   changes_not_saved: "Octo made the changes but couldn't save them.",
+  persistent_request_limit: "This Persistent turn used all 50 model requests. Start a new message to continue.",
+  persistent_unavailable: "Instafy couldn't confirm that this Persistent turn could continue. Start a new message in a moment.",
+  persistent_job_ended: "This Persistent turn ended. Start a new message to continue.",
+  persistent_not_allowed: "Persistent needs a personal OpenAI connection with GPT-6.3 Astra. Check the agent's AI settings or choose another reasoning level.",
+  dependency_failed: "This step was skipped because an earlier step failed or stopped.",
   missing_verification: "The turn ended before it could check its work.",
   needs_ai:
     "No AI is connected for this turn. Connect AI, then try again.",
@@ -485,6 +497,7 @@ function turnEngineFailurePresentation(
     });
   return {
     kind: "turn_engine",
+    ...(presentation.isPlanLimit?.(metadata) ? { planLimit: true } : {}),
     friendlyText: authorText(null),
     rawText,
     turnEngine: {
@@ -496,16 +509,17 @@ function turnEngineFailurePresentation(
 }
 
 /**
- * The status entry of the runtime that ran a turn, as the turn's final
- * message names it (`runtimePreference`, which the controller copies from
- * the job), when the viewer has that entry.
+ * The computer which actually took the lease, when visible to the viewer.
+ * Older messages may only carry the job's runtime preference.
  */
 export function runtimeEntryOfTurn(
   message: Pick<ChatMessage, "metadata">,
   runtimeStatuses: readonly ControllerRuntimeStatusEntry[] | null | undefined,
 ): ControllerRuntimeStatusEntry | null {
-  const preference = isRecord(message.metadata) ? message.metadata["runtimePreference"] : null;
-  const runtimeId = isRecord(preference) ? preference["runtimeId"] : null;
+  const lease = message.metadata?.leaseMetrics;
+  const preference = message.metadata?.runtimePreference;
+  const runtimeId = (isRecord(lease) ? lease["leasedByRuntimeId"] : null)
+    ?? (isRecord(preference) ? preference["runtimeId"] : null);
   if (typeof runtimeId !== "string" || !runtimeId.trim() || !runtimeStatuses) {
     return null;
   }
@@ -518,20 +532,60 @@ export function runtimeEntryOfTurn(
  * the person whose turn it was, with what the runtime that ran it says, and
  * for everyone else only that it couldn't finish on that person's computer,
  * also when the chat cannot tell whose turn it was
- * (docs/Local-Engine-Turns.md 5.5). Any other failure reads the same for
- * everyone.
+ * (docs/Local-Engine-Turns.md 5.5). Account guidance and raw failure text
+ * also belong only to the sender, including in a copy of the chat.
  */
 export function runFailureSentenceForViewer(
   presentation: RunFailurePresentation,
-  viewer: { owner: TurnEngineTurnOwner | null; runtime: ControllerRuntimeStatusEntry | null },
+  viewer: { owner: TurnEngineTurnOwner | null; runtime: ControllerRuntimeStatusEntry | null; managed?: boolean },
 ): string {
   const turnEngine = presentation.turnEngine;
-  if (!turnEngine) {
-    return presentation.friendlyText;
+  if (turnEngine) {
+    return viewer.owner?.isViewer === true
+      ? turnEngine.authorText(viewer.runtime)
+      : turnEngine.teammateText(viewer.owner?.name ?? null);
   }
-  return viewer.owner?.isViewer === true
-    ? turnEngine.authorText(viewer.runtime)
-    : turnEngine.teammateText(viewer.owner?.name ?? null);
+  if (viewer.owner?.isViewer !== true) {
+    if (viewer.managed && (presentation.kind === "provider_usage_limit" || presentation.kind === "ai_unavailable")) {
+      return presentation.friendlyText;
+    }
+    if (presentation.manageAi || presentation.kind === "needs_ai" ||
+        presentation.kind === "provider_usage_limit" || presentation.kind === "ai_unavailable") {
+      return "The AI for this turn couldn't answer. The sender can check their connection.";
+    }
+    if (presentation.kind === "generic") {
+      // Older handbacks posted just this public service status, without an
+      // access-mode tag. Never forward arbitrary unclassified text.
+      return presentation.friendlyText === RUN_FAILURE_FRIENDLY_TEXT.ai_unavailable
+        ? RUN_FAILURE_FRIENDLY_TEXT.ai_unavailable
+        : RUN_FAILURE_FRIENDLY_TEXT.generic;
+    }
+  }
+  return presentation.friendlyText;
+}
+
+/** Whether the same instruction can run again from the failure card. */
+export function runFailureRecovery(
+  failure: RunFailurePresentation,
+  message: ChatMessage,
+): "retry" | "draft" | "wait" {
+  switch (failure.kind) {
+    case "persistent_job_ended":
+    case "persistent_unavailable":
+    case "persistent_request_limit":
+    case "dependency_failed":
+      return "draft";
+    case "changes_not_saved":
+      // A file card can save its current paths without repeating the work.
+      return message.files?.length || message.unsavedReason ? "wait" : "retry";
+    case "persistent_not_allowed":
+    case "needs_ai":
+      return "wait";
+    default:
+      return (failure.kind === "provider_usage_limit" || failure.planLimit) && !failure.nextSignIn
+        ? "wait"
+        : "retry";
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -607,7 +661,7 @@ function withCreditsUsed(
  * plan's limit, so this turn stopped. {Agent}'s next turns use {next
  * sign-in}.", with Try again, since a resend goes there. Null for anyone
  * else: both sign-ins must be the viewer's own (`signIns`), and the chat must
- * not know the turn to be someone else's (`owner`). `sentence` is null when a
+ * know the turn to be theirs (`owner`). `sentence` is null when a
  * name would not read plainly in a failure (docs/Chat-Activity.md), and the
  * failure's own sentence shows instead, still with Try again.
  */
@@ -616,7 +670,7 @@ export function nextSignInForViewer(
   viewer: { owner: TurnEngineTurnOwner | null; signIns: ViewerSignIns | null },
 ): { sentence: string | null } | null {
   const nextSignIn = presentation.nextSignIn;
-  if (!nextSignIn || !viewer.signIns || viewer.owner?.isViewer === false) {
+  if (!nextSignIn || !viewer.signIns || viewer.owner?.isViewer !== true) {
     return null;
   }
   const stopped = viewerSignInLabel(nextSignIn.stopped, viewer.signIns);
@@ -1146,14 +1200,15 @@ function normalizedAgentHandle(value: unknown): string {
   return typeof value === "string" ? value.trim().replace(/^@+/, "").trim().toLowerCase() : "";
 }
 
-function messageAgentHandle(message: ChatMessage): string {
+export function messageAgentHandle(message: ChatMessage): string {
   const metadata = isRecord(message.metadata) ? message.metadata : null;
   const direct = normalizedAgentHandle(metadata?.["agentHandle"] ?? metadata?.["agent_handle"]);
-  if (direct) {
+  if (AGENT_HANDLE.test(direct)) {
     return direct;
   }
   const agent = metadata && isRecord(metadata["agent"]) ? metadata["agent"] : null;
-  return normalizedAgentHandle(agent?.["handle"]);
+  const handle = normalizedAgentHandle(agent?.["handle"]);
+  return AGENT_HANDLE.test(handle) ? handle : "";
 }
 
 function messageRunId(message: ChatMessage): string {
@@ -1168,7 +1223,7 @@ function messageRunId(message: ChatMessage): string {
 }
 
 /** The agents a prompt was sent to, as its stored agent selection names them. */
-function promptTargetAgentHandles(promptMessage: Pick<ChatMessage, "metadata">): Set<string> {
+export function promptTargetAgentHandles(promptMessage: Pick<ChatMessage, "metadata">): Set<string> {
   const handles = new Set<string>();
   for (const record of promptMetadataRecords(promptMessage.metadata)) {
     const selection = record["agentSelection"];
@@ -1314,6 +1369,25 @@ function aiUnavailablePresentation(
   };
 }
 
+// Codex may keep only the proxy's message in a status diagnostic, or
+// deliver its original JSON body. Read both before generic sign-in advice.
+function persistentFailureKind(text: string) {
+  if (/\bpersistent_request_limit\b|This Persistent job reached its limit of 50 model requests\b/i.test(text)) {
+    return "persistent_request_limit";
+  }
+  if (/\bpersistent_job_ended\b|This Persistent job no longer has an active lease\b/i.test(text)) {
+    return "persistent_job_ended";
+  }
+  if (/\bpersistent_not_allowed\b|Persistent requires an authorized personal OpenAI Responses job/i.test(text)) {
+    return "persistent_not_allowed";
+  }
+  if (/\bpersistent_(request_refused|controller_unavailable)\b/i.test(text) ||
+      /did not grant another model request for this Persistent job|could not confirm the Persistent job's request allowance/i.test(text)) {
+    return "persistent_unavailable";
+  }
+  return null;
+}
+
 /**
  * Resolve the friendly presentation for a failed-run message body.
  *
@@ -1343,9 +1417,33 @@ export function resolveRunFailurePresentation(params: {
   if (!failedByMetadata && !params.assumeFailed) {
     return null;
   }
+  // A dependent step didn't run. A turn-engine stamp on its run says
+  // where it would have run, not that there was a failure on that machine.
+  if (normalizedStringField(metadata, "kind") === "dependency_failed") {
+    const name = nextTurnsAgentName(metadata);
+    return {
+      kind: "dependency_failed",
+      friendlyText: name
+        ? `${name} skipped this step because an earlier step failed or stopped. Send a new message when it’s ready.`
+        : RUN_FAILURE_FRIENDLY_TEXT.dependency_failed,
+      rawText,
+    };
+  }
   const turnEngineFailure = turnEngineFailurePresentation(metadata, rawText);
   if (turnEngineFailure) {
     return withNextSignIn(turnEngineFailure, metadata);
+  }
+  const persistentKind = persistentFailureKind(rawText);
+  if (persistentKind) {
+    const name = nextTurnsAgentName(metadata);
+    return {
+      kind: persistentKind,
+      friendlyText: name && persistentKind === "persistent_request_limit"
+        ? `${name} used all 50 model requests for this Persistent turn. Start a new message to continue.`
+        : RUN_FAILURE_FRIENDLY_TEXT[persistentKind],
+      rawText: rawText.replace(PROXY_DIAGNOSTIC_ADDRESS, "").trim(),
+      ...(persistentKind === "persistent_not_allowed" ? { manageAi: true } : {}),
+    };
   }
   const classified = classifyRunFailureText(rawText);
   if (normalizedStringField(metadata, "kind") !== INTERRUPTED_RUN_EXPIRED_KIND) {
@@ -1436,7 +1534,7 @@ export function resolveRetryingStatusPresentation(params: {
   return null;
 }
 
-type RunFailureMessageRef = Pick<ChatMessage, "id" | "timestamp"> &
+type RunFailureMessageRef = Pick<ChatMessage, "id" | "timestamp" | "promptId"> &
   Partial<Pick<ChatMessage, "metadata">>;
 
 function stringFields(metadata: unknown, keys: readonly string[]): string[] {
@@ -1533,6 +1631,19 @@ export function resolveRunFailureRetrySource(params: {
 }): ChatMessage | null {
   const { conversationMessages, failureMessage } = params;
   const { before } = locateRunFailureMessage(conversationMessages, failureMessage);
+  // Only the primary agent's run id is on a multi-agent prompt. The
+  // controller's prompt id ties the other agents to it, even if a teammate
+  // sent something else meanwhile. An unloaded prompt must not be guessed.
+  if (failureMessage.promptId) {
+    const linked = conversationMessages.find((message) =>
+      isTurnPrompt(message) && message.promptId === failureMessage.promptId,
+    );
+    if (linked) return linked;
+    const runIds = new Set(readRunFailureRunIds(failureMessage));
+    return conversationMessages.find((message) =>
+      isTurnPrompt(message) && !message.promptId && readPromptRunIds(message).some((id) => runIds.has(id)),
+    ) ?? null;
+  }
   return findTurnPrompt(
     conversationMessages,
     Math.min(before, conversationMessages.length),

@@ -75,7 +75,7 @@ export function GitReviewView({
   onRequestClose?: (() => void) | null;
 }) {
   const { activeProjectId } = useProject();
-  const { effectiveRuntimeId } = useRuntime();
+  const { effectiveRuntimeId, runtimeReady } = useRuntime();
   const { showStatus } = useStatus();
   const { openPanelTab, requestUrlPush } = useWorkspaceTabs();
   const isLargeScreen = useBreakpoint("lg");
@@ -167,6 +167,10 @@ export function GitReviewView({
 
   const paths = useMemo(() => entries.map((entry) => entry.path), [entries]);
   const diffSource = useMemo(() => reviewDiffSource(review), [review]);
+  const chatChanges = useMemo(
+    () => new Map(entries.flatMap((entry) => entry.change ? [[entry.path, entry.change] as const] : [])),
+    [entries],
+  );
   const diffOverrides = useMemo(
     () =>
       Object.fromEntries(
@@ -225,7 +229,7 @@ export function GitReviewView({
     [activeProjectId, openPanelTab, requestUrlPush, showStatus],
   );
   // Unsaved work is review-only: no editor opens from it.
-  const openFileHandler = review.kind === "unsavedWork" ? undefined : handleOpenFile;
+  const openFileHandler = review.kind === "unsavedWork" || runtimeReady === false ? undefined : handleOpenFile;
 
   const diffActions = previewPath ? (
     <>
@@ -328,6 +332,7 @@ export function GitReviewView({
             <div className={`px-4 py-6 text-sm ${SEMANTIC_TONE_CLASSES.danger.text}`}>{error}</div>
           ) : (
             <WorkspaceGitRollingDiffPanel
+              chatChanges={chatChanges}
               paths={paths}
               initialPath={previewPath}
               commit={diffSource.commit}
@@ -470,6 +475,7 @@ export function GitReviewView({
         ) : reviewMode === "all" ? (
           <div className="h-full min-h-0 overflow-hidden">
             <WorkspaceGitRollingDiffPanel
+              chatChanges={chatChanges}
               paths={paths}
               initialPath={previewPath}
               commit={diffSource.commit}
@@ -502,6 +508,7 @@ export function GitReviewView({
             <div className="min-h-0 overflow-hidden rounded-2xl border border-slate-200/70 bg-white/80 dark:border-slate-800 dark:bg-slate-950/40">
               <WorkspaceGitDiffPanel
                 path={previewPath}
+                chatChange={previewPath ? chatChanges.get(previewPath) : undefined}
                 commit={diffSource.commit}
                 base={diffSource.base}
                 gitRef={diffSource.gitRef}

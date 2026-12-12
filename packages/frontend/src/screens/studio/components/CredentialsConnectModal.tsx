@@ -203,7 +203,7 @@ export function CredentialsConnectModal({
     desktopCodexAuthJsonStatus,
   );
   const connectButtonLabel = shouldPromptForAuthJsonUpload
-    ? "Choose auth.json"
+    ? "Import auth.json"
     : "Use local Codex login";
   const codexDeviceAuthSession = deviceAuthProvider === "codex" ? deviceAuthSession : null;
   // OpenAI refused device-code login: the session's code can never be
@@ -325,7 +325,7 @@ export function CredentialsConnectModal({
                   </Text>
                   <Text variant="mono" tone="muted" className="mt-1">~/.codex/auth.json</Text>
                   <Text variant="caption" tone="muted" className="mt-1">
-                    Click once to import it into your Instafy AI connections.
+                    Use this login or import a different file below.
                   </Text>
                 </>
               ) : shouldPromptForAuthJsonUpload ? (
@@ -401,9 +401,9 @@ export function CredentialsConnectModal({
               label={labelDraft}
               onExpandedChange={onShowAdvancedChange}
               onLabelChange={onLabelDraftChange}
-              onChooseAuthJson={onTriggerUpload}
+              onChooseAuthJson={offerDesktopConnect && shouldPromptForAuthJsonUpload ? undefined : onTriggerUpload}
               canDevSeed={canDevSeedCodex}
-              busy={modalBusy}
+              busy={modalBusy || !canManageAiConnections || Boolean(codexDeviceAuthSession && !codexDeviceCodeLoginDisabled)}
               onDevSeed={onDevSeedCodex}
             />
           )}

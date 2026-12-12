@@ -250,6 +250,8 @@ pub(crate) async fn sweep_idle_activity(state: &AppState) -> AnyResult<()> {
     repair_stopped_claude_code_turns(state, &mut tick).await?;
     repair_stopped_browser_turns(state, &mut tick).await?;
     fail_jobs_that_can_no_longer_start(state, &mut tick).await?;
+    // Also covers a controller restart, a runtime stop and a lease expiry.
+    skip_failed_dependencies(state, &mut tick, None).await?;
     // Last: each of its stops may wait out a provider release.
     stop_runtimes_of_deleted_projects(state, &mut tick).await?;
     // Runtimes the providers still run for spaces the database no longer
@@ -1158,7 +1160,13 @@ pub(super) async fn settle_failed_queued_jobs_with_message(
                 .try_get::<_, Option<Uuid>>("claude_code_login_id")
                 .ok()
                 .flatten();
-            crate::claude_code_lane::stamp_failure(map, kind, login);
+            if kind == DEPENDENCY_FAILED {
+                // This was a controller decision. The CLI never started and
+                // there is no Claude Code login failure to diagnose.
+                crate::claude_code_lane::stamp(map, login);
+            } else {
+                crate::claude_code_lane::stamp_failure(map, kind, login);
+            }
         }
         let recorded = crate::conversations::record_controller_assistant_message(
             transaction,
@@ -1189,6 +1197,82 @@ pub(super) async fn settle_failed_queued_jobs_with_message(
         outcome: outcome.to_string(),
         message: message.to_string(),
     })
+}
+
+const DEPENDENCY_FAILED: &str = "dependency_failed";
+const DEPENDENCY_FAILED_MESSAGE: &str = "Skipped this step because an earlier step failed or was stopped. Retry the earlier step or send this agent a new message.";
+
+/// Close the skipped steps promptly after an unsuccessful finish. The lease
+/// already refuses them. Their prior turn has committed, so a failed cleanup
+/// cannot undo that outcome, and the next idle sweep can finish the work.
+pub(crate) async fn skip_failed_dependencies_in_chat(state: &AppState, conversation_id: Uuid) {
+    let mut tick = TickConnection::new(&state.pool);
+    if let Err(error) = skip_failed_dependencies(state, &mut tick, Some(conversation_id)).await {
+        warn!(%conversation_id, ?error, "could not close skipped steps, the idle sweep will retry");
+    }
+}
+
+/// An explicit follow-on waits for *all* earlier agents of its message,
+/// so one pass also reaches the tail of a chain. A Stop of the whole chat
+/// has canceled those jobs already and gets no extra messages. Concurrent
+/// sweeps never write the same failure or refund a turn twice.
+async fn skip_failed_dependencies(
+    state: &AppState,
+    tick: &mut TickConnection<'_>,
+    conversation_id: Option<Uuid>,
+) -> AnyResult<()> {
+    let mut transaction = tick
+        .client("failed to get a connection for skipped steps")
+        .await?
+        .transaction()
+        .await?;
+    let rows = transaction
+        .query(
+            concat!(
+                "with blocked as (
+                     select pending.id
+                       from agent_jobs pending
+                      where pending.status = 'queued'
+                        and pending.after_job_ids is not null
+                        and ($2::uuid is null or pending.conversation_id = $2)
+                        and exists (
+                            select 1 from agent_jobs earlier_turn
+                             where earlier_turn.id = any(pending.after_job_ids)
+                               and ", crate::message_turns::failed_prerequisite!("pending"), "
+                        )
+                      order by pending.id
+                      limit 64 for update of pending skip locked
+                 )
+                 update agent_jobs jobs
+                    set status = 'failed', outcome = 'failed', error_message = $1,
+                        completed_at = now(), updated_at = now()
+                   from blocked
+                  where jobs.id = blocked.id
+              returning jobs.id, jobs.project_id, jobs.run_id, jobs.conversation_id,
+                        jobs.session_id, jobs.prompt_id, jobs.payload, jobs.error_message,
+                        jobs.lease_attempts, jobs.grant_ids, jobs.engine, jobs.claude_code_login_id"
+            ),
+            &[&DEPENDENCY_FAILED_MESSAGE, &conversation_id],
+        )
+        .await
+        .context("failed to skip steps missing an earlier result")?;
+    if rows.is_empty() {
+        transaction.rollback().await?;
+        return Ok(());
+    }
+    let failed = settle_failed_queued_jobs_with_message(
+        &mut transaction,
+        &rows,
+        "dependent step",
+        DEPENDENCY_FAILED,
+        "failed",
+        DEPENDENCY_FAILED_MESSAGE,
+    )
+    .await?;
+    transaction.commit().await?;
+    tick.release();
+    publish_failed_queued_jobs(state, failed).await;
+    Ok(())
 }
 
 /// Publish what [`settle_failed_queued_jobs_with_message`] left once its
@@ -1239,6 +1323,12 @@ pub(super) async fn publish_failed_queued_jobs(state: &AppState, failed: FailedQ
         if let Some(conversation_id) = conversation_id {
             conversations.insert(conversation_id);
         }
+    }
+    // A skipped step belongs to a person's message, never a plan.
+    // Its predecessor owns the queue drain. In particular Studio's
+    // exact Stop must leave separately queued messages alone.
+    if failed.kind == DEPENDENCY_FAILED {
+        return;
     }
     // A plan's worker failed here never reports a completion, so its plan
     // would wait forever for the lead's checkpoint. Run the one a canceled

@@ -238,6 +238,14 @@ function threadMessage(threadMessages: ChatMessage[]): ChatMessage {
 describe("AgentJobThreadPreviewLayout", () => {
   let container: HTMLDivElement;
   let root: Root;
+  const turnEngineOwnerOf = () => ({ isViewer: true, name: null });
+  const renderForSender: Root["render"] = (children) => root.render(
+    <RunFailureRetryProvider value={{
+      turnEngineOwnerOf, requestRetry: vi.fn(), pendingRetryKey: null, autoRetryingKey: null, isRetryWithdrawn: () => true,
+    }}>
+      {children}
+    </RunFailureRetryProvider>,
+  );
 
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -676,7 +684,7 @@ describe("AgentJobThreadPreviewLayout", () => {
   it("gives a failed turn one Details, the failure block's, and lists the steps there", async () => {
     const step = commandStep("one", ADD_POINT_ACTIVITY);
     await act(async () => {
-      root.render(
+      renderForSender(
         <AgentJobThreadPreviewLayout
           {...createProps({
             finalSpineTone: "danger",
@@ -882,7 +890,7 @@ describe("AgentJobThreadPreviewLayout", () => {
       );
 
       await act(async () => {
-        root.render(<LiveAgentJobThreadPreview message={message} />);
+        renderForSender(<LiveAgentJobThreadPreview message={message} />);
       });
 
       expect(container.querySelector('[data-testid="run-failure-body"] p')?.textContent).toBe(
@@ -910,7 +918,7 @@ describe("AgentJobThreadPreviewLayout", () => {
 
       await act(async () => {
         root.render(
-          <RunFailureRetryProvider value={{ pendingRetryKey: null, requestRetry: vi.fn(), autoRetryingKey: null }}>
+          <RunFailureRetryProvider value={{ turnEngineOwnerOf, pendingRetryKey: null, requestRetry: vi.fn(), autoRetryingKey: null }}>
             <LiveAgentJobThreadPreview message={message} />
           </RunFailureRetryProvider>,
         );
@@ -952,7 +960,7 @@ describe("AgentJobThreadPreviewLayout", () => {
         },
       });
       const transcript = (rows: ChatMessage[]) => (
-        <RunFailureRetryProvider value={{ pendingRetryKey: null, requestRetry: vi.fn(), autoRetryingKey: null }}>
+        <RunFailureRetryProvider value={{ turnEngineOwnerOf, pendingRetryKey: null, requestRetry: vi.fn(), autoRetryingKey: null }}>
           {rows.map((row) => (
             <LiveAgentJobThreadPreview key={row.id} message={row} />
           ))}
@@ -1090,7 +1098,7 @@ describe("AgentJobThreadPreviewLayout", () => {
 
     await act(async () => {
       root.render(
-        <RunFailureRetryProvider value={{ pendingRetryKey: null, requestRetry, autoRetryingKey: null }}>
+        <RunFailureRetryProvider value={{ turnEngineOwnerOf, pendingRetryKey: null, requestRetry, autoRetryingKey: null }}>
           <LiveAgentJobThreadPreview message={message} />
         </RunFailureRetryProvider>,
       );
@@ -1146,7 +1154,7 @@ describe("AgentJobThreadPreviewLayout", () => {
 
     await act(async () => {
       root.render(
-        <RunFailureRetryProvider value={{ pendingRetryKey: null, requestRetry, autoRetryingKey: null }}>
+        <RunFailureRetryProvider value={{ turnEngineOwnerOf, pendingRetryKey: null, requestRetry, autoRetryingKey: null }}>
           <LiveAgentJobThreadPreview message={message} />
         </RunFailureRetryProvider>,
       );
@@ -1159,7 +1167,7 @@ describe("AgentJobThreadPreviewLayout", () => {
       "This turn was stopped and didn't pick up again in time. Try again to continue.",
     );
     expect(container.querySelector('[data-testid="run-failure-retry"]')?.textContent).toBe(
-      "Try again",
+      "Retry @octo",
     );
     expect(container.querySelector('[data-testid="run-failure-details-toggle"]')).not.toBeNull();
   });
@@ -1292,7 +1300,7 @@ describe("AgentJobThreadPreviewLayout", () => {
 
   it("collapses the raw failure text behind the quiet details toggle", async () => {
     await act(async () => {
-      root.render(
+      renderForSender(
         <AgentJobThreadPreviewLayout
           {...createProps({
             finalSpineTone: "danger",
@@ -1310,7 +1318,7 @@ describe("AgentJobThreadPreviewLayout", () => {
     expect(container.textContent).toContain("Octo didn't finish the changes.");
     expect(container.textContent).not.toMatch(/codex|workspace|request/i);
     expect(container.querySelector('[data-testid="run-failure-details"]')).toBeNull();
-    // Without a retry provider (read-only surfaces) the resend affordance stays hidden.
+    // When the original prompt cannot be resent, the sender still gets Details.
     expect(container.querySelector('[data-testid="run-failure-retry"]')).toBeNull();
 
     const detailsToggle = container.querySelector(
@@ -1351,7 +1359,7 @@ describe("AgentJobThreadPreviewLayout", () => {
     });
     await act(async () => {
       root.render(
-        <RunFailureRetryProvider value={{ pendingRetryKey: null, requestRetry, autoRetryingKey: null }}>
+        <RunFailureRetryProvider value={{ turnEngineOwnerOf, pendingRetryKey: null, requestRetry, autoRetryingKey: null }}>
           <AgentJobThreadPreviewLayout
             {...createProps({
               finalSpineTone: "danger",
@@ -1379,7 +1387,7 @@ describe("AgentJobThreadPreviewLayout", () => {
     const requestRetry = vi.fn();
     await act(async () => {
       root.render(
-        <RunFailureRetryProvider value={{ pendingRetryKey: "error-summary", requestRetry, autoRetryingKey: null }}>
+        <RunFailureRetryProvider value={{ turnEngineOwnerOf, pendingRetryKey: "error-summary", requestRetry, autoRetryingKey: null }}>
           <AgentJobThreadPreviewLayout
             {...createProps({
               finalSpineTone: "danger",
@@ -1408,7 +1416,7 @@ describe("AgentJobThreadPreviewLayout", () => {
 
   it("surfaces the real reason inline for a generic failed run (#145)", async () => {
     await act(async () => {
-      root.render(
+      renderForSender(
         <AgentJobThreadPreviewLayout
           {...createProps({
             finalSpineTone: "danger",
@@ -1432,7 +1440,7 @@ describe("AgentJobThreadPreviewLayout", () => {
 
   it("keeps reconnect guidance for a terminal credential-refresh failure", async () => {
     await act(async () => {
-      root.render(
+      renderForSender(
         <AgentJobThreadPreviewLayout
           {...createProps({
             finalSpineTone: "danger",
@@ -1469,7 +1477,7 @@ describe("AgentJobThreadPreviewLayout", () => {
       await act(async () => {
         root.render(
           <RunFailureRetryProvider
-            value={{ pendingRetryKey: null, requestRetry, autoRetryingKey: null, onConnectAi }}
+            value={{ turnEngineOwnerOf, pendingRetryKey: null, requestRetry, autoRetryingKey: null, onConnectAi }}
           >
             <AgentJobThreadPreviewLayout
               {...createProps({
@@ -1564,7 +1572,7 @@ describe("AgentJobThreadPreviewLayout", () => {
       const message = createMessage({ metadata: { ...baseMessage.metadata, threadMessages } });
       const captured: { state: ReturnType<typeof useAgentJobThreadPreviewState> } = { state: null };
       await act(async () => {
-        root.render(
+        renderForSender(
           <LiveAgentJobThreadPreview
             message={message}
             onPreviewState={(next) => {
@@ -1690,7 +1698,7 @@ describe("AgentJobThreadPreviewLayout", () => {
 
   it("keeps actionable proxy guidance when a final summary replaces the raw failure", async () => {
     await act(async () => {
-      root.render(
+      renderForSender(
         <AgentJobThreadPreviewLayout
           {...createProps({
             finalSpineTone: "danger",
@@ -1818,7 +1826,7 @@ describe("AgentJobThreadPreviewLayout", () => {
 
   it("does not duplicate summarized proxy credential diagnostics when final summary matches", async () => {
     await act(async () => {
-      root.render(
+      renderForSender(
         <AgentJobThreadPreviewLayout
           {...createProps({
             finalSpineTone: "danger",

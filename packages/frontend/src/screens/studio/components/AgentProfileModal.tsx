@@ -43,6 +43,7 @@ type AgentProfileModalProps = {
   subtitle?: string;
   pending?: boolean;
   credentialId?: string | null;
+  /** Shown with an explicit pin action while this agent follows the default connection. */
   credentialHint?: string;
   credentials?: ControllerCredentialListItem[];
   onCredentialChange?: (credentialId: string) => void;
@@ -311,8 +312,20 @@ export function AgentProfileModal({
                   triggerTestId="agent-profile-credential-select"
                   menuTestId="agent-profile-credential-menu"
                 />
-                {credentialHint ? (
-                  <Text as="p" variant="caption" tone="muted" className="mt-1">{credentialHint}</Text>
+                {credentialHint && credentialId && onCredentialChange ? (
+                  <div className="mt-1 space-y-1">
+                    <Text as="p" variant="caption" tone="muted">{credentialHint}</Text>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      radius="xl"
+                      isDisabled={pending}
+                      onPress={() => onCredentialChange(credentialId)}
+                      data-testid="agent-profile-pin-credential"
+                    >
+                      Use this connection for {mode === "octo" ? "Octo" : "this agent"}
+                    </Button>
+                  </div>
                 ) : null}
               </Field>
             ) : null}

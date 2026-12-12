@@ -1,7 +1,7 @@
 import { EntityRow } from "../../../components/EntityRow";
 import { DeepSeekIcon, GeminiIcon, OpenAIIcon, ZaiIcon } from "../../../components/ProviderIcons";
 import type { CredentialsConnectModalStep } from "./CredentialsConnectModal";
-import { shouldPromptForCodexAuthJsonUpload } from "./desktopCodexAuthJson";
+import { isLikelyDesktopDevice, shouldPromptForCodexAuthJsonUpload } from "./desktopCodexAuthJson";
 
 type ConnectionChoiceContext = {
   canUseDesktopConnect: boolean;
@@ -20,7 +20,9 @@ export function getCodexConnectionChoice({
         : shouldPromptForCodexAuthJsonUpload(desktopCodexAuthJsonStatus)
           ? "Choose a Codex auth.json from this computer."
           : "Use this computer's Codex login."
-      : "Use your ChatGPT subscription with a one-time device code.",
+      : isLikelyDesktopDevice()
+        ? "Use a one-time device code or import auth.json from Codex."
+        : "Use your ChatGPT subscription with a one-time device code.",
   };
 }
 

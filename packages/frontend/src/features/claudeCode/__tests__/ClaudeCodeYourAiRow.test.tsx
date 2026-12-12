@@ -293,7 +293,7 @@ describe("Claude Code in Your AI", () => {
     expect(text("credentials-claude-code-path")).toBe("Not found");
     // Nothing to consent to before a program is found, so the row doesn't ask for it.
     expect(text("credentials-claude-code-status")).toBe(
-      "Off. Choose Find or Locate… to pick the claude program, then Use Claude Code on this computer.",
+      "Claude Code not found. Open Manage to find or locate it.",
     );
     expect(button("credentials-claude-code-enable")?.disabled).toBe(true);
 
@@ -303,7 +303,7 @@ describe("Claude Code in Your AI", () => {
     );
     expect(text("credentials-claude-code-path")).toBe(`Found at ${CLAUDE}`);
     expect(text("credentials-claude-code-status")).toBe(
-      "Off. Choose Use Claude Code on this computer to turn it on.",
+      "Claude Code found. Allow your agents to use it here.",
     );
     expect(button("credentials-claude-code-enable")?.textContent).toBe("Use Claude Code on this computer");
     expect(button("credentials-claude-code-enable")?.disabled).toBe(false);
@@ -331,9 +331,31 @@ describe("Claude Code in Your AI", () => {
     expect(login(LOGIN, "status")).toBe("Ready.");
   });
 
-  it("shows the one-time note once it is on, until it is read", async () => {
-    // This computer's runtime found no Claude plan sign-in.
+  it("shows the login's remedy instead of Ready for a signed-out login on a working installation", async () => {
+    fetchRuntimeStatus.mockResolvedValue(statusAnswer(withLogin({ signedIn: false, planSignIn: false })));
+    await render();
+    expect(text("credentials-claude-code-status")).toBe(CLAUDE_CODE_COPY.yourAi.logins.notSignedInUsualFolder);
+    expect(text("credentials-claude-code-first-use")).toBeNull();
+    expect(text("credentials-claude-code-row")).not.toContain("Ready on this computer.");
+    const manage = container.querySelector<HTMLDetailsElement>('[data-testid="credentials-claude-code-manage"]')!;
+    expect(manage.open).toBe(false);
+    for (const action of ["detect", "locate", "disable", `login-${LOGIN}-remove`, `login-${LOGIN}-delete`]) {
+      expect(manage.contains(button(`credentials-claude-code-${action}`))).toBe(true);
+    }
+    await act(async () => manage.querySelector("summary")!.click());
+    expect(manage.open).toBe(true);
+  });
+
+  it("recognizes a signed-in login even when the probe did not identify a Claude plan", async () => {
     fetchRuntimeStatus.mockResolvedValue(statusAnswer(withLogin({ planSignIn: false })));
+    await render();
+    expect(text("credentials-claude-code-status")).toBe("Ready on this computer.");
+    expect(text("credentials-claude-code-first-use")).toBeNull();
+  });
+
+  it("shows the one-time note once it is on, until it is read", async () => {
+    // No status has been reported for this computer yet.
+    fetchRuntimeStatus.mockResolvedValue(statusAnswer(null));
     await render();
     expect(text("credentials-claude-code-first-use")).toContain(
       "Sign in to Claude Code on this computer first: run claude in a terminal once.",
@@ -633,7 +655,7 @@ describe("Claude Code in Your AI", () => {
       "Instafy is still working on this computer, so that change was not made.",
     );
     expect(text("credentials-claude-code-status")).toBe(
-      "Off. Choose Use Claude Code on this computer to turn it on.",
+      "Claude Code found. Allow your agents to use it here.",
     );
     expect(button("credentials-claude-code-disable")).toBeNull();
     expect(button("credentials-claude-code-enable")?.textContent).toBe("Use Claude Code on this computer");
@@ -693,6 +715,7 @@ describe("Claude Code in Your AI", () => {
       );
       await render();
       expect(text("credentials-claude-code-logins")).toContain("Logins");
+      expect(text("credentials-claude-code-status")).toBe("0 of 2 logins ready on this computer.");
       expect(login(LOGIN, "label")).toBe("Claude Code");
       expect(login(LOGIN, "folder")).toBe("Claude Code's usual folder");
       // A sign-out never makes a login not ready, so the row says it first.
@@ -776,7 +799,7 @@ describe("Claude Code in Your AI", () => {
       expect(loginsClient.deleteClaudeCodeLogin).toHaveBeenCalledWith(LOGIN);
       // Cancelling is no error.
       expect(text("credentials-claude-code-error")).toBeNull();
-      expect(text("credentials-claude-code-status")).toBe("Off. Choose Use Claude Code on this computer to turn it on.");
+      expect(text("credentials-claude-code-status")).toBe("Claude Code found. Allow your agents to use it here.");
       expect(claudeCodeLoginsSnapshot()).toEqual([]);
     });
 
@@ -968,7 +991,7 @@ describe("Claude Code in Your AI", () => {
       expect(login(WORK, "folder")).toBeNull();
 
       await press(`credentials-claude-code-login-${LOGIN}-remove`);
-      expect(text("credentials-claude-code-status")).toBe("Off. Choose Use Claude Code on this computer to turn it on.");
+      expect(text("credentials-claude-code-status")).toBe("Claude Code found. Allow your agents to use it here.");
       expect(login(LOGIN, "status")).toBe("Not set up on this computer");
     });
 
@@ -1109,7 +1132,7 @@ describe("Claude Code in Your AI", () => {
 
     it("says it is checking this computer, then the new runtime's readiness, and stops reading", async () => {
       await render();
-      expect(text(STATUS)).toBe("Off. Choose Use Claude Code on this computer to turn it on.");
+      expect(text(STATUS)).toBe("Claude Code found. Allow your agents to use it here.");
 
       await press("credentials-claude-code-enable");
       // Not "Start this space on this computer": the space runs, on a runtime not listed yet.
@@ -1135,7 +1158,7 @@ describe("Claude Code in Your AI", () => {
       Object.assign(window, { __INSTAFY_ACTIVE_PROJECT_ID__: PROJECT_ID });
       fetchRuntimeStatus.mockResolvedValue(statusAnswer(null, { listed: false }));
       await render();
-      expect(text(STATUS)).toBe("Off. Choose Use Claude Code on this computer to turn it on.");
+      expect(text(STATUS)).toBe("Claude Code found. Allow your agents to use it here.");
 
       // The space starts on this computer, and nothing makes the row read again.
       desktopRuntime = { running: true, projectId: PROJECT_ID, runtimeId: RUNTIME_ID };
@@ -1287,7 +1310,7 @@ describe("Claude Code in Your AI", () => {
         throw new Error("unexpected");
       });
       await press("credentials-claude-code-disable");
-      expect(text(STATUS)).toBe("Off. Choose Use Claude Code on this computer to turn it on.");
+      expect(text(STATUS)).toBe("Claude Code found. Allow your agents to use it here.");
       const afterOff = fetchRuntimeStatus.mock.calls.length;
       await wait(60_000);
       expect(fetchRuntimeStatus.mock.calls.length).toBe(afterOff);

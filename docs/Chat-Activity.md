@@ -1,5 +1,30 @@
 # Chat activity line
 
+## Before sending to more than one agent
+
+Studio uses the send path's recipient selection to preview agents and their AIs. A follow-up
+with no name can still go to the last agent addressed. The **To** menu lets the sender change
+that recipient. If a primary AI is known to be at its limit, the agent's owner can see when
+it resets and which backup has room, including when both agents would use Codex. The sender
+can change AI or stash the draft for later. The hint comes from `GET /me/agents` for the
+owner's session. Dispatch checks again when the message is sent. The receipt shows what ran.
+
+- For file work, try `@build Fix totals.js, then @review check the rounding.` The reviewer
+  can inspect saved files. An explicit “then” waits for success, even for read-only work.
+  Stopping the first turn or hitting its limit skips the dependent step. Independent work
+  can still run. See [Local-engine turns](Local-Engine-Turns.md).
+- For an answer the next agent needs to read, use **Split into drafts**. Send the first
+  part, then choose **Use draft** and add the previous reply. Studio places an editable
+  quote, including saved paths and revision when available, in the message. It marks
+  incomplete saves and shortens long replies. Quoted mentions cannot address more agents.
+  Only send the quote if it is appropriate for the chat and the next AI. The two agents
+  keep separate sessions.
+- An agent runs once per message. For `@build fix, then @review check, then @build summarize`,
+  splitting holds the last assignment as a separate draft. The unsent part uses the same
+  tab, account, space and chat as the composer draft. Nothing sends it automatically.
+
+## During and after a turn
+
 A turn in chat shows Octo's reply and one plain-language line that says what the turn did:
 
 ```
@@ -88,26 +113,33 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   Details. Only a failed
   turn with nothing to show below keeps the "Run failed" marker; "Run needs attention" stays in
   the header.
-- Every failed turn shows the same failure block (`RunFailureMessageBody`): one plain sentence,
-  "Try again", and Details with the raw error. A turn asked for file changes whose reply listed
+- A failed turn shows a short explanation and an action when one is available
+  (`RunFailureMessageBody`). The sender can retry a single unambiguous assignment
+  with **Retry @name**. For a shared or ambiguous prompt, a skipped step or a Persistent
+  request cap, **Start a new message** helps the sender choose what to run. It never
+  sends or replaces an existing draft. Teammates see a short explanation without the
+  sender's sign-in details, private error text or account controls.
+  A turn asked for file changes whose reply listed
   files that never reached the space, or that stopped with no reply, reads "Octo didn't finish the
   changes." (the agent's own name when the failure names one). One that changed nothing and
   replied has not failed: its reply shows with "Nothing was changed." under it. A turn that made
   its changes and whose save of them failed (the runtime's "Workspace sync
   failed: …", as when the controller refused the save) reads "Octo made the changes but couldn't
-  save them.", never that the turn stopped, and its files read "Not saved"
+  save them.", never that the turn stopped, and its files read "Not saved this turn"
   (`origin/apply-error`), with the note "These changes weren't saved to the space. They're kept
   under History, in Unsaved work." (after a turn on a person's own computer, "They're in the
   space's folder on the computer that ran this turn.", and both places once nothing says any more
   whose machine it was): the save never reached the space, and a
-  later turn saves only what it changes itself, so nothing promises them a save. When the AI refused or dropped the request (the Instafy proxy's `unexpected status …`,
+  later turn saves only what it changes itself. **Retry save** asks the sender to confirm
+  the current files on the original machine, including later edits. The original turn's
+  save status is historical. **Retry preview** only reloads the diff. Neither action runs
+  the agent again. When the AI refused or dropped the request (the Instafy proxy's `unexpected status …`,
   read by `proxyError.ts`), the sentence never names the plumbing. On Instafy AI
   (`aiAccessMode: managed` on the run's final message) it reads "Instafy AI isn't answering right
   now."; on the person's own AI it says what happened ("Your AI connection needs you to sign in
-  again.") and adds "Manage AI" when AI settings can fix it. No failure sentence says "upstream",
-  "provider", "credential", "runtime", "switch", "Codex", "workspace" or "request"; an
-  unclassified failure shows its own first line only when that line uses none of these words (nor
-  JSON, a URL or an exit code), and otherwise "Something went wrong, so this turn stopped." The
+  again.") and adds "Manage AI" when AI settings can fix it. A Persistent turn that reached
+  its cap names the 50 model requests and suggests a fresh message. An
+  unclassified failure has a short fallback when the raw error is unsuitable for the chat. The
   raw text behind Details keeps them all (`runFailurePresentation.ts`), except the proxy's own
   address that Codex adds to its diagnostic (", url: http://proxy:…"): an AI that didn't answer
   keeps its status and what the service said. A failure on Instafy AI whose message cost nothing
@@ -118,10 +150,9 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
 - A local-engine turn ([Local-engine turns](Local-Engine-Turns.md)), a turn of an agent whose AI
   its owner set to Claude Code, which their own Claude Code carries out on their own computer,
   follows the same rule. Its words name Claude Code in plain text as the program that ran the
-  turn, never as something Instafy offers. Its failure block has no "Manage AI", offers "Try
-  again" as any failure does (the resend goes to the same agent, so to Claude Code again), and a
-  stopped one offers Continue as any stopped turn does; Instafy never sends such a turn again by
-  itself. Its person's Details keep the raw text; everyone else's keep the steps but not the raw
+  turn, never as something Instafy offers. Its failure block directs the sender to sign in,
+  wait for a reset or retry that agent, as appropriate. Instafy never sends such a turn again by
+  itself. Its person's Details keep the raw text. Everyone else's keep the steps but omit the raw
   text, which can name that person's own Claude sign-in or plan. A failure block in these words
   needs the controller's own mark on the message: a message a member records with the same
   `aiAccessMode` reads as an ordinary failure. Notes the turn writes itself are never lines added

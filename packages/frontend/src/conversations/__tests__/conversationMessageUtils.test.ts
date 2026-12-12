@@ -1299,7 +1299,7 @@ describe("extractUnsavedReasonFromMetadata", () => {
     ).toBeNull();
   });
 
-  it("treats hosted and EFS origins as at risk but not a Desktop folder", () => {
+  it("reports failed saves on hosted, EFS and Desktop, while local-only Desktop work is expected", () => {
     expect(
       extractUnsavedReasonFromMetadata({ artifacts: [originApply("failed", { mode: "hosted" })] }),
     ).toBe("save_failed");
@@ -1308,6 +1308,9 @@ describe("extractUnsavedReasonFromMetadata", () => {
     ).toBe("auto_save_off");
     expect(
       extractUnsavedReasonFromMetadata({ artifacts: [originApply("failed", { mode: "desktop" })] }),
+    ).toBe("save_failed");
+    expect(
+      extractUnsavedReasonFromMetadata({ artifacts: [originApply("disabled", { mode: "desktop" })] }),
     ).toBeNull();
   });
 

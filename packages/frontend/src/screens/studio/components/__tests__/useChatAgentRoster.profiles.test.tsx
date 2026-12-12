@@ -142,6 +142,22 @@ describe("exact bot profile identities", () => {
     expect(card.props).toMatchObject({ agentId: "peer-bot", agentAvatarSeed: "peer-photo", canEditProfile: false });
   });
 
+  it("checks older routing hints on demand without refetching on each focus", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(100_000);
+    try {
+      await render();
+      await act(async () => roster.refreshAvailableAgents({ ifStale: true }));
+      expect(mocks.list).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(132_000);
+      await act(async () => roster.refreshAvailableAgents({ ifStale: true }));
+      expect(mocks.list).toHaveBeenCalledTimes(2);
+      await act(async () => roster.refreshAvailableAgents());
+      expect(mocks.list).toHaveBeenCalledTimes(3);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("discards old-account roster responses instead of granting edit ownership", async () => {
     await render();
     let resolveOld!: (value: { success: true; agents: typeof ownAgent[] }) => void;

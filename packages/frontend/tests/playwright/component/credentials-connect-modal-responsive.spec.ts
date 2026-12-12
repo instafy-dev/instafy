@@ -139,11 +139,13 @@ test.describe("advanced AI connection layout", () => {
   test("keeps the narrow modal stacked in a wide desktop viewport", async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 768 });
     await mountCredentialsConnectModal(page, { desktopLike: true });
+    const chooseAuthJson = page.getByTestId("credentials-codex-auth-json-upload");
+    await expect(chooseAuthJson).toBeVisible();
+    await expect(chooseAuthJson).toHaveText("Import auth.json");
     await openAdvancedOptions(page);
 
     const panel = page.getByTestId("credentials-codex-advanced-options");
     const labelInput = page.getByTestId("credentials-codex-label-input");
-    const chooseAuthJson = page.getByTestId("credentials-codex-auth-json-upload");
     const [panelBox, inputBox, uploadBox] = await Promise.all([
       panel.boundingBox(),
       labelInput.boundingBox(),
@@ -154,11 +156,9 @@ test.describe("advanced AI connection layout", () => {
     expect(inputBox).not.toBeNull();
     expect(uploadBox).not.toBeNull();
     expect(inputBox!.width).toBeGreaterThan(400);
-    expect(uploadBox!.y).toBeGreaterThanOrEqual(inputBox!.y + inputBox!.height + 10);
-    expect(uploadBox!.x).toBeGreaterThanOrEqual(panelBox!.x + 10);
-    expect(uploadBox!.x + uploadBox!.width).toBeLessThanOrEqual(
-      panelBox!.x + panelBox!.width - 10,
-    );
+    expect(uploadBox!.y + uploadBox!.height).toBeLessThanOrEqual(panelBox!.y);
+    expect(uploadBox!.x).toBeGreaterThanOrEqual(panelBox!.x);
+    expect(uploadBox!.x + uploadBox!.width).toBeLessThanOrEqual(panelBox!.x + panelBox!.width);
 
     const geometry = await page.evaluate(() => {
       const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
@@ -187,10 +187,7 @@ test.describe("advanced AI connection layout", () => {
     const panel = page.getByTestId("credentials-codex-advanced-options");
     const installDesktop = page.getByTestId("credentials-codex-desktop-install");
     await page.waitForFunction(() => {
-      const card = document.querySelector<HTMLElement>(
-        '[data-testid="credentials-codex-card"]',
-      );
-      const body = card?.parentElement;
+      const body = document.querySelector<HTMLElement>("[data-mobile-dialog-body]");
       const action = document.querySelector<HTMLElement>(
         '[data-testid="credentials-codex-desktop-install"]',
       );
@@ -215,8 +212,7 @@ test.describe("advanced AI connection layout", () => {
     expect(actionBox!.width).toBeGreaterThanOrEqual(panelBox!.width - 26);
 
     const geometry = await page.evaluate(() => {
-      const card = document.querySelector<HTMLElement>('[data-testid="credentials-codex-card"]');
-      const body = card?.parentElement;
+      const body = document.querySelector<HTMLElement>("[data-mobile-dialog-body]");
       const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
       const dialogBounds = dialog?.getBoundingClientRect();
       const bodyBounds = body?.getBoundingClientRect();
@@ -240,8 +236,9 @@ test.describe("advanced AI connection layout", () => {
       expect(geometry.bodyScrollTop).toBeGreaterThan(0);
     }
     expect(geometry.actionBottom).toBeLessThanOrEqual(geometry.bodyBottom);
-    expect(geometry.dialogTop).toBeGreaterThanOrEqual(16);
-    expect(geometry.dialogBottom).toBeLessThanOrEqual(640 - 16);
+    // MobileFocusDialog fills the visual viewport, with safe area padding inside.
+    expect(geometry.dialogTop).toBe(0);
+    expect(geometry.dialogBottom).toBe(640);
     expect(geometry.documentWidth).toBeLessThanOrEqual(360);
 
     await installDesktop.click();

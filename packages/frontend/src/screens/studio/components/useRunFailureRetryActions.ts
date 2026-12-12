@@ -1,7 +1,14 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { carriedChoiceAnswer } from "../../../conversations/choiceAnswer";
+import { agentPromptSegment } from "../../../conversations/agentHandoff";
+import { extractAtMentionHandles } from "../../../conversations/assistantMentions";
+import { carriedChoiceAnswer, isChoiceAnswer } from "../../../conversations/choiceAnswer";
 import {
   buildRunFailureRetryMetadata,
+  isRunFailurePromptSharedWithOtherRuns,
+  messageAgentHandle,
+  promptTargetAgentHandles,
+  resolveRunFailurePresentation,
+  runFailureRecovery,
   isRunFailureRetryQueued,
   isRunFailureRetrySuperseded,
   resolveRunFailureRetrySource,
@@ -50,8 +57,8 @@ export type RunFailureResendOptions = {
  * the automatic retry and its countdown, and whether a card was already
  * retried.
  *
- * "Try again" re-submits the triggering user prompt through the normal submit
- * flow, so a busy agent naturally routes the resend into the server send
+ * A manual retry sends only the failed agent's unambiguous instruction
+ * through the normal submit flow, so a busy agent routes the resend into the server send
  * queue. Every resend names the failure it retries in its metadata
  * ({@link buildRunFailureRetryMetadata}), which is what retires that card's
  * "Try again", also after a reload. A resend still waiting in a send queue
@@ -78,6 +85,9 @@ export function useRunFailureRetryActions({
   resendBrowserRequest,
   showStatus,
   onConnectAi,
+  onStartNewMessage,
+  mentionableAgentHandles,
+  resolvePromptAgentTargets,
   humanLabelByUserId,
   runs,
 }: {
@@ -112,6 +122,11 @@ export function useRunFailureRetryActions({
   resendBrowserRequest?: (promptMessage: ChatMessage, retryMetadata: Record<string, unknown>) => Promise<boolean>;
   showStatus: (message: string, intent?: StatusIntent, durationMs?: number) => void;
   onConnectAi?: () => void;
+  onStartNewMessage?: (agentHandle: string | null) => void;
+  mentionableAgentHandles?: readonly string[];
+  resolvePromptAgentTargets?: (
+    prompt: string, options: { updateSticky: false },
+  ) => { targetHandles: string[] };
   /** The names the chat shows for people, by user id: what a turn-engine turn's teammates read. */
   humanLabelByUserId?: ReadonlyMap<string, string>;
   /**
@@ -122,8 +137,6 @@ export function useRunFailureRetryActions({
 }): RunFailureRetryContextValue {
   const [pendingRetryKey, setPendingRetryKey] = useState<string | null>(null);
   const retryInFlightRef = useRef(false);
-  const latestMessagesRef = useRef(messages);
-  latestMessagesRef.current = messages;
   const [retriedFailureIds, setRetriedFailureIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -157,6 +170,71 @@ export function useRunFailureRetryActions({
   }, []);
 
   /**
+   * Whose turn-engine turn a message belongs to: the person its run names,
+   * else the author of the prompt that started it, by
+   * {@link turnEngineTurnOwner}. Null when the chat cannot tell, which every
+   * card and line words for everyone else.
+   */
+  const turnEngineOwnerOf = useCallback(
+    (message: Pick<ChatMessage, "id" | "timestamp" | "metadata">): TurnEngineTurnOwner | null => {
+      const runId = extractRunIdFromMetadata(message.metadata);
+      return turnEngineTurnOwner(
+        {
+          runMetadata: runId ? runs?.[runId]?.metadata ?? null : null,
+          prompt: resolveRunFailureRetrySource({
+            conversationMessages: messages,
+            failureMessage: message,
+          }),
+        },
+        { currentUserId, nameOf: (userId) => humanLabelByUserId?.get(userId) },
+      );
+    },
+    [currentUserId, humanLabelByUserId, messages, runs],
+  );
+
+  // The final dispatch resolves mentions again from the text. Narrow both
+  // the text and the target, so neither that path nor a queued send can
+  // replay another agent's step. Never guess when the parts overlap.
+  const retryPlan = useCallback((failure: ChatMessage, automatic = false) => {
+    const prompt = resolveRunFailureRetrySource({ conversationMessages: messages, failureMessage: failure });
+    const presentation = resolveRunFailurePresentation({ ...failure, assumeFailed: true });
+    if (!prompt || !turnEngineOwnerOf(failure)?.isViewer ||
+        (prompt.authorId && prompt.authorId !== currentUserId) ||
+        (presentation && runFailureRecovery(presentation, failure) !== "retry")) return null;
+
+    const original = promptTargetAgentHandles(prompt);
+    const handle = messageAgentHandle(failure) || (original.size === 1 ? [...original][0] : undefined);
+    if (handle && mentionableAgentHandles && !mentionableAgentHandles.includes(handle)) return null;
+    if (handle && original.size && !original.has(handle)) return null;
+    const allowed = new Set([...(mentionableAgentHandles ?? extractAtMentionHandles(prompt.content)), ...original]);
+    if (handle) allowed.add(handle);
+    const mentions = extractAtMentionHandles(prompt.content, allowed);
+    const shared = mentions.length > 1 || isRunFailurePromptSharedWithOtherRuns({
+      conversationMessages: messages,
+      promptMessage: prompt,
+      failureMessage: failure,
+    });
+    let text = prompt.content;
+    if (shared) {
+      if (automatic || !handle) return null;
+      const segment = agentPromptSegment(text, handle, allowed);
+      if (!segment) return null;
+      text = segment;
+    } else if (!isChoiceAnswer(prompt.metadata)) {
+      if (handle && mentions.length && mentions[0] !== handle) return null;
+      // An untagged follow-up may now route to a different sticky agent.
+      // Automatic retries must repeat the exact words to fold into the turn.
+      const current = resolvePromptAgentTargets?.(text, { updateSticky: false }).targetHandles;
+      if (current && (current.length > 1 || (handle && current[0] !== handle))) {
+        if (automatic || !handle || mentions.length || text.trimStart().startsWith("/")) return null;
+        text = `@${handle} ${text}`;
+      }
+    }
+    return { prompt, text, handle: automatic ? undefined : handle };
+  }, [currentUserId, mentionableAgentHandles, messages, resolvePromptAgentTargets, turnEngineOwnerOf]);
+  const canRetryPrompt = useCallback((message: ChatMessage) => retryPlan(message) !== null, [retryPlan]);
+
+  /**
    * Resolves to whether the resend can still start a run: it was sent and
    * started one, or it was queued to go out later. Every resend that went
    * out (sent or queued) retires the card; one the controller did not take
@@ -165,17 +243,15 @@ export function useRunFailureRetryActions({
   const resend = useCallback(
     async (
       failureMessage: ChatMessage,
-      promptText: string,
+      plan: { prompt: ChatMessage; text: string; handle?: string },
       { automatic = false }: { automatic?: boolean } = {},
     ) => {
       let queued = false;
-      const promptMessage = resolveRunFailureRetrySource({
-        conversationMessages: latestMessagesRef.current,
-        failureMessage,
-      });
+      const { prompt: promptMessage, text: promptText, handle } = plan;
       const submitted = await submit(
         {
           message: promptText,
+          ...(handle ? { targetAgentHandles: [handle] } : {}),
           editorState: null,
           metadata: {
             ...buildRunFailureRetryMetadata(failureMessage, { automatic }),
@@ -229,14 +305,12 @@ export function useRunFailureRetryActions({
       if (retryInFlightRef.current || isRetrySuperseded(failureMessage)) {
         return;
       }
-      const promptMessage = resolveRunFailureRetrySource({
-        conversationMessages: messages,
-        failureMessage,
-      });
-      if (!promptMessage) {
+      const plan = retryPlan(failureMessage);
+      if (!plan) {
         showStatus("Couldn't find the original message to send again.", "info", 4000);
         return;
       }
+      const promptMessage = plan.prompt;
       // A continuation of a browser card shows a one-line notice in place of
       // the task it sent, a press of Let Octo continue the button's words in
       // place of its prompt, and a hand-back is stored with words of its own
@@ -278,46 +352,25 @@ export function useRunFailureRetryActions({
             withdrawRetry(failureMessage.id);
           }
         } else {
-          await resend(failureMessage, promptMessage.content);
+          await resend(failureMessage, plan);
         }
       } finally {
         retryInFlightRef.current = false;
         setPendingRetryKey(null);
       }
     },
-    [isRetrySuperseded, markNotRetried, markRetried, messages, resend, resendBrowserRequest, showStatus, withdrawRetry],
-  );
-
-  /**
-   * Whose turn-engine turn a message belongs to: the person its run names,
-   * else the author of the prompt that started it, by
-   * {@link turnEngineTurnOwner}. Null when the chat cannot tell, which every
-   * card and line words for everyone else.
-   */
-  const turnEngineOwnerOf = useCallback(
-    (message: Pick<ChatMessage, "id" | "timestamp" | "metadata">): TurnEngineTurnOwner | null => {
-      const runId = extractRunIdFromMetadata(message.metadata);
-      return turnEngineTurnOwner(
-        {
-          runMetadata: runId ? runs?.[runId]?.metadata ?? null : null,
-          prompt: resolveRunFailureRetrySource({
-            conversationMessages: messages,
-            failureMessage: message,
-          }),
-        },
-        { currentUserId, nameOf: (userId) => humanLabelByUserId?.get(userId) },
-      );
-    },
-    [currentUserId, humanLabelByUserId, messages, runs],
+    [isRetrySuperseded, markNotRetried, markRetried, resend, resendBrowserRequest, retryPlan, showStatus, withdrawRetry],
   );
 
   // The automatic re-dispatch shares the resend but deliberately does NOT touch
   // pendingRetryKey; that state is the manual "Try again" in-flight signal, and
   // the auto path presents its own calm states via the hook below.
   const autoRetry = useCallback(
-    ({ failureMessage, promptText }: { failureMessage: ChatMessage; promptText: string }) =>
-      resend(failureMessage, promptText, { automatic: true }),
-    [resend],
+    ({ failureMessage }: { failureMessage: ChatMessage }) => {
+      const plan = retryPlan(failureMessage, true);
+      return plan ? resend(failureMessage, plan, { automatic: true }) : Promise.resolve(false);
+    },
+    [resend, retryPlan],
   );
   const { autoRetryingKey, scheduledAutoRetry, cancelScheduledAutoRetry } = useRunFailureAutoRetry({
     messages,
@@ -336,6 +389,8 @@ export function useRunFailureRetryActions({
     () => ({
       pendingRetryKey,
       requestRetry,
+      canRetryPrompt,
+      onStartNewMessage,
       autoRetryingKey,
       scheduledAutoRetry,
       cancelAutoRetry: cancelScheduledAutoRetry,
@@ -350,6 +405,8 @@ export function useRunFailureRetryActions({
       isRetrySuperseded,
       isRetryWithdrawn,
       onConnectAi,
+      onStartNewMessage,
+      canRetryPrompt,
       pendingRetryKey,
       requestRetry,
       scheduledAutoRetry,

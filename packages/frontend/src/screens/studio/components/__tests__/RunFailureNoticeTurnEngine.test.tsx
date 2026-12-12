@@ -30,7 +30,7 @@ vi.mock("../../../../runtime/RuntimeStateProvider", async () => ({
 
 const RAW = "claude: Invalid API key · Please run /login";
 const SENDER_SENTENCE =
-  "Claude Code isn't signed in on this computer. Open a terminal, run claude and sign in, then send your message again.";
+  "Claude Code isn't signed in on the computer running this space. Open a terminal there, run claude and sign in, then send your message again.";
 
 // A failed Claude Code turn as the controller records it (docs/Local-Engine-Turns.md 2.6).
 const FAILURE: ChatMessage = {
@@ -137,6 +137,21 @@ describe("the failure card of a turn-engine turn", () => {
     expect(query("run-failure-retried")?.textContent).toBe("Retried");
   });
 
+  it("names the computer that took the lease only for its sender", async () => {
+    runtimeState.runtimeStatuses = [
+      { runtimeId: "runtime-mac", displayName: "Preferred Mac" },
+      { runtimeId: "leased-mac", displayName: "Studio Mac" },
+    ] as ControllerRuntimeStatusEntry[];
+    const message = {
+      ...FAILURE,
+      metadata: { ...FAILURE.metadata, leaseMetrics: { leasedByRuntimeId: "leased-mac" } },
+    };
+    await render(context({ isViewer: true, name: "Ada" }), { message });
+    expect(sentence()).toContain("on Studio Mac");
+    await render(context({ isViewer: false, name: "Ada" }), { message });
+    expect(container.textContent).not.toContain("Studio Mac");
+  });
+
   it("adds what the sender's own runtime says about the version", async () => {
     runtimeState.runtimeStatuses = [
       {
@@ -152,10 +167,10 @@ describe("the failure card of a turn-engine turn", () => {
 
   // docs/Local-Engine-Turns.md 5.5: "Teammates see only" that it couldn't
   // finish. The raw text is about its person's own sign-in, plan or computer.
-  it("tells a teammate only that it couldn't finish, with Try again as on any failure", async () => {
+  it("shows teammates only that it could not finish", async () => {
     await render(context({ isViewer: false, name: "Ada" }));
     expect(sentence()).toBe("Claude Code couldn't finish this turn on Ada's computer.");
-    expect(query("run-failure-retry")?.textContent).toBe("Try again");
+    expect(query("run-failure-retry")).toBeNull();
     // The sender's wording and the raw text stay theirs: with no steps, there
     // is no Details to open.
     expect(container.textContent).not.toContain("Open a terminal");
@@ -163,12 +178,13 @@ describe("the failure card of a turn-engine turn", () => {
     expect(container.textContent).not.toContain(RAW);
   });
 
-  it("gives a teammate's Details the turn's steps, never the raw text", async () => {
+  it("keeps failure diagnostics and detailed steps private", async () => {
     await render(context({ isViewer: false, name: "Ada" }), { steps: STEPS });
     await act(async () => {
       query("run-failure-details-toggle")?.click();
     });
-    expect(container.querySelector('[data-testid="fixture-turn-steps"]')?.textContent).toBe("Edited README.md");
+    expect(query("run-failure-details-toggle")).toBeNull();
+    expect(container.querySelector('[data-testid="fixture-turn-steps"]')).toBeNull();
     expect(query("run-failure-details")).toBeNull();
     expect(container.textContent).not.toContain(RAW);
 
@@ -248,7 +264,7 @@ describe("the failure card of a turn without the controller's stamp", () => {
 
   it("reads a failure of an engine this Studio was not built with as an ordinary failure", async () => {
     const otherEngine = failure({ source: "agent", outcome: "failed", jobId: "job-1", aiAccessMode: "future-engine" });
-    await render(otherEngine, context(null));
+    await render(otherEngine, context({ isViewer: true, name: null }));
     expect(sentence()).toBe("The build script stopped halfway");
     expect(query("run-failure-retry")?.textContent).toBe("Try again");
   });

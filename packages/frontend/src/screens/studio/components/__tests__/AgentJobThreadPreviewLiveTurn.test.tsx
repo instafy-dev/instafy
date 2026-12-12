@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from "vitest";
 import type { RunRecord } from "../../../../types";
 import type { ChatMessage } from "../../types";
+import { RunFailureRetryProvider } from "../RunFailureNotice";
 import { AgentJobThreadPreviewLayout } from "../AgentJobThreadPreviewLayout";
 import { useAgentJobThreadPreviewState } from "../useAgentJobThreadPreviewState";
 import { ACTIVITY_LABEL_HOLD_MS } from "../useSteadyActivityLabel";
@@ -156,7 +157,14 @@ describe("AgentJobThreadPreviewLayout live turn", () => {
 
   async function renderTurn(threadMessages: ChatMessage[]) {
     await act(async () => {
-      root.render(<LiveTurn threadMessages={threadMessages} />);
+      root.render(
+        <RunFailureRetryProvider value={{
+          turnEngineOwnerOf: () => ({ isViewer: true, name: null }),
+          requestRetry: vi.fn(), pendingRetryKey: null, autoRetryingKey: null,
+        }}>
+          <LiveTurn threadMessages={threadMessages} />
+        </RunFailureRetryProvider>,
+      );
     });
   }
 

@@ -1,28 +1,27 @@
-//! A person's message that names several agents runs their turns one after
-//! another, in the order the message names them (docs/Local-Engine-Turns.md
-//! 11.22, D53). Each agent's turn may change any file of the space
-//! (`unscoped`, `agent_write_scopes`), whatever AI the agent uses, and waits,
-//! queued, until the turns of every agent named before it have ended, however
-//! they ended. So no two of them change the space at once, and each starts
-//! from the space as the ones before it left it.
+//! Unscoped writers in a person's message take turns, in mention order
+//! (docs/Local-Engine-Turns.md 11.22, D53). A wait for the same files ends
+//! however the earlier turn ended. A request to do something *then* needs
+//! those earlier turns of this message to succeed, even for read-only work.
+//! The lease refuses a blocked turn immediately. The controller ends it
+//! without a lease and records why (`runtime::sweeps`).
 //!
-//! The exception is a message's Claude Code agents (11.23, D57): each works
+//! For independent Claude Code agents (11.23, D57), each works
 //! in a folder of its own whose save merges into the space's folder, so a
 //! Claude Code agent's turn waits only for the earlier agents on other AIs
 //! ([`waited_for`]), and its computer runs it beside the others as far as it
 //! can.
 //!
-//! - Dispatch decides it with the write scopes
-//!   (`agent_write_scopes::build_agent_write_scope_plan`), records on each
+//! - Dispatch uses the write scopes and the person's words, and records on each
 //!   later job the jobs it waits for ([`wait_for`], `agent_jobs.after_job_ids`):
 //!   every earlier one, so stopping a middle turn while it waits never lets
 //!   the next start beside the first. It stamps each later run with the runs
 //!   and the agents before it ([`stamp_run`]), which Studio words.
 //! - The lease and the idle poll pass over a queued job while any job it
-//!   waits for is queued or leased ([`waits_for_an_earlier_turn`]). So do the
+//!   waits for is queued or leased, or a required result failed
+//!   ([`waits_for_an_earlier_turn`]). So do the
 //!   busy checks for a teammate's turn, and a runtime's stop, which never
 //!   counts such a turn as interrupted.
-//! - One ending takes the later turns with it. When no runtime resumes an
+//! - The requeue expiry can end independent turns too. When no runtime resumes an
 //!   interrupted turn and the requeue expiry gives it up
 //!   (`runtime::sweeps::expire_stale_requeued_jobs`), the turns that never
 //!   started and still waited for it are given up too, except a Claude Code
@@ -51,10 +50,27 @@ use crate::{internal_error, ApiError};
 /// waits for. Only dispatch writes it ([`strip_client_marks`]).
 pub(crate) const RUN_KEY: &str = "takesTurns";
 
-/// The SQL condition that a job, by the alias or table name given, waits for
-/// an earlier turn: one of the jobs it waits for (`after_job_ids`) is still
-/// queued or leased. A job that waits for none, or whose earlier jobs all
-/// completed, failed, expired or were canceled, may be leased.
+/// A failed prerequisite in this message. The same agent's busy turns of
+/// *other* messages can also be in after_job_ids, but their outcome never
+/// determines whether the person's new request may run. Only dispatch sets
+/// requiresSuccess, on the run so it never enters a local engine's payload.
+macro_rules! failed_prerequisite {
+    ($job:literal) => {
+        concat!(
+            "(earlier_turn.status in ('failed', 'canceled', 'expired')
+              and earlier_turn.prompt_id = ", $job, ".prompt_id
+              and exists (
+                  select 1 from runs dependent_run
+                   where dependent_run.id = ", $job, ".run_id
+                     and dependent_run.metadata #> '{takesTurns,requiresSuccess}' = 'true'::jsonb
+              ))"
+        )
+    };
+}
+pub(crate) use failed_prerequisite;
+
+/// Never allow a lease between a prerequisite's failure and its dependent
+/// turn's cleanup, even across a controller restart.
 macro_rules! waits_for_an_earlier_turn {
     ($job:literal) => {
         concat!(
@@ -63,7 +79,10 @@ macro_rules! waits_for_an_earlier_turn {
                  where earlier_turn.id = any(",
             $job,
             ".after_job_ids)
-                   and earlier_turn.status in ('queued', 'leased')
+                   and (earlier_turn.status in ('queued', 'leased')
+                        or ",
+            $crate::message_turns::failed_prerequisite!($job),
+            ")
             )"
         )
     };
@@ -276,8 +295,11 @@ pub(crate) fn agents_to_run_again(
 /// `$1`, and of that message's earlier tries: a resend is a message of its
 /// own, which names the failure it retries in turn, back to the message the
 /// person sent. Each with its agent's handle, its job's status and how many
-/// tries back it ran.
-const TURNS_OF_A_RETRIED_MESSAGE_SQL: &str = "with recursive tries(prompt_id, back) as (
+/// tries back it ran. A retry can land after the earlier failure commits
+/// but before cleanup closes the skipped step. The lease already refuses
+/// that job, so count it as failed here too or the retry loses its part.
+const TURNS_OF_A_RETRIED_MESSAGE_SQL: &str = concat!(
+    "with recursive tries(prompt_id, back) as (
          select failure.prompt_id, 0
            from conversation_messages failure
           where failure.id = $2
@@ -293,11 +315,20 @@ const TURNS_OF_A_RETRIED_MESSAGE_SQL: &str = "with recursive tries(prompt_id, ba
             and failure.id::text = lower(btrim(resend.metadata ->> 'retryOfMessageId'))
           where tries.back < 100
      )
-     select job.payload #>> '{metadata,agent,handle}' as handle, job.status, tries.back
+     select job.payload #>> '{metadata,agent,handle}' as handle,
+            case when job.status = 'queued' and exists (
+                     select 1 from agent_jobs earlier_turn
+                      where earlier_turn.id = any(job.after_job_ids)
+                        and ",
+    failed_prerequisite!("job"),
+    "
+                 ) then 'failed' else job.status end as status,
+            tries.back
        from tries
        join agent_jobs job
          on job.prompt_id = tries.prompt_id
-        and job.conversation_id = $1";
+        and job.conversation_id = $1"
+);
 
 /// Of the turns of a message's tries (`turns`: the agent's handle, its job's
 /// status and how many tries back it ran), each agent's in the latest try that
@@ -546,12 +577,20 @@ pub(crate) async fn resume_after_waiting(
 /// the latest of them still running. Its own agent's turns come first, when
 /// the message found that agent busy (D61), then those of its message, in the
 /// order the message names them.
-pub(crate) fn stamp_run(metadata: &mut JsonMap<String, JsonValue>, earlier: &[(Uuid, &str)]) {
+pub(crate) fn stamp_run(
+    metadata: &mut JsonMap<String, JsonValue>,
+    earlier: &[(Uuid, &str)],
+    requires_success: bool,
+) {
     let after: Vec<JsonValue> = earlier
         .iter()
         .map(|(run_id, handle)| json!({ "runId": run_id, "agent": handle }))
         .collect();
-    metadata.insert(RUN_KEY.to_string(), json!({ "version": 1, "after": after }));
+    let mut stamp = json!({ "version": 1, "after": after });
+    if requires_success {
+        stamp["requiresSuccess"] = json!(true);
+    }
+    metadata.insert(RUN_KEY.to_string(), stamp);
 }
 
 /// Removes a client's own copy of [`RUN_KEY`], so a run says it waits for
@@ -702,7 +741,7 @@ mod tests {
     fn a_run_names_the_runs_and_agents_it_waits_for() {
         let (first, second) = (Uuid::nil(), Uuid::max());
         let mut metadata = JsonMap::new();
-        stamp_run(&mut metadata, &[(first, "a"), (second, "b")]);
+        stamp_run(&mut metadata, &[(first, "a"), (second, "b")], false);
         assert_eq!(
             metadata.get(RUN_KEY),
             Some(&json!({
@@ -718,7 +757,7 @@ mod tests {
     #[test]
     fn a_client_cannot_say_a_run_waits() {
         let mut metadata = json!({
-            RUN_KEY: {"version": 1, "after": [{"runId": Uuid::nil(), "agent": "a"}]},
+            RUN_KEY: {"version": 1, "after": [{"runId": Uuid::nil(), "agent": "a"}], "requiresSuccess": true},
             "other": true,
         });
         strip_client_marks(&mut metadata);

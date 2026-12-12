@@ -24,6 +24,7 @@ import { $createUserMentionNode } from "./UserMentionNode";
 import { ComposerSuggestionMenu, ComposerSuggestionOption } from "./ComposerSuggestions";
 
 export type MentionAgentProfile = {
+  providerLabel?: string | null;
   id?: string | null;
   handle?: string | null;
   displayName?: string | null;
@@ -127,13 +128,14 @@ export function MentionOptionFace({
  * and AI, so an AI's name carries the AI tag (docs/Brand.md, "One rule for
  * faces"), and the row reads "@pia Pia, AI" to a screen reader.
  */
-export function MentionOptionDescription({ option }: { option: Pick<AssistantMentionOption, "kind" | "label"> }) {
+export function MentionOptionDescription({ option, provider }: { option: Pick<AssistantMentionOption, "kind" | "label">; provider?: string | null }) {
   if (option.kind === "user") {
     return <>{option.label}</>;
   }
   return (
     <>
       {option.label}
+      {provider ? ` · ${provider}` : null}
       <AiTag className="ml-1.5 inline-block align-middle" />
     </>
   );
@@ -412,7 +414,8 @@ function AssistantMentionsMenu({
           data-token={option.token}
           isHighlighted={selectedIndex === index}
           label={option.token}
-          description={<MentionOptionDescription option={option} />}
+          description={<MentionOptionDescription option={option}
+            provider={agentProfilesByHandle.get(option.token.slice(1).toLowerCase())?.providerLabel} />}
           start={<MentionOptionFace option={option} agentProfilesByHandle={agentProfilesByHandle} />}
           onClick={() => selectOptionAndCleanUp(option)}
           onMouseEnter={() => setHighlightedIndex(index)}

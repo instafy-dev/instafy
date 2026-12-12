@@ -77,6 +77,8 @@ export interface ControllerAgentProfile {
    * owner's default AI; absent from older controllers.
    */
   backupAis?: AgentBackupAi[];
+  /** Owner-only list hint. Actual dispatch checks eligibility again for this turn. */
+  primaryLimit?: { resetsAt: string; backup: AgentBackupAi | null };
   runtimeId: string | null;
   deletedAt?: string | null;
   createdAt: string;

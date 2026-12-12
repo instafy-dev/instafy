@@ -848,19 +848,15 @@ non-joiners, variation selectors and the tags of an emoji flag such as Scotland'
 email address, whoever types it: the agent made for a connection goes by its name, and teammates see
 that agent.
 
-In Instafy Desktop on macOS, and only for a person `CLAUDE_CODE_LANE_USER_IDS` covers (the space's
-runtime status carries `claudeCodeLane`), Connections also shows **Claude Code on this computer**
-after saved connections and before **Connect an account**: whether this computer can run the turns
-of the person's agents whose AI is Claude Code ([Local-engine turns](Local-Engine-Turns.md)). Like
-the Instafy AI row it is not a connection; unlike it, it is never the default, has no Make default
-action and never appears in the connection chooser. It shows where Desktop found `claude` ("Found
-at …", a path shown only on this computer) or "Not found", with the actions **Find** (Desktop looks
-for `claude` from the person's login shell and the usual install folders), **Locate…** (a file
-picker), and **Use Claude Code on this computer**, which opens Desktop's own consent dialog, or
-**Turn off** once it is on. While it is on it says "On. Your agents that use Claude Code take their
-turns here while this computer runs their space.", the path is always the one in use, and Locate…
-switches to the file picked at once, since the person chose it in a native picker. What the last
-Find or Locate… turned up shows as a second line: "Also found at …" with "Choose Use Claude Code on
+In Instafy Desktop on macOS, Connections shows **Claude Code on this computer** when
+`CLAUDE_CODE_LANE_USER_IDS` covers the viewer and the space reports `claudeCodeLane`.
+It appears after saved connections. Claude Code runs locally for agents whose owner chooses it
+([Local-engine turns](Local-Engine-Turns.md)). It has no Make default action and stays out of
+the hosted connection chooser. **Use Claude Code on this computer** opens Desktop's consent
+dialog. Under **Manage**, the person can see the local program path, turn Claude Code off or
+manage logins. **Find** searches the login shell and usual install folders. **Locate…** opens
+a file picker. While Claude Code is on, Manage shows the active path. A separate line shows
+what Find or Locate… found, such as "Also found at …" with "Choose Use Claude Code on
 this computer to use it instead." or why Desktop won't use that copy; "Find didn't turn up any other
 copy, so this one stays in use."; or, when the settings in use no longer pass and Find read ones
 that do, "Find read new settings from your login shell that Instafy Desktop can use with this copy.
@@ -869,9 +865,9 @@ person located because their login shell's `claude` is an alias or a function, a
 up no other copy (a copy in the usual install folders shows as "Also found at …" instead, or with
 why Desktop won't use it). It never shows after a Find whose login shell gave no answer, such as one
 that timed out, and once the new settings are confirmed the second line again reads "Find didn't
-turn up any other copy, so this one stays in use." **Use Claude Code on this computer** shows beside
-**Turn off** for a new copy or new settings Desktop can use, and confirms them through the consent
-dialog. A login-shell setting Desktop can't use is named, and Use Claude Code on this computer
+turn up any other copy, so this one stays in use." **Use Claude Code on this computer** appears
+for a new copy or new settings Desktop can use, and confirms them through the consent dialog.
+A login-shell setting Desktop can't use is named, and Use Claude Code on this computer
 refuses it without asking: "Your login shell sets CLAUDE_CONFIG_DIR to something Instafy Desktop
 can't use. It must be the full path of a folder that only you can change. Fix it, then choose
 Find." (for `NODE_EXTRA_CA_CERTS`, "of a file"). Turning it off leaves the agents' choice of Claude
@@ -880,16 +876,14 @@ as a change the person kept from being made with **Keep working** while a turn r
 the status again, so it never shows that change as made. Its sign-in line says "Runs on your own Claude plan, under
 Anthropic's current terms." only when this computer's Claude Code reports a Claude plan sign-in, and
 otherwise "Uses your own Claude Code sign-in, under Anthropic's current terms."; nothing on the row
-says included, free or unlimited, or mentions credits. Once it is on, the row says whether this
-computer can take such a turn now ("Ready on this computer.") and, when it cannot, what fixes it:
-start the space on this computer, update Claude Code, find or locate it again, locate a copy only
-the person can change, or fix a login-shell setting that points somewhere Desktop can't use. A
-one-time note asks the person to sign in to Claude Code first ("run claude in a terminal once"). The
-web, phones and Desktop on other systems show no such row, and neither does a Studio whose feature
-manifest leaves the module out: the hosted web app, which a packaged Desktop shows, does not list it
-yet (phase 8 of the design adds it).
+says included, free or unlimited, or mentions credits.
 
-Once it is on, the row lists the person's **Claude Code logins**
+The collapsed row reports a single status. A working program with a signed-out login shows how
+to sign in. With multiple local logins, it shows the number ready. **Manage** gives each login's
+status and actions. Until Desktop can verify a login, a one-time note can explain how to sign in.
+The web, phones and Desktop on other systems omit this local management row.
+
+**Manage** lists the person's **Claude Code logins**
 ([Local-engine turns](Local-Engine-Turns.md) 11.19): each a Claude Code folder they signed in to
 themselves with Claude Code's own `/login`, one subscription each. The first login is made by
 **Use Claude Code on this computer**, named "Claude Code" unless the person names it, with the folder
@@ -910,10 +904,16 @@ in place of Add a login once they have them. Removing the last login on this com
 Code off here, as **Turn off** does. The row never shows a login's folder anywhere but on its own
 computer, and never shows another person's logins.
 
-Show supported connection methods directly under **Connect an account**, after saved connections,
-even when the account has no connections yet. The page and existing connection chooser share
-`CredentialsConnectionChoices`, including Desktop's local Codex option. Selecting a row opens
-that provider's setup directly; Back or Close returns to the same page without another chooser.
+Show the supported sign-in methods under **Connect an account**. After the first saved login,
+collapse the list under **Connect another account**. The page and connection chooser share
+`CredentialsConnectionChoices`. Selecting a row opens its setup directly. Back or Close returns
+to the same page.
+
+On computers, the ChatGPT or Codex step offers **Import auth.json** alongside login and explains
+that Instafy stores the imported login with the person's account on this server for hosted runs.
+The optional label stays in **Advanced options**. Desktop can also import the detected local login
+through its native bridge. Phones offer device-code login and **Set up on your computer**.
+**Sign in again** stays restricted to device-code login.
 Provider selection alone never creates a credential or changes the default. Existing connection
 verification, default selection and replacement behavior remain owned by `useCredentialsConnectFlow`.
 
@@ -1060,13 +1060,17 @@ Bot creation and editing use the same `SettingsIdentityRow`, persistent fields a
 `SettingsFormActions` as personal profiles: picture beside Display name, the **Face** row
 for a bot without a picture, then Handle and About. Keep provider, credential, model and
 Style guidance in a separate Bot behavior section. Changing a public profile must not pin or
-change inherited runtime defaults.
+change inherited runtime defaults. While an agent follows the default connection, show
+**Use this connection for Octo** or **Use this connection for this agent** next to its credential.
+Choosing it pins the displayed login in the draft and reveals Backups. The pin takes effect on Save.
 
 For a person `CLAUDE_CODE_LANE_USER_IDS` covers (the open space's runtime status carries
 `claudeCodeLane`), the Provider choice of every agent, @octo included, also offers **Claude Code**
 after the providers of their connections ([Local-engine turns](Local-Engine-Turns.md)), and
-Instafy AI too when they have no connection. An agent that already uses Claude Code shows it
-whatever the status says. With Claude Code chosen the editor hides the credential and model, says
+Instafy AI when the server offers it and they have no connection. When Claude Code is the only
+option, show **No AI selected** until the person chooses it and explain how to choose it.
+An agent that already uses Claude Code shows it whatever the status says. With Claude Code chosen,
+the editor hides the credential and model. It says
 "Runs on your own Claude Code, on your computer. Its turns wait while your computer is off.", and,
 in Instafy Desktop on a computer where Claude Code isn't set up, "Claude Code isn't set up on this
 computer yet. Set it up in Connections, under Claude Code on this computer." Saving sends
@@ -1074,6 +1078,11 @@ computer yet. Set it up in Connections, under Claude Code on this computer." Sav
 connection, or no credential for Instafy AI. The agents list names the AI after the agent's name
 ("Reviewer · Claude Code"), and so does the chat's participants drawer, in place of the model and
 reasoning.
+
+The agent can be saved before Claude Code is ready. With no logins, **Show setup steps** explains
+how to enable Claude Code and start the space on Desktop. If the selected login is signed out,
+show the name of the user's computer only when the controller reports it for that login. A ready
+login on another computer takes precedence. A pending list is distinct from an empty one.
 
 With Claude Code chosen and more than one Claude Code login, the editor also shows a **Login**
 choice: the person's logins by name, the oldest marked "(first login)", which an agent that names

@@ -286,6 +286,47 @@ describe("Claude Code as an agent's AI in Your AI", () => {
     expect(mocks.updateAgent.mock.lastCall?.[1]).not.toHaveProperty("provider");
   });
 
+  it("offers the local choice instead of reporting no AI when only Claude Code is available", async () => {
+    mocks.listCredentials.mockResolvedValue({ success: true, credentials: [] });
+    mocks.getCredentialRequirements.mockResolvedValue({
+      success: true, managedAi: null, hasDefaultCredential: false, requiresUserCredentials: true,
+    });
+    setClaudeCodeLoginsLoaderForTests(async () => ({ success: true, logins: [FIRST_LOGIN] }));
+    await renderAgents();
+    await open("bots-create");
+    expect(mocks.agentProfileProps?.providerOptions?.[0]?.label).toBe("No AI selected");
+    expect(mocks.agentProfileProps?.connectionHint).toContain("Choose Claude Code below");
+    expect(mocks.agentProfileProps?.subtitle).not.toContain("connect AI later");
+    expect(mocks.agentProfileProps?.providerId).not.toBe("claude-code");
+    await choose("claude-code");
+    expect(mocks.agentProfileProps?.connectionHint).toBeUndefined();
+    expect(mocks.agentProfileProps?.subtitle).toBe("Powered by Claude Code.");
+  });
+
+  it("checks a saved Claude agent's selected login when the login list finishes loading", async () => {
+    mocks.listAgents.mockResolvedValue({
+      success: true, agents: [OCTO, agent({ provider: "claude-code", claudeCodeLoginId: WORK_LOGIN.id })],
+    });
+    mocks.fetchStatus.mockResolvedValue({
+      claudeCodeLane: true, preferredRuntimeId: null,
+      runtimes: [{ displayName: "Studio Mac", health: "online", claudeCode: { ready: true, logins: {
+        [WORK_LOGIN.id]: { ready: true, signedIn: false },
+        [FIRST_LOGIN.id]: { ready: true, signedIn: true },
+      } } }],
+    });
+    await renderAgents();
+    await open("bots-edit-agent-1");
+    const note = document.createElement("div");
+    const noteRoot = createRoot(note);
+    await act(async () => noteRoot.render(<>{mocks.agentProfileProps?.aiNote}</>));
+    expect(note.textContent).toContain("Sign in to Claude Code on Studio Mac");
+    expect(mocks.agentProfileProps?.backups?.choices.map((choice) => choice.label)).not.toContain(WORK_LOGIN.label);
+    await setEngineFields({ claudeCodeLoginId: null });
+    await act(async () => noteRoot.render(<>{mocks.agentProfileProps?.aiNote}</>));
+    expect(note.textContent).not.toContain("Studio Mac");
+    await act(async () => noteRoot.unmount());
+  });
+
   it("creates an agent that uses Claude Code with a handle and no connection or model", async () => {
     await renderAgents();
     await act(async () => {

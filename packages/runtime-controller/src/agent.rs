@@ -4257,6 +4257,9 @@ pub(crate) async fn agent_complete(
     }
     // The settlement takes its own connections.
     drop(connection);
+    if let Some(conversation_id) = run_conversation_id.filter(|_| job_status != "completed") {
+        crate::runtime::skip_failed_dependencies_in_chat(&state, conversation_id).await;
+    }
 
     // A message the routing step sent straight to the browser, whose browser
     // turn asked Octo to make it, goes to the building turn now, in its

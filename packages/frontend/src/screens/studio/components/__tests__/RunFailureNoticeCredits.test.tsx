@@ -67,7 +67,7 @@ describe("a failure row's credits line", () => {
     }
     await act(async () => {
       root.render(
-        <RunFailureRetryProvider value={{ pendingRetryKey: null, requestRetry: vi.fn(), autoRetryingKey: null }}>
+        <RunFailureRetryProvider value={{ pendingRetryKey: null, requestRetry: vi.fn(), autoRetryingKey: null, turnEngineOwnerOf: () => ({ isViewer: true, name: null }) }}>
           <RunFailureMessageBody message={message} presentation={presentation} />
         </RunFailureRetryProvider>,
       );

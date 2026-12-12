@@ -10,6 +10,17 @@ function state(projectKey = "space-a"): ConversationsState {
 beforeEach(() => { sessionStorage.clear(); vi.restoreAllMocks(); });
 
 describe("conversation draft reloads", () => {
+  it("keeps a split follow-up after the first draft is sent, scoped to this user and project", () => {
+    const original = state();
+    original.conversations[0].nextDraft = "@review check totals.js";
+    saveConversationDrafts("user-a", original);
+    expect(restoreConversationDrafts("user-a", state()).conversations[0].nextDraft).toBe("@review check totals.js");
+    expect(restoreConversationDrafts("user-b", state()).conversations[0].nextDraft).toBeUndefined();
+    expect(restoreConversationDrafts("user-a", state("space-b")).conversations[0].nextDraft).toBeUndefined();
+    original.conversations[0].nextDraft = undefined;
+    saveConversationDrafts("user-a", original);
+    expect(restoreConversationDrafts("user-a", state()).conversations[0].nextDraft).toBeUndefined();
+  });
   it("restores both a never-sent chat and an established chat without persisting history", () => {
     const original = state();
     original.conversations[0].draft = "Keep my first draft";

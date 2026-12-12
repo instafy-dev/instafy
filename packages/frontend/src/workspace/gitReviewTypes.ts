@@ -2,6 +2,11 @@ import type { WorkspaceGitDirtyPath } from "../sdk/instafy";
 
 export type GitReviewMode = "focused" | "all";
 
+/** Only a published version can confirm that a chat change was saved. */
+export type ChatReviewChange =
+  | { state: "saved"; base: string; head: string }
+  | { state: "unsaved" };
+
 export type WorkspaceGitReviewEntry = Pick<
   WorkspaceGitDirtyPath,
   "path" | "code" | "embeddedRepoRoot"
@@ -10,6 +15,7 @@ export type WorkspaceGitReviewEntry = Pick<
   previewMode?: "diff" | "content";
   synthetic?: boolean;
   truncated?: boolean;
+  change?: ChatReviewChange;
 };
 
 export type WorkspaceGitReviewSource =

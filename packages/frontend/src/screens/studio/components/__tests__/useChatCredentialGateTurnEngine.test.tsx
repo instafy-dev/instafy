@@ -34,6 +34,7 @@ function options(messages: HookOptions["messages"]): HookOptions {
     activeProjectId: "project-a",
     aiConnectWizardStorageKey: null,
     currentUserId: "user-1",
+    turnEngineOwnerOf: () => ({ isViewer: true, name: null }),
     hasUser: true,
     inputRequiresAi: false,
     messages,

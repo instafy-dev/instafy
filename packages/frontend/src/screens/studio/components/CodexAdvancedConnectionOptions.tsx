@@ -19,7 +19,7 @@ type CodexAdvancedConnectionOptionsProps = {
   label: string;
   onExpandedChange: (expanded: boolean) => void;
   onLabelChange: (label: string) => void;
-  onChooseAuthJson: () => void;
+  onChooseAuthJson?: () => void;
   // Dev-only: seed this machine's Codex login. Handled by the connect flow so
   // completion (loadCredentials + close) and busy state match every other path.
   canDevSeed?: boolean;
@@ -58,6 +58,28 @@ export function CodexAdvancedConnectionOptions({
 
   return (
     <div className="space-y-2">
+      {allowAuthJsonImport ? (
+        <div className="space-y-2">
+          <Text variant="caption" tone="muted">
+            Instafy stores the imported Codex login on this server with your account for hosted runs.
+          </Text>
+          {onChooseAuthJson ? (
+            <Button
+              type="button"
+              onPress={onChooseAuthJson}
+              variant="outline"
+              size="sm"
+              radius="full"
+              isDisabled={busy}
+              className="min-h-11 w-full sm:w-auto"
+              data-testid="credentials-codex-auth-json-upload"
+            >
+              <Upload className="h-4 w-4" aria-hidden="true" />
+              Import auth.json
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       <div className="flex justify-end">
         <Button
           type="button"
@@ -69,7 +91,7 @@ export function CodexAdvancedConnectionOptions({
           aria-expanded={expanded}
           data-testid="credentials-codex-advanced-toggle"
         >
-          Advanced options
+          {allowAuthJsonImport ? "Advanced options" : "Set up on your computer"}
           <NavArrowDown
             className={[
               "h-4 w-4 transition-transform duration-150",
@@ -118,15 +140,6 @@ export function CodexAdvancedConnectionOptions({
                   </Button>
                 </div>
               ) : null}
-              <div className="space-y-0.5">
-                <Text variant="bodyStrong" tone="secondary" className="text-sm">
-                  Import an existing Codex login
-                </Text>
-                <Text variant="caption" tone="muted">
-                  Choose a Codex auth.json file from this device instead of device-code login.
-                </Text>
-              </div>
-
               <Field
                 label="Imported connection label (optional)"
                 htmlFor="credentials-codex-label"
@@ -146,19 +159,6 @@ export function CodexAdvancedConnectionOptions({
                   data-1p-ignore="true"
                 />
               </Field>
-
-              <Button
-                type="button"
-                onPress={onChooseAuthJson}
-                variant="outline"
-                size="sm"
-                radius="full"
-                className="min-h-11 w-full sm:w-auto"
-                data-testid="credentials-codex-auth-json-upload"
-              >
-                <Upload className="h-4 w-4" aria-hidden="true" />
-                Choose auth.json
-              </Button>
             </>
           ) : (
             <>

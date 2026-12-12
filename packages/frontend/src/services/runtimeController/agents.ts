@@ -1,4 +1,5 @@
 import { createControllerReadBudget } from "./readBudget";
+import { isRecord } from "../../utils/isRecord";
 import { readControllerError, resolveControllerRequestContext } from "./core";
 import {
   controllerJsonRequest,
@@ -101,6 +102,15 @@ function mapAgentPayload(payload: Record<string, unknown>): ControllerAgentProfi
   if (!handle) {
     return null;
   }
+  const limit = payload.primaryLimit;
+  const backupAis = readBackupAis(payload.backupAis);
+  const backup = isRecord(limit) ? readAgentSignIn(limit.backup) : null;
+  const primaryLimit = isRecord(limit) && typeof limit.resetsAt === "string" && Number.isFinite(Date.parse(limit.resetsAt))
+    ? {
+        resetsAt: limit.resetsAt,
+        backup: backupAis.find((entry) => JSON.stringify(entry) === JSON.stringify(backup)) ?? null,
+      }
+    : null;
   return {
     id,
     handle,
@@ -118,7 +128,8 @@ function mapAgentPayload(payload: Record<string, unknown>): ControllerAgentProfi
       typeof payload.claudeCodeLoginId === "string" && UUID_PATTERN.test(payload.claudeCodeLoginId)
         ? payload.claudeCodeLoginId.toLowerCase()
         : null,
-    backupAis: readBackupAis(payload.backupAis),
+    backupAis,
+    ...(primaryLimit ? { primaryLimit } : {}),
     runtimeId: typeof payload.runtimeId === "string" ? payload.runtimeId : null,
     createdAt: typeof payload.createdAt === "string" ? payload.createdAt : "",
     updatedAt: typeof payload.updatedAt === "string" ? payload.updatedAt : "",

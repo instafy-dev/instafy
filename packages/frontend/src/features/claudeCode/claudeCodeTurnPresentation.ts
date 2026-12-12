@@ -67,15 +67,19 @@ export type ClaudeCodeFailureCode =
 const SUBSCRIPTION_UNUSABLE_FIX =
   "Pay or renew at claude.ai/settings/billing, or give this agent another Claude Code login in Your AI, then send your message again.";
 
+const TURN_COMPUTER = "the computer running this space";
+const signInOn = (computer: string) =>
+  `Claude Code isn't signed in on ${computer}. Open a terminal there, run claude and sign in, then send your message again.`;
+const missingOn = (computer: string) =>
+  `Instafy Desktop can't find Claude Code on ${computer}. Set it up again in Your AI, then send your message again.`;
+
 /** What the person whose turn failed reads, by its code (5.5). */
 export const CLAUDE_CODE_FAILURE_SENTENCES: Readonly<Record<ClaudeCodeFailureCode, string>> = Object.freeze({
-  not_signed_in:
-    "Claude Code isn't signed in on this computer. Open a terminal, run claude and sign in, then send your message again.",
+  not_signed_in: signInOn(TURN_COMPUTER),
   plan_limit:
     "Your Claude plan's usage limit was reached, so this turn stopped. Send your message again after it resets.",
   subscription_unusable: `Claude Code can't use your Claude subscription, usually because a payment is past due. ${SUBSCRIPTION_UNUSABLE_FIX}`,
-  binary_missing:
-    "Instafy Desktop can't find Claude Code on this computer. Set it up again in Your AI, then send your message again.",
+  binary_missing: missingOn(TURN_COMPUTER),
   // The runtime refuses the copy, or a setting from the login shell that
   // Desktop granted with it (D26), with this one code.
   binary_unsafe:
@@ -365,16 +369,22 @@ export function describeClaudeCodeTurnFailure(
   logins: readonly ClaudeCodeLogin[] | null = claudeCodeLoginsSnapshot(),
 ): string {
   const code = readClaudeCodeFailureCode(failure.metadata);
+  const name = failure.runtime?.displayName?.trim();
+  const computer = name && failure.readsPlainly(name) ? name : TURN_COMPUTER;
   switch (code) {
     case null: {
       const line = failure.plainFirstLine?.trim() ?? "";
       return line ? `${OTHER_FAILURE_BEFORE_LINE} ${line}` : OTHER_FAILURE;
     }
-    case "not_signed_in":
+    case "binary_missing":
+      return missingOn(computer);
+    case "not_signed_in": {
+      const instruction = signInOn(computer);
       // Only the runtime's own status entry says the version was not verified.
       return failure.runtime?.claudeCode?.verified === false
-        ? `${CLAUDE_CODE_FAILURE_SENTENCES.not_signed_in} ${NOT_SIGNED_IN_UNVERIFIED_VERSION}`
-        : CLAUDE_CODE_FAILURE_SENTENCES.not_signed_in;
+        ? `${instruction} ${NOT_SIGNED_IN_UNVERIFIED_VERSION}`
+        : instruction;
+    }
     case "plan_limit": {
       const resetTime = readClaudeCodeResetTime(failure.rawText, failure.readsPlainly);
       if (!resetTime) {
@@ -437,6 +447,7 @@ export const CLAUDE_CODE_TURN_PRESENTATION: FrontendTurnEnginePresentation = Obj
     metadata?: Readonly<Record<string, unknown>> | null,
   ) => claudeCodeWaitingLine(owner, runtimes, Date.now(), readClaudeCodeStampLoginId(metadata)),
   describeTurnFailure: describeClaudeCodeTurnFailure,
+  isPlanLimit: (metadata: Record<string, unknown>) => readClaudeCodeFailureCode(metadata) === "plan_limit",
   describeTeammateTurnFailure: claudeCodeTeammateFailureSentence,
   describeSendRefusal: describeClaudeCodeSendRefusal,
   describeSteerRefusal: (code: string) =>

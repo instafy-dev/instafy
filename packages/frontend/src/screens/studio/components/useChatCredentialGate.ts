@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { usesTurnEngine } from "../../../conversations/runFailurePresentation";
+import { usesTurnEngine, type TurnEngineTurnOwner } from "../../../conversations/runFailurePresentation";
 import { setViewerConnections, setViewerConnectionsOwner } from "../../../conversations/aiSignIns";
 import type { ControllerCredentialListItem } from "../../../sdk/instafy";
 import { controllerClient } from "../../../sdk/instafy";
@@ -84,6 +84,7 @@ type UseChatCredentialGateOptions = {
   activeProjectId: string | null;
   aiConnectWizardStorageKey: string | null;
   currentUserId: string | null;
+  turnEngineOwnerOf?: (message: ChatMessage) => TurnEngineTurnOwner | null;
   hasUser: boolean;
   inputRequiresAi: boolean;
   messages: ChatMessage[];
@@ -209,6 +210,7 @@ export function useChatCredentialGate({
   activeProjectId,
   aiConnectWizardStorageKey,
   currentUserId,
+  turnEngineOwnerOf,
   hasUser,
   inputRequiresAi,
   messages,
@@ -410,7 +412,7 @@ export function useChatCredentialGate({
       }
       // Instafy AI's own sign-in is not the person's to fix, so the newest
       // such failure on it opens nothing, not even for an older one.
-      if (ranOnInstafyAi(candidate)) {
+      if (ranOnInstafyAi(candidate) || !turnEngineOwnerOf?.(candidate)?.isViewer) {
         break;
       }
       latestExpiredAssistantMessage = candidate;
@@ -431,7 +433,7 @@ export function useChatCredentialGate({
     }
 
     openAiOnboarding();
-  }, [messages, openAiOnboarding]);
+  }, [messages, openAiOnboarding, turnEngineOwnerOf]);
 
   const refreshCredentialRequirements = useCallback(async () => {
     if (!runtimeControllerEnabled) {
