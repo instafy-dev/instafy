@@ -711,3 +711,203 @@ async fn audio_routes_preserve_typed_status_retry_headers_and_safe_errors() -> R
     }
     Ok(())
 }
+
+/// Set in the child process of the test below.
+const RENEWAL_LOG_CHILD: &str = "PROXY_UPSTREAM_FAILURES_RENEWAL_LOG_CHILD";
+
+#[test]
+#[serial]
+fn a_failed_renewal_is_logged_once_a_minute_with_its_kind_and_nothing_from_the_login() -> Result<()>
+{
+    if std::env::var(RENEWAL_LOG_CHILD).is_ok() {
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(fail_renewals());
+    }
+    // The child's stderr holds only its own proxies' log.
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .env_clear()
+        .env(RENEWAL_LOG_CHILD, "1")
+        .env("TMPDIR", std::env::temp_dir())
+        .args([
+            "--exact",
+            "a_failed_renewal_is_logged_once_a_minute_with_its_kind_and_nothing_from_the_login",
+            "--nocapture",
+        ])
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "{stdout}\n{stderr}"
+    );
+    let lines = stderr
+        .lines()
+        .filter(|line| line.contains("could not be renewed"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        lines,
+        [
+            // Two requests within the minute, one line.
+            "[proxy] the ChatGPT login could not be renewed (after a 401 token_expired: HTTP 400 refresh_token_reused; last renewed 2026-11-25T14:39Z): requests fail until it is renewed",
+            "[proxy] the ChatGPT login could not be renewed (after a 401 token_revoked: HTTP 401 other; last renewed 2026-11-25T14:39Z): requests fail until it is renewed",
+            "[proxy] the ChatGPT login could not be renewed (after a 401 token_expired: the renewed login could not be saved; last renewal unknown): requests fail until it is renewed",
+            "[proxy] the ChatGPT login could not be renewed (after a 401 token_expired: sign-in service connection failed; last renewed 2026-11-25T14:39Z): requests fail until it is renewed",
+        ],
+        "{stderr}"
+    );
+    // Nothing from the login or from the sign-in service's answer, which echoes what it was sent.
+    for private in ["inert-", "acct_inert", "already used", "unknown_echo"] {
+        assert!(!stderr.contains(private), "{private}: {stderr}");
+    }
+    Ok(())
+}
+
+/// The login file the child's proxies start on, renewed at 14:39:24 on Nov 25, with inert
+/// tokens and nothing personal.
+struct LoginFile(std::path::PathBuf);
+impl LoginFile {
+    fn new() -> Result<Self> {
+        let dir =
+            std::env::temp_dir().join(format!("instafy-proxy-renewal-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("auth.json"),
+            json!({
+                "auth_mode": "chatgpt",
+                "last_refresh": "2026-11-25T14:39:24.123456789Z",
+                "tokens": {
+                    "id_token": "inert-id",
+                    "access_token": "inert-old-access",
+                    "refresh_token": "inert-refresh",
+                    "account_id": "acct_inert",
+                },
+            })
+            .to_string(),
+        )?;
+        Ok(Self(dir))
+    }
+    fn credentials(&self) -> Result<Credentials> {
+        openai_proxy_server::auth::load_credentials(Some(&self.0.join("auth.json")))
+    }
+}
+impl Drop for LoginFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn reply(status: StatusCode, body: &str) -> Reply {
+    Reply {
+        status,
+        body: body.into(),
+        retry_after: None,
+        headers: Vec::new(),
+    }
+}
+
+/// The upstream's 401 for an access token of `kind`.
+fn refused_token(kind: &str) -> Reply {
+    reply(
+        StatusCode::UNAUTHORIZED,
+        &json!({"error":{"code":kind, "message":"Your authentication token is no longer valid."}})
+            .to_string(),
+    )
+}
+
+/// Sends `requests` requests through a proxy on `credentials` whose renewal goes to
+/// `refresh_endpoint`, each refused by the upstream as `kind` and answered with today's 424.
+async fn send_until_renewal_fails(
+    env: &mut EnvGuard,
+    credentials: Credentials,
+    refresh_endpoint: &str,
+    kind: &str,
+    requests: usize,
+) -> Result<()> {
+    env.set("CODEX_REFRESH_TOKEN_URL_OVERRIDE", refresh_endpoint);
+    let (endpoint, mock, _upstream) = mock_server(vec![refused_token(kind); requests]).await?;
+    env.set("CODEX_PROXY_CHATGPT_ENDPOINT", &endpoint);
+    let (addr, _proxy) = proxy(credentials).await?;
+    for _ in 0..requests {
+        assert_error(
+            request(addr).await?,
+            StatusCode::FAILED_DEPENDENCY,
+            false,
+            "upstream_credential_refresh_failed",
+        )
+        .await?;
+    }
+    assert_eq!(mock.calls.load(Ordering::SeqCst), requests);
+    Ok(())
+}
+
+/// The child side of the test above: each case runs on a proxy of its own, which logs its
+/// first failed renewal.
+async fn fail_renewals() -> Result<()> {
+    let mut env = EnvGuard::isolated();
+    let login = LoginFile::new()?;
+
+    // The sign-in service refuses with a code Codex classifies, and echoes what it was sent.
+    let (refresh_endpoint, refresh, _refresh_server) = mock_server(vec![
+        reply(
+            StatusCode::BAD_REQUEST,
+            r#"{"error":"refresh_token_reused","error_description":"inert-refresh was already used by acct_inert"}"#,
+        );
+        2
+    ])
+    .await?;
+    send_until_renewal_fails(
+        &mut env,
+        login.credentials()?,
+        &refresh_endpoint,
+        "token_expired",
+        2,
+    )
+    .await?;
+    assert_eq!(refresh.calls.load(Ordering::SeqCst), 2);
+
+    // A code Codex does not classify is "other", whatever it says.
+    let (refresh_endpoint, _, _refresh_server) = mock_server(vec![reply(
+        StatusCode::UNAUTHORIZED,
+        r#"{"error":{"code":"unknown_echo inert-refresh","message":"inert-refresh"}}"#,
+    )])
+    .await?;
+    send_until_renewal_fails(
+        &mut env,
+        login.credentials()?,
+        &refresh_endpoint,
+        "token_revoked",
+        1,
+    )
+    .await?;
+
+    // The sign-in service renews the login, but its file cannot be saved: here it is a folder.
+    let (refresh_endpoint, _, _refresh_server) = mock_server(vec![reply(
+        StatusCode::OK,
+        r#"{"access_token":"inert-new-access","refresh_token":"inert-new-refresh"}"#,
+    )])
+    .await?;
+    let unsaved = Credentials::ChatGpt {
+        access_token: "inert-old-access".into(),
+        refresh_token: Some("inert-refresh".into()),
+        account_id: None,
+        default_model: None,
+        auth_path: Some(login.0.clone()),
+    };
+    send_until_renewal_fails(&mut env, unsaved, &refresh_endpoint, "token_expired", 1).await?;
+
+    // The sign-in service cannot be reached.
+    let closed = TcpListener::bind("127.0.0.1:0").await?;
+    let refresh_endpoint = format!("http://{}/oauth/token", closed.local_addr()?);
+    drop(closed);
+    send_until_renewal_fails(
+        &mut env,
+        login.credentials()?,
+        &refresh_endpoint,
+        "token_expired",
+        1,
+    )
+    .await?;
+    Ok(())
+}

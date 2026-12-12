@@ -166,6 +166,15 @@ async fn failed_audio_refresh_is_terminal_dependency_failure() -> Result<()> {
         let _env = EnvGuard::refresh_endpoint(&refresh_url);
         let (url, upstream, _server) = mock(vec![expired()]).await?;
         let error = send(audio, &mut credentials(true), &url).await.unwrap_err();
+        // The log names why the renewal failed, and nothing from either answer.
+        assert_eq!(
+            error.renewal_failure.as_ref().map(|failure| failure.line(false)),
+            Some(
+                "[proxy] the ChatGPT login could not be renewed (after a 401 token_expired: HTTP 401 other; last renewal unknown): requests fail until it is renewed"
+                    .to_string()
+            ),
+            "{audio:?}"
+        );
         assert_safe_terminal(
             error,
             StatusCode::FAILED_DEPENDENCY,

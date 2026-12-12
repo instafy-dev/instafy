@@ -8,8 +8,9 @@ use reqwest::{StatusCode, Url};
 use serde_json::{Map as JsonMap, Value, json};
 use uuid::Uuid;
 
-use crate::auth::{Credentials, response_indicates_chatgpt_token_expired};
+use crate::auth::{Credentials, rejected_chatgpt_token};
 use crate::context_controls::ScopedResponseContext;
+use crate::login_renewal::Renewal;
 use crate::model_transport::{ModelTransportConfig, ResponseBodyLimit};
 use crate::upstream_error::{self, ToolControlRejection, UpstreamFailure};
 use crate::usage::apply_chat_to_responses_usage;
@@ -711,12 +712,16 @@ impl CodexClient {
             }
             let response_headers = response.headers().clone();
             let body = read_model_error_body(response, self.max_response_bytes).await?;
-            if response_indicates_chatgpt_token_expired(StatusCode::UNAUTHORIZED, &body)
+            // Only the proxy's own static login carries a refresh token; a leased one renews
+            // through the controller, after this 401 is returned.
+            if let Some(rejected) = rejected_chatgpt_token(StatusCode::UNAUTHORIZED, &body)
                 && self
                     .credentials
                     .refresh_chatgpt_access_token(&self.http)
                     .await
-                    .context(UpstreamFailure::CredentialRefresh)?
+                    .context(UpstreamFailure::CredentialRefresh(
+                        Renewal::of_static_login(rejected),
+                    ))?
             {
                 // Settle the rejected attempt before allocating its retry.
                 drop(usage_attempt);

@@ -5,13 +5,14 @@ use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, State};
 use axum::http::{HeaderMap, StatusCode, request::Parts};
+use axum::middleware::map_response_with_state;
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -22,7 +23,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-use crate::auth::{Credentials, response_indicates_chatgpt_token_expired};
+use crate::auth::{Credentials, rejected_chatgpt_token};
 use crate::client::{
     CodexClient, CodexCompletion, CodexReply, DEFAULT_INSTRUCTIONS, DEFAULT_MODEL,
     RequiredToolCallFallbackHook, SendHook, ServiceTierEndpoints, conversation_id_enabled,
@@ -33,6 +34,7 @@ use crate::context_controls::{AffinityCodec, ResponseContext, TURN_STATE_HEADER}
 use crate::controller_integration::ControllerIntegration;
 use crate::credential_lease::LeasedCredentials;
 use crate::incomplete_response;
+use crate::login_renewal::{Renewal, RenewalFailure, RenewalFailureLog};
 use crate::model_transport::ModelTransportConfig;
 use crate::proxy_auth::ProxyClaims;
 use crate::stream_passthrough;
@@ -237,6 +239,10 @@ struct ProxyState {
     /// `PROXY_MANAGED_WEB_SEARCH_MODEL`: the model the search bridge runs a
     /// managed run's searches as, instead of the lease's.
     managed_web_search_model: Option<String>,
+    /// The logins whose failed renewal was logged within the last minute
+    /// ([`log_failed_renewal`]). Each request renews its own copy of a login,
+    /// so the limit lives here, shared by every clone of the state.
+    renewal_failures: Arc<RenewalFailureLog>,
 }
 
 struct AuthenticatedProxyClaims(Option<ProxyClaims>);
@@ -1269,6 +1275,7 @@ where
         affinity_codec: Arc::new(AffinityCodec::from_env()),
         managed_native_web_search,
         managed_web_search_model,
+        renewal_failures: Arc::new(RenewalFailureLog::default()),
     };
 
     let app = Router::new()
@@ -1279,6 +1286,7 @@ where
         .route("/v1/chat/completions", post(create_chat_completion))
         .route("/v1/audio/speech", post(create_speech))
         .route("/v1/audio/transcriptions", post(create_transcription))
+        .layer(map_response_with_state(state.clone(), log_failed_renewal))
         .layer(DefaultBodyLimit::max(MAX_PROXY_REQUEST_BYTES))
         .with_state(state);
 
@@ -1667,10 +1675,6 @@ struct RemoteCompletionOptions<'a> {
     required_tool_call_fallbacks: &'a Arc<AtomicU64>,
 }
 
-fn error_indicates_chatgpt_token_refreshable(error: &anyhow::Error) -> bool {
-    upstream_error::refreshable_auth(error)
-}
-
 /// Which attempt at a request a client is built for, as far as its required
 /// tool call goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1951,25 +1955,24 @@ async fn respond_with_optional_controller_refresh(
     match client.respond_with_input(&first_input, pass_through).await {
         Ok(response) => return Ok((response, upstream_model)),
         Err(first_error) => {
-            let can_refresh = controller.is_some()
-                && credential_id.is_some()
-                && error_indicates_chatgpt_token_refreshable(&first_error);
-
-            if !can_refresh {
+            let (Some(controller), Some(credential_id), Some(rejected)) = (
+                controller,
+                credential_id,
+                upstream_error::rejected_token(&first_error),
+            ) else {
                 return Err(first_error.context(format!(
                     "upstream request failed (endpoint={}, requested_model={}, resolved_model={})",
                     endpoint_for_error, options.requested_model, upstream_model
                 )));
-            }
+            };
 
-            let controller = controller.expect("controller checked above");
-            let credential_id = credential_id.expect("credential_id checked above");
             let refreshed = controller
                 .renew_credential_lease_after_rejection(credential_id)
                 .await
-                .context(UpstreamFailure::CredentialRefresh)?
-                .into_material()
-                .context(UpstreamFailure::CredentialRefresh)?;
+                .and_then(|lease| lease.into_material())
+                .context(UpstreamFailure::CredentialRefresh(
+                    Renewal::of_leased_login(rejected, credential_id),
+                ))?;
             // The renewed lease carries the controller's pin again; the first
             // attempt already logged it unless that lease had none.
             let required_tool_call_attempt = if client.required_tool_call_refused() {
@@ -2529,9 +2532,15 @@ async fn send_speech_request_with_retry(
             .text()
             .await
             .unwrap_or_else(|_| "<empty>".to_string());
-        if response_indicates_chatgpt_token_expired(StatusCode::UNAUTHORIZED, &body)
-            && renew_rejected_chatgpt_credentials(http, credentials, controller, credential_id)
-                .await?
+        if let Some(rejected) = rejected_chatgpt_token(StatusCode::UNAUTHORIZED, &body)
+            && renew_rejected_chatgpt_credentials(
+                http,
+                credentials,
+                controller,
+                credential_id,
+                rejected,
+            )
+            .await?
         {
             response = send_speech_request(http, credentials, request_url, payload)
                 .await
@@ -2607,9 +2616,15 @@ async fn send_transcription_request_with_retry(
             .text()
             .await
             .unwrap_or_else(|_| "<empty>".to_string());
-        if response_indicates_chatgpt_token_expired(StatusCode::UNAUTHORIZED, &body_text)
-            && renew_rejected_chatgpt_credentials(http, credentials, controller, credential_id)
-                .await?
+        if let Some(rejected) = rejected_chatgpt_token(StatusCode::UNAUTHORIZED, &body_text)
+            && renew_rejected_chatgpt_credentials(
+                http,
+                credentials,
+                controller,
+                credential_id,
+                rejected,
+            )
+            .await?
         {
             response =
                 send_transcription_request(http, credentials, request_url, content_type, body)
@@ -2641,26 +2656,29 @@ async fn send_transcription_request_with_retry(
     Ok(response)
 }
 
+/// Renews `credentials` after a 401 that refused their token as `rejected`.
 async fn renew_rejected_chatgpt_credentials(
     http: &reqwest::Client,
     credentials: &mut Credentials,
     controller: Option<&ControllerIntegration>,
     credential_id: Option<&str>,
+    rejected: &'static str,
 ) -> Result<bool, AppError> {
     if let (Some(controller), Some(credential_id)) = (controller, credential_id) {
+        let renewal = || {
+            UpstreamFailure::CredentialRefresh(Renewal::of_leased_login(rejected, credential_id))
+        };
         let renewed = controller
             .renew_credential_lease_after_rejection(credential_id)
             .await
-            .context(UpstreamFailure::CredentialRefresh)
-            .map_err(AppError::upstream)?
-            .into_material()
-            .context(UpstreamFailure::CredentialRefresh)
+            .and_then(|lease| lease.into_material())
+            .context(renewal())
             .map_err(AppError::upstream)?
             .credentials;
         if !renewed.is_chatgpt() {
             return Err(AppError::upstream(
                 anyhow!("controller changed credential kind during lease renewal")
-                    .context(UpstreamFailure::CredentialRefresh),
+                    .context(renewal()),
             ));
         }
         *credentials = renewed;
@@ -2670,7 +2688,9 @@ async fn renew_rejected_chatgpt_credentials(
     credentials
         .refresh_chatgpt_access_token(http)
         .await
-        .context(UpstreamFailure::CredentialRefresh)
+        .context(UpstreamFailure::CredentialRefresh(
+            Renewal::of_static_login(rejected),
+        ))
         .map_err(AppError::upstream)
 }
 
@@ -3028,6 +3048,9 @@ struct AppError {
     /// takes its code from `upstream`.
     code: Option<&'static str>,
     upstream: Option<upstream_error::ErrorResponse>,
+    /// Why a renewal of a ChatGPT login failed, which the response carries to
+    /// [`log_failed_renewal`]; never sent to the client.
+    renewal_failure: Option<RenewalFailure>,
 }
 
 impl AppError {
@@ -3039,6 +3062,7 @@ impl AppError {
             message: err.to_string(),
             code: None,
             upstream: None,
+            renewal_failure: None,
         }
     }
 
@@ -3058,6 +3082,7 @@ impl AppError {
             message: err.to_string(),
             code: None,
             upstream: None,
+            renewal_failure: None,
         }
     }
 
@@ -3069,9 +3094,13 @@ impl AppError {
             message: err.to_string(),
             code: None,
             upstream: None,
+            renewal_failure: None,
         }
     }
 
+    /// Every lane's failed renewal ends here, as the fixed 424, so this is
+    /// where its reason is read, before the error chain that holds it is
+    /// dropped.
     fn upstream(err: impl Into<anyhow::Error>) -> Self {
         let err = err.into();
         let classified = upstream_error::classify(&err);
@@ -3081,8 +3110,22 @@ impl AppError {
             message: classified.message.to_string(),
             code: None,
             upstream: Some(classified),
+            renewal_failure: RenewalFailure::from_error(&err),
         }
     }
+}
+
+/// Logs why a renewal of a ChatGPT login failed, from the reason
+/// [`AppError::upstream`] left on its response: each login's first failure,
+/// then at most one a minute, since every request on a login that can't be
+/// renewed fails the same way. The client's answer is unchanged.
+async fn log_failed_renewal(State(state): State<ProxyState>, mut response: Response) -> Response {
+    if let Some(failure) = response.extensions_mut().remove::<RenewalFailure>()
+        && state.renewal_failures.admit(&failure.login, Instant::now())
+    {
+        eprintln!("{}", failure.line(state.controller.is_some()));
+    }
+    response
 }
 
 impl IntoResponse for AppError {
@@ -3106,6 +3149,9 @@ impl IntoResponse for AppError {
             response
                 .headers_mut()
                 .insert(axum::http::header::RETRY_AFTER, value);
+        }
+        if let Some(failure) = self.renewal_failure {
+            response.extensions_mut().insert(failure);
         }
         response
     }
@@ -4292,6 +4338,7 @@ mod tests {
             affinity_codec: Arc::new(AffinityCodec::from_env()),
             managed_native_web_search: false,
             managed_web_search_model: None,
+            renewal_failures: Arc::new(RenewalFailureLog::default()),
         }
     }
 
@@ -5627,18 +5674,36 @@ mod tests {
 
     #[test]
     fn upstream_error_marks_controller_credential_lease_renewal_failure_terminal() {
-        let error = AppError::upstream(
-            anyhow!("private controller failure detail")
-                .context(UpstreamFailure::CredentialRefresh),
-        );
+        let error = AppError::upstream(anyhow!("private controller failure detail").context(
+            UpstreamFailure::CredentialRefresh(Renewal::of_leased_login(
+                "token_expired",
+                "credential",
+            )),
+        ));
 
         assert_eq!(error.status, StatusCode::FAILED_DEPENDENCY);
         assert_eq!(error.error_type, "upstream_error");
         assert_eq!(
-            error.upstream.unwrap().code,
+            error.upstream.as_ref().unwrap().code,
             "upstream_credential_refresh_failed"
         );
         assert!(!error.message.contains("private controller failure detail"));
+        // The log names why, and nothing from the error's text.
+        assert_eq!(
+            error.renewal_failure.as_ref().unwrap().line(true),
+            "[proxy] a ChatGPT login the controller leases could not be renewed (after a 401 token_expired: controller lease renewal failed)"
+        );
+        // The response carries it to the log layer; a response's extensions are never sent.
+        let response = error.into_response();
+        assert!(response.extensions().get::<RenewalFailure>().is_some());
+    }
+
+    #[test]
+    fn only_a_failed_renewal_is_named_for_the_log() {
+        let error = AppError::upstream(anyhow!("upstream request failed: token_expired"));
+        assert!(error.renewal_failure.is_none());
+        let response = error.into_response();
+        assert!(response.extensions().get::<RenewalFailure>().is_none());
     }
 
     /// A controller-signed token with the given `run_id` and `credential_id`
