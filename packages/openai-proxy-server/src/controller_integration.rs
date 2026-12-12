@@ -54,6 +54,13 @@ impl ControllerIntegration {
         }))
     }
 
+    pub(crate) async fn claim_persistent_model_request(
+        &self,
+        job: &crate::persistent::PersistentJob,
+    ) -> Result<crate::persistent::PersistentDecision> {
+        self.client.claim_persistent_model_request(job).await
+    }
+
     pub async fn verify_credential_lease_protocol(&self) -> Result<()> {
         self.client.verify_credential_lease_protocol().await
     }

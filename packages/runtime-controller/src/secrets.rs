@@ -235,7 +235,8 @@ fn stored_secret_is_refused(
 /// value is saved under one of these names and a secret stored under one
 /// earlier is never delivered.
 fn is_proxy_route_secret_name(name: &str) -> bool {
-    is_proxy_route_env_key(&name.trim().replace([' ', '-'], "_"))
+    let key = name.trim().replace([' ', '-'], "_");
+    is_proxy_route_env_key(&key) || key.eq_ignore_ascii_case(crate::persistent::GRANT)
 }
 
 /// The 400 that refuses a value under one of the proxy route's names, which it
@@ -1227,7 +1228,7 @@ async fn apply_credential_default_model(
 
 /// Resolved per-agent runtime overrides loaded from `user_agents`. `model` is
 /// provider-resolved; `reasoning_effort` is the raw per-agent value (one of
-/// minimal|low|medium|high, already normalized on write) or None to inherit.
+/// minimal|low|medium|high|persistent, already normalized on write) or None to inherit.
 /// `provider` is the provider they belong to, the agent's first AI's: its
 /// `user_agents.provider`, with `assistant` read as the default credential's.
 struct AgentRuntimeOverrides {
@@ -1438,7 +1439,7 @@ async fn agent_secrets(
     let row = transaction
         .query_typed_opt(
             "select id, status, leased_by_runtime_id, lease_expires_at, payload, credential_id,
-                    intent, run_id, engine
+                    intent, run_id, engine, persistent_model_requests
              from agent_jobs
              where id = $1 and project_id = $2
              for share",
@@ -1591,7 +1592,9 @@ async fn agent_secrets(
             // one. When it is null we omit the key entirely so the runtime keeps its
             // existing per-job / global reasoning behavior. Use a distinct key from
             // the proxy's global CODEX_REASONING_EFFORT fallback.
-            if let Some(reasoning_effort) = overrides.reasoning_effort {
+            // Persistent is granted from this job's dispatch snapshot below.
+            if let Some(reasoning_effort) = overrides.reasoning_effort.filter(|e| e != "persistent")
+            {
                 env.entry("CODEX_AGENT_REASONING_EFFORT".to_string())
                     .or_insert(JsonValue::String(reasoning_effort));
             }
@@ -1719,6 +1722,25 @@ async fn agent_secrets(
 
     apply_managed_ai_env_overrides(&mut env, &state.config, credential_id, intent.as_deref());
     apply_credential_default_model(&transaction, &mut env, credential_id, intent.as_deref()).await;
+
+    // Opting in or out while the job is queued must not change the grant
+    // under its proxy token. Preserve the exact model selected at dispatch.
+    if credential_id.is_some()
+        && intent.as_deref() == Some("feature")
+        && row
+            .get::<_, Option<i32>>("persistent_model_requests")
+            .is_some()
+    {
+        env.insert(
+            "CODEX_MODEL".into(),
+            JsonValue::from(crate::persistent::MODEL),
+        );
+        env.insert(
+            "CODEX_AGENT_REASONING_EFFORT".into(),
+            JsonValue::from("persistent"),
+        );
+        env.insert(crate::persistent::GRANT.into(), JsonValue::from("1"));
+    }
 
     transaction
         .commit()

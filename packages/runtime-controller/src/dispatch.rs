@@ -253,6 +253,8 @@ struct AgentTarget {
     /// names it (crate::sign_in_room): a connection, or the login chosen.
     /// None for Instafy AI, and for a turn that runs no AI.
     sign_in: Option<crate::sign_in_room::Chosen>,
+    /// The agent's explicit primary, only for a saved Persistent selection.
+    persistent_credential: Option<Uuid>,
 }
 
 impl AgentTarget {
@@ -816,6 +818,7 @@ async fn resolve_agent_targets(
 
     for handle in handles {
         let mut agent_id: Option<Uuid> = None;
+        let mut persistent_credential = None;
         let mut agent_ai: Option<crate::sign_in_room::AgentAiRow> = None;
         let mut runtime_id: Option<Uuid> = None;
         let mut display_name: Option<String> = None;
@@ -827,6 +830,7 @@ async fn resolve_agent_targets(
                 .query_typed_opt(
                     &format!(
                         "select ua.id as agent_id,
+                            ua.reasoning_effort, ua.model, ua.provider,
                             case when {runs_its_agents} then own.id end as runtime_id,
                             ua.display_name as display_name,
                             ua.description as description,
@@ -859,7 +863,17 @@ async fn resolve_agent_targets(
                 display_name = row.get("display_name");
                 description = row.get("description");
                 avatar_seed = Some(row.get("avatar_seed"));
-                agent_ai = Some(crate::sign_in_room::AgentAiRow::of(&row));
+                let ai = crate::sign_in_room::AgentAiRow::of(&row);
+                if row.get::<_, Option<&str>>("reasoning_effort") == Some("persistent")
+                    && ai_agents::supports_persistent(
+                        ai.credential_id,
+                        row.get("provider"),
+                        row.get("model"),
+                    )
+                {
+                    persistent_credential = ai.credential_id;
+                }
+                agent_ai = Some(ai);
             }
         }
 
@@ -922,6 +936,7 @@ async fn resolve_agent_targets(
             claude_code_login_ids,
             claude_code_login,
             sign_in,
+            persistent_credential,
         });
     }
 
@@ -945,6 +960,7 @@ async fn resolve_agent_targets(
             claude_code: false,
             claude_code_login_ids: Vec::new(),
             claude_code_login: None,
+            persistent_credential: None,
             sign_in: default_credential_id
                 .filter(|_| ai_turn)
                 .map(crate::sign_in_room::Chosen::default_connection),
@@ -3600,6 +3616,21 @@ pub(crate) async fn process_dispatch_prompt_timed(
         })
         .filter(|value| value.as_array().is_some_and(|list| !list.is_empty()));
 
+    // Never start extra work from a scheduled, delegated or browser turn.
+    // The opt-in belongs to an agent, not to the sender's prompt metadata.
+    let persistent_chat = plain_turn
+        && context.user_id.is_some()
+        && !context.is_service_role
+        && context.scoped_claims.is_none()
+        && request.intent == DEFAULT_PROMPT_INTENT
+        && request.thread_kind.is_none()
+        && conversation.thread_kind.is_none()
+        && request.delegating_job_id.is_none()
+        && request.goal_wakeup.is_none()
+        && request.goal_parent_job_id.is_none()
+        && request.grant_ids.is_empty()
+        && automatic_retry_claim.is_none()
+        && hand_back_claim.is_none();
     let mut research_dispatch_parent = None;
     // The jobs of the agents named before each, and whether each is a Claude
     // Code turn, while the agents take turns.
@@ -3794,6 +3825,13 @@ pub(crate) async fn process_dispatch_prompt_timed(
         )
         .await?;
         if let Some(job_uuid) = job_id {
+            if persistent_chat
+                && target.persistent_credential.is_some()
+                && target.persistent_credential == target.credential_id
+                && target.sign_in.is_some_and(|chosen| !chosen.backup)
+            {
+                crate::persistent::enable(&transaction, job_uuid).await?;
+            }
             // A busy agent's turn waits, queued, until every turn its agent
             // already has in the conversation has ended, so it never runs
             // beside one of them (D61): two turns of one Claude Code agent at
@@ -8078,6 +8116,7 @@ mod tests {
             claude_code_login_ids: Vec::new(),
             claude_code_login: None,
             sign_in: None,
+            persistent_credential: None,
         };
         // The controller's stamp replaces whatever `agent` the request carried.
         let mut metadata =
@@ -9238,6 +9277,7 @@ mod tests {
             claude_code_login_ids: Vec::new(),
             claude_code_login: None,
             sign_in: None,
+            persistent_credential: None,
         };
 
         apply_agent_prompt_segment(&mut normalized, &segments, &target, &handles);
@@ -9318,6 +9358,7 @@ mod tests {
             claude_code_login_ids: Vec::new(),
             claude_code_login: None,
             sign_in: None,
+            persistent_credential: None,
         };
         let (managed, own_key, other_managed) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let runs = vec![

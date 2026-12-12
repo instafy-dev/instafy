@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use tokio::sync::Mutex;
+use uuid::Uuid;
 
-use crate::auth::Credentials;
+use crate::auth::{Credentials, DEFAULT_OPENAI_ENDPOINT};
 use crate::controller_client::{ControllerClient, ControllerRefusal, CredentialResponse};
 use crate::credential_lease::{CredentialLease, CredentialLeasePurpose, LeasedCredentials};
 
@@ -137,8 +138,33 @@ fn validate_controller_lease(
 /// and a renewed one both carry it.
 fn map_controller_lease(response: CredentialResponse) -> Result<LeasedCredentials> {
     let pinned_model = normalize_optional(response.pinned_model.as_deref());
+    // A ChatGPT login has an implicit provider. An API key must be
+    // identified explicitly, since several connectors use the same kind.
+    let credential_id = response
+        .credential_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok());
+    let provider = normalize_optional(response.provider.as_deref());
+    let credentials = map_controller_credential(response)?;
+    let openai = provider
+        .as_deref()
+        .is_some_and(|name| name.eq_ignore_ascii_case("openai"));
+    let openai_credential_id = match &credentials {
+        Credentials::ChatGpt { .. } if openai || provider.is_none() => credential_id,
+        // Without an explicit lease endpoint the proxy uses its own OpenAI endpoint.
+        Credentials::ApiKey { endpoint, .. }
+            if openai
+                && endpoint
+                    .as_deref()
+                    .is_none_or(|url| url == DEFAULT_OPENAI_ENDPOINT) =>
+        {
+            credential_id
+        }
+        _ => None,
+    };
     Ok(LeasedCredentials {
-        credentials: map_controller_credential(response)?,
+        credentials,
+        openai_credential_id,
         pinned_model,
     })
 }
@@ -489,6 +515,7 @@ mod tests {
 
     fn api_key_response(provider: Option<&str>, auth_mode: Option<&str>) -> CredentialResponse {
         CredentialResponse {
+            credential_id: None,
             kind: "api_key".to_string(),
             access_token: None,
             account_id: None,
@@ -514,6 +541,27 @@ mod tests {
             map_controller_credential(api_key_response(Some("gemini"), Some("code_assist_cli")))
                 .expect("mapping should succeed");
         assert!(matches!(credentials, Credentials::GeminiCodeAssist { .. }));
+    }
+
+    #[test]
+    fn only_a_controller_openai_key_at_its_own_endpoint_has_an_openai_identity() {
+        let id = Uuid::parse_str("55555555-5555-4555-8555-555555555555").unwrap();
+        for (provider, endpoint, expected) in [
+            (Some("openai"), DEFAULT_OPENAI_ENDPOINT, Some(id)),
+            (
+                Some("openai"),
+                "https://api.openai.com.invalid/v1/responses",
+                None,
+            ),
+            (Some("gemini"), DEFAULT_OPENAI_ENDPOINT, None),
+            (None, DEFAULT_OPENAI_ENDPOINT, None),
+        ] {
+            let mut response = api_key_response(provider, Some("api"));
+            response.credential_id = Some(id.to_string());
+            response.upstream_endpoint = Some(endpoint.to_string());
+            let lease = map_controller_lease(response).unwrap();
+            assert_eq!(lease.openai_credential_id, expected);
+        }
     }
 
     #[test]

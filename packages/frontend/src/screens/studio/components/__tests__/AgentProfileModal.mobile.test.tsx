@@ -4,18 +4,21 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentProfileModal } from "../AgentProfileModal";
 import { ModelMenuSelect } from "../ModelMenuSelect";
+import { reasoningOptions, type AiReasoningEffort } from "../../../../utils/aiReasoning";
 
 const onModelChange = vi.fn();
 const onClose = vi.fn();
 const onSave = vi.fn();
 function Editor({ pending = false, isOpen = true }: { pending?: boolean; isOpen?: boolean }) {
   const [model, setModel] = useState<string | null>(null);
+  const [effort, setEffort] = useState<AiReasoningEffort | null>(null);
   return <AgentProfileModal isOpen={isOpen} mode="edit" title="Edit bot" pending={pending}
     handle="helper" displayName="Helper" avatarImageUrl=""
     onHandleChange={() => {}} onDisplayNameChange={() => {}} onAvatarImageUrlChange={() => {}}
     description="Keep replies concise." onDescriptionChange={() => {}}
     modelId={model} modelOptions={[{ id: "balanced", label: "Balanced" }, { id: "reasoning", label: "Reasoning" }]}
     onModelChange={(next) => { onModelChange(next); setModel(next); }}
+    reasoningOptions={reasoningOptions(true, model)} reasoningEffort={effort} onReasoningChange={setEffort}
     onClose={onClose} onSave={() => onSave(model)} />;
 }
 
@@ -87,6 +90,20 @@ describe("agent model editing on phones", () => {
     expect(document.querySelector('[data-studio-popover]')).toBeNull();
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="agent-profile-save"]')!.click());
     expect(onSave).toHaveBeenCalledExactlyOnceWith("team/custom-model");
+  });
+
+  it("shows the request limit for Astra and lets the person opt into Persistent", async () => {
+    await render();
+    expect(document.body.textContent).not.toContain("50 model requests");
+    await typeCustom("gpt-6.3-astra");
+    await act(async () => applyCustom().click());
+    expect(document.body.textContent).toContain("50 model requests");
+    const reasoning = document.querySelector<HTMLButtonElement>('[data-testid="agent-profile-reasoning-select"]')!;
+    expect(reasoning.textContent).toContain("Default reasoning");
+    await act(async () => reasoning.click());
+    await choose("Persistent");
+    expect(reasoning.textContent).toContain("Persistent");
+    expect(onSave).not.toHaveBeenCalled();
   });
 
   it("preserves the custom draft, focused element and cursor when the keyboard shrinks the viewport", async () => {

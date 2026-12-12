@@ -2,7 +2,9 @@ import {
   DEFAULT_OPENAI_MODEL_OPTION,
   DEFAULT_PROJECT_AI_MODEL,
   OWN_AI_SMALL_MODEL_ID,
+  PERSISTENT_MODEL_ID,
 } from "../ai/modelDefaults";
+import type { ControllerCredentialListItem } from "../sdk/instafy";
 
 export type AiProviderId = "openai" | "deepseek" | "zai" | "gemini";
 
@@ -79,6 +81,24 @@ const OPENAI_MODEL_OPTIONS: AiModelOption[] = [
   { id: OWN_AI_SMALL_MODEL_ID, label: OWN_AI_SMALL_MODEL_ID },
 ];
 
+const PERSONAL_OPENAI_MODEL_OPTIONS: AiModelOption[] = [
+  ...OPENAI_MODEL_OPTIONS,
+  { id: PERSISTENT_MODEL_ID, label: PERSISTENT_MODEL_ID },
+];
+
+// Only pass the credential the agent pins. The account default can change
+// independently. Several connectors also store their keys as openai_api_key.
+export function isPersonalOpenAiCredential(
+  credential: Pick<ControllerCredentialListItem, "id" | "kind" | "metadata" | "revokedAt"> | null | undefined,
+): boolean {
+  if (!credential?.id.trim() || credential.revokedAt) return false;
+  if (credential.kind === "codex_auth_json") return true;
+  if (credential.kind !== "openai_api_key") return false;
+  const metadata = credential.metadata as Record<string, unknown> | null;
+  const provider = metadata?.provider;
+  return provider == null || (typeof provider === "string" && provider.trim().toLowerCase() === "openai");
+}
+
 const DEEPSEEK_MODEL_OPTIONS: AiModelOption[] = [
   { id: "deepseek-chat", label: "deepseek-chat" },
   { id: "deepseek-reasoner", label: "deepseek-reasoner" },
@@ -93,7 +113,7 @@ const GEMINI_MODEL_OPTIONS: AiModelOption[] = [
   { id: "gemini-2.5-flash", label: "gemini-2.5-flash" },
 ];
 
-export function modelOptionsForProvider(provider: AiProviderId): AiModelOption[] {
+export function modelOptionsForProvider(provider: AiProviderId, personalOpenAi = false): AiModelOption[] {
   switch (provider) {
     case "deepseek":
       return DEEPSEEK_MODEL_OPTIONS;
@@ -103,7 +123,7 @@ export function modelOptionsForProvider(provider: AiProviderId): AiModelOption[]
       return GEMINI_MODEL_OPTIONS;
     case "openai":
     default:
-      return OPENAI_MODEL_OPTIONS;
+      return personalOpenAi ? PERSONAL_OPENAI_MODEL_OPTIONS : OPENAI_MODEL_OPTIONS;
   }
 }
 

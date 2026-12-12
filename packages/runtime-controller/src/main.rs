@@ -78,6 +78,7 @@ mod org_limits;
 mod organization_deletion;
 mod origins;
 mod ota;
+mod persistent;
 mod previews;
 mod project_memory_origin;
 mod project_work_cancellation;
@@ -572,6 +573,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(research_settings::router())
         .merge(research_budget::router())
         .merge(managed_web_search::router())
+        .merge(persistent::router())
         .merge(browser_shares::router())
         .merge(imports::router())
         .merge(integrations::router())

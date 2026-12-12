@@ -205,7 +205,7 @@ describe("CredentialsSettingsCard", () => {
   const inheritedAgent = {
     id: "agent-1", handle: "helper", displayName: "Helper", avatarSeed: "helper",
     description: "Keep responses concise.", bio: "An introduction.", provider: "openai",
-    model: null as string | null, credentialId: null, reasoningEffort: null, runtimeId: null,
+    model: null as string | null, credentialId: null as string | null, reasoningEffort: null as string | null, runtimeId: null,
     createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
   };
   async function renderAgent(agent = inheritedAgent) {
@@ -684,6 +684,103 @@ describe("CredentialsSettingsCard", () => {
     const model = mocks.agentProfileProps!.modelId;
     await saveProfile();
     expect(mocks.updateAgent.mock.lastCall?.[1]).toMatchObject({ credentialId: "cred-deepseek", model });
+  });
+
+  it.each(["helper", "octo"])("opts @%s into Persistent only after explicitly choosing both connection and model", async handle => {
+    await renderAgent({ ...inheritedAgent, handle });
+    await openAgent(handle);
+    const models = () => mocks.agentProfileProps!.modelOptions?.map(option => option.id);
+    const reasoning = () => mocks.agentProfileProps!.reasoningOptions?.map(option => option.id);
+    expect(mocks.agentProfileProps!.credentialId).toBe(oldCredential.id);
+    expect(mocks.agentProfileProps!.credentialHint).toContain("default connection");
+    expect(models()).not.toContain("gpt-6.3-astra");
+    expect(reasoning()).not.toContain("persistent");
+    await act(async () => mocks.agentProfileProps!.onCredentialChange!(oldCredential.id));
+    expect(mocks.agentProfileProps!.credentialHint).toBeUndefined();
+    expect(models()).toContain("gpt-6.3-astra");
+    expect(reasoning()).not.toContain("persistent");
+    await act(async () => mocks.agentProfileProps!.onModelChange!("gpt-6.3-astra"));
+    expect(reasoning()).toContain("persistent");
+    expect(mocks.agentProfileProps!.reasoningEffort).toBeNull();
+    await act(async () => mocks.agentProfileProps!.onReasoningChange!("persistent"));
+    await saveProfile();
+    expect(mocks.updateAgent.mock.lastCall?.[1]).toMatchObject({
+      credentialId: oldCredential.id, model: "gpt-6.3-astra", reasoningEffort: "persistent",
+    });
+  });
+
+  it("creates a bot with a personal OpenAI API key, an explicit model and optional Persistent effort", async () => {
+    const key = { ...oldCredential, kind: "openai_api_key", metadata: { provider: "openai" } };
+    mocks.listCredentials.mockResolvedValue({ success: true, credentials: [key] });
+    mocks.createAgent.mockResolvedValue({ success: true, agent: inheritedAgent });
+    await renderAgent();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="bots-create"]')!.click());
+    expect(mocks.agentProfileProps!.reasoningOptions?.map(option => option.id)).not.toContain("persistent");
+    await act(async () => mocks.agentProfileProps!.onHandleChange("@creator"));
+    await act(async () => mocks.agentProfileProps!.onModelChange!("gpt-6.3-astra"));
+    await act(async () => mocks.agentProfileProps!.onReasoningChange!("persistent"));
+    await saveProfile();
+    expect(mocks.createAgent.mock.lastCall?.[0]).toMatchObject({
+      credentialId: key.id, model: "gpt-6.3-astra", reasoningEffort: "persistent",
+    });
+  });
+
+  it.each(["model", "provider", "credential"])("clears saved Persistent effort when changing the %s", async control => {
+    mocks.listCredentials.mockResolvedValue({ success: true, credentials: [oldCredential,
+      { ...oldCredential, id: "another", isDefault: false },
+      { ...oldCredential, id: "deepseek", kind: "openai_api_key", metadata: { provider: "deepseek" }, isDefault: false },
+    ] });
+    await renderAgent({ ...inheritedAgent, credentialId: oldCredential.id, model: "gpt-6.3-astra", reasoningEffort: "persistent" });
+    await openAgent();
+    expect(mocks.agentProfileProps!.reasoningEffort).toBe("persistent");
+    await act(async () => {
+      if (control === "provider") mocks.agentProfileProps!.onProviderChange!("deepseek");
+      else if (control === "credential") mocks.agentProfileProps!.onCredentialChange!("another");
+      else mocks.agentProfileProps!.onModelChange!(null);
+    });
+    expect(mocks.agentProfileProps!.reasoningEffort).toBeNull();
+    if (control !== "credential") {
+      expect(mocks.agentProfileProps!.reasoningOptions?.map(option => option.id)).not.toContain("persistent");
+    }
+    await saveProfile();
+    expect(mocks.updateAgent.mock.lastCall?.[1]).toMatchObject({ reasoningEffort: null });
+  });
+
+  it("edits only the effort on a pinned agent and preserves it when editing profile text", async () => {
+    await renderAgent({ ...inheritedAgent, credentialId: oldCredential.id, model: "gpt-6.3-astra", reasoningEffort: "persistent" });
+    await openAgent();
+    await act(async () => mocks.agentProfileProps!.onBioChange!("A new bio"));
+    await saveProfile();
+    expect(mocks.updateAgent.mock.lastCall?.[1]).not.toHaveProperty("reasoningEffort");
+    await openAgent();
+    await act(async () => mocks.agentProfileProps!.onReasoningChange!(null));
+    expect(mocks.agentProfileProps!.dirty).toBe(true);
+    await saveProfile();
+    const body = mocks.updateAgent.mock.lastCall?.[1];
+    expect(body).toMatchObject({ reasoningEffort: null });
+    expect(body).not.toHaveProperty("model");
+    expect(body).not.toHaveProperty("credentialId");
+  });
+
+  it("keeps an inherited connection ineligible even with a custom Astra id", async () => {
+    await renderAgent();
+    await openAgent();
+    await act(async () => mocks.agentProfileProps!.onModelChange!("gpt-6.3-astra"));
+    expect(mocks.agentProfileProps!.reasoningOptions?.map(option => option.id)).not.toContain("persistent");
+    await saveProfile();
+    expect(mocks.updateAgent.mock.lastCall?.[1]).not.toHaveProperty("reasoningEffort");
+    expect(mocks.updateAgent.mock.lastCall?.[1]).not.toHaveProperty("credentialId");
+  });
+
+  it("never offers Persistent or Astra for managed AI, even if Astra is the managed model", async () => {
+    mocks.listCredentials.mockResolvedValue({ success: true, credentials: [] });
+    mocks.getCredentialRequirements.mockResolvedValue({
+      ...managedRequirements, managedAi: { ...managedRequirements.managedAi, modelId: "gpt-6.3-astra" },
+    });
+    await renderAgent({ ...inheritedAgent, handle: "octo" });
+    await openAgent("octo");
+    expect(mocks.agentProfileProps!.modelOptions?.map(option => option.id)).not.toContain("gpt-6.3-astra");
+    expect(mocks.agentProfileProps!.reasoningOptions?.map(option => option.id)).not.toContain("persistent");
   });
 
   it("protects an agent name draft on dismissal and returns to the same agent list after discard", async () => {

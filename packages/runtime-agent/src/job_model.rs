@@ -27,6 +27,8 @@ pub(crate) use runtime_contracts::own_ai_model::OWN_AI_DEFAULT_MODEL_ID as DEFAU
 
 pub(crate) const MODEL_ENV_KEY: &str = "CODEX_MODEL";
 pub(crate) const MODEL_PROVIDER_ENV_KEY: &str = "CODEX_MODEL_PROVIDER";
+pub(crate) const PERSISTENT_ALLOWED: &str = "CODEX_AGENT_PERSISTENT_ALLOWED";
+pub(crate) const PERSISTENT_MODEL: &str = "gpt-6.3-astra";
 
 #[derive(Debug, Default)]
 struct LaunchModel {
@@ -48,7 +50,7 @@ pub unsafe fn capture_and_scrub_launch_model() {
         provider: non_empty(std::env::var(MODEL_PROVIDER_ENV_KEY).ok().as_deref()),
     };
     let _ = LAUNCH_MODEL.set(launch);
-    for key in [MODEL_ENV_KEY, MODEL_PROVIDER_ENV_KEY] {
+    for key in [MODEL_ENV_KEY, MODEL_PROVIDER_ENV_KEY, PERSISTENT_ALLOWED] {
         // SAFETY: the caller guarantees no concurrent environment access.
         unsafe { std::env::remove_var(key) };
     }

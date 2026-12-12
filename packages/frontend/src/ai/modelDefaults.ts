@@ -13,6 +13,8 @@ export const DEFAULT_PROJECT_AI_MODEL = "gpt-6.1-sol";
 // see a login's plan, so the picker shows it by id only and claims nothing
 // about availability.
 export const OWN_AI_SMALL_MODEL_ID = "gpt-6-luna";
+// An explicit pick for an agent using the person's own OpenAI connection.
+export const PERSISTENT_MODEL_ID = "gpt-6.3-astra";
 export const DEFAULT_OPENAI_MODEL_OPTION = {
   id: DEFAULT_PROJECT_AI_MODEL,
   label: DEFAULT_PROJECT_AI_MODEL,

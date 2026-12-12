@@ -776,6 +776,26 @@ explicit handle. Require that handle in the editor, leave the model unset, and e
 the profile will use managed AI or needs an AI connection before chatting. Do not present a
 list of disabled providers when no personal connections exist.
 
+### Persistent reasoning
+
+In **Your AI → Agents**, choose a personal OpenAI API key or ChatGPT login for the agent.
+Select `gpt-6.3-astra` explicitly, then **Persistent** under **Reasoning**. The account must
+have access to Astra. Leaving the agent on the default connection or model keeps the
+usual reasoning options. Changing the connection or changing away from Astra clears the opt-in.
+
+On a direct chat turn, Persistent asks Codex to keep working and verifying its results until
+the task is complete. **Stop** ends the run. The job allows at most 50 model requests,
+including routing and retries. The provider determines the price or plan usage of each
+request. The limit applies separately to each job and sets no dollar ceiling. Operators
+and users who need a currency limit should also set one with their provider where supported.
+
+A backup connection never inherits the setting, even another OpenAI login. Instafy AI,
+local engines, browser and device-grant turns, scheduled work and delegated jobs keep
+their existing behavior. Runtime deadlines and lease loss still end work. Saving and
+reopening a conversation works independently of this setting.
+
+### Connections
+
 After the controller confirms its capabilities, show Instafy AI as the first connection row with
 the canonical Octo mark, its allowance and the same Default badge or Make default action
 as saved providers. Selecting it clears the default credential without deleting any saved

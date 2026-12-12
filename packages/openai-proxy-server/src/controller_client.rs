@@ -42,6 +42,7 @@ pub struct ManagedSearchClaim {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct CredentialResponse {
+    pub credential_id: Option<String>,
     pub kind: String,
     pub access_token: Option<String>,
     pub account_id: Option<String>,
@@ -93,6 +94,32 @@ impl ControllerClient {
             base_url: base_url.into(),
             credential_lease_bearer: credential_lease_bearer.into(),
         }
+    }
+
+    /// Each successful claim spends one attempt. A lost answer must never be
+    /// retried or treated as permission to send. Never forward a controller body.
+    pub(crate) async fn claim_persistent_model_request(
+        &self,
+        job: &crate::persistent::PersistentJob,
+    ) -> Result<crate::persistent::PersistentDecision> {
+        let url = format!(
+            "{}/internal/persistent-model-request/claim",
+            self.base_url.trim_end_matches('/')
+        );
+        let response = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .build()?
+            .post(url)
+            .bearer_auth(&self.credential_lease_bearer)
+            .timeout(Duration::from_secs(5))
+            .json(job)
+            .send()
+            .await?;
+        if response.status() != StatusCode::OK {
+            bail!("controller Persistent allowance check failed");
+        }
+        Ok(response.json().await?)
     }
 
     pub async fn verify_credential_lease_protocol(&self) -> Result<()> {

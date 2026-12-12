@@ -18,6 +18,7 @@ struct StandIn {
     stopped: Arc<AtomicBool>,
     requests: Arc<Mutex<Vec<serde_json::Value>>>,
     runtime_settings: Arc<Mutex<AgentRuntimeSettings>>,
+    job_env: Arc<Mutex<HashMap<String, String>>>,
     secrets_fetches: Arc<AtomicUsize>,
     /// The job is not leased any more: its secrets request is refused, as the controller
     /// refuses a cancelled job's.
@@ -60,9 +61,48 @@ async fn secrets(State(stand_in): State<StandIn>) -> axum::response::Response {
             .into_response();
     }
     Json(
-        json!({ "env": {}, "inventory": [], "runtimeSettings": *stand_in.runtime_settings.lock() }),
+        json!({ "env": *stand_in.job_env.lock(), "inventory": [], "runtimeSettings": *stand_in.runtime_settings.lock() }),
     )
     .into_response()
+}
+
+/// The loopback proxy records the actual Responses request from embedded Codex.
+async fn responses(
+    State(stand_in): State<StandIn>,
+    Json(body): Json<serde_json::Value>,
+) -> impl axum::response::IntoResponse {
+    let routing = body["input"]
+        .to_string()
+        .contains("Instafy routing preflight.");
+    stand_in
+        .requests
+        .lock()
+        .push(json!({"endpoint":"responses", "body":body}));
+    let answer = if routing {
+        json!({
+            "summary":"A question.","route":"direct","reason":"No tools needed.",
+            "selectedSkills":[],"confidence":100,"requiresContextLookup":false,
+            "requiresCommandExecution":false,"workspaceFileChangeRequirement":"none",
+            "observationCommands":[],"workerQuestionReply":null
+        })
+    } else {
+        json!({"summary":"Four.","code":"","suggestions":[],"actions":[],"files":[]})
+    };
+    let item = json!({
+        "id":"msg_test","type":"message","role":"assistant","status":"completed",
+        "phase":"final_answer","content":[{"type":"output_text","text":answer.to_string()}]
+    });
+    let response = json!({
+        "id":format!("resp_{}", Uuid::new_v4()),"status":"completed","object":"response",
+        "model":crate::job_model::PERSISTENT_MODEL,"output":[item],
+        "usage":{"input_tokens":42,"output_tokens":12,"total_tokens":54}
+    });
+    let done = json!({"type":"response.output_item.done","output_index":0,"item":item});
+    let end = json!({"type":"response.completed","response":response});
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+        format!("data: {done}\n\ndata: {end}\n\n"),
+    )
 }
 
 async fn complete(
@@ -139,6 +179,7 @@ impl Harness {
         let app = Router::new()
             .route("/agent/heartbeat", post(heartbeat))
             .route("/agent/secrets", post(secrets))
+            .route("/v1/responses", post(responses))
             .route("/agent/complete", post(complete))
             .route("/agent/stopped", post(stopped_report))
             .route(
@@ -248,6 +289,182 @@ impl Harness {
             claude_code_login_id: None,
         }
     }
+}
+
+#[cfg(unix)]
+#[path = "../tests/support/code_mode_host.rs"]
+mod host_support;
+
+/// Keep inferred settings, authorization, proxy traffic and Codex state in an isolated
+/// process. Stage Astra's real code-mode host next to that process's binary.
+#[cfg(unix)]
+#[test]
+fn persistent_is_scoped_to_the_main_request_of_an_authorized_astra_job() -> Result<()> {
+    const CHILD: &str = "INSTAFY_PERSISTENT_TEST_CHILD";
+    if std::env::var(CHILD).as_deref() != Ok("1") {
+        let exe = std::env::current_exe()?;
+        let deps = exe.parent().context("test executable directory")?;
+        let dir = tempfile::tempdir_in(deps)?;
+        let child = dir.path().join("test-agent");
+        std::fs::hard_link(&exe, &child)?;
+        let host = crate::code_mode_host::EXECUTABLE_NAME;
+        let built = host_support::built_code_mode_host(deps, host)
+            .context("build codex-code-mode-host as described in DEV_SETUP.md")?;
+        std::fs::hard_link(built, dir.path().join(host))?;
+        let home = tempfile::tempdir()?;
+        let status = std::process::Command::new(child)
+            .args([
+                "--exact",
+                std::thread::current().name().context("test name")?,
+                "--nocapture",
+            ])
+            .env_clear()
+            .env(CHILD, "1")
+            .env("RUST_MIN_STACK", "33554432")
+            .env("HOME", home.path())
+            .env("CODEX_HOME", home.path().join("codex"))
+            .env("TMPDIR", home.path())
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("SHELL", "/bin/sh")
+            .env("CODEX_RUNTIME_REASONING_EFFORT", "high")
+            .env("CODEX_RUN_TIMEOUT_SECONDS", "30")
+            .current_dir(home.path())
+            .status()?;
+        anyhow::ensure!(status.success(), "isolated Persistent job failed");
+        return Ok(());
+    }
+
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .thread_stack_size(32 * 1024 * 1024)
+        .build()?
+        .block_on(run_persistent_job())
+}
+
+#[cfg(unix)]
+async fn run_persistent_job() -> Result<()> {
+    let harness = Harness::start().await;
+    *harness.stand_in.job_env.lock() = persistent_settings();
+    let mut job = harness.job_without_a_grant();
+    job.intent = Some("feature".into());
+    job.run_id = Some(Uuid::new_v4());
+    job.conversation_id = Some(Uuid::new_v4());
+    job.credential_id = Some(Uuid::new_v4());
+    job.payload =
+        json!({"prompt_text":"What is two plus two?", "metadata":{"execution_mode":"apply"}});
+    let mut grant = crate::job_proxy_auth::inert_grant_with_audience(
+        &job,
+        harness.registration.runtime_id,
+        false,
+        "proxy-persistent",
+    );
+    grant.url = harness.config.controller_base_url.to_string();
+    job.proxy = Some(grant);
+    RuntimeAgent::handle_job(
+        harness.client.clone(),
+        Arc::new(AgentExecutor::new(harness.config.clone())),
+        &harness.registration,
+        job,
+        0,
+        Arc::new(Mutex::new(HashSet::new())),
+    )
+    .await?;
+    let requests = harness.stand_in.requests.lock();
+    let bodies: Vec<_> = requests
+        .iter()
+        .filter(|r| r["endpoint"] == "responses")
+        .map(|r| &r["body"])
+        .collect();
+    let completion = requests
+        .iter()
+        .find(|r| r["endpoint"] == "complete")
+        .context("completion")?;
+    assert_eq!(
+        completion["body"]["outcome"], "succeeded",
+        "{}",
+        completion["body"]["summary"]
+    );
+    let [routing, main] = bodies[..] else {
+        anyhow::bail!(
+            "expected a routing call and a main call, got {}",
+            bodies.len()
+        );
+    };
+    assert_eq!(routing["reasoning"]["effort"], "high");
+    assert!(!routing["input"].to_string().contains("<persistent_mode>"));
+    assert_eq!(main["model"], crate::job_model::PERSISTENT_MODEL);
+    assert_eq!(main["reasoning"]["effort"], "disabled");
+    let input = main["input"].to_string();
+    assert!(input.contains("<persistent_mode>"));
+    assert!(input.contains("The task deadline is "));
+    assert!(input.contains("24-hour time budget"));
+    assert!(input.contains("clock.curr_time"));
+    assert!(input.contains("50 model requests in total"));
+    assert!(input.contains("Never busy-poll"));
+    let tools = main["tools"].to_string();
+    assert!(!tools.contains("spawn_agent"));
+    assert!(!tools.contains("clock.sleep"));
+    Ok(())
+}
+
+fn persistent_settings() -> HashMap<String, String> {
+    HashMap::from([
+        (
+            "CODEX_MODEL".into(),
+            crate::job_model::PERSISTENT_MODEL.into(),
+        ),
+        ("CODEX_AGENT_REASONING_EFFORT".into(), "persistent".into()),
+        (crate::job_model::PERSISTENT_ALLOWED.into(), "1".into()),
+    ])
+}
+
+#[tokio::test]
+async fn persistent_requires_both_controller_settings_and_an_own_ai_chat() {
+    let harness = Harness::start().await;
+    let mut job = harness.job_without_a_grant();
+    job.intent = Some("feature".into());
+    job.run_id = Some(Uuid::new_v4());
+    job.credential_id = Some(Uuid::new_v4());
+    let mut secrets = JobSecrets {
+        env: persistent_settings(),
+        inventory: Vec::new(),
+        inventory_complete: true,
+        runtime_settings: Default::default(),
+        research_budget: Default::default(),
+    };
+    assert!(persistent_authorized(&job, &secrets));
+    for env in [
+        process_job_environment(&secrets),
+        resolved_worker_job_config(&secrets).unwrap().environment,
+    ] {
+        assert!(!env.contains_key(crate::job_model::PERSISTENT_ALLOWED));
+        assert!(!env.contains_key("CODEX_AGENT_REASONING_EFFORT"));
+    }
+    for name in persistent_settings().keys() {
+        secrets.env.remove(name);
+        assert!(!persistent_authorized(&job, &secrets));
+        secrets.env = persistent_settings();
+        secrets.inventory = vec![AgentSecretInventoryItem {
+            name: name.to_ascii_lowercase(),
+            description: None,
+        }];
+        assert!(!persistent_authorized(&job, &secrets));
+        secrets.inventory.clear();
+    }
+    secrets.inventory_complete = false;
+    assert!(!persistent_authorized(&job, &secrets));
+    secrets.inventory_complete = true;
+    secrets
+        .env
+        .insert("CODEX_MODEL".into(), "gpt-6.1-sol".into());
+    assert!(!persistent_authorized(&job, &secrets));
+    secrets.env = persistent_settings();
+    job.intent = Some("title".into());
+    assert!(!persistent_authorized(&job, &secrets));
+    job.intent = Some("feature".into());
+    job.credential_id = None;
+    assert!(!persistent_authorized(&job, &secrets));
 }
 
 /// Exercise the real leased-job entry point, including the trusted settings fetch

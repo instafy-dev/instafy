@@ -545,6 +545,7 @@ pub async fn route_once(
         Some(codex) => {
             crate::job_runtime_settings::scope(
                 AgentRuntimeSettings::default(),
+                None,
                 Box::pin(async move {
                     codex
                         .execute_with_options(&input.prompt, None, options)

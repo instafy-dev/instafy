@@ -9612,6 +9612,18 @@ impl JobProcessor {
                 without_project_preferences(&prompt, &project_id, &project_preferences)?
             };
             let main_run = crate::turn_phases::span(job_id, crate::turn_phases::Phase::Main);
+            // Routing and recovery use the ordinary options. Only this chat's main call
+            // receives the controller-approved Persistent effort.
+            let mut main_options = codex_run_options.clone();
+            if crate::job_runtime_settings::persistent_for(job_id)
+                && !bounded_execution
+                && !browser_mode
+                && !is_explicit_team_planning_job(job)
+                && !is_multi_agent_lead_continuation_job(job)
+                && !is_multi_agent_worker_job(job)
+            {
+                main_options.reasoning_effort = Some(ReasoningEffort::Persistent);
+            }
             let output_result = if streaming_context.is_some() {
                 let mut event_handler = |event: &JsonValue| -> Result<()> {
                     stream_turn_event(
@@ -9625,15 +9637,11 @@ impl JobProcessor {
                     Ok(())
                 };
                 codex
-                    .execute_with_options(
-                        native_prompt,
-                        Some(&mut event_handler),
-                        codex_run_options.clone(),
-                    )
+                    .execute_with_options(native_prompt, Some(&mut event_handler), main_options)
                     .await
             } else {
                 codex
-                    .execute_with_options(native_prompt, None, codex_run_options.clone())
+                    .execute_with_options(native_prompt, None, main_options)
                     .await
             };
             drop(main_run);

@@ -217,6 +217,8 @@ pub(crate) struct AgentJob {
     pub(crate) lease_metrics: AgentLeaseMetrics,
     #[serde(skip_serializing_if = "Option::is_none")]
     proxy: Option<runtime_contracts::ProxyEnvelopePayload>,
+    #[serde(skip)]
+    persistent: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     controller_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1211,6 +1213,7 @@ pub(crate) async fn agent_lease(
                         Some(ProxyJobBinding {
                             job_id: job.id,
                             lease_attempt: job.lease_attempts,
+                            persistent: job.persistent,
                             native_web_search: crate::credentials::job_allows_native_web_search(
                                 &transaction,
                                 &state.config,
@@ -5815,6 +5818,9 @@ pub(crate) async fn lease_next_agent_job(
         created_at,
         updated_at: row.get("updated_at"),
         lease_metrics,
+        persistent: row
+            .get::<_, Option<i32>>("persistent_model_requests")
+            .is_some(),
         proxy: None,
         controller_token: None,
         controller_token_expires_at: None,
@@ -8978,6 +8984,7 @@ mod tests {
                 agent_handle: None,
                 tool_update_count: None,
             },
+            persistent: false,
             proxy: None,
             controller_token: None,
             controller_token_expires_at: None,
@@ -9098,6 +9105,7 @@ mod tests {
                 agent_handle: None,
                 tool_update_count: None,
             },
+            persistent: false,
             proxy: None,
             controller_token: None,
             controller_token_expires_at: None,
@@ -9150,6 +9158,7 @@ mod tests {
                 agent_handle: None,
                 tool_update_count: None,
             },
+            persistent: false,
             proxy: None,
             controller_token: None,
             controller_token_expires_at: None,
@@ -9214,6 +9223,7 @@ mod tests {
                 agent_handle: None,
                 tool_update_count: None,
             },
+            persistent: false,
             proxy: None,
             controller_token: None,
             controller_token_expires_at: None,
@@ -9560,6 +9570,7 @@ mod tests {
                 agent_handle: None,
                 tool_update_count: None,
             },
+            persistent: false,
             proxy: None,
             controller_token: None,
             controller_token_expires_at: None,

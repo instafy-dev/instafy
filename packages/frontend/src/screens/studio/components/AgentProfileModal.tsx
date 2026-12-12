@@ -9,6 +9,7 @@ import { ProfileBioField } from "../../../components/ProfileBioField";
 import { Button } from "../../../components/Button";
 import { Field } from "../../../components/Field";
 import { Input } from "../../../components/Input";
+import { Select } from "../../../components/Select";
 import { Text } from "../../../components/Text";
 import { StudioDialogBody, StudioDialogFooter, StudioDialogHeader } from "../../../components/aria/StudioDialogLayout";
 import { useStudioDialogGutterClass } from "../../../components/aria/StudioDialogSpacing";
@@ -20,6 +21,7 @@ import type { ControllerCredentialListItem } from "../../../sdk/instafy";
 import { normalizeCustomAgentAvatarSrc } from "../../../utils/agentAvatar";
 import { hatchlingSeed, type Hatchling } from "../../../utils/aiFace";
 import type { AiModelOption } from "../../../utils/aiProviderModels";
+import { PERSISTENT_REASONING_HINT, type AiReasoningEffort, type AiReasoningOption } from "../../../utils/aiReasoning";
 import { AgentBackupAisField, type AgentBackupAisFieldProps } from "./AgentBackupAisField";
 import { AgentFacePicker } from "./AgentFacePicker";
 import { CredentialMenuSelect } from "./CredentialMenuSelect";
@@ -41,6 +43,7 @@ type AgentProfileModalProps = {
   subtitle?: string;
   pending?: boolean;
   credentialId?: string | null;
+  credentialHint?: string;
   credentials?: ControllerCredentialListItem[];
   onCredentialChange?: (credentialId: string) => void;
   onConnectCredential?: () => void;
@@ -64,6 +67,9 @@ type AgentProfileModalProps = {
   modelId?: string | null;
   modelOptions?: AiModelOption[];
   onModelChange?: (modelId: string | null) => void;
+  reasoningEffort?: AiReasoningEffort | null;
+  reasoningOptions?: AiReasoningOption[];
+  onReasoningChange?: (effort: AiReasoningEffort | null) => void;
   handle: string;
   onHandleChange: (value: string) => void;
   handleDisabled?: boolean;
@@ -101,6 +107,7 @@ export function AgentProfileModal({
   subtitle,
   pending = false,
   credentialId = null,
+  credentialHint,
   credentials,
   onCredentialChange,
   onConnectCredential,
@@ -113,6 +120,9 @@ export function AgentProfileModal({
   modelId = null,
   modelOptions,
   onModelChange,
+  reasoningEffort = null,
+  reasoningOptions = [],
+  onReasoningChange,
   handle,
   onHandleChange,
   handleDisabled = false,
@@ -159,6 +169,7 @@ export function AgentProfileModal({
 
   const showModelPicker =
     Boolean(modelOptions?.length) && typeof onModelChange === "function";
+  const showPersistentHint = reasoningOptions.some(option => option.id === "persistent");
   // The picture being chosen, else the saved one; with neither, AgentAvatar
   // shows the bot's own face: the hatchling picked below, or Octo's tile.
   const avatarPreviewSrc = previewUrl ?? normalizeCustomAgentAvatarSrc(avatarImageUrl);
@@ -300,6 +311,9 @@ export function AgentProfileModal({
                   triggerTestId="agent-profile-credential-select"
                   menuTestId="agent-profile-credential-menu"
                 />
+                {credentialHint ? (
+                  <Text as="p" variant="caption" tone="muted" className="mt-1">{credentialHint}</Text>
+                ) : null}
               </Field>
             ) : null}
 
@@ -321,6 +335,30 @@ export function AgentProfileModal({
                   triggerTestId="agent-profile-model-select"
                   menuTestId="agent-profile-model-menu"
                 />
+              </Field>
+            ) : null}
+
+            {showModelPicker && reasoningOptions.length > 0 && onReasoningChange ? (
+              <Field label="Reasoning" htmlFor="agent-profile-reasoning">
+                <Select
+                  id="agent-profile-reasoning"
+                  aria-describedby={showPersistentHint ? "agent-profile-reasoning-hint" : undefined}
+                  data-testid="agent-profile-reasoning-select"
+                  disabled={pending}
+                  value={reasoningEffort ?? "default"}
+                  onChange={(event) => {
+                    const selected = reasoningOptions.find(option => option.id === event.target.value);
+                    onReasoningChange(selected?.id ?? null);
+                  }}
+                >
+                  <option value="default">Default reasoning</option>
+                  {reasoningOptions.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+                </Select>
+                {showPersistentHint ? (
+                  <Text as="p" id="agent-profile-reasoning-hint" variant="caption" tone="muted" className="mt-1">
+                    {PERSISTENT_REASONING_HINT}
+                  </Text>
+                ) : null}
               </Field>
             ) : null}
 

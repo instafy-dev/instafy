@@ -8,6 +8,7 @@ pub mod credential_lease;
 mod incomplete_response;
 mod login_renewal;
 mod model_transport;
+mod persistent;
 pub mod proxy;
 pub mod proxy_auth;
 pub mod search_bridge;

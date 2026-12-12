@@ -456,6 +456,7 @@ mod tests {
             claude_code_login_ids: Vec::new(),
             claude_code_login: None,
             sign_in: None,
+            persistent_credential: None,
         }
     }
 

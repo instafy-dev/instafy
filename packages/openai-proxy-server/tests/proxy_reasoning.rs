@@ -110,7 +110,15 @@ fn requested_and_global_reasoning_survive_serialized_upstream_requests() -> Resu
     }
     // Each cached global configuration gets a fresh, credential-free process.
     // In particular, a high fallback cannot mask a dropped explicit max request.
-    for global in ["high", " XHIGH ", " MAX ", "lots", ""] {
+    for global in [
+        "high",
+        " XHIGH ",
+        " MAX ",
+        "lots",
+        "disabled",
+        "persistent",
+        "",
+    ] {
         let output = std::process::Command::new(std::env::current_exe()?)
             .env_clear()
             .env(CHILD_GLOBAL, global)
@@ -134,7 +142,7 @@ async fn assert_reasoning_requests(global: &str) -> Result<()> {
         "high" => Some("high"),
         " XHIGH " => Some("xhigh"),
         " MAX " => Some("max"),
-        "lots" | "" => None,
+        "lots" | "disabled" | "persistent" | "" => None,
         _ => anyhow::bail!("unknown fixture global"),
     };
     let listener = TcpListener::bind("127.0.0.1:0").await?;

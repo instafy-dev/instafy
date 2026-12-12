@@ -432,13 +432,34 @@ fn normalize_optional_model(
     Ok(normalized)
 }
 
-/// Normalize a per-agent reasoning-effort override to one of the four supported
-/// values (minimal|low|medium|high). Empty or unknown values collapse to NULL
-/// (inherit) rather than erroring, mirroring how `model` treats blank input.
+/// Unknown efforts still inherit. Persistent needs a separate model and
+/// credential check after resolving the actual provider.
 fn normalize_optional_reasoning_effort(value: Option<String>) -> Option<String> {
     value
         .map(|entry| entry.trim().to_ascii_lowercase())
-        .filter(|entry| matches!(entry.as_str(), "minimal" | "low" | "medium" | "high"))
+        .filter(|entry| {
+            matches!(
+                entry.as_str(),
+                "minimal" | "low" | "medium" | "high" | "persistent"
+            )
+        })
+}
+
+pub(crate) fn supports_persistent(
+    credential: Option<Uuid>,
+    provider: &str,
+    model: Option<&str>,
+) -> bool {
+    credential.is_some() && provider == PROVIDER_OPENAI && model == Some(crate::persistent::MODEL)
+}
+
+fn check_effort(effort: Option<&str>, supported: bool) -> Result<(), (StatusCode, Json<ApiError>)> {
+    if effort == Some("persistent") && !supported {
+        return Err(bad_request(
+            "For Persistent mode, choose GPT-6.3 Astra and a personal OpenAI API key or ChatGPT login.",
+        ));
+    }
+    Ok(())
 }
 
 /// Every credential an agent create or update selects passes through here,
@@ -879,6 +900,10 @@ async fn create_my_agent(
                 .unwrap_or_else(|| PROVIDER_OPENAI.to_string()),
         }
     };
+    check_effort(
+        reasoning_effort.as_deref(),
+        supports_persistent(credential_id, &provider, model.as_deref()),
+    )?;
     // The login a Claude Code agent's turns run on, one of the owner's own
     // (11.19). None: their first login.
     let claude_code_login_id = match body.claude_code_login_id.as_deref() {
@@ -1075,12 +1100,14 @@ async fn update_my_agent(
         .await
         .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
 
+    // A concurrent partial edit must not reinstate a Persistent opt-in
+    // that the owner just cleared on this agent.
     let existing = transaction
         .query_opt(
             "select handle, display_name, description, avatar_seed, provider, model, reasoning_effort, credential_id, claude_code_login_id
              from user_agents
              where id = $1 and user_id = $2 and deleted_at is null
-             limit 1",
+             for no key update",
             &[&agent_id, &user_id],
         )
         .await
@@ -1239,10 +1266,18 @@ async fn update_my_agent(
         Some(value) => normalize_optional_model(value)?,
     };
 
+    let supported = supports_persistent(next_credential_id, &next_provider, next_model.as_deref());
     let next_reasoning_effort = match body.reasoning_effort {
+        // A partial edit must not transfer the opt-in to a different account.
+        None if existing_reasoning_effort.as_deref() == Some("persistent")
+            && (!supported || existing_credential_id != next_credential_id) =>
+        {
+            None
+        }
         None => existing_reasoning_effort,
         Some(value) => normalize_optional_reasoning_effort(value),
     };
+    check_effort(next_reasoning_effort.as_deref(), supported)?;
 
     let project_id = body
         .project_id
