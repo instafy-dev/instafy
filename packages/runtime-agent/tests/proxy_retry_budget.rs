@@ -1201,11 +1201,11 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
     fs::write(
         codex_home.join("config.toml"),
         if web_search_requested {
-            "cli_auth_credentials_store = \"file\"\nproject_doc_max_bytes = 0\nweb_search = \"live\"\n[features]\napps = false\nweb_search_request = true\nstandalone_web_search = true\nmulti_agent = false\n"
+            "cli_auth_credentials_store = \"file\"\nproject_doc_max_bytes = 0\nweb_search = \"live\"\n[features]\napps = false\nweb_search_request = true\nstandalone_web_search = true\n[agents]\nenabled = false\n"
         } else if scenario == "native_search_custom_provider" {
             "cli_auth_credentials_store = \"file\"\nproject_doc_max_bytes = 0\n[model_providers.instafy_test]\nname = \"Custom Instafy proxy\"\nwire_api = \"responses\"\n"
         } else {
-            "cli_auth_credentials_store = \"file\"\nproject_doc_max_bytes = 0\n[features]\napps = false\nweb_search_request = false\nmulti_agent = false\n"
+            "cli_auth_credentials_store = \"file\"\nproject_doc_max_bytes = 0\n[features]\napps = false\nweb_search_request = false\n[agents]\nenabled = false\n"
         },
     )?;
     let state = Arc::new(MockState {
@@ -1525,7 +1525,12 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
             destructive, 1,
             "{scenario} on {model}: Destructive Actions sections"
         );
-        for removed in ["# Apps (Connectors)", "# Plugins", "# Using skills"] {
+        for removed in [
+            "# Apps (Connectors)",
+            "# Plugins",
+            "# Plugins and Apps",
+            "# Using skills",
+        ] {
             assert!(
                 !lines.iter().any(|line| line == removed),
                 "{scenario} on {model}: `{removed}` reached the model"

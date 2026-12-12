@@ -74,9 +74,12 @@ pub(crate) const INTERNAL_CREDENTIAL_ENV_KEYS: &[&str] = &[
     // Codex workload identity. When present, Codex exchanges this identity for
     // OpenAI credentials directly, which would route model traffic around the
     // Instafy proxy's per-job key.
-    "OPENAI_FEDERATION_RULE_ID",
-    "OPENAI_IDENTITY_TOKEN_FILE",
-    "OPENAI_WORKLOAD_IDENTITY_CONTEXT",
+    codex_protocol::shell_environment::OPENAI_FEDERATION_RULE_ID_ENV_VAR,
+    codex_protocol::shell_environment::OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR,
+    codex_protocol::shell_environment::OPENAI_IDENTITY_TOKEN_SOURCE_ENV_VAR,
+    codex_protocol::shell_environment::OPENAI_SPIFFE_AUDIENCE_ENV_VAR,
+    codex_protocol::shell_environment::OPENAI_SPIFFE_ID_ENV_VAR,
+    codex_protocol::shell_environment::OPENAI_WORKLOAD_IDENTITY_CONTEXT_ENV_VAR,
     // A granted turn's grant token. Only its `provider-mcp` broker's own
     // environment carries it; this keeps it out of every model child even if
     // it ever reaches this process's.

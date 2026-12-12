@@ -1298,7 +1298,7 @@ mod tests {
             json!({
                 "protocolVersion": "2025-06-18",
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "rmcp", "version": "3.5.1" },
+                "serverInfo": { "name": "rmcp", "version": "3.6.0" },
                 "instructions": "Observe a public HTTP(S) page in a fresh owner-local headless browser. This capability is read-only and has no saved login state.",
             }),
             "{}",

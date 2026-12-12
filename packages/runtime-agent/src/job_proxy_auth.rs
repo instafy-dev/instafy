@@ -3,13 +3,16 @@
 
 use std::fmt;
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
-use codex_login::{CodexAuth, ExternalAuth, ExternalAuthFuture, ExternalAuthRefreshContext};
+use codex_login::{
+    AuthManager, CodexAuth, ExternalAuth, ExternalAuthFuture, ExternalAuthRefreshContext,
+    RefreshTokenError,
+};
 use reqwest::Url;
 use runtime_contracts::ProxyEnvelopePayload;
 use serde::Deserialize;
@@ -186,6 +189,22 @@ impl Drop for JobProxyAuthGuard {
 }
 
 impl JobProxyAuth {
+    /// Each Codex run has its own manager. Only the job's grant can supply its credentials,
+    /// even if Codex reloads stored credentials after the grant is revoked.
+    pub(crate) async fn install(
+        self: &Arc<Self>,
+        manager: &Arc<AuthManager>,
+    ) -> anyhow::Result<()> {
+        manager.restrict_auth_modes(Vec::new())?;
+        manager
+            .set_external_auth(Arc::new(JobAuthBinding {
+                grant: self.clone(),
+                manager: Arc::downgrade(manager),
+            }))
+            .await
+            .map_err(|_| anyhow::anyhow!("failed to initialize job-scoped proxy authentication"))
+    }
+
     /// The controller's job-bound grant advertises provider-hosted retrieval, on one of the two
     /// lanes the proxy serves it on: a person's own credential, or a managed run (a run id and no
     /// credential of its own), which the controller grants only with its
@@ -403,6 +422,31 @@ impl JobProxyAuth {
             return Err(invalid_grant("job proxy grant is expired"));
         }
         Ok(CodexAuth::from_api_key(&cached.token))
+    }
+}
+
+/// Codex retains cached credentials on external provider errors. A failed grant renewal or
+/// lost lease invalidates the old token immediately. Evict it from this manager as well as
+/// the job's cache. The manager owns this binding, so the back reference must be weak.
+struct JobAuthBinding {
+    grant: Arc<JobProxyAuth>,
+    manager: Weak<AuthManager>,
+}
+
+impl ExternalAuth for JobAuthBinding {
+    fn resolve(&self) -> ExternalAuthFuture<'_, CodexAuth> {
+        self.grant.resolve()
+    }
+
+    fn refresh(&self, context: ExternalAuthRefreshContext) -> ExternalAuthFuture<'_, CodexAuth> {
+        self.grant.refresh(context)
+    }
+
+    fn classify_error(&self, error: io::Error) -> RefreshTokenError {
+        if let Some(manager) = self.manager.upgrade() {
+            manager.clear_external_auth();
+        }
+        RefreshTokenError::Transient(error)
     }
 }
 
@@ -869,10 +913,7 @@ mod tests {
         let manager = codex_login::AuthManager::from_auth_for_testing(CodexAuth::from_api_key(
             "inert-fallback-must-not-be-used",
         ));
-        manager
-            .set_external_auth(fixture.auth.clone())
-            .await
-            .unwrap();
+        fixture.auth.install(&manager).await.unwrap();
         let helper_manager = manager.clone();
         let initial = fixture.job.proxy.as_ref().unwrap().token.clone();
         assert_eq!(
@@ -935,6 +976,32 @@ mod tests {
         assert!(fixture.signal.is_canceled());
         assert!(fixture.auth.cached.lock().await.token.is_empty());
         assert_eq!(fixture.mock.requests.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_revoked_job_cannot_reload_an_ambient_key_or_reuse_a_cached_grant() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("auth.json"),
+            r#"{"OPENAI_API_KEY":"inert-stored-key"}"#,
+        )
+        .unwrap();
+        let manager = AuthManager::from_auth_for_testing_with_home(
+            CodexAuth::from_api_key("inert-initial-key"),
+            home.path().to_owned(),
+        );
+        manager.reload().await;
+        assert_eq!(
+            manager.auth_cached().unwrap().api_key(),
+            Some("inert-stored-key")
+        );
+        let mut fixture = Fixture::new().await;
+        fixture.auth.install(&manager).await.unwrap();
+        drop(fixture.guard.take());
+        assert!(manager.auth().await.is_none());
+        manager.reload().await;
+        assert!(manager.auth_cached().is_none());
+        assert!(fixture.mock.requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

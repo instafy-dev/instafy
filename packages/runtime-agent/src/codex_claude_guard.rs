@@ -58,9 +58,9 @@ use tree_sitter::Node;
 /// The flag Codex's hook starts runtime-agent's own executable with, which runs [`run_hook`].
 pub const HOOK_FLAG: &str = "--codex-claude-guard";
 
-/// What the model is told when the hook refuses a command that would start `claude`. Codex shows
-/// it as "Command blocked by PreToolUse hook: <this>. Command: <the command>", so it has no full
-/// stop of its own. It says what the exec-policy rule's refusal says.
+/// What the model is told when the hook refuses a command that would start `claude`. Codex
+/// prefixes this reason with "Command blocked by PreToolUse hook: " and strips any trailing
+/// full stop. It says what the exec-policy rule's refusal says.
 pub const CLAUDE_REFUSAL: &str = "This runtime does not let an agent start Claude Code. Do the work without it, and do not try another way to start it";
 
 /// What the model is told when the hook refuses a shell that would read commands from the

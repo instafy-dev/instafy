@@ -5246,7 +5246,8 @@ fn clean_ambient_participation_decline(
         })
         .collect();
     let clean_events = events.iter().all(|event| match event["type"].as_str() {
-        Some("turn.completed") => true,
+        // A runtime diagnostic, such as a deprecated config key, is not agent speech or work.
+        Some("turn.completed" | "warning") => true,
         Some("item.started" | "item.updated" | "item.completed") => {
             match event["item"]["type"].as_str() {
                 Some("reasoning") => true,
@@ -31173,6 +31174,16 @@ pub(crate) mod tests {
         let job = ambient_participation_test_job();
         let raw = json!({"summary":"NO_RESPONSE","files":[],"actions":[]});
         let ordinary_events = clean_decline_test_events(&raw);
+        let mut warned = vec![json!({"type":"warning","message":"deprecated setting"})];
+        warned.extend(ordinary_events.clone());
+        assert!(clean_ambient_participation_decline(
+            &job,
+            &raw,
+            &warned,
+            &extract_codex_messages(&warned),
+            false,
+            false
+        ));
         for activity in [
             json!({"type":"item.completed", "item":{"id":"earlier", "type":"agent_message", "phase":"commentary", "text":"I will investigate."}}),
             json!({"type":"item.completed", "item":{"id":"earlier", "type":"agent_message", "text":"{\"summary\":\"A prior answer\",\"files\":[]}"}}),
@@ -45714,6 +45725,7 @@ pub(crate) mod tests {
             stream_error(throttled, 1, None),
             stream_error(throttled, 2, None),
             EventMsg::AgentMessage(AgentMessageEvent {
+                moderation: None,
                 message: "The page is updated.".to_string(),
                 phase: None,
                 memory_citation: None,
@@ -45836,6 +45848,7 @@ pub(crate) mod tests {
             text: summary.clone(),
         }));
         turn.push(EventMsg::AgentMessage(AgentMessageEvent {
+            moderation: None,
             message: "Hello! What are we building?".to_string(),
             phase: None,
             memory_citation: None,
@@ -46851,6 +46864,7 @@ pub(crate) mod tests {
                 rate_limits: None,
             }),
             EventMsg::TurnComplete(TurnCompleteEvent {
+                client_turn_id: None,
                 root_turn_id: None,
                 turn_id: "turn-3".to_string(),
                 last_agent_message: None,

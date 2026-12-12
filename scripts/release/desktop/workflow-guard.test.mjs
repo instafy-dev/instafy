@@ -261,7 +261,8 @@ test("build signs from an isolated keychain, verifies, scans and uploads only th
   );
   assert.match(build, /timeout-minutes: 180/u);
   assert.match(build, /INSTAFY_REQUIRE_SIGNED_DESKTOP_ARTIFACTS: "1"/u);
-  assert.match(build, /toolchain: 1\.97\.0/u);
+  assert.match(build, /toolchain: 1\.99\.1/u);
+  assert.ok(build.includes('[[ "$(rustc --version)" == "rustc 1.99.1 "* ]]'));
 });
 
 test("canaries: launch smoke is secret-free and the Personal Browser canary is opt-in", () => {

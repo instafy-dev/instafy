@@ -117,7 +117,7 @@ const NEWS_DATA: &str =
 const NEWS_HTML: &str = "<h1>Framework today</h1>\n";
 /// What the model reads of each of its writes into the first chat's page, at that step, in a
 /// chat that has made no page: where a page of its own goes.
-const PATCH_REFUSED: &str = "Command blocked by PreToolUse hook: “Framework Laptop 12, 13 and 16” is another chat's page, read-only here: nothing was written. This chat's page goes in its own folder, made as `instafy-interactive-artifacts` says. Command: ";
+const PATCH_REFUSED: &str = "Command blocked by PreToolUse hook: “Framework Laptop 12, 13 and 16” is another chat's page, read-only here: nothing was written. This chat's page goes in its own folder, made as `instafy-interactive-artifacts` says";
 const COMMAND_PUT_BACK: &str = "“Framework Laptop 12, 13 and 16” is another chat's page, read-only here: what this command changed there is back as it was. This chat's page goes in its own folder, made as `instafy-interactive-artifacts` says.";
 /// What a fresh chat's turn that makes no page after its write was refused answers: what it
 /// found, and the runtime's line under it.
@@ -1433,10 +1433,7 @@ async fn run_step_case() -> Result<()> {
             .map(|(_, text)| text.clone())
             .unwrap_or_default()
     };
-    assert!(
-        output("call_theirs").starts_with(PATCH_REFUSED),
-        "{outputs:?}"
-    );
+    assert_eq!(output("call_theirs"), PATCH_REFUSED, "{outputs:?}");
     assert_eq!(
         output("call_append").trim(),
         COMMAND_PUT_BACK,
@@ -1541,7 +1538,7 @@ async fn run_step_case_with_no_page() -> Result<()> {
     assert!(
         outputs
             .iter()
-            .any(|(id, text)| id == "call_theirs" && text.starts_with(PATCH_REFUSED)),
+            .any(|(id, text)| id == "call_theirs" && text == PATCH_REFUSED),
         "{outputs:?}"
     );
     assert_eq!(

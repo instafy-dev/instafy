@@ -16,7 +16,7 @@ use codex_features::{FEATURES, Feature};
 use codex_protocol::config_types::{
     EnvironmentVariablePattern, ShellEnvironmentPolicy, WebSearchMode,
 };
-use codex_protocol::openai_models::{ModelInfo, ModelsResponse};
+use codex_protocol::openai_models::{ModelInfo, ModelsResponse, ReasoningEffort};
 use runtime_contracts::multi_agent::NativeSubagentLimit;
 
 /// The largest context window Instafy bills for. Upstream's catalog lets some
@@ -44,13 +44,13 @@ const DESTRUCTIVE_ACTIONS_TITLE: &str = "Destructive Actions";
 /// removed by exact heading line (with everything up to the next heading of the
 /// same or a higher level) on every lane that uses a catalog or fallback prompt.
 ///
-/// - `# Apps (Connectors)` and `# Plugins`: ChatGPT apps and Codex plugins.
+/// - `# Plugins and Apps` (formerly separate sections) describes ChatGPT apps and Codex plugins.
 ///   Instafy has its own connectors and skills.
 /// - `# Using skills`: runtime-agent does not use Codex's native skill loading.
 ///   Its extension registry (`codex::codex_extension_registry`) holds only the
 ///   run's instructions and project preferences (World State sections), the native
 ///   search extension, the turn-usage recorder, the required-execution gate and the whole-reads
-///   caps. It never installs `codex_skills_extension`, which at rust-v0.166.0 is what renders the
+///   caps. It never installs `codex_skills_extension`, which renders the
 ///   "## Skills" / "### Available skills" catalog this section refers to and
 ///   serves `skills.list` / `skills.read`. Instafy skills under `.agents/skills`
 ///   reach the model through the runtime's own prompt instead (workspace memory
@@ -62,7 +62,12 @@ const DESTRUCTIVE_ACTIONS_TITLE: &str = "Destructive Actions";
 ///
 /// A test pins which of these headings each model Instafy uses carries, so a
 /// bump that renames or drops one fails instead of silently keeping the text.
-const REMOVED_CATALOG_SECTIONS: &[&str] = &["# Apps (Connectors)", "# Plugins", "# Using skills"];
+const REMOVED_CATALOG_SECTIONS: &[&str] = &[
+    "# Apps (Connectors)",
+    "# Plugins",
+    "# Plugins and Apps",
+    "# Using skills",
+];
 
 /// The Destructive Actions section every lane's prompt carries exactly once.
 fn destructive_actions_section() -> &'static str {
@@ -166,6 +171,8 @@ pub(crate) fn apply_runtime_codex_policy(
     // Billing: never request a paid service tier. Codex does not apply a model's
     // default tier on its own; FastMode (below) is the other way to select one.
     config.service_tier = None;
+    // The spawn tool can now request a service tier independently of the parent.
+    config.multi_agent_v2.expose_spawn_agent_service_tier = false;
 
     // Billing: pin the effective window whether or not a config file chose one.
     // Codex applies it on top of the catalog entry, clamped to the entry's max.
@@ -216,6 +223,9 @@ pub(crate) fn apply_runtime_codex_policy(
         .web_search_mode
         .set(search_mode)
         .context("Codex web-search requirements conflict with the authorized runtime policy")?;
+    // Instafy's native search goes through its proxy. Never offer the separate Apps MCP
+    // search route, which by default can run even when native search is disabled.
+    config.use_search_mcp = Some(false);
     // The run's commands are told whether it has that search, from this mode alone.
     mark_commands_of_a_run_that_searches(
         &mut config.permissions.shell_environment_policy,
@@ -271,7 +281,7 @@ fn mark_commands_of_a_run_that_searches(policy: &mut ShellEnvironmentPolicy, sea
 }
 
 /// Pin the controller's child capacity after local configuration has loaded. V2
-/// counts the parent as well; V1 counts only children. This changes no tool or
+/// and V3 count the parent as well; V1 counts only children. This changes no tool or
 /// permission gate, so browser and isolated-worker turns remain unable to spawn.
 pub(crate) fn apply_native_subagent_limit(config: &mut Config, limit: Option<NativeSubagentLimit>) {
     // Standalone embedded callers have no controller lease and retain their
@@ -304,6 +314,19 @@ fn apply_model_catalog_policy(catalog: &mut ModelsResponse, bounded: bool) {
             *limit = (*limit).min(MAX_BILLED_CONTEXT_WINDOW);
         }
         model.default_service_tier = None;
+        // Codex sends Persistent as "disabled", which the proxy cannot forward as a
+        // reasoning effort. Do not offer it to a parent choosing a worker's settings.
+        model
+            .supported_reasoning_levels
+            .retain(|level| level.effort != ReasoningEffort::Persistent);
+        // When the parent chooses just a model, Codex takes its default directly.
+        // Respect the catalog's order, leaving the effort unset if none remain.
+        if model.default_reasoning_level == Some(ReasoningEffort::Persistent) {
+            model.default_reasoning_level = model
+                .supported_reasoning_levels
+                .first()
+                .map(|level| level.effort.clone());
+        }
         model
             .experimental_supported_tools
             .retain(|tool| !BLOCKED_MODEL_TOOLS.contains(&tool.as_str()));
@@ -312,7 +335,7 @@ fn apply_model_catalog_policy(catalog: &mut ModelsResponse, bounded: bool) {
             .get_or_insert_default()
             .instructions_template
             .get_or_insert_default();
-        *template = compose_catalog_instructions(template);
+        *template = compose_catalog_instructions(template).into();
     }
 }
 
@@ -369,16 +392,23 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         // with the 2026-07-28 discovery handshake instead of a 2025-06-18 `initialize`, and share
         // a run's servers, with their grants and browser authority, across threads.
         Feature::McpConnectionSharing => Off,
+        // A runtime job uses its own proxy credentials and immutable controller settings.
+        Feature::RuntimeAgentInstances | Feature::StatsigGates | Feature::ConfigTools => Off,
+        // The runtime resumes by rollout path. Migrating or compressing those files breaks
+        // the next run's legacy history lookup.
+        Feature::BackgroundPaginatedRolloutMigration
+        | Feature::LocalThreadStoreCompression
+        | Feature::RealtimeFramesLocal => Off,
         // Model traffic uses only the configured provider route.
         Feature::RespectSystemProxy | Feature::SystemProxyFallback => Off,
-        // Shell snapshots replay exported env vars, including job credentials,
-        // into files under CODEX_HOME.
-        Feature::ShellSnapshot => Off,
+        // Both the session and executor can snapshot exported variables, including job
+        // credentials. The executor's prewarm path checks only ShellSnapshotV2.
+        Feature::ShellSnapshot | Feature::ShellSnapshotV2 => Off,
         // Runtime jobs carry their own instructions; kept off although upstream
         // retired the flag.
         Feature::Personality => Off,
         // This would re-expose the blocked async-message tools.
-        Feature::SendMessageToUserAsync => Off,
+        Feature::SendMessageToUserAsync | Feature::DeferAsyncUserMessaging => Off,
         // Current-time reminders only add context; follow upstream.
         Feature::CurrentTimeReminder => Upstream,
         // Upstream retries a refused or dropped connection forever (5s to 60s backoff), ignoring
@@ -388,7 +418,9 @@ fn feature_pin(feature: Feature) -> FeaturePin {
 
         // Let each model select hosted Responses search or native web.run (Responses Lite).
         // Do not force the experimental standalone path for other models.
-        Feature::StandaloneWebSearch | Feature::WebSearchCached => Off,
+        Feature::StandaloneWebSearch
+        | Feature::WebSearchCached
+        | Feature::WebSearchIndexedDefault => Off,
         Feature::WebSearchRequest => NativeSearch,
 
         // Upstream removed the in-process V8 runtime, so code-mode-only models (the catalog's
@@ -411,14 +443,25 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         | Feature::ApplyPatchStreamingEvents
         | Feature::ViewImage
         | Feature::MultiEnvCopyFile
+        | Feature::DeferEnvironmentContext
+        | Feature::CommandSessionsWorldState
+        | Feature::MultiEnvironmentMcp
+        | Feature::McpLazyStdioStartup
         | Feature::CodeModeToolSearch
         | Feature::SpawnCsv
         | Feature::MultiAgentV2
+        | Feature::ModelCatalogLookup
+        | Feature::AgentMessageBoardMcp
         | Feature::Collab
         | Feature::CollaborationModes
         | Feature::ImageGeneration
+        | Feature::DeferImageGeneration
+        | Feature::ImageGenerationAnimation
         | Feature::ToolSuggest
         | Feature::Apps
+        | Feature::AppsEarlyResourceDiscovery
+        | Feature::CatalogAppsInstructions
+        | Feature::ConnectorToolResultPassthrough
         | Feature::Plugins
         | Feature::RequestPermissionsTool
         | Feature::MemoryTool
@@ -437,6 +480,7 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         | Feature::PluginSharing
         | Feature::DefaultModeRequestUserInput
         | Feature::Goals
+        | Feature::DeferGoalTools
         | Feature::Artifact
         | Feature::WorkspaceDependencies
         | Feature::ToolCallMcpElicitation
@@ -451,6 +495,11 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         | Feature::SecretAuthStorage
         | Feature::DaemonAutoStart
         | Feature::CliDaybreak
+        | Feature::DaybreakProgramPropagation
+        | Feature::CliResumeAccountCheck
+        | Feature::TuiWorkspace
+        | Feature::TuiDots
+        | Feature::TuiExtensionsStatusLine
         | Feature::TuiMultiBackend
         | Feature::AppServerWebSocketCompression
         | Feature::ContentItemKinds
@@ -458,7 +507,10 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         | Feature::UntrustedAsToolOutput
         | Feature::CodeModePrewarm
         | Feature::CodeModeInterrupt
-        | Feature::CodeModeHostGrpc
+        | Feature::CodeModeHostOutputTruncation
+        | Feature::CodeModeMcpResultDedup
+        | Feature::CodeModeAllToolsSchema
+        | Feature::CodeModeSchemaComposition
         | Feature::CodeModeOnlyStrictThirdPartyTools
         | Feature::UnifiedExec
         | Feature::UnifiedExecTty
@@ -466,21 +518,24 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         | Feature::WriteStdinApproval
         | Feature::UseLegacyLandlock
         | Feature::PowerShellShellVersion
-        | Feature::ShellSnapshotV2
         | Feature::LoginShellPackagePath
         | Feature::DeferredExecutor
+        | Feature::PerEnvironmentContext
+        | Feature::CompactFilesystemContext
         | Feature::CwdRelativeTurnDiffs
         | Feature::RuntimeMetrics
         | Feature::CriticalPathTiming
-        | Feature::LocalThreadStoreCompression
-        | Feature::BackgroundPaginatedRolloutMigration
+        | Feature::RestoredHistoryPrewarm
+        | Feature::McpRefreshReasonTelemetry
         | Feature::EnableRequestCompression
         | Feature::NetworkProxy
         | Feature::CredentialMasking
         | Feature::DeferMailboxPreemption
         | Feature::InstantInterrupt
+        | Feature::InterruptOnCancel
         | Feature::AgentMessageBoard
         | Feature::ModelCatalogInContext
+        | Feature::HideModelCatalogInContext
         | Feature::MultiAgentV2DynamicTools
         | Feature::SubagentThreadEnvironments
         | Feature::Psp
@@ -488,13 +543,21 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         | Feature::CodexAppsMcp20260728
         | Feature::McpOAuthRefreshCoordination
         | Feature::McpToolListChanged
+        | Feature::McpSharedReplCwd
         | Feature::UseXaa
         | Feature::DeferredToolWorldState
         | Feature::IncrementalTools
+        | Feature::IncrementalToolsLegacy
+        | Feature::IncrementalToolsLegacyGcp
+        | Feature::IncrementalExecTools
+        | Feature::OmitToolNamespaceDescriptions
+        | Feature::SuppressModelChangeAnnouncements
         | Feature::PredictionPreserveParentTools
         | Feature::NonPrefixedMcpToolNames
         | Feature::RecommendedPlugins
-        | Feature::PluginDiscoveryPrefetch
+        | Feature::Pets
+        | Feature::PetsCreation
+        | Feature::DaemonUpdates
         | Feature::SimplifiedSelectionHints
         | Feature::SkipHostSkillDiscovery
         | Feature::InAppBrowser
@@ -506,14 +569,21 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         | Feature::BrowserAnnotationApi
         | Feature::OmitAppServerNotificationMedia
         | Feature::ImageResizeNotice
+        | Feature::FileBackedToolAudio
+        | Feature::SafeImageDecoder
         | Feature::UnifiedImageBudget
         | Feature::ConcurrentReasoningSummaries
         | Feature::OutputTokenReplay
-        | Feature::SkillSearch
+        | Feature::CompressSkillPaths
         | Feature::OmitSkillDescriptions
         | Feature::SkillCatalogDeltas
         | Feature::MentionsV2
         | Feature::GuardianApproval
+        | Feature::GuardianAudioTranscription
+        | Feature::GuardianIncludeAdditionalContext
+        | Feature::GuardianNestedApprovalContext
+        | Feature::GuardianDenialReconsideration
+        | Feature::GuardianV3Shadow
         | Feature::GuardianReuseParentCompaction
         | Feature::GuardianEnhancedNodeReplTranscripts
         | Feature::GuardianNodeReplTranscriptImages
@@ -530,15 +600,19 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         | Feature::RolloutBudget
         | Feature::ReasoningEffortOverride
         | Feature::NonfatalClockReadErrors
+        | Feature::DeferCurrentTimeTool
+        | Feature::UtcEnvironmentDate
         | Feature::BedrockSetupWizard
+        | Feature::GcpSetupWizard
+        | Feature::GatewaySetupWizard
         | Feature::StepModelSwitching
         | Feature::PreventIdleSleep
         | Feature::CompactionImageBudget
         | Feature::AsyncCompaction
+        | Feature::AsyncCompactionRootOnly
         | Feature::RetainClientDeveloperMessages
         | Feature::RetainClientToolOutputs
         | Feature::UseAgentIdentity
-        | Feature::RuntimeAgentInstances
         | Feature::WindowsSandboxService
         | Feature::PreferMxc => Upstream,
 
@@ -548,6 +622,10 @@ fn feature_pin(feature: Feature) -> FeaturePin {
 
         // Retired upstream: Codex keeps these keys only so old configs parse.
         Feature::CodeModeBufferedExec
+        | Feature::CodeModeHostGrpc
+        | Feature::PluginDiscoveryPrefetch
+        | Feature::SkillSearch
+        | Feature::GuardianNativeActionFraming
         | Feature::CodeModeToolDescriptionFirst
         | Feature::ShellZshFork
         | Feature::UnifiedExecZshFork
@@ -613,6 +691,8 @@ fn apply_feature_policy(
     native_search: bool,
 ) -> Result<()> {
     let mut next = features.get().clone();
+    // Spawned agents have a separate opt-in that bypasses both the root feature and catalog.
+    next.subagent_async_messages_enabled = false;
     for spec in FEATURES {
         if let Some(enabled) = pinned_value(spec.id, bounded, native_search) {
             next.set_enabled(spec.id, enabled);
@@ -644,19 +724,19 @@ mod tests {
     use codex_core::test_support::construct_model_info_offline;
     use codex_protocol::openai_models::ToolMode;
 
-    /// The models the runtime runs: the managed tier's (GPT-6 Luna, also own AI's cheaper pick)
-    /// and the own-AI default (GPT-6.1 Sol), plus older ids an operator can still pin (GPT-6
-    /// Sol, the previous own-AI default, among them). A new own-AI default must be added here,
-    /// with its prompt sections below (`policy_models_include_the_own_ai_default`).
+    /// Cover the managed tier (GPT-6 Luna, also the cheaper own-AI pick), the own-AI default
+    /// (GPT-6.1 Sol), GPT-6.3 Astra and older ids an operator can pin. Add each new own-AI
+    /// default here with its prompt sections below (`policy_models_include_the_own_ai_default`).
     const POLICY_MODELS: &[&str] = &[
         "gpt-6-luna",
         "gpt-6.1-sol",
+        "gpt-6.3-astra",
         "gpt-6-sol",
         "gpt-5.6-sol",
         "gpt-5.5",
     ];
 
-    /// The top-level sections of each policy model's upstream prompt at rust-v0.166.0, then of
+    /// The top-level sections of each policy model's upstream prompt at rust-v0.177.3, then of
     /// the prompt its catalog lanes send. Fails closed: a bump that renames, drops or adds a
     /// section (a removed one included) fails here, so what to remove and keep is decided again
     /// instead of an exact-heading removal silently turning into a no-op.
@@ -670,8 +750,7 @@ mod tests {
                 "Working with the user",
                 "Rules for getting work done",
                 "Using skills",
-                "Apps (Connectors)",
-                "Plugins",
+                "Plugins and Apps",
             ],
             &[
                 "Personality",
@@ -692,8 +771,7 @@ mod tests {
                 "Working with the user",
                 "Rules for getting work done",
                 "Using skills",
-                "Apps (Connectors)",
-                "Plugins",
+                "Plugins and Apps",
             ],
             &[
                 "When to ask the user for permission",
@@ -701,6 +779,28 @@ mod tests {
                 "Personality",
                 "Working with the user",
                 "Rules for getting work done",
+                "Destructive Actions",
+            ],
+        ),
+        (
+            "gpt-6.3-astra",
+            &[
+                "Personality",
+                "Rules for getting work done",
+                "Completing the user's task",
+                "Autonomy and persistence",
+                "When to ask for permission",
+                "Working with the user",
+                "Using skills",
+                "Plugins and Apps",
+            ],
+            &[
+                "Personality",
+                "Rules for getting work done",
+                "Completing the user's task",
+                "Autonomy and persistence",
+                "When to ask for permission",
+                "Working with the user",
                 "Destructive Actions",
             ],
         ),
@@ -713,8 +813,7 @@ mod tests {
                 "Working with the user",
                 "Rules for getting work done",
                 "Using skills",
-                "Apps (Connectors)",
-                "Plugins",
+                "Plugins and Apps",
             ],
             &[
                 "Personality",
@@ -782,6 +881,15 @@ mod tests {
             .into_iter()
             .find(|model| model.slug == slug)
             .unwrap_or_else(|| panic!("bundled catalog lists {slug}"))
+    }
+
+    fn fallback_model(config: &Config) -> codex_models_manager::CatalogModel {
+        let model = codex_models_manager::test_support::construct_model_info_offline_for_tests(
+            "byo-provider-model",
+            &config.to_models_manager_config(),
+        );
+        assert_eq!(model.origin, codex_models_manager::ModelOrigin::Synthetic);
+        model
     }
 
     fn template(model_info: &ModelInfo) -> &str {
@@ -945,8 +1053,7 @@ mod tests {
         apply_runtime_codex_policy(&mut config, false, false).expect("policy");
         let catalog = config.model_catalog.as_ref().expect("catalog");
         assert!(catalog.models.len() >= POLICY_MODELS.len());
-        let fallback = construct_model_info_offline("byo-provider-model", &config);
-        assert!(fallback.used_fallback_model_metadata);
+        let fallback = fallback_model(&config);
         let fallback_prompt = compose_catalog_instructions(template(&fallback));
         let prompts = catalog
             .models
@@ -1139,8 +1246,7 @@ mod tests {
         // policy cannot reach.
         let (_home, mut config) = load_config("byo-provider-model", None, "").await;
         apply_runtime_codex_policy(&mut config, true, false).expect("policy");
-        let resolved = construct_model_info_offline("byo-provider-model", &config);
-        assert!(resolved.used_fallback_model_metadata);
+        let resolved = fallback_model(&config);
         let fallback = template(&resolved).to_string();
         assert!(!has_section(&fallback, DESTRUCTIVE_ACTIONS_TITLE));
         pin_instructions_for_resolved_model(&mut config, &resolved);
@@ -1183,12 +1289,22 @@ mod tests {
 
     #[tokio::test]
     async fn configured_context_windows_and_service_tiers_cannot_raise_billing() {
-        let config_toml = "model_context_window = 1000000\nmodel_auto_compact_token_limit = 900000\nservice_tier = \"priority\"\n[features]\nfast_mode = true\nultrafast_mode = true\n";
+        let config_toml = r#"
+model_context_window = 1000000
+model_auto_compact_token_limit = 900000
+service_tier = "priority"
+[features]
+fast_mode = true
+ultrafast_mode = true
+[features.multi_agent_v2]
+expose_spawn_agent_service_tier = true
+"#;
         let (_home, mut config) = load_config("gpt-6-luna", None, config_toml).await;
         assert_eq!(config.model_context_window, Some(1_000_000));
         assert!(config.service_tier.is_some());
         assert!(config.features.enabled(Feature::FastMode));
         assert!(config.features.enabled(Feature::UltrafastMode));
+        assert!(config.multi_agent_v2.expose_spawn_agent_service_tier);
         apply_runtime_codex_policy(&mut config, false, false).expect("policy");
         assert_eq!(config.model_context_window, Some(MAX_BILLED_CONTEXT_WINDOW));
         assert_eq!(
@@ -1199,6 +1315,7 @@ mod tests {
         assert!(!config.features.enabled(Feature::FastMode));
         // An agent role's `service_tier = "ultrafast"` is honored only with this on.
         assert!(!config.features.enabled(Feature::UltrafastMode));
+        assert!(!config.multi_agent_v2.expose_spawn_agent_service_tier);
         let resolved = construct_model_info_offline("gpt-6-luna", &config);
         assert_eq!(
             resolved.resolved_context_window(),
@@ -1210,6 +1327,42 @@ mod tests {
             load_config("gpt-6-luna", None, "model_context_window = 128000\n").await;
         apply_runtime_codex_policy(&mut config, false, false).expect("policy");
         assert_eq!(config.model_context_window, Some(128_000));
+    }
+
+    #[tokio::test]
+    async fn the_worker_catalog_omits_only_the_unsupported_persistent_effort() {
+        let slug = "gpt-6.3-astra";
+        let upstream = upstream_model(slug);
+        let mut expected = upstream.supported_reasoning_levels.clone();
+        expected.retain(|level| level.effort != ReasoningEffort::Persistent);
+        assert!(expected.len() < upstream.supported_reasoning_levels.len());
+        for bounded in [false, true] {
+            let (_home, mut config) = load_config(slug, None, "").await;
+            apply_runtime_codex_policy(&mut config, bounded, false).unwrap();
+            let resolved = construct_model_info_offline(slug, &config);
+            assert_eq!(resolved.supported_reasoning_levels, expected);
+            assert_eq!(
+                resolved.default_reasoning_level,
+                upstream.default_reasoning_level
+            );
+        }
+    }
+
+    #[test]
+    fn a_custom_catalog_cannot_default_a_worker_to_persistent() {
+        for remaining in [Some(ReasoningEffort::High), None] {
+            let mut model = upstream_model("gpt-6.3-astra");
+            model.default_reasoning_level = Some(ReasoningEffort::Persistent);
+            model.supported_reasoning_levels.retain(|level| {
+                level.effort == ReasoningEffort::Persistent
+                    || Some(&level.effort) == remaining.as_ref()
+            });
+            let mut catalog = ModelsResponse {
+                models: vec![model],
+            };
+            apply_model_catalog_policy(&mut catalog, false);
+            assert_eq!(catalog.models[0].default_reasoning_level, remaining);
+        }
     }
 
     #[tokio::test]
@@ -1331,10 +1484,46 @@ mod tests {
 
     #[tokio::test]
     async fn feature_pins_hold_on_every_lane_even_against_config_files() {
-        let config_toml = "[features]\nsleep_tool = true\nrespect_system_proxy = true\nsystem_proxy_fallback = true\nshell_snapshot = true\nsend_message_to_user_async = true\ncurrent_time_reminder = true\ncode_mode_host = false\nshell_tool = true\napps = true\nunbounded_connection_retries = true\nwake_on_agent_messages = true\nmcp_connection_sharing = true\n";
+        let config_toml = r#"
+[features]
+sleep_tool = true
+respect_system_proxy = true
+system_proxy_fallback = true
+shell_snapshot = true
+shell_snapshot_v2 = true
+current_time_reminder = true
+code_mode_host = false
+shell_tool = true
+apps = true
+unbounded_connection_retries = true
+wake_on_agent_messages = true
+mcp_connection_sharing = true
+runtime_agent_instances = true
+config_tools = true
+background_paginated_rollout_migration = true
+local_thread_store_compression = true
+realtime_frames_local = true
+[features.send_message_to_user_async]
+root_agent = true
+subagents = true
+direct_only = false
+"#;
         for bounded_browser in [false, true] {
             let (_home, mut config) = load_config("gpt-6-luna", None, config_toml).await;
+            assert!(config.features.subagent_async_messages_enabled);
             apply_runtime_codex_policy(&mut config, bounded_browser, false).expect("policy");
+            assert!(!config.features.subagent_async_messages_enabled);
+            for feature in [
+                Feature::SendMessageToUserAsync,
+                Feature::ConfigTools,
+                Feature::RuntimeAgentInstances,
+                Feature::BackgroundPaginatedRolloutMigration,
+                Feature::LocalThreadStoreCompression,
+                Feature::RealtimeFramesLocal,
+                Feature::ShellSnapshotV2,
+            ] {
+                assert!(!config.features.enabled(feature), "{feature:?}");
+            }
             assert!(!config.respect_system_proxy);
             for spec in FEATURES {
                 match pinned_value(spec.id, bounded_browser, false) {
@@ -1410,6 +1599,7 @@ mod tests {
     async fn native_search_requires_controller_authority_and_an_unbounded_turn() {
         for local_setting in [
             "web_search = \"live\"\n",
+            "web_search = \"indexed\"\n[features]\nweb_search_indexed_default = true\n",
             "web_search = \"disabled\"\n",
             "[features]\nweb_search_request = true\nweb_search_cached = true\nstandalone_web_search = true\n",
             "web_search = \"live\"\n[shell_environment_policy.set]\nINSTAFY_TURN_AI_WEB_SEARCH = \"1\"\n",
@@ -1435,6 +1625,7 @@ mod tests {
                         },
                         "native_search={native_search}, bounded={bounded}, local={local_setting}"
                     );
+                    assert_eq!(config.use_search_mcp, Some(false));
                     assert_eq!(config.features.enabled(Feature::WebSearchRequest), allowed);
                     assert_eq!(
                         config.model_provider.supports_standalone_web_search,
@@ -1446,6 +1637,7 @@ mod tests {
                         allowed
                     );
                     assert!(!config.features.enabled(Feature::WebSearchCached));
+                    assert!(!config.features.enabled(Feature::WebSearchIndexedDefault));
                     assert!(!config.features.enabled(Feature::StandaloneWebSearch));
                     if bounded {
                         assert!(!config.agents_enabled);
