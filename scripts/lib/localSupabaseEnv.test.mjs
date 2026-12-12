@@ -374,6 +374,8 @@ test("a database address is on this computer only when every host in it is", () 
     "postgresql://postgres@127.0.0.1,db.example.com/postgres",
     "postgresql:///postgres?host=/tmp,db.example.com",
     "postgresql:///postgres?service=hosted",
+    // Postgres clients read up to the "@" as the user and password, and connect to db.example.com.
+    "postgresql://127.0.0.1?@db.example.com/postgres",
     "postgresql://postgres@%zz/postgres",
     // Not an address this can read.
     "host=127.0.0.1 dbname=postgres",
@@ -452,9 +454,10 @@ test("controller tests run on the database TEST_DATABASE_URL names, and don't pr
   assert.equal(run.output.trim(), "[test-controller] Database: db.example.com:5432/postgres");
   assert.equal(run.calls.length, 1, run.calls.join("\n"));
   assert.ok(run.calls[0].endsWith(` tests=${hostedDb} database=${hostedDb}`), run.calls[0]);
-  // Neither of these says which part of it is the password.
+  // None of these says which part of it is the password.
   for (const address of [
     "postgresql://postgres:123/hosted-password@db.example.com/postgres",
+    "postgresql://postgres:123?hosted-password@db.example.com/postgres",
     "host=db.example.com password=hosted-password",
   ]) {
     const { output } = runWithStandIns(t, "test-controller.mjs", [], { TEST_DATABASE_URL: address });

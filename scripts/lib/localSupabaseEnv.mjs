@@ -129,6 +129,9 @@ export function isDatabaseOnThisComputer(dbUrl) {
     const url = new URL(normalize(dbUrl));
     // With a service, the host comes from a file.
     if (url.searchParams.has("service")) return false;
+    // Some Postgres clients read up to an "@" past a "/", "?" or "#" as the user and password,
+    // and connect to the host after it.
+    if (`${url.pathname}${url.search}${url.hash}`.includes("@")) return false;
     // Postgres clients take a host in the query over the one before it.
     hosts = [
       decodeURIComponent(url.hostname),
