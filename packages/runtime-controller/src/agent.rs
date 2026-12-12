@@ -4370,6 +4370,11 @@ impl CompletionSettlement {
         if self.usage.is_some() || self.web_search.is_some() {
             if let Some(org_id) = self.bill_usage(&state).await {
                 credit_org_id = Some(org_id);
+                // A failure of this message written before this charge, as
+                // another agent's turn refused while this one ended, says
+                // what the message cost now (crate::message_credits).
+                crate::message_credits::refresh_and_publish(&state, self.project_id, self.job_id)
+                    .await;
             }
         }
 

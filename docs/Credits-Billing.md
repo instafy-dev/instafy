@@ -553,12 +553,16 @@ that name those prompts when it writes the failure, and stamps the sum on it (`m
 `used`, in credits, and the `promptIds` it covers; `message_credits.rs`). A message's parts are
 the jobs its failed job's record leads back to: a card's browser turn to the turn that posted the
 card, a hand-back to its browser turn and card, a resend to the failure it sends again, a Continue
-to the runs its Stop ended. A refund that lands after the failure is written, as when the turn of
-an agent named after this one in the same message ends without an answer and so gives the
-message's reserve back, writes the failure again with the new sum. Only a turn on Instafy AI gets
-a sum: a turn on the person's own AI never uses credits, so its failure says nothing of them. Nor
-does a turn of a team plan, whose planning turn is charged once its plan goes out, or a failed
-turn whose tokens or searches are still to be charged. Instafy AI's usage-limit row already says
+to the runs its Stop ended, and a Let Octo continue to the run it goes on with. A refund that lands
+after the failure is written, as when the turn of an agent named after this one in the same message
+ends without an answer and so gives the message's reserve back, writes the failure again with the
+new sum. So does a charge that lands after it: a turn's tokens and searches are charged just after
+the turn ends, so the failure of another agent's turn of the same message, refused in that moment,
+says the message used no credits only until that charge lands. Only a turn on Instafy AI gets a sum: a
+turn on the person's own AI never uses credits, so its failure says nothing of them. Nor does a
+turn of a team plan, whose planning turn is charged once its plan goes out, or a failed turn whose
+tokens or searches are still to be charged. A message a member records in the chat themselves
+never carries a sum: only the controller writes one. Instafy AI's usage-limit row already says
 the stop is not the person's credits or plan, so it shows no second line. What is charged and
 refunded is the same as without the line: it only says what happened.
 

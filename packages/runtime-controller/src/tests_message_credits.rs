@@ -42,6 +42,35 @@ fn failed(job_id: Uuid, error: &str, artifacts: JsonValue) -> JsonValue {
     json!({ "job_id": job_id, "outcome": "failed", "error_message": error, "artifacts": artifacts })
 }
 
+/// A turn that worked before it failed: it wrote a file, its run log has
+/// 3,000 output tokens (2 credits against the 1-credit reserve), and it ran
+/// two web searches. Its tokens and searches are charged after its
+/// completion commits.
+fn failed_after_paid_work(job_id: Uuid) -> JsonValue {
+    failed(
+        job_id,
+        PROVIDER_500,
+        json!([
+            wrote_a_file(),
+            {
+                "kind": "codex/run-log",
+                "events": [{
+                    "type": "turn.completed",
+                    "usageScope": "turn",
+                    "usage": { "input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 3000 },
+                }],
+            },
+            {
+                "kind": "ai/web-search-usage",
+                "searches": 2,
+                "input_tokens": 16824,
+                "cached_input_tokens": 0,
+                "output_tokens": 782,
+            },
+        ]),
+    )
+}
+
 /// Leases `job_id` to the space's runtime and posts its completion.
 async fn complete(
     fixture: &ReservedManagedAiPrompt,
@@ -100,6 +129,38 @@ fn sorted(ids: &[Uuid]) -> Vec<String> {
     let mut ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
     ids.sort();
     ids
+}
+
+/// What the fixture's prompt cost in all: the ledger rows that name it,
+/// added up, as credits used.
+async fn prompt_cost(fixture: &ReservedManagedAiPrompt) -> anyhow::Result<i64> {
+    let delta: i64 = fixture
+        .pool
+        .get()
+        .await?
+        .query_one(
+            "select coalesce(sum(delta), 0)::bigint from org_credit_ledger
+              where project_id = $1 and metadata ->> 'promptId' = $2",
+            &[&fixture.project_id, &fixture.prompt_id.to_string()],
+        )
+        .await?
+        .get(0);
+    Ok(-delta)
+}
+
+/// The credits each `conversation.message_created` event for message
+/// `message_id` carried, in the order they were published.
+fn republished_sums(
+    events: &mut tokio::sync::broadcast::Receiver<crate::state::ControllerEvent>,
+    message_id: Uuid,
+) -> Vec<JsonValue> {
+    let mut sums = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if event.kind == "conversation.message_created" && event.data["id"] == json!(message_id) {
+            sums.push(event.data["metadata"][MESSAGE_CREDITS_KEY]["used"].clone());
+        }
+    }
+    sums
 }
 
 async fn set_job_metadata(pool: &PgPool, job_id: Uuid, metadata: JsonValue) -> anyhow::Result<()> {
@@ -320,26 +381,67 @@ async fn a_failure_whose_message_was_given_back_says_it_used_no_credits() -> any
 
 /// A message is everything its person's request started: the card the
 /// routing step posted and paid for, a hand-back's browser turn, the try
-/// before a Try again. When any of those was charged, a later part's failure
+/// before a Try again or Instafy's own retry, the run a Stop ended before
+/// Continue, the run a Let Octo continue goes on with, and the card a browser
+/// send carries on. When any of those was charged, a later part's failure
 /// that was given back says nothing of credits; when none was, it says the
 /// message used none.
 #[tokio::test]
 async fn a_failure_after_a_charged_part_of_its_message_says_nothing_of_credits(
 ) -> anyhow::Result<()> {
+    let mut wrong = Vec::new();
     for label in [
         "routed-card-paid",
         "hand-back-after-paid-browser-turn",
         "try-again-after-a-charged-try",
         "try-again-after-a-free-try",
+        "automatic-retry-after-a-charged-try",
+        "continue-after-a-stopped-run",
+        "let-octo-continue-after-a-paid-run",
+        "browser-send-after-a-paid-card",
     ] {
         let Some(fixture) = seed_reserved_managed_ai_prompt(label).await? else {
             eprintln!("skipping message credits test: TEST_DATABASE_URL not set");
             return Ok(());
         };
         // The first part: a routed card or a browser turn that ran (its
-        // reserve stands as its charge), or a try that failed.
-        let link = match label {
-            "routed-card-paid" | "hand-back-after-paid-browser-turn" => {
+        // reserve stands as its charge), a try that failed, or a turn the
+        // person stopped (a Stop keeps the reserve).
+        let mut first_failure = None;
+        match label {
+            "try-again-after-a-charged-try"
+            | "try-again-after-a-free-try"
+            | "automatic-retry-after-a-charged-try" => {
+                let (error, artifacts) = if label == "try-again-after-a-free-try" {
+                    (PROXY_REFRESH_FAILED, json!([]))
+                } else {
+                    (PROVIDER_500, json!([wrote_a_file()]))
+                };
+                complete(
+                    &fixture,
+                    fixture.job_id,
+                    failed(fixture.job_id, error, artifacts),
+                )
+                .await?;
+                first_failure = Some(failure_of(&fixture.pool, fixture.job_id).await?.0);
+            }
+            "continue-after-a-stopped-run" => {
+                let connection = fixture.pool.get().await?;
+                connection
+                    .execute(
+                        "update agent_jobs set status = 'canceled', completed_at = now()
+                          where id = $1",
+                        &[&fixture.job_id],
+                    )
+                    .await?;
+                connection
+                    .execute(
+                        "update runs set status = 'canceled' where id = $1",
+                        &[&fixture.run_id],
+                    )
+                    .await?;
+            }
+            _ => {
                 complete(
                     &fixture,
                     fixture.job_id,
@@ -351,49 +453,51 @@ async fn a_failure_after_a_charged_part_of_its_message_says_nothing_of_credits(
                     }),
                 )
                 .await?;
-                if label == "routed-card-paid" {
-                    json!({ "browserCardTurn": {
-                        "version": 1, "cardJobId": fixture.job_id, "routed": true,
-                    } })
-                } else {
-                    json!({ "browserHandBack": {
-                        "version": 1,
-                        "browserJobId": fixture.job_id,
-                        "cardJobId": fixture.job_id,
-                    } })
-                }
             }
-            _ => {
-                let (error, artifacts) = if label == "try-again-after-a-charged-try" {
-                    (PROVIDER_500, json!([wrote_a_file()]))
-                } else {
-                    (PROXY_REFRESH_FAILED, json!([]))
-                };
-                complete(
-                    &fixture,
-                    fixture.job_id,
-                    failed(fixture.job_id, error, artifacts),
-                )
-                .await?;
-                let (first_failure, _) = failure_of(&fixture.pool, fixture.job_id).await?;
+        }
+        let link = match label {
+            "routed-card-paid" => json!({ "browserCardTurn": {
+                "version": 1, "cardJobId": fixture.job_id, "routed": true,
+            } }),
+            "hand-back-after-paid-browser-turn" => json!({ "browserHandBack": {
+                "version": 1,
+                "browserJobId": fixture.job_id,
+                "cardJobId": fixture.job_id,
+            } }),
+            "try-again-after-a-charged-try" | "try-again-after-a-free-try" => {
                 json!({ "retryOfMessageId": first_failure })
             }
+            "automatic-retry-after-a-charged-try" => json!({ "automaticRetry": {
+                "version": 1,
+                "failureMessageId": first_failure,
+                "failedRunId": fixture.run_id,
+            } }),
+            "continue-after-a-stopped-run" => json!({
+                "continuedStopMessageId": Uuid::new_v4(),
+                "continuedRunIds": [fixture.run_id],
+            }),
+            "let-octo-continue-after-a-paid-run" => {
+                json!({ "browserContinuesRunId": fixture.run_id })
+            }
+            _ => json!({ "browserRequestOf": format!("job:{}", fixture.job_id) }),
         };
         let (job_id, prompt_id) = send_another_message(&fixture, link).await?;
         complete(&fixture, job_id, failed(job_id, NO_FINAL_ANSWER, json!([]))).await?;
 
-        // A hand-back is a turn Instafy started, given back under its own
-        // reason; the others are the person's own failed turns.
+        // A hand-back and an automatic retry are turns Instafy started, given
+        // back under their own reason; the others are the person's own failed
+        // turns.
         let reserve = ledger_metadata_by_key(
             &fixture.pool,
             &fixture.project_id,
             &format!("managed-ai-prompt:{prompt_id}"),
         )
         .await?;
-        let reason = if label == "hand-back-after-paid-browser-turn" {
-            "system_turn_without_reply"
-        } else {
-            "failed_turn_without_result"
+        let reason = match label {
+            "hand-back-after-paid-browser-turn" | "automatic-retry-after-a-charged-try" => {
+                "system_turn_without_reply"
+            }
+            _ => "failed_turn_without_result",
         };
         assert_eq!(
             reserve["refundReason"],
@@ -406,13 +510,16 @@ async fn a_failure_after_a_charged_part_of_its_message_says_nothing_of_credits(
         } else {
             i64::from(fixture.burn_amount)
         };
-        assert_eq!(
-            sum_of(&metadata),
-            Some((expected_used, sorted(&[fixture.prompt_id, prompt_id]))),
-            "{label}: {metadata}"
-        );
+        let expected = Some((expected_used, sorted(&[fixture.prompt_id, prompt_id])));
+        if sum_of(&metadata) != expected {
+            wrong.push(format!(
+                "{label}: expected {expected:?}, got {:?}",
+                sum_of(&metadata)
+            ));
+        }
         fixture.cleanup().await?;
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }
 
@@ -494,18 +601,82 @@ async fn a_later_refund_brings_an_earlier_failure_of_its_message_to_no_credits(
             Some((0, sorted(&[fixture.prompt_id]))),
             "{label}: {later_metadata}"
         );
-        let mut republished = Vec::new();
-        while let Ok(event) = events.try_recv() {
-            if event.kind == "conversation.message_created"
-                && event.data["id"] == json!(first_failure)
-            {
-                republished.push(event.data["metadata"][MESSAGE_CREDITS_KEY]["used"].clone());
-            }
-        }
-        assert_eq!(republished, vec![json!(0)], "{label}");
+        assert_eq!(
+            republished_sums(&mut events, first_failure),
+            vec![json!(0)],
+            "{label}"
+        );
         fixture.cleanup().await?;
     }
     Ok(())
+}
+
+/// A message to two agents that run side by side holds one reserve. The
+/// first turn fails after it worked: its completion commits the job as failed,
+/// and its tokens and searches are charged after that commit. The second,
+/// refused before any model answered, can end in between: nothing has settled
+/// the reserve yet and a failed turn no longer holds it, so the reserve comes
+/// back and the second failure says the message used no credits. Once the
+/// first turn's charges land, that failure is written again with what the
+/// message cost, and published, so it no longer says so.
+#[tokio::test]
+async fn a_charge_after_a_failure_of_its_message_writes_that_failure_again() -> anyhow::Result<()> {
+    let Some(fixture) = seed_reserved_managed_ai_prompt("credits-later-charge").await? else {
+        eprintln!("skipping message credits test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let later_job = queue_a_later_agents_turn(&fixture).await?;
+    // The first turn's completion has committed: its job is failed, and the
+    // settlement that charges its work has not run yet.
+    fixture
+        .pool
+        .get()
+        .await?
+        .execute(
+            "update agent_jobs set status = 'failed', completed_at = now() where id = $1",
+            &[&fixture.job_id],
+        )
+        .await?;
+    complete(
+        &fixture,
+        later_job,
+        failed(later_job, PROXY_REFRESH_FAILED, json!([])),
+    )
+    .await?;
+    let (later_failure, metadata) = failure_of(&fixture.pool, later_job).await?;
+    assert_eq!(
+        sum_of(&metadata),
+        Some((0, sorted(&[fixture.prompt_id]))),
+        "the reserve came back before the first turn was charged: {metadata}"
+    );
+
+    // The first turn's completion and its settlement.
+    let _watch = fixture.state.events.watch_project(fixture.project_id);
+    let mut events = fixture.state.events.subscribe();
+    complete(
+        &fixture,
+        fixture.job_id,
+        failed_after_paid_work(fixture.job_id),
+    )
+    .await?;
+
+    let cost = prompt_cost(&fixture).await?;
+    assert!(cost > 0, "the first turn's work was charged: {cost}");
+    let (_, metadata) = failure_of(&fixture.pool, later_job).await?;
+    assert_eq!(
+        sum_of(&metadata),
+        Some((cost, sorted(&[fixture.prompt_id]))),
+        "{metadata}"
+    );
+    assert_eq!(
+        republished_sums(&mut events, later_failure),
+        vec![json!(cost)]
+    );
+    // The first turn's own failure was written before its charges, so it
+    // says nothing of credits.
+    let (_, first) = failure_of(&fixture.pool, fixture.job_id).await?;
+    assert_eq!(first.get(MESSAGE_CREDITS_KEY), None, "{first}");
+    fixture.cleanup().await
 }
 
 /// A turn on the person's own AI never uses credits, so its failure carries

@@ -1330,6 +1330,8 @@ pub(crate) fn sanitize_client_recorded_message_metadata(
     crate::claude_code_lane::strip_client_marks(&mut metadata);
     // Only a turn's own report puts buttons under its reply (crate::choice_question).
     crate::choice_question::strip_claims(&mut metadata);
+    // Only the controller says what a message cost (crate::message_credits).
+    crate::message_credits::strip_claims(&mut metadata);
     if trusted_service_role {
         return metadata;
     }

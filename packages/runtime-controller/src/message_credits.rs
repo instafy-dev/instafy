@@ -17,10 +17,13 @@
 //! every failure whose sum covers that prompt again ([`refresh`]): in the
 //! completion's own transaction, and after the commit of an expiry sweep or of
 //! the end of a browser turn whose machine stopped ([`refresh_and_publish`]).
-//! Charges written after a failure are not followed. None reaches a sum of
-//! nothing: a failed turn still to settle gets no sum (`agent::agent_complete`),
-//! and a prompt is given back only once none of its turns can still use it. A
-//! sum that was not nothing is only ever too low, and says nothing anyway.
+//! A charge that lands after a failure does the same: a turn's tokens and
+//! searches are charged just after its completion commits, and the turn of
+//! another agent of the same message, refused in that moment, gets the
+//! reserve back before them, as a failed turn no longer holds it and nothing
+//! has settled it yet. Its failure says the message used no credits until the
+//! charge writes it again, after the settlement's commit. A failed turn still
+//! to be charged gets no sum of its own (`agent::agent_complete`).
 //!
 //! The parts of one message are the jobs a job's own record leads back to,
 //! within its chat, much as `system_turns` walks a request back for the
@@ -33,7 +36,9 @@
 //!
 //! Only a turn on Instafy AI gets a sum: a turn on the person's own AI never
 //! uses credits. Nor does a team plan's: a plan's turns go back to a planning
-//! turn that is charged once its plan goes out.
+//! turn that is charged once its plan goes out. Only the controller writes a
+//! sum: a message a member records in the chat drops its copy
+//! ([`strip_claims`]).
 
 use axum::{http::StatusCode, Json};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -204,10 +209,11 @@ pub(crate) async fn stamp(
 }
 
 /// Writes again, with the ledger as it stands, every failure whose sum covers
-/// the prompt of job `job_id`, which just got its reserve back. Returns the
-/// messages whose sum changed, to publish once the transaction commits. It
-/// locks the job's conversation first, as any write into it does. Best
-/// effort, as [`stamp`].
+/// the prompt of job `job_id`, whose ledger rows just changed: its reserve came
+/// back, or its tokens or searches were charged. Returns the messages whose sum
+/// changed, to publish once the transaction commits. It locks the job's
+/// conversation first, as any write into it does, unless no failure's sum
+/// covers the prompt. Best effort, as [`stamp`].
 pub(crate) async fn refresh(
     transaction: &Transaction<'_>,
     project_id: &Uuid,
@@ -222,9 +228,19 @@ pub(crate) async fn refresh(
     .unwrap_or_default())
 }
 
+/// Drops the copy a client's own record brings along: only the controller
+/// says what a message cost, and a member could otherwise put "This message
+/// used no credits." under a failure in an agent's name.
+pub(crate) fn strip_claims(metadata: &mut JsonValue) {
+    if let Some(map) = metadata.as_object_mut() {
+        map.remove(MESSAGE_CREDITS_KEY);
+    }
+}
+
 /// [`refresh`] in a transaction of its own, then publishes what changed: for
-/// a refund written where no message is returned (the end of a browser turn
-/// whose machine stopped). A failure is logged.
+/// a refund or a charge written where no message is returned (an expiry
+/// sweep, the end of a browser turn whose machine stopped, a completion's
+/// settlement). A failure is logged.
 pub(crate) async fn refresh_and_publish(state: &AppState, project_id: Uuid, job_id: Uuid) {
     let refreshed = async {
         let mut connection = state.pool.get().await.map_err(|error| {
@@ -253,7 +269,7 @@ pub(crate) async fn refresh_and_publish(state: &AppState, project_id: Uuid, job_
             job_id = %job_id,
             status = status.as_u16(),
             error = %error.message,
-            "could not write a message's credits again after its refund"
+            "could not write a message's credits again after its refund or charge"
         ),
     }
 }
@@ -395,6 +411,25 @@ async fn credits_used(
     Ok(-delta)
 }
 
+/// The failures of conversation `conversation_id` written since `since` whose
+/// sum covers prompt `prompt_id` ([`SUMS_OF_PROMPT_SQL`]).
+async fn sums_of_prompt(
+    transaction: &Transaction<'_>,
+    conversation_id: &Uuid,
+    prompt_id: &Uuid,
+    since: &DateTime<Utc>,
+) -> ApiResult<Vec<tokio_postgres::Row>> {
+    transaction
+        .query(
+            SUMS_OF_PROMPT_SQL,
+            &[conversation_id, &prompt_id.to_string(), since],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!("failed to read the failures of a message: {error}"))
+        })
+}
+
 async fn refresh_for_job(
     transaction: &Transaction<'_>,
     project_id: &Uuid,
@@ -412,16 +447,18 @@ async fn refresh_for_job(
     };
     let prompt_id: Uuid = job.get("prompt_id");
     let sent_at: DateTime<Utc> = job.get("created_at");
+    // A charge follows nearly every turn on Instafy AI, and most messages have
+    // no failure with a sum: those take no lock. A failure whose own refund
+    // brought its sum to nothing holds the team's ledger until it commits, so
+    // a charge after that refund, and this read, come after it.
+    if sums_of_prompt(transaction, &conversation_id, &prompt_id, &sent_at)
+        .await?
+        .is_empty()
+    {
+        return Ok(Vec::new());
+    }
     crate::conversations::lock_conversations_for_writes(transaction, &[conversation_id]).await?;
-    let sums = transaction
-        .query(
-            SUMS_OF_PROMPT_SQL,
-            &[&conversation_id, &prompt_id.to_string(), &sent_at],
-        )
-        .await
-        .map_err(|error| {
-            internal_error(format!("failed to read the failures of a message: {error}"))
-        })?;
+    let sums = sums_of_prompt(transaction, &conversation_id, &prompt_id, &sent_at).await?;
     let mut changed = Vec::new();
     for row in &sums {
         let message_id: Uuid = row.get("id");
@@ -506,6 +543,24 @@ mod tests {
                 None,
                 "{metadata}"
             );
+        }
+    }
+
+    #[test]
+    fn a_message_a_client_records_carries_no_sum() {
+        for trusted_service_role in [false, true] {
+            let recorded = crate::conversations::sanitize_client_recorded_message_metadata(
+                json!({
+                    "source": "agent",
+                    "outcome": "failed",
+                    "messageType": "error",
+                    "jobId": Uuid::new_v4().to_string(),
+                    MESSAGE_CREDITS_KEY: { "used": 0, "promptIds": [Uuid::new_v4().to_string()] },
+                }),
+                trusted_service_role,
+            );
+            assert_eq!(recorded.get(MESSAGE_CREDITS_KEY), None, "{recorded}");
+            assert_eq!(recorded["messageType"], json!("error"), "{recorded}");
         }
     }
 }
