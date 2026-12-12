@@ -280,10 +280,7 @@ impl Hold {
     /// reads that ([`Spellings::on_disk`]).
     fn refuse(&self, dir: &Path, patch: &ApplyPatchArgs, cwd: &Path) -> Option<String> {
         let held = self.held_pages(dir, false);
-        let from = match patch.workdir.as_deref() {
-            Some(workdir) => lexically(&cwd.join(workdir)),
-            None => lexically(cwd),
-        };
+        let from = lexically(cwd);
         let spellings = Spellings::of(&self.workspace);
         let mut paths = BTreeSet::new();
         let mut pages: Vec<RecordedPage> = Vec::new();
@@ -621,8 +618,9 @@ pub(super) async fn answer(hold_file: &Path, input: &[u8]) -> Option<String> {
                 let patch = AbsolutePathBuf::from_absolute_path(&cwd).ok().map(|at| {
                     codex_apply_patch::maybe_parse_apply_patch(&argv, &PathUri::from_abs_path(&at))
                 });
-                if let Some(MaybeApplyPatch::Body(patch)) = patch {
-                    return hold.refuse(dir, &patch, &cwd);
+                if let Some(MaybeApplyPatch::Body { args, workdir }) = patch {
+                    let patch_cwd = workdir.map(|dir| cwd.join(dir)).unwrap_or(cwd);
+                    return hold.refuse(dir, &args, &patch_cwd);
                 }
             }
             if let Some(call) = call {

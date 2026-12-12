@@ -30,9 +30,8 @@
 //! A person's own ChatGPT login searches on their own plan: it has no allowance here, and none of
 //! its searches is reported or charged.
 //!
-//! Every run's search tool, a person's own login's too, ends the step its call's start posted
-//! ([`EndedSearch`]). A call whose request failed returns an error, which Codex only logs before
-//! the turn goes on, so its step would read "Searching the web…" for the rest of the turn.
+//! Codex reports a request failure in its output after completing the step. On both routes,
+//! [`EndedSearch`] delays that completion until it can tell whether the search ran.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, LazyLock};
@@ -348,6 +347,9 @@ pub(crate) fn install(
     for contributor in own.config_contributors() {
         builder.config_contributor(contributor.clone());
     }
+    for contributor in own.tool_lifecycle_contributors() {
+        builder.tool_lifecycle_contributor(contributor.clone());
+    }
     for contributor in own.tool_contributors() {
         builder.tool_contributor(Arc::new(SearchTools {
             inner: contributor.clone(),
@@ -356,7 +358,7 @@ pub(crate) fn install(
     }
 }
 
-type Executor = Arc<dyn for<'call> ToolExecutor<ToolCall<'call>>>;
+type Executor = Arc<dyn ToolExecutor>;
 
 /// The search extension's tools: its search tool ends its steps, and keeps to the allowance where
 /// the run has one.
@@ -422,38 +424,62 @@ struct KeptSearch {
     allowance: Arc<ManagedWebSearch>,
 }
 
-impl<'call> ToolExecutor<ToolCall<'call>> for KeptSearch {
+impl ToolExecutor for KeptSearch {
     fn tool_name(&self) -> ToolName {
         self.inner.tool_name()
     }
 
     fn spec(&self) -> ToolSpec {
-        self.inner.spec()
+        // The managed bridge only runs search_query. Keep the upstream query fields and
+        // citation rules, but omit examples and guidance for commands it cannot run
+        // (including the new literature_search_query). Tool search derives its copy here too.
+        let mut spec = self.inner.spec();
+        if let ToolSpec::Namespace(namespace) = &mut spec {
+            for member in &mut namespace.tools {
+                if let codex_tools::ResponsesApiNamespaceTool::Function(tool) = member
+                    && tool.name == SEARCH_TOOL_NAME
+                {
+                    if let Some(properties) = &mut tool.parameters.properties {
+                        properties.retain(|name, _| {
+                            matches!(name.as_str(), "search_query" | "response_length")
+                        });
+                    }
+                    let guidance = tool
+                        .description
+                        .split_once("## Decision boundary")
+                        .map_or("", |(_, rest)| rest)
+                        .split("## Literature search guidance")
+                        .next()
+                        .unwrap_or_default();
+                    tool.description = format!(
+                        "Search the web with up to {QUERIES_PER_CALL} queries per call. Read a page with `instafy web read`.\n\n## Decision boundary{guidance}"
+                    );
+                }
+            }
+        }
+        spec
     }
 
     fn exposure(&self) -> codex_tools::ToolExposure {
         self.inner.exposure()
     }
 
-    fn search_info(&self) -> Option<codex_tools::ToolSearchInfo> {
-        self.inner.search_info()
-    }
-
     fn supports_parallel_tool_calls(&self) -> bool {
         self.inner.supports_parallel_tool_calls()
+    }
+
+    fn uses_only_default_environment(&self) -> bool {
+        self.inner.uses_only_default_environment()
     }
 
     fn environment_arguments(
         &self,
         payload: &ToolPayload,
-    ) -> Result<Vec<(&'static str, String)>, FunctionCallError> {
+    ) -> Result<Vec<(&'static str, Option<String>)>, FunctionCallError> {
         self.inner.environment_arguments(payload)
     }
 
-    fn handle<'a>(&'a self, mut call: ToolCall<'call>) -> ToolExecutorFuture<'a>
-    where
-        ToolCall<'call>: 'a,
-    {
+    fn handle<'a>(&'a self, mut call: ToolCall<'a>) -> ToolExecutorFuture<'a> {
         Box::pin(async move {
             let asked = asked_queries(&call.payload);
             if asked == 0 {
@@ -477,7 +503,14 @@ impl<'call> ToolExecutor<ToolCall<'call>> for KeptSearch {
                 ended: ended.clone(),
             });
             let result = self.inner.handle(call).await;
-            let ended = ended.lock().take();
+            // Codex now completes the search even on a failed request. No bridge receipt
+            // and an unsuccessful output mean the held queries go back to the message.
+            let ended = ended.lock().take().filter(|cost| {
+                cost.is_some()
+                    || result
+                        .as_ref()
+                        .is_ok_and(|output| output.success_for_logging())
+            });
             if let (Ok(output), Some(Some(cost))) = (&result, &ended)
                 && cost.searches > 0
             {
@@ -486,28 +519,27 @@ impl<'call> ToolExecutor<ToolCall<'call>> for KeptSearch {
             }
             self.allowance.settle(held, ended);
             match result {
-                Ok(output) if held < asked => Ok(Box::new(NotedOutput {
-                    inner: output,
-                    note: fewer_line(held, self.allowance.limit()),
-                }) as Box<dyn ToolOutput>),
+                Ok(output) if held < asked && output.success_for_logging() => {
+                    Ok(Box::new(NotedOutput {
+                        inner: output,
+                        note: fewer_line(held, self.allowance.limit()),
+                    }) as Box<dyn ToolOutput>)
+                }
                 result => result,
             }
         })
     }
 }
 
-/// The search tool, whose calls' steps all end. Codex's tool posts a call's step as its search
-/// starts, and ends it only once the search answered: a call whose request failed (the provider or
-/// the search bridge answered with an error, or the request never reached them) returns that
-/// error, which Codex only logs, answering the call "aborted" for the model, and the turn goes on.
-/// This ends that call's step before the model reads that: as a search that was tried
-/// ([`SEARCH_FAILED`]) when the call asked to search, else as a call that searched nothing. It is
-/// the tool's outermost wrapper, so that end is no search [`KeptSearch`] counts.
+/// A failed request still emits an end with the attempted query, but no results.
+/// Wait for the output to distinguish that case from a successful own-login search
+/// with no result metadata. A failed search must neither expose the attempted words
+/// nor let the turn read arbitrary addresses.
 struct EndedSearch {
     inner: Executor,
 }
 
-impl<'call> ToolExecutor<ToolCall<'call>> for EndedSearch {
+impl ToolExecutor for EndedSearch {
     fn tool_name(&self) -> ToolName {
         self.inner.tool_name()
     }
@@ -528,44 +560,53 @@ impl<'call> ToolExecutor<ToolCall<'call>> for EndedSearch {
         self.inner.supports_parallel_tool_calls()
     }
 
+    fn uses_only_default_environment(&self) -> bool {
+        self.inner.uses_only_default_environment()
+    }
+
     fn environment_arguments(
         &self,
         payload: &ToolPayload,
-    ) -> Result<Vec<(&'static str, String)>, FunctionCallError> {
+    ) -> Result<Vec<(&'static str, Option<String>)>, FunctionCallError> {
         self.inner.environment_arguments(payload)
     }
 
-    fn handle<'a>(&'a self, mut call: ToolCall<'call>) -> ToolExecutorFuture<'a>
-    where
-        ToolCall<'call>: 'a,
-    {
+    fn handle<'a>(&'a self, mut call: ToolCall<'a>) -> ToolExecutorFuture<'a> {
         Box::pin(async move {
-            let searches = asked_queries(&call.payload) > 0;
+            let searches = query_count(&call.payload, "search_query") > 0
+                || query_count(&call.payload, "literature_search_query") > 0;
             let call_id = call.call_id.clone();
             let emitter = call.turn_item_emitter.clone();
             let watch = Arc::new(SearchStepWatch {
                 inner: emitter.clone(),
-                open: Mutex::new(None),
+                started: Mutex::new(None),
+                completed: Mutex::new(None),
             });
             call.turn_item_emitter = watch.clone();
             let result = self.inner.handle(call).await;
-            let open = watch.open.lock().take();
-            if result.is_err()
-                && let Some(started) = open
+            let started = watch.started.lock().take();
+            let completed = watch.completed.lock().take();
+            if !result
+                .as_ref()
+                .is_ok_and(|output| output.success_for_logging())
+                && let Some(started) = started
             {
                 emitter
                     .emit_completed(unanswered_search_end(started, call_id, searches))
                     .await;
+            } else if let Some(completed) = completed {
+                emitter.emit_completed(completed).await;
             }
             result
         })
     }
 }
 
-/// Passes a call's items on, and keeps its search's start until the search ends.
+/// Hold the search completion until the tool returns the outcome of the request.
 struct SearchStepWatch {
     inner: Arc<dyn TurnItemEmitter>,
-    open: Mutex<Option<ExtensionTurnItem>>,
+    started: Mutex<Option<ExtensionTurnItem>>,
+    completed: Mutex<Option<ExtensionTurnItem>>,
 }
 
 impl TurnItemEmitter for SearchStepWatch {
@@ -575,7 +616,7 @@ impl TurnItemEmitter for SearchStepWatch {
             .iter()
             .any(|event| matches!(event, EventMsg::WebSearchBegin(_)))
         {
-            *self.open.lock() = Some(item.clone());
+            *self.started.lock() = Some(item.clone());
         }
         self.inner.emit_started(item)
     }
@@ -586,7 +627,8 @@ impl TurnItemEmitter for SearchStepWatch {
             .iter()
             .any(|event| matches!(event, EventMsg::WebSearchEnd(_)))
         {
-            *self.open.lock() = None;
+            *self.completed.lock() = Some(item);
+            return Box::pin(std::future::ready(()));
         }
         self.inner.emit_completed(item)
     }
@@ -633,6 +675,10 @@ fn output_text(output: &dyn ToolOutput, call_id: &str, payload: &ToolPayload) ->
 /// How many of a call's queries would search: its `search_query` entries, at most as many as one
 /// call runs. Opening or finding in a page, and the search tool's other commands, run no search.
 fn asked_queries(payload: &ToolPayload) -> u32 {
+    query_count(payload, "search_query").min(QUERIES_PER_CALL) as u32
+}
+
+fn query_count(payload: &ToolPayload, command: &str) -> usize {
     let ToolPayload::Function { arguments } = payload else {
         return 0;
     };
@@ -640,9 +686,9 @@ fn asked_queries(payload: &ToolPayload) -> u32 {
         .ok()
         .and_then(|arguments| {
             arguments
-                .get("search_query")
+                .get(command)
                 .and_then(JsonValue::as_array)
-                .map(|queries| queries.len().min(QUERIES_PER_CALL) as u32)
+                .map(Vec::len)
         })
         .unwrap_or(0)
 }
@@ -747,7 +793,7 @@ impl ToolOutput for NotedOutput {
         self.inner.post_tool_use_response(call_id, payload)
     }
 
-    fn tool_result_metadata(&self) -> Option<&JsonValue> {
+    fn tool_result_metadata(&self) -> codex_protocol::models::ToolResultMetadata {
         self.inner.tool_result_metadata()
     }
 }
@@ -840,7 +886,7 @@ mod tests {
         text: &'static str,
     }
 
-    impl<'call> ToolExecutor<ToolCall<'call>> for AnswersSearch {
+    impl ToolExecutor for AnswersSearch {
         fn tool_name(&self) -> ToolName {
             ToolName::namespaced(SEARCH_TOOL_NAMESPACE, SEARCH_TOOL_NAME)
         }
@@ -849,10 +895,7 @@ mod tests {
             unreachable!("a call reads no spec")
         }
 
-        fn handle<'a>(&'a self, call: ToolCall<'call>) -> ToolExecutorFuture<'a>
-        where
-            ToolCall<'call>: 'a,
-        {
+        fn handle<'a>(&'a self, call: ToolCall<'a>) -> ToolExecutorFuture<'a> {
             Box::pin(async move {
                 let end = EventMsg::WebSearchEnd(codex_protocol::protocol::WebSearchEndEvent {
                     call_id: call.call_id.clone(),
@@ -932,13 +975,14 @@ mod tests {
         assert_eq!(allowance.take_unreported(), Some(cost(1, 8_000, 100)));
     }
 
-    /// A stand-in for the search extension's tool whose request fails: it starts the call's search
-    /// (`starts`), as Codex's tool does just before it sends the request, then returns the error.
+    /// Simulate failures before and after the provider request starts. Newer Codex versions
+    /// emit a completion with the original query even when the response was an HTTP error.
     struct FailingSearch {
         starts: bool,
+        emits_failed_output: bool,
     }
 
-    impl<'call> ToolExecutor<ToolCall<'call>> for FailingSearch {
+    impl ToolExecutor for FailingSearch {
         fn tool_name(&self) -> ToolName {
             ToolName::namespaced(SEARCH_TOOL_NAMESPACE, SEARCH_TOOL_NAME)
         }
@@ -947,10 +991,7 @@ mod tests {
             unreachable!("a call reads no spec")
         }
 
-        fn handle<'a>(&'a self, call: ToolCall<'call>) -> ToolExecutorFuture<'a>
-        where
-            ToolCall<'call>: 'a,
-        {
+        fn handle<'a>(&'a self, call: ToolCall<'a>) -> ToolExecutorFuture<'a> {
             Box::pin(async move {
                 if self.starts {
                     let begin = codex_protocol::protocol::WebSearchBeginEvent {
@@ -965,6 +1006,29 @@ mod tests {
                             legacy_events: vec![EventMsg::WebSearchBegin(begin)],
                         })
                         .await;
+                }
+                if self.emits_failed_output {
+                    call.turn_item_emitter
+                        .emit_completed(ExtensionTurnItem {
+                            item: serde_json::from_value(
+                                json!({"kind": "clock.sleep", "id": "search", "durationMs": 0}),
+                            )
+                            .unwrap(),
+                            legacy_events: vec![EventMsg::WebSearchEnd(WebSearchEndEvent {
+                                call_id: call.call_id,
+                                query: "private attempted query".into(),
+                                action: codex_protocol::models::WebSearchAction::Search {
+                                    query: Some("private attempted query".into()),
+                                    queries: None,
+                                },
+                                results: None,
+                            })],
+                        })
+                        .await;
+                    return Ok(Box::new(codex_extension_api::JsonToolOutput::with_success(
+                        json!("Bad Gateway"),
+                        Some(false),
+                    )) as Box<dyn ToolOutput>);
                 }
                 Err::<Box<dyn ToolOutput>, _>(FunctionCallError::Fatal(
                     "unexpected status 502 Bad Gateway".into(),
@@ -1009,12 +1073,9 @@ mod tests {
         }
     }
 
-    /// A call whose request failed after its search started returns its error, which Codex only
-    /// logs before the turn goes on: the run's search tool ends the step its start posted first,
-    /// with no words, as a search that was tried, for a person's own login and for Instafy AI
-    /// alike. Its searches go back to the message, and nothing is charged. A call that asked no
-    /// search (an open) ends as one that searched nothing, and one that failed before it started
-    /// posted no step to end.
+    /// Both routes hide the query of a failed search. Instafy AI restores the allowance
+    /// without charging. A failed open searched nothing, and a call that failed before
+    /// starting has no step to end.
     #[tokio::test]
     async fn a_search_whose_request_failed_ends_its_step_as_one_that_was_tried() {
         let started = ("started", "call".to_string(), None);
@@ -1024,10 +1085,16 @@ mod tests {
                 let mut call = call;
                 call.turn_item_emitter = emitted.clone();
                 async move {
-                    let error = search_tool(Arc::new(FailingSearch { starts }), allowance)
-                        .handle(call)
-                        .await
-                        .err();
+                    let error = search_tool(
+                        Arc::new(FailingSearch {
+                            starts,
+                            emits_failed_output: false,
+                        }),
+                        allowance,
+                    )
+                    .handle(call)
+                    .await
+                    .err();
                     assert_eq!(
                         error,
                         Some(FunctionCallError::Fatal(
@@ -1067,6 +1134,39 @@ mod tests {
                 .await
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_output_does_not_publish_the_query_or_spend_the_allowance() {
+        let managed = Arc::new(ManagedWebSearch::new(1));
+        for allowance in [None, Some(managed.clone())] {
+            let emitted = Arc::new(Emitted::default());
+            let mut call = search_call(&["private attempted query", "over budget"]);
+            call.turn_item_emitter = emitted.clone();
+            let tool = search_tool(
+                Arc::new(FailingSearch {
+                    starts: true,
+                    emits_failed_output: true,
+                }),
+                allowance,
+            );
+            let output = tool.handle(call).await.unwrap();
+            assert!(!output.success_for_logging());
+            assert_eq!(
+                emitted.steps(),
+                [
+                    ("started", "call".to_string(), None),
+                    (
+                        "ended",
+                        "call".to_string(),
+                        Some(vec![json!({"type": SEARCH_FAILED})])
+                    ),
+                ]
+            );
+        }
+        assert_eq!(managed.hold(1), 1);
+        assert_eq!(managed.take_unreported(), None);
+        assert!(managed.found().is_empty());
     }
 
     /// The end the runtime gives a call whose request failed found no page, so it gives the
@@ -1239,6 +1339,71 @@ mod tests {
         assert_eq!(usage_artifact_of_job(Uuid::new_v4()), None);
     }
 
+    /// Inspect the installed Codex extension's actual schema, including the first models to
+    /// support literature search. Only a person's own login can use the full provider surface.
+    #[tokio::test]
+    async fn search_tools_match_the_granted_route_across_the_catalog() {
+        use codex_core::config::ConfigBuilder;
+        use codex_protocol::config_types::WebSearchMode;
+        let home = tempfile::tempdir().unwrap();
+        for bounded in [false, true] {
+            let mut config = ConfigBuilder::default()
+                .codex_home(home.path().to_path_buf())
+                .without_project_context()
+                .build()
+                .await
+                .unwrap();
+            crate::codex_policy::apply_runtime_codex_policy(&mut config, bounded, true).unwrap();
+            let session = ExtensionData::new("session");
+            let thread = ExtensionData::new("thread");
+            thread.insert(config.workspace_routing_context());
+            for managed in [false, true] {
+                let mut builder = ExtensionRegistryBuilder::new();
+                let auth = AuthManager::from_auth_for_testing(
+                    codex_login::CodexAuth::from_api_key("inert"),
+                );
+                install(
+                    &mut builder,
+                    auth,
+                    managed.then(|| Arc::new(ManagedWebSearch::new(1))),
+                );
+                let registry = builder.build();
+                for contributor in registry.config_contributors() {
+                    contributor.on_config_changed(&session, &thread, &config, &config);
+                }
+                for model in &config.model_catalog.as_ref().unwrap().models {
+                    let step = ExtensionData::new("step");
+                    let mode: WebSearchMode = config.web_search_mode.value();
+                    step.insert(mode);
+                    step.insert(model.clone());
+                    let tools =
+                        registry.tool_contributors()[0].tools_for_step(&session, &thread, &step);
+                    if bounded {
+                        assert!(tools.is_empty(), "{}", model.slug);
+                        continue;
+                    }
+                    assert_eq!(tools.len(), 1);
+                    let spec = serde_json::to_value(tools[0].spec()).unwrap();
+                    let run = &spec["tools"][0];
+                    let fields = run["parameters"]["properties"].as_object().unwrap();
+                    let description = run["description"].as_str().unwrap();
+                    assert!(description.contains("## Citations"));
+                    if managed {
+                        assert_eq!(
+                            fields.keys().map(String::as_str).collect::<Vec<_>>(),
+                            ["response_length", "search_query"]
+                        );
+                        assert!(!description.contains("literature_search_query"));
+                        assert!(!description.contains("image_query"));
+                    } else if model.slug == "gpt-6.3-astra" {
+                        assert!(fields.contains_key("literature_search_query"));
+                        assert!(description.contains("literature_search_query"));
+                    }
+                }
+            }
+        }
+    }
+
     /// With an allowance or without one (a person's own login), the search extension keeps all it
     /// registers: its thread and config contributors as they are, and its tools behind the
     /// run's search tool. Codex's extension registers nothing else; a bump that makes it register
@@ -1270,7 +1435,7 @@ mod tests {
         let mut codex = ExtensionRegistryBuilder::new();
         codex_web_search_extension::install(&mut codex, auth());
         let codex = codex.build();
-        assert_eq!(counts(&codex), [1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(counts(&codex), [1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]);
         for allowance in [
             Some(Arc::new(ManagedWebSearch::new(SEARCHES_PER_MESSAGE))),
             None,

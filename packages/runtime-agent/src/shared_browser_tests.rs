@@ -8542,6 +8542,7 @@ async fn the_runtime_reads_each_steps_signals_from_its_result() {
         msg: EventMsg::McpToolCallEnd(McpToolCallEndEvent {
             call_id: format!("call_{tool}"),
             invocation: McpInvocation {
+                environment_id: None,
                 server: "instafy_shared_browser".to_string(),
                 tool: tool.to_string(),
                 arguments: None,
@@ -16100,7 +16101,7 @@ async fn mcp_wire_offers_the_bounded_operations_and_refuses_any_other_call() {
         json!({
             "protocolVersion": "2025-06-18",
             "capabilities": { "tools": {} },
-            "serverInfo": { "name": "rmcp", "version": "3.5.1" },
+            "serverInfo": { "name": "rmcp", "version": "3.6.0" },
             "instructions": "Control the visible Instafy Shared Browser through bounded, instrumented actions. Take a fresh snapshot before using element indices.",
         }),
         "{}",

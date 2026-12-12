@@ -1525,7 +1525,12 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
             destructive, 1,
             "{scenario} on {model}: Destructive Actions sections"
         );
-        for removed in ["# Apps (Connectors)", "# Plugins", "# Using skills"] {
+        for removed in [
+            "# Apps (Connectors)",
+            "# Plugins",
+            "# Plugins and Apps",
+            "# Using skills",
+        ] {
             assert!(
                 !lines.iter().any(|line| line == removed),
                 "{scenario} on {model}: `{removed}` reached the model"

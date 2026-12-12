@@ -45714,6 +45714,7 @@ pub(crate) mod tests {
             stream_error(throttled, 1, None),
             stream_error(throttled, 2, None),
             EventMsg::AgentMessage(AgentMessageEvent {
+                moderation: None,
                 message: "The page is updated.".to_string(),
                 phase: None,
                 memory_citation: None,
@@ -45836,6 +45837,7 @@ pub(crate) mod tests {
             text: summary.clone(),
         }));
         turn.push(EventMsg::AgentMessage(AgentMessageEvent {
+            moderation: None,
             message: "Hello! What are we building?".to_string(),
             phase: None,
             memory_citation: None,
@@ -46851,6 +46853,7 @@ pub(crate) mod tests {
                 rate_limits: None,
             }),
             EventMsg::TurnComplete(TurnCompleteEvent {
+                client_turn_id: None,
                 root_turn_id: None,
                 turn_id: "turn-3".to_string(),
                 last_agent_message: None,

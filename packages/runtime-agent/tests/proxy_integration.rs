@@ -1,3 +1,6 @@
+// Checking Send on a spawned native-agent job needs the same depth as runtime-agent.
+#![recursion_limit = "256"]
+
 use std::convert::Infallible;
 use std::fs;
 use std::net::SocketAddr;
