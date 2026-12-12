@@ -576,10 +576,13 @@ reads `other`); `sign-in service name lookup failed`, `connection failed`, `TLS 
 `timed out` or `request failed`; `sign-in service answer unreadable`; or `the renewed login could
 not be saved`, as on a read-only mount. Last comes the login file's `last_refresh`, to the minute,
 or `last renewal unknown`. Without a controller the line ends `requests fail until it is renewed`.
-A login the controller leases logs `[proxy] a ChatGPT login the controller leases could not be
-renewed (after a 401 token_expired: controller lease renewal refused, HTTP 500)`, or `controller
-lease renewal failed` when the controller answered no status. The line never holds a token, an
-account, a header or the sign-in service's answer, which may echo what it was sent.
+A credential the controller leases, of any kind (a person's own ChatGPT login or API key, or the
+managed credential), logs `[proxy] a credential the controller leases could not be renewed (after
+a 401 token_expired: controller lease renewal refused, HTTP 500)` when the controller refused the
+renewal with that status, or `controller lease renewal failed` for any other failure: no answer
+from the controller, or an answer the proxy could not use as a lease. The line never holds a
+token, an account, a credential id, a header, or the sign-in service's or the controller's answer,
+which may echo what it was sent.
 
 Upstream error envelopes retain `error.type: "upstream_error"` and a safe `error.message`, and
 add a stable `error.code` and boolean `error.retryable`. The one exception is a plan limit,

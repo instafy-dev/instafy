@@ -3048,8 +3048,8 @@ struct AppError {
     /// takes its code from `upstream`.
     code: Option<&'static str>,
     upstream: Option<upstream_error::ErrorResponse>,
-    /// Why a renewal of a ChatGPT login failed, which the response carries to
-    /// [`log_failed_renewal`]; never sent to the client.
+    /// Why a renewal of a login or leased credential failed, which the
+    /// response carries to [`log_failed_renewal`]; never sent to the client.
     renewal_failure: Option<RenewalFailure>,
 }
 
@@ -3115,7 +3115,7 @@ impl AppError {
     }
 }
 
-/// Logs why a renewal of a ChatGPT login failed, from the reason
+/// Logs why a renewal of a login or leased credential failed, from the reason
 /// [`AppError::upstream`] left on its response: each login's first failure,
 /// then at most one a minute, since every request on a login that can't be
 /// renewed fails the same way. The client's answer is unchanged.
@@ -5691,7 +5691,7 @@ mod tests {
         // The log names why, and nothing from the error's text.
         assert_eq!(
             error.renewal_failure.as_ref().unwrap().line(true),
-            "[proxy] a ChatGPT login the controller leases could not be renewed (after a 401 token_expired: controller lease renewal failed)"
+            "[proxy] a credential the controller leases could not be renewed (after a 401 token_expired: controller lease renewal failed)"
         );
         // The response carries it to the log layer; a response's extensions are never sent.
         let response = error.into_response();

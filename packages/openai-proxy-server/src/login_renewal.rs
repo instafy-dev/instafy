@@ -1,14 +1,15 @@
-//! Why a renewal of a ChatGPT login failed, in words the proxy can log.
+//! Why a renewal of a login failed, in words the proxy can log.
 //!
-//! When the upstream refuses a ChatGPT login's access token with a 401 that names it expired,
-//! invalidated or revoked, the proxy renews the login once: its own static login through the
-//! sign-in service, or a login the controller leases through the controller. A renewal that
-//! fails is answered with the fixed 424 `upstream_credential_refresh_failed`, which says nothing
-//! of why. So every renewal names its failure's kind here, apart from the error's text, and the
-//! proxy logs it at most once a minute per login ([`RenewalFailureLog`]). A line keeps only fixed
-//! words, the error codes Codex itself classifies, HTTP statuses and the login file's last renewal
-//! time: never a token, an account, a header, or anything else from the login or from the
-//! sign-in service's answer, which may echo credential material.
+//! When the upstream refuses an access token with a 401 that names it expired, invalidated or
+//! revoked, the proxy renews it once: its own static ChatGPT login through the sign-in service,
+//! or a credential the controller leases (a person's own connection, or the managed credential,
+//! of any kind) through the controller. A renewal that fails is answered with the fixed 424
+//! `upstream_credential_refresh_failed`, which says nothing of why. So every renewal names its
+//! failure's kind here, apart from the error's text, and the proxy logs it at most once a minute
+//! per login ([`RenewalFailureLog`]). A line keeps only fixed words, the error codes Codex itself
+//! classifies, HTTP statuses and the login file's last renewal time: never a token, an account,
+//! a header, or anything else from the login, the lease or an answer, which may echo credential
+//! material.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -30,7 +31,8 @@ const LOG_INTERVAL: Duration = Duration::from_secs(60);
 pub(crate) enum RenewedLogin {
     /// The proxy's own static login (`auth.json`), renewed through the sign-in service.
     Static,
-    /// A login the controller leases, by its credential id, renewed through the controller.
+    /// A credential the controller leases, of any kind, by its id, renewed through the
+    /// controller.
     Leased(String),
 }
 
@@ -52,8 +54,8 @@ impl Renewal {
         }
     }
 
-    /// A renewal of the login the controller leases as `credential_id`, after a 401 that refused
-    /// its token as `after`.
+    /// A renewal of the credential the controller leases as `credential_id`, after a 401 that
+    /// refused its token as `after`.
     pub(crate) fn of_leased_login(after: &'static str, credential_id: &str) -> Self {
         Self {
             after,
@@ -183,6 +185,8 @@ impl RenewalFailure {
                 ),
                 None => "reason unknown".to_string(),
             },
+            // Any other failure is no answer from the controller, or an answer the proxy could
+            // not use as a lease.
             RenewedLogin::Leased(_) => match error.downcast_ref::<ControllerRefusal>() {
                 Some(refusal) => format!(
                     "controller lease renewal refused, HTTP {}",
@@ -210,8 +214,9 @@ impl RenewalFailure {
                     "requests"
                 }
             ),
+            // Not only a ChatGPT login: the controller leases API keys and other logins too.
             RenewedLogin::Leased(_) => format!(
-                "[proxy] a ChatGPT login the controller leases could not be renewed ({})",
+                "[proxy] a credential the controller leases could not be renewed ({})",
                 self.detail
             ),
         }
@@ -328,12 +333,12 @@ mod tests {
         assert_eq!(failure.login, RenewedLogin::Leased("credential".into()));
         assert_eq!(
             failure.line(true),
-            "[proxy] a ChatGPT login the controller leases could not be renewed (after a 401 token_revoked: controller lease renewal refused, HTTP 500)"
+            "[proxy] a credential the controller leases could not be renewed (after a 401 token_revoked: controller lease renewal refused, HTTP 500)"
         );
         let failed = anyhow::anyhow!("inert-controller-detail").context(renewal());
         assert_eq!(
             RenewalFailure::from_error(&failed).unwrap().line(true),
-            "[proxy] a ChatGPT login the controller leases could not be renewed (after a 401 token_revoked: controller lease renewal failed)"
+            "[proxy] a credential the controller leases could not be renewed (after a 401 token_revoked: controller lease renewal failed)"
         );
         assert!(RenewalFailure::from_error(&anyhow::anyhow!("token_expired")).is_none());
     }
