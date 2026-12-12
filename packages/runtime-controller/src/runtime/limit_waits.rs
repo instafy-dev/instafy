@@ -77,6 +77,13 @@ const MAX_RECORDED_ERROR_CHARS: usize = 500;
 pub(super) const LIMIT_WAIT_EXPIRED_MESSAGE: &str = "This message didn't start: all hosted machines for this team stayed in use for 30 minutes. In Machines, stop one you no longer need, then send it again.";
 /// The message when the last retry failed for a reason other than the limit.
 pub(super) const LIMIT_WAIT_EXPIRED_OTHER_MESSAGE: &str = "This message didn't start: Instafy couldn't start a hosted machine for this space within 30 minutes. Send it again to retry.";
+/// The message when work that a machine had taken before, a turn that ran and
+/// was put back, is given up after a start that never came up
+/// ([`wait_again_after_a_start_that_never_came_up`]): it did start. The Studio
+/// words it by its kind, which is the requeued-job expiry's
+/// (`sweeps::INTERRUPTED_RUN_EXPIRED_CODE`). The words are not that expiry's,
+/// which `GROUPS_OWED_A_FINAL_LEAD` reads as a turn a person's stop expired.
+const INTERRUPTED_WAIT_EXPIRED_MESSAGE: &str = "This run was interrupted when its machine stopped, and Instafy couldn't start a hosted machine for this space again within 30 minutes. Send it again if you still need it.";
 /// The message when a retry was refused for a reason waiting cannot fix and
 /// the refusal's own text is not written for the person who sent the work
 /// (see [`refusal_message`]), or when the recorded request could not be
@@ -578,35 +585,40 @@ fn waiting_on_limit_since(alias: &str, wait_started: &str) -> String {
 /// sweep retries until the window is over.
 ///
 /// A retry that is accepted ends that wait, and a start that never comes up is
-/// back here, where the wait begins again. So work queued for the whole window
-/// by then fails here, counted from when it was queued, which no stop or wait
-/// changes: a stop stamps the work it requeues anew.
+/// back here, where the wait begins again. So work that has waited the whole
+/// window by then fails here, counted from when it was queued, or from when a
+/// stop put it back, other than the launch timeout's own: that one stamps the
+/// work it requeues anew at every timeout. A turn that a machine had taken
+/// before ran, so it fails as interrupted, not as one that didn't start.
 pub(super) async fn wait_again_after_a_start_that_never_came_up(
     state: &AppState,
     project_id: Uuid,
     request: &LimitWaitEnsureRequest,
 ) {
     let policy = LimitWaitPolicy::default();
-    match fail_waiting_jobs(
-        state,
-        &policy,
-        project_id,
-        Some(PROVIDER_LAUNCH_FAILED_CODE),
-        WaitingJobsFailure::NeverStarted,
-    )
-    .await
-    {
-        Ok(0) => {}
-        Ok(failed) => info!(
-            %project_id,
-            failed,
-            "failed work that waited the whole window for hosted runtimes that never came up"
-        ),
-        Err(error) => warn!(
-            %project_id,
-            ?error,
-            "could not fail work that waited the whole window for a hosted runtime"
-        ),
+    for interrupted in [false, true] {
+        match fail_waiting_jobs(
+            state,
+            &policy,
+            project_id,
+            Some(PROVIDER_LAUNCH_FAILED_CODE),
+            WaitingJobsFailure::NeverStarted { interrupted },
+        )
+        .await
+        {
+            Ok(0) => {}
+            Ok(failed) => info!(
+                %project_id,
+                failed,
+                interrupted,
+                "failed work that waited the whole window for hosted runtimes that never came up"
+            ),
+            Err(error) => warn!(
+                %project_id,
+                ?error,
+                "could not fail work that waited the whole window for a hosted runtime"
+            ),
+        }
     }
     match count_waiting_jobs(state, &project_id).await {
         Ok(0) => {}
@@ -1197,10 +1209,11 @@ enum WaitingJobsFailure<'a> {
     /// reason waiting cannot fix (or could not be replayed); `message` is the
     /// reason [`refusal_message`] picked.
     Refused { message: &'a str },
-    /// The jobs queued for the whole give-up window, counted from their
-    /// queueing, when a start that was accepted never came up
-    /// ([`wait_again_after_a_start_that_never_came_up`]).
-    NeverStarted,
+    /// The jobs that waited the whole give-up window when a start that was
+    /// accepted never came up ([`wait_again_after_a_start_that_never_came_up`]).
+    /// `interrupted` takes those a machine had taken before, which fail as
+    /// interrupted; the others never started.
+    NeverStarted { interrupted: bool },
 }
 
 /// Fail waiting jobs no live runtime could run, with a reason the person can
@@ -1230,21 +1243,45 @@ async fn fail_waiting_jobs(
         WaitingJobsFailure::Refused { message } => {
             (message, "runtime_limit_wait_refused", "failed", None)
         }
-        WaitingJobsFailure::NeverStarted => (
+        WaitingJobsFailure::NeverStarted { interrupted: false } => (
             LIMIT_WAIT_EXPIRED_OTHER_MESSAGE,
             "runtime_limit_wait_expired",
             "expired",
             Some(policy.give_up_after.as_secs_f64()),
         ),
+        WaitingJobsFailure::NeverStarted { interrupted: true } => (
+            INTERRUPTED_WAIT_EXPIRED_MESSAGE,
+            super::sweeps::INTERRUPTED_RUN_EXPIRED_CODE,
+            "expired",
+            Some(policy.give_up_after.as_secs_f64()),
+        ),
     };
-    let waiting_since = match failure {
-        WaitingJobsFailure::NeverStarted => "j.created_at".to_string(),
+    let (waiting_since, which_jobs) = match failure {
+        // Since it was queued, or put back by a stop other than the launch
+        // timeout's own, which stamps the work it puts back at every timeout
+        // and so would begin the window again each time.
+        WaitingJobsFailure::NeverStarted { interrupted } => (
+            "greatest(
+               j.created_at,
+               case when j.payload ->> 'requeuedReason' <> 'launch_timeout'
+                 then (j.payload ->> 'requeuedAt')::timestamptz end
+             )"
+            .to_string(),
+            if interrupted {
+                "and j.lease_attempts > 0"
+            } else {
+                "and j.lease_attempts = 0"
+            },
+        ),
         // This controller holds the wait's claim, so the row is there; were
         // it gone, nothing would count as overdue.
-        _ => waiting_on_limit_since(
-            "j",
-            "coalesce((select w.first_refused_at from hosted_runtime_limit_waits w
-                       where w.project_id = $1), now())",
+        _ => (
+            waiting_on_limit_since(
+                "j",
+                "coalesce((select w.first_refused_at from hosted_runtime_limit_waits w
+                           where w.project_id = $1), now())",
+            ),
+            "",
         ),
     };
 
@@ -1270,12 +1307,14 @@ async fn fail_waiting_jobs(
                      active_input_ready_turn_id = null,
                      updated_at = now()
                  where {}
+                   {}
                    and ($2::double precision is null
                         or {} < now() - $2::double precision * interval '1 second')
                  returning j.id, j.project_id, j.run_id, j.conversation_id, j.session_id,
                            j.prompt_id, j.payload, j.error_message, j.lease_attempts,
                            j.grant_ids",
                 unserved_job_predicate("j", "$1"),
+                which_jobs,
                 waiting_since,
             ),
             &[&project_id, &overdue_after, &message, &outcome],
@@ -1404,6 +1443,7 @@ mod policy_tests {
         for message in [
             LIMIT_WAIT_EXPIRED_MESSAGE,
             LIMIT_WAIT_EXPIRED_OTHER_MESSAGE,
+            INTERRUPTED_WAIT_EXPIRED_MESSAGE,
             LIMIT_WAIT_REFUSED_FALLBACK_MESSAGE,
         ] {
             let lower = message.to_lowercase();
@@ -1420,7 +1460,11 @@ mod policy_tests {
             }
             assert!(message.chars().count() <= 240, "{message}");
         }
-        for message in [LIMIT_WAIT_EXPIRED_MESSAGE, LIMIT_WAIT_EXPIRED_OTHER_MESSAGE] {
+        for message in [
+            LIMIT_WAIT_EXPIRED_MESSAGE,
+            LIMIT_WAIT_EXPIRED_OTHER_MESSAGE,
+            INTERRUPTED_WAIT_EXPIRED_MESSAGE,
+        ] {
             assert!(message.contains("30 minutes"), "{message}");
         }
         assert!(

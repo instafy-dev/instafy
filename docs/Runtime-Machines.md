@@ -602,8 +602,12 @@ presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
   sweep has stopped it, as a failed start (`provider_launch_failed`), with
   that machine's own launch as the request. A retry that is accepted ends the
   wait, and a start that never comes up again begins a new one, so work that
-  has been queued for 30 minutes by then fails at once with the reason below,
-  counted from when it was queued (`wait_again_after_a_start_that_never_came_up`).
+  has waited for 30 minutes by then fails at once with the reason below
+  (`wait_again_after_a_start_that_never_came_up`). That counts from when it was
+  queued, or from when a stop put it back, but not the launch timeout's own
+  stop, which stamps the work it puts back at every timeout. A turn that a
+  machine had taken before ran, so it fails as interrupted
+  (`interrupted_run_expired`), not as a message that didn't start.
 - A sweep on every controller (every 10 s) replays the refused request through
   the ordinary ensure path for spaces that still have queued agent work a
   hosted machine would run (unpinned, or pinned to the space's own hosted

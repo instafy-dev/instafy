@@ -2000,7 +2000,8 @@ fn build_requeued_runtime_metadata(
 /// names no runtime, or a team worker of a multi-agent plan, which names its
 /// own new one.
 ///
-/// One that names none starts the runtime that a message in the space would
+/// One that names none takes a runtime of the space that is up or starting,
+/// else starts the one that a message in the space would
 /// ([`runtime_an_automation_starts`]), by name, and so gets what a named start
 /// gets ([`named_runtime_metadata`]): a "Browser session" runtime that is off
 /// comes back with its image and its browser settings, and one that is up is
@@ -2059,11 +2060,18 @@ pub(crate) async fn ensure_runtime_for_automation(
     .await
 }
 
-/// The runtime of `provider` that an automation's run starts in the space: the
-/// one picked for the space, else the one an ensure that names none takes
+/// The runtime of `provider` that an automation's run starts in the space, in
+/// the order an ensure that names none takes them
 /// ([`super::db::ensure_runtime_record`]): one that is up, then one starting,
-/// then the newest other. One that left the machine list is neither: with only
-/// such a one, the start names none and that ensure decides.
+/// then the newest other, and in each the one picked for the space first.
+///
+/// A picked one that is off does not go before another that is up or
+/// starting. At a team limit of one its start was refused and the run ended
+/// there, where a message's turn runs on the other one; with a higher limit it
+/// started a second machine beside the one that is up.
+///
+/// One that left the machine list is neither: with only such a one, the start
+/// names none and that ensure decides.
 async fn runtime_an_automation_starts(
     state: &AppState,
     client: &(impl GenericClient + Sync),
@@ -2083,12 +2091,12 @@ async fn runtime_an_automation_starts(
                and provider = $2
                and status <> 'removed'
              order by
-               case when id = $3 then 0 else 1 end,
                case
                  when status in ('ready', 'running') then 0
                  when status = 'requested' then 1
                  else 2
                end,
+               case when id = $3 then 0 else 1 end,
                updated_at desc
              limit 1",
             &[project_id, &provider, &picked],
