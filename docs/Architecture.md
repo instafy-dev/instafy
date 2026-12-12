@@ -550,7 +550,8 @@ Runtimes can be provisioned with different runtime-agent container images (for e
   webdev image and the browser settings of the runtime's newest own launch in
   the same way, with its own settings on top. The Studio sends such requests
   for Start in Machines, when a person types and before it sends a message;
-  only the one for typing sends a size. If a runtime launched with the webdev
+  all three send the size chosen for the space, and a request that reuses a
+  live lease keeps that lease's size. If a runtime launched with the webdev
   image is up or starting by then, the request gets that launch as it is.
 - Custom and self-hosted providers retain their explicit metadata. A
   self-hosted runtime is started outside Instafy, so no allocator reads its

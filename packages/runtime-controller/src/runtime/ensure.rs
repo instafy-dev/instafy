@@ -706,6 +706,22 @@ fn hosted_runtime_limit_refusal(
     )
 }
 
+/// Why a hosted start its credits can't cover was refused. When the same
+/// credits cover a Standard machine (`standard_affordable`), only the size
+/// asked for costs more than they hold.
+fn insufficient_credits_message(
+    size: &crate::runtime::sizes::RuntimeSize,
+    standard_affordable: bool,
+) -> String {
+    if standard_affordable && size.burn_multiplier > 1.0 {
+        return format!(
+            "Not enough credits for a {} machine right now. Choose Standard in the runtime menu to start one.",
+            size.label
+        );
+    }
+    "This team is out of credits for today, so a hosted machine can't start. Credits refill daily at 00:00 UTC — or upgrade the plan, or connect your own machine (free, no limits).".to_string()
+}
+
 fn format_hosted_runtime_limit_message(
     active_count: i64,
     max_active_hosted_runtimes: i64,
@@ -1786,9 +1802,9 @@ fn named_runtime_metadata(
 /// launched with and refuses a mismatch ("managed runtime flavor does not
 /// match the active lease"), so a reconnect that named no flavor failed with
 /// a 409 against every live webdev runtime. A reused lease also takes the
-/// request's metadata as its own, which billing (`sizeId`) and a later
-/// requeue read back, so a bare reconnect reset a boosted runtime to the
-/// standard size. The reconnect therefore carries the live lease's metadata
+/// request's metadata as its own, all but its size ([`keep_the_lease_size`]),
+/// and a later requeue reads it back, so a bare reconnect dropped the env the
+/// runtime launched with. The reconnect therefore carries the live lease's metadata
 /// forward, as the requeue path does. The flavor is taken from the lease's
 /// launch attestation rather than its stored field, because the attestation
 /// is what reuse compares against.
@@ -2041,6 +2057,30 @@ fn normalize_runtime_size_metadata(
     (Some(JsonValue::Object(map)), size)
 }
 
+/// The request's metadata with the size of the live lease it reuses, whose
+/// metadata is `lease_metadata`. The machine runs at the size it launched with
+/// until it starts again, and billing reads the size from its lease, so on
+/// reuse the request's size is dropped: the Studio sends it again with its next
+/// start. Reuse used to write the request's size onto the lease, so a Boost
+/// asked for while a Standard machine ran billed it as Boost, and a request
+/// without a size billed a running Boost as Standard.
+fn keep_the_lease_size(
+    metadata: Option<JsonValue>,
+    lease_metadata: Option<&JsonValue>,
+) -> Option<JsonValue> {
+    let size = crate::runtime::sizes::resolve_runtime_size(
+        lease_metadata
+            .and_then(|metadata| metadata.get("sizeId"))
+            .and_then(JsonValue::as_str),
+    );
+    let mut metadata = match metadata {
+        Some(JsonValue::Object(metadata)) => metadata,
+        _ => serde_json::Map::new(),
+    };
+    metadata.insert("sizeId".to_string(), JsonValue::String(size.id.to_string()));
+    normalize_runtime_size_metadata(Some(JsonValue::Object(metadata))).0
+}
+
 /// Which metadata a live lease keeps when an ensure reuses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReusedLeaseMetadata {
@@ -2059,9 +2099,10 @@ impl ReusedLeaseMetadata {
     /// Carried settings are read outside the allocation transaction, so a
     /// concurrent ensure can replace the lease they came from before this one
     /// reuses the runtime. Written onto that other generation, one lease's
-    /// size and env would bill and relaunch another as the wrong machine, and
-    /// a flavor copied from it would refuse a live runtime that is fine as it
-    /// is. Any other lease therefore keeps its own metadata.
+    /// env would relaunch another as the wrong machine (each keeps its own
+    /// size in any case, see [`keep_the_lease_size`]), and a flavor copied
+    /// from it would refuse a live runtime that is fine as it is. Any other
+    /// lease therefore keeps its own metadata.
     fn applies_to_reused_lease(self, lease_id: Uuid) -> bool {
         match self {
             Self::Requested => true,
@@ -2758,7 +2799,7 @@ async fn ensure_runtime_launch_inner(
             if reused_lease_metadata.applies_to_reused_lease(existing.id) {
                 let reusable_metadata = super::managed::reconcile_reused_managed_runtime_metadata(
                     &provider,
-                    metadata.clone(),
+                    keep_the_lease_size(metadata.clone(), existing.metadata.as_ref()),
                     existing.metadata.as_ref(),
                     existing.id,
                     state.config.hosted_browser_host.allows_project(&project_id),
@@ -3065,10 +3106,22 @@ async fn ensure_runtime_launch_inner(
                         burn_amount,
                         "refusing hosted runtime allocation: insufficient credits"
                     );
+                    // Credits short only of the size's multiplier still
+                    // start a Standard machine, so the refusal names the size.
+                    let standard_affordable = burn_amount > base_burn_amount
+                        && matches!(
+                            crate::credits::check_hosted_runtime_affordability(
+                                &transaction,
+                                &org_id,
+                                base_burn_amount,
+                            )
+                            .await,
+                            Ok(standard) if standard.affordable
+                        );
                     return Err((
                         StatusCode::PAYMENT_REQUIRED,
                         Json(ApiError::with_details(
-                            "This team is out of credits for today, so a hosted machine can't start. Credits refill daily at 00:00 UTC — or upgrade the plan, or connect your own machine (free, no limits).",
+                            insufficient_credits_message(runtime_size, standard_affordable),
                             "insufficient_credits",
                             json!({
                                 "balance": affordability.balance,
@@ -3840,6 +3893,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_start_its_credits_cover_only_at_standard_names_the_size() {
+        let boost = crate::runtime::sizes::resolve_runtime_size(Some("boost"));
+        let standard = crate::runtime::sizes::resolve_runtime_size(Some("standard"));
+        assert_eq!(
+            insufficient_credits_message(boost, true),
+            "Not enough credits for a Boost machine right now. Choose Standard in the runtime menu to start one."
+        );
+        for (size, standard_affordable) in [(boost, false), (standard, false), (standard, true)] {
+            assert!(
+                insufficient_credits_message(size, standard_affordable)
+                    .starts_with("This team is out of credits for today"),
+                "{} {standard_affordable}",
+                size.id
+            );
+        }
+    }
+
+    #[test]
     fn hosted_runtime_limit_message_without_blocker_is_generic() {
         let message = format_hosted_runtime_limit_message(1, 1, None);
         assert!(message.contains("Instafy Cloud runtime limit reached"));
@@ -4017,11 +4088,60 @@ mod tests {
         let (sanitized, _) = normalize_runtime_size_metadata(sanitized);
         super::super::managed::reconcile_reused_managed_runtime_metadata(
             "instafy-cloud",
-            sanitized,
+            keep_the_lease_size(sanitized, Some(lease_metadata)),
             Some(lease_metadata),
             lease_id,
             true,
         )
+    }
+
+    #[test]
+    fn a_reused_lease_keeps_the_size_it_launched_with() {
+        let standard = json!({
+            "sizeId": "standard",
+            "env": { "RUNTIME_CPU_LIMIT": "2", "RUNTIME_MEMORY_LIMIT": "4g" },
+        });
+        let boost = json!({
+            "sizeId": "boost",
+            "env": { "RUNTIME_CPU_LIMIT": "4", "RUNTIME_MEMORY_LIMIT": "8g" },
+        });
+        // A lease from before sizes, and one without metadata, launched at
+        // the standard size.
+        let without_a_size = json!({ "source": "studio" });
+        for (requested, lease, kept) in [
+            (
+                json!({ "source": "studio", "sizeId": "boost" }),
+                Some(&standard),
+                "standard",
+            ),
+            (json!({ "source": "studio" }), Some(&boost), "boost"),
+            (
+                json!({ "source": "studio", "sizeId": "standard" }),
+                Some(&boost),
+                "boost",
+            ),
+            (
+                json!({ "source": "studio", "sizeId": "boost" }),
+                Some(&without_a_size),
+                "standard",
+            ),
+            (
+                json!({ "source": "studio", "sizeId": "boost" }),
+                None,
+                "standard",
+            ),
+        ] {
+            let (requested, _) = normalize_runtime_size_metadata(Some(requested));
+            let reused = keep_the_lease_size(requested, lease).expect("metadata");
+            let size = crate::runtime::sizes::resolve_runtime_size(Some(kept));
+            assert_eq!(reused["sizeId"], kept, "{reused}");
+            assert_eq!(reused["env"]["RUNTIME_CPU_LIMIT"], size.cpus, "{reused}");
+            assert_eq!(
+                reused["env"]["RUNTIME_MEMORY_LIMIT"], size.memory,
+                "{reused}"
+            );
+            assert_eq!(reused["source"], "studio", "{reused}");
+        }
     }
 
     #[test]
@@ -4051,6 +4171,8 @@ mod tests {
         assert_eq!(requested["runtimeId"], runtime_id.to_string());
         assert_eq!(requested["forceNewLease"], false);
         assert!(requested.get("_instafyManagedRuntimeLaunch").is_none());
+        // A reconnect that relaunches starts the machine at its size again.
+        assert_eq!(requested["sizeId"], "boost");
 
         let reused = reuse_decision(requested, &lease_metadata, lease_id)
             .expect("a reconnect reuses the live webdev lease")
