@@ -1072,8 +1072,9 @@ loses only work that never reached the remote:
   controller mints nothing and does not call the origin (`no_writer`), and
   the runtime's own shutdown flush keeps the work locally. The origin's
   `unpushedRefs` and `unpushedRefNames` list what is still only on the node.
-  Its `leftOut` names the paths git cannot store or whose names are not valid
-  UTF-8, which are only there too; the controller does not read it.
+  Its `leftOut` names the paths git cannot store, whose names are not valid
+  UTF-8 or whose saved copy may hold parts of two versions, which only the
+  node holds as they are; the controller does not read it.
   The outcome, with whose name it saved under (`lease_holder`, `owner_grant`
   or `none`), is recorded as a `workspace_flush` runtime event, and the stop
   and removal responses carry it as
@@ -1126,8 +1127,9 @@ loses only work that never reached the remote:
   everything canonical does not hold (no `unsaved` copy of work the last
   confirmed save holds, none of work already pushed or dismissed), so it
   takes that to be the case when no local recovery ref is left and that step
-  left out no path that git cannot store or whose name is not valid UTF-8
-  (what policy keeps out, such as `.env`, does not count), whether or not its
+  left out no path that git cannot store, whose name is not valid UTF-8 or
+  whose saved copy may hold parts of two versions (what policy keeps out,
+  such as `.env`, does not count), whether or not its
   process ever saved: a clean folder whose HEAD `main` holds, or a dirty one
   whose `unsaved` copy a controller stop's flush pushed (as with rolling
   saves off, or when the stop's own save failed). Every origin
@@ -1155,8 +1157,10 @@ loses only work that never reached the remote:
   plus files a rolling save defers), work parked locally whose push has not
   happened yet, writes by background processes after a turn ended that no
   controller stop flushed, and what is in no save: gitignored files, files
-  below a folder the origin may not enter, a stash, and commits on a branch
-  that is not checked out (none of these keeps the durable-stop marker away).
+  below a folder the origin may not enter, a stash, commits on a branch that
+  is not checked out, a nested repository's own history (its `.git`), and the
+  files of a repository with commits inside a new nested one (none of these
+  keeps the durable-stop marker away).
   A node a release retires
   loses the same from its stopped checkouts: the drain (below) stops live
   runtimes with their flush and never wakes a stopped one.

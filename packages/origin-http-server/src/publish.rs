@@ -964,7 +964,8 @@ impl<'a> Publisher<'a> {
     /// path inside a nested repository, so no `.git` is ever renamed, and
     /// leaves out files over [`crate::working_state::TICK_MAX_BLOB_BYTES`];
     /// both are returned as deferred, for the turn's end or the stop. So is,
-    /// in any save, what git cannot store ([`Self::stage_by_name`]).
+    /// in any save, what git cannot store, and a file that changed while each
+    /// of its copies was made ([`Self::stage_by_name`]).
     pub(crate) fn stage_paths(
         &mut self,
         selection: &Selection,
@@ -1117,7 +1118,9 @@ impl<'a> Publisher<'a> {
 
     /// Stage `paths`, which git refused as a list, each by its own name.
     /// Returns those it cannot store, which it reports, and those that are
-    /// ignored: both keep their saved version.
+    /// ignored: both keep their saved version. The first also names the files
+    /// that changed while each of their copies was made, whose last copy is
+    /// staged ([`crate::git::ByName`]).
     fn stage_by_name(
         &mut self,
         index: &Path,
@@ -1159,7 +1162,9 @@ impl<'a> Publisher<'a> {
         let submodules = above.into_values().filter(|entry| entry.kind == "commit");
         paths.extend(submodules.map(|entry| entry.path));
 
-        crate::git::add_each(&self.git, index, &paths)?;
+        let taken = crate::git::add_each(&self.git, index, &paths)?;
+        left_out.extend(taken.too_long);
+        let mut busy = taken.busy;
         let _guard = self.hide_nested_repositories(&nested, tick)?;
         let skipped = crate::git::ignored_paths(&self.git, Some(index), &nested)?;
         for path in nested.iter().filter(|path| !skipped.contains(path)) {
@@ -1168,7 +1173,10 @@ impl<'a> Publisher<'a> {
                 continue;
             }
             match self.stage_files_of(path, index, &workspace) {
-                Ok(refused) => left_out.extend(refused),
+                Ok((refused, changing)) => {
+                    left_out.extend(refused);
+                    busy.extend(changing);
+                }
                 // One of the files got no copy, or git itself refuses it, as when
                 // its bytes do not fit its encoding. With the others saved, git
                 // would list that one by its name, and it would stop every save
@@ -1198,18 +1206,22 @@ impl<'a> Publisher<'a> {
                 bail!("{rules} cannot be read, so nothing tells what it ignores");
             }
         }
+        // Their copy may hold parts of two versions: a stop does not count it
+        // as what the folder holds, and a rolling save keeps an earlier one.
+        left_out.extend(busy);
         Ok((left_out, ignored))
     }
 
     /// Stage the files of the new nested repository `folder`, which git gave up
-    /// on, each by its own name. Returns what git cannot store there. What may
-    /// not be published is never part of that, as in the rest of the folder.
+    /// on, each by its own name. Returns what git cannot store there, and the
+    /// files that changed while each of their copies was made. What may not be
+    /// published is never part of these, as in the rest of the folder.
     fn stage_files_of(
         &mut self,
         folder: &str,
         index: &Path,
         workspace: &WorkspaceDir,
-    ) -> Result<Vec<String>> {
+    ) -> Result<(Vec<String>, Vec<String>)> {
         let (mut refused, mut files) = (Vec::new(), Vec::new());
         for path in crate::git::changed_in(&self.git, index, &[folder.to_string()])? {
             // A folder is listed for one more repository.
@@ -1229,8 +1241,9 @@ impl<'a> Publisher<'a> {
                 files.push(path);
             }
         }
-        crate::git::add_each(&self.git, index, &files)?;
-        Ok(refused)
+        let taken = crate::git::add_each(&self.git, index, &files)?;
+        refused.extend(taken.too_long);
+        Ok((refused, taken.busy))
     }
 
     /// Whether git cannot store what is at `path`: what may not be read here,
@@ -3399,7 +3412,7 @@ fn worktree_entries(
         .cloned()
         .collect();
     if !crate::git::add_all(git, Some(&index), &known)? {
-        crate::git::add_each(git, &index, &known)?;
+        crate::git::add_each(git, &index, &known)?.all_copied()?;
     }
     let mut entries = BTreeMap::new();
     for chunk in paths.chunks(256) {

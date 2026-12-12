@@ -982,6 +982,7 @@ pub(crate) fn add_all(
 /// Git takes copies, made by [`copy_files`], and does not read the folder: it
 /// gives up on the whole list when a program writes to one of the files
 /// meanwhile, or when one comes and goes, as a database and its journal do.
+/// Returns what went in otherwise.
 ///
 /// An error when one of the files becomes a folder meanwhile, as it can while
 /// an agent works: nothing in that folder goes in, and the next save takes it.
@@ -989,7 +990,7 @@ pub(crate) fn add_each(
     git: &crate::workspace_git::WorkspaceGit<'_>,
     index: &Path,
     paths: &[String],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<ByName> {
     let root = git.files_root().context("the repository has no files")?;
     let (missing, there): (Vec<String>, Vec<String>) =
         paths.iter().cloned().partition(|path| gone(root, path));
@@ -1018,41 +1019,88 @@ pub(crate) fn add_each(
         "--pathspec-from-file=-",
         "--pathspec-file-nul",
     ];
-    let mut missing = Vec::new();
+    // On a disk that ignores case, a folder of the copies is spelled as the
+    // first file in it spells it, and git leaves out a new file that spells it
+    // otherwise, as in a folder renamed by case only: new files go first.
+    let held = indexed(git, Some(index), &files)?;
+    let (held, mut files): (Vec<String>, Vec<String>) =
+        files.into_iter().partition(|path| held.contains(path));
+    files.extend(held);
+    let (mut missing, mut left) = (Vec::new(), ByName::default());
     for files in files.chunks(FILES_COPIED_AT_ONCE) {
         let copies = crate::workspace_git::temp_copies_dir(git)?;
-        let (copied, gone) = copy_files(root, files, copies.path())?;
-        run(git.with_work_tree(copies.path()), &add, &copied)?;
-        missing.extend(gone);
+        let made = copy_files(root, files, copies.path())?;
+        run(git.with_work_tree(copies.path()), &add, &made.copied)?;
+        missing.extend(made.gone);
+        left.busy.extend(made.busy);
+        left.too_long.extend(made.too_long);
     }
     let removed: Vec<String> = indexed(git, Some(index), &missing)?.into_iter().collect();
-    run(*git, &remove, &removed)
+    run(*git, &remove, &removed)?;
+    Ok(left)
+}
+
+/// What [`add_each`] could not take as the folder holds it.
+#[must_use]
+#[derive(Debug, Default)]
+pub(crate) struct ByName {
+    /// Files that changed while each of their copies was made: the last copy
+    /// went in, and it may hold parts of two versions.
+    pub(crate) busy: Vec<String>,
+    /// Files and links with no copy, as the folder of the copies makes their
+    /// path longer than the system takes: they keep what the index held.
+    pub(crate) too_long: Vec<String>,
+}
+
+impl ByName {
+    /// For a caller that needs a copy of every file.
+    pub(crate) fn all_copied(self) -> anyhow::Result<()> {
+        match self.too_long.first() {
+            Some(path) => anyhow::bail!("no copy of {path} could be written: its path is too long"),
+            None => Ok(()),
+        }
+    }
 }
 
 /// How many files have a copy at a time in [`add_each`], so that a big save
 /// does not need the room for all of its files once more.
-const FILES_COPIED_AT_ONCE: usize = 256;
+pub(crate) const FILES_COPIED_AT_ONCE: usize = 256;
+
+/// What [`copy_files`] made of a list of paths.
+#[derive(Debug, Default)]
+struct Copies {
+    /// The names of the copies.
+    copied: Vec<String>,
+    /// What is [`gone`] by now.
+    gone: Vec<String>,
+    /// Files whose copy may hold parts of two versions (see [`copy_file`]).
+    busy: Vec<String>,
+    /// What has no copy, as its path among the copies is longer than the
+    /// system takes.
+    too_long: Vec<String>,
+}
 
 /// Copies the files and links `paths` of `root` into the folder `copies`, each
 /// read once, with the `.gitattributes` of the folders above them, which tell
-/// git how to store them. Returns the names of the copies, and of what is
-/// [`gone`] by now.
-fn copy_files(
-    root: &Path,
-    paths: &[String],
-    copies: &Path,
-) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+/// git how to store them.
+fn copy_files(root: &Path, paths: &[String], copies: &Path) -> anyhow::Result<Copies> {
     let folder = WorkspaceDir::open(root)?;
-    let (mut copied, mut links, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut made, mut links) = (Copies::default(), Vec::new());
     let unwritten = |path: &str| format!("no copy of {path} could be written");
     for path in paths {
         match folder.open_file(path) {
-            Ok(file) => {
-                copy_file(file, &copies.join(path)).with_context(|| unwritten(path))?;
-            }
+            Ok(file) => match copy_file(file, &copies.join(path)) {
+                Ok(true) => {}
+                Ok(false) => made.busy.push(path.clone()),
+                Err(error) if too_long(&error) => {
+                    made.too_long.push(path.clone());
+                    continue;
+                }
+                Err(error) => return Err(error).with_context(|| unwritten(path)),
+            },
             // Asked again, a file that comes and goes could be back.
             Err(error) if nothing_there(&error) || gone(root, path) => {
-                missing.push(path.clone());
+                made.gone.push(path.clone());
                 continue;
             }
             Err(error) => match std::fs::read_link(root.join(path)) {
@@ -1062,9 +1110,9 @@ fn copy_files(
                 }
             },
         }
-        copied.push(path.clone());
+        made.copied.push(path.clone());
     }
-    let above = folders_above(&copied).into_iter();
+    let above = folders_above(&made.copied).into_iter();
     let rules = above.map(|above| format!("{above}/.gitattributes"));
     for rules in rules.chain([".gitattributes".to_string()]) {
         let to = copies.join(&rules);
@@ -1081,22 +1129,56 @@ fn copy_files(
                 .create_dir_all(above)
                 .with_context(|| unwritten(path))?;
         }
-        symlink(target, copies.join(path)).with_context(|| unwritten(path))?;
+        match symlink(target, copies.join(path)) {
+            Ok(()) => {}
+            Err(error) if too_long(&error) => {
+                made.copied.retain(|copied| copied != path);
+                made.too_long.push(path.clone());
+            }
+            Err(error) => return Err(error).with_context(|| unwritten(path)),
+        }
     }
-    Ok((copied, missing))
+    Ok(made)
 }
+
+/// Whether `error` is that of a path longer than the system takes.
+fn too_long(error: &std::io::Error) -> bool {
+    error.kind() == ErrorKind::InvalidFilename
+}
+
+/// How many copies [`copy_file`] makes of a file that changes meanwhile.
+const COPY_TRIES: usize = 3;
 
 /// Writes what `file` holds to a new file `to`, which is runnable if it is.
 /// What a program adds meanwhile stays out, as when git reads the file, or a
-/// program that never stops could keep the save waiting.
-fn copy_file(file: File, to: &Path) -> std::io::Result<()> {
-    use std::io::Read as _;
-    let found = file.metadata()?;
+/// program that never stops could keep the save waiting. A file whose size or
+/// time changed while it was copied is copied again. Returns whether the copy
+/// is whole: not when the file changed during each of [`COPY_TRIES`] copies,
+/// and the last one may then hold parts of two versions.
+fn copy_file(mut file: File, to: &Path) -> std::io::Result<bool> {
+    use std::io::{Read as _, Seek as _};
     if let Some(above) = to.parent() {
         std::fs::create_dir_all(above)?;
     }
     let mut copy = File::create(to)?;
-    std::io::copy(&mut file.take(found.len()), &mut copy)?;
+    let mut found = file.metadata()?;
+    let mut whole = false;
+    for _ in 0..COPY_TRIES {
+        #[cfg(test)]
+        crate::test_support::while_copying(to);
+        file.rewind()?;
+        copy.rewind()?;
+        copy.set_len(0)?;
+        let copied = std::io::copy(&mut (&mut file).take(found.len()), &mut copy)?;
+        let now = file.metadata()?;
+        whole = copied == found.len()
+            && now.len() == found.len()
+            && now.modified().ok() == found.modified().ok();
+        found = now;
+        if whole {
+            break;
+        }
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -1104,7 +1186,7 @@ fn copy_file(file: File, to: &Path) -> std::io::Result<()> {
             copy.set_permissions(std::fs::Permissions::from_mode(0o755))?;
         }
     }
-    Ok(())
+    Ok(whole)
 }
 
 /// Every folder above one of `paths`, the root left out.
@@ -3456,8 +3538,8 @@ mod tests {
             });
             while !changes.is_finished() {
                 let copies = tempfile::tempdir_in(dir.path()).unwrap();
-                let (copied, gone) = copy_files(&root, &paths, copies.path()).unwrap();
-                assert_eq!([copied, gone].concat(), paths);
+                let made = copy_files(&root, &paths, copies.path()).unwrap();
+                assert_eq!([made.copied, made.gone].concat(), paths);
             }
         });
     }
@@ -3474,6 +3556,39 @@ mod tests {
         let paths = ["a", "b"].map(str::to_string);
         let error = copy_files(root.path(), &paths, copies.path()).unwrap_err();
         assert_eq!(error.to_string(), "no copy of b could be written");
+    }
+
+    /// A save by name works in a folder given by a relative path: git runs in
+    /// the copies, and finds the repository from there.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_by_name_works_in_a_folder_given_by_a_relative_path() {
+        let scratch = tempdir().unwrap();
+        let here = std::env::current_dir().unwrap();
+        // Taken from the copies, the path must lead nowhere. Its `..`s would
+        // stop at the root, and so find the repository from anywhere, if the
+        // repository were not deeper than the current folder.
+        let deep = "w/".repeat(here.components().count());
+        let dir = scratch.path().canonicalize().unwrap().join(deep);
+        crate::test_support::init_workspace_repo(&dir);
+        fs::write(dir.join("a.txt"), "a\n").unwrap();
+        let common = here
+            .ancestors()
+            .find(|above| dir.starts_with(above))
+            .unwrap();
+        let up = "../".repeat(here.strip_prefix(common).unwrap().components().count());
+        let root = PathBuf::from(up).join(dir.strip_prefix(common).unwrap());
+        assert!(root.is_relative());
+        let git = crate::workspace_git::WorkspaceGit::new(&root, None);
+        let index = scratch.path().join("index");
+        let paths = ["a.txt".to_string()];
+        add_each(&git, &index, &paths)
+            .unwrap()
+            .all_copied()
+            .unwrap();
+        assert!(indexed(&git, Some(&index), &paths)
+            .unwrap()
+            .contains("a.txt"));
     }
 
     /// Hiding the `.git` folders of nested repositories stops at the first one

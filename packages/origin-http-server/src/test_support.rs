@@ -416,6 +416,37 @@ impl Drop for GitWrapper {
     }
 }
 
+thread_local! {
+    /// What runs on this thread before each copy that a save makes of a file
+    /// for git ([`change_while_copying`]).
+    static WHILE_COPYING: std::cell::RefCell<Option<Box<dyn FnMut(&Path)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `change` with the copy's path before each copy that a save on this
+/// thread makes of a file for git, as a program that writes to the file
+/// meanwhile, until the guard is dropped.
+pub(crate) fn change_while_copying(change: impl FnMut(&Path) + 'static) -> ChangeWhileCopying {
+    WHILE_COPYING.with(|hook| *hook.borrow_mut() = Some(Box::new(change)));
+    ChangeWhileCopying
+}
+
+pub(crate) struct ChangeWhileCopying;
+
+impl Drop for ChangeWhileCopying {
+    fn drop(&mut self) {
+        WHILE_COPYING.with(|hook| *hook.borrow_mut() = None);
+    }
+}
+
+pub(crate) fn while_copying(to: &Path) {
+    WHILE_COPYING.with(|hook| {
+        if let Some(change) = hook.borrow_mut().as_mut() {
+            change(to);
+        }
+    });
+}
+
 /// Quarantines created under these parents fail with this OS error (a full
 /// disk is error 28), for tests of what a write does when the disk fills.
 static QUARANTINE_FAILURES: std::sync::Mutex<Vec<(PathBuf, i32)>> =

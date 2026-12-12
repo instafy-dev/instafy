@@ -228,7 +228,7 @@ pub(crate) fn park_worktree_paths(
         // Some of the refused list may be in the index.
         std::fs::write(&index, before)?;
         add_each_copy(git, &index, head, paths)?;
-        add_each(git, &index, &markers)?;
+        add_each(git, &index, &markers)?.all_copied()?;
     }
     let tree = git.stdout_opts(&["write-tree"], &opts)?;
     store(
@@ -264,7 +264,7 @@ fn add_each_copy(git: &WorkspaceGit<'_>, index: &Path, head: &str, paths: &[Stri
     if let Some(path) = ignored.first() {
         bail!("{path} is ignored, so no copy of it is kept");
     }
-    add_each(git, index, &files)?;
+    add_each(git, index, &files)?.all_copied()?;
     // Git says nothing when it takes a file under another name: that of a saved
     // one, where it ignores case. The caller removes what it was told is kept.
     let there: Vec<String> = files.into_iter().filter(|path| !gone(root, path)).collect();
@@ -277,7 +277,7 @@ fn add_each_copy(git: &WorkspaceGit<'_>, index: &Path, head: &str, paths: &[Stri
         let (repositories, files): (Vec<String>, Vec<String>) = changed_in(git, index, &folders)?
             .into_iter()
             .partition(|path| is_folder(root, path));
-        add_each(git, index, &files)?;
+        add_each(git, index, &files)?.all_copied()?;
         if !add_all(git, Some(index), &repositories)? {
             bail!("git cannot store all that is in {repositories:?}");
         }
