@@ -668,9 +668,10 @@ export function ChatFileChangeList({
   // Retry a failed publish only on the computer that ran the turn. Never
   // target whichever machine happens to be selected now or sync all paths.
   const saveFailed = unsavedReason === "save_failed" || unsavedReason === "save_not_started";
+  const saveOwner = saveFailed && messageId ? laterChanges?.saveOwner?.(messageId) : null;
   const saveOriginId = runtimeFolderOriginId(runtimeStatuses, ranOn);
   const saveComputer = ranOnMachine?.displayName?.trim() || "the computer that ran this turn";
-  const canRetrySave = saveFailed && projectWriteEnabled && projectId && pendingCount > 0 &&
+  const canRetrySave = saveOwner?.isViewer && projectWriteEnabled && projectId && pendingCount > 0 &&
     !notSavedCount && pendingPaths.every((path) =>
       isFolderRevertablePath(path) && !isExcludedFromSpaceHistoryPath(path) &&
       !path.split("/").some((part) => !part || part === "." || part === "..")
@@ -1946,6 +1947,10 @@ export function ChatFileChangeList({
             </ul>
           </StudioConfirmDialog>
         </div>
+      ) : saveOwner && !saveOwner.isViewer && pendingCount > 0 && !notSavedCount ? (
+        <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+          {saveOwner.name || "The sender"} can retry saving from the original computer.
+        </p>
       ) : savedRange ? (
         <p className="mt-1 text-xs text-slate-600 dark:text-slate-300" role="status">Saved as a new version.</p>
       ) : null}

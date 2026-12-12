@@ -170,10 +170,11 @@ describe("Undo of a change a Stop left unsaved", () => {
   async function renderCard(
     chat: ChatMessage[] = [STOPPED],
     card: { files?: ChatMessageFileChange[]; unsavedReason?: ChatMessage["unsavedReason"] } = {},
+    owner: { isViewer: boolean; name: string | null } | null = { isViewer: true, name: null },
   ) {
     await act(async () => {
       root.render(
-        <ChatLaterChangesContext.Provider value={conversationLaterChanges(chat)}>
+        <ChatLaterChangesContext.Provider value={conversationLaterChanges(chat, () => owner)}>
           <ChatFileChangeList
             files={card.files ?? STOPPED.files ?? []}
             projectId="p1"
@@ -284,6 +285,19 @@ describe("Undo of a change a Stop left unsaved", () => {
     runtimeId: "runtime-2", displayName: "Studio Mac", health: "online",
     origin: { originId: "studio-mac-origin", status: "online", protocols: ["http"] },
   };
+
+  it("never directs a teammate to reconnect or save from another person's computer", async () => {
+    await renderCard([failedSave], failedSave, { isViewer: false, name: "Ada" });
+    expect(container.textContent).toContain("Ada can retry saving");
+    expect(container.textContent).not.toContain("Reconnect");
+    runtimeState.runtimeStatuses.push(saveMachine);
+    for (const owner of [null, { isViewer: false, name: null }]) {
+      await renderCard([failedSave], failedSave, owner);
+      expect(container.textContent).not.toContain("Studio Mac");
+      expect(retrySave()).toBeNull();
+    }
+    expect(syncToRemote).not.toHaveBeenCalled();
+  });
 
   it("asks before saving current paths on the original machine, then reviews the confirmed version", async () => {
     runtimeState.runtimeStatuses.push(saveMachine);
