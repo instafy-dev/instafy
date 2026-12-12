@@ -22,7 +22,7 @@ use crate::controller::LeaseJob;
 pub(super) const CONTRACT: &str = "\nQuestions with buttons:\n\
 - When a skill says to ask with buttons, end the turn with one `request_choice` action: { type: 'request_choice', question: string, options: [{ label: string, optional recommended: true }, ...two to four in all] }. Ask anything else in `summary`.\n\
 - A press sends the `label` as the person's own message and does nothing else, so make each a short answer in their words, at most 60 characters. Recommend at most one. Use plain words in the question and the labels, no Markdown.\n\
-- Do nothing that waits for the answer. Say why you ask in `summary`, without repeating the question or its options or mentioning buttons: some apps show a plain list.\n\
+- Do nothing that waits for the answer. Say why in `summary` and only ask in `question`, shown right under it: say nothing twice. No options or buttons in `summary`: some apps show a plain list.\n\
 - Never ask this way for a secret or a sign-in, or to confirm what the person just asked for.\n";
 
 /// What a scheduled run is told besides, however it answers: nobody is there as it runs, and its
