@@ -145,6 +145,8 @@ export interface FrontendTurnEnginePresentation {
   ): string;
   /** The sentence the person whose turn failed reads. */
   describeTurnFailure(failure: TurnEngineFailureInput): string;
+  /** A plan limit needs time or a backup sign-in before the agent can run again. */
+  isPlanLimit?(metadata: Record<string, unknown>): boolean;
   /** What everyone else reads for a failed turn; `ownerName` is null when the chat does not know it. */
   describeTeammateTurnFailure(ownerName: string | null): string;
   /**
@@ -197,6 +199,10 @@ export interface FrontendTurnEngineWaitingNoteProps {
 
 /** What the agent editor gives the engine's note under its choice. */
 export interface FrontendTurnEngineAgentAiNoteProps {
+  /** The current space's viewer-scoped status that offered this engine. */
+  runtimeStatus?: FetchRuntimeStatusResult | null;
+  /** The draft's effective sign-in. Null means none, undefined means unknown. */
+  signInId?: string | null;
   /** The controller this Studio talks to now, or null when it has none. */
   resolveControllerUrl: () => Promise<string | null>;
 }

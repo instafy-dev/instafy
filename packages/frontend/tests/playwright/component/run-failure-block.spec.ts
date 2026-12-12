@@ -40,6 +40,8 @@ async function mountFixture(page: Page, { dark = false }: { dark?: boolean } = {
     window.__presses = { retry: 0, manageAi: 0 };
     function Fixture() {
       const [aiAccessMode, setAiAccessMode] = React.useState("byoc");
+      const [isViewer, setIsViewer] = React.useState(true);
+      window.__setIsViewer = setIsViewer;
       const [autoRetrying, setAutoRetrying] = React.useState(false);
       const [failureText, setFailureText] = React.useState(${JSON.stringify(REFRESH_424)});
       window.__setAiAccessMode = setAiAccessMode;
@@ -53,6 +55,7 @@ async function mountFixture(page: Page, { dark = false }: { dark?: boolean } = {
       };
       const retry = {
         pendingRetryKey: null, autoRetryingKey: autoRetrying ? failure.id : null,
+        turnEngineOwnerOf() { return { isViewer, name: "Ada" }; },
         requestRetry() { window.__presses.retry += 1; },
         onConnectAi() { window.__presses.manageAi += 1; },
       };
@@ -130,6 +133,17 @@ for (const dark of [false, true]) {
       await expect(page.locator("main")).not.toContainText(/upstream|provider|credential|switch/i);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
       await page.screenshot({ path: testInfo.outputPath(`own-ai-${width}-${dark ? "dark" : "light"}.png`) });
+
+      // The same reply in a teammate's view offers no account controls or diagnostics.
+      const setViewer = (viewer: boolean) => page.evaluate(
+        (value) => (window as unknown as { __setIsViewer: (isViewer: boolean) => void }).__setIsViewer(value), viewer,
+      );
+      await setViewer(false);
+      await expect(body).toContainText("The sender can check their connection.");
+      await expect(body).not.toContainText(/sign in|upstream|credentials|424|proxy/i);
+      await expect(body.getByRole("button")).toHaveCount(0);
+      await setViewer(true);
+      await expect(manageAi).toBeVisible();
 
       // Keyboard: Manage AI, then Try again, then Details, in reading order.
       await page.keyboard.press("Tab");

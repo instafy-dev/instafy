@@ -354,6 +354,7 @@ describe("CredentialsSettingsCard", () => {
     expect(container.textContent).not.toContain("No active AI mode");
     expect(container.textContent).not.toContain("No AI connections yet");
     expect(container.querySelector('[data-testid="credentials-ai-mode-summary"]')).toBeNull();
+    expect(container.querySelector<HTMLDetailsElement>('[data-testid="credentials-connect-accounts"]')?.open).toBe(true);
     for (const step of ["codex", "openai", "deepseek", "zai", "gemini"]) {
       const choice = container.querySelector<HTMLButtonElement>(`[data-testid="credentials-provider-choice-${step}"]`);
       expect(choice).not.toBeNull();
@@ -371,6 +372,12 @@ describe("CredentialsSettingsCard", () => {
     expect(container.querySelector('[data-testid="credentials-connection-row-managed-ai"]')).toBeNull();
     expect(container.textContent).not.toContain("Unavailable on this server");
     const saved = container.querySelector('[data-testid="credentials-connection-row-cred-old"]')!;
+    const accounts = container.querySelector<HTMLDetailsElement>('[data-testid="credentials-connect-accounts"]')!;
+    expect(accounts.open).toBe(false);
+    const summary = accounts.querySelector("summary")!;
+    expect(summary.textContent).toBe("Connect another account");
+    await act(async () => summary.click());
+    expect(accounts.open).toBe(true);
     const choice = container.querySelector('[data-testid="credentials-provider-choice-openai"]')!;
     expect(saved.compareDocumentPosition(choice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });

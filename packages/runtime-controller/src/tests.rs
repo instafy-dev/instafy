@@ -1932,6 +1932,10 @@ async fn create_runtime_spread_scope_tables(client: &tokio_postgres::Client) -> 
     client
         .batch_execute(
             "ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS agent_role text;
+            CREATE TEMP TABLE runs (
+                id uuid PRIMARY KEY,
+                metadata jsonb
+            );
             CREATE TEMP TABLE claude_code_logins (
                 id uuid PRIMARY KEY,
                 user_id uuid NOT NULL,
@@ -13797,6 +13801,10 @@ async fn a_job_a_stop_cancels_while_a_lease_waits_is_not_leased() -> anyhow::Res
         .batch_execute(&format!(
             "CREATE SCHEMA {schema};
             SET search_path TO {schema};
+            CREATE TABLE runs (
+                id uuid PRIMARY KEY,
+                metadata jsonb
+            );
             CREATE TABLE agent_jobs (
                 id uuid PRIMARY KEY,
                 project_id uuid NOT NULL,
@@ -14767,6 +14775,10 @@ async fn lease_next_agent_job_scopes_grouped_runtime_spread_to_plan_runtimes() -
                 after_job_ids uuid[]
             );
             ALTER TABLE agent_jobs ADD COLUMN agent_role text;
+            CREATE TEMP TABLE runs (
+                id uuid PRIMARY KEY,
+                metadata jsonb
+            );
             CREATE TEMP TABLE claude_code_logins (
                 id uuid PRIMARY KEY,
                 user_id uuid NOT NULL,
@@ -25312,6 +25324,7 @@ async fn create_runtime_tables(client: &mut tokio_postgres::Client) -> anyhow::R
                 progress double precision NOT NULL DEFAULT 0,
                 progress_stage text,
                 last_message text,
+                metadata jsonb,
                 updated_at timestamptz NOT NULL DEFAULT now()
             );
             CREATE TEMP TABLE runtime_events (

@@ -47,7 +47,7 @@ import { resolveRunFailurePresentation } from "../../../conversations/runFailure
 import { extractRunIdFromMetadata } from "./chatAssistantIdentity";
 import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
 import { shouldRenderLocalCapabilityStatusAsTimeline } from "./chatMessagePresentation";
-import { RunFailureMessageBody, useRunFailureAutoRetryActive } from "./RunFailureNotice";
+import { RunFailureMessageBody, SaveReportDetails, useRunFailureAutoRetryActive } from "./RunFailureNotice";
 import { isRuntimeAlertSupersededByStart } from "./runtimeAlertPresentation";
 import {
   resolveControllerNoticeActionHandler,
@@ -1188,6 +1188,7 @@ export function AssistantMessageEntry({
           {message.files && message.files.length > 0 ? (
             <div className="mt-2">
               <ChatFileChangeList files={message.files} projectId={projectId} commitRange={message.commitRange ?? null} unsavedReason={message.unsavedReason ?? null} messageId={message.id} messageTimestamp={message.timestamp} />
+              {message.saveFooter ? <SaveReportDetails message={message} /> : null}
             </div>
           ) : null}
           {choice ? (

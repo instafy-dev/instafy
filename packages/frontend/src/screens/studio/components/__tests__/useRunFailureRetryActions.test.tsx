@@ -91,6 +91,8 @@ type Submit = (override: ChatSubmitOverride, options?: RunFailureResendOptions) 
 
 type HarnessProps = {
   messages: ChatMessage[];
+  mentionableAgentHandles?: string[];
+  resolvePromptAgentTargets?: Parameters<typeof useRunFailureRetryActions>[0]["resolvePromptAgentTargets"];
   queuedSends?: Array<{ metadata?: Record<string, unknown> | null }>;
   submit: Submit;
   showStatus?: (message: string) => void;
@@ -103,6 +105,8 @@ let latest: RunFailureRetryContextValue | null = null;
 
 function Harness({
   messages,
+  mentionableAgentHandles,
+  resolvePromptAgentTargets,
   queuedSends,
   submit,
   showStatus = vi.fn(),
@@ -112,6 +116,8 @@ function Harness({
 }: HarnessProps) {
   latest = useRunFailureRetryActions({
     messages,
+    mentionableAgentHandles,
+    resolvePromptAgentTargets,
     queuedSends,
     conversationKey: "conv-1",
     currentUserId: CURRENT_USER_ID,
@@ -709,6 +715,63 @@ describe("useRunFailureRetryActions", () => {
     });
     expect(submit).toHaveBeenCalledTimes(1);
     expect(submit.mock.calls[0]?.[0].message).toBe("Build the pricing page");
+  });
+
+  it.each([
+    ["build", "@build Fix totals.js"],
+    ["review", "@review check the result."],
+  ])("retries only %s, even when a teammate wrote between the prompt and the failure", async (handle, expected) => {
+    const prompt = {
+      ...PROMPT, promptId: "prompt-1", content: "@build Fix totals.js, then @review check the result.",
+      metadata: { runId: "run-build", agentSelection: { active: ["octo"], mentions: ["build", "review"] } },
+    };
+    const note = { ...PROMPT, id: "note", promptId: "prompt-2", authorId: "someone-else", content: "Another message" };
+    const failed = failure("failure-1", "AI busy", 2);
+    failed.promptId = "prompt-1";
+    failed.metadata = { ...failed.metadata, runId: `run-${handle}`, agent: { handle } };
+    const submit = vi.fn<Submit>().mockResolvedValue(true);
+    await render({ messages: [prompt, note, failed], submit });
+    expect(latest?.canRetryPrompt?.(failed)).toBe(true);
+    await act(async () => {
+      await Promise.all([latest?.requestRetry(failed), latest?.requestRetry(failed)]);
+    });
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      message: expected, targetAgentHandles: [handle], editorState: null, metadata: { retryOfMessageId: failed.id },
+    }, expect.anything());
+  });
+
+  it.each([
+    ["@build and @review fix this.", "AI busy", CURRENT_USER_ID],
+    ["@build try A then @review try B then @build report.", "AI busy", CURRENT_USER_ID],
+    ["@build fix it.", "persistent_request_limit", CURRENT_USER_ID],
+    ["@build fix it.", "AI busy", "teammate"],
+  ])("doesn't replay an ambiguous, spent or other person's task %s", async (content, error, authorId) => {
+    const prompt = { ...PROMPT, authorId, content, metadata: { agentSelection: {
+      mentions: content.includes("@review") ? ["build", "review"] : ["build"],
+    } } };
+    const failed = failure("failure-1", error, 2);
+    failed.metadata = { ...failed.metadata, agent: { handle: "build" } };
+    const submit = vi.fn<Submit>();
+    await render({ messages: [prompt, failed], submit });
+    expect(latest?.canRetryPrompt?.(failed)).toBe(false);
+    await act(async () => latest?.requestRetry(failed));
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("pins a follow-up to the original agent as the sticky recipient changes, or declines if it left", async () => {
+    const failed = failure("failure-1", "AI busy", 2);
+    failed.metadata = { ...failed.metadata, agent: { handle: "build" } };
+    const submit = vi.fn<Submit>().mockResolvedValue(true);
+    const resolvePromptAgentTargets = vi.fn(() => ({ targetHandles: ["review"] }));
+    const props = { messages: [PROMPT, failed], submit, resolvePromptAgentTargets };
+    await render({ ...props, mentionableAgentHandles: ["review"] });
+    expect(latest?.canRetryPrompt?.(failed)).toBe(false);
+    await render({ ...props, mentionableAgentHandles: ["review", "build"] });
+    await act(async () => latest?.requestRetry(failed));
+    expect(resolvePromptAgentTargets).toHaveBeenCalledWith(PROMPT.content, { updateSticky: false });
+    expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      message: `@build ${PROMPT.content}`, targetAgentHandles: ["build"],
+    }), expect.anything());
   });
 
   it("says so instead of sending when the original prompt is gone", async () => {

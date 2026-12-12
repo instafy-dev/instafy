@@ -378,6 +378,9 @@ import {
   resolveHumanChatIdentity,
 } from "./chatHumanIdentity";
 import { ChatComposerSurface } from "./ChatComposerSurface";
+import { AgentRoutePreview } from "./AgentRoutePreview";
+import { agentRoutes } from "./agentRoute";
+import { latestHandoff } from "./agentHandoffDraft";
 import { useWorkerQuestionReply, WorkerQuestionReplyContext, WorkerQuestionReplyStrip } from "./WorkerQuestionReply";
 import type { ControllerMessageStash } from "../../../services/runtimeController/messageStashes";
 import {
@@ -566,6 +569,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     replaceMessages,
     createConversation,
     setConversationDraft,
+    setNextDraft,
   } = useConversations();
   const {
     activeConversationId,
@@ -2613,6 +2617,22 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [conversationParticipants, mentionableUsers]);
   const runFailureRetryContextValue = useRunFailureRetryActions({
     messages,
+    mentionableAgentHandles,
+    resolvePromptAgentTargets,
+    onStartNewMessage: (handle) => {
+      if (!ensureProjectWriteAccess()) return;
+      if (workerQuestionReply.active || editingQueuedItem || queueEditPending || restoredMessageStash ||
+        pendingReplyContextRef.current || imageAttachments.length || latestInputValueRef.current?.trim()) {
+        showStatus("Finish or stash your draft before starting another message.", "info", 3500);
+      } else if (handle && mentionableAgentHandles.includes(handle)) {
+        const draft = `@${handle} `;
+        latestInputValueRef.current = draft;
+        latestInputEditorStateRef.current = null;
+        onInputChange(activeConversationId, draft, null);
+      }
+      focusInput();
+      chatInputRef.current?.focusAfterValueSync();
+    },
     queuedSends: combinedChatSendQueue,
     conversationKey: activeConversationId,
     currentUserId,
@@ -3252,12 +3272,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }
     return handles;
   }, [steeringActiveConversationRuns]);
-  const composerTargetAgentHandles = useMemo(() => {
-    return resolvePromptAgentTargets(inputValue, {
-      useSticky: true,
-      updateSticky: false,
-    }).targetHandles;
-  }, [inputValue, resolvePromptAgentTargets]);
+  // The sticky recipient also changes on send, without a change of roster.
+  const stickyRecipient = stickyMentionedAgentByConversationRef.current.get(activeConversationId ?? "");
+  const composerSelection = useMemo(() => resolvePromptAgentTargets(inputValue, {
+    useSticky: Boolean(stickyRecipient),
+  }), [inputValue, resolvePromptAgentTargets, stickyRecipient]);
+  const composerTargetAgentHandles = composerSelection.targetHandles;
   const candidateComposerPrimaryActionMode = resolveComposerPrimaryActionMode({
     // Queue-dispatched and cross-device runs can become active without going
     // through this tab's optimistic typing state. The reconciled controller
@@ -4222,6 +4242,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     refreshCredentialGate,
     refreshCredentials,
   } = useChatCredentialGate({
+    turnEngineOwnerOf: runFailureRetryContextValue.turnEngineOwnerOf,
     activeProjectId,
     aiConnectWizardStorageKey,
     currentUserId,
@@ -4243,6 +4264,38 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }),
     [credentialRequirements.hasDefaultCredential, credentialRequirements.managedAi, defaultAiCredential],
   );
+  const routes = useMemo(() => agentRoutes(
+    availableAgents, availableCredentials, defaultAiCredential, agentDefaultAi, Date.now(),
+  ), [availableAgents, availableCredentials, defaultAiCredential, agentDefaultAi]);
+  const mentionProfiles = useMemo(() => availableAgents.map((agent) => {
+    const route = routes.get(agent.handle);
+    return { ...agent, providerLabel: route?.backup ? `${route.provider} (backup)` : route?.provider };
+  }), [availableAgents, routes]);
+  const handoff = useMemo(() => latestHandoff(recentMessages, availableAgentById), [recentMessages, availableAgentById]);
+  // Re-read the controller's owner-only hint after a failure or a reset. No
+  // polling or per-keystroke requests, and no account data in a sent message.
+  const latestFailureId = recentMessages.findLast((message) => getMessageType(message) === "error")?.id;
+  const composingForAgents = Boolean(inputValue.trim() && (composerSelection.mentionedHandles.length || composerSelection.targetHandles.length > 1));
+  useEffect(() => {
+    if (!composingForAgents) return;
+    // Another device may have hit a limit while the chat was idle.
+    const refresh = () => { void refreshAvailableAgents({ silent: true, ifStale: true }); };
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [composingForAgents, activeConversationId, refreshAvailableAgents]);
+  useEffect(() => {
+    if (latestFailureId) void refreshAvailableAgents({ silent: true });
+  }, [latestFailureId, refreshAvailableAgents]);
+  useEffect(() => {
+    const reset = Math.min(...Array.from(routes.values(), (route) => route.resetsAt ?? Infinity));
+    if (!Number.isFinite(reset)) return;
+    const timer = window.setTimeout(
+      () => void refreshAvailableAgents({ silent: true }),
+      Math.min(2_147_483_647, Math.max(1000, reset - Date.now() + 500)),
+    );
+    return () => window.clearTimeout(timer);
+  }, [routes, refreshAvailableAgents]);
   const { renderAssistantAvatar, resolveAgentProfileCardProps } = useAgentProfileCards({
     activeProjectId,
     agentByHandle,
@@ -6691,7 +6744,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             </div>
           ) : null}
           <ChatColumn className="space-y-2.5">
-            {shouldShowGettingStarted ? (
+            {shouldShowGettingStarted && !(gettingStartedCollapsed && gettingStartedMode === "root" && inputValue.includes("@")) ? (
               <ChatBubbleRow align="left" avatar={renderAssistantAvatar(null)} collapseAvatarOnNarrow>
                 <ChatGettingStartedCard
                   key={`${activeProjectId ?? "no-project"}:${activeConversationId ?? "no-conversation"}`}
@@ -7126,7 +7179,34 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       <ChatComposerSurface
         scrollbarInset={chatVisible ? chatScrollbarWidth : 0}
         composerRunStopController={runStop}
-        replyContext={<WorkerQuestionReplyStrip reply={workerQuestionReply} />}
+        replyContext={<>
+          <WorkerQuestionReplyStrip reply={workerQuestionReply} />
+          <AgentRoutePreview
+            key={composerDraftKey}
+            draft={inputValue}
+            nextDraft={activeConversation?.nextDraft}
+            routes={routes}
+            selection={composerSelection}
+            handoff={handoff}
+            disabled={Boolean(workerQuestionReply.active || editingQueuedItem || queueEditPending || restoredMessageStash ||
+              projectWriteDisabled || normalizedJobThread || browserComposerActive || onboardingInputLocked ||
+              composerPrimaryActionMode === "steer")}
+            canEdit={!imageAttachments.length && !pendingReplyContextRef.current}
+            busy={assistantTurnPending}
+            onWait={activeConversationControllerId && !messageStashMutating && !imageAttachments.length && inputValue.trim()
+              ? () => { void handleStashDraft(); } : undefined}
+            onManage={openAgentProfileSettings}
+            onDraft={(value, nextDraft) => {
+              if (!activeConversationId || !ensureProjectWriteAccess() || latestInputValueRef.current !== inputValue) return;
+              if (nextDraft !== activeConversation?.nextDraft) setNextDraft(activeConversationId, nextDraft);
+              latestInputValueRef.current = value;
+              latestInputEditorStateRef.current = null;
+              onInputChange(activeConversationId, value, null);
+              chatInputRef.current?.focusAfterValueSync();
+              focusInput({ force: true });
+            }}
+          />
+        </>}
         viewNavigation={hasComposerViewNavigation ? conversationWorkspace ? <ConversationWorkspaceViews placement="composer" /> : <ConversationSurfaceTabs
           presentation="composer" chatPanelId={chatPanelId} resources={resourceTabs}
           activeId={activeSurfaceId} resourceId={resourceId} split={false} wide={false} ratio={surfaces.ratio}
@@ -7223,7 +7303,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           recordingIndicatorActive: false,
           recordingIndicatorLabel,
           agentHandles: mentionableAgentHandles,
-          agentProfiles: availableAgents,
+          agentProfiles: mentionProfiles,
           mentionableUsers,
           placeholder: workerQuestionReply.active ? "Your reply…" : chatInputPlaceholder,
           ariaLabel: workerQuestionReply.active ? `Reply to ${workerQuestionReply.active.label}` : undefined,

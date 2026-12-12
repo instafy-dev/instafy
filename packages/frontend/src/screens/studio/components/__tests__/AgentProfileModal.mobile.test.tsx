@@ -92,6 +92,29 @@ describe("agent model editing on phones", () => {
     expect(onSave).toHaveBeenCalledExactlyOnceWith("team/custom-model");
   });
 
+  it("pins Octo's displayed default with one explicit action, without saving yet", async () => {
+    const onCredentialChange = vi.fn();
+    const credential = {
+      id: "codex", label: "Personal", kind: "codex_auth_json", isDefault: true, metadata: {},
+      createdAt: "2026-01-01", updatedAt: "2026-01-01", revokedAt: null, lastUsedAt: null,
+    };
+    await act(async () => root.render(
+      <AgentProfileModal isOpen mode="octo" title="Edit @octo"
+        handle="octo" displayName="Octo" avatarImageUrl="" description=""
+        onHandleChange={vi.fn()} onDisplayNameChange={vi.fn()} onAvatarImageUrlChange={vi.fn()}
+        onDescriptionChange={vi.fn()} onClose={onClose} onSave={onSave}
+        credentials={[credential]} credentialId={credential.id} onCredentialChange={onCredentialChange}
+        credentialHint="Following your default connection."
+      />,
+    ));
+    expect(onCredentialChange).not.toHaveBeenCalled();
+    const pin = document.querySelector<HTMLButtonElement>('[data-testid="agent-profile-pin-credential"]')!;
+    expect(pin.textContent).toBe("Use this connection for Octo");
+    await act(async () => pin.click());
+    expect(onCredentialChange).toHaveBeenCalledExactlyOnceWith(credential.id);
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
   it("shows the request limit for Astra and lets the person opt into Persistent", async () => {
     await render();
     expect(document.body.textContent).not.toContain("50 model requests");

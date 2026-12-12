@@ -33,7 +33,7 @@ import {
   TurnEngineSpeakerLine,
   type SpeakerStatusMarker,
 } from "./AssistantSpeakerIdentityPill";
-import { useReplySignInLineGate } from "./RunFailureNotice";
+import { useReplySignInLineGate, useRunFailureRetry } from "./RunFailureNotice";
 import { normalizeAssistantHandleLabel } from "./assistantSpeakerIdentity";
 import { ChatMessageAvatar } from "./ChatMessageAvatar";
 import { HumanProfilePopover } from "../../../profile/HumanProfilePopover";
@@ -269,9 +269,10 @@ export function ConversationMessageRows({
   );
   const knownSite = useKnownChatSite(site, historyReady, conversationLocalId);
   // What later turns changed, for an Undo that puts a turn's files back.
+  const ownerOf = useRunFailureRetry()?.turnEngineOwnerOf;
   const laterChanges = useMemo(
-    () => conversationLaterChanges(allConversationMessages ?? messages),
-    [allConversationMessages, messages],
+    () => conversationLaterChanges(allConversationMessages ?? messages, ownerOf),
+    [allConversationMessages, messages, ownerOf],
   );
   // Which replies name, for the viewer alone, the sign-in they ran on
   // (docs/Local-Engine-Turns.md 11.20).

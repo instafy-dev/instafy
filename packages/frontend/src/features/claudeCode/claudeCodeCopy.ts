@@ -37,6 +37,14 @@ export const CLAUDE_CODE_COPY = {
     /** In Instafy Desktop, on a computer where Claude Code isn't set up yet. */
     setUpHere:
       "Claude Code isn't set up on this computer yet. Set it up in Connections, under Claude Code on this computer.",
+    noLogins: "No Claude Code login yet. Set one up in Instafy Desktop before this agent can run.",
+    yourComputer: "your computer",
+    signInOn: (computer: string) => `Sign in to Claude Code on ${computer} to use this agent.`,
+    showSetup: "Show setup steps",
+    setupSteps:
+      "On your computer, sign in to Claude Code. In Instafy Desktop, open Your AI → Connections, choose Use Claude Code on this computer and start this space there.",
+    signInSteps:
+      "On that computer, open Instafy Desktop → Your AI → Connections → Claude Code → Manage. Follow the sign-in instructions for this login.",
     /** A save the controller refused because the switch doesn't cover the person (11.3). */
     notAllowed: "Claude Code turns aren't on for your account.",
     /** A save naming a login that is no longer the person's, such as one just deleted (11.19). */
@@ -71,14 +79,17 @@ export const CLAUDE_CODE_COPY = {
     locate: "Locate…",
     enable: "Use Claude Code on this computer",
     disable: "Turn off",
-    on: "On. Your agents that use Claude Code take their turns here while this computer runs their space.",
-    off: "Off. Choose Use Claude Code on this computer to turn it on.",
+    manage: "Manage",
+    noLogins: "Add a login under Manage to use Claude Code here.",
+    signInFolder: "Sign in to Claude Code. Open Manage for the login folder and instructions.",
+    loginsReady: (ready: number, total: number) => `${ready} of ${total} logins ready on this computer.`,
+    off: "Claude Code found. Allow your agents to use it here.",
     /**
      * Off, while Desktop has no find to offer and no problem to report: before
      * any Find or Locate, or after Turn off when it holds none. After one that
      * turned up nothing it can use, the row gives Desktop's reason instead.
      */
-    offNotFound: "Off. Choose Find or Locate… to pick the claude program, then Use Claude Code on this computer.",
+    offNotFound: "Claude Code not found. Open Manage to find or locate it.",
     /** While Desktop replaces this computer's runtime after a change that leaves it on (4.3). */
     checking: "Checking this computer…",
     ready: "Ready on this computer.",

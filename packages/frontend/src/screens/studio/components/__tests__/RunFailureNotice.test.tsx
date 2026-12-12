@@ -64,6 +64,7 @@ function contextValue(
   return {
     pendingRetryKey: null,
     requestRetry: vi.fn(),
+    turnEngineOwnerOf: () => ({ isViewer: true, name: null }),
     autoRetryingKey: null,
     ...overrides,
   };
@@ -101,6 +102,65 @@ describe("RunFailureMessageBody", () => {
 
   const query = (testId: string) =>
     container.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement | null;
+
+  it.each([
+    "unexpected status 403 Forbidden: This Persistent job reached its limit of 50 model requests. Start a new message to continue., url: http://proxy:8789/v1/responses",
+    '{"error":{"code":"persistent_request_limit","type":"invalid_request_error"}}',
+  ])("offers a new draft for a spent Persistent turn without replay or reconnect", async (content) => {
+    const onStartNewMessage = vi.fn();
+    const value = contextValue({ onStartNewMessage, onConnectAi: vi.fn() });
+    await render(value, createMessage({ ...FAILURE, content, metadata: {
+      ...FAILURE.metadata, aiAccessMode: "byoc", agent: { displayName: "Builder", handle: "build" },
+    } }));
+    expect(container.querySelector("p")?.textContent).toContain("Builder used all 50 model requests");
+    expect(query("run-failure-retry")).toBeNull();
+    expect(query("run-failure-manage-ai")).toBeNull();
+    expect(query("run-failure-connect-ai")).toBeNull();
+    await act(async () => query("run-failure-new-message")?.click());
+    expect(onStartNewMessage).toHaveBeenCalledExactlyOnceWith("build");
+    expect(value.requestRetry).not.toHaveBeenCalled();
+    await act(async () => query("run-failure-details-toggle")?.click());
+    expect(container.textContent).not.toContain("proxy:8789");
+  });
+
+  it.each([
+    "unexpected status 403 Forbidden: The controller did not grant another model request for this Persistent job.",
+    '{"error":{"code":"persistent_controller_unavailable"}}',
+    '{"error":{"code":"persistent_job_ended"}}',
+  ])("keeps a Persistent refusal separate from the cap and sign-in failures", async (content) => {
+    const value = contextValue({ onStartNewMessage: vi.fn(), onConnectAi: vi.fn() });
+    await render(value, createMessage({ ...FAILURE, content }));
+    expect(container.querySelector("p")?.textContent).toContain("Persistent turn");
+    expect(container.textContent).not.toContain("50 model requests");
+    expect(query("run-failure-new-message")).not.toBeNull();
+    expect(query("run-failure-retry")).toBeNull();
+    expect(query("run-failure-manage-ai")).toBeNull();
+    expect(query("run-failure-connect-ai")).toBeNull();
+  });
+
+  it("explains the skipped step before any engine-specific error", async () => {
+    const value = contextValue({ onStartNewMessage: vi.fn() });
+    await render(value, createMessage({ ...FAILURE, content: "An earlier step failed.", metadata: {
+      ...FAILURE.metadata, source: "controller", kind: "dependency_failed", agent: { handle: "review" },
+      aiAccessMode: "claude-code", claudeCode: { version: 1 },
+    } }));
+    expect(container.textContent).toContain("@review skipped this step");
+    expect(query("run-failure-retry")).toBeNull();
+    await act(async () => query("run-failure-new-message")?.click());
+    expect(value.onStartNewMessage).toHaveBeenCalledExactlyOnceWith("review");
+  });
+
+  it.each([null, { isViewer: false, name: "Ada" }])("keeps a personal sign-in failure private from %j", async (owner) => {
+    const value = contextValue({ onStartNewMessage: vi.fn(), onConnectAi: vi.fn(), turnEngineOwnerOf: () => owner });
+    const message = createMessage({ ...FAILURE,
+      content: "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed.",
+      metadata: { ...FAILURE.metadata, aiAccessMode: "byoc" },
+    });
+    await render(value, message);
+    expect(container.textContent).toContain("The sender can check their connection");
+    expect(container.textContent).not.toMatch(/sign in|Manage AI|credentials|Details|Try again/);
+    expect(container.querySelector("button")).toBeNull();
+  });
 
   it("gives Try again and Details a touch-sized hit area", async () => {
     await render(contextValue());

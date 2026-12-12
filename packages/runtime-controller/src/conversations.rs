@@ -2564,6 +2564,9 @@ pub(crate) async fn cancel_agent_job(
     )
     .await;
 
+    drop(connection);
+    crate::runtime::skip_failed_dependencies_in_chat(&state, conversation.id).await;
+
     crate::multi_agent_plan::spawn_plan_group_checkpoints_after_cancellation(
         state.clone(),
         conversation.id,

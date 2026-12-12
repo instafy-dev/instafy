@@ -59,6 +59,8 @@ export interface ConversationState {
   startedByOther?: boolean;
   messages: ChatMessage[];
   draft: string;
+  /** Unsent second half of a split assignment. Never goes in a turn envelope. */
+  nextDraft?: string;
   draftEditorState: string | null;
   assistantEnabled: boolean;
   extraAgentHandles: string[];
@@ -117,6 +119,7 @@ export type ConversationsAction =
   | { type: "SET_LIFECYCLE"; id: string; status: ConversationLifecycleStatus }
   | { type: "RETIRE_INTERNAL"; id: string }
   | { type: "SET_DRAFT"; id: string; draft: string; editorState: string | null }
+  | { type: "SET_NEXT_DRAFT"; id: string; nextDraft: string | undefined }
   | { type: "SET_ASSISTANT_ENABLED"; id: string; enabled: boolean }
   | {
       type: "SET_ROUTING_PREFERENCES";
@@ -266,7 +269,7 @@ export function isEmptyConversationPlaceholder(
   if (conversation.messages.length > 0) {
     return false;
   }
-  if (conversation.draft.trim().length > 0) {
+  if (conversation.draft.trim().length > 0 || conversation.nextDraft) {
     return false;
   }
   if (conversation.pendingRunIds.length > 0) {
@@ -515,6 +518,12 @@ export function conversationsReducer(
         runMap: Object.fromEntries(Object.entries(state.runMap).filter(([, id]) => id !== action.id)),
       };
     }
+    case "SET_NEXT_DRAFT":
+      return {
+        ...state,
+        conversations: state.conversations.map((conversation) =>
+          conversation.localId === action.id ? { ...conversation, nextDraft: action.nextDraft } : conversation),
+      };
     case "SET_DRAFT": {
       const trimmed = action.draft.trim();
       return {

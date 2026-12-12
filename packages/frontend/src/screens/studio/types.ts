@@ -111,6 +111,8 @@ export type ChatMessageUnsavedReason = "save_failed" | "save_not_started" | "aut
 
 export interface ChatMessage {
   id: string;
+  /** Shared by all the controller runs a single message starts. */
+  promptId?: string | null;
   role: "assistant" | "user";
   authorId?: string | null;
   content: string;
@@ -118,6 +120,8 @@ export interface ChatMessage {
   files?: ChatMessageFileChange[] | null;
   commitRange?: ChatMessageCommitRange | null;
   unsavedReason?: ChatMessageUnsavedReason | null;
+  /** Runtime's original save report, moved out of the reply into the sender's details. */
+  saveFooter?: string;
   messageType?: string | null;
   metadata?: Record<string, unknown> | null;
 }

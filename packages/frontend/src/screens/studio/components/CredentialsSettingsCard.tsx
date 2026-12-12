@@ -84,7 +84,7 @@ import {
   type TurnEngineAgentAiRequestFields,
 } from "../../../features/frontendFeatureModule";
 import { useOptionalActiveProjectId } from "../../../projects/ProjectStateProvider";
-import type { FetchRuntimeStatusParams } from "../../../services/runtimeController/runtimes";
+import type { FetchRuntimeStatusParams, FetchRuntimeStatusResult } from "../../../services/runtimeController/runtimes";
 import type { AgentBackupAi } from "@instafy/sdk/agents";
 import { setViewerConnections, signInKeyOf } from "../../../conversations/aiSignIns";
 import {
@@ -113,8 +113,6 @@ type AgentAiEngine = { id: string; agentAi: FrontendTurnEngineAgentAi };
 const AGENT_AI_ENGINES: readonly AgentAiEngine[] = APPLICATION_FRONTEND_FEATURES.turnEngines.flatMap((engine) =>
   engine.agentAi ? [{ id: engine.id, agentAi: engine.agentAi }] : [],
 );
-
-const NO_AGENT_AI_ENGINE_IDS: ReadonlySet<string> = new Set();
 
 /** The turn engines whose own sign-ins can be an agent's backups (docs/Local-Engine-Turns.md 11.20). */
 const SIGN_IN_ENGINES = APPLICATION_FRONTEND_FEATURES.turnEngines.filter((engine) => engine.signIns);
@@ -1138,7 +1136,9 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   // Resolve the primary sign-in as it will be saved. A default connection
   // displayed in the picker and an agent's backups never count as a pin.
   const savedAgentEngineId = agentAiEngineOf(editingAgent?.provider)?.id ?? null;
-  const agentOwnAi = useMemo(() => agentProfileModal
+  // Engine sign-ins load independently of the profile draft. Re-read the
+  // effective login when useAgentEditorEngineSignIns publishes its list.
+  const agentOwnAi = agentProfileModal
     ? resolveAgentOwnAi({
         mode: agentProfileModal.mode,
         engine: turnEngineContributionOf(agentEngineDraft),
@@ -1149,15 +1149,12 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         credentialDirty: agentCredentialDirty,
         hasConnections: codexCredentials.length > 0,
       })
-    : null, [
-      agentProfileModal, agentEngineDraft, editingAgent, agentEngineFields, savedAgentEngineId,
-      agentCredentialDraft, agentCredentialDirty, codexCredentials.length,
-    ]);
+    : null;
   const pinnedCredential = agentOwnAi?.signIn && "credentialId" in agentOwnAi.signIn
     ? credentialsById.get(agentOwnAi.signIn.credentialId)
     : null;
   const personalOpenAi = !agentEngineDraft && agentProviderDraft === "openai" && isPersonalOpenAiCredential(pinnedCredential);
-  const inheritedOpenAi = !agentOwnAi && agentCredentialDraft && isPersonalOpenAiCredential(credentialsById.get(agentCredentialDraft));
+  const inheritedCredential = !agentOwnAi && agentCredentialDraft ? credentialsById.get(agentCredentialDraft) : null;
   const pinnedModel = agentProfileModal?.mode === "create" || agentModelDirty ? agentModelDraft : editingAgent?.model ?? null;
   const agentReasoningOptions = reasoningOptions(personalOpenAi, pinnedModel);
   const agentReasoning = agentReasoningOptions.find(option => option.id === chosenReasoning)?.id ?? null;
@@ -1484,7 +1481,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
           const label = chosenAgentAiEngine
             ? chosenAgentAiEngine.agentAi.label
             : credential ? resolveCredentialLabel(credential) : null;
-          return label ? `Powered by ${label}.` : "Choose a name, handle and instructions. You can connect AI later.";
+          return label ? `Powered by ${label}.` : "Choose a name, handle and instructions.";
         })()
       : agentProfileModalMode === "octo"
         ? (() => {
@@ -1566,12 +1563,11 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   // editor opens: a person the controller's switch doesn't cover sees none.
   const activeProjectId = useOptionalActiveProjectId();
   const agentEditorOpen = agentProfileModal !== null;
-  const [offeredAgentAiEngineIds, setOfferedAgentAiEngineIds] =
-    useState<ReadonlySet<string>>(NO_AGENT_AI_ENGINE_IDS);
+  const [agentRuntimeStatus, setAgentRuntimeStatus] = useState<FetchRuntimeStatusResult | null>(null);
   useEffect(() => {
     const projectId = activeProjectId?.trim() ?? "";
+    setAgentRuntimeStatus(null);
     if (!agentEditorOpen || !projectId || AGENT_AI_ENGINES.length === 0 || !runtimeControllerEnabled) {
-      setOfferedAgentAiEngineIds(NO_AGENT_AI_ENGINE_IDS);
       return undefined;
     }
     let cancelled = false;
@@ -1581,11 +1577,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         if (cancelled) {
           return;
         }
-        setOfferedAgentAiEngineIds(
-          status
-            ? new Set(AGENT_AI_ENGINES.filter((engine) => engine.agentAi.offeredBy(status)).map((engine) => engine.id))
-            : NO_AGENT_AI_ENGINE_IDS,
-        );
+        setAgentRuntimeStatus(status);
       });
     return () => {
       cancelled = true;
@@ -1597,9 +1589,9 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   const agentAiEngineChoices = useMemo(
     () =>
       AGENT_AI_ENGINES.filter(
-        (engine) => offeredAgentAiEngineIds.has(engine.id) || engine.id === savedAgentEngineId,
+        (engine) => (agentRuntimeStatus && engine.agentAi.offeredBy(agentRuntimeStatus)) || engine.id === savedAgentEngineId,
       ),
-    [offeredAgentAiEngineIds, savedAgentEngineId],
+    [agentRuntimeStatus, savedAgentEngineId],
   );
   const hasAgentAiConnections = codexCredentials.length > 0;
   // Without an engine to offer, the AI choice is the connections' provider
@@ -1613,7 +1605,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
       ? agentProviderOptions
       : [{
           id: INSTAFY_AI_CHOICE,
-          label: managedAiEnabled ? managedAi?.label?.trim() || "Instafy AI" : "No AI connected",
+          label: managedAiEnabled ? managedAi?.label?.trim() || "Instafy AI" : "No AI selected",
           icon: <OctoMark className="h-4 w-4" />,
         }];
     return [
@@ -1718,8 +1710,10 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         // A turn engine as the agent's AI takes no connection, model or
         // effort: it runs on the person's own defaults (11.3).
         credentials={chosenAgentAiEngine ? [] : agentCredentialOptions}
-        credentialHint={inheritedOpenAi
-          ? `This agent follows your default connection. Select a credential to pin it and make ${PERSISTENT_MODEL_ID} available.`
+        credentialHint={inheritedCredential
+          ? isPersonalOpenAiCredential(inheritedCredential)
+            ? `Following your default connection. Pin it to add backups or choose ${PERSISTENT_MODEL_ID}.`
+            : "Following your default connection. Pin it to add backups."
           : undefined}
         onCredentialChange={handleAgentCredentialChange}
         onConnectCredential={handleConnectCredentialFromModal}
@@ -1732,7 +1726,15 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
               {chosenAgentAiEngine.agentAi.description}
             </Text>
             {chosenAgentAiEngine.agentAi.Note ? (
-              <chosenAgentAiEngine.agentAi.Note resolveControllerUrl={resolveTurnEngineControllerUrl} />
+              <chosenAgentAiEngine.agentAi.Note
+                resolveControllerUrl={resolveTurnEngineControllerUrl}
+                runtimeStatus={agentRuntimeStatus}
+                signInId={agentOwnAi?.signIn
+                  ? signInKeyOf(agentOwnAi.signIn).id
+                  : backupEngineSignIns.some(({ engine, signIns }) => engine.id === chosenAgentAiEngine.id && signIns?.length === 0)
+                    ? null
+                    : undefined}
+              />
             ) : null}
           </>
         ) : null}
@@ -1755,7 +1757,9 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
             ? managedAi?.available
               ? `Uses ${managedAi?.label?.trim() || "Instafy AI"} by default.`
               : `Uses ${managedAi?.label?.trim() || "Instafy AI"} by default. ${managedAiUnavailable ?? "It is currently unavailable."}`
-            : "No AI connection yet. You can save this profile now and connect AI before chatting."
+            : agentAiEngineChoices.length > 0
+              ? `Choose ${agentAiEngineChoices.map((engine) => engine.agentAi.label).join(" or ")} below, or connect an account later.`
+              : "No AI connection yet. You can save this profile now and connect AI before chatting."
           : undefined}
         onModelChange={(modelId) => {
           if (modelId !== pinnedModel && chosenReasoning === "persistent") setAgentReasoningDraft(null);
@@ -2267,21 +2271,22 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
               : null}
             {runtimeControllerEnabled && user ? (
               <section className="pt-4 space-y-3" aria-labelledby="credentials-connect-account-title">
-                <div className="px-1">
-                  <Text as="h3" variant="bodyStrong" id="credentials-connect-account-title">
-                    Connect an account
-                  </Text>
-                  <Text as="div" variant="caption" tone="muted">
-                    Choose a provider to connect your own account.
-                  </Text>
-                </div>
-                <CredentialsConnectionChoices
-                  canUseDesktopConnect={connectModalProps.canUseDesktopConnect}
-                  desktopCodexAuthJsonStatus={connectModalProps.desktopCodexAuthJsonStatus}
-                  isDisabled={!canManageAiConnections || loading}
-                  onChoose={(step) => openConnectModalAtStep(step, { returnOnBack: true })}
-                  testIdPrefix="credentials-provider-choice"
-                />
+                <details
+                  open={codexCredentials.length === 0}
+                  className="space-y-2"
+                  data-testid="credentials-connect-accounts"
+                >
+                  <summary className="w-fit cursor-pointer rounded-lg px-1 py-1 text-sm font-medium" id="credentials-connect-account-title">
+                    {codexCredentials.length > 0 ? "Connect another account" : "Connect an account"}
+                  </summary>
+                  <CredentialsConnectionChoices
+                    canUseDesktopConnect={connectModalProps.canUseDesktopConnect}
+                    desktopCodexAuthJsonStatus={connectModalProps.desktopCodexAuthJsonStatus}
+                    isDisabled={!canManageAiConnections || loading}
+                    onChoose={(step) => openConnectModalAtStep(step, { returnOnBack: true })}
+                    testIdPrefix="credentials-provider-choice"
+                  />
+                </details>
                 {/* After the providers, so it never reads as one of them. Not
                     "other services": an AI not listed here would not answer from Secrets. */}
                 <Text as="p" variant="caption" tone="muted" className="px-1" data-testid="credentials-secrets-pointer">

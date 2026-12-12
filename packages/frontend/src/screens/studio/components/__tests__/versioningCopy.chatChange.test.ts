@@ -349,12 +349,15 @@ describe("describeChangeRevertOutcome for refused paths", () => {
 });
 
 describe("describeUnsavedChanges", () => {
-  it("promises the next turn's save only for a save that failed", () => {
+  it("locates a failed save without promising that a later turn will fix it", () => {
     expect(describeUnsavedChanges("save_failed", { unsavedWorkInHistory: false, saveVersionInChanges: true })).toBe(
-      "These changes weren't saved to the space yet. The agent saves them at its next turn, and anything left over is kept as unsaved work.",
+      "This turn couldn't save these changes to the space. They're kept as unsaved work.",
     );
     expect(describeUnsavedChanges("save_failed", { unsavedWorkInHistory: true })).toBe(
-      "These changes weren't saved to the space yet. The agent saves them at its next turn, and anything left over is kept under History, in Unsaved work.",
+      "This turn couldn't save these changes to the space. They're kept under History, in Unsaved work.",
+    );
+    expect(describeUnsavedChanges("save_failed", { unsavedWorkInHistory: true, onOwnComputer: true })).toBe(
+      "This turn couldn't save these changes to the space. They're in the space's folder on the computer that ran this turn.",
     );
   });
 

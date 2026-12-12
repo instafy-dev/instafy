@@ -37,6 +37,7 @@ function baseOptions(overrides: Partial<HookOptions> = {}): HookOptions {
     activeProjectId: "project-a",
     aiConnectWizardStorageKey: null,
     currentUserId: "user-1",
+    turnEngineOwnerOf: () => ({ isViewer: true, name: null }),
     hasUser: true,
     inputRequiresAi: false,
     messages: [],
@@ -142,6 +143,20 @@ describe("useChatCredentialGate cache seeding across spaces", () => {
       expect(captured?.aiOnboardingOpen).toBe(opens);
     },
   );
+
+  it.each([null, { isViewer: false, name: "Ada" }])("does not reconnect the viewer for a turn owned by %j", async (owner) => {
+    resolvedRequirements();
+    const options = baseOptions({
+      turnEngineOwnerOf: () => owner,
+      messages: [{
+        id: "another-user", role: "assistant", timestamp: Date.now(),
+        content: "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed.",
+        metadata: { aiAccessMode: "byoc" },
+      }],
+    });
+    await act(async () => root.render(<Harness options={options} />));
+    expect(captured?.aiOnboardingOpen).toBe(false);
+  });
 
   it("leaves the wizard closed when the newest sign-in failure ran on Instafy AI", async () => {
     resolvedRequirements();

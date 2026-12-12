@@ -1962,9 +1962,9 @@ A person's message can name several of their agents and give each its own part, 
 
 **In turns (D53).** When a person's own message names two or more agents, may change files (`writeIntent`), and gives none of them a write scope of its own, each agent's turn gets the whole space (`unscoped`, with `inTurns: true` in its write scope), and the turns run one after another, in the order the message names them:
 - Dispatch records on each agent's job after the first the jobs of every agent named before it, `agent_jobs.after_job_ids`, in the transaction that queues them. It stamps the job's run with those runs and agents, `takesTurns: {version: 1, after: [{runId, agent}, …]}` (RC/message_turns.rs). A client's own `takesTurns` is removed.
-- The lease and the idle poll pass over a queued job while any job it waits for is queued or leased. Once they have all ended, however each ended (completed, failed, expired, canceled), the turn may run, on whatever runtime and AI its agent uses. The requeue expiry is the one exception (below).
+- The lease and the idle poll pass over a queued job while any job it waits for is queued or leased. A turn waiting only to share files can start once those jobs end, even after a failure or cancellation. Explicit follow-ons (“then”, 11.23) require the earlier turns to succeed. The requeue expiry can also end waiting turns (below).
   - Since a turn waits for every earlier one, not just the one before it, stopping a middle turn while it waits never lets the next start beside the first.
-  - Stopping the running turn lets the next go, and stopping the chat stops them all. Studio's Stop goes by agent, though, so it also stops a turn that waits behind that agent's own (D61, the known limits below).
+  - Stopping one turn skips its explicit follow-ons. Independent turns can proceed. Stopping the whole chat cancels all of them. Studio's Stop goes by agent, so it also stops a turn that waits behind that agent's own (D61, the known limits below).
 - Each turn starts where the ones before it left the space: its runtime moves the checkout to main before the turn, after the earlier turns' saves.
 - A turn that has not started and still waits keeps only its own person's agent busy, as a waiting Claude Code turn does (11.7). The busy chat's check and the send queue's drain leave out a teammate's such turn, and that person's own later messages to the agent wait behind it.
 - A runtime's stop unpins such a turn without counting it as interrupted. It gets no `requeuedAt`, so the requeue expiry never fails it for its own wait. When its turn comes it runs on any runtime of the space that can lease it, as any unpinned queued turn does.
@@ -1977,7 +1977,7 @@ Only a person's own message takes turns. These keep their own rules:
 - the service role;
 - an agent's job.
 
-A message that gives any of its agents a write scope keeps the owned-path rules, and one without write intent still runs every agent at once, read-only. A browser hand-back that continues an agent's turn as a new job is not one of the message's turns, so it can run beside the next agent's turn. No Claude Code agent takes part in one, since a lane turn has no browser.
+A message that gives any of its agents a write scope keeps the owned-path rules. Without write intent the agents can work in parallel, read-only, unless the message asks them to take turns (11.23). A browser hand-back that continues an agent's turn as a new job is not one of the message's turns, so it can run beside the next agent's turn. No Claude Code agent takes part in one, since a lane turn has no browser.
 
 **Why one after another.** Two writers at once would mix their saves. A save is its folder's git-status delta, sent without the blob ids the origin could check, so on two runtimes the later save overwrites the earlier one's files, and on one computer two lane turns cannot share the folder (D47). In turns each agent sees the space as the one before it left it, and nothing is overwritten. The cost is time, since the turns never overlap. Running them at once, each in a folder of its own that is merged back afterwards, is the follow-up D47 names.
 
@@ -2075,7 +2075,9 @@ The owner's definition of done for 11.22 (2026-11-24) goes on: the Claude Code a
 
 **"Then" keeps them in turns (D58).** A person writes "@alpha write a poem into poem.txt, then @beta translate it into French" expecting @beta to start from @alpha's poem. At once, @beta's turn would start from the folder before @alpha wrote it. In the first such run, it found no `poem.txt` and stopped, while @alpha, handed "… poem.txt, then", asked what it should do next.
 - So an agent's turn waits for the turns of the agents named before it, whatever its AI, when the part before its mention ends with "then", "and then", "after that", "afterwards", "once that's done", "when it's done" and the like, or its own part opens with "then", "next" or "afterwards".
-- Its run is stamped with the turns it waits for, so Studio reads "Waiting for @alpha to finish…", and it starts from what they left.
+- An explicit follow-on waits for every earlier agent of the same message to succeed, including on read-only requests. The controller adds `requiresSuccess: true` to that run's `takesTurns` stamp. A busy agent's turn from another message can also be in `after`. Its outcome does not affect the new request.
+- A failed, expired or canceled prerequisite prevents a lease immediately. The controller closes the skipped job and run as failed without starting the model. The chat message carries `kind: "dependency_failed"` and the run event carries the same `failureCode`. Normal completion and individual cancellation trigger cleanup. The idle sweep covers interrupted cleanup and other ways a job can end. Retrying the original message follows 11.24. A new message can ask the skipped agent to continue independently.
+- Ordering does not copy an agent's reply into another agent's context or verify that a file was saved. Name the file in the next agent's instructions, or quote the reply in a new message when it should cross providers.
 - The words that asked for the wait leave the earlier agent's part, comma and all: @alpha gets "write a poem into poem.txt".
 - Only whole words count, so "lengthen" or "add a next button" never does.
 
@@ -2176,8 +2178,8 @@ The agents were made in Studio: @claudy and @clara on Claude Code, @codey on the
 - **Try again on one agent's failure ran every agent again.** Try again resends the message's words, and dispatch splits them again. So Try again on @clara's failed turn also started a second turn of @claudy, whose turn had finished; it found its file and said so.
   - Now a resend that names the failure it retries (`retryOfMessageId`) runs only the agents whose turns of that message neither completed nor still run (`message_turns::agents_a_retry_runs`).
   - When that resend fails too, the next Try again looks back through the earlier tries, and each agent counts by the latest one that ran it.
-  - After such an agent, an agent whose part follows on from the earlier ones' (D58) runs again too, since its turn ran on what the failed one left. An agent still at work never gets a second turn beside it.
-  - When several of them failed, one Try again reruns them all, and each of their cards reads Retried.
+  - A retry of the full message also includes dependent agents (D58). A skipped step counts as failed as soon as its prerequisite fails, even if cleanup has yet to close the queued job. An agent still at work never gets a second turn beside it.
+  - When several of them failed, retrying the full message reruns them all. A new message addressed to only one agent can instead ask for just that agent's part.
 - **Enter offered Steer into a Claude Code turn.** Steer is refused for a lane turn (2.8). Yet while one ran, the composer's Enter was "Steer current reply", which ended in "This Claude Code turn can't take more words while it runs. Queue your message instead." The composer now offers no Steer for such a turn (2.8).
 - **A turn that had answered failed when `claude` was slow to exit.** Two turns at once, on a computer busy with a build, both answered and were stopped by the runtime's SIGTERM at their end. Neither `claude` exited within the 5 s grace, so the runtime killed them, and each turn failed with "Claude Code was ended by signal 9." and saved nothing. Now that kill counts as 0, as 143 does: the turn's `result` alone says whether it succeeded (3.6).
 

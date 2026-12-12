@@ -64,10 +64,21 @@ pub(crate) struct AgentProfile {
     /// `{"claudeCodeLoginId": "<uuid>"}`; empty for an agent on Instafy AI or
     /// the default.
     backup_ais: Vec<JsonValue>,
+    /// An owner-only hint for an ordinary chat. Dispatch still checks the
+    /// turn's permissions, current usage, and which engines can take it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    primary_limit: Option<PrimaryLimit>,
     runtime_id: Option<String>,
     deleted_at: Option<String>,
     created_at: String,
     updated_at: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PrimaryLimit {
+    resets_at: String,
+    backup: Option<JsonValue>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -391,7 +402,7 @@ async fn resolve_claude_code_login(
 /// returns them (docs/Local-Engine-Turns.md 11.20): in order, each one of
 /// `owner`'s live connections or logins and not the agent's first AI, and
 /// none for an agent on Instafy AI or the default.
-fn live_backup_ais(row: &tokio_postgres::Row, owner: &OwnerSignIns) -> Vec<JsonValue> {
+fn live_agent_ais(row: &tokio_postgres::Row, owner: &OwnerSignIns) -> sign_in_room::AgentAis {
     let credential_id: Option<Uuid> = row.get("credential_id");
     let provider: String = row.get("provider");
     let agent_ai = sign_in_room::AgentAiRow {
@@ -401,10 +412,10 @@ fn live_backup_ais(row: &tokio_postgres::Row, owner: &OwnerSignIns) -> Vec<JsonV
         backup_ais: row.get("backup_ais"),
     };
     sign_in_room::AgentAis::of(&agent_ai, owner)
-        .backups()
-        .into_iter()
-        .map(SignIn::entry)
-        .collect()
+}
+
+fn backup_entries(ais: &sign_in_room::AgentAis) -> Vec<JsonValue> {
+    ais.backups().into_iter().map(SignIn::entry).collect()
 }
 
 /// The AI an agent with no credential falls back to when it stops using
@@ -808,7 +819,22 @@ async fn list_my_agents(
     let agents = rows
         .into_iter()
         .map(|row| {
-            let backup_ais = live_backup_ais(&row, &owner_sign_ins);
+            let ais = live_agent_ais(&row, &owner_sign_ins);
+            let backup_ais = backup_entries(&ais);
+            // Do not expose plan information to scoped job tokens, including
+            // when the job runs on behalf of this owner.
+            let primary_limit = if active_job.is_none() {
+                ais.ais
+                    .iter()
+                    .find(|ai| ai.first)
+                    .and_then(|ai| ai.limited_until)
+                    .map(|reset| PrimaryLimit {
+                        resets_at: reset.to_rfc3339(),
+                        backup: ais.next_with_room().map(SignIn::entry),
+                    })
+            } else {
+                None
+            };
             let id: Uuid = row.get("id");
             let handle: String = row.get("handle");
             let display_name: Option<String> = row.get("display_name");
@@ -838,6 +864,7 @@ async fn list_my_agents(
                 credential_id: credential_id.map(|value| value.to_string()),
                 claude_code_login_id: claude_code_login_id.map(|value| value.to_string()),
                 backup_ais,
+                primary_limit,
                 runtime_id: runtime_id.map(|value| value.to_string()),
                 deleted_at: deleted_at.map(|dt| dt.to_rfc3339()),
                 created_at: created_at.to_rfc3339(),
@@ -1027,7 +1054,7 @@ async fn create_my_agent(
         )
         .await
         .map_err(|error| internal_error(format!("failed to load new agent: {error}")))?;
-    let backup_ais = live_backup_ais(&row, &owner_sign_ins);
+    let backup_ais = backup_entries(&live_agent_ais(&row, &owner_sign_ins));
 
     transaction
         .commit()
@@ -1062,6 +1089,7 @@ async fn create_my_agent(
         credential_id: credential_id.map(|value| value.to_string()),
         claude_code_login_id: claude_code_login_id.map(|value| value.to_string()),
         backup_ais,
+        primary_limit: None,
         runtime_id: None,
         deleted_at: deleted_at.map(|dt| dt.to_rfc3339()),
         created_at: created_at.to_rfc3339(),
@@ -1449,7 +1477,7 @@ async fn update_my_agent(
     let Some(row) = updated else {
         return Err(not_found("agent not found"));
     };
-    let backup_ais = live_backup_ais(&row, &owner_sign_ins);
+    let backup_ais = backup_entries(&live_agent_ais(&row, &owner_sign_ins));
 
     transaction
         .commit()
@@ -1484,6 +1512,7 @@ async fn update_my_agent(
         credential_id: credential_id.map(|value| value.to_string()),
         claude_code_login_id: claude_code_login_id.map(|value| value.to_string()),
         backup_ais,
+        primary_limit: None,
         runtime_id: agent_runtime_id.map(|value| value.to_string()),
         deleted_at: deleted_at.map(|dt| dt.to_rfc3339()),
         created_at: created_at.to_rfc3339(),

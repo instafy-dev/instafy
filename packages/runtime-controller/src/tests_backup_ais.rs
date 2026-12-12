@@ -578,12 +578,16 @@ async fn a_turn_runs_on_the_first_of_its_agents_ais_with_room() -> anyhow::Resul
             };
 
             // The first AI, with room.
+            assert!(listed(&lane, reviewer).await?.get("primaryLimit").is_none());
             let (_, job) = sent(&lane, "reviewer").await?;
             codex_on(&job, chatgpt, "the first AI");
             assert_eq!(run_sign_in(&lane, &job).await?, stamp(SignIn::Credential(chatgpt), false));
 
             // Its limit ahead: the next connection, a backup.
             limit(&lane, SignIn::Credential(chatgpt), Some(60)).await?;
+            let hint = listed(&lane, reviewer).await?;
+            assert!(hint["primaryLimit"]["resetsAt"].is_string());
+            assert_eq!(hint["primaryLimit"]["backup"], json!({ "credentialId": chatgpt_2 }));
             let (_, job) = sent(&lane, "reviewer").await?;
             codex_on(&job, chatgpt_2, "a recorded limit");
             assert_eq!(run_sign_in(&lane, &job).await?, stamp(SignIn::Credential(chatgpt_2), true));
@@ -666,12 +670,19 @@ async fn a_turn_runs_on_the_first_of_its_agents_ais_with_room() -> anyhow::Resul
             limit(&lane, SignIn::Login(work), Some(60)).await?;
             limit(&lane, SignIn::Login(home), Some(60)).await?;
             let (_, job) = sent(&lane, CLAUDE).await?;
+            assert_eq!(
+                listed(&lane, lane.owner_claude).await?["primaryLimit"]["backup"],
+                json!({ "credentialId": chatgpt_2 }),
+            );
             codex_on(&job, chatgpt_2, "a Claude Code agent's turn on a connection");
             assert_eq!(job.target_runtime_id, Some(space.runtime));
             assert_eq!(run_sign_in(&lane, &job).await?, stamp(SignIn::Credential(chatgpt_2), true));
             // Every one at its limit: the earliest reset, a login.
             limit(&lane, SignIn::Credential(chatgpt_2), Some(90)).await?;
             limit(&lane, SignIn::Login(home), Some(20)).await?;
+            let hint = listed(&lane, lane.owner_claude).await?;
+            assert!(hint["primaryLimit"]["resetsAt"].is_string());
+            assert!(hint["primaryLimit"]["backup"].is_null());
             let (_, job) = sent(&lane, CLAUDE).await?;
             assert_eq!(job.claude_code_login_ids, stretch);
             assert_eq!(run_sign_in(&lane, &job).await?, stamp(SignIn::Login(home), true));

@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { ChatMessage } from "../types";
+import type { TurnEngineTurnOwner } from "../../../features/frontendFeatureModule";
 import { getMessageType } from "./chatMessageMetadata";
 import { extractAgentJobId } from "./chatMessagePresentation";
 
@@ -30,6 +31,7 @@ export type ChatLaterChanges = ((messageId: string, paths: readonly string[]) =>
   undone?: (messageId: string) => ReadonlySet<string> | null;
   savedLater?: (messageId: string) => ReadonlySet<string> | null;
   ranOn?: (messageId: string) => string | null;
+  saveOwner?: (messageId: string) => TurnEngineTurnOwner | null;
 };
 
 /** The `kind` of the hidden line an Undo leaves in the chat (runtime-controller `change_undone.rs`). */
@@ -133,13 +135,16 @@ type FilesOfTurn = { turn: string; at: number; paths: ReadonlySet<string> };
  * The chat's changes by turn, from its rows and the turns inside them: a
  * turn is its job, else its row.
  */
-export function conversationLaterChanges(messages: readonly ChatMessage[]): ChatLaterChanges {
+export function conversationLaterChanges(
+  messages: readonly ChatMessage[],
+  ownerOf?: (message: ChatMessage) => TurnEngineTurnOwner | null,
+): ChatLaterChanges {
   const changes: FilesOfTurn[] = [];
   const turnOfMessage = new Map<string, { turn: string; at: number }>();
-  const ranOn = new Map<string, string | null>();
+  const byId = new Map<string, ChatMessage>();
   const visit = (message: ChatMessage, turn: string) => {
     turnOfMessage.set(message.id, { turn, at: message.timestamp });
-    ranOn.set(message.id, readRanOn(message));
+    byId.set(message.id, message);
     if (!Array.isArray(message.files) || message.files.length === 0 || !Number.isFinite(message.timestamp)) return;
     const paths = new Set(
       message.files
@@ -186,6 +191,13 @@ export function conversationLaterChanges(messages: readonly ChatMessage[]): Chat
   };
   later.undone = (messageId) => undone.get(messageId) ?? null;
   later.savedLater = (messageId) => savedLater.get(messageId) ?? null;
-  later.ranOn = (messageId) => ranOn.get(messageId) ?? null;
+  later.ranOn = (messageId) => {
+    const message = byId.get(messageId);
+    return message ? readRanOn(message) : null;
+  };
+  later.saveOwner = (messageId) => {
+    const message = byId.get(messageId);
+    return message && ownerOf ? ownerOf(message) : null;
+  };
   return later;
 }

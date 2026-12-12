@@ -7882,3 +7882,6 @@ fn a_target_passes_only_as_its_owners_own_turn_on_the_switch() {
 /// harness.
 #[path = "tests_backup_ais.rs"]
 mod backup_ais;
+
+#[path = "tests_message_dependencies.rs"]
+mod dependencies;

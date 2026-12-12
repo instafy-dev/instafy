@@ -22,9 +22,9 @@ vi.mock("@capacitor/app", () => ({ App: {
   },
 } }));
 
-function mockDesktopWidth(isDesktop: boolean) {
+function mockDesktopWidth(isDesktop: boolean, finePointer = false) {
   vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: isDesktop && query === "(min-width: 640px)",
+    matches: (isDesktop && query === "(min-width: 640px)") || (finePointer && query === "(pointer: fine)"),
     media: query,
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
@@ -285,7 +285,8 @@ describe("CredentialsConnectModal", () => {
     expect(document.body.textContent).toContain("No default Codex login found.");
     expect(document.body.textContent).toContain("Desktop only checks ~/.codex/auth.json");
     expect(document.body.textContent).toContain("use browser login instead");
-    expect(document.body.textContent).toContain("Choose auth.json");
+    expect(document.body.textContent).toContain("Import auth.json");
+    expect(document.querySelector('[data-testid="credentials-codex-auth-json-upload"]')).toBeNull();
 
     const chooseButton = document.querySelector<HTMLElement>(
       '[data-testid="credentials-connect-codex"]',
@@ -425,6 +426,21 @@ describe("CredentialsConnectModal", () => {
     const button = document.querySelector<HTMLElement>('[data-testid="credentials-connect-codex"]');
     await act(async () => button?.click());
     expect(onBeginDeviceAuth).toHaveBeenCalledWith("codex");
+  });
+
+  it("shows a browser import with its storage destination before opening advanced options", async () => {
+    mockDesktopWidth(true, true);
+    const onTriggerUpload = vi.fn();
+    const props = createProps({ canUseDesktopConnect: false, connectModalStep: "codex", onTriggerUpload });
+    await act(async () => root.render(<CredentialsConnectModal {...props} />));
+    const upload = document.querySelector<HTMLButtonElement>('[data-testid="credentials-codex-auth-json-upload"]');
+    expect(upload?.textContent).toContain("Import auth.json");
+    expect(document.body.textContent).toContain("on this server with your account");
+    expect(document.getElementById("credentials-codex-advanced-options")).toBeNull();
+    await act(async () => upload!.click());
+    expect(onTriggerUpload).toHaveBeenCalledOnce();
+    await act(async () => root.render(<CredentialsConnectModal {...props} connectPending />));
+    expect(upload!.disabled).toBe(true);
   });
 
   it("keeps advanced Codex options structured and accessible", async () => {

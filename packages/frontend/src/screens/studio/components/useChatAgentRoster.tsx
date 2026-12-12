@@ -82,6 +82,7 @@ export function useChatAgentRoster({
   const availableAgents = useMemo(() => agentResult?.scopeKey === scopeKey ? agentResult.agents : [], [agentResult, scopeKey]);
   const availableAgentsLoaded = Boolean(scopeKey && agentResult?.scopeKey === scopeKey);
   const activeScopeRef = useRef(scopeKey);
+  const lastRefresh = useRef(0);
   const requestVersionRef = useRef(0);
   if (activeScopeRef.current !== scopeKey) {
     activeScopeRef.current = scopeKey;
@@ -165,8 +166,10 @@ export function useChatAgentRoster({
   }, [runAgentIdentityByRunId]);
 
   const refreshAvailableAgents = useCallback(
-    async (options?: { silent?: boolean }) => {
+    async (options?: { silent?: boolean; ifStale?: boolean }) => {
       if (activeScopeRef.current !== scopeKey) return;
+      if (options?.ifStale && Date.now() - lastRefresh.current < 30_000) return;
+      lastRefresh.current = Date.now();
       const version = ++requestVersionRef.current;
       if (!runtimeControllerEnabled || !scopeKey || !activeProjectId) {
         setAgentResult(null);

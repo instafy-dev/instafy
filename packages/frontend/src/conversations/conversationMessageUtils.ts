@@ -901,10 +901,10 @@ export function extractUnsavedReasonFromMetadata(
     if (!gitSyncStatus) {
       continue;
     }
-    // A Desktop origin writes into the user's own folder, so the files are on
-    // their disk either way; only machine-hosted copies can be lost.
+    // A Desktop folder keeps the edit on disk, but an explicit failed
+    // publish still needs recovery. Merely working locally is not a failure.
     if (normalizeMessageTypeValue(artifactMetadata?.["mode"]) === "desktop") {
-      return null;
+      return gitSyncStatus === "failed" && artifactMetadata?.["gitSyncAttempted"] === true ? "save_failed" : null;
     }
     if (gitSyncStatus === "failed") {
       return "save_failed";
@@ -943,6 +943,28 @@ function serializeFileChanges(files: ChatMessage["files"]): string {
   }
 }
 
+// jobs/save_report.rs appends a paragraph for an unsuccessful publish.
+// Match that exact footer against this turn's artifact, never arbitrary
+// prose, a partial save, or a filename the change card doesn't show.
+function failedSaveFooter(
+  content: string,
+  metadata: Record<string, unknown> | null,
+  files: ChatMessageFileChange[],
+): string | null {
+  if (metadata?.source !== "agent" || metadata.outcome !== "succeeded" || !files.length) return null;
+  const apply = findTurnOriginApplyMetadata(metadata);
+  if (!apply || !Array.isArray(apply.paths) || !apply.paths.length || files.some((file) => file.notSaved)) return null;
+  const names = new Set(files.map((file) => file.workspacePath));
+  const paths = [...new Set(apply.paths)].sort();
+  if (paths.some((path) => typeof path !== "string" || !names.has(path))) return null;
+  const list = paths.slice(0, 5).join(", ") + (paths.length > 5 ? ` and ${paths.length - 5} more` : "");
+  const where = typeof apply.recoveryRef === "string" && apply.recoveryRef.startsWith("refs/instafy/")
+    ? `kept at ${apply.recoveryRef}`
+    : "still in the workspace; send /sync to try again";
+  const footer = `Not saved: ${list} (${where}).`;
+  return content.endsWith(`\n\n${footer}`) ? footer : null;
+}
+
 export function mapControllerMessageToChat(message: ControllerConversationMessage): ChatMessage {
   const timestamp = Date.parse(message.createdAt);
   const rawMetadata = isRecord(message.metadata) ? (message.metadata as Record<string, unknown>) : null;
@@ -970,6 +992,9 @@ export function mapControllerMessageToChat(message: ControllerConversationMessag
   );
   const commitRange = extractWorkspaceCommitRangeFromMetadata(metadata);
   const unsavedReason = extractUnsavedReasonFromMetadata(metadata);
+  const saveFooter = message.role === "assistant" && unsavedReason === "save_failed"
+    ? failedSaveFooter(message.content, metadata, files)
+    : null;
   const promptMetadata = resolvePromptMetadataRecord(metadata);
   const displayContent =
     message.role === "user"
@@ -983,8 +1008,10 @@ export function mapControllerMessageToChat(message: ControllerConversationMessag
   return {
     id: message.id,
     role: message.role,
+    ...(message.promptId ? { promptId: message.promptId } : {}),
     authorId: message.createdBy ?? null,
-    content: displayContent,
+    content: saveFooter ? displayContent.slice(0, -saveFooter.length).trimEnd() : displayContent,
+    ...(saveFooter ? { saveFooter } : {}),
     timestamp: Number.isFinite(timestamp) ? timestamp : Date.now(),
     files: files.length > 0 ? files : null,
     commitRange,

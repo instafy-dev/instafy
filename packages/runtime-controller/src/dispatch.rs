@@ -2813,11 +2813,13 @@ pub(crate) async fn process_dispatch_prompt_timed(
         &prompt_segments,
         may_take_turns,
     );
-    // Whether the agents take turns: each turn after the first waits for the
-    // one before it (crate::message_turns).
+    // Sharing a writable space serializes turns regardless of success.
+    // "Then" also orders read-only work and needs the earlier results.
     let takes_turns = write_scope_plan
         .values()
         .any(AgentWriteScopeAssignment::takes_turns);
+    let needs_results =
+        |target: &AgentTarget| may_take_turns && follows_on_earlier(&follow_on, &target.handle);
     // A Claude Code agent's turn can be held to the whole space or to none of
     // it: it runs read-only under a read-only scope (11.12), and takes its
     // turn with the whole space when a message's agents take turns (11.22).
@@ -2871,15 +2873,20 @@ pub(crate) async fn process_dispatch_prompt_timed(
             .filter_map(|turn| turn.run_id)
             .map(|busy_run_id| (busy_run_id, target.handle.as_str()))
             .collect();
-        if takes_turns {
+        let requires_success = needs_results(target) && !earlier_turn_runs.is_empty();
+        if takes_turns || requires_success {
             waited_for.extend(crate::message_turns::waited_for(
                 &earlier_turn_runs,
-                target.claude_code && !follows_on_earlier(&follow_on, &target.handle),
+                target.claude_code && !requires_success,
             ));
-            earlier_turn_runs.push(((*run_id, target.handle.as_str()), target.claude_code));
         }
+        earlier_turn_runs.push(((*run_id, target.handle.as_str()), target.claude_code));
         if !waited_for.is_empty() {
-            crate::message_turns::stamp_run(ensure_object(&mut run_request.metadata), &waited_for);
+            crate::message_turns::stamp_run(
+                ensure_object(&mut run_request.metadata),
+                &waited_for,
+                requires_success,
+            );
         }
         if target.claude_code {
             crate::claude_code_lane::stamp(
@@ -3847,13 +3854,14 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 .flatten()
                 .map(|turn| turn.job_id)
                 .collect();
-            if takes_turns {
+            let requires_success = needs_results(target);
+            if takes_turns || requires_success {
                 waited_for.extend(crate::message_turns::waited_for(
                     &earlier_turn_jobs,
-                    target.claude_code && !follows_on_earlier(&follow_on, &target.handle),
+                    target.claude_code && !requires_success,
                 ));
-                earlier_turn_jobs.push((job_uuid, target.claude_code));
             }
+            earlier_turn_jobs.push((job_uuid, target.claude_code));
             if !waited_for.is_empty() {
                 crate::message_turns::wait_for(&transaction, &project.id, &job_uuid, &waited_for)
                     .await?;

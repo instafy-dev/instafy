@@ -44,6 +44,7 @@ import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
 import { agentJobThreadAcknowledgementIds, shouldRenderLocalCapabilityStatusAsTimeline } from "./chatMessagePresentation";
 import {
   RunFailureMessageBody,
+  SaveReportDetails,
   takeFoldedRetryFocus,
   useRunFailureAutoRetryActive,
   useTurnEngineSpeakerLine,
@@ -1114,6 +1115,7 @@ export function AgentJobThreadPreviewLayout({
                 messageTimestamp={latestFilesMessageTimestamp ?? null}
                 madeSite={madeSite}
               />
+              {finalSummaryMessage?.saveFooter ? <SaveReportDetails message={finalSummaryMessage} /> : null}
             </div>
           </div>
         ) : isCompleted && activity.stopped && activity.savingSince !== undefined ? (

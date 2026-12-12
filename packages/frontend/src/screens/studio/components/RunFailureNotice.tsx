@@ -15,9 +15,11 @@ import { Check, NavArrowDown, NavArrowRight } from "iconoir-react";
 import { Button } from "../../../components/Button";
 import {
   hasFailedRunMetadata,
+  messageAgentHandle,
   nextSignInForViewer,
   readControllerStampedTurnEngine,
   RUN_FAILURE_NO_CREDITS_TEXT,
+  runFailureRecovery,
   runFailureSentenceForViewer,
   runtimeEntryOfTurn,
   type RunFailurePresentation,
@@ -39,6 +41,9 @@ export type RunFailureRetryContextValue = {
   /** Message id of the failure whose resend is currently in flight, if any. */
   pendingRetryKey: string | null;
   requestRetry: (failureMessage: ChatMessage) => void | Promise<void>;
+  /** A retry needs an unambiguous original prompt for just the failed agent. */
+  canRetryPrompt?: (failureMessage: ChatMessage) => boolean;
+  onStartNewMessage?: (agentHandle: string | null) => void;
   /**
    * Message id of the failure that is currently being re-dispatched
    * automatically, if any. When it matches a failure card, that card shows the
@@ -94,6 +99,18 @@ export function RunFailureRetryProvider({
 
 export function useRunFailureRetry(): RunFailureRetryContextValue | null {
   return useContext(RunFailureRetryContext);
+}
+
+/** A successful reply can carry a failed save's separate technical report. */
+export function SaveReportDetails({ message }: { message: ChatMessage }) {
+  const retry = useRunFailureRetry();
+  if (!message.saveFooter || !retry?.turnEngineOwnerOf?.(message)?.isViewer) return null;
+  return (
+    <details className="mt-1 text-xs text-slate-600 dark:text-slate-300" data-testid="chat-save-details">
+      <summary className="cursor-pointer py-1">Original save details</summary>
+      <p className="select-text [overflow-wrap:anywhere]">{message.saveFooter}</p>
+    </details>
+  );
 }
 
 /** The run's AI access ("managed" or "byoc") its final message names. */
@@ -325,23 +342,16 @@ export function RunFailureMessageBody({
   const detailsId = useId();
   const retryContext = useRunFailureRetry();
   const runtimeStatuses = useOptionalRuntimeState()?.runtimeStatuses ?? null;
-  // A failed turn of a turn engine (docs/Local-Engine-Turns.md 5.5): the
-  // person whose turn it was reads its engine's sentence for the code, with
-  // what the runtime that ran it says; everyone else reads only that it
-  // couldn't finish on that person's computer, also when the chat cannot tell
-  // whose turn it was. Try again sends it again as for any failure: to the
-  // same agent, so to that engine again (11.14).
-  const turnEngine = presentation.turnEngine ?? null;
+  // Without a known sender, show the same limited view as a teammate.
   const nextSignInStamp = presentation.nextSignIn ?? null;
-  const turnOwner = turnEngine || nextSignInStamp ? retryContext?.turnEngineOwnerOf?.(message) ?? null : null;
-  const turnEngineOwner = turnEngine ? turnOwner : null;
-  const turnEngineSender = turnEngineOwner?.isViewer === true;
+  const turnOwner = retryContext?.turnEngineOwnerOf?.(message) ?? null;
+  const sender = turnOwner?.isViewer === true;
   // A turn that stopped at its sign-in's plan's limit, while the agent's next
   // turns use another of its owner's sign-ins (docs/Local-Engine-Turns.md
   // 11.20): its owner reads which, by their own names for them, and may send
   // it again, since a resend goes there. Nobody else reads either name.
   const signIns = useViewerSignIns(
-    nextSignInStamp && turnOwner?.isViewer !== false
+    nextSignInStamp && sender
       ? viewerSignInsScopeFor([nextSignInStamp.stopped, nextSignInStamp.next], { count: false })
       : "off",
   );
@@ -349,7 +359,8 @@ export function RunFailureMessageBody({
   const friendlyText =
     nextSignIn?.sentence ??
     runFailureSentenceForViewer(presentation, {
-      owner: turnEngineOwner,
+      owner: turnOwner,
+      managed: readAiAccessMode(message) === "managed",
       runtime: runtimeEntryOfTurn(message, runtimeStatuses),
     });
   const retryPending = retryContext !== null && retryContext.pendingRetryKey === message.id;
@@ -377,28 +388,31 @@ export function RunFailureMessageBody({
   // nothing to do; on their own account they can switch to another AI
   // connection.
   const usageLimit = presentation.kind === "provider_usage_limit";
-  const resendWaitsForReset = usageLimit && nextSignIn === null;
+  const resendWaitsForReset = (usageLimit || presentation.planLimit) && nextSignIn === null;
   // The person's own AI connection can fix it in AI settings: a spent usage
   // window, or a sign-in or account the AI refused (presentation.manageAi).
   const offersManageAi =
     (usageLimit && readAiAccessMode(message) === "byoc") || presentation.manageAi === true;
-  const onConnectAi = retryContext?.onConnectAi;
+  const onConnectAi = sender ? retryContext?.onConnectAi : undefined;
   const cancelAutoRetry = retryContext?.cancelAutoRetry;
   // While Instafy tries the turn again by itself it is one quiet line, with no
   // failure sentence and no actions; a countdown keeps its Cancel. A pressed
   // "Try again" keeps its pending spinner until the request settles, then
   // reads "Retried".
   const quiet = autoRetrying || scheduledAutoRetry !== null;
-  // Details opens what the sentence above it leaves out: the raw text, unless
-  // it is that same sentence, and the turn's steps. A turn engine's failure
-  // keeps its raw text for its person: it is about their own sign-in, plan or
-  // computer, and everyone else reads only that it couldn't finish (5.5).
+  // A failure's steps can also contain account details and raw diagnostics.
   const detailsText =
-    (turnEngine && !turnEngineSender) || sameSentence(presentation.rawText, friendlyText)
+    !sender || sameSentence(presentation.rawText, friendlyText)
       ? null
       : presentation.rawText;
-  const hasDetails = Boolean(detailsText?.trim()) || Boolean(steps);
-  const showManualControls = retryContext !== null && !quiet && !needsAi && !resendWaitsForReset;
+  const hasDetails = sender && (Boolean(detailsText?.trim()) || Boolean(steps));
+  const handle = messageAgentHandle(message);
+  const recovery = runFailureRecovery(presentation, message);
+  const canRetry = recovery === "retry" && !resendWaitsForReset && sender &&
+    (retryContext?.canRetryPrompt?.(message) ?? true);
+  const showManualControls = !quiet && sender && (canRetry || retryPending || superseded);
+  const startNewMessage = !quiet && sender && !superseded && !retryPending && !canRetry &&
+      !resendWaitsForReset && recovery !== "wait" ? retryContext?.onStartNewMessage : undefined;
   const showRetry = showManualControls && (retryPending || (!superseded && !withdrawn));
   const showRetried = showManualControls && superseded && !retryPending;
 
@@ -539,7 +553,7 @@ export function RunFailureMessageBody({
       ) : (
         <div className="min-w-0 space-y-1.5">
           <p className="whitespace-pre-wrap break-words text-sm">{friendlyText}</p>
-          {presentation.usedNoCredits ? (
+          {sender && presentation.usedNoCredits ? (
             <p data-testid="run-failure-no-credits" className="text-xs text-slate-500 dark:text-slate-400">
               {RUN_FAILURE_NO_CREDITS_TEXT}
             </p>
@@ -567,6 +581,17 @@ export function RunFailureMessageBody({
                 Manage AI
               </Button>
             ) : null}
+            {startNewMessage ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                radius="xl"
+                data-testid="run-failure-new-message"
+                onPress={() => startNewMessage(handle || null)}
+              >
+                Start a new message
+              </Button>
+            ) : null}
             {showRetry ? (
               <Button
                 ref={retryButtonRef}
@@ -578,7 +603,7 @@ export function RunFailureMessageBody({
                 isPending={retryPending}
                 isDisabled={otherRetryInFlight}
               >
-                Try again
+                {handle ? `Retry @${handle}` : "Try again"}
               </Button>
             ) : null}
             {showRetried ? (
@@ -622,7 +647,7 @@ export function RunFailureMessageBody({
               {detailsText ? (
                 <div
                   data-testid="run-failure-details"
-                  className="whitespace-pre-wrap break-words text-xs text-slate-500 dark:text-slate-400"
+                  className="whitespace-pre-wrap break-words text-xs text-slate-600 dark:text-slate-300"
                 >
                   {detailsText}
                 </div>

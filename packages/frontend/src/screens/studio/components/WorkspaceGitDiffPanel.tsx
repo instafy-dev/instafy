@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import type { ChatReviewChange } from "../../../workspace/gitReviewTypes";
 import { GitBranch, NavArrowDown, Refresh } from "iconoir-react";
 import { Badge } from "../../../components/Badge";
 import { Button, IconButton } from "../../../components/Button";
@@ -163,6 +164,7 @@ function getSplitDiffCellClass(kind: SplitDiffCell["kind"] | "empty"): string {
 
 export interface WorkspaceGitDiffPanelProps {
   path: string | null;
+  chatChange?: ChatReviewChange;
   projectId: string | null;
   commit?: string | null;
   // With base set, the origin diffs base→commit (or base→worktree) tree-to-tree:
@@ -204,8 +206,9 @@ export interface WorkspaceGitDiffPanelProps {
 export function WorkspaceGitDiffPanel({
   path,
   projectId,
-  commit = null,
-  base = null,
+  chatChange,
+  commit: reviewCommit = null,
+  base: reviewBase = null,
   gitRef = null,
   routing,
   originId = null,
@@ -229,11 +232,14 @@ export function WorkspaceGitDiffPanel({
   onToggleCollapsed = null,
   diffOverride = null,
 }: WorkspaceGitDiffPanelProps) {
+  const commit = chatChange?.state === "saved" ? chatChange.head : reviewCommit;
+  const base = chatChange?.state === "saved" ? chatChange.base : reviewBase;
   const [diff, setDiff] = useState("");
   const [diffError, setDiffError] = useState<string | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffTruncated, setDiffTruncated] = useState(false);
   const [diffHeaderDetailsOpen, setDiffHeaderDetailsOpen] = useState(false);
+  const requestId = useRef(0);
 
   const normalizedPath = useMemo(() => normalizePath(path), [path]);
   const previewMode = diffOverride?.previewMode ?? "diff";
@@ -243,6 +249,7 @@ export function WorkspaceGitDiffPanel({
       if (!projectId || !normalizedPath) {
         return;
       }
+      const request = ++requestId.current;
 
       if (!options?.silent) {
         setDiffLoading(true);
@@ -257,11 +264,12 @@ export function WorkspaceGitDiffPanel({
           commit,
           base,
           ...(routing === "default" ? { routing, originId, ref: gitRef } : {}),
-        });
+        }).catch(() => null);
 
+        if (request !== requestId.current) return;
         if (!result) {
           setDiff("");
-          setDiffError("Unable to load diff.");
+          setDiffError("Instafy couldn't load the preview. Check the space's connection and try again.");
           setDiffTruncated(false);
           return;
         }
@@ -281,7 +289,7 @@ export function WorkspaceGitDiffPanel({
         setDiffError(result.error ?? null);
         setDiffTruncated(result.truncated === true);
       } finally {
-        setDiffLoading(false);
+        if (request === requestId.current) setDiffLoading(false);
       }
     },
     [base, commit, gitRef, normalizedPath, originId, projectId, routing, runtimeId],
@@ -303,6 +311,7 @@ export function WorkspaceGitDiffPanel({
       return;
     }
     void refresh({ silent: false });
+    return () => { requestId.current += 1; };
   }, [diffOverride, normalizedPath, refresh]);
 
   useEffect(() => {
@@ -429,7 +438,36 @@ export function WorkspaceGitDiffPanel({
             <span>Preparing diff…</span>
           </div>
         ) : diffError ? (
-          <InlineNotice tone="danger" density="comfortable" role="alert">
+          <InlineNotice
+            tone="warning"
+            density="comfortable"
+            role="alert"
+            title={chatChange?.state === "saved"
+              ? "This change was saved."
+              : chatChange?.state === "unsaved" ? "This change wasn’t saved." : undefined}
+            actions={!diffOverride ? (
+              <>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid={`${testIdPrefix}-retry-preview`}
+                  onPress={() => void refresh()}
+                >
+                  Retry preview
+                </Button>
+                {!showOpenFileButton && onOpenFile ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    data-testid={`${testIdPrefix}-open-file`}
+                    onPress={() => onOpenFile(normalizedPath)}
+                  >
+                    Open file
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
+          >
             {diffError}
           </InlineNotice>
         ) : diff.trim().length === 0 ? (

@@ -306,7 +306,7 @@ describe("chatTranscriptCopy", () => {
       /^Your Claude plan's usage limit was reached, so this turn stopped\. Send your message again after it resets at .+\.$/,
     );
     expect(resolveCopyableMessageContent(failure("not_signed_in", "Error: authentication_failed (status 401)"), sender)).toBe(
-      "Claude Code isn't signed in on this computer. Open a terminal, run claude and sign in, then send your message again. " +
+      "Claude Code isn't signed in on the computer running this space. Open a terminal there, run claude and sign in, then send your message again. " +
         "If you're signed in, this newer Claude Code may no longer let other apps use your sign-in.",
     );
   });

@@ -1276,7 +1276,8 @@ describe("ConversationMessageRows", () => {
     expect(container.querySelector('[data-testid="run-failure-body"] p')?.textContent).toBe(
       "Instafy AI isn't answering right now.",
     );
-    expect(container.querySelector('[data-testid="run-failure-details-toggle"]')).not.toBeNull();
+    // A read-only view with no known owner keeps diagnostics private.
+    expect(container.querySelector('[data-testid="run-failure-details-toggle"]')).toBeNull();
     expect(container.querySelector('[data-testid="chat-message-proxy-error-guidance"]')).toBeNull();
     expect(container.textContent).not.toContain("Upstream credentials");
   });
@@ -2520,7 +2521,7 @@ describe("ConversationMessageRows", () => {
 
     await act(async () => {
       root.render(
-        <RunFailureRetryProvider value={{ pendingRetryKey: null, requestRetry, autoRetryingKey: null }}>
+        <RunFailureRetryProvider value={{ pendingRetryKey: null, requestRetry, autoRetryingKey: null, turnEngineOwnerOf: () => ({ isViewer: true, name: null }) }}>
           <ConversationMessageRows
             messages={[promptMessage, failureMessage]}
             currentUserId="user-1"

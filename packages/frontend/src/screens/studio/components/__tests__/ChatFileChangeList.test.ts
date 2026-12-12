@@ -692,7 +692,7 @@ describe("ChatFileChangeList", () => {
     expect(state).not.toBeNull();
     // Visible label is the short state; the glyph is decorative.
     expect(state?.querySelector('[aria-hidden="true"]')).not.toBeNull();
-    expect(state?.querySelector("span:not(.sr-only)")?.textContent).toBe("Not saved");
+    expect(state?.querySelector("span:not(.sr-only)")?.textContent).toBe("Not saved this turn");
 
     // It sits in the chip row, after the file chip and before the actions.
     const row = state?.parentElement;
@@ -710,7 +710,7 @@ describe("ChatFileChangeList", () => {
     // assistive tech (described-by on the Review action). It no longer
     // points at a manual Save version, which never sees the agent's work.
     const explanation =
-      "These changes weren't saved to the space yet. The agent saves them at its next turn, and anything left over is kept as unsaved work.";
+      "This turn couldn't save these changes to the space. They're kept as unsaved work.";
     expect(state?.getAttribute("title")).toBe(explanation);
     const review = container.querySelector<HTMLButtonElement>('[data-testid="chat-file-change-review"]');
     const describedBy = review?.getAttribute("aria-describedby") ?? "";
@@ -811,7 +811,7 @@ describe("ChatFileChangeList", () => {
     expect(
       container.querySelector('[data-testid="chat-file-change-unsaved"]')?.getAttribute("title"),
     ).toBe(
-      "These changes weren't saved to the space yet. The agent saves them at its next turn, and anything left over is kept under History, in Unsaved work.",
+      "This turn couldn't save these changes to the space. They're kept under History, in Unsaved work.",
     );
   });
 

@@ -8,6 +8,7 @@ const {
   fetchWorkspaceGitDiff,
   fetchWorkspaceGitHistoryReview,
   fetchWorkspaceGitStatus,
+  syncToRemote,
   revertWorkspaceGitPaths,
   revertWorkspaceGitCommit,
   recordChangeUndone,
@@ -17,6 +18,7 @@ const {
   fetchWorkspaceGitDiff: vi.fn(),
   fetchWorkspaceGitHistoryReview: vi.fn(),
   fetchWorkspaceGitStatus: vi.fn(),
+  syncToRemote: vi.fn(),
   revertWorkspaceGitPaths: vi.fn(),
   revertWorkspaceGitCommit: vi.fn(),
   recordChangeUndone: vi.fn(),
@@ -24,6 +26,8 @@ const {
   runtimeState: {
     runtimeStatuses: [] as Array<{
       runtimeId: string;
+      displayName?: string;
+      health?: string;
       isPrivateSelfHosted?: boolean;
       origin?: { originId: string; status: string; protocols: string[] };
     }>,
@@ -38,6 +42,7 @@ vi.mock("../../../../sdk/instafy", () => ({
         fetchDiff: fetchWorkspaceGitDiff,
         fetchHistoryReview: fetchWorkspaceGitHistoryReview,
         fetchStatus: fetchWorkspaceGitStatus,
+        syncToRemote,
         revertPaths: revertWorkspaceGitPaths,
         revertCommit: revertWorkspaceGitCommit,
       },
@@ -117,6 +122,7 @@ describe("Undo of a change a Stop left unsaved", () => {
       fetchWorkspaceGitDiff,
       fetchWorkspaceGitHistoryReview,
       fetchWorkspaceGitStatus,
+      syncToRemote,
       revertWorkspaceGitPaths,
       revertWorkspaceGitCommit,
       recordChangeUndone,
@@ -164,10 +170,11 @@ describe("Undo of a change a Stop left unsaved", () => {
   async function renderCard(
     chat: ChatMessage[] = [STOPPED],
     card: { files?: ChatMessageFileChange[]; unsavedReason?: ChatMessage["unsavedReason"] } = {},
+    owner: { isViewer: boolean; name: string | null } | null = { isViewer: true, name: null },
   ) {
     await act(async () => {
       root.render(
-        <ChatLaterChangesContext.Provider value={conversationLaterChanges(chat)}>
+        <ChatLaterChangesContext.Provider value={conversationLaterChanges(chat, () => owner)}>
           <ChatFileChangeList
             files={card.files ?? STOPPED.files ?? []}
             projectId="p1"
@@ -267,6 +274,74 @@ describe("Undo of a change a Stop left unsaved", () => {
     expect(note()).toBe(
       "Stopped before these changes were saved. They're kept under History, in Unsaved work. If this turn ran on a person's own computer, they're in the space's folder there.",
     );
+  });
+
+  const failedSave = {
+    ...STOPPED, files: [fileChange(APP)], unsavedReason: "save_failed" as const,
+    metadata: { jobId: "job-failed", leaseMetrics: { leasedByRuntimeId: "runtime-2" } },
+  };
+  const retrySave = () => container.querySelector<HTMLButtonElement>('[data-testid="chat-file-change-retry-save"]');
+  const saveMachine = {
+    runtimeId: "runtime-2", displayName: "Studio Mac", health: "online",
+    origin: { originId: "studio-mac-origin", status: "online", protocols: ["http"] },
+  };
+
+  it("never directs a teammate to reconnect or save from another person's computer", async () => {
+    await renderCard([failedSave], failedSave, { isViewer: false, name: "Ada" });
+    expect(container.textContent).toContain("Ada can retry saving");
+    expect(container.textContent).not.toContain("Reconnect");
+    runtimeState.runtimeStatuses.push(saveMachine);
+    for (const owner of [null, { isViewer: false, name: null }]) {
+      await renderCard([failedSave], failedSave, owner);
+      expect(container.textContent).not.toContain("Studio Mac");
+      expect(retrySave()).toBeNull();
+    }
+    expect(syncToRemote).not.toHaveBeenCalled();
+  });
+
+  it("asks before saving current paths on the original machine, then reviews the confirmed version", async () => {
+    runtimeState.runtimeStatuses.push(saveMachine);
+    syncToRemote.mockResolvedValue({ ok: true, committed: true, rev: "aaabbbb", baseRev: "cccdddd" });
+    await renderCard([failedSave], failedSave);
+    expect(container.textContent).toContain("Studio Mac");
+    await act(async () => retrySave()?.click());
+    await settle();
+    expect(syncToRemote).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(APP);
+    const confirm = document.querySelector<HTMLButtonElement>('[data-testid="chat-file-change-retry-save-dialog-confirm"]');
+    await act(async () => confirm?.click());
+    await settle();
+    expect(syncToRemote).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      projectId: "p1", paths: [APP], runtimeId: "runtime-2", originId: "studio-mac-origin", routing: "default",
+    }));
+    expect(retrySave()).toBeNull();
+    expect(container.textContent).toContain("Saved as a new version.");
+    const opened = vi.fn();
+    window.addEventListener("instafy:open-git-review", opened, { once: true });
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="chat-file-change-review"]')?.click());
+    expect(opened.mock.calls[0]?.[0].detail.review.entries).toEqual([
+      expect.objectContaining({ path: APP, change: { state: "saved", base: "cccdddd", head: "aaabbbb" } }),
+    ]);
+  });
+
+  it("never redirects an offline save to the selected machine or marks a partial response saved", async () => {
+    runtimeState.runtimeStatuses.push({ ...saveMachine, health: "offline" });
+    await renderCard([failedSave], failedSave);
+    expect(container.textContent).toContain("Reconnect Studio Mac");
+    expect(retrySave()).toBeNull();
+    runtimeState.runtimeStatuses = [saveMachine];
+    syncToRemote.mockResolvedValue({
+      ok: true, committed: true, rev: "aaabbbb", baseRev: "cccdddd",
+      report: { rejectedPaths: [], conflictedPaths: [APP], gitSyncStatus: "partial" },
+    });
+    await renderCard([failedSave], failedSave);
+    await act(async () => retrySave()?.click());
+    await settle();
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="chat-file-change-retry-save-dialog-confirm"]')?.click());
+    await settle();
+    expect(syncToRemote).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Not saved");
+    expect(retrySave()).not.toBeNull();
   });
 
   // A turn still running in this chat (whose files are on no row yet), a turn

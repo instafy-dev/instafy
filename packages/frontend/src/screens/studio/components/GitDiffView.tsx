@@ -48,6 +48,9 @@ export function GitDiffView({
       runtimeId={effectiveRuntimeId ?? null}
       base={commitRange?.base ?? null}
       commit={commitRange?.head ?? null}
+      chatChange={commitRange?.source === "git" && (!commitRange.savedPaths || commitRange.savedPaths.includes(path))
+        ? { state: "saved", base: commitRange.base, head: commitRange.head }
+        : undefined}
       onOpenFile={handleOpenFile}
       dataTestId="git-diff-view"
     />

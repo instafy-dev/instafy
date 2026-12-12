@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mapControllerMessageToChat } from "../../../../conversations/conversationMessageUtils";
 import { AssistantMessageEntry } from "../ChatMessageEntries";
+import { RunFailureRetryProvider } from "../RunFailureNotice";
 
 // The assistant bubble mounts the real file-change rail. Its runtime, status
 // and tab dependencies are stubbed; nothing here may hit the network.
@@ -63,7 +64,8 @@ vi.mock("../../../../status/useStatus", () => ({
 // git sync outcome the runtime recorded for its save.
 function assistantTurn(
   gitSyncStatus: "synced" | "failed" | "disabled" | "partial",
-  report: { conflictedPaths?: string[]; rejectedPaths?: Array<Record<string, unknown>> } = {},
+  report: { conflictedPaths?: string[]; rejectedPaths?: Array<Record<string, unknown>>; recoveryRef?: string } = {},
+  content = "Saved your bookkeeping profile.",
 ) {
   return mapControllerMessageToChat({
     id: "14141414-1414-1414-1414-141414141414",
@@ -74,8 +76,10 @@ function assistantTurn(
     promptId: null,
     runId: null,
     role: "assistant",
-    content: "Saved your bookkeeping profile.",
+    content,
     metadata: {
+      source: "agent",
+      outcome: "succeeded",
       artifacts: [
         {
           kind: "apply/files",
@@ -88,7 +92,8 @@ function assistantTurn(
             gitSyncStatus,
             gitSyncAttempted: gitSyncStatus !== "disabled",
             gitSyncError: gitSyncStatus === "failed" ? "git remote is not configured for this project" : null,
-            paths: [],
+            paths: ["bookkeeping/profile.json"],
+            recoveryRef: report.recoveryRef,
             conflictedPaths: report.conflictedPaths ?? [],
             rejectedPaths: report.rejectedPaths ?? [],
           },
@@ -129,7 +134,39 @@ describe("assistant file changes and their save state", () => {
     expect(bubble?.querySelector('[data-testid="chat-file-change-file-chip"]')?.textContent).toBe("profile.json");
     const state = bubble?.querySelector<HTMLElement>('[data-testid="chat-file-change-unsaved"]');
     expect(state?.textContent).toContain("Not saved");
-    expect(state?.getAttribute("title")).toContain("The agent saves them at its next turn");
+    expect(state?.getAttribute("title")).toContain("This turn couldn't save these changes");
+  });
+
+  it("moves only a matching save footer to the sender's details and keeps the reply clean for handoffs", async () => {
+    const recoveryRef = "refs/instafy/local-recovery/123-unpublished-abc";
+    const footer = `Not saved: bookkeeping/profile.json (kept at ${recoveryRef}).`;
+    const content = `I updated the profile.\n\n${footer}`;
+    const message = assistantTurn("failed", { recoveryRef }, content);
+    expect(message.content).toBe("I updated the profile.");
+    expect(assistantTurn("failed", {}, content).content).toBe(content);
+    expect(assistantTurn("synced", { recoveryRef }, content).content).toBe(content);
+    const ordinary = content + "\n\nThis is a sample from the documentation.";
+    expect(assistantTurn("failed", { recoveryRef }, ordinary).content).toBe(ordinary);
+    for (const isViewer of [true, false]) {
+      await act(async () => {
+        root.render(
+          <RunFailureRetryProvider value={{
+            pendingRetryKey: null, requestRetry: vi.fn(), autoRetryingKey: null,
+            turnEngineOwnerOf: () => ({ isViewer, name: "Ada" }),
+          }}>
+            <AssistantMessageEntry message={message} conversationMessages={[message]} />
+          </RunFailureRetryProvider>,
+        );
+      });
+      expect(container.textContent).toContain("Not saved this turn");
+      const details = container.querySelector<HTMLDetailsElement>('[data-testid="chat-save-details"]');
+      if (isViewer) {
+        expect(details?.open).toBe(false);
+        expect(details?.textContent).toContain(footer);
+      } else {
+        expect(container.textContent).not.toContain(recoveryRef);
+      }
+    }
   });
 
   it("marks them Not saved when saving was off for the run, without naming a cause or promising a later save", async () => {

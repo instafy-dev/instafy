@@ -3,15 +3,27 @@ import { Text } from "../../components/Text";
 import type { FrontendTurnEngineAgentAiNoteProps } from "../frontendFeatureModule";
 import { CLAUDE_CODE_COPY } from "./claudeCodeCopy";
 import { claudeCodeDesktopHostAvailable, readClaudeCodeDesktopStatus } from "./claudeCodeDesktop";
+import { claudeCodeRuntimeLogin } from "./claudeCodeTurnPresentation";
 
-/**
- * Under Claude Code in the agent editor (docs/Local-Engine-Turns.md 11.3,
- * 11.14): in Instafy Desktop, on a computer where Claude Code can run but
- * isn't set up, where to set it up, Your AI's "Claude Code on this computer".
- * An agent can use Claude Code before any computer is set up; its turns wait
- * until one is. Anywhere else it says nothing.
- */
-export function ClaudeCodeAgentAiNote({ resolveControllerUrl }: FrontendTurnEngineAgentAiNoteProps) {
+const COPY = CLAUDE_CODE_COPY.agentAi;
+
+/** Only an attestation for this viewer's selected login can name a computer. */
+function signInComputer({ runtimeStatus, signInId }: FrontendTurnEngineAgentAiNoteProps): string | null {
+  if (!runtimeStatus?.claudeCodeLane || !signInId) return null;
+  let computer: string | null = null;
+  for (const entry of runtimeStatus.runtimes) {
+    if (entry.health === "offline") continue;
+    const login = claudeCodeRuntimeLogin(entry.claudeCode, signInId);
+    if (!login?.ready) continue;
+    if (login.signedIn !== false) return null;
+    computer ??= entry.displayName?.trim() || COPY.yourComputer;
+  }
+  return computer;
+}
+
+/** An agent can be saved before any computer is set up. Its turns wait until one is. */
+export function ClaudeCodeAgentAiNote(props: FrontendTurnEngineAgentAiNoteProps) {
+  const { resolveControllerUrl, runtimeStatus, signInId } = props;
   const [notSetUpHere, setNotSetUpHere] = useState(false);
   const resolveControllerUrlRef = useRef(resolveControllerUrl);
   resolveControllerUrlRef.current = resolveControllerUrl;
@@ -33,12 +45,28 @@ export function ClaudeCodeAgentAiNote({ resolveControllerUrl }: FrontendTurnEngi
     };
   }, []);
 
-  if (!notSetUpHere) {
-    return null;
-  }
+  const signInOn = signInComputer(props);
+  const noLogins = runtimeStatus?.claudeCodeLane && signInId === null;
+  const message = signInOn
+    ? COPY.signInOn(signInOn)
+    : notSetUpHere
+      ? COPY.setUpHere
+      : noLogins ? COPY.noLogins : null;
+  if (!message) return null;
+
   return (
-    <Text as="p" variant="caption" tone="muted" data-testid="agent-profile-claude-code-set-up">
-      {CLAUDE_CODE_COPY.agentAi.setUpHere}
-    </Text>
+    <div className="space-y-1">
+      <Text as="p" variant="caption" tone="secondary" data-testid="agent-profile-claude-code-set-up">
+        {message}
+      </Text>
+      {signInOn || noLogins ? (
+        <details className="space-y-1">
+          <summary className="w-fit cursor-pointer rounded-lg py-1 text-xs font-medium">{COPY.showSetup}</summary>
+          <Text as="p" variant="caption" tone="muted">
+            {signInOn ? COPY.signInSteps : COPY.setupSteps}
+          </Text>
+        </details>
+      ) : null}
+    </div>
   );
 }

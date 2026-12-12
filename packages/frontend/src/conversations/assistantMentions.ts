@@ -33,8 +33,14 @@ export function startsWithAssistantMention(input: string): boolean {
 }
 
 export function extractAtMentionHandles(input: string, allowedHandles?: Iterable<string> | null): string[] {
+  return Array.from(new Set(routedAgentMentions(input, allowedHandles).map(({ handle }) => handle)));
+}
+
+/** Keep the positions (and repetitions) of exactly the names that select recipients. */
+export function routedAgentMentions(input: string, allowedHandles?: Iterable<string> | null) {
+  const mentions: Array<{ handle: string; index: number; end: number }> = [];
   if (!input) {
-    return [];
+    return mentions;
   }
   let allowed: Set<string> | null = null;
   if (allowedHandles != null) {
@@ -46,7 +52,6 @@ export function extractAtMentionHandles(input: string, allowedHandles?: Iterable
       }
     }
   }
-  const handles = new Set<string>();
   for (const match of input.matchAll(AT_MENTION_PATTERN)) {
     if (!shouldRouteAtMention(input, match.index ?? 0)) {
       continue;
@@ -59,9 +64,10 @@ export function extractAtMentionHandles(input: string, allowedHandles?: Iterable
     if (allowed && !allowed.has(normalized)) {
       continue;
     }
-    handles.add(normalized);
+    const index = match.index ?? 0;
+    mentions.push({ handle: normalized, index, end: index + match[0].length });
   }
-  return Array.from(handles);
+  return mentions;
 }
 
 function isInsideBacktickSpan(input: string, index: number): boolean {

@@ -859,9 +859,8 @@ export function describeUnsavedChanges(reason: ChatMessageUnsavedReason, placeme
     // kept as unsaved work.
     return placement.saveVersionInChanges ? LEGACY_SAVE_DID_NOT_RUN_MESSAGE : SAVE_DID_NOT_RUN_MESSAGE;
   }
-  // The space took the files and only publishing them failed: every turn's
-  // refresh publishes what a save left behind.
-  return `These changes weren't saved to the space yet. The agent saves them at its next turn, and anything left over is ${keptAs(placement)}.`;
+  // A later publish can still fail, or there might never be another turn.
+  return `This turn couldn't save these changes to the space. They're ${leftIn(placement)}.`;
 }
 
 // A change a Stop left unsaved that a later turn's save took with its own:

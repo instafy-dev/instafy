@@ -87,6 +87,8 @@ pub(crate) async fn stop_conversation_jobs(
             &cancellation,
         )
         .await;
+        drop(connection);
+        crate::runtime::skip_failed_dependencies_in_chat(&state, conversation.id).await;
     }
     // Do not trigger a drain here; separately queued messages remain eligible
     // for normal queue recovery. Do not checkpoint canceled workers.

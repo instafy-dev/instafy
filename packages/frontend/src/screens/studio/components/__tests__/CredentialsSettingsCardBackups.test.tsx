@@ -250,6 +250,7 @@ describe("an agent's Backups in Your AI", () => {
     await renderAgents();
     await open("bots-edit-agent-1");
     expect(backups()).toBeNull();
+    expect(mocks.agentProfileProps?.credentialHint).toContain("add backups");
     await act_(() => mocks.agentProfileProps!.onBioChange!("Reviews pull requests."));
     await save();
     expect(mocks.updateAgent.mock.lastCall?.[1]).not.toHaveProperty("backupAis");

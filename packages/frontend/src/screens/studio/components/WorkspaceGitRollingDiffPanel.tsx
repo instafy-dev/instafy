@@ -3,6 +3,7 @@ import { Button } from "../../../components/Button";
 import { ContentHeader } from "../../../components/ContentHeader";
 import { Text } from "../../../components/Text";
 import { WorkspaceGitDiffPanel } from "./WorkspaceGitDiffPanel";
+import type { ChatReviewChange } from "../../../workspace/gitReviewTypes";
 import { DARK_DIVIDER_BORDER_CLASS, DARK_DIVIDER_DIVIDE_CLASS, DARK_PANEL_BG_CLASS } from "../../../theme/darkSurfaces";
 
 function sanitizeTestId(value: string): string {
@@ -14,6 +15,7 @@ const LOAD_MORE_BATCH = 12;
 
 export interface WorkspaceGitRollingDiffPanelProps {
   paths: string[];
+  chatChanges?: ReadonlyMap<string, ChatReviewChange>;
   projectId: string | null;
   commit?: string | null;
   base?: string | null;
@@ -43,6 +45,7 @@ export interface WorkspaceGitRollingDiffPanelProps {
 
 export function WorkspaceGitRollingDiffPanel({
   paths,
+  chatChanges,
   projectId,
   commit = null,
   base = null,
@@ -155,6 +158,7 @@ export function WorkspaceGitRollingDiffPanel({
                 <WorkspaceGitDiffPanel
                   frame="embedded"
                   path={path}
+                  chatChange={chatChanges?.get(path)}
                   commit={commit}
                   base={base}
                   gitRef={gitRef}

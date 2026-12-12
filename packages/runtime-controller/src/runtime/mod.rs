@@ -79,8 +79,9 @@ pub(crate) use stop::{
 pub(crate) use sweeps::{
     conversation_owes_final_lead, prune_expired_runtime_events,
     refund_managed_ai_reserve_for_expired_job, reset_hosted_runtime_credit_sweep_pool_pressure,
-    should_report_hosted_runtime_credit_sweep_error, sweep_hosted_runtime_credit_usage,
-    sweep_idle_activity, REQUESTED_RUNTIME_LAUNCH_TIMEOUT_SECONDS,
+    should_report_hosted_runtime_credit_sweep_error, skip_failed_dependencies_in_chat,
+    sweep_hosted_runtime_credit_usage, sweep_idle_activity,
+    REQUESTED_RUNTIME_LAUNCH_TIMEOUT_SECONDS,
 };
 pub(crate) use token::{
     ensure_bound_runtime_generation_matches, ensure_runtime_generation_matches,

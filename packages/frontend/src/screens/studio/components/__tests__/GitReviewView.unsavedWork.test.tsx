@@ -56,6 +56,7 @@ describe("GitReviewView: unsaved work and pinned saved versions", () => {
   let root: Root;
 
   beforeEach(() => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     Object.values(mocks).forEach((mock) => mock.mockReset());
     mocks.fetchDiff.mockResolvedValue({ supported: true, path: "src/a.ts", diff: "", error: null });
@@ -70,6 +71,7 @@ describe("GitReviewView: unsaved work and pinned saved versions", () => {
   });
 
   afterEach(async () => {
+    Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
     await act(async () => root.unmount());
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
@@ -108,6 +110,48 @@ describe("GitReviewView: unsaved work and pinned saved versions", () => {
     // No editor opens from unsaved work.
     expect(container.querySelector('[data-testid="git-review-diff-open-file"]')).toBeNull();
     expect(container.querySelector('button[aria-label^="Open "]')).toBeNull();
+  });
+
+  it.each(["focused", "all"] as const)("retries only the saved chat preview in %s mode, pinned to its original revision", async (initialMode) => {
+    const review: WorkspaceGitReviewSource = {
+      kind: "workingTree",
+      initialMode,
+      entries: [{ path: "src/a.ts", code: "", change: { state: "saved", base: BASE, head: REV } }],
+    };
+    mocks.fetchDiff.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      supported: true, diff: "@@ -1 +1 @@\n-old\n+restored preview", error: null,
+    });
+    await act(async () => root.render(<GitReviewView review={review} />));
+    await flush();
+    expect(container.textContent).toContain("src/a.ts");
+    expect(container.textContent).toContain("This change was saved.");
+    expect(container.querySelector('[data-testid$="-open-file"]')).not.toBeNull();
+    const retry = container.querySelector<HTMLButtonElement>('[data-testid$="-retry-preview"]');
+    expect(retry?.textContent).toBe("Retry preview");
+    await act(async () => retry?.click());
+    await flush();
+    expect(mocks.fetchDiff).toHaveBeenCalledTimes(2);
+    for (const [request] of mocks.fetchDiff.mock.calls) {
+      expect(request).toMatchObject({ path: "src/a.ts", commit: REV, base: BASE });
+    }
+    expect(mocks.fetchHistoryReview).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("restored preview");
+    expect(container.textContent).not.toContain("Retry preview");
+  });
+
+  it("does not claim a save for local-only edits or an unknown working tree", async () => {
+    mocks.fetchDiff.mockResolvedValue(null);
+    await act(async () => root.render(<GitReviewView review={{
+      kind: "workingTree", initialMode: "all",
+      entries: [
+        { path: "src/local.ts", code: "", change: { state: "unsaved" } },
+        { path: "src/unknown.ts", code: "" },
+      ],
+    }} />));
+    await flush();
+    expect(container.textContent).not.toContain("This change was saved");
+    expect(container.textContent?.match(/This change wasn’t saved/g)).toHaveLength(1);
+    expect(container.querySelectorAll('[data-testid$="-retry-preview"]')).toHaveLength(2);
   });
 
   it("reads a History saved version from the pinned default origin", async () => {

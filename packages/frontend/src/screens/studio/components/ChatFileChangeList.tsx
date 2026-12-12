@@ -3,6 +3,9 @@ import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useR
 import { Eye, NavArrowRight, OpenNewWindow, Undo, WarningTriangle } from "iconoir-react";
 import { Button, IconButton } from "../../../components/Button";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
+import { StudioConfirmDialog } from "../../../components/aria/StudioConfirmDialog";
+import { runtimeEntryIsReady } from "../../../runtime/utils/runtimeEntry";
+import type { ChatReviewChange } from "../../../workspace/gitReviewTypes";
 import { useStatus } from "../../../status/useStatus";
 import { controllerClient } from "../../../sdk/instafy";
 import { WORKSPACE_SAVE_LEASE_RETRY_DELAY_MS } from "../../../services/runtimeController/workspaceSave";
@@ -393,8 +396,8 @@ function buildSyntheticDiffPreview(
 export function ChatFileChangeList({
   files,
   projectId,
-  commitRange,
-  unsavedReason,
+  commitRange: turnRange,
+  unsavedReason: turnUnsavedReason,
   messageId,
   messageTimestamp,
   madeSite = false,
@@ -438,6 +441,17 @@ export function ChatFileChangeList({
   const { openPanelTab, requestUrlPush, openGitDiffTab } = useWorkspaceTabs();
   const { showStatus } = useStatus();
   const { effectiveRuntimeId, runtimeReady, runtimeStatuses } = useRuntime();
+  const [confirmSave, setConfirmSave] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const saveInFlight = useRef(false);
+  const [savedRetry, setSavedRetry] = useState<{
+    key: string;
+    range: ChatMessageCommitRange;
+  } | null>(null);
+  const changeKey = JSON.stringify([projectId, messageId, messageTimestamp, files.map((file) => file.workspacePath)]);
+  const savedRange = savedRetry?.key === changeKey ? savedRetry.range : null;
+  const commitRange = savedRange ?? turnRange;
+  const unsavedReason = savedRange ? null : turnUnsavedReason;
   const laterChanges = useChatLaterChanges();
   const projectAccess = useOptionalProjectAccess();
   // How the space keeps versions. Instances share one probe and cache, and
@@ -650,6 +664,58 @@ export function ChatFileChangeList({
         : describeUnsavedChanges(unsavedReason, { ...unsavedWorkPlacement, onOwnComputer })
       : null;
   const unsavedNoteId = `${cardIdBase}-unsaved`;
+
+  // Retry a failed publish only on the computer that ran the turn. Never
+  // target whichever machine happens to be selected now or sync all paths.
+  const saveFailed = unsavedReason === "save_failed" || unsavedReason === "save_not_started";
+  const saveOwner = saveFailed && messageId ? laterChanges?.saveOwner?.(messageId) : null;
+  const saveOriginId = runtimeFolderOriginId(runtimeStatuses, ranOn);
+  const saveComputer = ranOnMachine?.displayName?.trim() || "the computer that ran this turn";
+  const canRetrySave = saveOwner?.isViewer && projectWriteEnabled && projectId && pendingCount > 0 &&
+    !notSavedCount && pendingPaths.every((path) =>
+      isFolderRevertablePath(path) && !isExcludedFromSpaceHistoryPath(path) &&
+      !path.split("/").some((part) => !part || part === "." || part === "..")
+    );
+  const saveTarget = canRetrySave && saveOriginId && ranOn && runtimeEntryIsReady(ranOnMachine)
+    ? JSON.stringify([changeKey, ranOn, saveOriginId, pendingPaths]) : null;
+  const retrySave = async () => {
+    if (!projectId || !saveTarget || confirmSave !== saveTarget || saveInFlight.current) return;
+    saveInFlight.current = true;
+    setSaving(true);
+    setConfirmSave(null);
+    try {
+      const result = await controllerClient.workspace.git.syncToRemote({
+        projectId,
+        runtimeId: ranOn,
+        originId: saveOriginId,
+        routing: "default",
+        paths: pendingPaths,
+        message: "Save changes from chat",
+        leaseConflictRetryDelayMs: WORKSPACE_SAVE_LEASE_RETRY_DELAY_MS,
+      }).catch(() => null);
+      const report = result?.report;
+      const saved = result?.ok && !result.conflict && result.committed !== false &&
+        !report?.conflictedPaths.length && !report?.rejectedPaths.length && !report?.failure &&
+        (report?.gitSyncStatus === "published" || (!report?.gitSyncStatus && result.committed === true));
+      if (saved && result.rev && result.baseRev && result.rev !== result.baseRev) {
+        setSavedRetry({ key: changeKey, range: {
+          base: result.baseRev, head: result.rev, source: "git", savedPaths: pendingPaths,
+          originId: saveOriginId ?? undefined,
+        } });
+        showStatus("Saved as a new version.", "success", 3000);
+      } else {
+        showStatus(
+          result?.ok
+            ? "Couldn't confirm that all these changes were saved. Check the files in History."
+            : `Couldn't save from ${saveComputer}. Check its connection and try again.`,
+          "warning", 6000,
+        );
+      }
+    } finally {
+      saveInFlight.current = false;
+      setSaving(false);
+    }
+  };
 
   // A single file needs no summary/toggle chip: the file chip carries
   // everything. A site the turn made has one, whatever its size, and so does
@@ -888,10 +954,17 @@ export function ChatFileChangeList({
         : {
             kind: "workingTree" as const,
             title: "Review changes",
-            entries: pendingPaths.map((path) => ({
+            entries: pendingEntries.map(({ workspacePath: path, file }) => ({
               path,
               code: "",
               embeddedRepoRoot: null,
+              change: ((): ChatReviewChange | undefined => {
+                if (file.notSaved || (unsavedReason && !savedLater)) return { state: "unsaved" };
+                if (commitRange?.source === "git" && (!commitRange.savedPaths || commitRange.savedPaths.includes(path))) {
+                  return { state: "saved", head: commitRange.head, base: commitRange.base };
+                }
+                return undefined;
+              })(),
             })),
             initialPath: firstPath,
             initialMode: "all" as const,
@@ -905,7 +978,7 @@ export function ChatFileChangeList({
         }),
       );
     }
-  }, [changeTypeByPath, pendingPaths, statsByPath]);
+  }, [changeTypeByPath, commitRange, pendingEntries, pendingPaths, savedLater, statsByPath, unsavedReason]);
 
   const toggleFileCard = useCallback((path: string) => {
     setExpandedDiffByPath((prev) => ({ ...prev, [path]: !prev[path] }));
@@ -1779,7 +1852,7 @@ export function ChatFileChangeList({
             data-testid="chat-file-change-unsaved"
           >
             <WarningTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span>{savedLater ? STOPPED_CHANGE_SAVED_LATER_LABEL : "Not saved"}</span>
+            <span>{savedLater ? STOPPED_CHANGE_SAVED_LATER_LABEL : saveFailed ? "Not saved this turn" : "Not saved"}</span>
           </button>
         ) : null}
 
@@ -1799,7 +1872,7 @@ export function ChatFileChangeList({
               <Eye className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
               <span>Review changes</span>
             </button>
-            {projectWriteEnabled && savesAreVersions ? (
+            {projectWriteEnabled && !saving && savesAreVersions ? (
               // One Undo. Where the change's saved version can be undone, it
               // saves a new version that does; where no save took the change,
               // it puts the files back in the folder: either with no turn of
@@ -1823,7 +1896,7 @@ export function ChatFileChangeList({
               ) : (
                 conversationalUndoChip
               )
-            ) : projectWriteEnabled ? (
+            ) : projectWriteEnabled && !saving ? (
               messageId ? (
                 conversationalUndoChip
               ) : (
@@ -1844,6 +1917,43 @@ export function ChatFileChangeList({
           </>
         ) : null}
       </div>
+
+      {canRetrySave ? (
+        <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-slate-600 dark:text-slate-300">
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            {saveTarget ? `Save from ${saveComputer}.` : `Reconnect ${saveComputer} to retry saving.`}
+          </span>
+          {saveTarget ? (
+            <Button
+              variant="secondary" size="sm" isPending={saving}
+              onPress={() => setConfirmSave(saveTarget)}
+              data-testid="chat-file-change-retry-save"
+            >
+              Retry save
+            </Button>
+          ) : null}
+          <StudioConfirmDialog
+            isOpen={Boolean(saveTarget && confirmSave === saveTarget)}
+            title="Save the current files?"
+            body={`This saves the listed files from ${saveComputer}, including any edits made since this turn.`}
+            cancelLabel="Cancel"
+            confirmLabel="Save version"
+            onCancel={() => setConfirmSave(null)}
+            onConfirm={() => void retrySave()}
+            testId="chat-file-change-retry-save-dialog"
+          >
+            <ul className="max-h-40 overflow-auto font-mono text-xs [overflow-wrap:anywhere]">
+              {pendingPaths.map((path) => <li key={path}>{path}</li>)}
+            </ul>
+          </StudioConfirmDialog>
+        </div>
+      ) : saveOwner && !saveOwner.isViewer && pendingCount > 0 && !notSavedCount ? (
+        <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+          {saveOwner.name || "The sender"} can retry saving from the original computer.
+        </p>
+      ) : savedRange ? (
+        <p className="mt-1 text-xs text-slate-600 dark:text-slate-300" role="status">Saved as a new version.</p>
+      ) : null}
 
       {/* Hover shows the reason as a title; a tap or Enter on Not saved shows it
           here for touch and keyboard users. Screen readers always get it, via

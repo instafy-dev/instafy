@@ -52,7 +52,7 @@ function computerWith(logins: Record<string, ControllerRuntimeClaudeCodeLogin>):
 }
 
 const NOT_SIGNED_IN =
-  "Claude Code isn't signed in on this computer. Open a terminal, run claude and sign in, then send your message again.";
+  "Claude Code isn't signed in on the computer running this space. Open a terminal there, run claude and sign in, then send your message again.";
 
 describe("a failed turn-engine turn", () => {
   it("knows the Claude Code engine from the application's feature modules", () => {

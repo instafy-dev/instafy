@@ -11,9 +11,10 @@ const MAX_STORED_LENGTH = 1_000_000;
 export function saveConversationDrafts(userId: string, state: ConversationsState): void {
   try {
     const key = keyFor(userId, state.projectKey);
-    const drafts = state.conversations.filter(c => c.draft.trim() && c.lifecycleStatus !== "deleted").slice(-MAX_DRAFTS).map(c => ({
+    const drafts = state.conversations.filter(c => (c.draft.trim() || c.nextDraft) && c.lifecycleStatus !== "deleted").slice(-MAX_DRAFTS).map(c => ({
       localId: c.localId, controllerId: c.controllerId, title: c.title,
       visibility: c.visibility, draft: c.draft, draftEditorState: c.draftEditorState,
+      nextDraft: c.nextDraft,
       createdAt: c.createdAt, lifecycleStatus: c.lifecycleStatus,
     }));
     if (!drafts.length) { if (sessionStorage.getItem(key)) sessionStorage.removeItem(key); return; }
@@ -34,12 +35,14 @@ export function restoreConversationDrafts(userId: string, state: ConversationsSt
     const conversations = [...state.conversations];
     for (const entry of saved.drafts.slice(-MAX_DRAFTS)) {
       if (!entry || typeof entry.localId !== "string" || !entry.localId ||
-          typeof entry.draft !== "string" || !entry.draft.trim()) continue;
+          typeof entry.draft !== "string") continue;
+      const nextDraft = typeof entry.nextDraft === "string" && entry.nextDraft.trim() ? entry.nextDraft : undefined;
+      if (!entry.draft.trim() && !nextDraft) continue;
       const controllerId = isUuid(entry.controllerId) ? entry.controllerId : null;
       const index = conversations.findIndex(c => c.localId === entry.localId ||
         (controllerId && c.controllerId === controllerId));
       const existing = index >= 0 ? conversations[index] : null;
-      if (existing?.draft.trim()) continue;
+      if (existing?.draft.trim() || existing?.nextDraft) continue;
       const conversation: ConversationState = {
         ...(existing ?? createInitialConversation({ localId: entry.localId, controllerId })),
         controllerId: existing?.controllerId ?? controllerId,
@@ -49,6 +52,7 @@ export function restoreConversationDrafts(userId: string, state: ConversationsSt
           : entry.lifecycleStatus === "hidden" || entry.lifecycleStatus === "archived" ? entry.lifecycleStatus : "active",
         createdAt: existing?.createdAt ?? (Number.isFinite(entry.createdAt) ? entry.createdAt : Date.now()),
         draft: entry.draft,
+        nextDraft,
         draftEditorState: typeof entry.draftEditorState === "string" ? entry.draftEditorState : null,
         // A saved controller chat may have been titled or written in since;
         // the chat list confirms both (see remoteSummaryPending).
