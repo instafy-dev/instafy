@@ -956,6 +956,10 @@ pub(crate) async fn refund_managed_ai_reserve_for_expired_job(
 pub(super) struct SettledExpiredJobs {
     pub(super) job_input_state_updates: Vec<crate::send_intents::JobInputStateUpdate>,
     pub(super) refunded_org_ids: std::collections::BTreeSet<Uuid>,
+    /// The jobs whose reserve came back, as (space, job): a failure of their
+    /// message written before then says what the message cost once the
+    /// transaction commits (crate::message_credits).
+    pub(super) refunded_jobs: Vec<(Uuid, Uuid)>,
     pub(super) canceled_provider_requests: Vec<crate::provider_requests::ProviderRequestRecord>,
 }
 
@@ -976,6 +980,7 @@ pub(super) async fn settle_expired_queued_jobs(
 ) -> AnyResult<SettledExpiredJobs> {
     let mut job_input_state_updates = Vec::new();
     let mut refunded_org_ids = std::collections::BTreeSet::new();
+    let mut refunded_jobs = Vec::new();
     for row in rows {
         let job_id: Uuid = row.get("id");
         let updates = crate::send_intents::reject_unacknowledged_inputs_for_job(
@@ -1043,6 +1048,7 @@ pub(super) async fn settle_expired_queued_jobs(
         .await?
         {
             refunded_org_ids.insert(org_id);
+            refunded_jobs.push((project_id, job_id));
         }
     }
     let granted_job_ids: Vec<Uuid> = rows
@@ -1066,6 +1072,7 @@ pub(super) async fn settle_expired_queued_jobs(
     Ok(SettledExpiredJobs {
         job_input_state_updates,
         refunded_org_ids,
+        refunded_jobs,
         canceled_provider_requests,
     })
 }
@@ -1202,6 +1209,12 @@ pub(super) async fn publish_failed_queued_jobs(state: &AppState, failed: FailedQ
     );
     for message_row in &failed.conversation_messages {
         crate::conversations::publish_conversation_message_event(&state.events, message_row);
+    }
+    // The failures above say what their message cost already; one written
+    // before its reserve came back, as the turn of an agent named before this
+    // one, says it now.
+    for (project_id, job_id) in &failed.settled.refunded_jobs {
+        crate::message_credits::refresh_and_publish(state, *project_id, *job_id).await;
     }
 
     let mut conversations = std::collections::BTreeSet::new();

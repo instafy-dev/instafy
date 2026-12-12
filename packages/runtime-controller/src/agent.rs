@@ -3744,6 +3744,8 @@ pub(crate) async fn agent_complete(
     // Set when this completion wrote a ledger row (refund or usage
     // reconciliation), for a credits.updated after the commit below.
     let mut completion_credit_org_id: Option<Uuid> = None;
+    // Whether this completion gave the turn's reserve back.
+    let mut gave_back_reserve = false;
     if outcome_lower == "failed" {
         completion_credit_org_id = refund_managed_ai_reserve_on_failed_completion(
             &mut transaction,
@@ -3758,6 +3760,7 @@ pub(crate) async fn agent_complete(
             &artifacts_value,
         )
         .await?;
+        gave_back_reserve = completion_credit_org_id.is_some();
     }
 
     // Embedded agents may deliver their first real answer only at completion.
@@ -3857,8 +3860,17 @@ pub(crate) async fn agent_complete(
         .await?
         {
             completion_credit_org_id = Some(org_id);
+            gave_back_reserve = true;
         }
     }
+    // A failure of this message written before its reserve came back, as the
+    // turn of an agent named before this one, now says what the message cost
+    // in all (crate::message_credits). The refund locked the conversation.
+    let refreshed_failures = if gave_back_reserve {
+        crate::message_credits::refresh(&transaction, &project_id, &job_uuid).await?
+    } else {
+        Vec::new()
+    };
 
     // A local-engine turn's provider is `claude-code` whatever its runtime
     // reports, and no other job's is (crate::claude_code_lane).
@@ -4128,6 +4140,13 @@ pub(crate) async fn agent_complete(
                     crate::choice_question::stamp(map, &artifacts_value, &message_content);
                 }
             }
+            // A failure on Instafy AI says what its message cost in all, once
+            // nothing of the turn is left to settle: its tokens or searches
+            // are charged after this commit (crate::message_credits).
+            if usage_to_reconcile.is_none() && web_search_to_charge.is_none() {
+                crate::message_credits::stamp(&transaction, &project_id, &mut message_metadata)
+                    .await?;
+            }
             // Its Home row is written with the settlement.
             let message_row = insert_agent_conversation_message(
                 &transaction,
@@ -4181,6 +4200,9 @@ pub(crate) async fn agent_complete(
     }
 
     if let Some(message) = assistant_message.as_ref() {
+        publish_conversation_message_event(&state.events, message);
+    }
+    for message in &refreshed_failures {
         publish_conversation_message_event(&state.events, message);
     }
 
@@ -4346,6 +4368,11 @@ impl CompletionSettlement {
         if self.usage.is_some() || self.web_search.is_some() {
             if let Some(org_id) = self.bill_usage(&state).await {
                 credit_org_id = Some(org_id);
+                // A failure of this message written before this charge, as
+                // another agent's turn refused while this one ended, says
+                // what the message cost now (crate::message_credits).
+                crate::message_credits::refresh_and_publish(&state, self.project_id, self.job_id)
+                    .await;
             }
         }
 

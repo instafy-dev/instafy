@@ -543,6 +543,29 @@ stay in the space, and a command's output and Octo's notes stay in Details. So a
 left any of these is charged as any turn is, from its own tokens. The refusals above leave nothing
 by definition, so they keep their own refund reasons.
 
+The failure says when the message cost nothing. When everything the person's message started adds up
+to nothing in the end, its failure block shows one plain line under its sentence: "This message used
+no credits." Everything is each of the message's prompts' reserve, settlements and refunds, and any
+card, browser turn or search it paid for: a message whose routed card was paid ("Turns Instafy
+starts by itself" below), or whose earlier try was charged before Try again or Instafy's own retry sent it again,
+cost something, and its failure says nothing of credits. The controller adds up the ledger rows
+that name those prompts when it writes the failure, and stamps the sum on it (`messageCredits`:
+`used`, in credits, and the `promptIds` it covers; `message_credits.rs`). A message's parts are
+the jobs its failed job's record leads back to: a card's browser turn to the turn that posted the
+card, a hand-back to its browser turn and card, a resend to the failure it sends again, a Continue
+to the runs its Stop ended, and a Let Octo continue to the run it goes on with. A refund that lands
+after the failure is written, as when the turn of an agent named after this one in the same message
+ends without an answer and so gives the message's reserve back, writes the failure again with the
+new sum. So does a charge that lands after it: a turn's tokens and searches are charged just after
+the turn ends, so the failure of another agent's turn of the same message, refused in that moment,
+says the message used no credits only until that charge lands. Only a turn on Instafy AI gets a sum: a
+turn on the person's own AI never uses credits, so its failure says nothing of them. Nor does a
+turn of a team plan, whose planning turn is charged once its plan goes out, or a failed turn whose
+tokens or searches are still to be charged. A message a member records in the chat themselves
+never carries a sum: only the controller writes one. Instafy AI's usage-limit row already says
+the stop is not the person's credits or plan, so it shows no second line. What is charged and
+refunded is the same as without the line: it only says what happened.
+
 ### Stopped turns
 
 A turn the person stops (**Stop** in the chat) costs its reserve, 1 credit by default, however
@@ -950,7 +973,9 @@ Required envs (GitHub secrets/vars or local env):
 - The log shows one row per Instafy AI turn: its reserve, adjustments and refund added up, at the
   time it was sent, named by its chat (`chatName`), or "A chat" when the viewer may not open that
   chat. A turn from another space names that space beside its time (`spaceName`), since chats in
-  two spaces can share a name. A turn that cost nothing in the end, refunded in full, has no row. Every other ledger row
+  two spaces can share a name. A turn that cost nothing in the end, refunded in full, has no row;
+  a failure whose whole message cost nothing says so in the chat instead ("This message used no
+  credits.", "Failed turns" above). Every other ledger row
   is a row of its own ("Daily top-up", "Starting balance", "Hosted machine time", and "Web search" for an Instafy AI
   turn's searches). A row shows its name,
   its time and its amount ("1 credit", "14 credits"), never the model, the AI vendor, a token count

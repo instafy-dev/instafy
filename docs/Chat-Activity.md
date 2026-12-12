@@ -110,7 +110,11 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   JSON, a URL or an exit code), and otherwise "Something went wrong, so this turn stopped." The
   raw text behind Details keeps them all (`runFailurePresentation.ts`), except the proxy's own
   address that Codex adds to its diagnostic (", url: http://proxy:…"): an AI that didn't answer
-  keeps its status and what the service said.
+  keeps its status and what the service said. A failure on Instafy AI whose message cost nothing
+  in the end, as the controller added it up on the failure (`messageCredits`), shows one more
+  plain line under its sentence: "This message used no credits." ([Credits](Credits-Billing.md),
+  "Failed turns"). A message with any part charged, a turn on the person's own AI and Instafy AI's
+  usage-limit row, which already says it is not the person's credits, show none.
 - A local-engine turn ([Local-engine turns](Local-Engine-Turns.md)), a turn of an agent whose AI
   its owner set to Claude Code, which their own Claude Code carries out on their own computer,
   follows the same rule. Its words name Claude Code in plain text as the program that ran the

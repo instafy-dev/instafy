@@ -63,6 +63,7 @@ mod integrations;
 mod job_trigger;
 mod jwks;
 mod managed_web_search;
+mod message_credits;
 mod message_search;
 mod message_stashes;
 mod message_turns;
@@ -141,6 +142,8 @@ mod tests_managed_ai_refund;
 mod tests_managed_ai_web_search;
 #[cfg(test)]
 mod tests_managed_credential;
+#[cfg(test)]
+mod tests_message_credits;
 #[cfg(test)]
 mod tests_personal_org_slug;
 #[cfg(test)]
