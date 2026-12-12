@@ -153,7 +153,8 @@ describe("TeamPanel authorized work and navigation", () => {
     expect(failed.textContent).toContain("Run failed");
     expect(button("@octo", section("Agents in recent activity"))!.textContent).toContain("Run failed");
     expect(container.textContent).not.toContain(stored);
-    expect(container.textContent).not.toContain("424");
+    // The error's words, not its status number: a row's age can read "424d".
+    expect(container.textContent).not.toContain("Failed Dependency");
     expect(container.textContent).not.toContain("proxy:8789");
     expect(button("Work 2", section("Team work"))!.textContent).toContain("Update 2");
   });
