@@ -4273,7 +4273,6 @@ pub(crate) async fn agent_complete(
         outcome: outcome_lower,
         run_succeeded: run_status == "success",
         summary,
-        error_message,
         artifacts_count,
         provider: provider_value,
         usage: usage_to_reconcile,
@@ -4315,7 +4314,6 @@ struct CompletionSettlement {
     outcome: String,
     run_succeeded: bool,
     summary: Option<String>,
-    error_message: Option<String>,
     artifacts_count: Option<usize>,
     provider: Option<String>,
     /// The turn's usage, when the run has a conversation.
@@ -4490,7 +4488,6 @@ impl CompletionSettlement {
                 &self.job_payload,
                 self.run_succeeded,
                 self.summary.as_deref(),
-                self.error_message.as_deref(),
             )
             .await;
         }

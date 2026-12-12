@@ -478,14 +478,15 @@ pub(crate) async fn record_conversation_created_raw(
 }
 
 /// A scheduled run could not even start. It is a failed run in the owner's
-/// feed, addressed to them, so it reaches Home like any other failure.
+/// feed, addressed to them, so it reaches Home like any other failure. Like
+/// a failed run's row (`record_run_completed`), it keeps no preview: why the
+/// run couldn't start is told in the scheduled conversation's own notice.
 pub(crate) async fn record_launch_failure(
     client: &impl GenericClient,
     project_id: &Uuid,
     conversation_id: &Uuid,
     owner_user_id: Uuid,
     automation_id: &Uuid,
-    error_message: &str,
     failure_code: Option<&str>,
 ) -> Option<i64> {
     // Same discriminator the conversation notice carries, so Home can branch on
@@ -510,7 +511,7 @@ pub(crate) async fn record_launch_failure(
             owner_user_id: None,
             target_user_id: Some(owner_user_id),
             title: None,
-            preview: bounded_preview(error_message),
+            preview: None,
             data,
         },
     )
@@ -576,7 +577,11 @@ pub(crate) async fn record_run_started(
     .await
 }
 
-/// A run reached a terminal state.
+/// A run reached a terminal state. A finished run's row previews its summary.
+/// A failed run's row keeps no preview: its error is a diagnostic (a status
+/// line, a service's inside address) that the conversation shows only behind
+/// its failure row's Details, while this feed is read by everyone who can
+/// open the conversation (Home, the Team panel and any other client).
 pub(crate) async fn record_run_completed(
     client: &impl GenericClient,
     project_id: &Uuid,
@@ -586,13 +591,12 @@ pub(crate) async fn record_run_completed(
     job_payload: &JsonValue,
     succeeded: bool,
     summary: Option<&str>,
-    error_message: Option<&str>,
 ) -> Option<i64> {
     let (conversation_id, visibility) = run_scope(client, conversation_id).await?;
     let preview = if succeeded {
         summary.and_then(bounded_preview)
     } else {
-        error_message.or(summary).and_then(bounded_preview)
+        None
     };
     append(
         client,
@@ -1056,6 +1060,10 @@ async fn mark_my_activity_seen(
         last_seen_event_id: stored.to_string(),
     }))
 }
+
+#[cfg(test)]
+#[path = "activity_preview_tests.rs"]
+mod preview_tests;
 
 #[cfg(test)]
 mod tests {
