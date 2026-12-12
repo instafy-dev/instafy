@@ -641,7 +641,7 @@ function mayResetPlaywrightProject(projectId: string | null): projectId is strin
   return owned;
 }
 
-async function ensureControllerProviders(serviceRoleKey: string) {
+export async function ensureControllerProviders(serviceRoleKey: string) {
   if (!mayChange("the controller's list of machine providers")) return;
   const endpoint =
     process.env.DEV_PROVIDER_ENDPOINT?.trim() ||
@@ -1310,7 +1310,7 @@ async function waitUntil(label: string, fn: () => Promise<boolean>, timeoutMs: n
   throw new Error(`Timed out waiting for ${label}.${suffix}`);
 }
 
-async function purgeControllerQueues(
+export async function purgeControllerQueues(
   headers: Record<string, string>,
   projectId: string | null,
 ) {

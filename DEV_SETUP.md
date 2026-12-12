@@ -224,7 +224,7 @@ Instafy Studio now always targets a real Supabase instance (hosted or local). Co
    ```bash
    PLAYWRIGHT_ALLOW_HOSTED_SUPABASE=1 pnpm test:e2e
    ```
-   The helper expects `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` to be present in the environment when it runs. Its setup signs the suite's users up, so without `PLAYWRIGHT_ALLOW_HOSTED_SUPABASE=1` it refuses a Supabase that is not on this computer.
+   The helper expects `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` to be present in the environment when it runs. The suite signs its users up, so without `PLAYWRIGHT_ALLOW_HOSTED_SUPABASE=1` every run of `playwright.config.ts` refuses a Supabase that is not on this computer, `--no-deps` and component runs included, unless `PLAYWRIGHT_EXTERNAL_BASE_URL` or `PLAYWRIGHT_EXTERNAL_STACK=1` names an external target.
 
 ### 4.2 Self-hosted Supabase (Docker)
 

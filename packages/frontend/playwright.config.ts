@@ -8,12 +8,15 @@ import {
   resolveLocalSupabaseServiceRoleKey,
 } from "../../scripts/lib/localSupabaseEnv.mjs";
 import { resolvePlaywrightControllerUrl } from "./tests/playwright/utils/controllerUrl.js";
+import { maySignUpUsersAt } from "./tests/playwright/utils/globalTeardownSafety.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, "..", "..");
 const EXTERNAL_BASE_URL = (process.env.PLAYWRIGHT_EXTERNAL_BASE_URL ?? "").trim();
 const USE_EXTERNAL_BASE_URL = EXTERNAL_BASE_URL.length > 0;
+const USE_EXTERNAL_PLAYWRIGHT_TARGET =
+  USE_EXTERNAL_BASE_URL || (process.env.PLAYWRIGHT_EXTERNAL_STACK ?? "").trim() === "1";
 const DEFAULT_SUPABASE_URL = "http://127.0.0.1:54321";
 const DEFAULT_SUPABASE_ANON_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0";
@@ -202,6 +205,25 @@ for (const [key, value] of Object.entries(supabaseEnv)) {
   if (!value) continue;
   if ((process.env[key] ?? "").trim() !== "") continue;
   process.env[key] = value;
+}
+
+// The specs sign users up at these addresses, each reading them in its own order. A --no-deps run
+// skips the setup and its check, so the config checks every one that is set, for every run.
+const signUpSupabaseUrls = [
+  process.env.PLAYWRIGHT_SUPABASE_URL,
+  process.env.VITE_SUPABASE_URL,
+  process.env.SUPABASE_URL,
+]
+  .map((value) => (value ?? "").trim())
+  .filter((value) => value.length > 0);
+if (
+  !USE_EXTERNAL_PLAYWRIGHT_TARGET &&
+  !signUpSupabaseUrls.every((url) => maySignUpUsersAt(url, process.env))
+) {
+  throw new Error(
+    "PLAYWRIGHT_SUPABASE_URL, VITE_SUPABASE_URL or SUPABASE_URL names a Supabase that is not known to be on this computer, and the tests sign their users up there. " +
+      "To test the local stack, unset them and SUPABASE_PROJECT_URL, which `pnpm test:e2e` copies into VITE_SUPABASE_URL and SUPABASE_URL. To test that project on purpose, set PLAYWRIGHT_ALLOW_HOSTED_SUPABASE=1.",
+  );
 }
 
 if (
