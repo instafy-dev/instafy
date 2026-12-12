@@ -8296,6 +8296,7 @@ dependencies = [
  "futures-util",
  "httpdate",
  "jsonwebtoken",
+ "native-tls",
  "regex",
  "reqwest 0.12.28",
  "ring",

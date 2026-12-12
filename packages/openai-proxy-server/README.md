@@ -561,6 +561,29 @@ the plan's usage window is spent until it rolls over, hours or days later, and
 and invalid request or redirect configuration return terminal 424. Unknown transport errors,
 including opaque TLS handshake failures, return retryable 502 because they may be temporary.
 
+The 424 for a failed renewal says nothing of why, so the proxy logs why in one line, the first
+time a login's renewal fails and then at most once a minute per login:
+
+```text
+[proxy] the ChatGPT login could not be renewed (after a 401 token_expired: HTTP 400 refresh_token_reused; last renewed 2026-11-25T14:39Z): managed runs fail until it is renewed
+```
+
+It names the kind of token the 401 refused (`token_expired`, `token_invalidated` or
+`token_revoked`), then how the renewal of the proxy's own login failed: the sign-in service's
+HTTP status with its error code when Codex classifies it (`refresh_token_expired`,
+`refresh_token_reused`, `refresh_token_invalidated`, or `invalid_grant` on a 400; any other code
+reads `other`); `sign-in service name lookup failed`, `connection failed`, `TLS handshake failed`,
+`timed out` or `request failed`; `sign-in service answer unreadable`; or `the renewed login could
+not be saved`, as on a read-only mount. Last comes the login file's `last_refresh`, to the minute,
+or `last renewal unknown`. Without a controller the line ends `requests fail until it is renewed`.
+A credential the controller leases, of any kind (a person's own ChatGPT login or API key, or the
+managed credential), logs `[proxy] a credential the controller leases could not be renewed (after
+a 401 token_expired: controller lease renewal refused, HTTP 500)` when the controller refused the
+renewal with that status, or `controller lease renewal failed` for any other failure: no answer
+from the controller, or an answer the proxy could not use as a lease. The line never holds a
+token, an account, a credential id, a header, or the sign-in service's or the controller's answer,
+which may echo what it was sent.
+
 Upstream error envelopes retain `error.type: "upstream_error"` and a safe `error.message`, and
 add a stable `error.code` and boolean `error.retryable`. The one exception is a plan limit,
 whose `error.type` is the provider's `usage_limit_reached` or `usage_not_included` so Codex

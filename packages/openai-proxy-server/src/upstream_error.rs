@@ -8,6 +8,8 @@ use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::login_renewal::Renewal;
+
 /// Delay a rate-limited client is told to wait when the provider gave no usable hint. It keeps
 /// the client-side retry from landing in the same provider window without stalling a turn. It is
 /// the `Retry-After` of a retryable 429 that had none, and the base wait of a streamed rate limit
@@ -42,11 +44,14 @@ pub(crate) enum UpstreamFailure {
     Http {
         status: StatusCode,
         retry_after: Option<HeaderValue>,
-        refreshable_auth: bool,
+        /// For a 401 that refused a ChatGPT access token a renewal can replace, the token's kind
+        /// ([`crate::auth::rejected_chatgpt_token`]).
+        rejected_token: Option<&'static str>,
         /// Set only for a 400 whose structured error blames the tool controls.
         tool_control_rejection: Option<ToolControlRejection>,
     },
-    CredentialRefresh,
+    /// The renewal after a 401 failed; why is attached beneath it ([`crate::login_renewal`]).
+    CredentialRefresh(Renewal),
     InvalidResponse,
     ResponseTooLarge,
     Stream {
@@ -145,7 +150,7 @@ impl ToolControlRejection {
 impl UpstreamFailure {
     pub(crate) fn http_body(status: StatusCode, headers: &HeaderMap, body: &str) -> Self {
         if status == StatusCode::BAD_REQUEST && is_gemini_key_refusal(body) {
-            return Self::http(StatusCode::UNAUTHORIZED, headers, false);
+            return Self::http(StatusCode::UNAUTHORIZED, headers, None);
         }
         if status == StatusCode::TOO_MANY_REQUESTS
             && let Ok(body) = serde_json::from_str::<serde_json::Value>(body)
@@ -179,7 +184,7 @@ impl UpstreamFailure {
         let mut failure = Self::http(
             status,
             headers,
-            crate::auth::response_indicates_chatgpt_token_expired(status, body),
+            crate::auth::rejected_chatgpt_token(status, body),
         );
         if let Self::Http {
             tool_control_rejection,
@@ -191,7 +196,11 @@ impl UpstreamFailure {
         failure
     }
 
-    pub(crate) fn http(status: StatusCode, headers: &HeaderMap, refreshable_auth: bool) -> Self {
+    pub(crate) fn http(
+        status: StatusCode,
+        headers: &HeaderMap,
+        rejected_token: Option<&'static str>,
+    ) -> Self {
         let retry_after = match status {
             // A valid provider Retry-After is forwarded without a bound; only a delay the proxy
             // derives is clamped.
@@ -218,7 +227,7 @@ impl UpstreamFailure {
         Self::Http {
             status,
             retry_after,
-            refreshable_auth,
+            rejected_token,
             tool_control_rejection: None,
         }
     }
@@ -248,7 +257,7 @@ impl fmt::Display for UpstreamFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Http { status, .. } => write!(f, "upstream returned {status}"),
-            Self::CredentialRefresh => f.write_str("upstream credential refresh failed"),
+            Self::CredentialRefresh(_) => f.write_str("upstream credential refresh failed"),
             Self::InvalidResponse => f.write_str("invalid upstream response"),
             Self::ResponseTooLarge => {
                 f.write_str("upstream response exceeded the proxy size limit")
@@ -272,15 +281,16 @@ impl fmt::Display for UpstreamFailure {
 
 impl std::error::Error for UpstreamFailure {}
 
-pub(crate) fn refreshable_auth(error: &anyhow::Error) -> bool {
-    matches!(
-        error.downcast_ref::<UpstreamFailure>(),
+/// The kind of ChatGPT access token `error`'s 401 refused, when a renewal can replace it.
+pub(crate) fn rejected_token(error: &anyhow::Error) -> Option<&'static str> {
+    match error.downcast_ref::<UpstreamFailure>() {
         Some(UpstreamFailure::Http {
             status: StatusCode::UNAUTHORIZED,
-            refreshable_auth: true,
+            rejected_token,
             ..
-        })
-    )
+        }) => *rejected_token,
+        _ => None,
+    }
 }
 
 /// The tool control rejection `error` carries, if it is a 400 whose structured error blames
@@ -433,7 +443,7 @@ pub(crate) fn classify(error: &anyhow::Error) -> ErrorResponse {
     // Context markers are considered before their underlying request/JSON errors.
     if let Some(failure) = error.downcast_ref::<UpstreamFailure>() {
         return match failure {
-            UpstreamFailure::CredentialRefresh => ErrorResponse::new(
+            UpstreamFailure::CredentialRefresh(_) => ErrorResponse::new(
                 StatusCode::FAILED_DEPENDENCY,
                 "upstream_credential_refresh_failed",
                 "Upstream credentials could not be refreshed.",
@@ -690,19 +700,25 @@ mod tests {
 
     #[test]
     fn refresh_requires_a_typed_unauthorized_response() {
-        assert!(!refreshable_auth(&anyhow::anyhow!(
-            "token_expired controller credential lease renewal failed"
-        )));
-        let error = anyhow::Error::new(UpstreamFailure::http(
+        assert_eq!(
+            rejected_token(&anyhow::anyhow!(
+                "token_expired controller credential lease renewal failed"
+            )),
+            None
+        );
+        let error = anyhow::Error::new(UpstreamFailure::http_body(
             StatusCode::UNAUTHORIZED,
             &HeaderMap::new(),
-            true,
+            r#"{"error":{"code":"token_revoked"}}"#,
         ));
-        assert!(refreshable_auth(&error.context("request context")));
+        assert_eq!(
+            rejected_token(&error.context("request context")),
+            Some("token_revoked")
+        );
     }
 
     fn http_retry_after(status: StatusCode, headers: &HeaderMap) -> Option<String> {
-        match UpstreamFailure::http(status, headers, false) {
+        match UpstreamFailure::http(status, headers, None) {
             UpstreamFailure::Http { retry_after, .. } => {
                 retry_after.map(|value| value.to_str().unwrap().to_owned())
             }
@@ -1212,8 +1228,8 @@ mod tests {
                 &HeaderMap::new(),
                 r#"{"error":{"code":"insufficient_quota"}}"#,
             ),
-            UpstreamFailure::http(StatusCode::SERVICE_UNAVAILABLE, &plan_headers, false),
-            UpstreamFailure::http(StatusCode::UNAUTHORIZED, &HeaderMap::new(), false),
+            UpstreamFailure::http(StatusCode::SERVICE_UNAVAILABLE, &plan_headers, None),
+            UpstreamFailure::http(StatusCode::UNAUTHORIZED, &HeaderMap::new(), None),
             UpstreamFailure::InvalidResponse,
         ] {
             let classified = classify(&anyhow::Error::new(failure));
