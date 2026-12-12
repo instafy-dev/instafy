@@ -80,6 +80,27 @@ const RATE_LIMIT_PROXY_ENVELOPE: ProxyEnvelope = {
   code: "upstream_rate_limit",
   sentence: "the upstream provider rate limit was reached",
 };
+// Two of the proxy's refusals of a Persistent job's next model send
+// (openai-proxy-server/src/persistent.rs), neither about the AI connection, so
+// neither offers Manage AI: the run reached its limit, which is how a long run
+// ends, or Instafy could not check that limit for a moment. Its other refusals
+// keep the generic wording, since removing the connection ends a job too.
+const PERSISTENT_LIMIT_PROXY_ENVELOPE: ProxyEnvelope = {
+  status: 403,
+  type: "invalid_request_error",
+  code: "persistent_request_limit",
+  sentence: "this persistent job reached its limit of",
+};
+const PERSISTENT_LIMIT_SUMMARY =
+  "This Persistent run reached its limit, so it stopped. Send a new message to continue.";
+const PERSISTENT_UNCHECKED_PROXY_ENVELOPE: ProxyEnvelope = {
+  status: 424,
+  type: "invalid_request_error",
+  code: "persistent_controller_unavailable",
+  sentence: "could not confirm the persistent job's request allowance",
+};
+const PERSISTENT_UNCHECKED_SUMMARY =
+  "Instafy couldn't check this Persistent run's limit, so it stopped. Try again in a moment.";
 
 function asRecord(value: unknown): ProxyErrorRecord | null {
   if (!value || typeof value !== "object") {
@@ -377,6 +398,18 @@ function buildQuotaGuidance(): ProxyUpstreamErrorGuidance {
   };
 }
 
+function persistentRunGuidance(
+  info: ProxyUpstreamErrorInfo,
+  diagnosticText: string,
+): ProxyUpstreamErrorGuidance | null {
+  const summary = isProxyEnvelope(info, diagnosticText, PERSISTENT_LIMIT_PROXY_ENVELOPE)
+    ? PERSISTENT_LIMIT_SUMMARY
+    : isProxyEnvelope(info, diagnosticText, PERSISTENT_UNCHECKED_PROXY_ENVELOPE)
+      ? PERSISTENT_UNCHECKED_SUMMARY
+      : null;
+  return summary ? { summary, detail: null, actionLabel: null, actionKind: null } : null;
+}
+
 function buildSignInGuidance(): ProxyUpstreamErrorGuidance {
   return {
     summary: SIGN_IN_SUMMARY,
@@ -515,6 +548,10 @@ export function resolveProxyUpstreamErrorGuidance(content: string): ProxyUpstrea
   }
 
   const diagnosticText = extractProxyDiagnosticText(content) ?? content;
+  const persistentGuidance = persistentRunGuidance(info, diagnosticText);
+  if (persistentGuidance) {
+    return persistentGuidance;
+  }
   if (isExpiredCredentialProxyErrorInfo(info, diagnosticText)) {
     return buildSignInGuidance();
   }

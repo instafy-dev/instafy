@@ -782,17 +782,26 @@ In **Your AI → Agents**, choose a personal OpenAI API key or ChatGPT login for
 Select `gpt-6.3-astra` explicitly, then **Persistent** under **Reasoning**. The account must
 have access to Astra. Leaving the agent on the default connection or model keeps the
 usual reasoning options. Changing the connection or changing away from Astra clears the opt-in.
+Signing in again to the same ChatGPT account keeps it.
 
 On a direct chat turn, Persistent asks Codex to keep working and verifying its results until
 the task is complete. **Stop** ends the run. The job allows at most 50 model requests,
 including routing and retries. The provider determines the price or plan usage of each
 request. The limit applies separately to each job and sets no dollar ceiling. Operators
 and users who need a currency limit should also set one with their provider where supported.
+A run that reaches the limit stops and reads "This Persistent run reached its limit, so it
+stopped. Send a new message to continue." When Instafy cannot check the limit for a moment,
+the run stops too and reads "Instafy couldn't check this Persistent run's limit, so it
+stopped. Try again in a moment." Neither offers **Manage AI**, since the AI connection is not
+the cause.
 
 A backup connection never inherits the setting, even another OpenAI login. Instafy AI,
 local engines, browser and device-grant turns, scheduled work and delegated jobs keep
 their existing behavior. Runtime deadlines and lease loss still end work. Saving and
-reopening a conversation works independently of this setting.
+reopening a conversation works independently of this setting. A runtime from before
+Persistent refuses these jobs: while the space's machine, hosted, Desktop or self-hosted,
+still runs one, every direct chat turn of an agent with Persistent on fails there until that
+machine updates.
 
 ### Connections
 

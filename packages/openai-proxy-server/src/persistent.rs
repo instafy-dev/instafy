@@ -48,6 +48,8 @@ pub(crate) enum PersistentFailure {
     Unavailable,
 }
 
+// The Studio recognises LimitReached and Unavailable by these words when Codex keeps
+// only the message (packages/frontend/src/screens/studio/components/proxyError.ts).
 impl fmt::Display for PersistentFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {

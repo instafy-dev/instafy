@@ -427,12 +427,12 @@ pub(crate) async fn insert_user_credential(
     let agent = match replaced {
         // The person's agents on the replaced sign-in go on with this one, so
         // it gets no agent of its own, and retiring the old one, as a revoke
-        // does, finds none left to unpin.
+        // does, finds none left to unpin. They keep their settings, Persistent
+        // included: this sign-in is of the same ChatGPT account.
         Some((replaced_id, _)) => {
             transaction
                 .execute(
-                    "update user_agents set credential_id = $3,
-                         reasoning_effort = nullif(reasoning_effort, 'persistent'), updated_at = now()
+                    "update user_agents set credential_id = $3, updated_at = now()
                      where user_id = $1 and credential_id = $2 and deleted_at is null",
                     &[&user_id, &replaced_id, &credential_id],
                 )
