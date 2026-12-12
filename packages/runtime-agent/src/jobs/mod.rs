@@ -13731,19 +13731,19 @@ async fn collect_workspace_change_receipts(
         && let Some(before) = before
         && let Some(after) = collect_git_status_porcelain(workspace_dir).await
     {
-        *files = normalize_codex_files(
+        *files = status_change_receipts(
             workspace_dir,
-            infer_codex_files_from_git_status_delta(before, &after)
+            infer_codex_files_from_git_status_delta(workspace_dir, before, &after)
                 .into_iter()
                 .filter(|file| !is_runtime_owned_workspace_path(&file.workspace_path))
                 .collect(),
-        )?;
+        );
         held.leave_out_held(files);
     }
     // Retry checks weigh this attempt separately from work a stopped lease saved.
     let own_files_len = files.len();
     if tracks_changes {
-        add_resumed_turn_files(files, earlier_attempt, before);
+        add_resumed_turn_files(workspace_dir, files, earlier_attempt, before);
         held.leave_out_held(files);
     }
     Ok(own_files_len)
@@ -16278,10 +16278,25 @@ fn normalize_codex_read_files(
 /// own files. Each save used to copy every changed file there too (a map at
 /// `/workspace/sites/<site>`, beside the space's folder, that nothing served), a delete removed
 /// the same path there, and a reported file missing from the space was moved in from there.
+///
+/// A reply that renames `Foo.txt` to `foo.txt` reports the one deleted and the other created. A
+/// disk that ignores case, as a Mac's does, takes both names for one file, so carrying out that
+/// deletion deleted the file the reply keeps: it takes its new name instead.
 fn normalize_codex_files(
     workspace_dir: &Path,
     files: Vec<CodexFileDescriptor>,
 ) -> Result<Vec<CodexFileDescriptor>> {
+    let kept: Vec<PathBuf> = files
+        .iter()
+        .filter(|file| !file.is_read_reference())
+        .filter(|file| {
+            !matches!(
+                file.change.as_ref().map(|change| &change.kind),
+                Some(FileChangeKind::Deleted)
+            )
+        })
+        .filter_map(|file| sanitize_codex_workspace_path(workspace_dir, &file.workspace_path))
+        .collect();
     let mut normalized = Vec::new();
 
     for mut file in files {
@@ -16297,14 +16312,32 @@ fn normalize_codex_files(
             }
         };
 
-        let relative_string = sanitized_rel.to_string_lossy().to_string();
+        let mut relative_string = sanitized_rel.to_string_lossy().to_string();
         let target_path = workspace_dir.join(&sanitized_rel);
         let change_kind = file.change.as_ref().map(|descriptor| &descriptor.kind);
         let has_inline_content = file.content.is_some() || file.content_base64.is_some();
 
         if matches!(change_kind, Some(FileChangeKind::Deleted)) {
-            delete_path_if_exists(&target_path)
-                .with_context(|| format!("failed to delete workspace path {:?}", target_path))?;
+            let renamed = kept
+                .iter()
+                .find(|path| is_the_same_file(workspace_dir, &sanitized_rel, path));
+            let as_reported = sanitize_relative_workspace_path(&file.workspace_path)
+                .filter(|reported| *reported != sanitized_rel);
+            match (renamed, as_reported) {
+                (Some(path), _) => fs::rename(&target_path, workspace_dir.join(path))
+                    .with_context(|| format!("failed to rename workspace path {target_path:?}"))?,
+                // Nothing of this folder is there.
+                (None, _) if is_below_a_link(workspace_dir, &sanitized_rel) => {}
+                // Found only without the space's own name, which the reply put first, it can be
+                // another file: the one that the reply deleted may have been in a folder of that
+                // name, which went with it.
+                (None, Some(reported)) if fs::symlink_metadata(&target_path).is_ok() => {
+                    relative_string = reported.to_string_lossy().to_string();
+                }
+                (None, _) => delete_path_if_exists(&target_path).with_context(|| {
+                    format!("failed to delete workspace path {:?}", target_path)
+                })?,
+            }
         } else if has_inline_content {
             write_inline_file_change(&target_path, &sanitized_rel, &file).with_context(|| {
                 format!(
@@ -16327,6 +16360,45 @@ fn normalize_codex_files(
     }
 
     Ok(normalized)
+}
+
+/// What a turn's `git status` says it changed ([`infer_codex_files_from_git_status_delta`]),
+/// as its receipts: each file by its path in the space's folder, less a created or changed file
+/// the folder no longer holds. Unlike [`normalize_codex_files`], which carries out what a
+/// model's reply says to write or delete, this never touches the folder: the status reports
+/// what the turn already did there.
+fn status_change_receipts(
+    workspace_dir: &Path,
+    files: Vec<CodexFileDescriptor>,
+) -> Vec<CodexFileDescriptor> {
+    files
+        .into_iter()
+        .filter_map(|mut file| {
+            // A status path starts at the folder's root, so a leading folder named like the
+            // space's own folder is one of its folders, not the space's name.
+            let relative = sanitize_relative_workspace_path(&file.workspace_path)
+                .filter(|relative| !relative.as_os_str().is_empty());
+            let Some(relative) = relative else {
+                warn!(workspace_path = %file.workspace_path, "dropping a changed path outside the workspace");
+                return None;
+            };
+            let deleted = matches!(
+                file.change.as_ref().map(|change| &change.kind),
+                Some(FileChangeKind::Deleted)
+            );
+            if !deleted && !workspace_dir.join(&relative).exists() {
+                warn!(
+                    workspace_path = %file.workspace_path,
+                    "changed path missing from workspace; leaving it out of the receipts"
+                );
+                return None;
+            }
+            let relative = relative.to_string_lossy().to_string();
+            file.workspace_path = relative.clone();
+            file.path = relative;
+            Some(file)
+        })
+        .collect()
 }
 
 async fn normalize_codex_files_for_commit(
@@ -16395,6 +16467,11 @@ fn read_only_coordination_workspace_paths(files: &[CodexFileDescriptor]) -> Hash
         .collect()
 }
 
+/// Where a path that a model's reply or a person's message names leads in the space's folder;
+/// `None` when that is nowhere in it. An absolute path tells exactly. Any other starts at the
+/// folder, or at times at the one above it, with the folder's own name first, which is left out
+/// then. Not where the folder holds a folder of that name, as a Django project `mysite` does:
+/// there `mysite/urls.py` is the file in it, and the space's own `urls.py` is another.
 fn sanitize_codex_workspace_path(workspace_dir: &Path, raw_path: &str) -> Option<PathBuf> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
@@ -16402,20 +16479,14 @@ fn sanitize_codex_workspace_path(workspace_dir: &Path, raw_path: &str) -> Option
     }
 
     let path = Path::new(trimmed);
-    let workspace_root = workspace_dir.parent().unwrap_or(workspace_dir);
-
-    let mut relative = if path.is_absolute() {
-        path.strip_prefix(workspace_dir)
-            .or_else(|_| path.strip_prefix(workspace_root))
-            .ok()?
-    } else {
-        path
-    };
-
-    if let Some(project_name) = workspace_dir.file_name().map(Path::new) {
-        if let Ok(without_project_name) = relative.strip_prefix(project_name) {
-            relative = without_project_name;
-        }
+    let mut relative = path;
+    if path.is_absolute() {
+        relative = path.strip_prefix(workspace_dir).ok()?;
+    } else if let Some(name) = workspace_dir.file_name()
+        && let Ok(without_name) = path.strip_prefix(name)
+        && (without_name.as_os_str().is_empty() || !workspace_dir.join(name).is_dir())
+    {
+        relative = without_name;
     }
 
     let mut buf = PathBuf::new();
@@ -16452,9 +16523,50 @@ fn sanitize_relative_workspace_path(path: &str) -> Option<PathBuf> {
     Some(buf)
 }
 
+/// Whether the disk takes `deleted` and `kept`, two spellings of one name
+/// ([`origin_http_server::apply::portable_key`]), for the same file of the folder. Two files
+/// where it tells case apart, and a folder or a link, are not.
+fn is_the_same_file(workspace_dir: &Path, deleted: &Path, kept: &Path) -> bool {
+    let key = |path: &Path| origin_http_server::apply::portable_key(&path.to_string_lossy());
+    let held = |path: &Path| {
+        fs::symlink_metadata(workspace_dir.join(path))
+            .ok()
+            .filter(fs::Metadata::is_file)
+    };
+    if deleted == kept || key(deleted) != key(kept) {
+        return false;
+    }
+    let (Some(one), Some(other)) = (held(deleted), held(kept)) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        one.dev() == other.dev() && one.ino() == other.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (one, other);
+        let resolved = |path: &Path| fs::canonicalize(workspace_dir.join(path)).ok();
+        resolved(deleted) == resolved(kept)
+    }
+}
+
+/// Whether a link stands where a folder above `relative` would be, so that what is found at
+/// that path is in the link's target, not in the folder `workspace_dir`.
+fn is_below_a_link(workspace_dir: &Path, relative: &Path) -> bool {
+    relative.ancestors().skip(1).any(|above| {
+        !above.as_os_str().is_empty()
+            && fs::symlink_metadata(workspace_dir.join(above))
+                .is_ok_and(|found| found.file_type().is_symlink())
+    })
+}
+
 fn delete_path_if_exists(path: &Path) -> Result<()> {
-    match fs::metadata(path) {
-        Ok(metadata) if metadata.is_file() => {
+    // The path itself, not what a symbolic link there points to: a dangling link is deleted
+    // too, and a link to a folder is deleted, never the folder.
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() || metadata.file_type().is_symlink() => {
             fs::remove_file(path).with_context(|| format!("failed to delete file {:?}", path))?;
         }
         Ok(metadata) if metadata.is_dir() => {
@@ -16462,7 +16574,12 @@ fn delete_path_if_exists(path: &Path) -> Result<()> {
                 .with_context(|| format!("failed to delete directory {:?}", path))?;
         }
         Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        // Nothing is there, also when a file now stands where a folder of the path was.
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) => {}
         Err(error) => {
             return Err(error).with_context(|| format!("failed to inspect path {:?}", path));
         }
@@ -22037,11 +22154,17 @@ async fn checkpoint_files_with_status_delta(
     let Some(after) = collect_git_status_porcelain(workspace_dir).await else {
         return files;
     };
-    files.extend(status_delta_files_for_checkpoint(before, &after, reported));
+    files.extend(status_delta_files_for_checkpoint(
+        workspace_dir,
+        before,
+        &after,
+        reported,
+    ));
     files
 }
 
 fn status_delta_files_for_checkpoint(
+    workspace_dir: &Path,
     before: &HashMap<String, GitStatusEntry>,
     after: &HashMap<String, GitStatusEntry>,
     reported: &[CodexFileDescriptor],
@@ -22051,7 +22174,7 @@ fn status_delta_files_for_checkpoint(
         .filter(|file| !file.is_read_reference())
         .flat_map(|file| [file.workspace_path.clone(), file.path.clone()])
         .collect::<HashSet<_>>();
-    infer_codex_files_from_git_status_delta(before, after)
+    infer_codex_files_from_git_status_delta(workspace_dir, before, after)
         .into_iter()
         .filter(|file| {
             let Some(sanitized) = sanitize_relative_workspace_path(&file.workspace_path) else {
@@ -22075,6 +22198,7 @@ fn status_delta_files_for_checkpoint(
 /// counts them and the checkpoint saves them. Without that record (a first
 /// lease, or another folder's attempt), it adds nothing.
 fn add_resumed_turn_files(
+    workspace_dir: &Path,
     files: &mut Vec<CodexFileDescriptor>,
     earlier_attempt: Option<&HashMap<String, GitStatusEntry>>,
     before: Option<&HashMap<String, GitStatusEntry>>,
@@ -22082,11 +22206,27 @@ fn add_resumed_turn_files(
     let (Some(earlier_attempt), Some(before)) = (earlier_attempt, before) else {
         return;
     };
-    let resumed = status_delta_files_for_checkpoint(earlier_attempt, before, files);
+    let resumed = status_delta_files_for_checkpoint(workspace_dir, earlier_attempt, before, files);
     files.extend(resumed);
 }
 
+/// The paths whose `git status` changed from `before` to `after`, each with what happened to
+/// it: created (`??` or a code with `A`), deleted (a code with `D`) or changed.
+///
+/// A `D` is a deletion only where the folder in `workspace_dir` holds nothing at that name, as
+/// its disk resolves the name (what is seen there through a link that took a folder's place is
+/// not the folder's), or holds a folder there while git's work-tree column says the tracked file
+/// is gone: a file replaced by a folder, whose own files have lines of their own unless the
+/// folder is ignored. Where it still holds something else, git's `D` is about the
+/// index, and the path is left out. That covers a file `git rm --cached` kept (an ignored one
+/// gets no `??` line) and, on a disk that ignores case, the old name of a rename that only
+/// changed case, which names the renamed file there. That file, created under its new name in
+/// git's eyes, counts as changed: it is the one the old name held. Nothing is deleted for any of
+/// these paths either way: [`status_change_receipts`] never touches the folder, and a save never
+/// asks the origin that serves the folder to delete what it holds in any spelling
+/// ([`workspace_commit::commit_to_hosted_origin`]).
 fn infer_codex_files_from_git_status_delta(
+    workspace_dir: &Path,
     before: &HashMap<String, GitStatusEntry>,
     after: &HashMap<String, GitStatusEntry>,
 ) -> Vec<CodexFileDescriptor> {
@@ -22102,18 +22242,44 @@ fn infer_codex_files_from_git_status_delta(
         .collect();
     paths.sort_by(|(left, _), (right, _)| left.cmp(right));
 
-    paths
+    // The folded names of the paths whose `D` the folder still holds.
+    let mut kept = HashSet::new();
+    let changes = paths
         .into_iter()
-        .map(|(path, status)| {
+        .filter_map(|(path, status)| {
             let status_code = status.code.as_str();
             let kind = if status_code == "??" || status_code.contains('A') {
                 FileChangeKind::Created
             } else if status_code.contains('D') {
-                FileChangeKind::Deleted
+                match fs::symlink_metadata(workspace_dir.join(path)) {
+                    Ok(metadata)
+                        if metadata.is_dir() && status_code.as_bytes().get(1) == Some(&b'D') =>
+                    {
+                        FileChangeKind::Deleted
+                    }
+                    Ok(_) if !is_below_a_link(workspace_dir, Path::new(path)) => {
+                        kept.insert(origin_http_server::apply::portable_key(path));
+                        return None;
+                    }
+                    _ => FileChangeKind::Deleted,
+                }
             } else {
                 FileChangeKind::Changed
             };
+            Some((path, kind))
+        })
+        .collect::<Vec<_>>();
 
+    changes
+        .into_iter()
+        .map(|(path, kind)| {
+            let kind = if matches!(kind, FileChangeKind::Created)
+                && kept.contains(&origin_http_server::apply::portable_key(path))
+            {
+                FileChangeKind::Changed
+            } else {
+                kind
+            };
             let raw = match kind {
                 FileChangeKind::Created => json!({ "type": "created" }),
                 FileChangeKind::Deleted => json!({ "type": "deleted" }),
@@ -26792,7 +26958,9 @@ pub(crate) mod tests {
             change: FileChangeDescriptor::parse(json!({ "type": "created" })),
         }];
 
-        let extra = status_delta_files_for_checkpoint(&before, &after, &reported);
+        // A folder that holds none of these paths: each status line stands as it is.
+        let folder = tempdir().unwrap();
+        let extra = status_delta_files_for_checkpoint(folder.path(), &before, &after, &reported);
         let mut paths = extra
             .iter()
             .map(|file| file.workspace_path.as_str())
@@ -26858,8 +27026,11 @@ pub(crate) mod tests {
             (".instafy/state.json".to_string(), entry("??", "i")),
         ]);
 
+        // A folder that holds none of these paths: each status line stands as it is.
+        let folder = tempdir().unwrap();
+        let folder = folder.path();
         let mut files = Vec::new();
-        add_resumed_turn_files(&mut files, Some(&earlier_attempt), Some(&before));
+        add_resumed_turn_files(folder, &mut files, Some(&earlier_attempt), Some(&before));
         assert_eq!(paths(&files), ["ALIAS.md", "notes/rolling.md", "old.md"]);
         let kind = |path: &str| {
             files
@@ -26873,7 +27044,7 @@ pub(crate) mod tests {
 
         // A path the turn reports itself is not added again.
         let mut files = vec![reported("notes/rolling.md")];
-        add_resumed_turn_files(&mut files, Some(&earlier_attempt), Some(&before));
+        add_resumed_turn_files(folder, &mut files, Some(&earlier_attempt), Some(&before));
         assert_eq!(paths(&files), ["ALIAS.md", "notes/rolling.md", "old.md"]);
 
         // Without a record of an earlier attempt in this folder (a first
@@ -26881,9 +27052,14 @@ pub(crate) mod tests {
         // adds nothing, whatever the folder holds. Nor does it when nothing
         // changed since that attempt began.
         let mut files = Vec::new();
-        add_resumed_turn_files(&mut files, None, Some(&before));
-        add_resumed_turn_files(&mut files, Some(&earlier_attempt), None);
-        add_resumed_turn_files(&mut files, Some(&earlier_attempt), Some(&earlier_attempt));
+        add_resumed_turn_files(folder, &mut files, None, Some(&before));
+        add_resumed_turn_files(folder, &mut files, Some(&earlier_attempt), None);
+        add_resumed_turn_files(
+            folder,
+            &mut files,
+            Some(&earlier_attempt),
+            Some(&earlier_attempt),
+        );
         assert!(files.is_empty());
     }
 
@@ -35390,6 +35566,359 @@ pub(crate) mod tests {
         assert!(!records_workspace_change_receipts(false, false));
     }
 
+    /// A folder that is the person's own git repository, as a Desktop folder can be, with
+    /// `files` committed (ignored ones too).
+    fn own_repository(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let workspace = tempdir().expect("workspace");
+        commit_own_repository(workspace.path(), files);
+        workspace
+    }
+
+    fn commit_own_repository(ws: &Path, files: &[(&str, &str)]) {
+        fixture_git(ws, &["init", "-q", "-b", "main"]);
+        for (path, text) in files {
+            fs::create_dir_all(ws.join(path).parent().unwrap()).expect("folder");
+            fs::write(ws.join(path), text).expect("file");
+            fixture_git(ws, &["add", "-f", "--", path]);
+        }
+        fixture_git(
+            ws,
+            &[
+                "-c",
+                "user.name=Instafy Test",
+                "-c",
+                "user.email=test@instafy.invalid",
+                "commit",
+                "-q",
+                "-m",
+                "saved",
+            ],
+        );
+    }
+
+    fn fixture_git(ws: &Path, args: &[&str]) {
+        let output = crate::git_env::git_command()
+            .args(args)
+            .current_dir(ws)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// The receipts of a plain-text write turn, whose model reports no files: the paths whose
+    /// `git status` changed since `before`.
+    async fn status_receipts(
+        ws: &Path,
+        before: &HashMap<String, GitStatusEntry>,
+    ) -> Vec<CodexFileDescriptor> {
+        let mut files = Vec::new();
+        collect_workspace_change_receipts(
+            ws,
+            &mut files,
+            true,
+            Some(before),
+            None,
+            &space_pages::HeldPages::default(),
+        )
+        .await
+        .expect("the turn's receipts");
+        files
+    }
+
+    /// Each file's path and what it says happened to it.
+    fn listed_changes(files: &[CodexFileDescriptor]) -> Vec<(&str, &str)> {
+        files
+            .iter()
+            .map(|file| {
+                let kind = match file.change.as_ref().map(|change| &change.kind) {
+                    Some(FileChangeKind::Created) => "created",
+                    Some(FileChangeKind::Deleted) => "deleted",
+                    Some(FileChangeKind::Changed) => "changed",
+                    _ => "other",
+                };
+                (file.workspace_path.as_str(), kind)
+            })
+            .collect()
+    }
+
+    /// Stop tracking `.env`: `git rm --cached .env`, with `.env` in `.gitignore`, leaves the
+    /// file in the folder, and `git status` shows only `D  .env`, because an ignored file gets
+    /// no `??` line. The receipts took that for a deletion and deleted the person's `.env`. The
+    /// folder still holds both files, so the turn lists neither and its checkpoint saves
+    /// neither: `notes/private.md` is a path a save could publish, unlike `.env`.
+    #[tokio::test]
+    async fn untracking_an_ignored_file_keeps_it_in_the_folder() {
+        let workspace = own_repository(&[
+            (".gitignore", ".env\nnotes/private.md\n"),
+            (".env", "TOKEN=kept\n"),
+            ("notes/private.md", "kept too\n"),
+        ]);
+        let ws = workspace.path();
+        let before = collect_git_status_porcelain(ws).await.unwrap();
+        fixture_git(ws, &["rm", "-q", "--cached", ".env", "notes/private.md"]);
+        let after = collect_git_status_porcelain(ws).await.unwrap();
+        assert_eq!(
+            after.get(".env").map(|status| status.code.as_str()),
+            Some("D ")
+        );
+
+        let files = status_receipts(ws, &before).await;
+        assert_eq!(fs::read_to_string(ws.join(".env")).unwrap(), "TOKEN=kept\n");
+        assert_eq!(
+            fs::read_to_string(ws.join("notes/private.md")).unwrap(),
+            "kept too\n"
+        );
+        assert!(files.is_empty(), "{:?}", listed_changes(&files));
+        let checkpoint = checkpoint_files_with_status_delta(ws, Some(&before), &files).await;
+        assert!(checkpoint.is_empty(), "{:?}", listed_changes(&checkpoint));
+    }
+
+    /// A tracked file `a` replaced by a folder `a/x`: `git status` shows ` D a` and `?? a/x`.
+    /// `a` sorts first, so the receipts deleted the folder, the turn's new work, then dropped
+    /// `a/x` as missing, and the checkpoint deleted `a`. The file `a` is gone, as git's
+    /// work-tree column says, so it is a deletion beside the new file, and the receipts only
+    /// report it.
+    #[tokio::test]
+    async fn a_file_replaced_by_a_folder_keeps_the_folder() {
+        let workspace = own_repository(&[("a", "a file\n")]);
+        let ws = workspace.path();
+        let before = collect_git_status_porcelain(ws).await.unwrap();
+        fs::remove_file(ws.join("a")).unwrap();
+        fs::create_dir(ws.join("a")).unwrap();
+        fs::write(ws.join("a/x"), "the turn's new file\n").unwrap();
+
+        let files = status_receipts(ws, &before).await;
+        assert_eq!(
+            fs::read_to_string(ws.join("a/x")).unwrap(),
+            "the turn's new file\n"
+        );
+        assert_eq!(
+            listed_changes(&files),
+            [("a", "deleted"), ("a/x", "created")]
+        );
+        let checkpoint = checkpoint_files_with_status_delta(ws, Some(&before), &files).await;
+        assert_eq!(
+            listed_changes(&checkpoint),
+            [("a", "deleted"), ("a/x", "created")]
+        );
+    }
+
+    /// A tracked file `scratch` replaced by an ignored folder of that name, as a `.venv` file
+    /// naming an environment gives way to the environment's folder: `git status` shows only
+    /// ` D scratch`, since nothing in an ignored folder gets a `??` line. The receipts deleted
+    /// the whole folder. The file is gone, so the turn lists its deletion, and the folder keeps
+    /// what it holds.
+    #[tokio::test]
+    async fn a_file_replaced_by_an_ignored_folder_keeps_the_folder() {
+        let workspace = own_repository(&[(".gitignore", "scratch/\n"), ("scratch", "a file\n")]);
+        let ws = workspace.path();
+        let before = collect_git_status_porcelain(ws).await.unwrap();
+        fs::remove_file(ws.join("scratch")).unwrap();
+        fs::create_dir(ws.join("scratch")).unwrap();
+        fs::write(ws.join("scratch/y"), "kept\n").unwrap();
+
+        let files = status_receipts(ws, &before).await;
+        assert_eq!(fs::read_to_string(ws.join("scratch/y")).unwrap(), "kept\n");
+        assert_eq!(listed_changes(&files), [("scratch", "deleted")]);
+        let checkpoint = checkpoint_files_with_status_delta(ws, Some(&before), &files).await;
+        assert_eq!(listed_changes(&checkpoint), [("scratch", "deleted")]);
+    }
+
+    /// A space whose folder is named `site` and holds a folder `site/` of its own, as a Django
+    /// project holds a package named like it. `git status` names `site/index.html` from the
+    /// folder's root, so its receipt keeps the inner folder. Read as a model's path, the leading
+    /// `site/` was taken for the space's name and dropped: the change to `site/about.html` was
+    /// lost as missing, and the deletion of `site/index.html` named the space's top
+    /// `index.html`.
+    #[tokio::test]
+    async fn a_folder_named_like_the_space_keeps_its_name_in_the_receipts() {
+        let parent = tempdir().expect("parent");
+        let ws = parent.path().join("site");
+        fs::create_dir(&ws).unwrap();
+        commit_own_repository(
+            &ws,
+            &[
+                ("index.html", "top\n"),
+                ("site/about.html", "about\n"),
+                ("site/index.html", "inner\n"),
+            ],
+        );
+        let before = collect_git_status_porcelain(&ws).await.unwrap();
+        fs::write(ws.join("site/about.html"), "about, changed\n").unwrap();
+        fs::remove_file(ws.join("site/index.html")).unwrap();
+
+        let files = status_receipts(&ws, &before).await;
+        assert_eq!(fs::read_to_string(ws.join("index.html")).unwrap(), "top\n");
+        assert_eq!(
+            listed_changes(&files),
+            [
+                ("site/about.html", "changed"),
+                ("site/index.html", "deleted")
+            ]
+        );
+        assert!(files.iter().all(|file| file.path == file.workspace_path));
+    }
+
+    /// The status lines a case-only rename and its neighbours give, on a disk of either kind.
+    /// `Foo.txt` is in the folder, so its `D` is about the index, and the created `foo.txt`,
+    /// one name with it once case is set aside, counts as changed. A folder where git's
+    /// work-tree column has the `D` (`a`) replaced a tracked file, so that is a deletion; a
+    /// folder beside an index-only `D` (`b`, as `git rm --cached` of a submodule leaves) is
+    /// not. `gone.txt` is nowhere, and `new.txt` folds to no kept name.
+    #[test]
+    fn a_created_name_that_folds_to_a_kept_deletion_counts_as_changed() {
+        let workspace = tempdir().expect("workspace");
+        let ws = workspace.path();
+        fs::write(ws.join("Foo.txt"), "renamed\n").unwrap();
+        fs::create_dir(ws.join("a")).unwrap();
+        fs::create_dir(ws.join("b")).unwrap();
+        let after = [
+            ("Foo.txt", "D "),
+            ("a", " D"),
+            ("b", "D "),
+            ("foo.txt", "A "),
+            ("gone.txt", " D"),
+            ("new.txt", "??"),
+        ]
+        .into_iter()
+        .map(|(path, code)| (path.to_string(), GitStatusEntry::new(code, None)))
+        .collect::<HashMap<_, _>>();
+
+        let files = infer_codex_files_from_git_status_delta(ws, &HashMap::new(), &after);
+        assert_eq!(
+            listed_changes(&files),
+            [
+                ("a", "deleted"),
+                ("foo.txt", "changed"),
+                ("gone.txt", "deleted"),
+                ("new.txt", "created"),
+            ]
+        );
+    }
+
+    /// `git mv Foo.txt foo.txt`: `git status` shows `D  Foo.txt` and `A  foo.txt`. On a disk
+    /// that ignores case, as a Mac's does, `Foo.txt` names the renamed file and sorts first, so
+    /// the receipts deleted the renamed file. There the folder still holds `Foo.txt`, so only
+    /// the new name is listed, as changed: it is the file the old name held. On a disk that
+    /// tells case apart nothing holds `Foo.txt`, and both names are listed: the checkpoint saves
+    /// that rename
+    /// (`workspace_commit::tests::a_case_only_rename_and_an_untracked_env_keep_their_files_through_a_real_origin`).
+    /// The file stays on either disk.
+    #[tokio::test]
+    async fn a_case_only_rename_keeps_the_renamed_file() {
+        let workspace = own_repository(&[("Foo.txt", "renamed\n")]);
+        let ws = workspace.path();
+        let ignores_case = ws.join("FOO.TXT").exists();
+        let before = collect_git_status_porcelain(ws).await.unwrap();
+        fixture_git(ws, &["mv", "Foo.txt", "foo.txt"]);
+
+        let files = status_receipts(ws, &before).await;
+        let names = fs::read_dir(ws)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .filter(|name| name != ".git")
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["foo.txt"]);
+        assert_eq!(fs::read_to_string(ws.join("foo.txt")).unwrap(), "renamed\n");
+        let expected: &[(&str, &str)] = if ignores_case {
+            &[("foo.txt", "changed")]
+        } else {
+            &[("Foo.txt", "deleted"), ("foo.txt", "created")]
+        };
+        assert_eq!(listed_changes(&files), expected);
+        let checkpoint = checkpoint_files_with_status_delta(ws, Some(&before), &files).await;
+        assert_eq!(listed_changes(&checkpoint), expected);
+    }
+
+    /// A tracked folder `a/` replaced by a file `a`: `git status` shows `?? a` and ` D a/x`.
+    /// Deleting `a/x` failed with "not a directory", which failed the turn. Nothing holds
+    /// `a/x` now, so it is a deletion, and the receipts only report it.
+    #[tokio::test]
+    async fn a_folder_replaced_by_a_file_keeps_the_file() {
+        let workspace = own_repository(&[("a/x", "in a folder\n")]);
+        let ws = workspace.path();
+        let before = collect_git_status_porcelain(ws).await.unwrap();
+        fs::remove_dir_all(ws.join("a")).unwrap();
+        fs::write(ws.join("a"), "now a file\n").unwrap();
+
+        let files = status_receipts(ws, &before).await;
+        assert_eq!(fs::read_to_string(ws.join("a")).unwrap(), "now a file\n");
+        assert_eq!(
+            listed_changes(&files),
+            [("a", "created"), ("a/x", "deleted")]
+        );
+        let checkpoint = checkpoint_files_with_status_delta(ws, Some(&before), &files).await;
+        assert_eq!(
+            listed_changes(&checkpoint),
+            [("a", "created"), ("a/x", "deleted")]
+        );
+    }
+
+    /// A tracked folder `docs/` replaced by a link to a folder elsewhere that holds an `x.md` of
+    /// its own: `git status` shows `?? docs` and ` D docs/x.md`. What the disk finds at
+    /// `docs/x.md` is the other folder's file. Nothing of this folder is there, so it is a
+    /// deletion, and the receipts, which carried it out, leave the other folder alone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_replaced_by_a_link_keeps_what_the_link_leads_to() {
+        let workspace = own_repository(&[("docs/x.md", "in this folder\n")]);
+        let ws = workspace.path();
+        let elsewhere = tempdir().unwrap();
+        fs::write(elsewhere.path().join("x.md"), "elsewhere\n").unwrap();
+        let before = collect_git_status_porcelain(ws).await.unwrap();
+        fs::remove_dir_all(ws.join("docs")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), ws.join("docs")).unwrap();
+
+        let files = status_receipts(ws, &before).await;
+        let expected = [("docs", "created"), ("docs/x.md", "deleted")];
+        assert_eq!(listed_changes(&files), expected);
+        let checkpoint = checkpoint_files_with_status_delta(ws, Some(&before), &files).await;
+        assert_eq!(listed_changes(&checkpoint), expected);
+        assert_eq!(
+            fs::read_to_string(elsewhere.path().join("x.md")).unwrap(),
+            "elsewhere\n"
+        );
+    }
+
+    /// A reply that renames `Foo.txt` to `foo.txt` reports the one deleted and the other created,
+    /// in either order, with the new text in the reply or already written by the turn's tools. A
+    /// disk that ignores case takes both names for one file, and the deletion took it. The file
+    /// stays by its new name on either kind of disk, and both names are listed.
+    #[test]
+    fn a_reported_case_only_rename_keeps_the_file() {
+        let deleted = changed_file("Foo.txt", Some(FileChangeKind::Deleted));
+        let created = changed_file("foo.txt", Some(FileChangeKind::Created));
+        let with_text = CodexFileDescriptor {
+            content: Some("new\n".to_string()),
+            ..created.clone()
+        };
+        for (files, on_disk) in [
+            ([with_text.clone(), deleted.clone()], ("Foo.txt", "old\n")),
+            ([deleted.clone(), with_text], ("Foo.txt", "old\n")),
+            ([deleted, created], ("foo.txt", "new\n")),
+        ] {
+            let folder = tempdir().unwrap();
+            let ws = folder.path();
+            fs::write(ws.join(on_disk.0), on_disk.1).unwrap();
+
+            let normalized = normalize_codex_files(ws, files.to_vec()).unwrap();
+
+            assert_eq!(listed_changes(&normalized), listed_changes(&files));
+            let names = fs::read_dir(ws)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(names, ["foo.txt"], "{:?}", listed_changes(&files));
+            assert_eq!(fs::read_to_string(ws.join("foo.txt")).unwrap(), "new\n");
+        }
+    }
+
     #[test]
     fn direct_routing_preflight_file_change_requirement_updates_runtime_expectations() {
         let job = test_lease_job(
@@ -43197,7 +43726,8 @@ pub(crate) mod tests {
             GitStatusEntry::new("??", Some("private-after-fingerprint".to_string())),
         )]);
 
-        let inferred = infer_codex_files_from_git_status_delta(&before, &after);
+        let folder = tempdir().unwrap();
+        let inferred = infer_codex_files_from_git_status_delta(folder.path(), &before, &after);
         assert_eq!(inferred.len(), 1);
         assert_eq!(inferred[0].path, "nested/notes.md");
         assert_eq!(inferred[0].workspace_path, "nested/notes.md");
@@ -45185,6 +45715,175 @@ pub(crate) mod tests {
             fs::read_to_string(tmp.path().join("notes.md")).unwrap(),
             "someone else's"
         );
+    }
+
+    /// A reply that replaced the folder `a/` with a file `a` and reports `a/x` deleted: nothing
+    /// is at `a/x` once `a` is a file, so the deletion is done, where it failed the turn
+    /// ("Not a directory") and left the new file unsaved.
+    #[test]
+    fn a_reported_deletion_below_a_file_is_already_done() {
+        let tmp = tempdir().unwrap();
+        fs::write(tmp.path().join("a"), "a file now").unwrap();
+
+        let normalized = normalize_codex_files(
+            tmp.path(),
+            vec![
+                changed_file("a/x", Some(FileChangeKind::Deleted)),
+                changed_file("a", Some(FileChangeKind::Created)),
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(
+            normalized
+                .iter()
+                .map(|file| file.workspace_path.as_str())
+                .collect::<Vec<_>>(),
+            ["a/x", "a"]
+        );
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("a")).unwrap(),
+            "a file now"
+        );
+    }
+
+    /// A reported deletion of a symbolic link deletes the link: a dangling one, which looked
+    /// like nothing and stayed, and one to a folder, whose folder stays. So does a file in it, when
+    /// the reply deletes one of that name which the link's place took.
+    #[cfg(unix)]
+    #[test]
+    fn a_reported_deletion_of_a_link_deletes_the_link() {
+        let tmp = tempdir().unwrap();
+        let ws = tmp.path();
+        fs::create_dir(ws.join("folder")).unwrap();
+        fs::write(ws.join("folder/kept.txt"), "kept").unwrap();
+        std::os::unix::fs::symlink("missing.txt", ws.join("dangling")).unwrap();
+        std::os::unix::fs::symlink("folder", ws.join("to-folder")).unwrap();
+
+        normalize_codex_files(
+            ws,
+            vec![
+                changed_file("dangling", Some(FileChangeKind::Deleted)),
+                changed_file("to-folder/kept.txt", Some(FileChangeKind::Deleted)),
+                changed_file("to-folder", Some(FileChangeKind::Deleted)),
+            ],
+        )
+        .unwrap();
+
+        assert!(fs::symlink_metadata(ws.join("dangling")).is_err());
+        assert!(fs::symlink_metadata(ws.join("to-folder")).is_err());
+        assert_eq!(
+            fs::read_to_string(ws.join("folder/kept.txt")).unwrap(),
+            "kept"
+        );
+    }
+
+    /// A folder that holds a folder of its own name, as a Django project does: a path that starts
+    /// with it is the file in there. Its deletion deleted the space's own file of that name, and its
+    /// new content went there.
+    #[test]
+    fn a_path_in_a_folder_named_like_the_space_is_taken_as_written() {
+        let tmp = tempdir().unwrap();
+        let ws = tmp.path().join("mysite");
+        fs::create_dir_all(ws.join("mysite")).unwrap();
+        for path in ["models.py", "urls.py", "views.py", "mysite/views.py"] {
+            fs::write(ws.join(path), "before").unwrap();
+        }
+        let with_content = |path: &str| CodexFileDescriptor {
+            content: Some("new".into()),
+            ..changed_file(path, Some(FileChangeKind::Created))
+        };
+        let absolute = ws.join("mysite/views.py").to_string_lossy().to_string();
+
+        let normalized = normalize_codex_files(
+            &ws,
+            vec![
+                changed_file("mysite/models.py", Some(FileChangeKind::Deleted)),
+                with_content("mysite/urls.py"),
+                changed_file("mysite/views.py", Some(FileChangeKind::Changed)),
+                changed_file(&absolute, Some(FileChangeKind::Changed)),
+                // The space itself, which no reply deletes.
+                changed_file("mysite", Some(FileChangeKind::Deleted)),
+            ],
+        )
+        .unwrap();
+
+        let listed: Vec<_> = normalized
+            .iter()
+            .map(|file| &*file.workspace_path)
+            .collect();
+        let [models, urls, views] = ["mysite/models.py", "mysite/urls.py", "mysite/views.py"];
+        assert_eq!(listed, [models, urls, views, views]);
+        let holds = |path: &str| fs::read_to_string(ws.join(path)).ok();
+        for path in ["models.py", "urls.py", "views.py", views] {
+            assert_eq!(holds(path).as_deref(), Some("before"), "{path}");
+        }
+        assert_eq!(holds(urls).as_deref(), Some("new"));
+        assert_eq!(
+            resolve_prompt_referenced_file_path(&ws, urls),
+            Some(urls.into())
+        );
+    }
+
+    /// Models at times write the space's own name in front of a path. Where no folder of that name
+    /// is there, it is left out, as before. But what is found that way is not deleted: the reply can
+    /// mean a file that went with a folder of that name.
+    #[test]
+    fn a_path_with_the_spaces_name_first_deletes_nothing_it_may_not_mean() {
+        let tmp = tempdir().unwrap();
+        let ws = tmp.path().join("site");
+        fs::create_dir(&ws).unwrap();
+        for path in ["index.html", "old.html"] {
+            fs::write(ws.join(path), "before").unwrap();
+        }
+
+        let normalized = normalize_codex_files(
+            &ws,
+            vec![
+                changed_file("site/index.html", Some(FileChangeKind::Changed)),
+                changed_file("site/gone.html", Some(FileChangeKind::Deleted)),
+                changed_file("site/old.html", Some(FileChangeKind::Deleted)),
+            ],
+        )
+        .unwrap();
+
+        let listed: Vec<_> = normalized
+            .iter()
+            .map(|file| &*file.workspace_path)
+            .collect();
+        assert_eq!(listed, ["index.html", "gone.html", "site/old.html"]);
+        assert_eq!(fs::read_to_string(ws.join("old.html")).unwrap(), "before");
+    }
+
+    /// A file elsewhere on the machine is none of the space's: a reply that changed one there
+    /// changed the space's file of that name.
+    #[test]
+    fn an_absolute_path_outside_the_space_changes_nothing_in_it() {
+        let tmp = tempdir().unwrap();
+        let ws = tmp.path().join("site");
+        fs::create_dir(&ws).unwrap();
+        for path in ["notes.md", "todo.md"] {
+            fs::write(ws.join(path), "the space's").unwrap();
+        }
+        let above = |path: &str| tmp.path().join(path).to_string_lossy().to_string();
+
+        let normalized = normalize_codex_files(
+            &ws,
+            vec![
+                changed_file(&above("notes.md"), Some(FileChangeKind::Deleted)),
+                CodexFileDescriptor {
+                    content: Some("someone else's".into()),
+                    ..changed_file(&above("todo.md"), Some(FileChangeKind::Changed))
+                },
+            ],
+        )
+        .unwrap();
+
+        assert!(normalized.is_empty());
+        for path in ["notes.md", "todo.md"] {
+            let held = fs::read_to_string(ws.join(path)).unwrap();
+            assert_eq!(held, "the space's", "{path}");
+        }
     }
 
     #[test]
