@@ -98,6 +98,10 @@ pub(crate) struct RuntimeIdentityExpectation {
 /// this stop runs while this controller is fenced for retirement.
 pub(crate) const DRAIN_STOP_SOURCE: &str = "pool_retirement_drain";
 
+/// `source` of the clean-up of runtimes that have been off for a while
+/// (`sweeps::cleanup_terminal_runtime_records`).
+pub(super) const TERMINAL_RUNTIME_CLEANUP_SOURCE: &str = "terminal_runtime_cleanup";
+
 /// The controller's stops of a runtime nobody seemed to use. A pre-stop
 /// flush can take up to its timeout; when someone opens the space or takes
 /// its workspace lease meanwhile, these stops give way to them
@@ -993,6 +997,17 @@ async fn stop_after_flush(
         .await
         .map_err(|error| internal_error(format!("failed to start stop transaction: {error}")))?;
     let runtime = fetch_runtime_for_update(&transaction, runtime_id).await?;
+    // The clean-up read its list a moment ago. A runtime started since is not
+    // the one it found off, and stopping it would end that start.
+    if options.source == TERMINAL_RUNTIME_CLEANUP_SOURCE
+        && !matches!(runtime.status.as_str(), "stopped" | "offline")
+    {
+        transaction
+            .rollback()
+            .await
+            .map_err(|error| internal_error(format!("failed to rollback skipped stop: {error}")))?;
+        return Ok((runtime, StopOutcome::skipped("started_since")));
+    }
     if provider_runtime_missing_release_generation(state, &runtime) {
         return Err((
             StatusCode::CONFLICT,

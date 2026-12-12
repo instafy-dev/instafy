@@ -32337,6 +32337,92 @@ async fn a_studio_start_relaunches_an_idle_stopped_webdev_runtime_as_webdev() ->
     .await
 }
 
+/// An automation's run names no machine, and started the space's "Browser
+/// session" that went off for idling on the base image, without its browser.
+/// It now starts it as a message would: with the webdev image and its browser
+/// settings, at the standard size. A second run while that launch is on its
+/// way gets the same launch, where the live webdev lease used to refuse it.
+#[tokio::test]
+async fn an_automation_relaunches_an_idle_stopped_webdev_runtime_as_webdev() -> anyhow::Result<()> {
+    let pool = require_origin_test_pool("automation idle-stopped webdev test").await?;
+    let org_id = Uuid::new_v4();
+    let project_id = Uuid::new_v4();
+    let fixture = SharedDbFixture {
+        organizations: vec![org_id],
+        projects: vec![project_id],
+    };
+
+    with_shared_db_fixture(fixture, async {
+        let label = "automation-idle-webdev";
+        seed_dispatch_reconnect_projects(&pool, org_id, &[project_id], label).await?;
+        let provider = spawn_recording_hosted_provider().await?;
+        let mut config = dispatch_reconnect_test_config(label);
+        config.runtime_providers[0].endpoint = Some(provider.endpoint.clone());
+        let state = build_test_state(pool.clone(), config);
+
+        let runtime_id = Uuid::new_v4();
+        let ended_lease_id = Uuid::new_v4();
+        seed_idle_stopped_hosted_runtime(
+            &pool,
+            project_id,
+            runtime_id,
+            "Browser session",
+            &[EndedRuntimeLease {
+                id: ended_lease_id,
+                requested_seconds_ago: 3600,
+                metadata: webdev_boost_lease_metadata(ended_lease_id),
+            }],
+        )
+        .await?;
+
+        let run = || {
+            crate::runtime::ensure_runtime_for_automation(
+                &state,
+                project_id,
+                Some("instafy-cloud".to_string()),
+                None,
+                None,
+                None,
+                Some(json!({ "source": "automation", "automation_id": Uuid::new_v4() })),
+            )
+        };
+        let started = run()
+            .await
+            .map_err(|error| controller_error("the automation's start", error))?;
+        assert_eq!(started.runtime_id, runtime_id.to_string());
+        let started = Uuid::parse_str(&started.lease_id)?;
+        let metadata = lease_metadata(&pool, started).await?;
+        let calls = provider.calls.lock().await.clone();
+        let kinds: Vec<&str> = calls.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(kinds, vec!["launch"], "{calls:?}");
+        for launch in [&metadata, &calls[0].1["metadata"]] {
+            assert_eq!(launch["runtimeFlavor"], json!("webdev"), "{launch}");
+            assert_eq!(
+                launch["_instafyManagedRuntimeLaunch"]["generation"],
+                json!(started.to_string()),
+                "attested for its own generation: {launch}"
+            );
+            assert_eq!(launch["sizeId"], json!("standard"), "{launch}");
+            for key in [
+                "INSTAFY_ENABLE_BROWSER_SESSION",
+                "INSTAFY_BROWSER_CDP_SCREENCAST",
+                "INSTAFY_BROWSER_VIEWPORT_ONLY",
+            ] {
+                assert_eq!(launch["env"][key], json!("1"), "{key}: {launch}");
+            }
+        }
+
+        let again = run()
+            .await
+            .map_err(|error| controller_error("the next run's start", error))?;
+        assert_eq!(again.lease_id, started.to_string());
+        assert_eq!(lease_metadata(&pool, started).await?, metadata);
+        assert_eq!(provider.calls.lock().await.len(), 1);
+        Ok(())
+    })
+    .await
+}
+
 /// The browser-host attestation an earlier generation of `lease_id` carried,
 /// as the launch path stores it on a covered space's machine.
 fn browser_host_lease_metadata(lease_id: Uuid) -> serde_json::Value {
