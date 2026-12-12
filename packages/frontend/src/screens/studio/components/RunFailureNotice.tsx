@@ -17,6 +17,7 @@ import {
   hasFailedRunMetadata,
   nextSignInForViewer,
   readControllerStampedTurnEngine,
+  RUN_FAILURE_NO_CREDITS_TEXT,
   runFailureSentenceForViewer,
   runtimeEntryOfTurn,
   type RunFailurePresentation,
@@ -295,7 +296,8 @@ export function useRunFailureAutoRetryActive(
 }
 
 /**
- * Friendly body for a failed-run assistant message: one plain sentence, a
+ * Friendly body for a failed-run assistant message: one plain sentence (with
+ * one more line under it when its message used no credits), a
  * quiet actions row ("Try again" + "Details"), and the raw technical text
  * collapsed behind the Details toggle. The stored message keeps the raw text.
  * A failed turn has this one Details: it also lists the turn's steps.
@@ -537,6 +539,11 @@ export function RunFailureMessageBody({
       ) : (
         <div className="min-w-0 space-y-1.5">
           <p className="whitespace-pre-wrap break-words text-sm">{friendlyText}</p>
+          {presentation.usedNoCredits ? (
+            <p data-testid="run-failure-no-credits" className="text-xs text-slate-500 dark:text-slate-400">
+              {RUN_FAILURE_NO_CREDITS_TEXT}
+            </p>
+          ) : null}
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             {needsAi && onConnectAi ? (
               <Button
