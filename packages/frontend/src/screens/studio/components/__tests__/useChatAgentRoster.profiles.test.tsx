@@ -108,7 +108,7 @@ describe("exact bot profile identities", () => {
     expect(card()).toMatchObject({ runtimeLabel: "Hosted Runtime", runtimeState: "online" });
   });
 
-  it("shows the load of the machine it names, and none while that one starts", async () => {
+  it("shows the load of the machine it names, and none while that one is off or starts", async () => {
     const card = () => roster.resolveAgentProfileCardProps("build", { id: "own-bot", handle: "build", avatarSeed: "own-photo" });
     const busy: Machine = { ...myMachine, resources: { cpuPct: 90 } };
     const starting: Machine = { id: "own-runtime", label: "Build box", state: "booting", resources: null };
@@ -116,8 +116,24 @@ describe("exact bot profile identities", () => {
     expect(card()).toMatchObject({ runtimeLabel: "Build box", runtimeState: "booting", resourcesSummary: null });
     await act(async () => root.render(<Harness current={busy} machines={[{ ...starting, state: "online", resources: { cpuPct: 5 } }]} />));
     expect(card()).toMatchObject({ runtimeLabel: "Build box", resourcesSummary: "CPU 5%" });
+    await act(async () => root.render(<Harness current={busy} machines={[{ ...starting, state: "idle", resources: { cpuPct: 5 } }]} />));
+    expect(card()).toMatchObject({ runtimeLabel: "Build box", runtimeState: "idle", resourcesSummary: "CPU 5%" });
     await act(async () => root.render(<Harness current={busy} />));
     expect(card()).toMatchObject({ runtimeLabel: "My machine", resourcesSummary: "CPU 90%" });
+    // The controller keeps the last load a machine reported after it stops.
+    const lastLoad = { cpuPct: 37 };
+    await act(async () => root.render(<Harness current={busy} machines={[{ ...starting, resources: lastLoad }]} />));
+    expect(card()).toMatchObject({ runtimeLabel: "Build box", runtimeState: "booting", resourcesSummary: null });
+    // A hosted machine that went to sleep, named for an agent on Instafy AI
+    // while the person's computer is selected, and as the selected machine.
+    const computer: Machine = { id: "computer", label: "My Mac", state: "online", isPrivateSelfHosted: true, resources: { cpuPct: 12 } };
+    const asleep: Machine = {
+      id: "hosted", label: "Instafy Cloud", state: "offline", isPrivateSelfHosted: false, runsItsAgents: false, resources: lastLoad,
+    };
+    await act(async () => root.render(<Harness current={computer} machines={[asleep]} defaultAi={instafyAi} />));
+    expect(card()).toMatchObject({ runtimeLabel: "Instafy Cloud", runtimeState: "offline", resourcesSummary: null });
+    await act(async () => root.render(<Harness current={asleep} />));
+    expect(card()).toMatchObject({ runtimeLabel: "Instafy Cloud", runtimeState: "offline", resourcesSummary: null });
   });
 
   it("retains the exact ID from metadata when the display identity lacks one", async () => {

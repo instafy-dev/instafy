@@ -303,7 +303,8 @@ export function useAgentProfileCards({
         getBuiltInAssistantDisplayName(agentHandle) ??
         (agent?.displayName?.trim() ? agent.displayName.trim() : `@${agentHandle}`);
       // The machine the people list names for it, with that machine's own
-      // load: one that is starting has none yet.
+      // load while it is up. The controller keeps the last load a machine
+      // reported after it stops, so one that is off or starting shows none.
       const { machine, pinned } = agent
         ? resolveAgentTurnMachine(agent.runtimeId, agentRunsOnInstafyAi(agent, defaultAi) === true, {
             currentRuntime,
@@ -321,7 +322,10 @@ export function useAgentProfileCards({
         pinnedRuntimeId: pinned ? agent?.runtimeId ?? null : null,
         runtimeLabel: agent ? machine?.label ?? "Instafy Cloud" : "Unknown",
         runtimeState: agent ? machine?.state ?? "unknown" : "unknown",
-        resourcesSummary: formatRuntimeResourcesSummary(machine?.resources ?? null),
+        resourcesSummary:
+          machine && (machine.state === "online" || machine.state === "idle")
+            ? formatRuntimeResourcesSummary(machine.resources ?? null)
+            : null,
         onOpenSettings: agent ? onOpenAgentProfileSettings : undefined,
       };
     },

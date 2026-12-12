@@ -54,7 +54,8 @@ const UP_STATES = new Set(["ready", "online", "healthy"]);
  * space's selected one, where "Auto" stands for the machine that is up, and
  * for an agent on Instafy AI the hosted machine resolveInstafyAiMachine names.
  * `pinned` is true for its own machine. No machine for an agent on Instafy AI
- * in a space that has no hosted machine yet.
+ * while a person's own computer is selected and the space has no hosted
+ * machine yet.
  */
 export function resolveAgentTurnMachine<Option extends TurnMachineOption>(
   runtimeId: string | null | undefined,
