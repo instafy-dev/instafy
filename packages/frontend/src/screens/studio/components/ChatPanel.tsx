@@ -70,7 +70,7 @@ import {
   normalizeConversationGoalProgressSummaryForDisplay,
 } from "../../../conversations/conversationGoals";
 import { isRunActivelyProgressing } from "../../../conversations/runLiveness";
-import { computerWaitLine, isRunLiveForChat, resolveComputerWait } from "../../../conversations/computerWait";
+import { computerWaitLine, isRunLiveForChat } from "../../../conversations/computerWait";
 import {
   newestTurnEngineStartingLine,
   newestWaitingTurnEngine,
@@ -287,6 +287,7 @@ import { useChatSendQueuePresentation } from "./useChatSendQueuePresentation";
 import { useStalledWorkspaceStart } from "./useStalledWorkspaceStart";
 import { useStoppedTurnNotice } from "./useStoppedTurnNotice";
 import { useWaitingForAnotherChat } from "./useWaitingForAnotherChat";
+import { useComputerWait } from "./useComputerWait";
 import {
   isServerQueuedChatSendItem,
   useChatServerSendQueue,
@@ -3652,9 +3653,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // A turn queued for a few seconds while another chat's turn is at work says
   // that it waits for it.
   const waitingForAnotherChat = useWaitingForAnotherChat(activeConversationRun, runs);
-  const computerWait = assistantTurnPending && !hasMultipleTypingAgents
-    ? resolveComputerWait({ run: activeConversationRun, computer: chatComputer, viewerUserId: currentUserId, nowMs: Date.now() })
-    : null;
+  // A turn on the viewer's own AI that waits for their own computer says why.
+  const computerWait = useComputerWait({
+    run: assistantTurnPending && !hasMultipleTypingAgents ? activeConversationRun : null,
+    computer: chatComputer,
+    viewerUserId: currentUserId,
+    refreshRuntimeStatuses,
+  });
   const waitingActivityCopy = resolveAgentWaitingActivityCopy({
     displayNames: hasMultipleTypingAgents
       ? typingAgents.map((agent) => agent.displayName)
@@ -3684,9 +3689,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     : singleTypingStatus.label;
   // Every typing label is one truncated line except the runtime-busy notice,
   // which carries an instruction, and a computer's wait, which are meant to wrap.
-  const typingStatusIsRuntimeBusyNotice =
-    (waitingActivityCopy.isRuntimeBusyNotice === true || waitingActivityCopy.wraps === true) &&
-    typingStatusLabel === waitingActivityCopy.label;
+  const typingStatusWraps = waitingActivityCopy.wraps === true && typingStatusLabel === waitingActivityCopy.label;
   const typingStatusAriaLabel = hasMultipleTypingAgents
     ? workspaceStarting
       ? waitingActivityCopy.ariaLabel
@@ -6876,7 +6879,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               onToggleThinkingLabel={() => setIsThinkingLabelExpanded((current) => !current)}
               latestDisplayedMessageId={transcriptTailKey}
               latestDisplayedMessageEndsActiveTurn={transcriptTailEndsActiveTurn}
-              typingStatusWraps={typingStatusIsRuntimeBusyNotice}
+              typingStatusWraps={typingStatusWraps}
               typingStatusNote={typingStatusNote}
               renderAssistantAvatar={renderAssistantAvatar}
             />

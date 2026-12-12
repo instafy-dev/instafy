@@ -2,7 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import type { ControllerRuntimeStatusEntry } from "../../services/runtimeController/runtimes";
 import type { RunRecord } from "../../types";
-import { computerWaitLine, isRunLiveForChat, resolveComputerWait } from "../computerWait";
+import {
+  COMPUTER_BACK_LINE_MS,
+  computerBackLineEndsAt,
+  computerWaitLine,
+  isRunLiveForChat,
+  resolveComputerWait,
+} from "../computerWait";
 import { isRunActivelyProgressing } from "../runLiveness";
 
 const NOW = Date.parse("2026-12-12T09:00:00.000Z");
@@ -83,7 +89,6 @@ describe("resolveComputerWait", () => {
   it("says the computer just came back for the four minutes the controller holds the turn", () => {
     expect(waitOf(computer({ backSince: ago(60) }))).toBe("back");
     expect(waitOf(computer({ backSince: ago(239) }))).toBe("back");
-    expect(waitOf(computer({ backSince: ago(241) }))).toBeNull();
     expect(waitOf(computer({ backSince: new Date(NOW + 5_000).toISOString() }))).toBeNull();
     expect(waitOf(computer({ backSince: "soon" }))).toBeNull();
     expect(waitOf(computer({ backSince: ago(60) }), run({ createdAt: ago(100) }))).toBeNull();
@@ -104,9 +109,27 @@ describe("resolveComputerWait", () => {
     expect(waitOf(asleep, run(), null)).toBeNull();
   });
 
+  // The line ended at four minutes while a computer that went back to sleep
+  // late in them still read as up, so the row dropped or read "Thinking…"
+  // until the computer was stopped for its silence. It now stays until such a
+  // computer reads as away: 90 seconds of silence and one five-second read.
+  it("says the computer is back until one that went back to sleep would read as away", () => {
+    expect(COMPUTER_BACK_LINE_MS).toBe((240 + 90 + 5) * 1000);
+    expect(waitOf(computer({ backSince: ago(250) }))).toBe("back");
+    expect(waitOf(computer({ backSince: ago(334) }))).toBe("back");
+    expect(waitOf(computer({ backSince: ago(335) }))).toBeNull();
+    expect(computerBackLineEndsAt(computer({ backSince: ago(60) }))).toBe(NOW + 275_000);
+    expect(computerBackLineEndsAt(computer({ backSince: "soon" }))).toBeNull();
+    expect(computerBackLineEndsAt(null)).toBeNull();
+  });
+
+  // A computer can sleep again minutes after a wake, and it may have been quit
+  // or stopped rather than asleep: neither line promises a start.
   it("words the wait in one line", () => {
-    expect(computerWaitLine("asleep")).toBe("Waiting for your computer to wake up.");
-    expect(computerWaitLine("back")).toBe("Your computer just came back. This starts in a few minutes.");
+    expect(computerWaitLine("asleep")).toBe("Waiting for your computer to come back.");
+    expect(computerWaitLine("back")).toBe(
+      "Your computer just came back. This starts once it has been back for a few minutes.",
+    );
   });
 });
 
@@ -120,5 +143,12 @@ describe("isRunLiveForChat", () => {
     expect(isRunLiveForChat(run(), NOW, computer(), VIEWER)).toBe(false);
     expect(isRunLiveForChat(run({}, { aiAccessMode: "managed" }), NOW, asleep, VIEWER)).toBe(false);
     expect(isRunLiveForChat(run({ createdAt: ago(10), updatedAt: ago(10) }), NOW, computer(), VIEWER)).toBe(true);
+  });
+
+  // Past the controller's four minutes the turn waits for the computer's next
+  // poll, or for the page to read that the computer went back to sleep.
+  it("keeps the turn live while the chat says the computer is back", () => {
+    expect(isRunLiveForChat(run(), NOW, computer({ backSince: ago(250) }), VIEWER)).toBe(true);
+    expect(isRunLiveForChat(run(), NOW, computer({ backSince: ago(336) }), VIEWER)).toBe(false);
   });
 });

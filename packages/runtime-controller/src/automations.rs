@@ -1416,8 +1416,8 @@ async fn select_viable_runtime_id(
             )
             .await?
     } else {
-        // "Any machine" never waits for a person's own computer that sleeps
-        // or has just come back: another machine takes the run.
+        // "Any machine" does not pick a person's own computer that sleeps or
+        // has just come back (Automations.md, "Where a run happens").
         connection
             .query(
                 &format!(

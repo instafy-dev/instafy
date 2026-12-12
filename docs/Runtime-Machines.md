@@ -455,15 +455,25 @@ on the same launch. Three things end a launch that never comes up:
   holds it back meanwhile. Its person can always Stop it.
 
   The chat says why such a message to its person's own AI waits, where its
-  waiting sign is: "Waiting for your computer to wake up." while the computer
-  is away, and "Your computer just came back. This starts in a few minutes."
-  for its first four minutes back. While the computer is on the viewer's
-  machine list, the sign stays however long the message waits, and no "still
-  starting" notice comes. The clean-up takes a computer that has been off for
-  ten minutes off that list, unless it is the space's pick. The status answer
-  gives the viewer's own computer's return as `backSince`. A teammate's
-  computer is not in the viewer's status answer, so their message shows no
-  such line.
+  waiting sign is: "Waiting for your computer to come back." while the
+  controller has the computer away, and "Your computer just came back. This
+  starts once it has been back for a few minutes." once it is back. The second
+  line stays up to about five and a half minutes, and the page reads its
+  machines every five seconds meanwhile: a computer that goes back to sleep in
+  that time reads as away again about 90 seconds after it fell silent, and one
+  that stays awake takes the message once its four minutes are over. If the
+  computer is still busy with other work when the line ends, the sign goes, as
+  for any queued message after five minutes. While the
+  computer is on the viewer's machine list, the sign stays however long the
+  message waits, and no "still starting" notice comes. A message sent in the
+  90 seconds after the computer fell asleep is the exception: the computer
+  still reads as up then, so the row says "Thinking…", with one "still
+  starting" notice, until the page reads the computer as away, at the latest
+  when it is stopped for its silence, about five minutes after it fell asleep.
+  The clean-up takes a computer that has been off for ten minutes off that
+  list, unless it is the space's pick. The status answer gives the viewer's
+  own computer's return as `backSince`. A teammate's computer is not in the
+  viewer's status answer, so their message shows no such line.
 
 `GET /projects/:id/runtime/status` reports `launchRequestedAt`, the active
 lease's request time, so the Studio can tell how long the current launch has

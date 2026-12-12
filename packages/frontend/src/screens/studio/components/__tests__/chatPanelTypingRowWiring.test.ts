@@ -102,12 +102,15 @@ describe("ChatPanel's typing row before a turn's first step", () => {
   // (computerWait.ts) says why in the row, keeps the row past the five minutes
   // a queued run gets, and has no stale start to check.
   it("says that a turn waits for the viewer's own computer, however long it waits", () => {
+    // useComputerWait reads the machines while the line says the computer is back.
+    const wait = between(chatPanel, "const computerWait = useComputerWait({", "});");
+    expect(wait).toContain("run: assistantTurnPending && !hasMultipleTypingAgents ? activeConversationRun : null,");
+    expect(wait).toContain("computer: chatComputer,");
+    expect(wait).toContain("refreshRuntimeStatuses,");
     expect(between(chatPanel, "const waitingActivityCopy = resolveAgentWaitingActivityCopy({", "});")).toContain(
       "computerWaitLine: computerWait ? computerWaitLine(computerWait) : null,",
     );
-    expect(between(chatPanel, "const typingStatusIsRuntimeBusyNotice =", ";")).toContain(
-      "waitingActivityCopy.wraps === true",
-    );
+    expect(between(chatPanel, "const typingStatusWraps =", ";")).toContain("waitingActivityCopy.wraps === true");
     expect(between(chatPanel, "resolveStaleStartingRecoveryKey({", "})")).toContain(
       "waitsForComputer: computerWait !== null,",
     );

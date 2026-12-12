@@ -97,9 +97,11 @@ rejected.
 `runtimeMode` says which machine takes a run:
 
 - `auto` ("Any machine") takes the space's most recently updated machine that is up, its owner's
-  own computer included, and starts a hosted one when none is up. A person's own computer that is
-  asleep (silent for more than 90 seconds) or has been back for less than four minutes does not
-  count as up, so the run never waits for it.
+  own computer included, and starts a hosted one when none is up. When the settings name no
+  provider, a person's own computer that is asleep (silent for more than 90 seconds) or has been
+  back for less than four minutes does not count as up for this pick, so another machine that is up
+  takes the run, or a hosted one is started for it. An agent pinned to that computer still has its
+  turns sent there ([An agent's own machine](Runtime-Machines.md#an-agents-own-machine)).
 - `hosted` uses the space's hosted machine and starts it when it is off.
 - `existing` ("Default") names no machine. The run goes to the machine somebody's last reply in
   its thread used, while that one is up, else to the one selected in Machines, the owner's own

@@ -304,7 +304,7 @@ describe("a turn queued behind another chat's turn", () => {
         queued: true,
         runtimeLimit: { limitReached: true, blockerProjectLabel: null, blockerRuntimeLabel: null },
         waitingForAnotherChat: true,
-      }).isRuntimeBusyNotice,
+      }).wraps,
     ).toBe(true);
   });
 });
@@ -313,7 +313,7 @@ describe("a turn queued behind another chat's turn", () => {
 // where the waiting sign is (computerWait), in a line that wraps, never
 // "Starting…": no start brings a sleeping computer back.
 describe("resolveAgentWaitingActivityCopy computer wait", () => {
-  const line = "Waiting for your computer to wake up.";
+  const line = "Waiting for your computer to come back.";
 
   it("says the computer's wait in place of Starting… and Thinking…", () => {
     for (const workspaceStarting of [true, false]) {
@@ -326,6 +326,20 @@ describe("resolveAgentWaitingActivityCopy computer wait", () => {
         }),
       ).toEqual({ label: line, ariaLabel: `Octo: ${line}`, wraps: true });
     }
+  });
+
+  // A turn can wait for its computer while another chat's turn is at work
+  // (anotherChatWaitStartsAt): only the computer's return lets it start.
+  it("says the computer's wait over the wait for another chat's turn", () => {
+    expect(
+      resolveAgentWaitingActivityCopy({
+        displayNames: ["Octo"],
+        workspaceStarting: false,
+        queued: true,
+        waitingForAnotherChat: true,
+        computerWaitLine: line,
+      }),
+    ).toEqual({ label: line, ariaLabel: `Octo: ${line}`, wraps: true });
   });
 
   it("gives way to a turn engine's words and to the runtime slot wall", () => {
@@ -346,8 +360,8 @@ describe("resolveAgentWaitingActivityCopy computer wait", () => {
         queued: true,
         runtimeLimit: { limitReached: true, blockerProjectLabel: null, blockerRuntimeLabel: null },
         computerWaitLine: line,
-      }).isRuntimeBusyNotice,
-    ).toBe(true);
+      }),
+    ).toMatchObject({ label: expect.stringContaining("Waiting for a free hosted machine."), wraps: true });
   });
 });
 
