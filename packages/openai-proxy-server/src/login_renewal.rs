@@ -372,7 +372,8 @@ mod tests {
             .dns_resolver(Arc::new(NoNames))
             .build()
             .unwrap();
-        let error = send(lookup, "http://sign-in.test/oauth/token".into()).await;
+        // No name resolves, so the lookup fails before any connection.
+        let error = send(lookup, "https://sign-in.test/oauth/token".into()).await;
         assert_eq!(transport_failure(&error), "name lookup failed", "{error:?}");
 
         let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
