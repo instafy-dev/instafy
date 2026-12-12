@@ -2662,7 +2662,6 @@ pub(crate) async fn record_failed_claude_code_turn(
                 &turn.payload,
                 false,
                 None,
-                Some(message),
             )
             .await;
         }

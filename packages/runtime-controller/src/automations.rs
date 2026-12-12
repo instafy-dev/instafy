@@ -1315,7 +1315,6 @@ async fn finalize_automation_attempt(
             &conversation_id,
             record.user_id,
             &automation_id,
-            error_text,
             failure_code.as_deref(),
         )
         .await;

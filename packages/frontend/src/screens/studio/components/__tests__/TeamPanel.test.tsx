@@ -140,6 +140,24 @@ describe("TeamPanel authorized work and navigation", () => {
     expect(mocks.markSeen).not.toHaveBeenCalled();
   });
 
+  it("shows a failed run as its chat and \"Run failed\", never the error its row stored", async () => {
+    // The row a failed turn left before such rows kept no preview: the raw error, with the AI proxy's inside address.
+    const stored = "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed., url: http://proxy:8789/v1/responses";
+    mocks.activity.mockResolvedValue(activityPage([
+      item("1", { kind: "run.failed", run: { id: "run-1", status: "failed", promptId: null }, needsYou: true,
+        preview: stored, data: { outcome: "failed" } }),
+      item("2"),
+    ]));
+    await render();
+    const failed = button("Work 1", section("Team work"))!;
+    expect(failed.textContent).toContain("Run failed");
+    expect(button("@octo", section("Agents in recent activity"))!.textContent).toContain("Run failed");
+    expect(container.textContent).not.toContain(stored);
+    expect(container.textContent).not.toContain("424");
+    expect(container.textContent).not.toContain("proxy:8789");
+    expect(button("Work 2", section("Team work"))!.textContent).toContain("Update 2");
+  });
+
   it("opens the explicitly selected empty team without showing the old team's work or tools", async () => {
     mocks.organizations.mockResolvedValue([teamA, { ...teamB, role: "owner" }]);
     await render("team-b");

@@ -1022,7 +1022,6 @@ pub(super) async fn settle_expired_queued_jobs(
                 &payload,
                 false,
                 None,
-                error_message.as_deref(),
             )
             .await;
         }

@@ -16,7 +16,7 @@ import { useAuth } from "../../../providers/AuthProvider";
 import { controllerClient, type ControllerOrgSummary } from "../../../sdk/instafy";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import { formatRelativeTimestamp } from "../homeFeed";
-import { teamActivity, teamWorkHref, teamWorkStatus } from "../teamActivity";
+import { teamActivity, teamWorkHref, teamWorkPreview, teamWorkStatus } from "../teamActivity";
 import { useHomeActivity } from "../useHomeActivity";
 import { useWorkspaceControls } from "../workspaceControls";
 import { SettingsShell } from "./SettingsShell";
@@ -129,15 +129,16 @@ export function TeamPanel({ organizationId: requestedOrganizationId }: TeamPanel
               <h2 className="text-sm font-semibold">Current and recent work</h2>
               {activity.activityError ? <p role="alert">Activity couldn’t refresh. <Button variant="ghost" size="sm" onPress={() => void activity.retryActivity()}>Retry</Button></p> : null}
               {activity.activityLoading ? <p role="status">Loading activity…</p> : null}
-              <ul className="divide-y divide-slate-200/70 dark:divide-[color:var(--color-studio-dark-divider)]">{work.map((item) => (
-                <li key={item.id} className="py-3">
+              <ul className="divide-y divide-slate-200/70 dark:divide-[color:var(--color-studio-dark-divider)]">{work.map((item) => {
+                const preview = teamWorkPreview(item);
+                return <li key={item.id} className="py-3">
                   <button type="button" className="w-full text-left" onClick={() => openWork(teamWorkHref(item))}>
                     <span className="flex flex-wrap items-center justify-between gap-2"><span className="text-sm font-semibold text-primary-600 dark:text-primary-400">{item.conversation?.title || item.title || "Chat"}</span><span className="text-xs">{teamWorkStatus(item)}</span></span>
                     <span className="mt-1 block text-xs text-slate-600 dark:text-slate-400">{spaceDisplayName(item.project?.name)} · {formatRelativeTimestamp(Date.parse(item.at), Date.now())}{item.conversation?.visibility === "private" ? " · Private chat" : ""}</span>
-                    {item.preview ? <span className="mt-2 line-clamp-3 block break-words text-sm text-slate-600 dark:text-slate-300">{item.preview}</span> : null}
+                    {preview ? <span className="mt-2 line-clamp-3 block break-words text-sm text-slate-600 dark:text-slate-300">{preview}</span> : null}
                   </button>
-                </li>
-              ))}</ul>
+                </li>;
+              })}</ul>
               {!activity.activityLoading && !activity.activityError && work.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-400">No activity for this team in the loaded history.</p> : null}
               {activity.activityHasMore ? <Button variant="outline" size="sm" isDisabled={activity.activityLoadingMore} onPress={() => void activity.loadMoreActivity()}>Load more activity</Button> : null}
             </section>

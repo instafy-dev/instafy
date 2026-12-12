@@ -756,3 +756,55 @@ async fn automation_cadence_claim_skips_automations_of_a_deleted_space() -> anyh
     drop(db);
     f.cleanup().await
 }
+
+/// A scheduled run that can't start says why in its own conversation. Its
+/// failed-run row in the activity feed, which Home and the Team panel show to
+/// everyone who can open that conversation, keeps no preview: the reason can
+/// be a raw diagnostic.
+#[tokio::test]
+async fn automation_cadence_a_launch_failure_says_why_in_its_conversation_and_not_in_the_feed(
+) -> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    let automation = f.create("prompt").await?;
+    let conversation = automation
+        .conversation_id
+        .expect("a scheduled conversation");
+    let reason =
+        "failed to get connection: error connecting to server: Connection refused (os error 111)";
+    finalize_automation_attempt(
+        &f.state,
+        &automation,
+        Utc::now(),
+        None,
+        None,
+        Some(AutomationLaunchFailure::minted(
+            reason,
+            CODE_CONTROLLER_UNAVAILABLE,
+        )),
+    )
+    .await?;
+    let db = f.state.pool.get().await?;
+    let row = db
+        .query_one(
+            "select preview, data from activity_events where conversation_id=$1 and kind=$2",
+            &[&conversation, &crate::activity::KIND_RUN_FAILED],
+        )
+        .await?;
+    assert_eq!(row.get::<_, Option<String>>("preview"), None);
+    let data = row.get::<_, PgJson<JsonValue>>("data").0;
+    assert_eq!(data["launch"], json!(true));
+    assert_eq!(data["failureCode"], json!(CODE_CONTROLLER_UNAVAILABLE));
+    let notice: String = db
+        .query_one(
+            "select content from conversation_messages where conversation_id=$1",
+            &[&conversation],
+        )
+        .await?
+        .get(0);
+    assert_eq!(
+        notice,
+        format!("This scheduled run couldn't start: {reason}")
+    );
+    drop(db);
+    f.cleanup().await
+}
