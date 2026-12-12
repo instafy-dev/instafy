@@ -17,6 +17,10 @@ import { describe, expect, it } from "vitest";
  */
 const componentsDir = path.dirname(fileURLToPath(import.meta.url)) + "/..";
 const chatPanel = fs.readFileSync(path.resolve(componentsDir, "ChatPanel.tsx"), "utf8");
+const useConversationSource = fs.readFileSync(
+  path.resolve(componentsDir, "../../../conversations/useConversation.tsx"),
+  "utf8",
+);
 
 function between(source: string, from: string, to: string): string {
   const start = source.indexOf(from);
@@ -92,5 +96,32 @@ describe("ChatPanel's typing row before a turn's first step", () => {
     // The turn's own line reads the same start from the chat's runtime activity.
     expect(chatPanel).toContain("<ChatRuntimeActivityContext.Provider value={chatRuntimeActivityValue}>");
     expect(between(chatPanel, "const chatRuntimeActivityValue = useMemo(", ");")).toContain("workspaceStarting");
+  });
+
+  // A message to the person's own AI that waits for their own computer
+  // (computerWait.ts) says why in the row, keeps the row past the five minutes
+  // a queued run gets, and has no stale start to check.
+  it("says that a turn waits for the viewer's own computer, however long it waits", () => {
+    // useComputerWait reads the machines while the line says the computer is back.
+    const wait = between(chatPanel, "const computerWait = useComputerWait({", "});");
+    expect(wait).toContain("run: assistantTurnPending && !hasMultipleTypingAgents ? activeConversationRun : null,");
+    expect(wait).toContain("computer: chatComputer,");
+    expect(wait).toContain("refreshRuntimeStatuses,");
+    expect(between(chatPanel, "const waitingActivityCopy = resolveAgentWaitingActivityCopy({", "});")).toContain(
+      "computerWaitLine: computerWait ? computerWaitLine(computerWait) : null,",
+    );
+    expect(between(chatPanel, "const typingStatusWraps =", ";")).toContain("waitingActivityCopy.wraps === true");
+    expect(between(chatPanel, "resolveStaleStartingRecoveryKey({", "})")).toContain(
+      "waitsForComputer: computerWait !== null,",
+    );
+    const live = /isRunLiveForChat\(run, nowMs, (chatComputer|computer), currentUserId\)/g;
+    for (const [source, from] of [
+      [chatPanel, "const activeConversationRuns = useMemo<RunRecord[]>(() => {"],
+      [useConversationSource, "const isAssistantTyping = useMemo(() => {"],
+    ]) {
+      const memo = between(source, from, "}, [");
+      expect(memo.match(live), from).toHaveLength(2);
+      expect(memo, from).not.toContain("isRunActivelyProgressing(");
+    }
   });
 });

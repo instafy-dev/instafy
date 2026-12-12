@@ -55,6 +55,25 @@ describe("staleStartingRecovery", () => {
     ).toBeNull();
   });
 
+  // A turn that waits for the viewer's own computer (computerWait) is not a
+  // start that stalls: nothing is starting, and no status read moves it.
+  it("returns null while the turn waits for the viewer's own computer", () => {
+    const stuck = {
+      isAssistantTyping: true,
+      typingPhase: "waiting" as const,
+      runtimeControllerEnabled: true,
+      runtimeReady: true,
+      waitingForPreferredRuntime: false,
+      hostedRuntimeEnsuring: false,
+      runtimeEnsureError: null,
+      activeConversationId: "local-conv",
+      activeConversationControllerId: "controller-conv",
+      pendingRunIds: ["run-a"],
+    };
+    expect(resolveStaleStartingRecoveryKey({ ...stuck, waitsForComputer: false })).toBe("controller-conv:run-a");
+    expect(resolveStaleStartingRecoveryKey({ ...stuck, waitsForComputer: true })).toBeNull();
+  });
+
   it("returns null once the conversation has moved past the waiting phase", () => {
     expect(
       resolveStaleStartingRecoveryKey({

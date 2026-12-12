@@ -208,6 +208,61 @@ fn a_computer_that_was_away_is_back_since_it_registers() {
 }
 
 #[test]
+fn only_its_silence_leaves_what_a_computer_never_started_waiting() {
+    let computer = row_of(&last_token(1_800_000_000));
+    assert!(fell_asleep(&computer, "heartbeat_timeout"));
+    for reason in [
+        "oom_killed",
+        "queued_stall_recovery",
+        "terminal_runtime_cleanup",
+        "idle",
+        "user_stop",
+    ] {
+        assert!(!fell_asleep(&computer, reason), "{reason}");
+    }
+    // A hosted machine has no token ids.
+    assert!(!fell_asleep(&json!({ "agent": true }), "heartbeat_timeout"));
+}
+
+#[test]
+fn the_machine_list_says_when_a_computer_came_back() {
+    let with = |back_since: JsonValue| {
+        let mut capabilities = json!({ "agent": true });
+        capabilities[BACK_SINCE_CAPABILITY] = back_since;
+        came_back_at(&capabilities)
+    };
+    assert_eq!(
+        with(json!(1_800_000_000_000i64)),
+        DateTime::from_timestamp(1_800_000_000, 0)
+    );
+    for wrong in [
+        json!(null),
+        json!("soon"),
+        json!(1e300),
+        json!([0]),
+        json!(i64::MAX),
+    ] {
+        assert_eq!(with(wrong.clone()), None, "{wrong}");
+    }
+    assert_eq!(came_back_at(&json!({ "agent": true })), None);
+}
+
+#[test]
+fn any_machine_leaves_a_computer_that_dispatch_or_the_lease_would() {
+    let condition = asleep_or_just_back("r");
+    for part in [
+        format!("r.capabilities ? '{RUNTIME_TOKEN_IDS_CAPABILITY}'"),
+        format!("'{DISPATCHABLE_RUNTIME_HEARTBEAT_MAX_AGE_SECONDS} seconds'"),
+        format!("r.capabilities -> '{BACK_SINCE_CAPABILITY}'"),
+        "'240 seconds'".to_string(),
+    ] {
+        assert!(condition.contains(&part), "{part} in {condition}");
+    }
+    // Its four minutes are those the lease holds work for.
+    assert!(waited_for_a_computer_just_back!("aj", "r").contains("'240 seconds'"));
+}
+
+#[test]
 fn only_three_failures_are_told() {
     let mut lost_access = forbidden("no longer a writer");
     lost_access.1.code = Some(RUNTIME_OWNER_ACCESS_REVOKED_CODE.to_string());

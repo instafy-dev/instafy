@@ -75,6 +75,8 @@ export interface ControllerRuntimeStatusEntry {
    * the field, which keep their turns on it all the same.
    */
   runsItsAgents?: boolean;
+  /** When the viewer's own computer came back from being away (docs/Runtime-Machines.md). Absent otherwise. */
+  backSince?: string | null;
   endpointUrl?: string | null;
   taskRef?: string | null;
   isLocal: boolean;

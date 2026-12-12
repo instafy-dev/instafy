@@ -321,7 +321,9 @@ quarantine commits (see "Starting a machine on intent" above).
 
 Jobs requeued by any stop are stamped (`payload.requeuedAt`), and so are
 turns requeued for a rate limit. A later turn of a message that never started
-and still waits for an earlier one is not: it keeps waiting without a stamp
+and still waits for an earlier one is not, nor is a message that a person's
+own computer never took before it fell asleep (see
+[below](#a-launch-that-does-not-come-up)): each keeps waiting without a stamp
 of its own. Stamped jobs expire after
 15 minutes **only if the project has no live runtime** — an interrupted run
 must not replay days later, but a queued job behind a busy machine is fine.
@@ -445,9 +447,33 @@ on the same launch. Three things end a launch that never comes up:
 
   Falling asleep can still cut off a turn that was running when the lid closed,
   or one sent within such a short wake. A message to an AI other than Claude
-  Code that was sent in the 90 seconds after the computer fell asleep is put
-  back in the queue once the computer is stopped for its silence, and can fail
-  15 minutes later.
+  Code that the computer never took before it fell asleep, such as one sent in
+  the 90 seconds after, waits like one sent while it was away: the stop for its
+  silence unpins it without the stamp that fails other put-back work 15 minutes
+  later (`returning_computer::fell_asleep`), so it waits however long the
+  computer sleeps, unless the [runtime limit](#waiting-on-the-runtime-limit)
+  holds it back meanwhile. Its person can always Stop it.
+
+  The chat says why such a message to its person's own AI waits, where its
+  waiting sign is: "Waiting for your computer to come back." while the
+  controller has the computer away, and "Your computer just came back. This
+  starts once it has been back for a few minutes." once it is back. The second
+  line stays up to about five and a half minutes, and the page reads its
+  machines every five seconds meanwhile: a computer that goes back to sleep in
+  that time reads as away again about 90 seconds after it fell silent, and one
+  that stays awake takes the message once its four minutes are over. If the
+  computer is still busy with other work when the line ends, the sign goes, as
+  for any queued message after five minutes. While the
+  computer is on the viewer's machine list, the sign stays however long the
+  message waits, and no "still starting" notice comes. A message sent in the
+  90 seconds after the computer fell asleep is the exception: the computer
+  still reads as up then, so the row says "Thinking…", with one "still
+  starting" notice, until the page reads the computer as away, at the latest
+  when it is stopped for its silence, about five minutes after it fell asleep.
+  The clean-up takes a computer that has been off for ten minutes off that
+  list, unless it is the space's pick. The status answer gives the viewer's
+  own computer's return as `backSince`. A teammate's computer is not in the
+  viewer's status answer, so their message shows no such line.
 
 `GET /projects/:id/runtime/status` reports `launchRequestedAt`, the active
 lease's request time, so the Studio can tell how long the current launch has

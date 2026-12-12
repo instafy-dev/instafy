@@ -179,6 +179,34 @@ macro_rules! waited_for_a_computer_just_back {
 }
 pub(crate) use waited_for_a_computer_just_back;
 
+/// Whether a stop for `reason` is the heartbeat sweep's of a person's own
+/// computer that fell asleep: what it never started waits for it unstamped,
+/// however long it sleeps, as what was sent once it was away does.
+pub(super) fn fell_asleep(capabilities: &JsonValue, reason: &str) -> bool {
+    reason == "heartbeat_timeout" && capabilities.get(RUNTIME_TOKEN_IDS_CAPABILITY).is_some()
+}
+
+/// When a person's own computer came back, for the machine list.
+pub(super) fn came_back_at(capabilities: &JsonValue) -> Option<DateTime<Utc>> {
+    DateTime::from_timestamp_millis(capabilities.get(BACK_SINCE_CAPABILITY)?.as_i64()?)
+}
+
+/// Whether the runtime `runtime` is a person's own computer that is away, or
+/// back for less than the four minutes of [`waited_for_a_computer_just_back`].
+pub(crate) fn asleep_or_just_back(runtime: &str) -> String {
+    format!(
+        "({runtime}.capabilities ? '{RUNTIME_TOKEN_IDS_CAPABILITY}' and (
+            coalesce({runtime}.last_seen_at < statement_timestamp()
+                - interval '{DISPATCHABLE_RUNTIME_HEARTBEAT_MAX_AGE_SECONDS} seconds', true)
+            or case when jsonb_typeof({runtime}.capabilities -> '{BACK_SINCE_CAPABILITY}') = 'number'
+                then ({runtime}.capabilities ->> '{BACK_SINCE_CAPABILITY}')::numeric
+                     between extract(epoch from statement_timestamp() - interval '240 seconds') * 1000
+                         and extract(epoch from statement_timestamp()) * 1000
+                else false
+              end))"
+    )
+}
+
 /// What a token past its time is told when its registration ends in `failure`:
 /// `refusal`, as every expired token is, so that the answer gives nothing away.
 /// Only a deleted space, on which the computer's agent ends itself, its
