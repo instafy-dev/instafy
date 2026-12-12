@@ -752,6 +752,10 @@ fn run_isolated_fixture(child_flag: &str, test_name: &str, label: &str) -> Resul
     let scratch = isolated.path().join("tmp");
     fs::create_dir_all(&home)?;
     fs::create_dir_all(&scratch)?;
+    // macOS login zsh runs path_helper in /etc/zprofile, putting installed
+    // tools ahead of the fixture's fake executables on PATH.
+    #[cfg(target_os = "macos")]
+    fs::write(home.join(".zshenv"), "unsetopt GLOBAL_RCS\n")?;
     let output_path = isolated.path().join("fixture-output.txt");
     let output = fs::File::create(&output_path)?;
     let mut child = std::process::Command::new(std::env::current_exe()?)

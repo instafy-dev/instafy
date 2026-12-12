@@ -25,8 +25,8 @@ const TEST_NAME: &str =
     "codex_never_starts_claude::a_codex_turn_is_refused_claude_by_name_and_by_path_via_proxy";
 const PROVIDER_KEY: &str = "inert-codex-never-starts-claude-provider-key";
 /// What Codex says of a command the harness refuses: "`<command>` rejected: <reason>." for the
-/// exec-policy rule, "Command blocked by PreToolUse hook: <reason>. Command: <command>" for the
-/// guard's hook, which answers first.
+/// exec-policy rule, "Command blocked by PreToolUse hook: <reason>" for the guard's hook,
+/// which answers first.
 const REFUSED: &str = "This runtime does not let an agent start Claude Code";
 /// The guard's hook refused it.
 const BLOCKED_BY_THE_HOOK: &str =

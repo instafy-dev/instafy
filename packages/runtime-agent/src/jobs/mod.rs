@@ -5246,7 +5246,8 @@ fn clean_ambient_participation_decline(
         })
         .collect();
     let clean_events = events.iter().all(|event| match event["type"].as_str() {
-        Some("turn.completed") => true,
+        // A runtime diagnostic, such as a deprecated config key, is not agent speech or work.
+        Some("turn.completed" | "warning") => true,
         Some("item.started" | "item.updated" | "item.completed") => {
             match event["item"]["type"].as_str() {
                 Some("reasoning") => true,
@@ -31173,6 +31174,16 @@ pub(crate) mod tests {
         let job = ambient_participation_test_job();
         let raw = json!({"summary":"NO_RESPONSE","files":[],"actions":[]});
         let ordinary_events = clean_decline_test_events(&raw);
+        let mut warned = vec![json!({"type":"warning","message":"deprecated setting"})];
+        warned.extend(ordinary_events.clone());
+        assert!(clean_ambient_participation_decline(
+            &job,
+            &raw,
+            &warned,
+            &extract_codex_messages(&warned),
+            false,
+            false
+        ));
         for activity in [
             json!({"type":"item.completed", "item":{"id":"earlier", "type":"agent_message", "phase":"commentary", "text":"I will investigate."}}),
             json!({"type":"item.completed", "item":{"id":"earlier", "type":"agent_message", "text":"{\"summary\":\"A prior answer\",\"files\":[]}"}}),

@@ -560,8 +560,8 @@ fn this_chats_page(own: &[&RecordedPage]) -> String {
     }
 }
 
-/// What a patch that would change a held page is refused with. Codex shows it as "Command blocked
-/// by PreToolUse hook: <this>. Command: <the patch>", so it has no full stop of its own.
+/// What a patch that would change a held page is refused with. Codex prefixes this reason
+/// with "Command blocked by PreToolUse hook: " and strips any trailing full stop.
 fn refused_patch_words(pages: &[RecordedPage], own: &[&RecordedPage]) -> String {
     format!(
         "{}: nothing was written. {}",

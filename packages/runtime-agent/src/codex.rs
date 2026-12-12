@@ -2499,15 +2499,19 @@ impl CodexClient {
                 crate::job_proxy_auth::bind_provider(provider)?;
             }
         }
-        let auth_manager = AuthManager::shared_from_config(&config, true)
-            .await
-            .context("failed to initialize Codex auth manager")?;
-        if let Some(auth) = options.proxy_auth.as_ref() {
-            auth_manager
-                .set_external_auth(auth.clone())
+        let auth_manager = if let Some(auth) = options.proxy_auth.as_ref() {
+            // Disable ambient credentials during bootstrap, before the job grant is installed.
+            let manager =
+                AuthManager::shared_from_config_with_auth_modes(&config, false, Vec::new())
+                    .await
+                    .context("failed to initialize job-scoped Codex auth manager")?;
+            auth.install(&manager).await?;
+            manager
+        } else {
+            AuthManager::shared_from_config(&config, true)
                 .await
-                .map_err(|_| anyhow!("failed to initialize job-scoped proxy authentication"))?;
-        }
+                .context("failed to initialize Codex auth manager")?
+        };
         let installation_id = resolve_installation_id(&config.codex_home)
             .await
             .context("failed to resolve Codex installation id")?;
@@ -4985,15 +4989,10 @@ pub fn personal_browser_capability_contract() -> Result<JsonValue> {
 /// OpenAI credentials itself, which would send model traffic around the Instafy
 /// proxy. Jobs scrub them (see `model_environment`); refuse anything that did not.
 fn ensure_no_codex_workload_identity() -> Result<()> {
-    for key in [
-        codex_protocol::shell_environment::OPENAI_FEDERATION_RULE_ID_ENV_VAR,
-        codex_protocol::shell_environment::OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR,
-    ] {
-        if std::env::var_os(key).is_some() {
-            return Err(anyhow!(
-                "{key} is set; runtime-agent routes all model traffic through the Instafy proxy and does not use Codex workload identity"
-            ));
-        }
+    if codex_login::is_workload_identity_selected() {
+        return Err(anyhow!(
+            "Codex workload identity is configured but runtime-agent routes all model traffic through the Instafy proxy"
+        ));
     }
     Ok(())
 }
@@ -6486,7 +6485,14 @@ impl CodexEventStreamAdapter {
                 }
                 events
             }
-            EventMsg::Warning(warning) | EventMsg::GuardianWarning(warning) => vec![json!({
+            // Codex can warn about a deprecated config key before the first response.
+            // Keep the diagnostic in the run log. Even a commentary agent message can
+            // be used as a fallback summary when the model never replies.
+            EventMsg::Warning(warning) => vec![json!({
+                "type": "warning",
+                "message": warning.message,
+            })],
+            EventMsg::GuardianWarning(warning) => vec![json!({
                 "type": "item.completed",
                 "item": {
                     "id": event.id,
@@ -9885,7 +9891,8 @@ mod tests {
                 .map(String::as_str),
             Some("1")
         );
-        assert_eq!(registry.tool_lifecycle_contributors().len(), 1);
+        // The execution gate observes calls alongside Codex's search MCP metadata validator.
+        assert_eq!(registry.tool_lifecycle_contributors().len(), 2);
 
         let session_store = codex_extension_api::ExtensionData::new("session");
         let thread_store = codex_extension_api::ExtensionData::new("thread-a");
@@ -16059,6 +16066,24 @@ required = true
             }),
         });
         assert!(turn_complete.is_empty());
+    }
+
+    #[test]
+    fn a_codex_config_warning_is_neither_a_reply_nor_progress_output() {
+        let mut adapter = CodexEventStreamAdapter::default();
+        let message = "`[features].multi_agent` is deprecated.";
+        let events = adapter.collect(&Event {
+            id: "startup".to_string(),
+            msg: EventMsg::Warning(codex_protocol::protocol::WarningEvent {
+                message: message.to_string(),
+            }),
+        });
+        assert_eq!(events, [json!({"type": "warning", "message": message})]);
+        assert_eq!(latest_completed_agent_message_from_events(&events), None);
+        assert_eq!(
+            latest_completed_agent_commentary_message_from_events(&events),
+            None
+        );
     }
 
     #[test]
