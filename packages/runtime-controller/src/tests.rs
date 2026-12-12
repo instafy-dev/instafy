@@ -13697,6 +13697,7 @@ async fn lease_next_agent_job_leases_queued_work() -> anyhow::Result<()> {
                 trigger_received_at timestamptz,
                 grant_ids uuid[],
                 engine text,
+                persistent_model_requests integer,
                 claude_code_login_ids uuid[],
                 claude_code_login_id uuid,
                 after_job_ids uuid[]
@@ -13825,6 +13826,7 @@ async fn a_job_a_stop_cancels_while_a_lease_waits_is_not_leased() -> anyhow::Res
                 grant_ids uuid[],
                 agent_role text,
                 engine text,
+                persistent_model_requests integer,
                 claude_code_login_ids uuid[],
                 claude_code_login_id uuid,
                 after_job_ids uuid[]
@@ -14004,6 +14006,7 @@ async fn lease_next_agent_job_can_filter_for_read_only_batches() -> anyhow::Resu
                 trigger_received_at timestamptz,
                 grant_ids uuid[],
                 engine text,
+                persistent_model_requests integer,
                 claude_code_login_ids uuid[],
                 claude_code_login_id uuid,
                 after_job_ids uuid[]
@@ -14119,6 +14122,7 @@ async fn lease_next_agent_job_scopes_read_only_batch_to_same_team_group() -> any
                 trigger_received_at timestamptz,
                 grant_ids uuid[],
                 engine text,
+                persistent_model_requests integer,
                 claude_code_login_ids uuid[],
                 claude_code_login_id uuid,
                 after_job_ids uuid[]
@@ -14233,6 +14237,7 @@ async fn lease_next_agent_job_can_lease_runtime_spread_jobs_when_preference_pinn
                 trigger_received_at timestamptz,
                 grant_ids uuid[],
                 engine text,
+                persistent_model_requests integer,
                 claude_code_login_ids uuid[],
                 claude_code_login_id uuid,
                 after_job_ids uuid[]
@@ -14345,6 +14350,7 @@ async fn lease_next_agent_job_isolates_personal_browser_runtimes_and_jobs() -> a
                 trigger_received_at timestamptz,
                 grant_ids uuid[],
                 engine text,
+                persistent_model_requests integer,
                 claude_code_login_ids uuid[],
                 claude_code_login_id uuid,
                 after_job_ids uuid[]
@@ -14639,6 +14645,7 @@ async fn lease_next_agent_job_never_spreads_shared_browser_work_off_target() -> 
                 trigger_received_at timestamptz,
                 grant_ids uuid[],
                 engine text,
+                persistent_model_requests integer,
                 claude_code_login_ids uuid[],
                 claude_code_login_id uuid,
                 after_job_ids uuid[]
@@ -14754,6 +14761,7 @@ async fn lease_next_agent_job_scopes_grouped_runtime_spread_to_plan_runtimes() -
                 trigger_received_at timestamptz,
                 grant_ids uuid[],
                 engine text,
+                persistent_model_requests integer,
                 claude_code_login_ids uuid[],
                 claude_code_login_id uuid,
                 after_job_ids uuid[]
@@ -14933,6 +14941,7 @@ async fn lease_next_agent_job_yields_spread_group_to_unused_group_runtime() -> a
                 trigger_received_at timestamptz,
                 grant_ids uuid[],
                 engine text,
+                persistent_model_requests integer,
                 claude_code_login_ids uuid[],
                 claude_code_login_id uuid,
                 after_job_ids uuid[]
@@ -15111,6 +15120,7 @@ async fn lease_next_agent_job_batches_exact_write_scoped_siblings() -> anyhow::R
                 trigger_received_at timestamptz,
                 grant_ids uuid[],
                 engine text,
+                persistent_model_requests integer,
                 claude_code_login_ids uuid[],
                 claude_code_login_id uuid,
                 after_job_ids uuid[]
@@ -15257,6 +15267,7 @@ async fn lease_next_agent_job_excludes_runtime_spread_jobs_from_secondary_batch_
                 trigger_received_at timestamptz,
                 grant_ids uuid[],
                 engine text,
+                persistent_model_requests integer,
                 claude_code_login_ids uuid[],
                 claude_code_login_id uuid,
                 after_job_ids uuid[]
@@ -15346,6 +15357,7 @@ async fn lease_next_agent_job_skips_runtime_spread_when_runtime_is_busy() -> any
                 trigger_received_at timestamptz,
                 grant_ids uuid[],
                 engine text,
+                persistent_model_requests integer,
                 claude_code_login_ids uuid[],
                 claude_code_login_id uuid,
                 after_job_ids uuid[]
