@@ -1228,6 +1228,61 @@ async fn an_automation_starts_the_picked_machine_rather_than_the_newest_one() ->
     cleanup
 }
 
+/// The picked machine is off, and another hosted machine of the space is up,
+/// the one the team may run. An automation's run goes to that one, as a
+/// message's turn on Instafy AI does, where it asked for the picked one's
+/// start, which the team's limit refused, and ended there. One that is only
+/// starting takes an `auto` run the same way, with the owner's computer off.
+#[tokio::test]
+async fn an_automation_takes_a_machine_that_is_up_before_it_starts_the_picked_one(
+) -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping machine that is up automation test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    for (runtime_mode, starting) in [("hosted", false), ("auto", true)] {
+        let picked = PickedSpace::seed(pool.clone(), "up-before-picked").await?;
+        let test_result: anyhow::Result<()> = async {
+            let space_pool = &picked.space.managed.pool;
+            let another = picked
+                .run_the_teams_one_machine_in(picked.space.managed.project_id)
+                .await?;
+            if starting {
+                // An `auto` run takes a machine that is up by itself.
+                stop_runtime(space_pool, &picked.space.computer()).await?;
+                sql(
+                    space_pool,
+                    "update runtimes set status = 'requested', last_seen_at = null
+                     where id = $1",
+                    &[&another],
+                )
+                .await?;
+                sql(
+                    space_pool,
+                    "update runtime_leases set status = 'launching', launched_at = null
+                     where id = (select active_lease_id from runtimes where id = $1)",
+                    &[&another],
+                )
+                .await?;
+            }
+            assert_eq!(
+                picked
+                    .space
+                    .run_automation(runtime_mode, None, &[OWN_AI])
+                    .await?,
+                Ok(vec![Some(another)])
+            );
+            assert_eq!(picked.launches().await, 0);
+            Ok(())
+        }
+        .await;
+        let cleanup = picked.cleanup().await;
+        test_result.map_err(|error| error.context(runtime_mode))?;
+        cleanup?;
+    }
+    Ok(())
+}
+
 /// The clean-up took the space's only hosted machine off the list a moment ago,
 /// which stamps it as seen just then. An automation's run starts it again,
 /// where that start was refused once.
@@ -1344,6 +1399,84 @@ async fn a_start_that_never_came_up_is_asked_for_again() -> anyhow::Result<()> {
         .await?;
         assert_eq!(picked.launches().await, 2, "the wait asks for it again");
         assert_eq!(job_status_and_error(pool, newer).await?.0, "queued");
+        Ok(())
+    }
+    .await;
+    let cleanup = picked.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// A turn that ran until its machine stopped, and then waited for a start that
+/// never came up, has the whole window from when it was put back, where it
+/// failed at once when it was sent more than 30 minutes before. Once that
+/// window is over, it fails as interrupted, not as a message that didn't start.
+#[tokio::test]
+async fn a_turn_put_back_before_a_start_that_never_came_up_fails_as_interrupted(
+) -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping interrupted turn never came up test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let picked = PickedSpace::seed(pool, "interrupted-never-came-up").await?;
+    let test_result: anyhow::Result<()> = async {
+        let pool = &picked.space.managed.pool;
+        let hosted = picked.space.hosted();
+
+        let long_ago = picked.send(&["octo"]).await?.job_id.expect("a queued job");
+        let lately = picked.send(&["octo"]).await?.job_id.expect("a queued job");
+        assert_eq!(picked.launches().await, 1);
+        // Sent an hour ago, they ran until their machine stopped, 31 and 16
+        // minutes ago, and its stop put them back unpinned.
+        for (job_id, put_back) in [(long_ago, 31), (lately, 16)] {
+            sql(
+                pool,
+                "update agent_jobs
+                 set created_at = now() - interval '1 hour',
+                     lease_attempts = 1,
+                     target_runtime_id = null,
+                     payload = payload || jsonb_build_object(
+                         'requeuedAt', (now() - make_interval(mins => $2))::text,
+                         'requeuedReason', 'heartbeat_timeout')
+                 where id = $1",
+                &[&job_id, &put_back],
+            )
+            .await?;
+        }
+        sql(
+            pool,
+            "update runtime_leases set requested_at = now() - interval '16 minutes'
+             where id = (select active_lease_id from runtimes where id = $1)",
+            &[&hosted],
+        )
+        .await?;
+        runtime::sweep_idle_activity(&picked.space.state).await?;
+
+        assert_eq!(
+            job_status_and_error(pool, long_ago).await?,
+            (
+                "failed".to_string(),
+                Some(
+                    "This run was interrupted when its machine stopped, and Instafy couldn't start a hosted machine for this space again within 30 minutes. Send it again if you still need it."
+                        .to_string()
+                )
+            )
+        );
+        assert_eq!(
+            sql_one::<Option<String>>(
+                pool,
+                "select metadata ->> 'kind' from conversation_messages
+                 where metadata ->> 'jobId' = $1 and metadata ->> 'messageType' = 'error'",
+                &[&long_ago.to_string()],
+            )
+            .await?,
+            Some("interrupted_run_expired".to_string())
+        );
+        assert_eq!(
+            job_status_and_error(pool, lately).await?.0,
+            "queued",
+            "it waits 30 minutes from when it was put back"
+        );
         Ok(())
     }
     .await;

@@ -106,9 +106,11 @@ rejected.
   With none selected, whichever of the space's machines is up may take it, and the hosted one is
   started when it is off.
 
-The hosted machine that an `auto` or `hosted` run starts is the one picked for the space in
-Machines, else the space's newest one, as a message would start it: a "Browser session" comes back
-with its browser.
+An `auto` or `hosted` run that needs a hosted machine takes one of the space's that is up, else one
+that is starting. Only when none is does it start one: the one picked for the space in Machines,
+else the space's newest one, as a message would start it, so a "Browser session" comes back with its
+browser. A picked machine that is off is not started while another is up or starting, where the
+team's machine limit could refuse that start.
 
 An `auto` or `hosted` run waits for the hosted machine that was started for it, also while its
 owner's own computer is up. When that start is refused or fails, the run ends there: a notice in its
