@@ -14,7 +14,7 @@ Install the tooling below before you start:
 - **Node.js** 18 or newer (ships with a compatible `npm`)
 - **Supabase CLI** `>=1.165` (requires Docker when you run `pnpm supabase:up`, which wraps `supabase start`)
 - **Git** and a terminal with `bash`/`zsh`
-- **Rust toolchain** (stable) for the controller and runtime binaries. The desktop shell is Electron.
+- **Rust toolchain** for the controller and runtime binaries. The embedded Codex crates require Rust 1.99 or later. Runtime images and Desktop releases use 1.99.1. The desktop shell is Electron.
 
 > Tip: the project uses ES modules; ensure your Node install is recent enough to support them.
 
@@ -82,6 +82,8 @@ pnpm install
 This pulls both runtime dependencies (React, Supabase client, Zustand) and dev tooling (Vite, Tailwind, ESLint). The command also installs the Supabase CLI locally if you added it as a dev dependency.
 
 ### Build supporting binaries
+
+Initialize the pinned Codex source with `git submodule update --init codex` before building the runtime agent.
 
 The Playwright test harness now launches the **desktop runtime agent** by default. Build the Rust
 runtime agent once after cloning the repository, then build the Node wrapper so Playwright can

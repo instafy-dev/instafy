@@ -285,6 +285,7 @@ import { useChatSendQueueActions } from "./useChatSendQueueActions";
 import { useChatSendQueuePresentation } from "./useChatSendQueuePresentation";
 import { useStalledWorkspaceStart } from "./useStalledWorkspaceStart";
 import { useStoppedTurnNotice } from "./useStoppedTurnNotice";
+import { useWaitingForAnotherChat } from "./useWaitingForAnotherChat";
 import {
   isServerQueuedChatSendItem,
   useChatServerSendQueue,
@@ -1870,6 +1871,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     sharedBrowserCapabilitiesUnsupported,
     sharedBrowserChromePages,
     sharedBrowserChromeResolved,
+    sharedBrowserChromeReadAtMs,
+    refreshSharedBrowserPages,
     sharedBrowserHostNotReadySinceMs,
     sharedBrowserCommandPending,
     sharedBrowserCommandError,
@@ -1905,6 +1908,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       presence: sharedBrowserPresence,
     }),
     sharedBrowserSurfaceVisible: browserVisible,
+    // The person's own message sent straight to the browser opens with this
+    // tab hidden too (useChatBrowserRequest), and its turn waits on the tabs.
+    sharedBrowserPagesPollWhileHidden: browserCardOpening,
   });
   // This chat's own tab in Instafy's browser (chatBrowserTab.ts): its browser
   // turns go there, never to a page another chat left on screen.
@@ -3646,6 +3652,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         runMetadata={activeConversationRun?.metadata ?? null}
       />
     ) : null;
+  // A turn queued for a few seconds while another chat's turn is at work says
+  // that it waits for it.
+  const waitingForAnotherChat = useWaitingForAnotherChat(activeConversationRun, runs);
   const waitingActivityCopy = resolveAgentWaitingActivityCopy({
     displayNames: hasMultipleTypingAgents
       ? typingAgents.map((agent) => agent.displayName)
@@ -3659,6 +3668,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       waitingRunIds: runtimeLimitRunIds,
     }),
     turnEngineStartingLine: typingTurnEngineStartingLine,
+    waitingForAnotherChat,
   });
   // The row before a turn's first step, which the turn's own line takes over
   // from: one "Starting…" from the send until then, however long it takes.
@@ -4988,6 +4998,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     browserSessionId: sharedBrowserSurfaceSessionId,
     enabled: (browserAutoStartAllowed || sharedBrowserViewOff) && conversationBrowserHostRuntimeId !== null,
     poll: browserAutoWaiting || sharedBrowserViewOff,
+    pollWhileHidden: browserCardOpening,
   });
   // Studio asks the view to attach again by itself (see autoAttachToken),
   // also once when the machine a press gave up on comes up a little later.
@@ -5099,6 +5110,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     },
     sharedError: browserSessionOpen && browserTransport === "shared" ? sharedBrowserViewError : null,
     sharedNotReadySinceMs: sharedBrowserHostNotReadySinceMs,
+    // A card that opens by itself with this tab hidden takes the chat's tab
+    // only from the tabs as read after it began (useChatBrowserRequest).
+    sharedTabsReadAtMs: sharedBrowserChromeReadAtMs,
+    refreshSharedTabs: refreshSharedBrowserPages,
     agentName: typingAgentDisplayName.replace(/^@/, ""),
     activate: (transport, plan) => {
       // A turn that goes on in the browser open in this chat opens nothing,

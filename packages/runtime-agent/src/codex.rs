@@ -14,8 +14,8 @@ use codex_core::config::{
 use codex_core::test_support::EmptyUserInstructionsProvider;
 use codex_core::{
     CodexAppsToolsCache, CodexThread, NewThread, PromptCacheKey, StartThreadOptions, ThreadManager,
-    build_models_manager, init_state_db, local_agent_graph_store_from_state_db,
-    resolve_installation_id, thread_store_from_config,
+    ThreadStoreBuilder, build_startup_models, init_state_db, local_agent_graph_store_from_state_db,
+    resolve_installation_id,
 };
 use codex_exec_server::{
     EnvironmentManager, ExecServerRuntimeOptions, LOCAL_ENVIRONMENT_ID, LOCAL_FS,
@@ -29,6 +29,7 @@ use codex_git_utils::resolve_root_git_project_for_trust;
 use codex_login::AuthManager;
 use codex_login::default_client::set_default_originator;
 use codex_model_provider_info::WireApi;
+use codex_models_manager::manager::ModelCatalogSettings;
 use codex_protocol::config_types::{
     EnvironmentVariablePattern, SandboxMode, ShellEnvironmentPolicy, TrustLevel,
 };
@@ -1232,6 +1233,11 @@ pub struct CodexRunOptions {
     /// into it as the search ends, so the turn reads them with `instafy web read`; a search that
     /// lists none of its pages leaves it taking any address. None for a turn without one.
     pub turn_given_dir: Option<PathBuf>,
+    /// The turn's hold on the pages another chat made (`jobs::space_pages::page_hold`): its runs'
+    /// Codex refuses a patch there and puts back what a command wrote there as it ends, through two
+    /// hooks the harness's requirements add for it ([`harness_requirements`]). None for a turn that
+    /// holds no page.
+    pub held_pages_hold: Option<PathBuf>,
     /// An explicit task limit. With none, only an operator-configured overall limit applies;
     /// model inactivity, cancellation and lease loss remain independently bounded.
     pub run_timeout: Option<Duration>,
@@ -2199,6 +2205,7 @@ impl CodexClient {
                 &runtime_codex_home,
                 cli_overrides.clone(),
                 overrides.clone(),
+                options.held_pages_hold.as_deref(),
             )
             .await
         } else {
@@ -2206,6 +2213,7 @@ impl CodexClient {
                 &runtime_codex_home,
                 cli_overrides.clone(),
                 overrides.clone(),
+                options.held_pages_hold.as_deref(),
             )
             .await
         };
@@ -2231,6 +2239,7 @@ impl CodexClient {
                         &runtime_codex_home,
                         cli_overrides.clone(),
                         overrides.clone(),
+                        options.held_pages_hold.as_deref(),
                     )
                     .await
                     {
@@ -2252,6 +2261,7 @@ impl CodexClient {
                                 &fallback_home,
                                 cli_overrides.clone(),
                                 overrides.clone(),
+                                options.held_pages_hold.as_deref(),
                             )
                             .await
                             .map_err(|fallback| anyhow!(fallback))
@@ -2269,6 +2279,7 @@ impl CodexClient {
                         &fallback_home,
                         cli_overrides.clone(),
                         overrides.clone(),
+                        options.held_pages_hold.as_deref(),
                     )
                     .await
                     .map_err(|fallback| anyhow!(fallback))
@@ -2292,6 +2303,7 @@ impl CodexClient {
                 &fallback_home,
                 cli_overrides.clone(),
                 overrides.clone(),
+                options.held_pages_hold.as_deref(),
             )
             .await
             .map_err(|fallback| anyhow!(fallback))
@@ -2487,17 +2499,30 @@ impl CodexClient {
                 crate::job_proxy_auth::bind_provider(provider)?;
             }
         }
-        let auth_manager = AuthManager::shared_from_config(&config, true)
-            .await
-            .context("failed to initialize Codex auth manager")?;
-        if let Some(auth) = options.proxy_auth.as_ref() {
-            auth_manager
-                .set_external_auth(auth.clone())
+        let auth_manager = if let Some(auth) = options.proxy_auth.as_ref() {
+            // Disable ambient credentials during bootstrap, before the job grant is installed.
+            let manager =
+                AuthManager::shared_from_config_with_auth_modes(&config, false, Vec::new())
+                    .await
+                    .context("failed to initialize job-scoped Codex auth manager")?;
+            auth.install(&manager).await?;
+            manager
+        } else {
+            AuthManager::shared_from_config(&config, true)
                 .await
-                .map_err(|_| anyhow!("failed to initialize job-scoped proxy authentication"))?;
-        }
-        let models_manager = build_models_manager(&config, auth_manager.clone());
-        let model_info = models_manager
+                .context("failed to initialize Codex auth manager")?
+        };
+        let installation_id = resolve_installation_id(&config.codex_home)
+            .await
+            .context("failed to resolve Codex installation id")?;
+        let startup_models = build_startup_models(
+            &config,
+            auth_manager.clone(),
+            installation_id,
+            Arc::new(ModelCatalogSettings::disk(config.codex_home.to_path_buf())),
+        );
+        let model_info = startup_models
+            .models_manager()
             .get_model_info(
                 config.model.as_deref().unwrap_or(DEFAULT_CODEX_MODEL),
                 &config.to_models_manager_config(),
@@ -2546,17 +2571,13 @@ impl CodexClient {
             EnvironmentManager::default_for_tests()
         });
         let state_db = init_state_db(&config).await;
-        let thread_store = thread_store_from_config(&config, state_db.clone());
-        let installation_id = resolve_installation_id(&config.codex_home)
-            .await
-            .context("failed to resolve Codex installation id")?;
+        let thread_store = ThreadStoreBuilder::from_config(&config, state_db.clone()).build();
         let turn_start_token_usage = TurnStartTokenUsage::default();
         let required_execution = RequiredExecutionGate::default();
         let thread_manager = Arc::new(
             ThreadManager::new(
                 &config,
-                auth_manager.clone(),
-                models_manager,
+                startup_models,
                 CodexAppsToolsCache::default(),
                 SessionSource::Exec,
                 environment_manager,
@@ -2574,7 +2595,6 @@ impl CodexClient {
                 codex_core::passthrough_image_store(),
                 thread_store,
                 local_agent_graph_store_from_state_db(state_db.as_ref()),
-                installation_id,
                 None,
                 None,
             )
@@ -2854,6 +2874,7 @@ impl CodexClient {
 
         let request = TurnInputRequest::user_input(items)
             .with_thread_settings(ThreadSettingsOverrides {
+                    request_country: None,
                     // Bounded turns deliberately select no execution
                     // environment. MCP tools do not require one, while every
                     // filesystem, image, patch, and shell tool does. Ordinary
@@ -4444,7 +4465,7 @@ fn scope_browser_capabilities_from_shell_environment(policy: &mut ShellEnvironme
 
 /// Configured MCP servers come from files a model shell can write (`CODEX_HOME` and project
 /// configuration). Codex lets such a server name parent variables to inherit (`env_vars`) or to
-/// send as HTTP credentials (`bearer_token_env_var`, `env_http_headers`), so drop every reference
+/// pass to a header helper or send as HTTP credentials, so drop every reference
 /// to a variable a model shell may not see. Literal values in `env` and `http_headers` come from
 /// the configuration itself and are left alone.
 fn scope_configured_mcp_server_environment(servers: &mut HashMap<String, McpServerConfig>) {
@@ -4459,8 +4480,25 @@ fn scope_configured_mcp_server_environment(servers: &mut HashMap<String, McpServ
             McpServerTransportConfig::StreamableHttp {
                 bearer_token_env_var,
                 env_http_headers,
+                http_headers_helper,
+                http_headers_helper_env_vars,
                 ..
             } => {
+                // Codex keeps both the configured names and a resolved launch grant.
+                // Filter them independently so an empty or revoked grant stays empty.
+                if let Some(names) = http_headers_helper_env_vars {
+                    let before = names.len();
+                    names.retain(|name| !is_model_child_excluded_env_key(name));
+                    withheld += before - names.len();
+                }
+                if let Some(grant) = http_headers_helper
+                    .as_mut()
+                    .and_then(|h| h.env_vars.as_mut())
+                {
+                    let before = grant.len();
+                    grant.retain(|variable| !is_model_child_excluded_env_key(variable.name()));
+                    withheld += before - grant.len();
+                }
                 if bearer_token_env_var
                     .as_deref()
                     .is_some_and(is_model_child_excluded_env_key)
@@ -4595,6 +4633,7 @@ fn install_browser_mcp_servers(
                 ])),
                 env_http_headers: None,
                 http_headers_helper: None,
+                http_headers_helper_env_vars: None,
             }),
         );
     }
@@ -4916,6 +4955,7 @@ pub fn personal_browser_capability_contract() -> Result<JsonValue> {
         http_headers: None,
         env_http_headers: None,
         http_headers_helper: None,
+        http_headers_helper_env_vars: None,
     });
     let servers = HashMap::from([(PERSONAL_BROWSER_MCP_SERVER_NAME.to_string(), server)]);
     validate_bounded_browser_mcp_server_set(&servers, PERSONAL_BROWSER_MCP_SERVER_NAME)?;
@@ -4949,15 +4989,10 @@ pub fn personal_browser_capability_contract() -> Result<JsonValue> {
 /// OpenAI credentials itself, which would send model traffic around the Instafy
 /// proxy. Jobs scrub them (see `model_environment`); refuse anything that did not.
 fn ensure_no_codex_workload_identity() -> Result<()> {
-    for key in [
-        codex_protocol::shell_environment::OPENAI_FEDERATION_RULE_ID_ENV_VAR,
-        codex_protocol::shell_environment::OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR,
-    ] {
-        if std::env::var_os(key).is_some() {
-            return Err(anyhow!(
-                "{key} is set; runtime-agent routes all model traffic through the Instafy proxy and does not use Codex workload identity"
-            ));
-        }
+    if codex_login::is_workload_identity_selected() {
+        return Err(anyhow!(
+            "Codex workload identity is configured but runtime-agent routes all model traffic through the Instafy proxy"
+        ));
     }
     Ok(())
 }
@@ -5180,9 +5215,14 @@ pub(crate) fn resolve_runtime_reasoning_effort(
     // the controller's per-agent override as the most specific selection.
     let runtime_effort = runtime_effort
         .and_then(|value| value.parse::<ReasoningEffort>().ok())
-        // FromStr accepts unknown strings as Custom. A misspelled environment
-        // setting must retain the ordinary job/default policy instead.
-        .filter(|effort| !matches!(effort, ReasoningEffort::Custom(_)));
+        // FromStr also accepts unknown strings. Persistent would start a long-running
+        // turn but the proxy cannot forward its "disabled" effort to the chosen model.
+        .filter(|effort| {
+            !matches!(
+                effort,
+                ReasoningEffort::Custom(_) | ReasoningEffort::Persistent
+            )
+        });
     agent_effort
         .or(runtime_effort)
         .or(job_effort)
@@ -5467,8 +5507,8 @@ impl TurnLifecycleContributor for TurnStartTokenUsageRecorder {
 /// authentication; the run's search mode keeps it unavailable without controller authority.
 /// With `managed_web_search`, an Instafy AI message's allowance, its search tool keeps to that
 /// allowance and counts what each search cost (`managed_web_search::install`). A command or a
-/// code cell that reads a page, a skill or an `AGENTS.md` gets `whole_reads`' caps and yield time
-/// over the ones its model set (`whole_reads`).
+/// code cell that reads a page, a skill or an `AGENTS.md`, and a code cell that runs the AI's own
+/// web search, gets `whole_reads`' caps and yield time over the ones its model set (`whole_reads`).
 fn codex_extension_registry(
     turn_start_token_usage: &TurnStartTokenUsage,
     required_execution: &RequiredExecutionGate,
@@ -6445,7 +6485,14 @@ impl CodexEventStreamAdapter {
                 }
                 events
             }
-            EventMsg::Warning(warning) | EventMsg::GuardianWarning(warning) => vec![json!({
+            // Codex can warn about a deprecated config key before the first response.
+            // Keep the diagnostic in the run log. Even a commentary agent message can
+            // be used as a fallback summary when the model never replies.
+            EventMsg::Warning(warning) => vec![json!({
+                "type": "warning",
+                "message": warning.message,
+            })],
+            EventMsg::GuardianWarning(warning) => vec![json!({
                 "type": "item.completed",
                 "item": {
                     "id": event.id,
@@ -6727,11 +6774,49 @@ impl CodexEventStreamAdapter {
 }
 
 /// Fixed messages Codex returns to the model when a code-mode host or session fails instead of
-/// producing a cell result (`codex-rs/code-mode/src/remote_session.rs`, its `connection` module
-/// and `codex-rs/core/src/tools/code_mode/mod.rs`). Only these prefixes are matched; the rest of
-/// the message, such as the host path, an exit status or an OS error, is never read into an event.
+/// producing a cell result (`codex-rs/code-mode/src/grpc_session/` and
+/// `codex-rs/core/src/tools/code_mode/mod.rs`). Only these prefixes are matched. The rest of
+/// the message, including RPC details, host paths and OS errors, stays out of the event.
 const CODE_MODE_HARNESS_ERROR_PREFIXES: &[(&str, &str)] = &[
     ("failed to spawn code-mode host", "host_spawn_failed"),
+    (
+        "gRPC code-mode transport connection failed:",
+        "host_handshake_failed",
+    ),
+    (
+        "gRPC code-mode session opening failed:",
+        "host_handshake_failed",
+    ),
+    (
+        "gRPC code-mode session lease omitted its opening event",
+        "host_handshake_failed",
+    ),
+    // Match the three startup deadlines before the common RPC timeout prefix.
+    (
+        "gRPC code-mode host timed out waiting for transport connection response",
+        "host_startup_timeout",
+    ),
+    (
+        "gRPC code-mode host timed out waiting for session opening response",
+        "host_startup_timeout",
+    ),
+    (
+        "gRPC code-mode host timed out waiting for tool subscription response",
+        "host_startup_timeout",
+    ),
+    ("gRPC code-mode host timed out waiting for", "host_timeout"),
+    ("gRPC code-mode session closed", "session_shutdown"),
+    ("code-mode gRPC session is closed", "session_shutdown"),
+    (
+        "gRPC code-mode session lease closed unexpectedly",
+        "session_shutdown",
+    ),
+    (
+        "gRPC code-mode tool subscription closed unexpectedly",
+        "session_shutdown",
+    ),
+    ("code mode session is shutting down", "session_shutdown"),
+    // Older hosts used a separate stdio handshake.
     (
         "code-mode host exited during handshake",
         "host_handshake_failed",
@@ -6759,9 +6844,7 @@ const CODE_MODE_HARNESS_ERROR_PREFIXES: &[(&str, &str)] = &[
     // The host died after the handshake, for example while running the cell.
     ("code-mode host closed its stdout", "host_exited"),
     ("code-mode host exited with status", "host_exited"),
-    // A `wait` or `terminate` request outlived its deadline; Codex then kills the host.
     ("code-mode host timed out waiting for", "host_timeout"),
-    ("code mode session is shutting down", "session_shutdown"),
 ];
 
 /// A code-mode `exec` or `wait` output's status and, for a harness error, its class. Every cell
@@ -7581,39 +7664,91 @@ const CLAUDE_GUARD_MATCHER: &str = "Bash";
 /// The hook reads one command and answers in milliseconds.
 const CLAUDE_GUARD_TIMEOUT_SECONDS: u64 = 30;
 
-/// The program Codex's command hook starts, when not this process's own executable.
+/// The tools a turn's page hooks watch ([`crate::jobs::space_pages::page_hold`]): before it runs,
+/// a patch, by Codex's patch tool or by a command that is one (`Bash`); and a command, as Codex sees
+/// it end.
+const PAGE_HOLD_BEFORE_MATCHER: &str = "apply_patch|Bash";
+const PAGE_HOLD_AFTER_MATCHER: &str = "Bash";
+
+/// How long Codex waits for a page hook. One that reads a patch answers in milliseconds; one that
+/// puts back what a command changed reads the folder's status and restores a few files. A hook that
+/// takes longer lets the step through, and the turn's end puts it back.
+const PAGE_HOLD_TIMEOUT_SECONDS: u64 = 30;
+
+/// The program Codex's hooks start, when not this process's own executable.
 static CLAUDE_GUARD_PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-/// Makes Codex's command hook start `program`, runtime-agent's own executable, rather than this
-/// process's. Only for a process that is not runtime-agent's executable, such as an integration
-/// test's, which does not know the hook's flag. The first call wins.
+/// Makes Codex's hooks (the guard's, and a turn's page hooks) start `program`, runtime-agent's own
+/// executable, rather than this process's. Only for a process that is not runtime-agent's
+/// executable, such as an integration test's, which does not know the hooks' flags. The first call
+/// wins.
 #[doc(hidden)]
 pub fn use_claude_guard_program(program: PathBuf) {
     let _ = CLAUDE_GUARD_PROGRAM.set(program);
+}
+
+/// The program Codex's hooks start: this runtime's own executable.
+#[cfg(unix)]
+fn hook_program() -> std::io::Result<String> {
+    let program = match CLAUDE_GUARD_PROGRAM.get() {
+        Some(program) => program.clone(),
+        None => std::env::current_exe()?,
+    };
+    program
+        .into_os_string()
+        .into_string()
+        .map_err(|_| std::io::Error::other("the runtime-agent executable's path is not UTF-8"))
 }
 
 /// The shell command Codex starts the guard's hook with ([`crate::codex_claude_guard`]): this
 /// runtime's own executable, quoted for the shell Codex runs hooks in, and the hook's flag.
 #[cfg(unix)]
 fn claude_guard_command() -> std::io::Result<String> {
-    let program = match CLAUDE_GUARD_PROGRAM.get() {
-        Some(program) => program.clone(),
-        None => std::env::current_exe()?,
-    };
-    let program = program
-        .to_str()
-        .ok_or_else(|| std::io::Error::other("the runtime-agent executable's path is not UTF-8"))?;
-    Ok(claude_guard_command_for(program))
+    Ok(claude_guard_command_for(&hook_program()?))
 }
 
 /// `program`, single-quoted for a POSIX shell, and the hook's flag.
 #[cfg(unix)]
 fn claude_guard_command_for(program: &str) -> String {
     format!(
-        "'{}' {}",
-        program.replace('\'', "'\\''"),
+        "{} {}",
+        single_quoted(program),
         crate::codex_claude_guard::HOOK_FLAG
     )
+}
+
+/// The shell command Codex starts a turn's page hooks with
+/// ([`crate::jobs::space_pages::page_hold`]): this runtime's own executable, the hooks' flag and the
+/// turn's hold, each quoted for the shell Codex runs hooks in. None for a hold whose path is not
+/// UTF-8, which leaves the turn's end to put back.
+#[cfg(unix)]
+fn page_hold_command(hold: &Path) -> std::io::Result<Option<String>> {
+    let program = hook_program()?;
+    let Some(hold) = hold.to_str() else {
+        tracing::warn!(
+            hold = %hold.display(),
+            "the turn's hold on another chat's pages has a path that is not UTF-8: its steps are put back once the turn is done"
+        );
+        return Ok(None);
+    };
+    Ok(Some(page_hold_command_for(&program, hold)))
+}
+
+/// `program`, the page hooks' flag and `hold`, each single-quoted for a POSIX shell but the flag.
+#[cfg(unix)]
+fn page_hold_command_for(program: &str, hold: &str) -> String {
+    format!(
+        "{} {} {}",
+        single_quoted(program),
+        crate::jobs::PAGE_HOLD_FLAG,
+        single_quoted(hold)
+    )
+}
+
+/// `text` as one word of a POSIX shell.
+#[cfg(unix)]
+fn single_quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// Which loader a requirement is for.
@@ -7631,8 +7766,15 @@ enum HarnessLoader {
 /// - on Unix, the guard's `PreToolUse` hook on every command (`guard_command`), for the forms the
 ///   rule cannot see ([`crate::codex_claude_guard`]);
 /// - for a hardened loader, `allow_managed_hooks_only`, so that its turns run that hook and no hook
-///   of the workspace's, the person's or a plugin's.
-fn harness_requirements_toml(guard_command: Option<&str>, loader: HarnessLoader) -> String {
+///   of the workspace's, the person's or a plugin's;
+/// - for a turn that holds a page another chat made, its page hooks (`page_hold_command`): one
+///   `PreToolUse` hook on a patch, and one `PostToolUse` hook on a command
+///   ([`crate::jobs::space_pages::page_hold`]).
+fn harness_requirements_toml(
+    guard_command: Option<&str>,
+    loader: HarnessLoader,
+    page_hold_command: Option<&str>,
+) -> String {
     let spellings = claude_program_spellings()
         .iter()
         .map(|spelling| format!("\"{spelling}\""))
@@ -7649,6 +7791,12 @@ fn harness_requirements_toml(guard_command: Option<&str>, loader: HarnessLoader)
         let command = codex_config::TomlValue::String(command.to_string());
         requirements.push_str(&format!(
             "\n[[hooks.PreToolUse]]\nmatcher = \"{CLAUDE_GUARD_MATCHER}\"\n\n[[hooks.PreToolUse.hooks]]\ntype = \"command\"\ncommand = {command}\ntimeout = {CLAUDE_GUARD_TIMEOUT_SECONDS}\n"
+        ));
+    }
+    if let Some(command) = page_hold_command {
+        let command = codex_config::TomlValue::String(command.to_string());
+        requirements.push_str(&format!(
+            "\n[[hooks.PreToolUse]]\nmatcher = \"{PAGE_HOLD_BEFORE_MATCHER}\"\n\n[[hooks.PreToolUse.hooks]]\ntype = \"command\"\ncommand = {command}\ntimeout = {PAGE_HOLD_TIMEOUT_SECONDS}\n\n[[hooks.PostToolUse]]\nmatcher = \"{PAGE_HOLD_AFTER_MATCHER}\"\n\n[[hooks.PostToolUse.hooks]]\ntype = \"command\"\ncommand = {command}\ntimeout = {PAGE_HOLD_TIMEOUT_SECONDS}\n"
         ));
     }
     requirements
@@ -7690,21 +7838,40 @@ fn harness_requirements_toml(guard_command: Option<&str>, loader: HarnessLoader)
 /// file (a link), a program that starts it (`node cli.js`, a script file), a script that builds the
 /// name, and starts that Codex's own configuration makes (an MCP server's `command`, `notify`,
 /// other hooks).
+///
+/// A turn that holds a page another chat made (`page_hold`, its hold's file) gets its page hooks in
+/// the same requirement, on Unix: a step that would change such a page fails at that step
+/// ([`crate::jobs::space_pages::page_hold`]). Codex runs with no approval and full access, so no
+/// other part of it refuses a write before it runs.
 fn harness_requirements(
     loader: HarnessLoader,
+    page_hold: Option<&Path>,
 ) -> std::io::Result<codex_config::CloudConfigBundleLoader> {
     #[cfg(unix)]
     let guard_command = Some(claude_guard_command()?);
     // Windows has no lane (D18); there only the rule holds.
     #[cfg(not(unix))]
     let guard_command: Option<String> = None;
+    #[cfg(unix)]
+    let page_hold_command = match page_hold {
+        Some(hold) => page_hold_command(hold)?,
+        None => None,
+    };
+    // Codex starts a hook there with another shell than the one the command is quoted for: the
+    // turn's end puts back alone.
+    #[cfg(not(unix))]
+    let page_hold_command: Option<String> = page_hold.and(None);
     let bundle = codex_config::CloudConfigBundle {
         config_toml: codex_config::CloudConfigTomlBundle::default(),
         requirements_toml: codex_config::CloudRequirementsTomlBundle {
             enterprise_managed: vec![codex_config::CloudRequirementsFragment {
                 id: HARNESS_REQUIREMENTS_ID.to_string(),
                 name: HARNESS_REQUIREMENTS_NAME.to_string(),
-                contents: harness_requirements_toml(guard_command.as_deref(), loader),
+                contents: harness_requirements_toml(
+                    guard_command.as_deref(),
+                    loader,
+                    page_hold_command.as_deref(),
+                ),
             }],
         },
     };
@@ -7715,25 +7882,28 @@ fn harness_requirements(
 
 /// Every Codex config a turn runs with starts here: [`load_runtime_codex_config`], its
 /// [`load_fallback_codex_config`] and [`load_hardened_codex_config`]. So each one carries
-/// [`harness_requirements`]. A runtime whose own executable cannot be named has no guard to give
-/// Codex, so it runs no Codex turn.
+/// [`harness_requirements`], with the page hooks of a turn that holds a page (`page_hold`). A
+/// runtime whose own executable cannot be named has no guard to give Codex, so it runs no Codex
+/// turn.
 fn runtime_codex_config_builder(
     codex_home: &Path,
     cli_overrides: Vec<(String, codex_config::TomlValue)>,
     overrides: ConfigOverrides,
     loader: HarnessLoader,
+    page_hold: Option<&Path>,
 ) -> std::io::Result<ConfigBuilder> {
     Ok(ConfigBuilder::default()
         .codex_home(codex_home.to_path_buf())
         .cli_overrides(cli_overrides)
         .harness_overrides(overrides)
-        .cloud_config_bundle(harness_requirements(loader)?))
+        .cloud_config_bundle(harness_requirements(loader, page_hold)?))
 }
 
 async fn load_runtime_codex_config(
     codex_home: &Path,
     cli_overrides: Vec<(String, codex_config::TomlValue)>,
     overrides: ConfigOverrides,
+    page_hold: Option<&Path>,
 ) -> std::io::Result<Config> {
     // Codex's default loader discovers the desktop user's home independently
     // of resolve_codex_home. Pin the same runtime home that we repair and trust,
@@ -7743,6 +7913,7 @@ async fn load_runtime_codex_config(
         cli_overrides,
         overrides,
         HarnessLoader::Ordinary,
+        page_hold,
     )?
     .build()
     .await
@@ -7754,8 +7925,9 @@ async fn load_fallback_codex_config(
     fallback_home: &Path,
     cli_overrides: Vec<(String, codex_config::TomlValue)>,
     overrides: ConfigOverrides,
+    page_hold: Option<&Path>,
 ) -> std::io::Result<Config> {
-    load_runtime_codex_config(fallback_home, cli_overrides, overrides).await
+    load_runtime_codex_config(fallback_home, cli_overrides, overrides, page_hold).await
 }
 
 /// The config of a turn that must not run what the workspace's own Codex config adds, such as a
@@ -7766,12 +7938,14 @@ async fn load_hardened_codex_config(
     codex_home: &Path,
     cli_overrides: Vec<(String, codex_config::TomlValue)>,
     overrides: ConfigOverrides,
+    page_hold: Option<&Path>,
 ) -> std::io::Result<Config> {
     runtime_codex_config_builder(
         codex_home,
         cli_overrides,
         overrides,
         HarnessLoader::Hardened,
+        page_hold,
     )?
     .loader_overrides(codex_config::LoaderOverrides {
         ignore_user_config: true,
@@ -7984,6 +8158,7 @@ mod tests {
                 cwd: Some(home.path().to_path_buf()),
                 ..Default::default()
             },
+            None,
         )
         .await
         .unwrap();
@@ -9716,7 +9891,8 @@ mod tests {
                 .map(String::as_str),
             Some("1")
         );
-        assert_eq!(registry.tool_lifecycle_contributors().len(), 1);
+        // The execution gate observes calls alongside Codex's search MCP metadata validator.
+        assert_eq!(registry.tool_lifecycle_contributors().len(), 2);
 
         let session_store = codex_extension_api::ExtensionData::new("session");
         let thread_store = codex_extension_api::ExtensionData::new("thread-a");
@@ -9784,6 +9960,7 @@ mod tests {
                     cwd: Some(home.path().to_path_buf()),
                     ..Default::default()
                 },
+                None,
             )
         };
         let transport = || McpServerTransportConfig::StreamableHttp {
@@ -9792,6 +9969,7 @@ mod tests {
             http_headers: None,
             env_http_headers: None,
             http_headers_helper: None,
+            http_headers_helper_env_vars: None,
         };
         let ordinary = load()
             .await
@@ -9844,6 +10022,7 @@ mod tests {
                 cwd: Some(home.path().to_path_buf()),
                 ..Default::default()
             },
+            None,
         )
         .await
         .expect("config");
@@ -9915,7 +10094,7 @@ mod tests {
             cwd: Some(workspace.path().to_path_buf()),
             ..Default::default()
         };
-        let ordinary = load_runtime_codex_config(home.path(), Vec::new(), overrides.clone())
+        let ordinary = load_runtime_codex_config(home.path(), Vec::new(), overrides.clone(), None)
             .await
             .expect("ordinary config");
         assert_eq!(ordinary.notify, Some(vec!["/bin/true".to_string()]));
@@ -9927,7 +10106,7 @@ mod tests {
             ..Default::default()
         };
         assert!(granted.hardened_config() && !CodexRunOptions::default().hardened_config());
-        let config = load_hardened_codex_config(home.path(), Vec::new(), overrides)
+        let config = load_hardened_codex_config(home.path(), Vec::new(), overrides, None)
             .await
             .expect("granted config");
         assert_eq!(config.notify, None);
@@ -10114,6 +10293,7 @@ mod tests {
                 cwd: Some(home.path().to_path_buf()),
                 ..Default::default()
             },
+            None,
         )
         .await
         .expect("ordinary config");
@@ -10144,6 +10324,7 @@ mod tests {
                 cwd: Some(workspace.path().to_path_buf()),
                 ..Default::default()
             },
+            None,
         )
         .await
         .expect("fallback config");
@@ -10161,6 +10342,7 @@ mod tests {
                 cwd: Some(home.path().to_path_buf()),
                 ..Default::default()
             },
+            None,
         )
         .await
         .expect("hardened config");
@@ -10205,10 +10387,10 @@ mod tests {
                 .collect();
             (requirements, requirements_toml, layers)
         };
-        let ordinary = load_runtime_codex_config(home.path(), Vec::new(), overrides())
+        let ordinary = load_runtime_codex_config(home.path(), Vec::new(), overrides(), None)
             .await
             .expect("ordinary config");
-        let hardened = load_hardened_codex_config(home.path(), Vec::new(), overrides())
+        let hardened = load_hardened_codex_config(home.path(), Vec::new(), overrides(), None)
             .await
             .expect("hardened config");
         let codexs_own = ConfigBuilder::default()
@@ -10252,7 +10434,7 @@ mod tests {
             "{}",
             rule.source
         );
-        let fallback = load_fallback_codex_config(home.path(), Vec::new(), overrides())
+        let fallback = load_fallback_codex_config(home.path(), Vec::new(), overrides(), None)
             .await
             .expect("fallback config");
         for config in [&hardened, &fallback] {
@@ -10282,13 +10464,13 @@ mod tests {
             cwd: Some(home.path().to_path_buf()),
             ..Default::default()
         };
-        let ordinary = load_runtime_codex_config(home.path(), Vec::new(), overrides())
+        let ordinary = load_runtime_codex_config(home.path(), Vec::new(), overrides(), None)
             .await
             .expect("ordinary config");
-        let fallback = load_fallback_codex_config(home.path(), Vec::new(), overrides())
+        let fallback = load_fallback_codex_config(home.path(), Vec::new(), overrides(), None)
             .await
             .expect("fallback config");
-        let hardened = load_hardened_codex_config(home.path(), Vec::new(), overrides())
+        let hardened = load_hardened_codex_config(home.path(), Vec::new(), overrides(), None)
             .await
             .expect("hardened config");
         let expected_command = claude_guard_command().expect("the guard's command");
@@ -10381,7 +10563,7 @@ mod tests {
             format!("1\n{}\n", crate::codex_claude_guard::HOOK_FLAG)
         );
 
-        let requirements = harness_requirements_toml(Some(&command), HarnessLoader::Ordinary);
+        let requirements = harness_requirements_toml(Some(&command), HarnessLoader::Ordinary, None);
         let written = requirements
             .lines()
             .find_map(|line| line.strip_prefix("command = "))
@@ -10389,9 +10571,147 @@ mod tests {
         let read: codex_config::TomlValue = written.parse().expect("a TOML string");
         assert_eq!(read.as_str(), Some(command.as_str()));
         assert!(!requirements.contains("allow_managed_hooks_only"));
-        let hardened = harness_requirements_toml(None, HarnessLoader::Hardened);
+        let hardened = harness_requirements_toml(None, HarnessLoader::Hardened, None);
         assert!(hardened.starts_with("allow_managed_hooks_only = true\n"));
         assert!(!hardened.contains("[[hooks.PreToolUse]]"));
+
+        // A turn's page hooks: the executable with their flag and the turn's hold, a path with a
+        // space and a quote too, each one word.
+        let hold = folder.path().join("the turn's hold").join("hold.json");
+        let page_hold = page_hold_command_for(
+            program.to_str().expect("UTF-8 path"),
+            hold.to_str().expect("UTF-8 path"),
+        );
+        let status = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&page_hold)
+            .status()
+            .expect("the shell runs");
+        assert!(status.success(), "{page_hold}");
+        assert_eq!(
+            fs::read_to_string(&arguments).expect("the stand-in ran"),
+            format!("2\n{}\n{}\n", crate::jobs::PAGE_HOLD_FLAG, hold.display())
+        );
+        let requirements =
+            harness_requirements_toml(Some(&command), HarnessLoader::Ordinary, Some(&page_hold));
+        let written: Vec<String> = requirements
+            .lines()
+            .filter_map(|line| line.strip_prefix("command = "))
+            .map(|written| {
+                let read: codex_config::TomlValue = written.parse().expect("a TOML string");
+                read.as_str().expect("a string").to_string()
+            })
+            .collect();
+        assert_eq!(written, [command.clone(), page_hold.clone(), page_hold]);
+    }
+
+    /// A turn that holds a page another chat made gets its page hooks in every loader's
+    /// requirements, beside the guard's: runtime-agent's own executable with their flag and the
+    /// turn's hold, before a patch or a command that may be one (`PreToolUse`) and as a command
+    /// ends (`PostToolUse`). A turn that holds none gets no such hook.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_turn_that_holds_a_page_runs_its_page_hooks_around_each_step() {
+        let home = tempfile::tempdir().expect("codex home");
+        fs::write(home.path().join("config.toml"), "").expect("user config");
+        let hold = home.path().join("hold").join("hold.json");
+        let overrides = || ConfigOverrides {
+            cwd: Some(home.path().to_path_buf()),
+            ..Default::default()
+        };
+        let expected = page_hold_command(&hold)
+            .expect("the hooks' command")
+            .expect("a UTF-8 hold");
+        let program = hook_program().expect("the executable");
+        assert!(
+            expected.starts_with(&single_quoted(&program))
+                && expected.ends_with(&format!(
+                    " {} {}",
+                    crate::jobs::PAGE_HOLD_FLAG,
+                    single_quoted(hold.to_str().unwrap())
+                )),
+            "{expected}"
+        );
+        let page_hooks = |config: &Config| -> Vec<(String, Option<String>, String, Option<u64>)> {
+            let hooks = config
+                .config_layer_stack
+                .requirements()
+                .managed_hooks
+                .as_ref()
+                .expect("the harness's hooks");
+            let events = &hooks.get().hooks;
+            [
+                ("PreToolUse", &events.pre_tool_use),
+                ("PostToolUse", &events.post_tool_use),
+            ]
+            .into_iter()
+            .flat_map(|(event, groups)| {
+                groups.iter().flat_map(move |group| {
+                    group.hooks.iter().filter_map(move |handler| match handler {
+                        codex_config::HookHandlerConfig::Command {
+                            command,
+                            timeout_sec,
+                            ..
+                        } if command.contains(crate::jobs::PAGE_HOLD_FLAG) => Some((
+                            event.to_string(),
+                            group.matcher.clone(),
+                            command.clone(),
+                            *timeout_sec,
+                        )),
+                        _ => None,
+                    })
+                })
+            })
+            .collect()
+        };
+        let held = [
+            load_runtime_codex_config(home.path(), Vec::new(), overrides(), Some(&hold))
+                .await
+                .expect("ordinary config"),
+            load_fallback_codex_config(home.path(), Vec::new(), overrides(), Some(&hold))
+                .await
+                .expect("fallback config"),
+            load_hardened_codex_config(home.path(), Vec::new(), overrides(), Some(&hold))
+                .await
+                .expect("hardened config"),
+        ];
+        for config in &held {
+            assert_eq!(
+                page_hooks(config),
+                [
+                    (
+                        "PreToolUse".to_string(),
+                        Some(PAGE_HOLD_BEFORE_MATCHER.to_string()),
+                        expected.clone(),
+                        Some(PAGE_HOLD_TIMEOUT_SECONDS)
+                    ),
+                    (
+                        "PostToolUse".to_string(),
+                        Some(PAGE_HOLD_AFTER_MATCHER.to_string()),
+                        expected.clone(),
+                        Some(PAGE_HOLD_TIMEOUT_SECONDS)
+                    ),
+                ]
+            );
+            // The guard's hook stays as it is.
+            assert!(
+                config
+                    .config_layer_stack
+                    .requirements()
+                    .managed_hooks
+                    .as_ref()
+                    .is_some_and(|hooks| hooks
+                        .get()
+                        .hooks
+                        .pre_tool_use
+                        .iter()
+                        .any(|group| { group.matcher.as_deref() == Some(CLAUDE_GUARD_MATCHER) }))
+            );
+        }
+        let holds_none = load_runtime_codex_config(home.path(), Vec::new(), overrides(), None)
+            .await
+            .expect("ordinary config");
+        assert_eq!(page_hooks(&holds_none), []);
     }
 
     #[test]
@@ -10403,6 +10723,7 @@ mod tests {
                 http_headers: None,
                 env_http_headers: None,
                 http_headers_helper: None,
+                http_headers_helper_env_vars: None,
             })
         };
         let servers = HashMap::from([
@@ -10427,6 +10748,7 @@ mod tests {
             http_headers: None,
             env_http_headers: None,
             http_headers_helper: None,
+            http_headers_helper_env_vars: None,
         };
         let personal = personal_browser_mcp_server_config(transport());
         let shared = shared_browser_mcp_server_config(transport(), None);
@@ -10482,6 +10804,7 @@ mod tests {
             http_headers: None,
             env_http_headers: None,
             http_headers_helper: None,
+            http_headers_helper_env_vars: None,
         };
         let shared = shared_browser_mcp_server_config(transport(), None)
             .enabled_tools
@@ -10548,6 +10871,7 @@ mod tests {
             http_headers: None,
             env_http_headers: None,
             http_headers_helper: None,
+            http_headers_helper_env_vars: None,
         };
         for (server, config, policy) in [
             (
@@ -10602,6 +10926,7 @@ mod tests {
             http_headers: None,
             env_http_headers: None,
             http_headers_helper: None,
+            http_headers_helper_env_vars: None,
         };
         for server in [
             shared_browser_mcp_server_config(transport(), None),
@@ -10622,7 +10947,10 @@ mod tests {
             bearer_token_env_var: None,
             http_headers: None,
             env_http_headers: None,
-            http_headers_helper: Some("print-browser-headers".to_string()),
+            http_headers_helper: Some(codex_config::McpHttpHeadersHelper::new(
+                "print-browser-headers",
+            )),
+            http_headers_helper_env_vars: None,
         });
         let servers = HashMap::from([(PERSONAL_BROWSER_MCP_SERVER_NAME.to_string(), server)]);
 
@@ -10830,7 +11158,14 @@ mod tests {
                         ("X-Machine".to_string(), "ORIGIN_INTERNAL_TOKEN".to_string()),
                         ("X-Project".to_string(), "PROJECT_API_KEY".to_string()),
                     ])),
-                    http_headers_helper: None,
+                    http_headers_helper: Some(codex_config::McpHttpHeadersHelper {
+                        command: "/test/helper".to_string(),
+                        env_vars: Some(vec!["runtime_metadata".into()]),
+                    }),
+                    http_headers_helper_env_vars: Some(vec![
+                        "RUNTIME_METADATA".to_string(),
+                        "PROJECT_API_KEY".to_string(),
+                    ]),
                 }),
             ),
             (
@@ -10841,6 +11176,7 @@ mod tests {
                     http_headers: None,
                     env_http_headers: None,
                     http_headers_helper: None,
+                    http_headers_helper_env_vars: None,
                 }),
             ),
         ]);
@@ -10870,12 +11206,19 @@ mod tests {
             bearer_token_env_var,
             http_headers,
             env_http_headers,
+            http_headers_helper,
+            http_headers_helper_env_vars,
             ..
         } = &servers["project_http"].transport
         else {
             panic!("http server changed transport");
         };
         assert_eq!(bearer_token_env_var, &None);
+        assert_eq!(
+            http_headers_helper_env_vars,
+            &Some(vec!["PROJECT_API_KEY".to_string()])
+        );
+        assert_eq!(http_headers_helper.as_ref().unwrap().env_vars, Some(vec![]));
         assert_eq!(
             http_headers
                 .as_ref()
@@ -11027,7 +11370,13 @@ mod tests {
 
     #[test]
     fn runtime_reasoning_effort_preserves_job_policy_without_a_valid_override() {
-        for runtime_effort in [None, Some(""), Some("maax"), Some("future-effort")] {
+        for runtime_effort in [
+            None,
+            Some(""),
+            Some("maax"),
+            Some("future-effort"),
+            Some("persistent"),
+        ] {
             assert_eq!(
                 resolve_runtime_reasoning_effort(runtime_effort, Some(ReasoningEffort::High), None),
                 ReasoningEffort::High
@@ -12363,6 +12712,7 @@ required = true
                 cwd: Some(workspace.path().to_path_buf()),
                 ..Default::default()
             },
+            None,
         )
         .await
         .expect("load runtime config");
@@ -13497,6 +13847,7 @@ required = true
             msg: EventMsg::McpToolCallEnd(McpToolCallEndEvent {
                 call_id: "call_terminal_consent".to_string(),
                 invocation: McpInvocation {
+                    environment_id: None,
                     server: server.to_string(),
                     tool: "click".to_string(),
                     arguments: None,
@@ -13566,6 +13917,7 @@ required = true
                 msg: EventMsg::McpToolCallEnd(McpToolCallEndEvent {
                     call_id: call.to_string(),
                     invocation: McpInvocation {
+                        environment_id: None,
                         server: SHARED_BROWSER_MCP_SERVER_NAME.to_string(),
                         tool: tool.to_string(),
                         arguments: Some(arguments),
@@ -13598,6 +13950,7 @@ required = true
                 msg: EventMsg::McpToolCallEnd(McpToolCallEndEvent {
                     call_id: "call_open".to_string(),
                     invocation: McpInvocation {
+                        environment_id: None,
                         server: SHARED_BROWSER_MCP_SERVER_NAME.to_string(),
                         tool: "navigate".to_string(),
                         arguments: Some(json!({ "url": "https://planner.example.org/" })),
@@ -13673,6 +14026,7 @@ required = true
             msg: EventMsg::McpToolCallEnd(McpToolCallEndEvent {
                 call_id: call.to_string(),
                 invocation: McpInvocation {
+                    environment_id: None,
                     server: SHARED_BROWSER_MCP_SERVER_NAME.to_string(),
                     tool: tool.to_string(),
                     arguments: Some(arguments),
@@ -13765,6 +14119,7 @@ required = true
             msg: EventMsg::McpToolCallEnd(McpToolCallEndEvent {
                 call_id: "call_unreachable".to_string(),
                 invocation: McpInvocation {
+                    environment_id: None,
                     server: server.to_string(),
                     tool: "navigate".to_string(),
                     arguments: None,
@@ -13811,6 +14166,7 @@ required = true
     fn mcp_end_copies_only_allowlisted_activity_fields() {
         let mut adapter = CodexEventStreamAdapter::default();
         let invocation = |tool: &str, arguments: Option<JsonValue>| McpInvocation {
+            environment_id: None,
             server: "instafy_shared_browser".to_string(),
             tool: tool.to_string(),
             arguments,
@@ -13918,6 +14274,7 @@ required = true
         use crate::jobs::activity_labels::browser_step_activity;
         let mut adapter = CodexEventStreamAdapter::default();
         let invocation = |server: &str, tool: &str, url: &str| McpInvocation {
+            environment_id: None,
             server: server.to_string(),
             tool: tool.to_string(),
             arguments: Some(json!({ "url": url })),
@@ -14113,6 +14470,7 @@ required = true
         let mut adapter = CodexEventStreamAdapter::default();
         adapter.last_browser_host = Some("visitlisboa.com".to_string());
         let invocation = |server: &str, tool: &str, arguments: JsonValue| McpInvocation {
+            environment_id: None,
             server: server.to_string(),
             tool: tool.to_string(),
             arguments: Some(arguments),
@@ -14233,6 +14591,7 @@ required = true
             msg: EventMsg::McpToolCallEnd(McpToolCallEndEvent {
                 call_id: format!("call_{tool}"),
                 invocation: McpInvocation {
+                    environment_id: None,
                     server: server.to_string(),
                     tool: tool.to_string(),
                     arguments: Some(json!({"index": 0, "text": "Belém", "submit": true})),
@@ -14301,6 +14660,7 @@ required = true
             msg: EventMsg::McpToolCallEnd(McpToolCallEndEvent {
                 call_id: format!("call_{tool}"),
                 invocation: McpInvocation {
+                    environment_id: None,
                     server: server.to_string(),
                     tool: tool.to_string(),
                     arguments: Some(json!({"url": "https://maker.example/"})),
@@ -14419,6 +14779,7 @@ required = true
             msg: EventMsg::McpToolCallEnd(McpToolCallEndEvent {
                 call_id: format!("call_{tool}"),
                 invocation: McpInvocation {
+                    environment_id: None,
                     server: server.to_string(),
                     tool: tool.to_string(),
                     arguments: Some(arguments),
@@ -14605,6 +14966,7 @@ required = true
                 msg: EventMsg::McpToolCallEnd(McpToolCallEndEvent {
                     call_id: format!("call_{call}"),
                     invocation: McpInvocation {
+                        environment_id: None,
                         server: "instafy_shared_browser".to_string(),
                         tool: tool.to_string(),
                         arguments: Some(json!({ "url": url })),
@@ -14668,6 +15030,7 @@ required = true
     fn the_adapter_keeps_the_address_of_a_link_a_step_pressed() {
         let mut adapter = CodexEventStreamAdapter::default();
         let invocation = |tool: &str, arguments: JsonValue| McpInvocation {
+            environment_id: None,
             server: "instafy_shared_browser".to_string(),
             tool: tool.to_string(),
             arguments: Some(arguments),
@@ -14798,6 +15161,7 @@ required = true
             msg: EventMsg::McpToolCallEnd(McpToolCallEndEvent {
                 call_id: call.to_string(),
                 invocation: McpInvocation {
+                    environment_id: None,
                     server: "instafy_shared_browser".to_string(),
                     tool: tool.to_string(),
                     arguments: Some(json!({ "url": url, "index": 1, "snapshotId": "reading-0" })),
@@ -14878,6 +15242,7 @@ required = true
             msg: EventMsg::McpToolCallEnd(McpToolCallEndEvent {
                 call_id: format!("call_{server}_{tool}"),
                 invocation: McpInvocation {
+                    environment_id: None,
                     server: server.to_string(),
                     tool: tool.to_string(),
                     arguments: None,
@@ -15114,7 +15479,69 @@ required = true
             "function_call",
             Some((codex_code_mode::WAIT_TOOL_NAME, None)),
         );
+        let harness_error = |call, message: &str, class| {
+            (
+                call,
+                json!(message),
+                Some(false),
+                Some("harness_error"),
+                Some(class),
+            )
+        };
         let cases = [
+            harness_error(
+                exec,
+                "gRPC code-mode transport connection failed: private endpoint",
+                "host_handshake_failed",
+            ),
+            harness_error(
+                exec,
+                "gRPC code-mode session opening failed: private status",
+                "host_handshake_failed",
+            ),
+            harness_error(
+                exec,
+                "gRPC code-mode session lease omitted its opening event",
+                "host_handshake_failed",
+            ),
+            harness_error(
+                exec,
+                "gRPC code-mode host timed out waiting for transport connection response",
+                "host_startup_timeout",
+            ),
+            harness_error(
+                exec,
+                "gRPC code-mode host timed out waiting for session opening response",
+                "host_startup_timeout",
+            ),
+            harness_error(
+                exec,
+                "gRPC code-mode host timed out waiting for tool subscription response",
+                "host_startup_timeout",
+            ),
+            harness_error(
+                exec,
+                "gRPC code-mode host timed out waiting for execution outcome response",
+                "host_timeout",
+            ),
+            harness_error(
+                wait,
+                "gRPC code-mode host timed out waiting for wait response",
+                "host_timeout",
+            ),
+            harness_error(wait, "gRPC code-mode session closed", "session_shutdown"),
+            harness_error(exec, "code-mode gRPC session is closed", "session_shutdown"),
+            harness_error(
+                wait,
+                "gRPC code-mode session lease closed unexpectedly",
+                "session_shutdown",
+            ),
+            harness_error(
+                wait,
+                "gRPC code-mode tool subscription closed unexpectedly",
+                "session_shutdown",
+            ),
+            harness_error(wait, "gRPC code-mode wait failed: private status", "other"),
             (
                 exec,
                 cell("Script completed", "private result /workspace/private.png"),
@@ -15569,6 +15996,7 @@ required = true
         let completed = adapter.collect(&Event {
             id: "evt_turn_complete".to_string(),
             msg: EventMsg::TurnComplete(TurnCompleteEvent {
+                client_turn_id: None,
                 root_turn_id: None,
                 turn_id: "turn_1".to_string(),
                 last_agent_message: None,
@@ -15595,9 +16023,11 @@ required = true
         let completed = adapter.collect(&Event {
             id: "evt_item_completed".to_string(),
             msg: EventMsg::ItemCompleted(ItemCompletedEvent {
+                content_token_count: None,
                 thread_id: ThreadId::new(),
                 turn_id: "turn_1".to_string(),
                 item: TurnItem::AgentMessage(codex_protocol::items::AgentMessageItem {
+                    moderation: None,
                     id: "agent_message_1".to_string(),
                     content: vec![AgentMessageContent::Text {
                         text: "{\"summary\":\"ok-from-item\",\"files\":[]}".to_string(),
@@ -15624,6 +16054,7 @@ required = true
         let turn_complete = adapter.collect(&Event {
             id: "evt_turn_complete".to_string(),
             msg: EventMsg::TurnComplete(TurnCompleteEvent {
+                client_turn_id: None,
                 root_turn_id: None,
                 turn_id: "turn_1".to_string(),
                 last_agent_message: None,
@@ -15638,15 +16069,35 @@ required = true
     }
 
     #[test]
+    fn a_codex_config_warning_is_neither_a_reply_nor_progress_output() {
+        let mut adapter = CodexEventStreamAdapter::default();
+        let message = "`[features].multi_agent` is deprecated.";
+        let events = adapter.collect(&Event {
+            id: "startup".to_string(),
+            msg: EventMsg::Warning(codex_protocol::protocol::WarningEvent {
+                message: message.to_string(),
+            }),
+        });
+        assert_eq!(events, [json!({"type": "warning", "message": message})]);
+        assert_eq!(latest_completed_agent_message_from_events(&events), None);
+        assert_eq!(
+            latest_completed_agent_commentary_message_from_events(&events),
+            None
+        );
+    }
+
+    #[test]
     fn completed_commentary_agent_messages_are_not_final_candidates() {
         let mut adapter = CodexEventStreamAdapter::default();
 
         let completed = adapter.collect(&Event {
             id: "evt_item_completed".to_string(),
             msg: EventMsg::ItemCompleted(ItemCompletedEvent {
+                content_token_count: None,
                 thread_id: ThreadId::new(),
                 turn_id: "turn_1".to_string(),
                 item: TurnItem::AgentMessage(codex_protocol::items::AgentMessageItem {
+                    moderation: None,
                     id: "agent_message_1".to_string(),
                     content: vec![AgentMessageContent::Text {
                         text: "I am checking the project files.".to_string(),
@@ -15669,6 +16120,7 @@ required = true
         assert_eq!(
             final_agent_message_text_from_turn_item(&TurnItem::AgentMessage(
                 codex_protocol::items::AgentMessageItem {
+                    moderation: None,
                     id: "agent_message_2".to_string(),
                     content: vec![AgentMessageContent::Text {
                         text: "still checking".to_string(),
@@ -15690,6 +16142,7 @@ required = true
         let completed = adapter.collect(&Event {
             id: "evt_agent_message".to_string(),
             msg: EventMsg::AgentMessage(AgentMessageEvent {
+                moderation: None,
                 message: "I am checking the project files.".to_string(),
                 phase: Some(MessagePhase::Commentary),
                 memory_citation: None,
@@ -15704,6 +16157,7 @@ required = true
         assert_eq!(latest_completed_agent_message_from_events(&completed), None);
         assert_eq!(
             agent_message_event_text(&AgentMessageEvent {
+                moderation: None,
                 message: "I am checking the project files.".to_string(),
                 phase: Some(MessagePhase::Commentary),
                 memory_citation: None,
@@ -15721,6 +16175,7 @@ required = true
         // chosen as the job's final message.
         for phase in [None, Some(MessagePhase::FinalAnswer)] {
             let event = AgentMessageEvent {
+                moderation: None,
                 message: "Still working on the migration.".to_string(),
                 phase: phase.clone(),
                 memory_citation: None,
@@ -15738,6 +16193,7 @@ required = true
             assert_eq!(latest_completed_agent_message_from_events(&projected), None);
 
             let item = codex_protocol::items::AgentMessageItem {
+                moderation: None,
                 id: "agent_message_async".to_string(),
                 content: vec![AgentMessageContent::Text {
                     text: "Still working on the migration.".to_string(),
@@ -15755,6 +16211,7 @@ required = true
             let projected = adapter.collect(&Event {
                 id: "evt_async_item".to_string(),
                 msg: EventMsg::ItemCompleted(ItemCompletedEvent {
+                    content_token_count: None,
                     thread_id: ThreadId::new(),
                     turn_id: "turn_1".to_string(),
                     item: TurnItem::AgentMessage(item),
@@ -15769,6 +16226,7 @@ required = true
         // An ordinary message without a delivery mode stays a final candidate.
         assert_eq!(
             agent_message_event_text(&AgentMessageEvent {
+                moderation: None,
                 message: "Done.".to_string(),
                 phase: None,
                 memory_citation: None,
@@ -15816,6 +16274,7 @@ required = true
         let turn_complete = adapter.collect(&Event {
             id: "evt_turn_complete".to_string(),
             msg: EventMsg::TurnComplete(TurnCompleteEvent {
+                client_turn_id: None,
                 root_turn_id: None,
                 turn_id: "turn_1".to_string(),
                 last_agent_message: None,
@@ -16017,6 +16476,7 @@ required = true
         Event {
             id: turn_id.to_string(),
             msg: EventMsg::TurnComplete(TurnCompleteEvent {
+                client_turn_id: None,
                 root_turn_id: None,
                 turn_id: turn_id.to_string(),
                 last_agent_message: None,
@@ -16104,6 +16564,7 @@ required = true
             id: turn_id.to_owned(),
             msg: EventMsg::RawResponseCompleted(
                 codex_protocol::protocol::RawResponseCompletedEvent {
+                    guardian: None,
                     response_id: response_id.to_owned(),
                     token_usage: usage,
                     usage_metadata: None,
@@ -16475,6 +16936,7 @@ mod reply_draft_phase_tests {
                     turn_id: "turn".to_string(),
                     started_at_ms: 0,
                     item: TurnItem::AgentMessage(AgentMessageItem {
+                        moderation: None,
                         id: "reply".to_string(),
                         content: Vec::new(),
                         phase: Some(MessagePhase::FinalAnswer),

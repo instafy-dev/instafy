@@ -6,6 +6,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
+use crate::login_renewal::{
+    RenewalReason, StaticLoginRenewalFailure, refusal_code, transport_failure,
+};
+
 const REFRESH_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 pub const REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR: &str = "CODEX_REFRESH_TOKEN_URL_OVERRIDE";
 pub const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
@@ -162,6 +166,11 @@ impl Credentials {
         let Some(refresh_token_value) = normalize_optional_field(refresh_token.as_deref()) else {
             return Ok(false);
         };
+        // Each failure below says how it failed for the proxy's log (`crate::login_renewal`).
+        let failed = |reason| StaticLoginRenewalFailure {
+            reason,
+            last_renewed: auth_path.as_deref().and_then(last_renewed),
+        };
 
         let refresh_request = RefreshRequest {
             client_id: CLIENT_ID,
@@ -170,7 +179,7 @@ impl Credentials {
             scope: "openid profile email",
         };
 
-        let response = client
+        let response = match client
             .post(refresh_token_endpoint())
             // Credential renewal is a bounded control request, not a model stream.
             .timeout(std::time::Duration::from_secs(120))
@@ -178,7 +187,15 @@ impl Credentials {
             .json(&refresh_request)
             .send()
             .await
-            .context("failed to send ChatGPT token refresh request")?;
+        {
+            Ok(response) => response,
+            Err(error) => {
+                let reason = RenewalReason::NoAnswer(transport_failure(&error));
+                return Err(anyhow::Error::new(error)
+                    .context("failed to send ChatGPT token refresh request")
+                    .context(failed(reason)));
+            }
+        };
 
         let status = response.status();
         let body = response
@@ -186,14 +203,22 @@ impl Credentials {
             .await
             .unwrap_or_else(|_| "<empty>".to_string());
         if !status.is_success() {
-            bail!("failed to refresh ChatGPT token: {} {}", status, body);
+            let reason = RenewalReason::Refused {
+                status: status.as_u16(),
+                code: refusal_code(status, &body),
+            };
+            return Err(
+                anyhow!("failed to refresh ChatGPT token: {} {}", status, body)
+                    .context(failed(reason)),
+            );
         }
 
         let refresh_response: RefreshResponse = serde_json::from_str(&body)
-            .context("failed to parse ChatGPT token refresh response")?;
-        let new_access_token =
-            normalize_optional_field(refresh_response.access_token.as_deref())
-                .ok_or_else(|| anyhow!("ChatGPT token refresh response missing access_token"))?;
+            .context("failed to parse ChatGPT token refresh response")
+            .with_context(|| failed(RenewalReason::UnreadableAnswer))?;
+        let new_access_token = normalize_optional_field(refresh_response.access_token.as_deref())
+            .ok_or_else(|| anyhow!("ChatGPT token refresh response missing access_token"))
+            .with_context(|| failed(RenewalReason::UnreadableAnswer))?;
 
         *access_token = new_access_token;
         if let Some(new_refresh_token) =
@@ -203,7 +228,8 @@ impl Credentials {
         }
 
         if let Some(path) = auth_path.as_ref() {
-            persist_refreshed_chatgpt_tokens(path, &refresh_response)?;
+            persist_refreshed_chatgpt_tokens(path, &refresh_response)
+                .with_context(|| failed(RenewalReason::NotSaved))?;
         }
 
         Ok(true)
@@ -282,19 +308,47 @@ struct RefreshRequest {
 }
 
 pub fn response_indicates_chatgpt_token_expired(status: StatusCode, body: &str) -> bool {
+    rejected_chatgpt_token(status, body).is_some()
+}
+
+/// The ChatGPT access token kinds a 401 names, which a renewal can replace.
+const REJECTED_TOKEN_KINDS: [&str; 3] = ["token_expired", "token_invalidated", "token_revoked"];
+
+/// The kind of ChatGPT access token a 401 refused, `token_expired`, `token_invalidated` or
+/// `token_revoked`, when its body says one: its `error.code`, else one of those codes or the
+/// provider's words for them anywhere in it. `None` for any other answer.
+pub(crate) fn rejected_chatgpt_token(status: StatusCode, body: &str) -> Option<&'static str> {
     if status != StatusCode::UNAUTHORIZED {
-        return false;
+        return None;
     }
 
     // Provider error payload matching only. Do not infer auth refresh from user prompt text.
+    let code = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|body| {
+            let code = body.pointer("/error/code")?.as_str()?.to_ascii_lowercase();
+            REJECTED_TOKEN_KINDS.into_iter().find(|kind| *kind == code)
+        });
     let lowered = body.to_ascii_lowercase();
-    lowered.contains("token_expired")
-        || lowered.contains("token_invalidated")
-        || lowered.contains("token_revoked")
-        || lowered.contains("authentication token is expired")
-        || lowered.contains("authentication token has been invalidated")
-        || lowered.contains("access token expired")
-        || lowered.contains("invalidated oauth token")
+    code.or_else(|| {
+        REJECTED_TOKEN_KINDS
+            .into_iter()
+            .find(|kind| lowered.contains(kind))
+    })
+    .or_else(|| {
+        [
+            ("authentication token is expired", "token_expired"),
+            (
+                "authentication token has been invalidated",
+                "token_invalidated",
+            ),
+            ("access token expired", "token_expired"),
+            ("invalidated oauth token", "token_revoked"),
+        ]
+        .into_iter()
+        .find(|(words, _)| lowered.contains(words))
+        .map(|(_, kind)| kind)
+    })
 }
 
 pub fn load_credentials(explicit: Option<&Path>) -> Result<Credentials> {
@@ -435,6 +489,23 @@ fn refresh_token_endpoint() -> String {
 
 fn current_timestamp_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339()
+}
+
+/// The login file's last renewal (`last_refresh`) in UTC to the minute, `2026-11-25T14:39Z`, when
+/// the file can be read and names a valid time. Nothing else is read from the file.
+fn last_renewed(auth_path: &Path) -> Option<String> {
+    #[derive(Deserialize)]
+    struct LastRefresh {
+        last_refresh: Option<String>,
+    }
+    let file: LastRefresh = serde_json::from_str(&fs::read_to_string(auth_path).ok()?).ok()?;
+    let renewed = chrono::DateTime::parse_from_rfc3339(file.last_refresh?.trim()).ok()?;
+    Some(
+        renewed
+            .with_timezone(&chrono::Utc)
+            .format("%Y-%m-%dT%H:%MZ")
+            .to_string(),
+    )
 }
 
 fn persist_refreshed_chatgpt_tokens(auth_path: &Path, refreshed: &RefreshResponse) -> Result<()> {
@@ -674,6 +745,162 @@ mod tests {
             StatusCode::UNAUTHORIZED,
             r#"{"error":{"code":"token_invalidated","message":"Your authentication token has been invalidated. Please try signing in again."}}"#,
         ));
+    }
+
+    #[test]
+    fn a_refused_token_is_named_by_its_own_kind() {
+        for (body, kind) in [
+            (
+                r#"{"error":{"code":"token_expired","message":"Provided authentication token is expired."}}"#,
+                Some("token_expired"),
+            ),
+            // The code wins over words that name another kind.
+            (
+                r#"{"error":{"code":"TOKEN_INVALIDATED","message":"token_expired"}}"#,
+                Some("token_invalidated"),
+            ),
+            (
+                r#"{"error":{"code":"token_revoked","message":"Encountered invalidated oauth token for user"}}"#,
+                Some("token_revoked"),
+            ),
+            (
+                r#"{"detail":"Encountered invalidated oauth token for user"}"#,
+                Some("token_revoked"),
+            ),
+            (
+                "Your authentication token has been invalidated.",
+                Some("token_invalidated"),
+            ),
+            ("access token expired", Some("token_expired")),
+            (r#"{"error":{"code":"invalid_request"}}"#, None),
+        ] {
+            assert_eq!(
+                rejected_chatgpt_token(StatusCode::UNAUTHORIZED, body),
+                kind,
+                "{body}"
+            );
+        }
+        assert_eq!(
+            rejected_chatgpt_token(
+                StatusCode::FORBIDDEN,
+                r#"{"error":{"code":"token_expired"}}"#
+            ),
+            None
+        );
+    }
+
+    /// A token endpoint on loopback that answers every renewal with `status` and `body`.
+    async fn token_endpoint(
+        status: StatusCode,
+        body: &'static str,
+    ) -> Result<(EnvGuard, tokio::task::JoinHandle<()>)> {
+        let app = Router::new().route("/oauth/token", post(move || async move { (status, body) }));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("refresh stub server");
+        });
+        let guard = EnvGuard::set(
+            REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR,
+            format!("http://{addr}/oauth/token"),
+        );
+        Ok((guard, server))
+    }
+
+    /// A login file renewed at 14:39:24 on Nov 25, with inert tokens.
+    fn login_file() -> Result<(PathBuf, PathBuf)> {
+        let auth_dir = env::temp_dir().join(format!("instafy-proxy-auth-{}", Uuid::new_v4()));
+        fs::create_dir_all(&auth_dir)?;
+        let auth_path = auth_dir.join("auth.json");
+        let login = AuthFile {
+            auth_mode: Some("chatgpt".to_string()),
+            openai_api_key: None,
+            last_refresh: Some("2026-11-25T14:39:24.123456789Z".to_string()),
+            tokens: Some(TokenData {
+                id_token: Some("inert-id-token".to_string()),
+                access_token: Some("inert-access-token".to_string()),
+                refresh_token: Some("inert-refresh-token".to_string()),
+                account_id: Some("acct_inert".to_string()),
+            }),
+        };
+        fs::write(&auth_path, serde_json::to_string_pretty(&login)?)?;
+        Ok((auth_dir, auth_path))
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn a_refused_renewal_names_its_kind_and_last_renewal_and_nothing_it_was_sent()
+    -> Result<()> {
+        let _api_key_guard = EnvGuard::remove("OPENAI_API_KEY");
+        // The sign-in service may echo what it was sent.
+        let (_endpoint, server) = token_endpoint(
+            StatusCode::BAD_REQUEST,
+            r#"{"error":"refresh_token_reused","error_description":"inert-refresh-token was already used by acct_inert"}"#,
+        )
+        .await?;
+        let (auth_dir, auth_path) = login_file()?;
+        let mut credentials = load_credentials(Some(&auth_path))?;
+
+        let error = credentials
+            .refresh_chatgpt_access_token(&reqwest::Client::new())
+            .await
+            .unwrap_err();
+        let failure = error
+            .downcast_ref::<StaticLoginRenewalFailure>()
+            .expect("the renewal names how it failed");
+        assert_eq!(
+            failure.reason,
+            RenewalReason::Refused {
+                status: 400,
+                code: "refresh_token_reused"
+            }
+        );
+        assert_eq!(failure.last_renewed.as_deref(), Some("2026-11-25T14:39Z"));
+        for named in [failure.to_string(), format!("{failure:?}")] {
+            for private in ["inert-", "acct_inert", "already used"] {
+                assert!(!named.contains(private), "{named}");
+            }
+        }
+
+        server.abort();
+        let _ = fs::remove_dir_all(&auth_dir);
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn a_renewal_that_cannot_be_saved_says_so() -> Result<()> {
+        let _api_key_guard = EnvGuard::remove("OPENAI_API_KEY");
+        let (_endpoint, server) = token_endpoint(
+            StatusCode::OK,
+            r#"{"access_token":"inert-new-access","refresh_token":"inert-new-refresh"}"#,
+        )
+        .await?;
+        let (auth_dir, auth_path) = login_file()?;
+        let mut credentials = load_credentials(Some(&auth_path))?;
+        // The login file can no longer be saved, as on a read-only mount, whoever runs the test.
+        fs::remove_file(&auth_path)?;
+        fs::create_dir(&auth_path)?;
+
+        let error = credentials
+            .refresh_chatgpt_access_token(&reqwest::Client::new())
+            .await
+            .unwrap_err();
+        let failure = error
+            .downcast_ref::<StaticLoginRenewalFailure>()
+            .expect("the renewal names how it failed");
+        assert_eq!(failure.reason, RenewalReason::NotSaved);
+        assert_eq!(failure.last_renewed, None);
+        assert_eq!(
+            failure.reason.to_string(),
+            "the renewed login could not be saved"
+        );
+
+        server.abort();
+        let _ = fs::remove_dir_all(&auth_dir);
+        Ok(())
     }
 
     #[test]

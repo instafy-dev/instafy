@@ -1,6 +1,6 @@
-## Pin the Rust image to keep CI build caches warm (avoid nightly churn).
-ARG RUST_TOOLCHAIN=1.95.0
-ARG RUST_IMAGE=rust:${RUST_TOOLCHAIN}-slim-bookworm@sha256:d7482085ff5b415f84dba5647ae71606650bdef00db7aeb69f4b3d170c3e4082
+# Match codex/codex-rs/rust-toolchain.toml. codex-feedback uses VecDeque::retain_back (Rust 1.99).
+ARG RUST_TOOLCHAIN=1.99.1
+ARG RUST_IMAGE=rust:${RUST_TOOLCHAIN}-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd
 # Go 1.26.11 or newer: 1.26.10's net/http has CVE-2026-97054, which the publishers' Trivy gate rejects.
 ARG GO_VERSION=1.26.11
 ARG GO_IMAGE=golang:${GO_VERSION}-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0

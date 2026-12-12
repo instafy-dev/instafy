@@ -1,4 +1,5 @@
 import type { ActivityItem } from "../../services/runtimeController/activity";
+import { homeFailureStatusLabel } from "./homeAttention";
 
 /** A viewer-authorized slice. Never mix personal or another team's activity into this view. */
 export function teamActivity(items: ActivityItem[], organizationId: string | null): ActivityItem[] {
@@ -14,7 +15,14 @@ export function teamActivity(items: ActivityItem[], organizationId: string | nul
     || Number(b.needsYou) - Number(a.needsYou) || Date.parse(b.at) - Date.parse(a.at));
 }
 
+/** A failure's row says what failed in Home's words, decided by its kind and code alone. */
+function teamWorkFailure(item: ActivityItem): string | undefined {
+  return homeFailureStatusLabel(item.kind, item.data);
+}
+
 export function teamWorkStatus(item: ActivityItem): string {
+  const failure = teamWorkFailure(item);
+  if (failure) return failure;
   if (item.needsYou) return "Needs attention";
   const status = item.run?.status;
   if (status === "failed" || status === "error") return "Run failed";
@@ -23,6 +31,14 @@ export function teamWorkStatus(item: ActivityItem): string {
   if (item.live) return "Running";
   if (status === "success" || status === "succeeded" || status === "completed") return "Turn completed";
   return "Update";
+}
+
+/**
+ * The words under a work row's name. A failure's row shows none, as on Home: a row
+ * stored for a failed run can hold its raw error, which its chat shows only under Details.
+ */
+export function teamWorkPreview(item: ActivityItem): string | null {
+  return teamWorkFailure(item) ? null : item.preview;
 }
 
 export function teamWorkHref(item: ActivityItem): string | null {

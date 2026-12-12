@@ -40,13 +40,16 @@
 //! A page another chat made is read-only here, and the runtime holds it to that ([`HeldPages`]).
 //! Told so in words, a new chat's turn still deleted another chat's comparison data and typed it
 //! again with a stray character, and that page was broken until a later turn mended it in passing
-//! (a local test, Nov 9). So what a turn's own steps change under such a page's folder goes back as
-//! it was when the turn began once the turn's model is done, a file the turn returns there is never
-//! written, and the reply says which page it didn't change. The person changes that page in the
-//! chat that made it, as an artifact belongs to its conversation in other chat apps. An
-//! automation's run has no chat to ask in: nothing holds a page for it. Holding can be switched
-//! off on a runtime ([`HOLD_PAGES_ENV`]): a turn is then told the same, and nothing is put back
-//! or kept from being written.
+//! (a local test, Nov 9). So a step that would change such a page fails at that step
+//! ([`page_hold`]): a patch there is refused before it writes anything, and what a command wrote
+//! there goes back as the command ends, each saying so in the step's own output with where this
+//! chat's page is or goes, so the turn goes on and makes or changes its own. What a step changed
+//! there anyway goes back as it was when the turn began once the turn's model is done, a file the
+//! turn returns there is never written, and the reply says which page it didn't change, under what
+//! the turn found. The person changes that page in the chat that made it, as an artifact belongs
+//! to its conversation in other chat apps. An automation's run has no chat to ask in: nothing
+//! holds a page for it. Holding can be switched off on a runtime ([`HOLD_PAGES_ENV`]): a turn is
+//! then told the same, and nothing is refused, put back or kept from being written.
 //!
 //! A page whose chat is not recorded is a page from before the record: a wake that starts its site
 //! again ([`record_woken_page`]) writes it down with no chat, so no later open claims it. Nothing
@@ -63,11 +66,15 @@ use std::io::Read;
 use std::path::{Component, Path};
 
 use origin_http_server::workspace_fs::WorkspaceDir;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use tracing::{info, warn};
 use uuid::Uuid;
 
 use super::{CodexFileDescriptor, GitStatusEntry};
+
+#[path = "page_hold.rs"]
+pub(crate) mod page_hold;
 
 /// The space's record of its pages, relative to its workspace. `instafy preview open` writes it
 /// (the CLI's `space-pages.ts`), and so does a wake ([`record_woken_page`]).
@@ -497,7 +504,7 @@ fn entry_folder(entry: &JsonValue) -> Option<String> {
 
 /// A page made for the person, as the record keeps it: its folder, its title, and the chat that
 /// made it, when the record says, with its entry and that entry's place in the record.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct RecordedPage {
     folder: String,
     title: Option<String>,
@@ -643,6 +650,10 @@ impl TurnSteps {
                 Some("file_change") => {
                     let paths = item.get("paths").and_then(JsonValue::as_array);
                     for raw in paths.into_iter().flatten().filter_map(JsonValue::as_str) {
+                        // As the folder reads it too: through a link, in another letter case.
+                        if let Some(on_disk) = spellings.path_on_disk(raw) {
+                            steps.edited.insert(on_disk);
+                        }
                         match workspace_path(&spellings, raw) {
                             Some(path) => {
                                 steps.edited.insert(path);
@@ -814,6 +825,74 @@ impl Spellings {
         };
         walk(Vec::new(), relative)
     }
+
+    /// An absolute `path` as the folder reads it: the deepest part of it that is there, with its
+    /// links followed and in the spelling it has there, then the rest as written, as the parts of
+    /// a workspace path. So a path through a link into the workspace, or one in another letter
+    /// case on a folder that reads letter cases as one (a Mac's), is the workspace path it writes
+    /// to. None outside the workspace, or when no part of it can be read.
+    fn on_disk(&self, path: &Path) -> Option<Vec<String>> {
+        let mut rest = Vec::new();
+        let mut there = path;
+        let real = loop {
+            if let Ok(real) = std::fs::canonicalize(there) {
+                break real;
+            }
+            match there.components().next_back()? {
+                Component::Normal(name) => rest.push(name),
+                Component::CurDir => {}
+                _ => return None,
+            }
+            there = there.parent()?;
+        };
+        self.inside(
+            &rest
+                .into_iter()
+                .rev()
+                .fold(real, |path, name| path.join(name)),
+        )
+    }
+
+    /// The workspace path `parts` as the folder reads it ([`Self::on_disk`]), when it spells it
+    /// otherwise.
+    fn on_disk_parts(&self, parts: &[String]) -> Option<Vec<String>> {
+        if parts.is_empty() {
+            return None;
+        }
+        self.on_disk(&self.dir.join(parts.join("/")))
+            .filter(|on_disk| !on_disk.is_empty() && on_disk != parts)
+    }
+
+    /// `raw`, a path an edit step named (from the workspace, or absolute), as the folder reads it
+    /// ([`Self::on_disk`]), when that is a workspace path other than its own spelling.
+    fn path_on_disk(&self, raw: &str) -> Option<String> {
+        let path = Path::new(raw.trim());
+        let parts = if path.is_absolute() {
+            self.on_disk(&lexically(path))
+                .filter(|parts| !parts.is_empty())?
+        } else {
+            self.on_disk_parts(&walk(Vec::new(), path)?)?
+        };
+        let on_disk = parts.join("/");
+        (workspace_path(self, raw).as_deref() != Some(on_disk.as_str())).then_some(on_disk)
+    }
+}
+
+/// An absolute `path` with its `.` and `..` read as Codex reads them where it writes a patch
+/// (`codex_apply_patch::Hunk::resolve_path`): a `..` takes away the part before it, and never goes
+/// above the root.
+fn lexically(path: &Path) -> std::path::PathBuf {
+    let mut read = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                read.pop();
+            }
+            other => read.push(other.as_os_str()),
+        }
+    }
+    read
 }
 
 /// `relative` walked from the workspace folder with the parts `from`: the parts of where it leads
@@ -878,6 +957,11 @@ const MAX_SCRIPT_DEPTH: usize = 4;
 ///   count when they have a `/` (`open('sites/porto/data.json')`), against the folder the
 ///   command is in and against the workspace, and a name alone never does ("porto travel
 ///   guide"). A shell's own script (`bash -c "…"`) is read as a script.
+/// - A script file the command runs (`python3 tools/fill.py`, `./build.sh`) is read as such a
+///   text, or as a script for a shell's: a turn that writes another chat's page from a script it
+///   wrote to a file first reaches that page, as it does when the script comes as a heredoc.
+/// - A path is also read as the folder reads it: through a link into the workspace, or in another
+///   letter case on a folder that reads letter cases as one (a Mac's) ([`Spellings::on_disk`]).
 struct CommandReader<'a> {
     spellings: &'a Spellings,
     steps: &'a mut TurnSteps,
@@ -928,6 +1012,9 @@ impl CommandReader<'_> {
 
     fn ran_in(&mut self, dir: Option<&[String]>) {
         if let Some(parts) = dir.filter(|parts| !parts.is_empty()) {
+            if let Some(on_disk) = self.spellings.on_disk_parts(parts) {
+                self.steps.ran_in.insert(on_disk.join("/"));
+            }
             self.steps.ran_in.insert(parts.join("/"));
         }
     }
@@ -961,6 +1048,9 @@ impl CommandReader<'_> {
             };
             self.ran_in(dir.as_deref());
             return;
+        }
+        if let Some(at) = program_at {
+            self.scripts_run(&words[at..], dir.as_deref(), depth);
         }
         for (at, word) in words.iter().enumerate() {
             if word.is_text() {
@@ -1036,9 +1126,20 @@ impl CommandReader<'_> {
     fn refer_literal(&mut self, literal: &str, dir: Option<&[String]>) {
         match self.place(literal, dir) {
             Place::Inside(parts) if !parts.is_empty() => {
+                // As the folder reads it too: through a link, in another letter case.
+                if let Some(on_disk) = self.spellings.on_disk_parts(&parts) {
+                    self.steps.referred.insert(on_disk.join("/"));
+                }
                 self.steps.referred.insert(parts.join("/"));
             }
             Place::Elsewhere => {
+                // An absolute path the workspace's own spelling doesn't hold may still lead into
+                // it, through a link.
+                if Path::new(literal).is_absolute()
+                    && let Some(on_disk) = self.spellings.path_on_disk(literal)
+                {
+                    self.steps.referred.insert(on_disk);
+                }
                 self.steps.referred_elsewhere.insert(literal.to_string());
             }
             Place::Inside(_) | Place::Nowhere => {}
@@ -1079,6 +1180,150 @@ impl CommandReader<'_> {
                 self.refer_literal(token, Some(&[]));
             }
         }
+    }
+
+    /// Reads the script files a command runs, from the command's own name on (`words`), as the
+    /// text a heredoc it ran would be: a program it runs by its path (`./tools/fill.py`), and a
+    /// file with a script's name that an interpreter after it is given (`python3 tools/fill.py`,
+    /// `env node build.mjs`). A shell's script file is read as a script. What a script file names
+    /// is where the command that runs it points, as when the same script comes as a heredoc: a turn
+    /// that writes its script to a file first and runs it then reaches what it writes.
+    fn scripts_run(&mut self, words: &[Word], dir: Option<&[String]>, depth: usize) {
+        if depth >= MAX_SCRIPT_DEPTH {
+            return;
+        }
+        // The interpreter seen, and whether it is a shell, which runs the first file after its
+        // options whatever its name.
+        let mut interpreter: Option<bool> = None;
+        for (at, word) in words.iter().enumerate() {
+            let text = word.text.as_str();
+            if word.is_text() || text.starts_with('-') {
+                continue;
+            }
+            let name = base_name(text);
+            let as_shell = match interpreter {
+                None if runs_script_files(name) => {
+                    interpreter = Some(is_shell(name));
+                    continue;
+                }
+                None if at == 0 && text.contains('/') => is_shell_script_name(name),
+                None => continue,
+                Some(true) => true,
+                Some(false) if is_script_name(name) => is_shell_script_name(name),
+                Some(false) => continue,
+            };
+            let Some(script) = self.script_text(text, dir) else {
+                continue;
+            };
+            if as_shell || script.starts_with("#!") && is_shell(first_word_of_shebang(&script)) {
+                self.script(&script, dir.map(<[String]>::to_vec), depth + 1);
+            } else {
+                self.text(
+                    &Word {
+                        text: script,
+                        body: true,
+                    },
+                    dir,
+                );
+            }
+            // What follows the script file is its own words.
+            break;
+        }
+    }
+
+    /// The text of a script file a command runs, `raw` as the command spelled it, read from
+    /// `dir`: a file of the workspace, or one elsewhere named by its absolute path. None for one
+    /// that isn't there, isn't text, or is longer than a script ([`MAX_SCRIPT_FILE_BYTES`]).
+    fn script_text(&self, raw: &str, dir: Option<&[String]>) -> Option<String> {
+        let path = match self.place(raw, dir) {
+            Place::Inside(parts) if !parts.is_empty() => self.spellings.dir.join(parts.join("/")),
+            Place::Elsewhere if Path::new(raw).is_absolute() => std::path::PathBuf::from(raw),
+            _ => return None,
+        };
+        // A plain file only, read without waiting: a pipe or a device named as a script would
+        // hold up the turn's end until something wrote to it.
+        if !std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+            return None;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let file = options.open(path).ok()?;
+        let metadata = file.metadata().ok()?;
+        if !metadata.is_file() || metadata.len() > MAX_SCRIPT_FILE_BYTES {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_SCRIPT_FILE_BYTES)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        (!bytes.contains(&0)).then(|| String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
+/// The longest script file whose text a command that runs it is read for.
+const MAX_SCRIPT_FILE_BYTES: u64 = 256 * 1024;
+
+/// A program that runs the script file it is given: a shell, or a language's interpreter
+/// (`python3.12`, `node`).
+fn runs_script_files(name: &str) -> bool {
+    is_shell(name)
+        || matches!(
+            name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.'),
+            "python"
+                | "pypy"
+                | "node"
+                | "nodejs"
+                | "deno"
+                | "bun"
+                | "tsx"
+                | "ts-node"
+                | "ruby"
+                | "perl"
+                | "php"
+        )
+}
+
+/// A file named as a script: what an interpreter runs, not the data it is given.
+fn is_script_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(stem, extension)| {
+        !stem.is_empty()
+            && matches!(
+                extension,
+                "py" | "js"
+                    | "mjs"
+                    | "cjs"
+                    | "ts"
+                    | "mts"
+                    | "cts"
+                    | "rb"
+                    | "pl"
+                    | "php"
+                    | "sh"
+                    | "bash"
+                    | "zsh"
+            )
+    })
+}
+
+fn is_shell_script_name(name: &str) -> bool {
+    name.ends_with(".sh") || name.ends_with(".bash") || name.ends_with(".zsh")
+}
+
+/// The program a script's first line (`#!/usr/bin/env bash`) runs it with.
+fn first_word_of_shebang(script: &str) -> &str {
+    let line = script.lines().next().unwrap_or_default();
+    let mut words = line.trim_start_matches("#!").split_whitespace();
+    match words.next() {
+        Some(program) if base_name(program) == "env" => words
+            .find(|word| !word.starts_with('-'))
+            .unwrap_or_default(),
+        Some(program) => program,
+        None => "",
     }
 }
 
@@ -1302,10 +1547,16 @@ pub(super) struct PutBackEdit {
 /// The pages another chat made, held for a turn of this chat that may write files: they are
 /// read-only here ([`super::PAGE_OF_ITS_OWN_CHAT_RULE`]).
 ///
+/// - A step that would change such a page fails at that step ([`page_hold`]): the turn's Codex
+///   runs refuse a patch there before it writes anything, and put back what a command changed
+///   there while it ran as the command ends, each saying so in the step's own output, so the turn
+///   goes on and makes or changes its own page. The turn's artifacts record each such step, and,
+///   as with a change put back at its end, the turn is not run again for its files
+///   ([`Self::held_a_step`]).
 /// - Once the turn's model is done, ended well or not, what the turn changed under such a page's
-///   folder goes back as it was when the turn began ([`Self::put_back`]): a file that was saved
-///   then as the space's latest save holds it, through the space's own repository; one that wasn't
-///   to the bytes it held then, which the turn kept as it began.
+///   folder anyway goes back as it was when the turn began ([`Self::put_back`]): a file that was
+///   saved then as the space's latest save holds it, through the space's own repository; one that
+///   wasn't to the bytes it held then, which the turn kept as it began.
 /// - What the turn changed is what its own steps reached ([`TurnSteps`]): a path one of its edit
 ///   steps named, or anything in a page's folder that one of its commands pointed at. Nothing
 ///   else there is touched: a page's own server saving a viewer's click while the turn ran, or
@@ -1318,7 +1569,7 @@ pub(super) struct PutBackEdit {
 ///   gone at that moment, and the record is outside every save: each held page's entry goes back
 ///   as the turn began.
 /// - The turn's artifacts record a change put back as a blocked write, and its reply says which
-///   page it didn't change ([`Self::reply`]).
+///   page it didn't change, under what the turn found ([`Self::reply`]).
 /// - A change that could not go back is said too, never only logged: the page is then part
 ///   changed and not saved, and the person has to know to look at it. So is a page an edit step
 ///   named a path in when nothing could say what changed there (the folder's status could not
@@ -1344,6 +1595,11 @@ pub(crate) struct HeldPages {
     unchecked: BTreeSet<String>,
     /// The files under a held page the turn returned with their contents, never written.
     returned: BTreeSet<String>,
+    /// What the turn's Codex runs give their page hooks ([`page_hold`]), kept while the turn runs.
+    hold: Option<tempfile::TempDir>,
+    /// The paths under a held page a step was refused, or had put back as it ended
+    /// ([`page_hold`]), as the hooks wrote them down.
+    held_at_step: BTreeSet<String>,
 }
 
 impl HeldPages {
@@ -1413,6 +1669,23 @@ impl HeldPages {
         self.pages.iter().any(|(_, held)| *held)
     }
 
+    /// The pages this chat made: none held, each with this chat recorded on it.
+    fn own_pages(&self) -> impl Iterator<Item = &RecordedPage> {
+        self.pages
+            .iter()
+            .filter(|(page, held)| page.chat.is_some() && !held)
+            .map(|(page, _)| page)
+    }
+
+    /// Whether a step of the turn was refused at a held page, or had what it changed there put
+    /// back as it ended ([`page_hold`]): the turn was told so there, so a turn that then made
+    /// nothing of its own has its answer, and is not run again for files, as one whose change went
+    /// back at its end is not ([`Self::changed_a_page`]). Its answer stands with the runtime's
+    /// "Nothing was changed." under it, which is true of it: nothing it changed is still there.
+    pub(super) fn held_a_step(&self) -> bool {
+        !self.held_at_step.is_empty()
+    }
+
     /// Whether `message`, in a chat that has a page of its own, names a page of the space, by its
     /// whole title or its folder, and every page it names is held: one another chat made, which
     /// the person changes in that chat. A turn for such a message has no change of its own to
@@ -1427,11 +1700,7 @@ impl HeldPages {
     /// so such a turn keeps its second pass, which a new chat that answered "it's a page made in
     /// another chat, so I left it unchanged" to a page request needs.
     pub(super) fn names_only_held_pages(&self, message: &str) -> bool {
-        let made_a_page_here = self
-            .pages
-            .iter()
-            .any(|(page, held)| page.chat.is_some() && !held);
-        if !made_a_page_here {
+        if self.own_pages().next().is_none() {
             return false;
         }
         let message = format!(" {} ", words_of(message));
@@ -1512,6 +1781,7 @@ impl HeldPages {
         if !self.holds_any() {
             return;
         }
+        self.take_down_held_steps();
         self.steps.add(steps);
         self.keep_rows(workspace_dir);
         let now = match start {
@@ -1751,11 +2021,12 @@ impl HeldPages {
         !self.changed.is_empty() || !self.returned.is_empty() || !self.unchecked.is_empty()
     }
 
-    /// The blocked write a turn's artifacts record when it changed a held page: the paths it
-    /// changed and those put back (a path in the first and not in the second is still changed),
-    /// and the pages nothing could check.
+    /// The blocked write a turn's artifacts record when it changed a held page, or a step of it
+    /// would have: the paths it changed and those put back (a path in the first and not in the
+    /// second is still changed), the pages nothing could check, and the paths a step was refused
+    /// or had put back as it ended ([`page_hold`]).
     pub(super) fn artifact(&self) -> Option<JsonValue> {
-        if !self.changed_a_page() {
+        if !self.changed_a_page() && self.held_at_step.is_empty() {
             return None;
         }
         let mut artifact = super::build_read_only_write_blocked_artifact(
@@ -1776,6 +2047,9 @@ impl HeldPages {
                 .iter()
                 .map(|folder| format!("{folder}/"))
                 .collect();
+        }
+        if !self.held_at_step.is_empty() {
+            artifact["metadata"]["heldAtStepPaths"] = self.held_at_step.iter().cloned().collect();
         }
         Some(artifact)
     }
@@ -1823,8 +2097,16 @@ impl HeldPages {
     /// - A page a step reached that nothing could check: "I may have changed “<title>” and
     ///   couldn't check it or put it back: it was made in another chat."
     /// - A change that went back, or a file never written: "I didn't change “<title>”: it was made
-    ///   in another chat."
-    fn reply_lines(&self) -> Vec<String> {
+    ///   in another chat." Under the turn's own words, when that was all the turn changed
+    ///   (`only_change`), it says so, as the words above it may tell of a change no one can see:
+    ///   ", and no page was made here." in a chat that has made no page, and ", and nothing else
+    ///   changed." in one whose own page is in view above it.
+    fn reply_lines(&self, only_change: bool) -> Vec<String> {
+        let nothing_here = match (only_change, self.own_pages().next().is_some()) {
+            (false, _) => "",
+            (true, false) => ", and no page was made here",
+            (true, true) => ", and nothing else changed",
+        };
         let names = |pages: &[&RecordedPage]| -> Vec<String> {
             pages
                 .iter()
@@ -1863,10 +2145,10 @@ impl HeldPages {
         match names(&back).as_slice() {
             [] => {}
             [name] => lines.push(format!(
-                "I didn't change {name}: it was made in another chat."
+                "I didn't change {name}: it was made in another chat{nothing_here}."
             )),
             [first @ .., last] => lines.push(format!(
-                "I didn't change {} or {last}: each was made in another chat.",
+                "I didn't change {} or {last}: each was made in another chat{nothing_here}.",
                 first.join(", ")
             )),
         }
@@ -1876,22 +2158,27 @@ impl HeldPages {
     /// [`Self::reply_lines`] as one line, or None when the turn changed no held page.
     #[cfg(test)]
     pub(super) fn reply_line(&self) -> Option<String> {
-        let lines = self.reply_lines();
+        let lines = self.reply_lines(false);
         (!lines.is_empty()).then(|| lines.join(" "))
     }
 
-    /// Ends a turn's reply on [`Self::reply_lines`] when the turn changed a held page. When that
-    /// was the turn's only change (`files`, its own, hold none) and all of it went back, the line
-    /// is the reply: the model's words would tell of a change no one can see. A change that is
-    /// still there, or may be, can be seen: the lines go under the model's reply, never in its
-    /// place.
+    /// Ends a turn's reply on [`Self::reply_lines`] when the turn changed a held page: under the
+    /// model's reply, never in its place, so what the turn found stays. When that was the turn's
+    /// only change (`files`, its own, hold none) and all of it went back, the line also says that
+    /// nothing came of the turn here: no page was made, or nothing else changed. Put in place of
+    /// the reply, it dropped what a page request's turn had found to put on its page (a local
+    /// test, Nov 25). A reply that says nothing to the person (none, Codex's own placeholder, or a
+    /// decline) is still replaced by that line alone, as a Claude Code turn's note of it is.
     pub(super) fn reply(&self, summary: &mut String, files: &[CodexFileDescriptor]) {
-        let lines = self.reply_lines();
+        let says_something = super::reply_says_something(summary)
+            && summary.trim() != super::DEFAULT_CODEX_OUTCOME_SUMMARY;
+        let all_back = self.left().next().is_none() && self.unchecked.is_empty();
+        let only_change = all_back && !files.iter().any(|file| !file.is_read_reference());
+        let lines = self.reply_lines(only_change && says_something);
         if lines.is_empty() {
             return;
         }
-        let all_back = self.left().next().is_none() && self.unchecked.is_empty();
-        if all_back && !files.iter().any(|file| !file.is_read_reference()) {
+        if only_change && !says_something {
             *summary = lines.join(" ");
         } else {
             super::save_report::append_not_saved(summary, &lines);
@@ -3593,11 +3880,13 @@ mod tests {
         assert_eq!(reply, format!("Done.\n\n{}", lines.join("\n\n")));
     }
 
-    /// When the turn's change to another chat's page was all it changed, the runtime's line is its
-    /// reply: the model's words would tell of a change no one can see. With a change of its own,
-    /// the line ends the reply.
+    /// The runtime's line goes under the turn's reply, never in its place, so what the turn found
+    /// stays. When the turn's change to another chat's page was all it changed, the line also says
+    /// that no page was made here, or, in a chat whose own page is in view above it, that nothing
+    /// else changed: the words above may tell of a change no one can see. A reply that says
+    /// nothing gets the line alone.
     #[test]
-    fn the_line_is_the_reply_when_that_change_was_all_the_turn_made() {
+    fn the_line_goes_under_the_reply_and_says_when_no_page_was_made() {
         let (this, other) = (Uuid::new_v4(), Uuid::new_v4());
         let workspace = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(workspace.path().join("sites/framework-laptops")).unwrap();
@@ -3616,20 +3905,784 @@ mod tests {
             Some("{}\n"),
         )];
         held.leave_out_returned(workspace.path(), &mut files);
-        let mut reply = "I added each one's weight to the comparison.".to_string();
+        let found = "The Laptop 12 weighs 1.3 kg and the Laptop 16 2.1 kg.";
+        let mut reply = found.to_string();
         held.reply(&mut reply, &files);
-        assert_eq!(reply, NOT_CHANGED);
+        assert_eq!(reply, format!("{found}\n\n{NO_PAGE_MADE}"));
         let mut reply = "I made a page of my own.".to_string();
         held.reply(
             &mut reply,
             &[returned_file("sites/framework-13-16/index.html", None)],
         );
         assert_eq!(reply, format!("I made a page of my own.\n\n{NOT_CHANGED}"));
+        // a reply that says nothing to the person, as a Claude Code turn's note starts: the line
+        // alone, as before
+        for nothing in [
+            "",
+            "NO_RESPONSE",
+            super::super::DEFAULT_CODEX_OUTCOME_SUMMARY,
+        ] {
+            let mut reply = nothing.to_string();
+            held.reply(&mut reply, &files);
+            assert_eq!(reply, NOT_CHANGED, "{nothing:?}");
+        }
         // nothing held back: the reply is the model's
         let quiet = HeldPages::of_turn(workspace.path(), Some(&other), &[], None);
         let mut reply = "I added each one's weight.".to_string();
         quiet.reply(&mut reply, &[]);
         assert_eq!(reply, "I added each one's weight.");
+
+        // In a chat with a page of its own, that page's card is in view above the reply: "no page
+        // was made here" would read as untrue there, and the line says nothing else changed.
+        std::fs::create_dir_all(workspace.path().join("sites/framework-13-16")).unwrap();
+        write_record(
+            workspace.path(),
+            vec![
+                page(
+                    "sites/framework-laptops",
+                    "Framework Laptop 12, 13 and 16",
+                    Some(&other),
+                    &PAGE_SERVER,
+                ),
+                page(
+                    "sites/framework-13-16",
+                    "Framework Laptop 13 vs 16",
+                    Some(&this),
+                    &PAGE_SERVER,
+                ),
+            ],
+        );
+        let mut held = HeldPages::of_turn(workspace.path(), Some(&this), &[], None);
+        let mut files = vec![returned_file(
+            "sites/framework-laptops/data.json",
+            Some("{}\n"),
+        )];
+        held.leave_out_returned(workspace.path(), &mut files);
+        let claimed = "I put the weights on the comparison.";
+        let mut reply = claimed.to_string();
+        held.reply(&mut reply, &files);
+        assert_eq!(reply, format!("{claimed}\n\n{NOTHING_ELSE}"));
+        // with a change of its own, the line names only the page it didn't change, as before
+        let mut reply = claimed.to_string();
+        held.reply(
+            &mut reply,
+            &[returned_file("sites/framework-13-16/data.json", None)],
+        );
+        assert_eq!(reply, format!("{claimed}\n\n{NOT_CHANGED}"));
+    }
+
+    const NO_PAGE_MADE: &str = "I didn't change “Framework Laptop 12, 13 and 16”: it was made in another chat, and no page was made here.";
+
+    /// The line under the reply of a chat whose own page is in view above it, when the turn's
+    /// change to another chat's page was all it changed.
+    const NOTHING_ELSE: &str = "I didn't change “Framework Laptop 12, 13 and 16”: it was made in another chat, and nothing else changed.";
+
+    /// What Codex's page hook reads: a hook's input as Codex writes it on stdin, for the step of
+    /// `call` (the same before a command and as it ends).
+    fn hook_input(event: &str, tool: &str, command: &str, cwd: &Path, call: &str) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "session_id": "thread", "turn_id": "turn", "transcript_path": null,
+            "cwd": cwd.display().to_string(), "hook_event_name": event, "model": "gpt-5.5",
+            "permission_mode": "bypassPermissions", "tool_name": tool,
+            "tool_input": { "command": command }, "tool_use_id": call,
+        }))
+        .unwrap()
+    }
+
+    /// Where this chat's page is, as a step held at the other chat's page ends: in a chat that made
+    /// `sites/framework-13-16`.
+    const OWN_PAGE: &str = "This chat's page is “Framework Laptop 13 vs 16”, in `sites/framework-13-16/`; a new page goes in its own folder";
+
+    /// Where this chat's page goes, in a chat that has made none.
+    const NO_OWN_PAGE: &str =
+        "This chat's page goes in its own folder, made as `instafy-interactive-artifacts` says";
+
+    /// What the model reads of a patch the hook refused, after Codex's own "Command blocked by
+    /// PreToolUse hook: ", with where this chat's page is or goes.
+    fn refused_patch(own: &str) -> String {
+        format!(
+            "“Framework Laptop 12, 13 and 16” is another chat's page, read-only here: nothing was written. {own}"
+        )
+    }
+
+    /// What the model reads of a command whose change to the other chat's page went back as it
+    /// ended.
+    fn command_put_back(own: &str) -> String {
+        format!(
+            "“Framework Laptop 12, 13 and 16” is another chat's page, read-only here: what this command changed there is back as it was. {own}."
+        )
+    }
+
+    /// Whether the folder reads letter cases as one, as a Mac's does by default.
+    fn reads_letter_cases_as_one(ws: &Path) -> bool {
+        ws.join("SITES").is_dir()
+    }
+
+    /// The turn's hold for a chat of `ws`, as the turn begins: the folder's status then, the
+    /// pages it holds, and the hold's file the hooks read.
+    async fn hold_for(
+        ws: &Path,
+        chat: &Uuid,
+    ) -> (
+        HashMap<String, GitStatusEntry>,
+        HeldPages,
+        std::path::PathBuf,
+    ) {
+        let start = super::super::collect_git_status_porcelain(ws)
+            .await
+            .unwrap();
+        let mut held = HeldPages::of_turn(ws, Some(chat), &[], Some(&start));
+        let hold = held.hold_steps(ws, Some(&start)).expect("the turn's hold");
+        (start, held, hold)
+    }
+
+    /// What the patch hook answers for `patch`, run from `cwd`, by Codex's patch tool.
+    async fn patch_answer(hold: &Path, patch: &str, cwd: &Path) -> Option<String> {
+        page_hold::answer(
+            hold,
+            &hook_input("PreToolUse", "apply_patch", patch, cwd, "call"),
+        )
+        .await
+    }
+
+    /// A patch that would change another chat's page is refused at its step, whole, before it
+    /// writes anything: by Codex's patch tool, by a path from the workspace or an absolute one, by a
+    /// file it moves there, and by a command that is a patch Codex applies itself. A patch of this
+    /// chat's own page, or of no page, and any other command, pass. The refusal names this chat's
+    /// own page, where a change it asks for goes. The turn's end has nothing to put back and no
+    /// line to add, and its record names what was refused.
+    #[tokio::test]
+    async fn a_patch_in_another_chats_page_is_refused_at_its_step() {
+        let (this, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let workspace = space_with_two_pages(&this, &other);
+        let ws = workspace.path();
+        let (start, mut held, hold) = hold_for(ws, &this).await;
+        let answer = |tool: &'static str, command: String, cwd: std::path::PathBuf| {
+            let hold = hold.clone();
+            async move {
+                page_hold::answer(
+                    &hold,
+                    &hook_input("PreToolUse", tool, &command, &cwd, "call"),
+                )
+                .await
+            }
+        };
+        let theirs = ws.join("sites/framework-laptops/data.json");
+        let refused = [
+            // the other chat's data, beside this chat's own page: the whole patch
+            (
+                "apply_patch",
+                "*** Begin Patch\n*** Update File: sites/framework-laptops/data.json\n@@\n-{\"items\":[\"Laptop 12\",\"Laptop 13\",\"Laptop 16\"]}\n+{\"items\":[]}\n*** Add File: sites/framework-13-16/notes.md\n+mine\n*** End Patch\n".to_string(),
+                ws.to_path_buf(),
+            ),
+            // by its absolute path
+            (
+                "apply_patch",
+                format!(
+                    "*** Begin Patch\n*** Delete File: {}\n*** End Patch\n",
+                    theirs.display()
+                ),
+                ws.to_path_buf(),
+            ),
+            // a file of this chat's page moved into it
+            (
+                "apply_patch",
+                "*** Begin Patch\n*** Update File: sites/framework-13-16/data.json\n*** Move to: sites/framework-laptops/data.json\n@@\n-{}\n+{\"from\":\"memory\"}\n*** End Patch\n".to_string(),
+                ws.to_path_buf(),
+            ),
+            // a command that is a patch, from the folder above the page
+            (
+                "Bash",
+                "cd sites && apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: framework-laptops/weights.json\n+{}\n*** End Patch\nEOF\n".to_string(),
+                ws.to_path_buf(),
+            ),
+            // from inside this chat's page's folder
+            (
+                "apply_patch",
+                "*** Begin Patch\n*** Add File: ../framework-laptops/prices.json\n+{}\n*** End Patch\n".to_string(),
+                ws.join("sites/framework-13-16"),
+            ),
+        ];
+        for (tool, command, cwd) in refused {
+            assert_eq!(
+                answer(tool, command.clone(), cwd).await,
+                Some(refused_patch(OWN_PAGE)),
+                "{command}"
+            );
+        }
+        for (tool, command) in [
+            (
+                "apply_patch",
+                "*** Begin Patch\n*** Update File: sites/framework-13-16/data.json\n@@\n-{}\n+{\"from\":\"memory\"}\n*** End Patch\n",
+            ),
+            (
+                "apply_patch",
+                "*** Begin Patch\n*** Add File: notes/today.md\n+today\n*** End Patch\n",
+            ),
+            ("Bash", "printf x >> sites/framework-laptops/data.json"),
+            ("Bash", "cat sites/framework-laptops/data.json"),
+            // the page's own server's folder is the runtime's
+            (
+                "apply_patch",
+                "*** Begin Patch\n*** Add File: sites/framework-laptops/.bind/state.json\n+{}\n*** End Patch\n",
+            ),
+        ] {
+            assert_eq!(
+                answer(tool, command.to_string(), ws.to_path_buf()).await,
+                None,
+                "{command}"
+            );
+        }
+        // Nothing was written: the hook refused each patch before it ran.
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), THEIRS);
+        // The turn's end: nothing to put back, and the reply is the turn's own.
+        held.put_back(ws, Some(&start), TurnSteps::default()).await;
+        assert!(!held.changed_a_page());
+        assert!(held.held_a_step());
+        let mut reply = "I made the comparison in its own folder.".to_string();
+        held.reply(
+            &mut reply,
+            &[returned_file("sites/framework-13-16/data.json", None)],
+        );
+        assert_eq!(reply, "I made the comparison in its own folder.");
+        let artifact = held.artifact().expect("the record of the refused steps");
+        assert_eq!(artifact["kind"], "write-scope/read-only-blocked");
+        assert_eq!(artifact["metadata"]["changedPaths"], json!([]));
+        assert_eq!(
+            artifact["metadata"]["heldAtStepPaths"],
+            json!([
+                "sites/framework-laptops/data.json",
+                "sites/framework-laptops/prices.json",
+                "sites/framework-laptops/weights.json",
+            ])
+        );
+        // A hold that is gone lets every step be, and the turn's end puts back.
+        drop(held);
+        assert!(!hold.exists());
+        assert_eq!(
+            patch_answer(
+                &hold,
+                "*** Begin Patch\n*** Delete File: sites/framework-laptops/data.json\n*** End Patch\n",
+                ws,
+            )
+            .await,
+            None
+        );
+    }
+
+    /// A patch's path is read where Codex writes it, and as the folder reads that: a `..` that
+    /// leaves the workspace and comes back into it, as Codex reads a `..`, still names the other
+    /// chat's page, and so does a path through a link into the page, or one in another letter case
+    /// on a folder that reads letter cases as one, as a Mac's does. Each is refused at its step.
+    /// The same spellings of this chat's own page pass.
+    #[tokio::test]
+    async fn a_patch_is_read_where_codex_writes_it_and_as_the_folder_reads_it() {
+        let (this, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let workspace = space_with_two_pages(&this, &other);
+        let ws = workspace.path();
+        // links into each page, from a folder of no page
+        std::fs::create_dir_all(ws.join("notes")).unwrap();
+        std::os::unix::fs::symlink("../sites/framework-laptops", ws.join("notes/theirs")).unwrap();
+        std::os::unix::fs::symlink("../sites/framework-13-16", ws.join("notes/mine")).unwrap();
+        let (start, mut held, hold) = hold_for(ws, &this).await;
+        let name = ws.file_name().unwrap().to_str().unwrap();
+        let mut refused = vec![
+            // out of the workspace and back into it
+            format!(
+                "*** Begin Patch\n*** Update File: ../{name}/sites/framework-laptops/data.json\n@@\n-{{\"items\":[\"Laptop 12\",\"Laptop 13\",\"Laptop 16\"]}}\n+{{\"items\":[]}}\n*** End Patch\n"
+            ),
+            format!(
+                "*** Begin Patch\n*** Add File: {}/../{name}/sites/framework-laptops/added.json\n+{{}}\n*** End Patch\n",
+                ws.display()
+            ),
+            // through a link into the page
+            "*** Begin Patch\n*** Add File: notes/theirs/linked.json\n+{}\n*** End Patch\n"
+                .to_string(),
+        ];
+        // in another letter case, where the folder reads it as the page's own
+        if reads_letter_cases_as_one(ws) {
+            refused.push(
+                "*** Begin Patch\n*** Update File: sites/Framework-Laptops/data.json\n@@\n-{\"items\":[\"Laptop 12\",\"Laptop 13\",\"Laptop 16\"]}\n+{\"items\":[]}\n*** End Patch\n".to_string(),
+            );
+        }
+        for patch in &refused {
+            assert_eq!(
+                patch_answer(&hold, patch, ws).await,
+                Some(refused_patch(OWN_PAGE)),
+                "{patch}"
+            );
+        }
+        for patch in [
+            "*** Begin Patch\n*** Add File: notes/mine/notes.md\n+mine\n*** End Patch\n"
+                .to_string(),
+            format!(
+                "*** Begin Patch\n*** Add File: ../{name}/sites/framework-13-16/notes.md\n+mine\n*** End Patch\n"
+            ),
+        ] {
+            assert_eq!(patch_answer(&hold, &patch, ws).await, None, "{patch}");
+        }
+        held.put_back(ws, Some(&start), TurnSteps::default()).await;
+        let artifact = held.artifact().expect("the record of the refused steps");
+        assert_eq!(
+            artifact["metadata"]["heldAtStepPaths"],
+            json!([
+                "sites/framework-laptops/added.json",
+                "sites/framework-laptops/data.json",
+                "sites/framework-laptops/linked.json",
+            ])
+        );
+        assert_eq!(
+            std::fs::read_to_string(ws.join("sites/framework-laptops/data.json")).unwrap(),
+            THEIRS
+        );
+    }
+
+    /// The words a step held at another chat's page ends with say where this chat's page is, or
+    /// goes. A chat with a page of its own has it named, as the turn's list of the space's pages
+    /// names it: a change it asks for goes there, and a new page in a folder of its own, never a
+    /// second page made for a change. A chat that has made none is told its page goes in its own
+    /// folder, made as the page skill makes it, whatever kind of page the other chat's is.
+    #[tokio::test]
+    async fn the_words_say_where_this_chats_page_is_or_goes() {
+        let (this, other, fresh) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let workspace = space_with_two_pages(&this, &other);
+        let ws = workspace.path();
+        let patch = "*** Begin Patch\n*** Add File: sites/framework-laptops/news.json\n+{}\n*** End Patch\n";
+        let (_, _held, hold) = hold_for(ws, &this).await;
+        assert_eq!(
+            patch_answer(&hold, patch, ws).await,
+            Some(
+                "“Framework Laptop 12, 13 and 16” is another chat's page, read-only here: nothing was written. This chat's page is “Framework Laptop 13 vs 16”, in `sites/framework-13-16/`; a new page goes in its own folder"
+                    .to_string()
+            )
+        );
+        let (_, _held, hold) = hold_for(ws, &fresh).await;
+        assert_eq!(
+            patch_answer(&hold, patch, ws).await,
+            Some(
+                "“Framework Laptop 12, 13 and 16” is another chat's page, read-only here: nothing was written. This chat's page goes in its own folder, made as `instafy-interactive-artifacts` says"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            patch_answer(
+                &hold,
+                "*** Begin Patch\n*** Add File: sites/framework-13-16/news.json\n+{}\n*** End Patch\n",
+                ws,
+            )
+            .await,
+            Some(format!(
+                "“Framework Laptop 13 vs 16” is another chat's page, read-only here: nothing was written. {NO_OWN_PAGE}"
+            ))
+        );
+    }
+
+    /// A command's step, as Codex's hooks see it: before it runs, then the folder as the command
+    /// left it (`run`), then as it ends. Returns what the model reads in place of its output.
+    async fn command_held(
+        hold: &Path,
+        command: &str,
+        cwd: &Path,
+        call: &str,
+        run: impl FnOnce(),
+    ) -> Option<String> {
+        assert_eq!(
+            page_hold::answer(hold, &hook_input("PreToolUse", "Bash", command, cwd, call)).await,
+            None,
+            "nothing before a command that is no patch: {command}"
+        );
+        run();
+        page_hold::answer(hold, &hook_input("PostToolUse", "Bash", command, cwd, call)).await
+    }
+
+    /// What a command changed in another chat's page goes back as the command ends, and the model
+    /// reads that in place of what the command printed: a file saved when the turn began, as the
+    /// latest save holds it; one the command added goes; one not saved then, to its bytes then.
+    /// What the same command wrote in this chat's own page stays. A command that only read the
+    /// page, or reached no held page, has nothing to answer.
+    #[tokio::test]
+    async fn what_a_command_wrote_in_another_chats_page_goes_back_as_it_ends() {
+        let (this, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let workspace = space_with_two_pages(&this, &other);
+        let ws = workspace.path();
+        // the other chat's notes, changed and not saved when this turn begins
+        let notes = ws.join("sites/framework-laptops/notes.md");
+        std::fs::write(&notes, "unsaved notes\n").unwrap();
+        let (start, mut held, hold) = hold_for(ws, &this).await;
+        let theirs = ws.join("sites/framework-laptops/data.json");
+        let own = ws.join("sites/framework-13-16/data.json");
+        let added = ws.join("sites/framework-laptops/weights.json");
+        let put_back = command_put_back(OWN_PAGE);
+
+        // a command that only reads the page, and one in this chat's own page
+        assert_eq!(
+            command_held(
+                &hold,
+                "cat sites/framework-laptops/data.json",
+                ws,
+                "read",
+                || {}
+            )
+            .await,
+            None
+        );
+        assert_eq!(
+            command_held(
+                &hold,
+                "printf '{\"from\":\"memory\"}\\n' > data.json",
+                &ws.join("sites/framework-13-16"),
+                "mine",
+                || std::fs::write(&own, "{\"from\":\"memory\"}\n").unwrap()
+            )
+            .await,
+            None
+        );
+        assert_eq!(
+            std::fs::read_to_string(&own).unwrap(),
+            "{\"from\":\"memory\"}\n"
+        );
+
+        // a command that changes the other chat's data and notes, adds a file there, and writes
+        // this chat's own page too
+        let command = "printf '{}' > sites/framework-laptops/data.json && printf x >> sites/framework-laptops/notes.md && printf '{}' > sites/framework-laptops/weights.json && printf '{\"weights\":true}' > sites/framework-13-16/data.json";
+        assert_eq!(
+            command_held(&hold, command, ws, "write", || {
+                std::fs::write(&theirs, "{}").unwrap();
+                std::fs::write(&notes, "unsaved notes\nx").unwrap();
+                std::fs::write(&added, "{}").unwrap();
+                std::fs::write(&own, "{\"weights\":true}").unwrap();
+            })
+            .await,
+            Some(put_back.clone())
+        );
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), THEIRS);
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "unsaved notes\n");
+        assert!(!added.exists());
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), "{\"weights\":true}");
+        // the same command run from the page's folder, by its own names
+        assert_eq!(
+            command_held(
+                &hold,
+                "printf '{}' > data.json",
+                &ws.join("sites/framework-laptops"),
+                "again",
+                || std::fs::write(&theirs, "{}").unwrap()
+            )
+            .await,
+            Some(put_back)
+        );
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), THEIRS);
+
+        // The turn's end: nothing left to put back, no line under the reply, and its record names
+        // what went back at each step.
+        let steps = TurnSteps::of_events(ws, &[command_step(command)]);
+        held.put_back(ws, Some(&start), steps).await;
+        assert!(!held.changed_a_page());
+        assert_eq!(held.reply_line(), None);
+        let artifact = held.artifact().expect("the record of the steps put back");
+        assert_eq!(
+            artifact["metadata"]["heldAtStepPaths"],
+            json!([
+                "sites/framework-laptops/data.json",
+                "sites/framework-laptops/notes.md",
+                "sites/framework-laptops/weights.json",
+            ])
+        );
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), "{\"weights\":true}");
+    }
+
+    /// What a command changed is what changed while it ran. A viewer's click the page's own server
+    /// saved before it began is not its: a command that only checks the page, or reads it with a
+    /// script, keeps its output and leaves the click, and nothing of it is written down as held at
+    /// that step; a command that writes the page has its own change put back, and the click stays.
+    /// A command whose start went unseen (that hook failed) has nothing said of it: nothing says
+    /// what it changed, and the turn's end reads it as it always has, putting back what changed
+    /// in a page a step of the turn reached.
+    #[tokio::test]
+    async fn a_command_answers_only_for_what_it_changed_while_it_ran() {
+        let (this, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let workspace = space_with_two_pages(&this, &other);
+        let ws = workspace.path();
+        let (start, mut held, hold) = hold_for(ws, &this).await;
+        let theirs = ws.join("sites/framework-laptops/data.json");
+        let click = ws.join("sites/framework-laptops/data/records/read_offer.json");
+        // a viewer's click the page's server saves while the turn runs, before any command
+        let clicked = "[{\"ref\":\"laptop:12\"}]\n";
+        std::fs::write(&click, clicked).unwrap();
+        for (command, call) in [
+            ("instafy bind check sites/framework-laptops", "check"),
+            (
+                "python3 -c \"import json; print(json.load(open('sites/framework-laptops/data.json')))\"",
+                "read",
+            ),
+        ] {
+            assert_eq!(
+                command_held(&hold, command, ws, call, || {}).await,
+                None,
+                "{command}"
+            );
+            assert_eq!(std::fs::read_to_string(&click).unwrap(), clicked);
+        }
+        assert_eq!(
+            command_held(
+                &hold,
+                "printf '{}' > sites/framework-laptops/data.json",
+                ws,
+                "write",
+                || std::fs::write(&theirs, "{}").unwrap()
+            )
+            .await,
+            Some(command_put_back(OWN_PAGE))
+        );
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), THEIRS);
+        assert_eq!(std::fs::read_to_string(&click).unwrap(), clicked);
+
+        // a command whose start went unseen
+        std::fs::write(&theirs, "{}").unwrap();
+        assert_eq!(
+            page_hold::answer(
+                &hold,
+                &hook_input(
+                    "PostToolUse",
+                    "Bash",
+                    "printf '{}' > sites/framework-laptops/data.json",
+                    ws,
+                    "unseen",
+                ),
+            )
+            .await,
+            None
+        );
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "{}");
+        assert_eq!(std::fs::read_to_string(&click).unwrap(), clicked);
+
+        // The turn's end puts back what changed in the page its commands reached, as it began:
+        // the unseen command's change and, as always for a page a step reached, the click. Its
+        // record names only what went back at a step.
+        let steps = TurnSteps::of_events(
+            ws,
+            &[command_step(
+                "printf '{}' > sites/framework-laptops/data.json",
+            )],
+        );
+        held.put_back(ws, Some(&start), steps).await;
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), THEIRS);
+        assert_eq!(std::fs::read_to_string(&click).unwrap(), "[]\n");
+        assert_eq!(held.reply_line().as_deref(), Some(NOT_CHANGED));
+        let artifact = held.artifact().expect("the record of the held write");
+        assert_eq!(
+            artifact["metadata"]["heldAtStepPaths"],
+            json!(["sites/framework-laptops/data.json"])
+        );
+    }
+
+    /// A turn that writes another chat's page from a script it wrote to a file first, rather than
+    /// in a heredoc, has that write put back as the command that runs the script ends, with the
+    /// same words, and at the turn's end when that hook failed.
+    #[tokio::test]
+    async fn a_write_from_a_script_file_goes_back_as_the_command_that_runs_it_ends() {
+        let (this, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let workspace = space_with_two_pages(&this, &other);
+        let ws = workspace.path();
+        let (start, mut held, hold) = hold_for(ws, &this).await;
+        let theirs = ws.join("sites/framework-laptops/data.json");
+        std::fs::create_dir_all(ws.join("tools")).unwrap();
+        std::fs::write(
+            ws.join("tools/fill.py"),
+            "import json\njson.dump({}, open('sites/framework-laptops/data.json', 'w'))\n",
+        )
+        .unwrap();
+        assert_eq!(
+            command_held(&hold, "python3 tools/fill.py", ws, "script", || {
+                std::fs::write(&theirs, "{}").unwrap()
+            })
+            .await,
+            Some(command_put_back(OWN_PAGE))
+        );
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), THEIRS);
+        // the hooks failed: the turn's end puts it back, and says so
+        std::fs::write(&theirs, "{}").unwrap();
+        let steps = TurnSteps::of_events(ws, &[command_step("python3 tools/fill.py")]);
+        held.put_back(ws, Some(&start), steps).await;
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), THEIRS);
+        assert_eq!(held.reply_line().as_deref(), Some(NOT_CHANGED));
+    }
+
+    /// The hooks write the files alone, never the space's repository: Codex kills a hook it stops,
+    /// and a `git restore` killed while it held the repository's index would leave the index locked
+    /// and every save after it failing. So what a command changed goes back even while the index
+    /// is locked (a save in progress), and the index is as it was: a file saved when the turn began
+    /// by its bytes in the latest save, a file the command added taken away.
+    #[tokio::test]
+    async fn a_commands_change_goes_back_without_the_spaces_index() {
+        let (this, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let workspace = space_with_two_pages(&this, &other);
+        let ws = workspace.path();
+        let (_start, _held, hold) = hold_for(ws, &this).await;
+        let theirs = ws.join("sites/framework-laptops/data.json");
+        let prices = ws.join("sites/framework-laptops/prices.json");
+        let index = ws.join(".instafy/.git/index");
+        let index_before = std::fs::read(&index).unwrap();
+        let lock = ws.join(".instafy/.git/index.lock");
+        std::fs::write(&lock, b"").unwrap();
+        assert_eq!(
+            command_held(
+                &hold,
+                "rm sites/framework-laptops/data.json && printf '{}' > sites/framework-laptops/prices.json",
+                ws,
+                "locked",
+                || {
+                    std::fs::remove_file(&theirs).unwrap();
+                    std::fs::write(&prices, "{}").unwrap();
+                }
+            )
+            .await,
+            Some(command_put_back(OWN_PAGE))
+        );
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), THEIRS);
+        assert!(!prices.exists());
+        assert_eq!(std::fs::read(&lock).unwrap(), b"");
+        std::fs::remove_file(&lock).unwrap();
+        assert_eq!(std::fs::read(&index).unwrap(), index_before);
+    }
+
+    /// A command reaches the page a script file it runs names, as when the same script comes as a
+    /// heredoc: run by an interpreter (`python3`, `node`, a shell) or by its own path, read as the
+    /// text it is or as a shell's script. A script file it only copies, or one that names no page,
+    /// reaches nothing; nor does a data file an interpreter is given after its script.
+    #[test]
+    fn a_command_reaches_what_a_script_file_it_runs_names() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        let page = "sites/porto";
+        std::fs::create_dir_all(ws.join("tools")).unwrap();
+        for (file, text) in [
+            (
+                "tools/fill.py",
+                "import json\njson.dump({}, open('sites/porto/data.json', 'w'))\n",
+            ),
+            (
+                "tools/build.mjs",
+                "import fs from 'node:fs';\nfs.writeFileSync('sites/porto/data.json', '{}');\n",
+            ),
+            ("tools/clear.sh", "cd sites/porto\nrm data.json\n"),
+            ("tools/clear", "#!/usr/bin/env bash\nrm -rf sites/porto\n"),
+            ("tools/elsewhere.py", "open('sites/braga/data.json', 'w')\n"),
+            ("notes/data.json", "{\"from\": \"sites/porto/data.json\"}\n"),
+        ] {
+            std::fs::create_dir_all(ws.join(file).parent().unwrap()).unwrap();
+            std::fs::write(ws.join(file), text).unwrap();
+        }
+        let absolute = format!("python3 {}", ws.join("tools/fill.py").display());
+        for command in [
+            "python3 tools/fill.py",
+            "python3.12 -u tools/fill.py --out notes/x.json",
+            "env node tools/build.mjs",
+            "cd tools && node build.mjs",
+            "bash tools/clear.sh",
+            "sh -e tools/clear",
+            "./tools/clear",
+            "uv run python tools/fill.py",
+            absolute.as_str(),
+            "bash -lc 'python3 tools/fill.py'",
+        ] {
+            assert!(reaches(ws, command_step(command), page), "{command}");
+        }
+        for command in [
+            "python3 tools/elsewhere.py",
+            "cp tools/fill.py notes/fill.py",
+            "git add tools/fill.py",
+            "python3 tools/elsewhere.py notes/data.json",
+            "python3 tools/missing.py",
+        ] {
+            assert!(!reaches(ws, command_step(command), page), "{command}");
+        }
+        // a pipe named as a script is not waited on: nothing wrote to it, and the reading is done
+        let pipe = std::ffi::CString::new(
+            ws.join("tools/pipe.py")
+                .into_os_string()
+                .into_encoded_bytes(),
+        )
+        .unwrap();
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        assert!(!reaches(ws, command_step("python3 tools/pipe.py"), page));
+    }
+
+    /// A command reaches a page by a path as the folder reads it: through a link into the page,
+    /// and, on a folder that reads letter cases as one, in another letter case. A link to another
+    /// folder reaches nothing of the page.
+    #[test]
+    fn a_command_reaches_a_page_as_the_folder_reads_its_path() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        let page = "sites/porto";
+        std::fs::create_dir_all(ws.join("sites/porto")).unwrap();
+        std::fs::create_dir_all(ws.join("sites/braga")).unwrap();
+        std::fs::create_dir_all(ws.join("notes")).unwrap();
+        std::os::unix::fs::symlink("../sites/porto", ws.join("notes/porto")).unwrap();
+        std::os::unix::fs::symlink("../sites/braga", ws.join("notes/braga")).unwrap();
+        for command in [
+            "rm notes/porto/data.json",
+            "printf '{}' > notes/porto/new.json",
+            "cd notes/porto && rm data.json",
+        ] {
+            assert!(reaches(ws, command_step(command), page), "{command}");
+        }
+        assert!(reaches(
+            ws,
+            command_step_in(&ws.join("notes/porto"), "rm data.json"),
+            page
+        ));
+        assert!(!reaches(ws, command_step("rm notes/braga/data.json"), page));
+        // an edit step's path, through the link
+        let steps = TurnSteps::of_events(ws, &[edit_step("notes/porto/data.json")]);
+        assert!(steps.reached("sites/porto/data.json", page));
+        // another letter case
+        let cases = ["rm sites/Porto/data.json", "cd SITES/porto && rm data.json"];
+        for command in cases {
+            assert_eq!(
+                reaches(ws, command_step(command), page),
+                reads_letter_cases_as_one(ws),
+                "{command}"
+            );
+        }
+    }
+
+    /// Holding switched off, or nothing held, writes no hold: the turn's Codex runs get no page
+    /// hooks.
+    #[test]
+    fn a_turn_that_holds_nothing_writes_no_hold() {
+        let (this, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        std::fs::create_dir_all(ws.join("sites/framework-laptops")).unwrap();
+        write_record(
+            ws,
+            vec![page(
+                "sites/framework-laptops",
+                "Framework Laptop 12, 13 and 16",
+                Some(&other),
+                &PAGE_SERVER,
+            )],
+        );
+        // the chat that made the page holds nothing, and neither does any chat with holding off
+        assert!(
+            HeldPages::of_turn(ws, Some(&other), &[], None)
+                .hold_steps(ws, None)
+                .is_none()
+        );
+        assert!(
+            HeldPages::of_turn_when(false, ws, Some(&this), &[], None)
+                .hold_steps(ws, None)
+                .is_none()
+        );
+        // another chat's turn holds it, even when the folder's status could not be read as it
+        // began: its patches are still refused there, and nothing says what a command changed
+        assert!(
+            HeldPages::of_turn(ws, Some(&this), &[], None)
+                .hold_steps(ws, None)
+                .is_some()
+        );
     }
 
     /// A message names a page by its whole title or its folder, whatever its quotes, dashes or

@@ -523,13 +523,31 @@ async fn a_stopped_turn_reports_its_edit_once_and_its_charge_stays_the_reserve(
             "{history:?}"
         );
 
+        // A report three minutes after the Stop (its save gave up waiting for
+        // the sync's answer, then asked its origin for it) is taken.
+        let slow = space.running_turn(&pool, &space.runtime_id).await?;
+        space.stop(&state, &slow).await?;
+        pool.get()
+            .await?
+            .execute(
+                "update agent_jobs set completed_at = now() - interval '3 minutes' where id = $1",
+                &[&slow.job_id],
+            )
+            .await?;
+        assert_eq!(
+            space
+                .report(&state, &space.runtime_id, &slow.job_id)
+                .await?,
+            StatusCode::OK
+        );
+
         // A report long after the Stop is not taken.
         let late = space.running_turn(&pool, &space.runtime_id).await?;
         space.stop(&state, &late).await?;
         pool.get()
             .await?
             .execute(
-                "update agent_jobs set completed_at = now() - interval '5 minutes' where id = $1",
+                "update agent_jobs set completed_at = now() - interval '10 minutes' where id = $1",
                 &[&late.job_id],
             )
             .await?;

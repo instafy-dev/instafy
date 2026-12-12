@@ -18,6 +18,10 @@ const (
 
 var errDestinationDenied = errors.New("destination denied by browser egress policy")
 
+// errTooManyAddresses refuses a name that resolves to more addresses than the
+// proxy validates. Like every refusal, it is never looked up again.
+var errTooManyAddresses = errors.New("resolve destination: too many addresses")
+
 type ipResolver interface {
 	LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
 }
@@ -173,18 +177,12 @@ func (policy destinationResolver) resolve(
 		return resolvedTarget{host: host, port: port, addresses: []netip.Addr{address.Unmap()}}, nil
 	}
 
-	resolveTimeout := policy.timeout
-	if resolveTimeout <= 0 {
-		resolveTimeout = defaultDNSResolveTimeout
-	}
-	resolveContext, cancel := context.WithTimeout(ctx, resolveTimeout)
-	defer cancel()
-	addresses, err := policy.resolver.LookupNetIP(resolveContext, "ip", host)
+	addresses, err := policy.lookup(ctx, host)
 	if err != nil {
 		return resolvedTarget{}, fmt.Errorf("resolve destination: %w", err)
 	}
-	if len(addresses) == 0 || len(addresses) > maxResolvedAddresses {
-		return resolvedTarget{}, fmt.Errorf("resolve destination: invalid address count")
+	if len(addresses) > maxResolvedAddresses {
+		return resolvedTarget{}, errTooManyAddresses
 	}
 
 	unique := make(map[netip.Addr]struct{}, len(addresses))
@@ -207,6 +205,43 @@ func (policy destinationResolver) resolve(
 		return resolvedTarget{}, fmt.Errorf("resolve destination: no usable addresses")
 	}
 	return resolvedTarget{host: host, port: port, addresses: validated}, nil
+}
+
+// lookup resolves host, each try within the resolver's timeout. A lookup that
+// Go's resolver reports as temporary (net.DNSError.Temporary: the name server
+// failed, could not be asked, or did not answer in time) is tried once more
+// before the request fails. Nothing else is tried again: not a name that does
+// not exist, not a request the browser gave up on, and not a refusal, which
+// comes after the lookup.
+//
+// Go asks for the IPv4 and IPv6 addresses at once and, when neither has one,
+// reports the error of the query that answered last. A lost query, which
+// finishes last, ends the lookup as a timeout; but a name with no IPv6 address
+// whose IPv4 query failed before its empty IPv6 answer reads "name not found"
+// and is not tried again. Asking for each family on its own would see that failure, but Go's
+// IPv6 lookup leaves out IPv4-mapped answers, and resolve must see every
+// answer to refuse a mixed one.
+func (policy destinationResolver) lookup(ctx context.Context, host string) ([]netip.Addr, error) {
+	addresses, err := policy.lookupOnce(ctx, host)
+	if err != nil && temporaryLookupFailure(err) && ctx.Err() == nil {
+		addresses, err = policy.lookupOnce(ctx, host)
+	}
+	return addresses, err
+}
+
+func (policy destinationResolver) lookupOnce(ctx context.Context, host string) ([]netip.Addr, error) {
+	timeout := policy.timeout
+	if timeout <= 0 {
+		timeout = defaultDNSResolveTimeout
+	}
+	lookupContext, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return policy.resolver.LookupNetIP(lookupContext, "ip", host)
+}
+
+func temporaryLookupFailure(err error) bool {
+	var dnsError *net.DNSError
+	return errors.As(err, &dnsError) && dnsError.Temporary() && !dnsError.IsNotFound
 }
 
 func (target resolvedTarget) dialAddresses() []string {

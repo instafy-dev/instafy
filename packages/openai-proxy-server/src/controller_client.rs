@@ -1,7 +1,8 @@
+use std::fmt;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use reqwest::Client;
+use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -56,6 +57,34 @@ pub struct CredentialResponse {
     pub lease_expires_in_seconds: Option<u64>,
     pub renewal_authority: Option<String>,
 }
+
+/// The controller answered a credential request with an error status. Its message is the
+/// controller's whole answer, as before; the proxy's log names only the status
+/// ([`crate::login_renewal`]).
+#[derive(Debug)]
+pub(crate) struct ControllerRefusal {
+    pub(crate) status: StatusCode,
+    message: String,
+}
+
+impl ControllerRefusal {
+    pub(crate) fn new(status: StatusCode, message: String) -> Self {
+        Self { status, message }
+    }
+
+    /// The same refusal under `message`, for a caller that rewords it.
+    pub(crate) fn reworded(&self, message: String) -> Self {
+        Self::new(self.status, message)
+    }
+}
+
+impl fmt::Display for ControllerRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ControllerRefusal {}
 
 impl ControllerClient {
     pub fn new(base_url: impl Into<String>, credential_lease_bearer: impl Into<String>) -> Self {
@@ -124,7 +153,11 @@ impl ControllerClient {
         if !response.status().is_success() {
             let status = response.status();
             let text = response.text().await.unwrap_or_default();
-            bail!("controller credentials returned {}: {}", status, text);
+            return Err(ControllerRefusal::new(
+                status,
+                format!("controller credentials returned {status}: {text}"),
+            )
+            .into());
         }
 
         let payload = response.json::<CredentialResponse>().await?;

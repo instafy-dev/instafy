@@ -5,22 +5,32 @@ use serial_test::serial;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-struct EnvGuard(Option<std::ffi::OsString>);
+struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
 impl EnvGuard {
-    fn refresh_endpoint(url: &str) -> Self {
-        let previous = std::env::var_os("CODEX_REFRESH_TOKEN_URL_OVERRIDE");
-        unsafe {
-            std::env::set_var("CODEX_REFRESH_TOKEN_URL_OVERRIDE", url);
+    fn set(settings: &[(&'static str, &str)]) -> Self {
+        let previous = settings
+            .iter()
+            .map(|(name, _)| (*name, std::env::var_os(name)))
+            .collect();
+        for (name, value) in settings {
+            unsafe {
+                std::env::set_var(name, value);
+            }
         }
         Self(previous)
+    }
+    fn refresh_endpoint(url: &str) -> Self {
+        Self::set(&[("CODEX_REFRESH_TOKEN_URL_OVERRIDE", url)])
     }
 }
 impl Drop for EnvGuard {
     fn drop(&mut self) {
-        unsafe {
-            match &self.0 {
-                Some(previous) => std::env::set_var("CODEX_REFRESH_TOKEN_URL_OVERRIDE", previous),
-                None => std::env::remove_var("CODEX_REFRESH_TOKEN_URL_OVERRIDE"),
+        for (name, previous) in self.0.iter().rev() {
+            unsafe {
+                match previous {
+                    Some(previous) => std::env::set_var(name, previous),
+                    None => std::env::remove_var(name),
+                }
             }
         }
     }
@@ -91,6 +101,16 @@ async fn send(
     creds: &mut Credentials,
     url: &str,
 ) -> Result<reqwest::Response, AppError> {
+    send_leased(audio, creds, url, None, None).await
+}
+/// As [`send`], for credentials the controller leases as `credential_id`.
+async fn send_leased(
+    audio: Audio,
+    creds: &mut Credentials,
+    url: &str,
+    controller: Option<&ControllerIntegration>,
+    credential_id: Option<&str>,
+) -> Result<reqwest::Response, AppError> {
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(3))
         .build()
@@ -102,8 +122,8 @@ async fn send(
                 creds,
                 url,
                 &json!({"model":"inert", "input":"hello"}),
-                None,
-                None,
+                controller,
+                credential_id,
             )
             .await
         }
@@ -114,8 +134,8 @@ async fn send(
                 url,
                 Some("audio/wav"),
                 Bytes::from_static(b"inert audio"),
-                None,
-                None,
+                controller,
+                credential_id,
             )
             .await
         }
@@ -166,6 +186,15 @@ async fn failed_audio_refresh_is_terminal_dependency_failure() -> Result<()> {
         let _env = EnvGuard::refresh_endpoint(&refresh_url);
         let (url, upstream, _server) = mock(vec![expired()]).await?;
         let error = send(audio, &mut credentials(true), &url).await.unwrap_err();
+        // The log names why the renewal failed, and nothing from either answer.
+        assert_eq!(
+            error.renewal_failure.as_ref().map(|failure| failure.line(false)),
+            Some(
+                "[proxy] the ChatGPT login could not be renewed (after a 401 token_expired: HTTP 401 other; last renewal unknown): requests fail until it is renewed"
+                    .to_string()
+            ),
+            "{audio:?}"
+        );
         assert_safe_terminal(
             error,
             StatusCode::FAILED_DEPENDENCY,
@@ -174,6 +203,55 @@ async fn failed_audio_refresh_is_terminal_dependency_failure() -> Result<()> {
         .await?;
         assert_eq!(upstream.authorizations.lock().unwrap().len(), 1);
         assert_eq!(refresh.authorizations.lock().unwrap().len(), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[serial]
+async fn failed_audio_lease_renewal_names_the_controller_status_and_nothing_else() -> Result<()> {
+    // The controller refuses every renewal, with an answer that may hold what it leases.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let controller_url = format!("http://{}", listener.local_addr()?);
+    let app = Router::new().route(
+        "/internal/credentials/:credential_id",
+        get(|| async { (StatusCode::FAILED_DEPENDENCY, "inert-audio-lease") }),
+    );
+    let _controller = Server(tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    }));
+    let _env = EnvGuard::set(&[
+        ("PROXY_CONTROLLER_BASE_URL", &controller_url),
+        ("CONTROLLER_INTERNAL_TOKEN", "inert-audio-internal"),
+        ("PROXY_CREDENTIAL_LEASE_TOKEN", "inert-audio-lease-bearer"),
+    ]);
+    let controller = ControllerIntegration::from_env()?.expect("controller integration");
+    for audio in [Audio::Speech, Audio::Transcription] {
+        let (url, upstream, _server) = mock(vec![expired()]).await?;
+        let error = send_leased(
+            audio,
+            &mut credentials(false),
+            &url,
+            Some(&controller),
+            Some("credential"),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.renewal_failure.as_ref().map(|failure| failure.line(true)),
+            Some(
+                "[proxy] a credential the controller leases could not be renewed (after a 401 token_expired: controller lease renewal refused, HTTP 424)"
+                    .to_string()
+            ),
+            "{audio:?}"
+        );
+        assert_safe_terminal(
+            error,
+            StatusCode::FAILED_DEPENDENCY,
+            "upstream_credential_refresh_failed",
+        )
+        .await?;
+        assert_eq!(upstream.authorizations.lock().unwrap().len(), 1);
     }
     Ok(())
 }

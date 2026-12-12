@@ -195,6 +195,25 @@ describe("useSharedBrowserHostSnapshot", () => {
     expect(fetchHostMock).toHaveBeenCalledTimes(2);
   });
 
+  // A card opening the browser by itself waits on these readings while
+  // Studio's tab is hidden (the person's own message sent straight to the
+  // browser), so they go on there until it has gone out.
+  it("polls a waiting card in a hidden page only while a card opens the browser", async () => {
+    options.poll = true; await render();
+    visibility = "hidden";
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await advance(SHARED_BROWSER_HOST_SNAPSHOT_POLL_MS * 3);
+    expect(fetchHostMock).not.toHaveBeenCalled();
+    options.pollWhileHidden = true; await render();
+    await advance(SHARED_BROWSER_HOST_SNAPSHOT_POLL_MS);
+    expect(fetchHostMock).toHaveBeenCalledTimes(1);
+    await advance(SHARED_BROWSER_HOST_SNAPSHOT_POLL_MS);
+    expect(fetchHostMock).toHaveBeenCalledTimes(2);
+    options.pollWhileHidden = false; await render();
+    await advance(SHARED_BROWSER_HOST_SNAPSHOT_POLL_MS * 3);
+    expect(fetchHostMock).toHaveBeenCalledTimes(2);
+  });
+
   it("never reads while disabled, and forgets a reading when the machine changes", async () => {
     options.enabled = false; await render();
     expect(await refresh(true)).toBeNull();

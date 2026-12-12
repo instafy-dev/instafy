@@ -2662,7 +2662,6 @@ pub(crate) async fn record_failed_claude_code_turn(
                 &turn.payload,
                 false,
                 None,
-                Some(message),
             )
             .await;
         }
@@ -2805,9 +2804,10 @@ pub(crate) async fn finish_failed_browser_turn(state: &AppState, turn: &FailedBr
 /// ([`record_failed_browser_turn`]), then publishes what that write did: the
 /// run's end, as `run.completed` with the turn's sentence and its
 /// transport's `failureCode`, and a `credits.updated` for the org it gave the
-/// turn's reserve back to. Nothing is published unless the write committed,
-/// and a write that finds the turn's run already ended publishes nothing
-/// again. Returns whether it ended the run.
+/// turn's reserve back to, with any failure of the turn's message whose sum
+/// that changed (crate::message_credits). Nothing is published unless the
+/// write committed, and a write that finds the turn's run already ended
+/// publishes nothing again. Returns whether it ended the run.
 pub(super) async fn write_and_publish_failed_browser_turn(
     state: &AppState,
     turn: &FailedBrowserTurn,
@@ -2835,6 +2835,9 @@ pub(super) async fn write_and_publish_failed_browser_turn(
             org_id,
             crate::credits::CREDITS_UPDATED_LEDGER,
         );
+        // The turn writes no failure of its own; one of its message written
+        // before its reserve came back says what the message cost now.
+        crate::message_credits::refresh_and_publish(state, turn.project_id, turn.job_id).await;
     }
     Ok(ended_run)
 }

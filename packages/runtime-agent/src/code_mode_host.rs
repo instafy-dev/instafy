@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use codex_code_mode::{CodeModeSessionProvider, ProcessOwnedCodeModeSessionProvider};
+use codex_code_mode::CodeModeSessionProvider;
+use codex_core::ProcessOwnedGrpcCodeModeSessionProvider;
 use codex_core::config::Config;
 use codex_features::Feature;
 use codex_protocol::openai_models::{ModelInfo, ToolMode};
@@ -84,7 +85,9 @@ pub fn bundled_model_is_code_mode_only(slug: &str) -> Result<bool> {
 
 /// The provider a thread manager uses, bound to the checked host path.
 pub(crate) fn session_provider(host: PathBuf) -> Arc<dyn CodeModeSessionProvider> {
-    Arc::new(ProcessOwnedCodeModeSessionProvider::with_host_program(host))
+    Arc::new(ProcessOwnedGrpcCodeModeSessionProvider::with_host_program(
+        host,
+    ))
 }
 
 /// Start-up report: an image or desktop build that lost the host still starts,
@@ -149,6 +152,7 @@ mod tests {
         let missing_host = missing.path().join(EXECUTABLE_NAME);
         for model in [
             "gpt-6-luna",
+            "gpt-6.3-astra",
             DEFAULT_CODEX_MODEL,
             "gpt-6-sol",
             "gpt-5.6-sol",
@@ -177,6 +181,7 @@ mod tests {
     fn the_bundled_catalog_names_the_code_mode_only_models() {
         for model in [
             "gpt-6-luna",
+            "gpt-6.3-astra",
             DEFAULT_CODEX_MODEL,
             "gpt-6-sol",
             "gpt-5.6-sol",

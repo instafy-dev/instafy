@@ -64,7 +64,18 @@ export type RunFailurePresentation = {
    * ({@link nextSignInForViewer}).
    */
   nextSignIn?: RunFailureNextSignIn;
+  /**
+   * Everything the failed turn's message started cost nothing, so the block
+   * says so under its sentence ({@link RUN_FAILURE_NO_CREDITS_TEXT}).
+   */
+  usedNoCredits?: boolean;
 };
+
+/**
+ * The line under a failure whose message cost nothing
+ * (docs/Credits-Billing.md, "Failed turns").
+ */
+export const RUN_FAILURE_NO_CREDITS_TEXT = "This message used no credits.";
 
 /** What a failure at a plan's limit says of the agent's next sign-in, as the controller stamped it. */
 export type RunFailureNextSignIn = {
@@ -565,6 +576,29 @@ function withNextSignIn(
 ): RunFailurePresentation {
   const nextSignIn = readNextSignIn(metadata);
   return nextSignIn ? { ...presentation, nextSignIn } : presentation;
+}
+
+/**
+ * Marks a failure whose message used no credits, as the controller added it
+ * up on the failure from the ledger (`messageCredits`): everything the
+ * person's message started, its earlier tries and the card or browser turn it
+ * paid for included. Only a turn on Instafy AI carries that sum: a turn on the
+ * person's own AI uses no credits, so it says nothing of them. Instafy AI's
+ * own usage limit already says it is not the person's credits.
+ */
+function withCreditsUsed(
+  presentation: RunFailurePresentation,
+  metadata: Record<string, unknown> | null,
+): RunFailurePresentation {
+  if (presentation.kind === "provider_usage_limit" || presentation.kind === "turn_engine") {
+    return presentation;
+  }
+  const accessMode = normalizedStringField(metadata, "aiAccessMode");
+  if (accessMode !== "" && accessMode !== "managed") {
+    return presentation;
+  }
+  const credits = metadata?.["messageCredits"];
+  return isRecord(credits) && credits["used"] === 0 ? { ...presentation, usedNoCredits: true } : presentation;
 }
 
 /**
@@ -1320,7 +1354,7 @@ export function resolveRunFailurePresentation(params: {
     const aiUnavailable =
       classified === "provider_usage_limit" ? null : aiUnavailablePresentation(rawText, metadata);
     if (aiUnavailable) {
-      return withNextSignIn(aiUnavailable, metadata);
+      return withNextSignIn(withCreditsUsed(aiUnavailable, metadata), metadata);
     }
   }
   const kind =
@@ -1338,7 +1372,7 @@ export function resolveRunFailurePresentation(params: {
   if (normalizedStringField(metadata, "kind") === AI_CONNECTION_REMOVED_KIND) {
     presentation.manageAi = true;
   }
-  return withNextSignIn(presentation, metadata);
+  return withNextSignIn(withCreditsUsed(presentation, metadata), metadata);
 }
 
 function runFailureFriendlyText(

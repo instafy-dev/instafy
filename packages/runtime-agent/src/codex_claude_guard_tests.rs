@@ -403,7 +403,7 @@ fn the_hook_reads_codexs_pre_tool_use_input() {
 
 #[test]
 fn each_refusal_reads_as_codex_shows_it() {
-    // "Command blocked by PreToolUse hook: <reason>. Command: …": no full stop of their own.
+    // Codex strips trailing full stops from the reason it shows the model.
     for reason in [
         CLAUDE_REFUSAL,
         SHELL_REFUSAL,

@@ -547,8 +547,7 @@ async fn finish_parent_plan_job(
             None,
             &job_payload,
             refusal.is_none(),
-            if refusal.is_some() { None } else { summary },
-            error_message,
+            summary,
         )
         .await;
     }

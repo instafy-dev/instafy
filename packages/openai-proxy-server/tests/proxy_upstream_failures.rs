@@ -119,6 +119,7 @@ async fn mock_server(replies: Vec<Reply>) -> Result<(String, Mock, Server)> {
     let endpoint = format!("http://{}/v1/responses", listener.local_addr()?);
     let app = Router::new()
         .route("/v1/responses", post(upstream))
+        .route("/v1/alpha/search", post(upstream))
         .route("/v1/audio/speech", post(upstream))
         .route("/v1/audio/transcriptions", post(upstream))
         .with_state(mock.clone());
@@ -709,5 +710,344 @@ async fn audio_routes_preserve_typed_status_retry_headers_and_safe_errors() -> R
             assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
         }
     }
+    Ok(())
+}
+
+/// Set in the child process of the test below.
+const RENEWAL_LOG_CHILD: &str = "PROXY_UPSTREAM_FAILURES_RENEWAL_LOG_CHILD";
+
+#[test]
+#[serial]
+fn a_failed_renewal_is_logged_once_a_minute_with_its_kind_and_nothing_from_the_login() -> Result<()>
+{
+    if std::env::var(RENEWAL_LOG_CHILD).is_ok() {
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(fail_renewals());
+    }
+    // The child's stderr holds only its own proxies' log.
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .env_clear()
+        .env(RENEWAL_LOG_CHILD, "1")
+        .env("TMPDIR", std::env::temp_dir())
+        .args([
+            "--exact",
+            "a_failed_renewal_is_logged_once_a_minute_with_its_kind_and_nothing_from_the_login",
+            "--nocapture",
+        ])
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "{stdout}\n{stderr}"
+    );
+    let lines = stderr
+        .lines()
+        .filter(|line| line.contains("could not be renewed"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        lines,
+        [
+            // Two requests within the minute, one line.
+            "[proxy] the ChatGPT login could not be renewed (after a 401 token_expired: HTTP 400 refresh_token_reused; last renewed 2026-11-25T14:39Z): requests fail until it is renewed",
+            "[proxy] the ChatGPT login could not be renewed (after a 401 token_revoked: HTTP 401 other; last renewed 2026-11-25T14:39Z): requests fail until it is renewed",
+            "[proxy] the ChatGPT login could not be renewed (after a 401 token_expired: the renewed login could not be saved; last renewal unknown): requests fail until it is renewed",
+            "[proxy] the ChatGPT login could not be renewed (after a 401 token_expired: sign-in service connection failed; last renewed 2026-11-25T14:39Z): requests fail until it is renewed",
+            // With a controller, the proxy's own login serves managed runs only.
+            "[proxy] the ChatGPT login could not be renewed (after a 401 token_expired: HTTP 401 refresh_token_expired; last renewed 2026-11-25T14:39Z): managed runs fail until it is renewed",
+            // Credentials the controller leases: two API keys, then a ChatGPT login's search.
+            "[proxy] a credential the controller leases could not be renewed (after a 401 token_expired: controller lease renewal refused, HTTP 424)",
+            "[proxy] a credential the controller leases could not be renewed (after a 401 token_revoked: controller lease renewal failed)",
+            "[proxy] a credential the controller leases could not be renewed (after a 401 token_invalidated: controller lease renewal refused, HTTP 424)",
+        ],
+        "{stderr}"
+    );
+    // Nothing from the login, the lease or an answer, which may echo what it was sent.
+    for private in ["inert-", "acct_inert", "already used", "unknown_echo"] {
+        assert!(!stderr.contains(private), "{private}: {stderr}");
+    }
+    Ok(())
+}
+
+/// The login file the child's proxies start on, renewed at 14:39:24 on Nov 25, with inert
+/// tokens and nothing personal.
+struct LoginFile(std::path::PathBuf);
+impl LoginFile {
+    fn new() -> Result<Self> {
+        let dir =
+            std::env::temp_dir().join(format!("instafy-proxy-renewal-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("auth.json"),
+            json!({
+                "auth_mode": "chatgpt",
+                "last_refresh": "2026-11-25T14:39:24.123456789Z",
+                "tokens": {
+                    "id_token": "inert-id",
+                    "access_token": "inert-old-access",
+                    "refresh_token": "inert-refresh",
+                    "account_id": "acct_inert",
+                },
+            })
+            .to_string(),
+        )?;
+        Ok(Self(dir))
+    }
+    fn credentials(&self) -> Result<Credentials> {
+        openai_proxy_server::auth::load_credentials(Some(&self.0.join("auth.json")))
+    }
+}
+impl Drop for LoginFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn reply(status: StatusCode, body: &str) -> Reply {
+    Reply {
+        status,
+        body: body.into(),
+        retry_after: None,
+        headers: Vec::new(),
+    }
+}
+
+/// The upstream's 401 for an access token of `kind`.
+fn refused_token(kind: &str) -> Reply {
+    reply(
+        StatusCode::UNAUTHORIZED,
+        &json!({"error":{"code":kind, "message":"Your authentication token is no longer valid."}})
+            .to_string(),
+    )
+}
+
+/// Sends `requests` requests through a proxy on `credentials` whose renewal goes to
+/// `refresh_endpoint`, each refused by the upstream as `kind` and answered with today's 424.
+async fn send_until_renewal_fails(
+    env: &mut EnvGuard,
+    credentials: Credentials,
+    refresh_endpoint: &str,
+    kind: &str,
+    requests: usize,
+) -> Result<()> {
+    env.set("CODEX_REFRESH_TOKEN_URL_OVERRIDE", refresh_endpoint);
+    let (endpoint, mock, _upstream) = mock_server(vec![refused_token(kind); requests]).await?;
+    env.set("CODEX_PROXY_CHATGPT_ENDPOINT", &endpoint);
+    let (addr, _proxy) = proxy(credentials).await?;
+    for _ in 0..requests {
+        assert_error(
+            request(addr).await?,
+            StatusCode::FAILED_DEPENDENCY,
+            false,
+            "upstream_credential_refresh_failed",
+        )
+        .await?;
+    }
+    assert_eq!(mock.calls.load(Ordering::SeqCst), requests);
+    Ok(())
+}
+
+/// The child side of the test above: each case runs on a proxy of its own, which logs its
+/// first failed renewal.
+async fn fail_renewals() -> Result<()> {
+    let mut env = EnvGuard::isolated();
+    let login = LoginFile::new()?;
+
+    // The sign-in service refuses with a code Codex classifies, and echoes what it was sent.
+    let (refresh_endpoint, refresh, _refresh_server) = mock_server(vec![
+        reply(
+            StatusCode::BAD_REQUEST,
+            r#"{"error":"refresh_token_reused","error_description":"inert-refresh was already used by acct_inert"}"#,
+        );
+        2
+    ])
+    .await?;
+    send_until_renewal_fails(
+        &mut env,
+        login.credentials()?,
+        &refresh_endpoint,
+        "token_expired",
+        2,
+    )
+    .await?;
+    assert_eq!(refresh.calls.load(Ordering::SeqCst), 2);
+
+    // A code Codex does not classify is "other", whatever it says.
+    let (refresh_endpoint, _, _refresh_server) = mock_server(vec![reply(
+        StatusCode::UNAUTHORIZED,
+        r#"{"error":{"code":"unknown_echo inert-refresh","message":"inert-refresh"}}"#,
+    )])
+    .await?;
+    send_until_renewal_fails(
+        &mut env,
+        login.credentials()?,
+        &refresh_endpoint,
+        "token_revoked",
+        1,
+    )
+    .await?;
+
+    // The sign-in service renews the login, but its file cannot be saved: here it is a folder.
+    let (refresh_endpoint, _, _refresh_server) = mock_server(vec![reply(
+        StatusCode::OK,
+        r#"{"access_token":"inert-new-access","refresh_token":"inert-new-refresh"}"#,
+    )])
+    .await?;
+    let unsaved = Credentials::ChatGpt {
+        access_token: "inert-old-access".into(),
+        refresh_token: Some("inert-refresh".into()),
+        account_id: None,
+        default_model: None,
+        auth_path: Some(login.0.clone()),
+    };
+    send_until_renewal_fails(&mut env, unsaved, &refresh_endpoint, "token_expired", 1).await?;
+
+    // The sign-in service cannot be reached.
+    let closed = TcpListener::bind("127.0.0.1:0").await?;
+    let refresh_endpoint = format!("http://{}/oauth/token", closed.local_addr()?);
+    drop(closed);
+    send_until_renewal_fails(
+        &mut env,
+        login.credentials()?,
+        &refresh_endpoint,
+        "token_expired",
+        1,
+    )
+    .await?;
+
+    fail_renewals_with_a_controller(&mut env, &login).await
+}
+
+/// The credentials the controller below leases, by how it answers their renewal after the
+/// upstream refused them: an API key it refuses to renew, one it answers with a lease the proxy
+/// cannot use, and a person's own ChatGPT login it refuses to renew.
+const REFUSED_KEY: &str = "77777777-7777-4777-8777-777777777777";
+const UNUSABLE_KEY: &str = "88888888-8888-4888-8888-888888888888";
+const REFUSED_LOGIN: &str = "99999999-9999-4999-8999-999999999999";
+const SIGNING_SECRET: &str = "inert-signing-secret";
+
+/// The controller's credential leases. A first lease goes to the model stub at `upstream`; a
+/// renewal (`forceRefresh=true`) is refused with an answer that may hold what it leases, or, for
+/// [`UNUSABLE_KEY`], answered with a lease that names no duration.
+async fn controller_lease(
+    State(upstream): State<String>,
+    axum::extract::Path(credential_id): axum::extract::Path<String>,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    let renewal = uri.query() == Some("forceRefresh=true");
+    if renewal && credential_id != UNUSABLE_KEY {
+        return (
+            StatusCode::FAILED_DEPENDENCY,
+            r#"{"message":"inert-leased-key could not be renewed"}"#,
+        )
+            .into_response();
+    }
+    let mut lease = if credential_id == REFUSED_LOGIN {
+        json!({"kind":"codex_auth_json", "accessToken":"inert-leased-access", "accountId":"acct_inert"})
+    } else {
+        json!({"kind":"openai_api_key", "openaiApiKey":"inert-leased-key", "upstreamEndpoint":upstream})
+    };
+    lease["credentialId"] = json!(credential_id);
+    lease["provider"] = json!("openai");
+    lease["renewalAuthority"] = json!("controller");
+    if !renewal {
+        lease["leaseExpiresInSeconds"] = json!(60);
+    }
+    axum::Json(lease).into_response()
+}
+
+/// A job token the controller signs: a managed run's, or one on a person's own `credential_id`
+/// that may search when `search` is set.
+fn job_token(credential_id: Option<&str>, search: bool) -> Result<String> {
+    let now = chrono::Utc::now().timestamp();
+    let mut claims = json!({
+        "aud": "proxy",
+        "iss": "runtime-controller",
+        "project_id": "11111111-1111-4111-8111-111111111111",
+        "runtime_id": "22222222-2222-4222-8222-222222222222",
+        "run_id": "44444444-4444-4444-8444-444444444444",
+        "credential_id": credential_id,
+        "iat": now,
+        "exp": now + 300,
+    });
+    if search {
+        claims["native_web_search"] = json!(true);
+        claims["job_id"] = json!("55555555-5555-4555-8555-555555555555");
+        claims["lease_attempt"] = json!(1);
+    }
+    Ok(jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(SIGNING_SECRET.as_bytes()),
+    )?)
+}
+
+/// The child's cases on a proxy with a controller, as on the hosted machines and the local
+/// stack: its own login serves managed runs, and the controller leases a person's own.
+async fn fail_renewals_with_a_controller(env: &mut EnvGuard, login: &LoginFile) -> Result<()> {
+    let (refresh_endpoint, _, _refresh_server) = mock_server(vec![reply(
+        StatusCode::UNAUTHORIZED,
+        r#"{"error":{"code":"refresh_token_expired","message":"inert-refresh"}}"#,
+    )])
+    .await?;
+    env.set("CODEX_REFRESH_TOKEN_URL_OVERRIDE", &refresh_endpoint);
+    let (endpoint, upstream, _upstream) = mock_server(vec![
+        refused_token("token_expired"),
+        refused_token("token_expired"),
+        refused_token("token_revoked"),
+        refused_token("token_invalidated"),
+    ])
+    .await?;
+    env.set("CODEX_PROXY_CHATGPT_ENDPOINT", &endpoint);
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    env.set(
+        "PROXY_CONTROLLER_BASE_URL",
+        &format!("http://{}", listener.local_addr()?),
+    );
+    let controller = Router::new()
+        .route(
+            "/internal/credentials/:credential_id",
+            axum::routing::get(controller_lease),
+        )
+        .with_state(endpoint);
+    let _controller = Server(tokio::spawn(async move {
+        axum::serve(listener, controller).await.unwrap();
+    }));
+    env.set("CONTROLLER_INTERNAL_TOKEN", "inert-internal");
+    env.set("PROXY_CREDENTIAL_LEASE_TOKEN", "inert-lease-bearer");
+    env.set("PROXY_SIGNING_SECRET", SIGNING_SECRET);
+    let (addr, _proxy) = proxy(login.credentials()?).await?;
+
+    let respond = (
+        "/v1/responses",
+        json!({"model":"fixture-model", "input":"local test", "stream":false}),
+    );
+    let search = (
+        "/v1/alpha/search",
+        json!({"id":"search-ref", "model":"fixture-model"}),
+    );
+    for (credential_id, (path, body)) in [
+        (None, respond.clone()),
+        (Some(REFUSED_KEY), respond.clone()),
+        (Some(UNUSABLE_KEY), respond),
+        (Some(REFUSED_LOGIN), search),
+    ] {
+        let response = reqwest::Client::new()
+            .post(format!("http://{addr}{path}"))
+            .bearer_auth(job_token(credential_id, path == "/v1/alpha/search")?)
+            .json(&body)
+            .send()
+            .await?;
+        assert_error(
+            response,
+            StatusCode::FAILED_DEPENDENCY,
+            false,
+            "upstream_credential_refresh_failed",
+        )
+        .await?;
+    }
+    assert_eq!(upstream.calls.load(Ordering::SeqCst), 4);
     Ok(())
 }

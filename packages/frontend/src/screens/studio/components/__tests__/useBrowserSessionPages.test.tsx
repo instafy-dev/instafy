@@ -49,6 +49,7 @@ describe("useBrowserSessionPages", () => {
   let hookPollPages: boolean;
   let hookPollFast: boolean | undefined;
   let hookSurfaceVisible: boolean | undefined;
+  let hookPollWhileHidden: boolean | undefined;
   const onUnavailable = vi.fn();
 
   function Harness() {
@@ -63,6 +64,7 @@ describe("useBrowserSessionPages", () => {
       pollPages: hookPollPages,
       pollFast: hookPollFast,
       surfaceVisible: hookSurfaceVisible,
+      pollWhileHidden: hookPollWhileHidden,
     });
     return null;
   }
@@ -79,6 +81,7 @@ describe("useBrowserSessionPages", () => {
     hookPollPages = true;
     hookPollFast = undefined;
     hookSurfaceVisible = undefined;
+    hookPollWhileHidden = undefined;
     onUnavailable.mockReset();
     commandPageMock.mockReset().mockResolvedValue(true);
     focusPageMock.mockReset().mockResolvedValue(true);
@@ -723,6 +726,66 @@ describe("useBrowserSessionPages", () => {
       expect(fetchCapabilitiesMock).toHaveBeenCalledTimes(2);
     } finally {
       delete (document as { visibilityState?: unknown }).visibilityState;
+      vi.useRealTimers();
+    }
+  });
+
+  // A card opening the browser by itself (the person's own message sent
+  // straight to the browser) waits for its tabs while Studio's tab is hidden:
+  // they are read on until the browser lists them, and nothing is read in a
+  // hidden tab otherwise.
+  it("reads the tabs and asks a failed capability read again in a hidden tab only while a card opens the browser", async () => {
+    vi.useFakeTimers();
+    let visibility: DocumentVisibilityState = "visible";
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+    const hide = async () => {
+      visibility = "hidden";
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    };
+    try {
+      const notReady = () => Object.assign(new Error("browser pages unavailable (503)"), {
+        status: 503,
+        code: "browser_host_not_ready",
+      });
+      fetchPagesMock.mockRejectedValueOnce(notReady()).mockRejectedValueOnce(notReady());
+      fetchCapabilitiesMock.mockResolvedValueOnce(null);
+      await renderHook();
+      expect(fetchPagesMock).toHaveBeenCalledTimes(1);
+      expect(fetchCapabilitiesMock).toHaveBeenCalledTimes(1);
+      await hide();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(fetchPagesMock).toHaveBeenCalledTimes(1);
+      expect(fetchCapabilitiesMock).toHaveBeenCalledTimes(1);
+
+      hookPollWhileHidden = true;
+      await renderHook();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_500);
+      });
+      expect(fetchPagesMock).toHaveBeenCalledTimes(2);
+      expect(fetchCapabilitiesMock).toHaveBeenCalledTimes(2);
+      expect(latestResult?.resolved).toBe(false);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_500);
+      });
+      expect(fetchPagesMock).toHaveBeenCalledTimes(3);
+      expect(latestResult?.resolved).toBe(true);
+      expect(latestResult?.pages[0]?.id).toBe("page-1");
+      expect(latestResult?.capabilitiesResolved).toBe(true);
+
+      // The card has gone out: a hidden tab reads nothing again.
+      hookPollWhileHidden = false;
+      await renderHook();
+      const pagesRead = fetchPagesMock.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(fetchPagesMock).toHaveBeenCalledTimes(pagesRead);
+    } finally {
+      delete (document as { visibilityState?: unknown }).visibilityState;
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
       vi.useRealTimers();
     }
   });

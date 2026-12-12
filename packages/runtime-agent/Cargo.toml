@@ -2,6 +2,7 @@
 name = "runtime-agent"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.99"
 license = "AGPL-3.0-only"
 
 [dependencies]
@@ -67,7 +68,7 @@ regex = "1"
 # (claude_code::saves::name_key): Unicode case folding. The version Codex's workspace already locks.
 caseless = "0.2"
 # The rmcp revision Codex's workspace pins, so the lock holds one rmcp.
-rmcp = { git = "https://github.com/modelcontextprotocol/rust-sdk", rev = "98a54789b80110ad210495c4ad845c89e1980471", version = "=3.5.1", default-features = false, features = ["server", "transport-async-rw"] }
+rmcp = { git = "https://github.com/modelcontextprotocol/rust-sdk", rev = "b11a40d889e022087d7f2b8cd23aa28e19ceaf5b", version = "=3.6.0", default-features = false, features = ["server", "transport-async-rw"] }
 # The Shared Browser window watch: target discovery on the browser's loopback
 # DevTools socket. The same version origin-http-server already uses.
 tokio-tungstenite = "0.24"
@@ -108,9 +109,14 @@ openai-proxy-server = { path = "../openai-proxy-server" }
 futures-util = "0.3"
 ring = { version = "0.17", features = ["std"] }
 
+# Match the embedded Codex workspace. Cargo only applies patches from the root manifest.
 [patch.crates-io]
-tokio-tungstenite = { git = "https://github.com/openai-oss-forks/tokio-tungstenite", rev = "0e5b2d73aa18dd9f0a50ee9ff199d5aef7594186" }
-tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "4fffad30fe373adbdcffab9545e9e9bf4f2fc19f" }
+# SQLx 0.9.0 excludes libsqlite3-sys 0.39. Keep its driver and Core traits on
+# the same reviewed source until a release includes transact-rs/sqlx#4502.
+sqlx-core = { git = "https://github.com/transact-rs/sqlx", rev = "10462fa4414c6c7f1ed1d39bb31678e3b726878c" }
+sqlx-sqlite = { git = "https://github.com/transact-rs/sqlx", rev = "10462fa4414c6c7f1ed1d39bb31678e3b726878c" }
+tokio-tungstenite = { git = "https://github.com/openai-oss-forks/tokio-tungstenite", rev = "7a920470d62138955446b64220c7609e46ad770e" }
+tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "e19950ef7828cb311e6d51a6bedcebf0192e055c" }
 
 [patch."ssh://git@github.com/openai-oss-forks/tungstenite-rs.git"]
-tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "4fffad30fe373adbdcffab9545e9e9bf4f2fc19f" }
+tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "e19950ef7828cb311e6d51a6bedcebf0192e055c" }

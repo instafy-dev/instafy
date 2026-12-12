@@ -112,7 +112,7 @@ fn tool_counts_as_execution(
 ) -> bool {
     if let Some(mcp_tool) = mcp_tool {
         let info = mcp_tool.tool_info();
-        return mcp_tool_counts_as_execution(&info.server_name, info.tool.name.as_ref());
+        return mcp_tool_counts_as_execution(info.server_name(), info.tool.name.as_ref());
     }
     if tool_name.is_default_namespace() {
         return builtin_tool_counts_as_execution(&tool_name.name, source);

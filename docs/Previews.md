@@ -228,8 +228,8 @@ reads it and never changes it, and the runtime holds it to that. The controller 
   page with no row reads with no chat. That file is outside every save, so a machine that starts without it (after a
   release, or a checkout cloned again) has each page as its maker's from the first turn. A controller from before the
   rows sends none, and the file stands as it is.
-- **The switch.** A runtime started with `INSTAFY_HOLD_PAGES=0` holds no page: nothing is put back or left unwritten
-  there. See [`instafy preview open`](CLI.md) for what a turn is told and what goes back. A runtime keeps the value it
+- **The switch.** A runtime started with `INSTAFY_HOLD_PAGES=0` holds no page: nothing is refused, put back or left
+  unwritten there. See [`instafy preview open`](CLI.md) for what a turn is told and what goes back. A runtime keeps the value it
   started with, so the switch reaches the runtimes started after it is set, and one already running holds pages until
   it stops. Where to set it depends on what starts the runtime:
   - **Desktop:** the environment the Desktop app starts with, which its runtime inherits.

@@ -24,6 +24,7 @@ fn unavailable() -> AppError {
         message: "Native web search requires an authorized onboarded ChatGPT job".into(),
         code: Some("native_web_search_unavailable"),
         upstream: None,
+        renewal_failure: None,
     }
 }
 
@@ -245,7 +246,9 @@ pub(super) async fn search(
             let body = read_model_error_body(response, transport.max_response_bytes)
                 .await
                 .map_err(AppError::upstream)?;
-            if attempt_number == 0 && response_indicates_chatgpt_token_expired(status, &body) {
+            if attempt_number == 0
+                && let Some(rejected) = rejected_chatgpt_token(status, &body)
+            {
                 // One explicit controller refresh, as for Responses; no rate-limit or
                 // transient-error retry here. Codex owns its bounded retry policy.
                 eprintln!("[proxy] renewing expired ChatGPT lease for native search");
@@ -253,10 +256,10 @@ pub(super) async fn search(
                 leased = controller
                     .renew_credential_lease_after_rejection(credential_id)
                     .await
-                    .context(UpstreamFailure::CredentialRefresh)
-                    .map_err(AppError::upstream)?
-                    .into_material()
-                    .context(UpstreamFailure::CredentialRefresh)
+                    .and_then(|lease| lease.into_material())
+                    .context(UpstreamFailure::CredentialRefresh(
+                        Renewal::of_leased_login(rejected, credential_id),
+                    ))
                     .map_err(AppError::upstream)?;
                 continue;
             }

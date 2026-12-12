@@ -3,6 +3,7 @@ import { runtimeEntryIsReady } from "../../../runtime/utils/runtimeEntry";
 import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
 import type { RunRecord } from "../../../types";
 import { isRecord } from "../../../utils/isRecord";
+import { isRunActivelyProgressing } from "../../../conversations/runLiveness";
 
 const RECOVERABLE_RUNTIME_START_STATUSES = new Set([
   "requested",
@@ -192,6 +193,51 @@ export function resolveWorkspaceStarting(input: {
   return input.activeRunStatus === "queued" || (input.turnPending && input.activeRunStatus === null);
 }
 
+/** How long a queued turn reads "Thinking…" before its row says what it waits for. */
+export const QUEUED_WAIT_LINE_AFTER_MS = 5_000;
+
+/**
+ * What the row of a turn queued behind another chat's turn says: a turn sent
+ * while another chat's turn has the space's machine waits for it. No run says
+ * which chat holds the machine, so the line names none.
+ */
+export const WAITING_FOR_ANOTHER_CHAT_LINE = "Waiting for another chat's reply to finish…";
+
+/** A run in one of these holds its machine: it was leased and has not ended. */
+const RUN_HOLDS_ITS_MACHINE: ReadonlySet<RunRecord["status"]> = new Set(["in_progress", "awaiting_approval"]);
+
+/**
+ * When a queued turn's row starts to say it waits for another chat's turn
+ * ({@link WAITING_FOR_ANOTHER_CHAT_LINE}), as epoch ms: {@link
+ * QUEUED_WAIT_LINE_AFTER_MS} after the turn was queued, while a turn of
+ * another chat of the space is at work. Null while none is, or for a turn that
+ * is not queued: a turn on a free machine takes its lease within a second or
+ * two and reads "Thinking…" throughout. Only runs the page can read count, so
+ * a turn behind a chat the viewer can't see keeps "Thinking…".
+ */
+export function anotherChatWaitStartsAt(
+  run: Pick<RunRecord, "id" | "status" | "conversationId" | "createdAt"> | null | undefined,
+  runs: Readonly<Record<string, RunRecord>> | null | undefined,
+  nowMs = Date.now(),
+): number | null {
+  if (!run || run.status !== "queued" || !run.conversationId) {
+    return null;
+  }
+  const queuedAt = Date.parse(run.createdAt ?? "");
+  if (!Number.isFinite(queuedAt)) {
+    return null;
+  }
+  const anotherChatAtWork = Object.values(runs ?? {}).some(
+    (other) =>
+      other.id !== run.id &&
+      Boolean(other.conversationId) &&
+      other.conversationId !== run.conversationId &&
+      RUN_HOLDS_ITS_MACHINE.has(other.status) &&
+      isRunActivelyProgressing(other, nowMs),
+  );
+  return anotherChatAtWork ? queuedAt + QUEUED_WAIT_LINE_AFTER_MS : null;
+}
+
 export interface AgentWaitingRuntimeLimit {
   limitReached: boolean;
   blockerProjectLabel: string | null;
@@ -210,6 +256,11 @@ export function resolveAgentWaitingActivityCopy(input: {
    * this line also stands in for the runtime-busy notice.
    */
   turnEngineStartingLine?: string | null;
+  /**
+   * The turn has waited in the queue for a few seconds while another chat's
+   * turn is at work ({@link anotherChatWaitStartsAt}).
+   */
+  waitingForAnotherChat?: boolean;
 }): { label: string; ariaLabel: string; isRuntimeBusyNotice?: true } {
   const names = input.displayNames.filter((name) => name.trim().length > 0);
   const multiple = names.length > 1;
@@ -245,12 +296,19 @@ export function resolveAgentWaitingActivityCopy(input: {
   // send until the turn's first step, picked by what the turn waits on. Only
   // a machine that has to start first reads "Starting…" (a start that stalls
   // becomes its own notice, useStalledWorkspaceStart). On a running machine
-  // the turn is the model at work, also while it waits for its lease or
-  // behind another turn: "Thinking…", as the turn's own line reads.
+  // the turn reads "Thinking…", as the turn's own line does, while it waits
+  // for its lease. A turn that has waited a few seconds behind another
+  // chat's turn says so, as that wait can last minutes.
   if (input.workspaceStarting) {
     return {
       label: "Starting…",
       ariaLabel: `${subject} ${multiple ? "are" : "is"} starting`,
+    };
+  }
+  if (input.waitingForAnotherChat) {
+    return {
+      label: WAITING_FOR_ANOTHER_CHAT_LINE,
+      ariaLabel: `${subject} ${multiple ? "are" : "is"} waiting for another chat's reply to finish`,
     };
   }
   return {

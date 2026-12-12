@@ -324,7 +324,7 @@ struct TurnChat {
 
 /// The reasons of the ledger rows one Instafy AI turn writes, each carrying
 /// the turn's `promptId`: its reserve, its adjustment and its refund.
-const MANAGED_AI_TURN_REASONS: [&str; 3] = [
+pub(crate) const MANAGED_AI_TURN_REASONS: [&str; 3] = [
     "managed_ai_prompt",
     "managed_ai_adjustment",
     MANAGED_AI_REFUND_REASON,

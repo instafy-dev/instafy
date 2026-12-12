@@ -4044,6 +4044,9 @@ fn classify_canonical_origin_proxy_request(
         Method::POST => {
             if normalized == "apply"
                 || normalized == "git/sync"
+                // A save's answer, asked for again by the runtime that gave
+                // up waiting for it.
+                || normalized == "git/sync/status"
                 || normalized == "git/revert"
                 || normalized == "git/revert-commit"
                 || normalized == "git/recovery/restore"
@@ -5593,6 +5596,28 @@ MCowBQYDK2VwAyEAFQAEX0aYqix3VQUBg05FFISGxhx2Ry93VE51GzM5iXA=
             .expect("decode x");
 
         assert_eq!(raw_from_jwks.as_slice(), pem.public_key.as_slice());
+    }
+
+    /// A runtime that saves through this proxy asks for a save's answer
+    /// again after its sync gave up waiting: the question goes through as a
+    /// write, and nearby paths stay closed.
+    #[test]
+    fn classify_origin_proxy_request_allows_a_saves_answer_as_a_write() {
+        assert_eq!(
+            classify_origin_proxy_request(&Method::POST, "/git/sync/status")
+                .expect("a save's answer should be proxyable"),
+            ORIGIN_PROXY_WRITE_SCOPES
+        );
+        for (method, path) in [
+            (Method::GET, "/git/sync/status"),
+            (Method::POST, "/git/sync/status/x"),
+            (Method::POST, "/git/sync/statuses"),
+        ] {
+            assert!(
+                classify_origin_proxy_request(&method, path).is_err(),
+                "{method} {path} must not be proxyable"
+            );
+        }
     }
 
     #[test]

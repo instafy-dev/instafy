@@ -1330,6 +1330,8 @@ pub(crate) fn sanitize_client_recorded_message_metadata(
     crate::claude_code_lane::strip_client_marks(&mut metadata);
     // Only a turn's own report puts buttons under its reply (crate::choice_question).
     crate::choice_question::strip_claims(&mut metadata);
+    // Only the controller says what a message cost (crate::message_credits).
+    crate::message_credits::strip_claims(&mut metadata);
     if trusted_service_role {
         return metadata;
     }
@@ -3852,6 +3854,8 @@ pub(crate) async fn record_controller_assistant_message(
 ) -> Result<ConversationMessageRow, (StatusCode, Json<ApiError>)> {
     let mut metadata = metadata.clone();
     stamp_internal_conversation_metadata(transaction, conversation_id, &mut metadata).await?;
+    // A turn's failure on Instafy AI says what its message cost in all.
+    crate::message_credits::stamp(transaction, project_id, &mut metadata).await?;
     let message_id = Uuid::new_v4();
     let metadata_param = PgJson(&metadata);
     let content_string = content.to_string();

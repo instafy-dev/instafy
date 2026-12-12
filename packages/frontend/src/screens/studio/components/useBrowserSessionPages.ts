@@ -130,6 +130,12 @@ export function useBrowserSessionPages(params: {
   pollFast?: boolean;
   /** The browser surface is on screen. Defaults to true. */
   surfaceVisible?: boolean;
+  /**
+   * A card opens the browser by itself and waits for its tabs: they are read
+   * every 2.5 s, and a failed capability read is asked again, in a hidden
+   * page too. Defaults to false: a hidden page reads nothing.
+   */
+  pollWhileHidden?: boolean;
 }) {
   const {
     enabled,
@@ -142,6 +148,7 @@ export function useBrowserSessionPages(params: {
     pollPages = true,
     pollFast = true,
     surfaceVisible = true,
+    pollWhileHidden = false,
   } = params;
   const scopeKey = `${enabled ? "enabled" : "disabled"}\u0000${browserSessionId}\u0000${projectId ?? ""}\u0000${preferRuntimeId ?? ""}\u0000${includePlaceholder ? "placeholders" : "pages"}\u0000${suspendOnUnavailable ? "suspend" : "continue"}`;
   const scopeKeyRef = useRef(scopeKey);
@@ -151,6 +158,8 @@ export function useBrowserSessionPages(params: {
     scopeKey: string;
     pages: LiveBrowserSessionPage[];
     resolved: boolean;
+    /** When the read these tabs came from began; absent while none answered. */
+    readAtMs?: number;
   }>({ scopeKey, pages: [], resolved: false });
   const [capabilityState, setCapabilityState] = useState<{
     scopeKey: string;
@@ -192,6 +201,7 @@ export function useBrowserSessionPages(params: {
 
   const pages = pageState.scopeKey === scopeKey ? pageState.pages : [];
   const resolved = pageState.scopeKey === scopeKey ? pageState.resolved : false;
+  const readAtMs = resolved ? pageState.readAtMs ?? null : null;
   const capabilities =
     capabilityState.scopeKey === scopeKey ? capabilityState.capabilities : null;
   const capabilitiesResolved =
@@ -268,6 +278,7 @@ export function useBrowserSessionPages(params: {
     const focusAtStart = focusGenerationRef.current;
     const focusPendingAtStart = focusPendingRef.current !== null &&
       Date.now() - focusPendingRef.current < BROWSER_SESSION_FOCUS_ANSWER_WAIT_MS;
+    const readStartedAtMs = Date.now();
     const request = (async (): Promise<boolean> => {
       let livePages: RuntimeBrowserSessionPage[] | null;
       const abort = new AbortController();
@@ -358,6 +369,7 @@ export function useBrowserSessionPages(params: {
           activePageId: resolvedActivePageId,
         }),
         resolved: true,
+        readAtMs: readStartedAtMs,
       }));
       return true;
     })();
@@ -584,6 +596,7 @@ export function useBrowserSessionPages(params: {
           isActive: page.id === trimmedPageId,
         })),
         resolved: current.scopeKey === requestScope ? current.resolved : false,
+        readAtMs: current.scopeKey === requestScope ? current.readAtMs : undefined,
       }));
 
       let focused = false;
@@ -750,13 +763,14 @@ export function useBrowserSessionPages(params: {
       capabilitiesRetryPausedRef.current = false;
       void refreshCapabilities();
     }
-    // Nobody waits on it in a hidden tab: the next tick after the return asks.
+    // In a hidden tab only a card opening the browser waits on it: otherwise
+    // the next tick after the return asks.
     const intervalId = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (!pollWhileHidden && typeof document !== "undefined" && document.visibilityState === "hidden") return;
       void refreshCapabilities();
     }, BROWSER_SESSION_POLL_INTERVAL_MS);
     return () => window.clearInterval(intervalId);
-  }, [capabilitiesRetryable, enabled, pollPages, projectId, refreshCapabilities]);
+  }, [capabilitiesRetryable, enabled, pollPages, pollWhileHidden, projectId, refreshCapabilities]);
 
   useEffect(() => {
     if (!enabled || !projectId || !pollPages) {
@@ -791,10 +805,27 @@ export function useBrowserSessionPages(params: {
     slowIdleMs: BROWSER_SESSION_QUIET_POLL_INTERVAL_MS,
     quietMaxMs: BROWSER_SESSION_QUIET_MAX_POLL_INTERVAL_MS,
   });
+  // The poll above reads nothing while the page is hidden. A card opening the
+  // browser by itself waits on the tabs there too: read them every 2.5 s
+  // until it has gone out.
+  useEffect(() => {
+    if (!enabled || !projectId || !pollPages || !pollWhileHidden) return;
+    const intervalId = window.setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState !== "hidden") return;
+      void pollPagesOnce();
+    }, BROWSER_SESSION_POLL_INTERVAL_MS);
+    return () => window.clearInterval(intervalId);
+  }, [enabled, pollPages, pollPagesOnce, pollWhileHidden, projectId]);
 
   return {
     pages,
     resolved,
+    /**
+     * When the read that `pages` came from began; null while they are not
+     * read. A list read before Studio's tab was hidden can be old: nothing
+     * reads it there unless a card opens the browser.
+     */
+    readAtMs,
     /**
      * Since when the open browser has kept answering that Instafy's browser
      * is not running; null once a page read succeeds.

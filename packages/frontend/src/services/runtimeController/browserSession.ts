@@ -1087,10 +1087,36 @@ export class BrowserTabRefusedError extends Error {
 }
 
 /**
+ * The longest wait a "not running yet" answer may name for a tab to be asked
+ * for once more: the browser names one second while it starts (two while a
+ * session's browser starts again).
+ */
+const BROWSER_TAB_OPEN_RETRY_MAX_WAIT_MS = 5_000;
+
+/**
+ * The wait a tab open's answer names before it is asked once more: a 503 with
+ * `Retry-After` in seconds, up to {@link BROWSER_TAB_OPEN_RETRY_MAX_WAIT_MS};
+ * null for any other answer, or one that names a longer wait.
+ */
+function browserTabOpenRetryWaitMs(response: Response): number | null {
+  if (response.status !== 503) {
+    return null;
+  }
+  const value = response.headers.get("retry-after")?.trim() ?? "";
+  if (!/^\d{1,4}$/.test(value)) {
+    return null;
+  }
+  const waitMs = Number(value) * 1_000;
+  return waitMs <= BROWSER_TAB_OPEN_RETRY_MAX_WAIT_MS ? waitMs : null;
+}
+
+/**
  * Opens one blank tab in Instafy's browser, behind the tab on screen, and
  * returns its id: a chat's own tab, for a chat whose browser turn has none
  * yet. Null when the browser cannot open one now (it is not running, or an
- * older browser has no such route).
+ * older browser has no such route). An answer that it is not running yet and
+ * names a short wait (503 with `Retry-After`, as while it starts) is asked
+ * once more after that wait, before the chat hears that no tab opened.
  */
 export async function openRuntimeBrowserSessionPage(params: {
   projectId: string;
@@ -1111,13 +1137,19 @@ export async function openRuntimeBrowserSessionPage(params: {
     return null;
   }
 
-  const response = await fetch(buildOriginEndpointUrl(token.endpoint, "/browser/pages/new"), {
+  const open = () => fetch(buildOriginEndpointUrl(token.endpoint, "/browser/pages/new"), {
     method: "POST",
     headers: {
       authorization: `Bearer ${token.token}`,
       accept: "application/json",
     },
   });
+  let response = await open();
+  const retryWaitMs = browserTabOpenRetryWaitMs(response);
+  if (retryWaitMs !== null) {
+    await new Promise((resolve) => setTimeout(resolve, retryWaitMs));
+    response = await open();
+  }
 
   if (browserSessionStatusIndicatesUnavailable(response.status) || response.status === 405) {
     return null;

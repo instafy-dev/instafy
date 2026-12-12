@@ -620,6 +620,57 @@ describe("runtime browser session page controls", () => {
     ).rejects.toThrow("Instafy's browser has too many tabs open to give this chat one of its own.");
   });
 
+  // While Instafy's browser starts, the machine answers "not running yet" with
+  // a 503 and `Retry-After: 1`. The tab is asked for once more after that
+  // wait, before the chat says it could not open one.
+  describe("a tab asked for while Instafy's browser starts", () => {
+    const notRunningYet = (retryAfter: string | null = "1", status = 503) => new Response(
+      JSON.stringify({ error: "Instafy's browser is not running", code: "browser_host_not_ready" }),
+      { status, headers: retryAfter === null ? {} : { "retry-after": retryAfter } },
+    );
+    const open = () => openRuntimeBrowserSessionPage({ projectId: "project-1", browserSessionId: "browser-surface-1" });
+
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("is asked for once more after the wait the answer names", async () => {
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(notRunningYet())
+        .mockResolvedValueOnce(new Response(JSON.stringify({ id: "NEW-TAB-1" }), { status: 201 }));
+      vi.stubGlobal("fetch", fetchMock);
+      const opened = open();
+      await vi.advanceTimersByTimeAsync(999);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(opened).resolves.toBe("NEW-TAB-1");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenNthCalledWith(2, "https://origin.example.test/browser/pages/new",
+        expect.objectContaining({ method: "POST" }));
+    });
+
+    it("is no tab when the second answer says the same", async () => {
+      const fetchMock = vi.fn(async () => notRunningYet());
+      vi.stubGlobal("fetch", fetchMock);
+      const opened = open();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(opened).resolves.toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ["names no wait", notRunningYet(null)],
+      ["names a long wait", notRunningYet("30")],
+      ["names a wait in a form other than seconds", notRunningYet("Wed, 21 Oct 2026 07:28:00 GMT")],
+      ["is not a 503", notRunningYet("1", 502)],
+    ])("is not asked for again when the answer %s", async (_name, response) => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(response);
+      vi.stubGlobal("fetch", fetchMock);
+      await expect(open()).resolves.toBeNull();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
   // While Octo works in another chat's tab, a tab that appears during its
   // step is taken for a window the step opened: it is closed and the step
   // fails. So the browser refuses a new tab then, and the person hears why.

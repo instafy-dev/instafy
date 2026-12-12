@@ -12,7 +12,7 @@ use anyhow::{Result, anyhow};
 use tokio::sync::Mutex;
 
 use crate::auth::Credentials;
-use crate::controller_client::{ControllerClient, CredentialResponse};
+use crate::controller_client::{ControllerClient, ControllerRefusal, CredentialResponse};
 use crate::credential_lease::{CredentialLease, CredentialLeasePurpose, LeasedCredentials};
 
 #[derive(Clone)]
@@ -82,7 +82,7 @@ impl ControllerCredentialSource {
                 self.client.renew_credential_after_rejection(id).await
             }
         }
-        .map_err(|error| anyhow!("controller credential lease failed: {error:#}"))?;
+        .map_err(lease_failure)?;
         let lease_ttl = validate_controller_lease(&response, self.maximum_cache_ttl)?;
 
         let credentials = map_controller_lease(response)?;
@@ -99,6 +99,16 @@ impl ControllerCredentialSource {
         );
 
         Ok(CredentialLease::new(credentials, expires_at))
+    }
+}
+
+/// A failed lease request keeps its whole cause in its message, as it always has, and a
+/// controller's refusal keeps its status for the proxy's log.
+fn lease_failure(error: anyhow::Error) -> anyhow::Error {
+    let message = format!("controller credential lease failed: {error:#}");
+    match error.downcast_ref::<ControllerRefusal>() {
+        Some(refusal) => refusal.reworded(message).into(),
+        None => anyhow!(message),
     }
 }
 
@@ -388,11 +398,22 @@ mod tests {
         let _ = source
             .acquire_lease("cred-123", CredentialLeasePurpose::InitialRequest)
             .await?;
-        assert!(
-            source
-                .acquire_lease("cred-123", CredentialLeasePurpose::AfterUpstreamRejection)
-                .await
-                .is_err()
+        let Err(refused) = source
+            .acquire_lease("cred-123", CredentialLeasePurpose::AfterUpstreamRejection)
+            .await
+        else {
+            panic!("the controller refused the renewal");
+        };
+        // The message keeps the controller's whole answer; the proxy's log reads only its status.
+        assert_eq!(
+            refused.to_string(),
+            r#"controller credential lease failed: controller credentials returned 424 Failed Dependency: {"message":"renewal failed"}"#
+        );
+        assert_eq!(
+            refused
+                .downcast_ref::<ControllerRefusal>()
+                .map(|refusal| refusal.status),
+            Some(StatusCode::FAILED_DEPENDENCY)
         );
         let _ = source
             .acquire_lease("cred-123", CredentialLeasePurpose::InitialRequest)

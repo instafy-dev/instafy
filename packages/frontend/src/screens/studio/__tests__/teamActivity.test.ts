@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ActivityItem } from "../../../services/runtimeController/activity";
-import { teamActivity, teamWorkHref, teamWorkStatus } from "../teamActivity";
+import { teamActivity, teamWorkHref, teamWorkPreview, teamWorkStatus } from "../teamActivity";
 
 function item(overrides: Partial<ActivityItem> = {}): ActivityItem {
   return { id: "1", kind: "run.finished", at: "2026-09-08T06:00:00Z",
@@ -29,6 +29,23 @@ describe("team activity", () => {
     expect(teamWorkStatus(item({ run: null, preview: "success failed blocked running" }))).toBe("Update");
     expect(teamWorkStatus(item({ needsYou: true }))).toBe("Needs attention");
     expect(teamWorkStatus(item({ run: { id: "r", status: "failed", promptId: null } }))).toBe("Run failed");
+  });
+  it("says a failure as Home does and leaves out the error a failed run's row may have stored", () => {
+    // A failed run's row as stored before such rows kept no preview: the raw error, with an inside address.
+    const failed = item({ kind: "run.failed", run: { id: "r", status: "failed", promptId: null }, needsYou: true,
+      preview: "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed., url: http://proxy:8789/v1/responses",
+      data: { outcome: "failed" } });
+    expect(teamWorkStatus(failed)).toBe("Run failed");
+    expect(teamWorkPreview(failed)).toBeNull();
+    // A scheduled run that couldn't start has no run of its own.
+    const launch = item({ kind: "run.failed", run: null, preview: "no self-hosted runtime was online for this space",
+      data: { outcome: "failed", launch: true, failureCode: "self_hosted_runtime_offline" } });
+    expect(teamWorkStatus(launch)).toBe("Machine unavailable");
+    expect(teamWorkPreview(launch)).toBeNull();
+    // A finished run's summary and an agent's own reply stay, a reply in a run that failed later too.
+    expect(teamWorkPreview(item())).toBe("Stopped because evidence was unavailable.");
+    expect(teamWorkPreview(item({ kind: "conversation.reply", run: { id: "r", status: "failed", promptId: null },
+      preview: "Here is the first draft." }))).toBe("Here is the first draft.");
   });
   it("links the correct space and controller conversation without carrying another chat or settings route", () => {
     const url = new URL(teamWorkHref(item())!, "https://example.test");
