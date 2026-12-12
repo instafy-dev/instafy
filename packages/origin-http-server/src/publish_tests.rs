@@ -2203,6 +2203,41 @@ fn a_save_goes_on_when_git_is_killed_while_it_reads_the_folder() {
     }
 }
 
+/// A git that is killed while it holds the lock on the checkout's index leaves
+/// no lock behind and is asked again, so the save goes on and so do those after
+/// it. A lock that was there before belongs to another process and stays.
+#[cfg(unix)]
+#[test]
+fn a_killed_git_leaves_no_lock_on_the_checkouts_index() {
+    let sc = Scenario::new(Options::default());
+    let lock = sc.ws.join(".instafy/.git/index.lock");
+    let killed = sc.root.join("killed");
+    sc.write("a.txt", b"one\n");
+    {
+        let _once = GitWrapper::install(
+            &sc.root,
+            &format!(
+                "case \" $* \" in *\" reset -q \"*) [ -e '{0}' ] || \
+                 {{ : > '{0}'; : > '{1}'; kill -KILL $$; }};; esac",
+                killed.display(),
+                lock.display()
+            ),
+        );
+        sc.publish(Selection::AllDirty);
+        assert!(killed.exists() && !lock.exists());
+    }
+    sc.write("a.txt", b"two\n");
+    std::fs::write(&lock, "another git's").unwrap();
+    {
+        let _always = GitWrapper::install(
+            &sc.root,
+            "case \" $* \" in *\" reset -q \"*) kill -KILL $$;; esac",
+        );
+        assert!(sc.try_publish(Selection::AllDirty).is_err());
+    }
+    assert_eq!(std::fs::read(&lock).unwrap(), b"another git's");
+}
+
 /// Paths that go in by name are stored as `git add` stores them where they are:
 /// which files can be run, links, and the line endings that the attributes ask
 /// for, of a folder above too and where those are ignored and in no save.

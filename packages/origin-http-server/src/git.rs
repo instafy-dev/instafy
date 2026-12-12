@@ -26,7 +26,7 @@ use crate::error::OriginError;
 use crate::paths::is_reserved_path;
 use crate::untrusted_git::list_untrusted_worktree_status;
 use crate::workspace_fs::{WorkspaceDir, WorkspaceEntryKind};
-use crate::workspace_git::copy_index;
+use crate::workspace_git::{copy_index, run_and_unlock, CHECKOUT_INDEX};
 
 // Git writes (e.g. remote config updates) are prone to transient lockfiles when multiple
 // HTTP requests hit the same workspace concurrently. Serialize git operations per workspace
@@ -704,7 +704,9 @@ fn run_git_ok(workspace_root: &Path, args: &[&str], bearer_token: Option<&str>) 
     let mut lock_wait_attempts = 0usize;
     let mut http_attempts = 0usize;
     loop {
-        let output = run_git(workspace_root, args, bearer_token)?;
+        let (output, killed) = run_and_unlock(workspace_root, CHECKOUT_INDEX, || {
+            run_git(workspace_root, args, bearer_token)
+        })?;
         if output.status.success() {
             return Ok(output);
         }
@@ -724,7 +726,8 @@ fn run_git_ok(workspace_root: &Path, args: &[&str], bearer_token: Option<&str>) 
         // Lockfiles and ref paths may belong to a live Git process. Never
         // delete workspace Git state based only on stderr text; bounded retry
         // is safe, and the caller receives the conflict/error if it persists.
-        if (looks_like_lock_error
+        if (killed
+            || looks_like_lock_error
             || looks_like_config_lock_error
             || looks_like_ref_lock_error
             || looks_like_concurrent_git)
@@ -960,15 +963,16 @@ pub(crate) fn add_all(
         "--pathspec-file-nul",
     ];
     let list = crate::workspace_git::nul_list(paths);
-    let output = git.run_opts(&args, &by_name(index, Some(&list)))?;
+    // Once: a git that was killed for a file that a program keeps writing to
+    // would be again, and by name that file is no problem.
+    let once = crate::workspace_git::RunOpts {
+        single_attempt: index.is_some(),
+        ..by_name(index, Some(&list))
+    };
+    let output = git.run_opts(&args, &once)?;
     if !output.status.success() {
         let refusal = crate::workspace_git::failure(&args, &output);
         tracing::info!(%refusal, "git refused a path, and maybe others with it");
-        // On Linux git is killed when a program cuts a file short while git reads
-        // it. A lock it left on a temporary index would stop every command after.
-        if let Some(index) = index {
-            let _ = std::fs::remove_file(index.with_extension("lock"));
-        }
     }
     Ok(output.status.success())
 }
@@ -3730,6 +3734,29 @@ mod tests {
             fs::read_to_string(&lock_path)?,
             "owned by another git process"
         );
+        Ok(())
+    }
+
+    /// A git that is killed while it holds the index leaves no lock behind, and
+    /// the command runs again.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_whose_git_was_killed_runs_again() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let workspace_dir = committed_workspace(sandbox.path())?;
+        let lock = workspace_dir.join(CHECKOUT_INDEX).with_extension("lock");
+        let killed = sandbox.path().join("killed");
+        let _once = crate::test_support::GitWrapper::install(
+            sandbox.path(),
+            &format!(
+                "case \" $* \" in *\" checkout main \"*) [ -e '{0}' ] || \
+                 {{ : > '{0}'; : > '{1}'; kill -KILL $$; }};; esac",
+                killed.display(),
+                lock.display()
+            ),
+        );
+        run_git_ok(&workspace_dir, &["checkout", "main"], None)?;
+        assert!(killed.exists() && !lock.exists());
         Ok(())
     }
 
