@@ -117,3 +117,32 @@ it("asks for another hosted machine, not again for the picked one, when its star
   ]);
   expect(mocks.showStatus).toHaveBeenLastCalledWith("Starting a hosted machine…", "info", 3000);
 });
+
+it("goes by the list a person's request reads, not the one the page still shows", async () => {
+  let picked = {
+    ...machine("picked", "stopped"),
+    status: "ready",
+    health: "online",
+    lastSeenAt: new Date().toISOString(),
+  } as ControllerRuntimeStatusEntry;
+  mocks.fetchStatus.mockImplementation(async () => ({
+    runtimes: [machine("other", "stopped"), picked],
+    preferredRuntimeId: "picked",
+  }));
+  await act(async () => {
+    await operations!.refreshRuntimeStatuses();
+  });
+
+  // The picked machine has stopped since, which the request's own read says.
+  picked = machine("picked", "stopped");
+  mocks.ensure.mockImplementation(async () => {
+    picked = machine("picked", "requested");
+    return { runtimeId: "picked" };
+  });
+  await act(async () => {
+    expect(await operations!.ensureHostedRuntime()).toBe(true);
+  });
+
+  expect(mocks.showStatus).not.toHaveBeenCalledWith("A hosted machine is already running.", "info", 2500);
+  expect(mocks.ensure.mock.calls.map(([{ runtimeId }]) => runtimeId)).toEqual(["picked"]);
+});

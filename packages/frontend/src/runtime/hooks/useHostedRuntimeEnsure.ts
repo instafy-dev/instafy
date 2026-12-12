@@ -64,7 +64,11 @@ interface UseHostedRuntimeEnsureOptions {
   projectId: string | null;
   runtimeStatuses: ControllerRuntimeStatusEntry[];
   runtimeStatusesResolved: boolean;
-  refreshRuntimeStatuses: () => Promise<void>;
+  /**
+   * Reads the space's machines, and resolves with the list it read when it
+   * read one: `runtimeStatuses` has that list only once React has rendered it.
+   */
+  refreshRuntimeStatuses: () => Promise<ControllerRuntimeStatusEntry[] | null | void>;
   showStatus: ShowStatusFn;
   setRuntimeEnsureError: (message: string | null) => void;
   setRuntimeEnsureLimit: (details: HostedRuntimeLimitErrorDetails | null) => void;
@@ -180,6 +184,8 @@ export function useHostedRuntimeEnsure({
 
   const performHostedRuntimeEnsure = useCallback(async (
     options?: Pick<EnsureHostedRuntimeOptions, "replaceStalledLaunch" | "insteadOf">,
+    /** The list the request just read, when it read one. */
+    statuses?: readonly ControllerRuntimeStatusEntry[],
   ) => {
     const replaceStalledLaunch = options?.replaceStalledLaunch === true;
     const effectiveProjectId = resolveEffectiveProjectId();
@@ -207,7 +213,7 @@ export function useHostedRuntimeEnsure({
     lastHostedEnsureLimitRef.current = null;
     setHostedRuntimeEnsuring(true);
     try {
-      const latestStatuses = getLatestRuntimeStatuses();
+      const latestStatuses = statuses ?? getLatestRuntimeStatuses();
       const existingReadyHosted = latestStatuses.find(
         (entry) =>
           Boolean(entry) &&
@@ -400,8 +406,9 @@ export function useHostedRuntimeEnsure({
     // requests a hosted runtime ensure. Runtimes can stop quickly (ex: low idle TTL) and the
     // in-memory status list can be briefly stale; relying on it can incorrectly report "already
     // running" and leave the UI stuck waiting for a runtime that is actually stopped/offline.
+    let readStatuses: ControllerRuntimeStatusEntry[] | null = null;
     try {
-      await refreshRuntimeStatuses();
+      readStatuses = (await refreshRuntimeStatuses()) ?? null;
     } catch {
       // Ignore refresh failures and fall back to the latest in-memory snapshot.
     }
@@ -411,7 +418,10 @@ export function useHostedRuntimeEnsure({
       runtimeStatusesResolved,
     });
 
-    const statusesAfterRefresh = getLatestRuntimeStatuses();
+    // The list this read returned. The page's own list shows it only once
+    // React has rendered it, after this request has decided: Reconnect on a
+    // machine that had just stopped said it was already running.
+    const statusesAfterRefresh = readStatuses ?? getLatestRuntimeStatuses();
 
     // A forced request skips the "already starting / already running" reuse
     // below. It exists for two callers. One: the user just stopped the
@@ -426,7 +436,7 @@ export function useHostedRuntimeEnsure({
         projectId: effectiveProjectId,
         runtimeStatuses: statusesAfterRefresh.length,
       });
-      return performHostedRuntimeEnsure(launchOptions);
+      return performHostedRuntimeEnsure(launchOptions, statusesAfterRefresh);
     }
 
     // A start that the controller refused, such as one a message asked for,
@@ -473,7 +483,7 @@ export function useHostedRuntimeEnsure({
     debugLog("hosted-runtime:ensure-launch", {
       projectId: effectiveProjectId,
     });
-    return performHostedRuntimeEnsure(launchOptions);
+    return performHostedRuntimeEnsure(launchOptions, statusesAfterRefresh);
   }, [
     debugLog,
     enabled,

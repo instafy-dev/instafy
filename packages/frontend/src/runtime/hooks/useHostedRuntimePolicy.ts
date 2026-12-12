@@ -144,6 +144,7 @@ export function useHostedRuntimePolicy({
 
   useHostedRuntimeProjectEffects({
     activeProjectId,
+    projectAccessResolved,
     projectReadyForRuntime,
     runtimeControllerEnabled: runtimeControllerEnabled && runtimeMutationEnabled,
     state,

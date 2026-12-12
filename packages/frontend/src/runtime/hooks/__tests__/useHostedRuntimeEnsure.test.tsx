@@ -106,17 +106,20 @@ describe("useHostedRuntimeEnsure force", () => {
     statuses,
     runs = null,
     projectId = PROJECT_ID,
+    read,
   }: {
     statuses: ControllerRuntimeStatusEntry[];
     runs?: Record<string, RunRecord> | null;
     projectId?: string;
+    /** The list the request's own read gets, which the page shows only later. */
+    read?: ControllerRuntimeStatusEntry[];
   }) {
     const result = useHostedRuntimeEnsure({
       enabled: true,
       projectId,
       runtimeStatuses: statuses,
       runtimeStatusesResolved: true,
-      refreshRuntimeStatuses: async () => {},
+      refreshRuntimeStatuses: async () => read,
       showStatus,
       setRuntimeEnsureError,
       setRuntimeEnsureLimit,
@@ -349,6 +352,44 @@ describe("useHostedRuntimeEnsure force", () => {
       provider: "instafy-cloud",
       displayName: undefined,
     });
+  });
+
+  it("decides by the list its own read got, not the one the page still shows", async () => {
+    const up: ControllerRuntimeStatusEntry = {
+      ...staleRequestedRow(),
+      status: "ready",
+      health: "online",
+      lastSeenAt: new Date().toISOString(),
+    };
+    const off: ControllerRuntimeStatusEntry = { ...up, status: "stopped", health: "offline", lastSeenAt: null };
+    const picked: ControllerRuntimeStatusEntry = {
+      ...off,
+      runtimeId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+      isPreferred: true,
+    };
+    // The page still shows the machine up. It has just stopped, and the
+    // space's pick is another one.
+    await act(async () => {
+      root.render(<Harness statuses={[up]} read={[off, picked]} />);
+    });
+    let result: boolean | undefined;
+    await act(async () => {
+      result = await ensureHostedRuntime!();
+    });
+    expect(result).toBe(true);
+    expect(showStatus).not.toHaveBeenCalledWith("A hosted machine is already running.", "info", 2500);
+    expect(ensure).toHaveBeenCalledTimes(1);
+    expect(ensure.mock.lastCall![0]).toMatchObject({ runtimeId: picked.runtimeId });
+
+    // A Try again that forces its way names the machine by that list too.
+    ensure.mockClear();
+    await act(async () => {
+      root.render(<Harness statuses={[]} read={[off, picked]} />);
+    });
+    await act(async () => {
+      await ensureHostedRuntime!({ force: true });
+    });
+    expect(ensure.mock.lastCall![0]).toMatchObject({ runtimeId: picked.runtimeId });
   });
 
   it("answers a second request for the space with the one already on its way", async () => {

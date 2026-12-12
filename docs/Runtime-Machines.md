@@ -162,6 +162,10 @@ time a space becomes the active one the frontend holds its auto-ensure
 `useHostedRuntimeProjectEffects.ts`). The hold lifts on the first intent in
 that space: clicking into or typing in the composer, Send, or an explicit
 Start, Reconnect or Try again. Focus reaching the composer on its own does not count.
+An automatic start waits until the space's machines have been read, also when the intent came
+while the space's access was still being checked, so that it asks for the picked machine
+rather than for the space's own one by name. Send, Start, Reconnect and Try again read the list
+first and go by what that read got, which the page shows a moment later.
 The Machines panel only reads status. One exception remains: the shared
 browser dock still asks for a machine itself when it connects without one. In
 a space the browser-host policy covers, that request is the space's own machine

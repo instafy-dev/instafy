@@ -6,6 +6,8 @@ import { isHostedRuntime } from "../utils/runtimeEntry";
 
 interface UseHostedRuntimeProjectEffectsArgs {
   activeProjectId: string | null;
+  /** The space's access is known: neither still looked up nor refused. */
+  projectAccessResolved: boolean;
   projectReadyForRuntime: boolean;
   runtimeControllerEnabled: boolean;
   state: RuntimeStoreState;
@@ -42,6 +44,7 @@ interface UseHostedRuntimeProjectEffectsArgs {
 
 export function useHostedRuntimeProjectEffects({
   activeProjectId,
+  projectAccessResolved,
   projectReadyForRuntime,
   runtimeControllerEnabled,
   state,
@@ -169,7 +172,13 @@ export function useHostedRuntimeProjectEffects({
         statuses: [],
         preferredRuntimeId: null,
       });
-      setRuntimeStatusesResolved(true);
+      // While the space's access is looked up, and with it whether this
+      // person may start its machines (`runtimeControllerEnabled`), the list
+      // is still to be read. Read as known and empty, it let the start that
+      // writing in the composer meanwhile allowed go out by the name of the
+      // space's own machine as soon as access was known, also when another
+      // one is picked.
+      setRuntimeStatusesResolved(runtimeControllerEnabled && projectAccessResolved);
       return;
     }
     setRuntimeStatusesResolved(false);
@@ -177,6 +186,7 @@ export function useHostedRuntimeProjectEffects({
   }, [
     activeProjectId,
     dispatch,
+    projectAccessResolved,
     projectReadyForRuntime,
     refreshRuntimeStatuses,
     runtimeControllerEnabled,
