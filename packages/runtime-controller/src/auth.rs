@@ -605,6 +605,7 @@ pub(crate) struct ProxyJobBinding {
     pub(crate) job_id: Uuid,
     pub(crate) lease_attempt: i32,
     pub(crate) native_web_search: bool,
+    pub(crate) persistent: bool,
     /// Whether the job calls a model
     /// (`dispatch::dispatch_requires_ai_access`). The token of one that does
     /// not, a terminal command, has expired when it is minted.
@@ -723,6 +724,11 @@ pub(crate) fn issue_proxy_envelope(
         issued_at + ChronoDuration::seconds(config.proxy_token_ttl_seconds)
     };
 
+    // Older runtimes and proxies reject an unknown audience. They would
+    // silently ignore an additional claim and miss the request limit.
+    let persistent = credential_id.is_some()
+        && run_id.is_some()
+        && job_binding.is_some_and(|b| b.persistent && b.calls_models && b.lease_attempt > 0);
     let claims = ProxyTokenClaims {
         // Only a job-bound token may carry search, and only on a lane the
         // proxy can tell apart: a person's own credential, or the managed
@@ -731,7 +737,11 @@ pub(crate) fn issue_proxy_envelope(
         // `credentials::job_allows_native_web_search`.
         native_web_search: (credential_id.is_some() || run_id.is_some())
             && job_binding.is_some_and(|binding| binding.native_web_search),
-        aud: "proxy",
+        aud: if persistent {
+            "proxy-persistent"
+        } else {
+            "proxy"
+        },
         iss: "runtime-controller",
         sub: format!("proxy:{}:{}", project_id, runtime_id),
         project_id: project_id.to_string(),
@@ -856,7 +866,7 @@ fn decode_proxy_job_token(
 
     let secret = proxy_signing_secret(config).ok_or(Invalid)?;
     let mut validation = Validation::new(Algorithm::HS256);
-    validation.set_audience(&["proxy"]);
+    validation.set_audience(&["proxy", "proxy-persistent"]);
     validation.set_issuer(&["runtime-controller"]);
     // `jsonwebtoken` validates `exp`, `aud` and `iss` only when a token
     // carries them and by default requires only `exp`, so a token without an
@@ -1285,6 +1295,7 @@ mod tests {
             &issue(Some(ProxyJobBinding {
                 job_id,
                 lease_attempt: 3,
+                persistent: false,
                 native_web_search: false,
                 calls_models: true,
             })),
@@ -1319,6 +1330,7 @@ mod tests {
                 Some(ProxyJobBinding {
                     job_id,
                     lease_attempt: 1,
+                    persistent: false,
                     native_web_search: false,
                     calls_models,
                 }),
@@ -1348,6 +1360,7 @@ mod tests {
         let binding = ProxyJobBinding {
             job_id: Uuid::new_v4(),
             lease_attempt: 1,
+            persistent: false,
             native_web_search: true,
             calls_models: true,
         };

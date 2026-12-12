@@ -23,6 +23,10 @@ use runtime_contracts::multi_agent::NativeSubagentLimit;
 /// models grow to 872k tokens on request; runtime turns never do.
 pub(crate) const MAX_BILLED_CONTEXT_WINDOW: i64 = 272_000;
 
+/// Appended after the model's own time guidance on a Persistent turn. The proxy
+/// and controller enforce the shared cap even if the model overlooks this note.
+const PERSISTENT_LIMITS: &str = "Instafy limits this job to 50 model requests in total, including routing, retries and any helpers. Reserve enough requests to verify your work and answer. The 24-hour horizon can refresh and does not have to be used up. Finish as soon as the goal is met and verified. Honor any earlier user deadline. Native subagents, sleep and Up Next are unavailable here. Never busy-poll or simulate sleep. If progress depends on waiting for an external event, report what you verified and what remains pending.";
+
 /// Experimental model tools the runtime cannot deliver: async user messages and
 /// questions would reach nobody in a background job. `clock` follows upstream;
 /// with `Feature::SleepTool` pinned off it exposes only `curr_time`.
@@ -192,7 +196,10 @@ pub(crate) fn apply_runtime_codex_policy(
         None => codex_models_manager::bundled_models_response()
             .context("failed to load the bundled Codex model catalog")?,
     };
-    apply_model_catalog_policy(&mut catalog, bounded);
+    let persistent = !bounded
+        && config.model.as_deref() == Some(crate::job_model::PERSISTENT_MODEL)
+        && config.model_reasoning_effort == Some(ReasoningEffort::Persistent);
+    apply_model_catalog_policy(&mut catalog, bounded, persistent);
     config.model_catalog = Some(catalog);
 
     // Ordinary lanes and team plan workers replace the model prompt with the
@@ -239,9 +246,10 @@ pub(crate) fn apply_runtime_codex_policy(
             config.model_provider.supports_standalone_web_search;
     }
 
-    if bounded {
+    if bounded || persistent {
         // A model whose catalog entry selects multi-agent v2 (gpt-6-luna) gets the child-agent
         // tools even with the Collab and MultiAgentV2 features off; only `[agents]` disables them.
+        // A native child would also inherit its parent's Persistent effort without a grant.
         config.agents_enabled = false;
     }
 
@@ -295,7 +303,7 @@ pub(crate) fn apply_native_subagent_limit(config: &mut Config, limit: Option<Nat
 
 /// Applies the catalog part of the policy to every model the run could select,
 /// including subagents that switch models.
-fn apply_model_catalog_policy(catalog: &mut ModelsResponse, bounded: bool) {
+fn apply_model_catalog_policy(catalog: &mut ModelsResponse, bounded: bool, persistent: bool) {
     for model in &mut catalog.models {
         if bounded {
             // A bounded turn requests no execution environment, yet Codex offers `apply_patch`
@@ -314,17 +322,26 @@ fn apply_model_catalog_policy(catalog: &mut ModelsResponse, bounded: bool) {
             *limit = (*limit).min(MAX_BILLED_CONTEXT_WINDOW);
         }
         model.default_service_tier = None;
-        // Codex sends Persistent as "disabled", which the proxy cannot forward as a
-        // reasoning effort. Do not offer it to a parent choosing a worker's settings.
-        model
-            .supported_reasoning_levels
-            .retain(|level| level.effort != ReasoningEffort::Persistent);
+        // Offer Persistent only for an authorized main turn, never to a worker picker.
+        if !persistent || model.slug != crate::job_model::PERSISTENT_MODEL {
+            model
+                .supported_reasoning_levels
+                .retain(|level| level.effort != ReasoningEffort::Persistent);
+        } else if let Some(budget) = model
+            .model_messages
+            .as_mut()
+            .and_then(|messages| messages.persistent_turn_budget.as_mut())
+            && !budget.instructions.ends_with(PERSISTENT_LIMITS)
+        {
+            budget.instructions = format!("{}\n\n{PERSISTENT_LIMITS}", budget.instructions).into();
+        }
         // When the parent chooses just a model, Codex takes its default directly.
         // Respect the catalog's order, leaving the effort unset if none remain.
         if model.default_reasoning_level == Some(ReasoningEffort::Persistent) {
             model.default_reasoning_level = model
                 .supported_reasoning_levels
-                .first()
+                .iter()
+                .find(|level| level.effort != ReasoningEffort::Persistent)
                 .map(|level| level.effort.clone());
         }
         model
@@ -1330,6 +1347,37 @@ expose_spawn_agent_service_tier = true
     }
 
     #[tokio::test]
+    async fn persistent_uses_the_astra_wire_effort_without_inheriting_it_into_helpers() {
+        let slug = crate::job_model::PERSISTENT_MODEL;
+        let (_home, mut config) = load_config(slug, None, "").await;
+        config.model_reasoning_effort = Some(ReasoningEffort::Persistent);
+        config.agents_enabled = true;
+        apply_runtime_codex_policy(&mut config, false, false).unwrap();
+        let model = construct_model_info_offline(slug, &config);
+        assert_eq!(
+            model.supported_reasoning_levels,
+            upstream_model(slug).supported_reasoning_levels
+        );
+        assert_eq!(
+            model.resolve_reasoning_effort(ReasoningEffort::Persistent),
+            ReasoningEffort::Custom("disabled".into())
+        );
+        let budget = model
+            .model_messages
+            .as_ref()
+            .unwrap()
+            .persistent_turn_budget
+            .as_ref()
+            .unwrap();
+        assert_eq!(budget.budget_seconds, 86_400);
+        assert_eq!(budget.refresh_interval_seconds, Some(43_200));
+        assert!(budget.instructions.ends_with(PERSISTENT_LIMITS));
+        assert!(!config.agents_enabled);
+        assert!(!config.features.enabled(Feature::SleepTool));
+        assert!(config.service_tier.is_none());
+    }
+
+    #[tokio::test]
     async fn the_worker_catalog_omits_only_the_unsupported_persistent_effort() {
         let slug = "gpt-6.3-astra";
         let upstream = upstream_model(slug);
@@ -1341,6 +1389,18 @@ expose_spawn_agent_service_tier = true
             apply_runtime_codex_policy(&mut config, bounded, false).unwrap();
             let resolved = construct_model_info_offline(slug, &config);
             assert_eq!(resolved.supported_reasoning_levels, expected);
+            assert_eq!(
+                resolved
+                    .model_messages
+                    .as_ref()
+                    .unwrap()
+                    .persistent_turn_budget,
+                upstream
+                    .model_messages
+                    .as_ref()
+                    .unwrap()
+                    .persistent_turn_budget,
+            );
             assert_eq!(
                 resolved.default_reasoning_level,
                 upstream.default_reasoning_level
@@ -1360,7 +1420,7 @@ expose_spawn_agent_service_tier = true
             let mut catalog = ModelsResponse {
                 models: vec![model],
             };
-            apply_model_catalog_policy(&mut catalog, false);
+            apply_model_catalog_policy(&mut catalog, false, false);
             assert_eq!(catalog.models[0].default_reasoning_level, remaining);
         }
     }

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { DEFAULT_PROJECT_AI_MODEL, OWN_AI_SMALL_MODEL_ID } from "../../ai/modelDefaults";
-import { modelOptionsForProvider, normalizeAiModelId, ownAiModelFloor } from "../aiProviderModels";
+import { isPersonalOpenAiCredential, modelOptionsForProvider, normalizeAiModelId, ownAiModelFloor } from "../aiProviderModels";
 
 // The own-AI default and floor cases are runtime-contracts' fixture: the same
 // file the contracts floor test and the proxy's default test read, so Studio's
@@ -75,6 +75,29 @@ describe("aiProviderModels", () => {
     for (const id of options) {
       expect(ownAiModelFloor(id), id).toBeNull();
     }
+  });
+
+  it("adds Astra only to an agent's own OpenAI choices and leaves the default first", () => {
+    expect(modelOptionsForProvider("openai", true).map(option => option.id))
+      .toEqual([DEFAULT_PROJECT_AI_MODEL, OWN_AI_SMALL_MODEL_ID, "gpt-6.3-astra"]);
+    expect(ownAiModelFloor("gpt-6.3-astra")).toBeNull();
+    for (const provider of ["deepseek", "zai", "gemini"] as const) {
+      expect(modelOptionsForProvider(provider, true)).toEqual(modelOptionsForProvider(provider));
+    }
+  });
+
+  it("distinguishes personal OpenAI credentials from other keys sharing the same kind", () => {
+    const key = { id: "own", kind: "openai_api_key", metadata: { provider: "openai" }, revokedAt: null };
+    expect(isPersonalOpenAiCredential(key)).toBe(true);
+    expect(isPersonalOpenAiCredential({ ...key, kind: "codex_auth_json", metadata: null })).toBe(true);
+    expect(isPersonalOpenAiCredential({ ...key, metadata: {} })).toBe(true);
+    for (const provider of ["deepseek", "z.ai", "google", "unknown", 7]) {
+      expect(isPersonalOpenAiCredential({ ...key, metadata: { provider } })).toBe(false);
+    }
+    expect(isPersonalOpenAiCredential(null)).toBe(false);
+    expect(isPersonalOpenAiCredential({ ...key, id: "" })).toBe(false);
+    expect(isPersonalOpenAiCredential({ ...key, kind: "gemini_api" })).toBe(false);
+    expect(isPersonalOpenAiCredential({ ...key, revokedAt: "2026-01-01" })).toBe(false);
   });
 
   it("leaves other providers' ids alone", () => {

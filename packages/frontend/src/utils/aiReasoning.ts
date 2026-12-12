@@ -1,9 +1,7 @@
-// Reasoning-effort levels an agent can run at. These mirror the values the
-// proxy accepts (`reasoning.effort`) and the runtime maps onto the Codex
-// `ReasoningEffort` enum. `null` means "inherit" — the runtime falls back to
-// its per-job heuristic / the global default.
+import { PERSISTENT_MODEL_ID } from "../ai/modelDefaults";
 
-export type AiReasoningEffort = "minimal" | "low" | "medium" | "high";
+// null inherits the usual per-job reasoning effort. Persistent is opt-in.
+export type AiReasoningEffort = "minimal" | "low" | "medium" | "high" | "persistent";
 
 export interface AiReasoningOption {
   id: AiReasoningEffort;
@@ -18,7 +16,19 @@ export const REASONING_EFFORT_OPTIONS: AiReasoningOption[] = [
   { id: "high", label: "High" },
 ];
 
-const VALID = new Set<string>(REASONING_EFFORT_OPTIONS.map((option) => option.id));
+const WITH_PERSISTENT: AiReasoningOption[] = [
+  ...REASONING_EFFORT_OPTIONS,
+  { id: "persistent", label: "Persistent" },
+];
+
+export const PERSISTENT_REASONING_HINT =
+  "Persistent can run longer. Choose Stop to end a run. The limit of 50 model requests per job includes supporting calls. Provider charges vary with usage.";
+
+export function reasoningOptions(personalOpenAi: boolean, pinnedModel: string | null) {
+  return personalOpenAi && pinnedModel === PERSISTENT_MODEL_ID ? WITH_PERSISTENT : REASONING_EFFORT_OPTIONS;
+}
+
+const VALID = new Set<string>(WITH_PERSISTENT.map((option) => option.id));
 
 /** Coerce an arbitrary value to a known effort level, or null if unrecognized. */
 export function normalizeReasoningEffort(value: unknown): AiReasoningEffort | null {
@@ -29,5 +39,5 @@ export function normalizeReasoningEffort(value: unknown): AiReasoningEffort | nu
 
 /** Display label for an effort level (falls back to the raw id). */
 export function reasoningEffortLabel(value: AiReasoningEffort): string {
-  return REASONING_EFFORT_OPTIONS.find((option) => option.id === value)?.label ?? value;
+  return WITH_PERSISTENT.find((option) => option.id === value)?.label ?? value;
 }

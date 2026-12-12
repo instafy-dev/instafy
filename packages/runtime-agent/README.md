@@ -103,7 +103,7 @@ tags from a sealed manifest is a follow-up (see
 - `CODEX_MODEL`, `CODEX_MODEL_PROVIDER` — optional overrides for the model slug or provider id used by Codex.
 - `CODEX_RUN_TIMEOUT_SECONDS` — optional overall execution budget. Unset or `0` permits ordinary Codex turns to finish without an implicit ten-minute cutoff. A positive value retains a hard wall-clock limit, including tools and waiting; a smaller explicit team deadline still applies. Invalid input logs a warning and uses a 600-second safety fallback. Cancellation, lease loss, bounded native retries and model read inactivity remain enforced. The experimental isolated tool-worker process retains its own explicit 600-second resource budget.
 - `CODEX_MODEL_READ_TIMEOUT_SECONDS` — model read inactivity allowance, default 600 seconds. Direct scoped workers use it while waiting for headers and reset it on each body chunk; their connection establishment is bounded to 30 seconds and buffered responses to 64 MiB. Native proxy providers use this allowance when they have no explicit `stream_idle_timeout_ms` setting. This is not a total answer duration. Configure the proxy's `PROXY_MODEL_READ_TIMEOUT_MS` consistently when increasing it. An ordinary turn without a total budget may continue through many healthy requests; operators wanting a spending/time bound should set `CODEX_RUN_TIMEOUT_SECONDS` explicitly.
-- `CODEX_RUNTIME_REASONING_EFFORT` — explicit reasoning effort for runtime runs (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `ultra`; choose a value supported by the selected model and proxy). The bundled GPT-6.3 Astra catalog also lists `persistent`. Instafy ignores that override because its proxy does not support the corresponding `disabled` wire value. Saved conversations still resume independently of reasoning effort. A valid setting takes precedence over job heuristics, including feature jobs and retries. When unset or invalid, the runtime retains the job's effort selection or defaults to `low`. A controller-supplied `CODEX_AGENT_REASONING_EFFORT` override remains authoritative.
+- `CODEX_RUNTIME_REASONING_EFFORT` — explicit reasoning effort for runtime runs (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `ultra`). Choose a value supported by the selected model and proxy. A valid setting takes precedence over job heuristics, including feature jobs and retries. When unset or invalid, the runtime retains the job's effort selection or defaults to `low`. A controller-supplied `CODEX_AGENT_REASONING_EFFORT` override remains authoritative.
 - `CODEX_MANAGED_AI_REASONING_EFFORT`: set by the controller in a job's secrets, not by an operator. A chat turn (intent `feature`) that runs on Instafy AI, the managed tier, carries the controller's `MANAGED_AI_CHAT_REASONING_EFFORT` (`medium` by default, none when that is empty or `off`), and the runtime runs it at that effort instead of its own `high`. Shared Browser and Personal Browser turns are chat turns and get the same. A turn on the person's own login or API key never carries it and stays at `high`, and team planning, plan workers and lead checkpoints keep their own effort. An agent's reasoning setting (`CODEX_AGENT_REASONING_EFFORT`) and `CODEX_RUNTIME_REASONING_EFFORT` still take precedence. Only `minimal`, `low`, `medium` and `high` are read.
 - `CODEX_PROFILE` — optional profile from the runtime home's `config.toml` used when loading configuration.
 - Runtime configuration is loaded from `CODEX_HOME` when explicitly configured, otherwise from the workspace's `.codex` directory. Desktop jobs do not implicitly load the computer owner's Codex configuration, plugins, or MCP connections. Configure runtime integrations in that runtime home.
@@ -149,6 +149,28 @@ Studio keeps its step and then says "Thinking…" as after any pause. Only a fai
 turn is reported as an error.
 
 See `TODO.md` for upcoming work: streaming progress, implementing plan/approval, and tying into credit accounting.
+
+## Persistent mode
+
+Persistent is an opt-in agent setting for GPT-6.3 Astra (`gpt-6.3-astra`) on a person's own AI.
+Update the runtime and its proxy together before enabling it. Both must accept the signed token
+audience `proxy-persistent`. The controller also sends `CODEX_AGENT_REASONING_EFFORT=persistent`
+and `CODEX_AGENT_PERSISTENT_ALLOWED=1` together in the job's initial secrets. Global settings and
+project secrets cannot enable it.
+
+Only the main chat turn uses Persistent. Routing, recovery, browser, device and team turns keep
+their existing policies. Native subagents stay off for that turn because they would inherit its
+effort. Saved conversations resume independently of reasoning effort.
+
+Codex sends Persistent as `reasoning.effort=disabled` and gives the model follow-up instructions
+and a 24-hour deadline that refreshes after 12 hours. Instafy caps the job at 50 model requests
+across routing, retries and helpers. The model can check the time. Sleep stays off while a
+runtime lease is held, and the model is instructed to report pending external work without busy
+polling. The turn can finish earlier, and Stop, lease loss and configured timeouts still apply.
+
+On Linux and macOS, the library tests include a complete leased job against a loopback proxy
+with inert credentials. Build the [code-mode host](../../DEV_SETUP.md#build-supporting-binaries)
+first, then run `cargo test --locked --lib persistent_ -- --test-threads=1` from this package.
 
 ## Routing evidence
 

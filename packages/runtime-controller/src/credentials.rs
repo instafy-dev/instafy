@@ -431,7 +431,8 @@ pub(crate) async fn insert_user_credential(
         Some((replaced_id, _)) => {
             transaction
                 .execute(
-                    "update user_agents set credential_id = $3, updated_at = now()
+                    "update user_agents set credential_id = $3,
+                         reasoning_effort = nullif(reasoning_effort, 'persistent'), updated_at = now()
                      where user_id = $1 and credential_id = $2 and deleted_at is null",
                     &[&user_id, &replaced_id, &credential_id],
                 )
@@ -541,7 +542,8 @@ pub(crate) async fn retire_user_credential(
     client
         .execute(
             "update user_agents
-             set credential_id = null, backup_ais = '[]'::jsonb, updated_at = now()
+             set credential_id = null, backup_ais = '[]'::jsonb,
+                 reasoning_effort = nullif(reasoning_effort, 'persistent'), updated_at = now()
              where user_id = $1 and credential_id = $2 and deleted_at is null",
             &[user_id, credential_id],
         )

@@ -222,6 +222,19 @@ describe("an agent's Backups in Your AI", () => {
     expect(mocks.updateAgent.mock.lastCall?.[1]).toMatchObject({ backupAis: [] });
   });
 
+  it("saves Persistent on the primary alone and keeps backups as sign-in references", async () => {
+    await renderAgents();
+    await open("bots-edit-agent-1");
+    await act(async () => mocks.agentProfileProps!.onModelChange!("gpt-6.3-astra"));
+    await act(async () => mocks.agentProfileProps!.onReasoningChange!("persistent"));
+    const backupAis: Record<string, string>[] = [{ credentialId: KEY_ID }, { claudeCodeLoginId: STUDIO_LOGIN.id }];
+    await setBackups(backupAis);
+    await save();
+    const patch = mocks.updateAgent.mock.lastCall?.[1];
+    expect(patch).toMatchObject({ model: "gpt-6.3-astra", reasoningEffort: "persistent" });
+    expect(patch.backupAis).toEqual(backupAis);
+  });
+
   it("drops a backup that becomes the agent's own AI, and sends the list without it", async () => {
     await renderAgents();
     await open("bots-edit-agent-1");

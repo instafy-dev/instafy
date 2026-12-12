@@ -295,6 +295,27 @@ reasoning, logs, workspace data, and private runtime context must never be writt
 report-owner routes. Customer report details expose the affected project as context but do not
 expose source runtime, run, or conversation identifiers.
 
+## Persistent agent turns
+
+Apply the public database migrations first, then upgrade all proxies, controllers,
+runtimes and Studio. Persistent needs a controller-integrated proxy, including
+any runtime override of `PROXY_BASE_URL`. Older authenticated proxies and runtimes
+reject the distinct `proxy-persistent` token audience before any model send. See [Persistent reasoning](../../docs/Settings-UI.md#persistent-reasoning)
+for the user controls and the kinds of turns that qualify.
+
+The agent profile API accepts `reasoningEffort: "persistent"` only on a personal OpenAI
+credential paired with `model: "gpt-6.3-astra"`. Dispatch snapshots the choice by setting
+`agent_jobs.persistent_model_requests` to zero. Other jobs keep NULL. Both lease and
+renewal bind the signed `proxy-persistent` grant to this job and credential. The controller
+supplies `CODEX_AGENT_PERSISTENT_ALLOWED` through job secrets and reserves that name.
+
+Before each model send the proxy uses its credential-lease bearer to call
+`POST /internal/persistent-model-request/claim`. The controller checks the active lease,
+runtime, attempt, run, project and live credential and serializes reservations on the job row.
+There are 50 slots across all attempts. A failed send or lost response still consumes a
+slot. The allowance controls the number of model requests, independent of provider
+pricing and the managed Instafy AI credit ledger.
+
 ## Configuration
 Key environment variables (see `AppConfig::from_env` for defaults):
 - `DATABASE_URL` — Postgres connection for controller state (required).

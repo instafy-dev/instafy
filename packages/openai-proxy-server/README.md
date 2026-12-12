@@ -72,7 +72,8 @@ Pass `reasoning.effort` to `/v1/responses`, or `reasoning_effort` to
 `/v1/chat/completions`, to choose `minimal`, `low`, `medium`, `high`, `xhigh`, or
 `max`. Valid requests override `CODEX_REASONING_EFFORT` and retain their effort
 when forwarded to ChatGPT, API-key Responses, or Chat Completions upstreams.
-Values are trimmed and case-normalized; invalid values are ignored. Model support
+The proxy trims and case-normalizes ordinary efforts. It ignores unknown values
+except for the [reserved Persistent values](#persistent-mode). Model support
 still applies: [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra)
 supports `low` through `max`, while older models may support fewer values.
 
@@ -195,7 +196,7 @@ the platform lane, as far as `PROXY_STATIC_PLATFORM_CREDENTIALS` allows (see
 whose controller-signed job tokens carry a `run_id` and no
 `credential_id`. A job token also names the job and lease attempt it was minted for (`job_id`
 and `lease_attempt`) for the controller's usage metering. The proxy still accepts legacy tokens
-without that binding for ordinary requests, but native search requires it.
+without that binding for ordinary requests. Native search and Persistent require it.
 Set `PROXY_PINNED_MODEL` to the controller's `MANAGED_AI_MODEL_ID` and those
 runs get exactly the pinned-lease policy above. A controller-signed token with neither a
 `credential_id` nor a `run_id` (the agent-login and runtime-register session envelopes) is not a
@@ -212,6 +213,35 @@ the sidecar from the environment that runs `docker compose`, which on a provider
 provider service's: `PROXY_PINNED_MODEL` there, or else `MANAGED_AI_MODEL_ID`; an explicitly
 empty `PROXY_PINNED_MODEL` means no pin. That entry overrides the sidecar's env file, so a value
 in `proxy-credential-lease.env` has no effect.
+
+### Persistent mode
+
+Codex sends Persistent as the exact JSON value `{"reasoning":{"effort":"disabled"}}`
+to `/v1/responses`. The proxy forwards it only when the resolved model is
+`gpt-6.3-astra` and the controller signs a job token with audience
+`proxy-persistent` and issuer `runtime-controller`. Older controller-integrated
+proxies accept only the ordinary `proxy` audience and reject these jobs before
+sending anything upstream. If the runtime sets `PROXY_BASE_URL`, point it to
+an updated controller-integrated proxy.
+The actual lease must match the token's credential ID and be an unpinned personal
+OpenAI API key or ChatGPT login. The proxy checks renewed leases too. Managed and
+static credentials, other connectors and Chat Completions cannot use Persistent.
+Neither `disabled` nor `persistent` works as a global `CODEX_REASONING_EFFORT`.
+The proxy rejects these reserved values in unsupported requests with
+`400 persistent_not_allowed` so they never silently become an ordinary effort.
+
+Before each model send on a Persistent job, the proxy posts
+`projectId`, `runtimeId`, `jobId`, `leaseAttempt`, `credentialId` and `runId`
+from the verified token to `/internal/persistent-model-request/claim` using
+the controller credential-lease bearer. The controller allows up to 50 sends
+per job, including routing, ordinary helper calls, tool-choice retries and
+retries after credential renewal. Only a 200 response with `granted: true`
+allows one send. Exhaustion returns `403 persistent_request_limit`, an inactive
+lease returns `403 persistent_job_ended`, and other refusals return
+`403 persistent_request_refused`. An error, timeout or malformed decision
+returns `424 persistent_controller_unavailable`.
+The proxy never repeats a claim after a lost response, so that attempt can
+consume a slot without reaching the model.
 
 ### Native standalone search
 

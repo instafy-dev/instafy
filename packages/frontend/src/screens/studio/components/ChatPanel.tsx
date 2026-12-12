@@ -322,6 +322,7 @@ import { parseSubscriptionUsage } from "./subscriptionUsageFormat";
 import { resolveCredentialLabel } from "../../../utils/credentialFormatting";
 import { resolveRosterCredential } from "./participantCredential";
 import {
+  isPersonalOpenAiCredential,
   modelOptionsForProvider,
   normalizeAiModelId,
   normalizeAiProviderId,
@@ -5662,6 +5663,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         providerId,
         model,
         modelLabel: resolution?.modelLabel ?? null,
+        personalOpenAi: credentialState === "pinned" && isPersonalOpenAiCredential(effectiveCredential),
         reasoningEffort: profile?.reasoningEffort ?? null,
         runtime: profile
           ? resolveRuntime(profile.runtimeId ?? null, agentRunsOnInstafyAi(profile, defaultAi) === true)

@@ -249,7 +249,7 @@ async fn proxy_token_renewal_preserves_identity_and_rejects_inactive_leases() ->
 
             let initial = super::issue_proxy_envelope(
                 &config, &project_id, &runtime_id, Some(&run_id), Some(&credential_id),
-                Some(crate::auth::ProxyJobBinding { job_id, lease_attempt: 1, native_web_search: false, calls_models: true, }),
+                Some(crate::auth::ProxyJobBinding { job_id, lease_attempt: 1, persistent: false, native_web_search: false, calls_models: true, }),
                 Some("renewal-test"), Some("Renewal Test"), Some("Inspect only the active project."),
             ).expect("initial lease proxy envelope");
             let mut initial_claims = proxy_claims(&initial)?;

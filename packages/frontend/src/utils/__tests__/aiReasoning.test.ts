@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   normalizeReasoningEffort,
   reasoningEffortLabel,
+  reasoningOptions,
   REASONING_EFFORT_OPTIONS,
 } from "../aiReasoning";
 
@@ -36,5 +37,16 @@ describe("reasoningEffortLabel", () => {
       "medium",
       "high",
     ]);
+  });
+
+  it("offers Persistent only for a personal OpenAI connection and an explicit Astra pick", () => {
+    expect(normalizeReasoningEffort(" Persistent ")).toBe("persistent");
+    expect(reasoningEffortLabel("persistent")).toBe("Persistent");
+    expect(reasoningOptions(true, "gpt-6.3-astra").map(option => option.id))
+      .toEqual(["minimal", "low", "medium", "high", "persistent"]);
+    expect(reasoningOptions(false, "gpt-6.3-astra")).toEqual(REASONING_EFFORT_OPTIONS);
+    for (const model of [null, "", "gpt-6-astra", "gpt-6.3-astra-mini", "gpt-6.1-sol", "gpt-6-luna"]) {
+      expect(reasoningOptions(true, model)).toEqual(REASONING_EFFORT_OPTIONS);
+    }
   });
 });

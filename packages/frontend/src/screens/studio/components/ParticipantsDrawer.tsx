@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { HumanAvatar } from "../../../components/HumanAvatar";
 import { HumanProfilePopover } from "../../../profile/HumanProfilePopover";
 import { Cpu, Cube, NavArrowRight, Xmark } from "iconoir-react";
@@ -27,7 +27,8 @@ import {
 import {
   normalizeReasoningEffort,
   reasoningEffortLabel,
-  REASONING_EFFORT_OPTIONS,
+  reasoningOptions,
+  PERSISTENT_REASONING_HINT,
   type AiReasoningEffort,
 } from "../../../utils/aiReasoning";
 import {
@@ -202,6 +203,7 @@ function InlineMenuSelect({
   displayLabel,
   selectedKey,
   options,
+  hint,
   ariaLabel,
   onSelect,
   disabled = false,
@@ -210,12 +212,14 @@ function InlineMenuSelect({
   displayLabel: string;
   selectedKey: string;
   options: { key: string; label: string }[];
+  hint?: string;
   ariaLabel: string;
   onSelect: (key: string) => void;
   disabled?: boolean;
   triggerTestId?: string;
 }) {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const hintId = useId();
   const [open, setOpen] = useState(false);
   return (
     <MenuTrigger isOpen={open} onOpenChange={setOpen}>
@@ -246,6 +250,7 @@ function InlineMenuSelect({
       >
         <StudioMenu
           aria-label={ariaLabel}
+          aria-describedby={hint ? hintId : undefined}
           selectionMode="single"
           selectedKeys={new Set([selectedKey])}
           onAction={(key) => {
@@ -260,6 +265,11 @@ function InlineMenuSelect({
             </StudioMenuItem>
           ))}
         </StudioMenu>
+        {hint ? (
+          <Text as="p" id={hintId} variant="caption" tone="muted" className="mt-2 max-w-56 px-2">
+            {hint}
+          </Text>
+        ) : null}
       </StudioPopover>
     </MenuTrigger>
   );
@@ -280,8 +290,11 @@ function AgentInlineControls({
   if (!agentId) return null;
 
   const providerId = normalizeAiProviderId(agent.providerId ?? "");
-  const modelOptions = modelOptionsForProvider(providerId);
-  const reasoningValue = normalizeReasoningEffort(agent.reasoningEffort);
+  const personalOpenAi = providerId === "openai" && agent.personalOpenAi === true;
+  const modelOptions = modelOptionsForProvider(providerId, personalOpenAi);
+  const efforts = reasoningOptions(personalOpenAi, agent.model);
+  const storedEffort = normalizeReasoningEffort(agent.reasoningEffort);
+  const reasoningValue = efforts.find((option) => option.id === storedEffort)?.id ?? null;
   const showReasoning = providerId === "openai";
 
   const save = (patch: {
@@ -298,7 +311,7 @@ function AgentInlineControls({
   ];
   const reasoningMenuOptions = [
     { key: DEFAULT_MENU_KEY, label: "Default" },
-    ...REASONING_EFFORT_OPTIONS.map((option) => ({
+    ...efforts.map((option) => ({
       key: option.id,
       label: option.label,
     })),
@@ -316,9 +329,13 @@ function AgentInlineControls({
           options={modelMenuOptions}
           ariaLabel={`Model for @${agent.handle}`}
           disabled={saving}
-          onSelect={(key) =>
-            save({ model: key === DEFAULT_MENU_KEY ? null : key })
-          }
+          onSelect={(key) => {
+            const model = key === DEFAULT_MENU_KEY ? null : key;
+            save({
+              model,
+              ...(storedEffort === "persistent" && model !== agent.model ? { reasoningEffort: null } : {}),
+            });
+          }}
           triggerTestId={`drawer-agent-model-select-${agent.handle}`}
         />
       ) : null}
@@ -339,14 +356,10 @@ function AgentInlineControls({
           }
           selectedKey={reasoningValue ?? DEFAULT_MENU_KEY}
           options={reasoningMenuOptions}
+          hint={efforts.some((option) => option.id === "persistent") ? PERSISTENT_REASONING_HINT : undefined}
           ariaLabel={`Reasoning for @${agent.handle}`}
           disabled={saving}
-          onSelect={(key) =>
-            save({
-              reasoningEffort:
-                key === DEFAULT_MENU_KEY ? null : (key as AiReasoningEffort),
-            })
-          }
+          onSelect={(key) => save({ reasoningEffort: efforts.find((option) => option.id === key)?.id ?? null })}
           triggerTestId={`drawer-agent-reasoning-select-${agent.handle}`}
         />
       ) : null}

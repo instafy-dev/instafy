@@ -36,6 +36,7 @@ use crate::credential_lease::LeasedCredentials;
 use crate::incomplete_response;
 use crate::login_renewal::{Renewal, RenewalFailure, RenewalFailureLog};
 use crate::model_transport::ModelTransportConfig;
+use crate::persistent::{PersistentFailure, PersistentRequests};
 use crate::proxy_auth::ProxyClaims;
 use crate::stream_passthrough;
 use crate::upstream_error::{self, ToolControlRejection, UpstreamFailure};
@@ -200,6 +201,7 @@ impl StaticCredentials {
         }
         LeasedCredentials {
             credentials: self.credentials.clone(),
+            openai_credential_id: None,
             pinned_model: self.pinned_model.clone(),
         }
     }
@@ -1654,6 +1656,7 @@ struct RemoteResponseControls<'a> {
 }
 
 struct RemoteCompletionOptions<'a> {
+    persistent: Option<PersistentRequests>,
     usage_diagnostics: Option<UsageDiagnostics>,
     /// The proxy route the request came in on, as logged.
     route: &'a str,
@@ -1734,7 +1737,8 @@ fn native_web_search_claims_allowed(claims: Option<&ProxyClaims>) -> bool {
 /// route: hosted search in a model request stays off on the platform lane.
 fn managed_native_web_search_claims_allowed(claims: Option<&ProxyClaims>) -> bool {
     claims.is_some_and(|claims| {
-        claims.native_web_search
+        !claims.is_persistent()
+            && claims.native_web_search
             && claims.job_id.is_some()
             && claims.lease_attempt.is_some_and(|attempt| attempt > 0)
             && credential_id_from_claims(Some(claims)).is_none()
@@ -1762,6 +1766,9 @@ fn build_remote_completion_client<'i>(
 ) -> Result<(CodexClient, String, String, Cow<'i, [Value]>)> {
     let endpoint_for_error = format_endpoint_for_error(leased.credentials.endpoint());
     let upstream_model = resolve_model_for_lease(options.requested_model, &leased);
+    if let Some(persistent) = &options.persistent {
+        persistent.validate(&leased, &upstream_model)?;
+    }
     let requested_model = options.requested_model.trim();
     let pinned = leased.pinned_model().is_some();
     let native_web_search = native_web_search_allowed(&leased, options.claims);
@@ -1828,7 +1835,7 @@ fn build_remote_completion_client<'i>(
         &upstream_model,
         options.affinity_codec,
     );
-    let mut client = CodexClient::new(creds)
+    let mut client = CodexClient::for_job(creds, options.persistent.clone())
         .map_err(anyhow::Error::from)?
         .with_usage_diagnostics(options.usage_diagnostics.clone())
         .with_model(upstream_model.clone())
@@ -1860,7 +1867,14 @@ fn build_remote_completion_client<'i>(
     }
     if let Some(controls) = options.response_controls.as_ref() {
         client = client
-            .with_reasoning_effort(controls.reasoning_effort.map(str::to_string))
+            .with_reasoning_effort(
+                options
+                    .persistent
+                    .as_ref()
+                    .and_then(PersistentRequests::effort)
+                    .or(controls.reasoning_effort)
+                    .map(str::to_string),
+            )
             .with_response_controls(
                 requested_tools,
                 controls.requested_tool_choice.cloned(),
@@ -2102,6 +2116,13 @@ async fn create_response(
 
     let reasoning_effort = requested_reasoning_effort(&payload);
     let completion_options = RemoteCompletionOptions {
+        persistent: PersistentRequests::for_request(
+            claims.as_ref(),
+            state.controller.as_ref(),
+            &payload,
+            true,
+        )
+        .map_err(AppError::persistent)?,
         usage_diagnostics: UsageDiagnostics::from_env(claims.as_ref()),
         route: "/v1/responses",
         requested_model: &model,
@@ -2269,6 +2290,13 @@ async fn create_chat_completion(
         .and_then(Value::as_str)
         .and_then(normalize_reasoning_effort);
     let completion_options = RemoteCompletionOptions {
+        persistent: PersistentRequests::for_request(
+            claims.as_ref(),
+            state.controller.as_ref(),
+            &payload,
+            false,
+        )
+        .map_err(AppError::persistent)?,
         usage_diagnostics: UsageDiagnostics::from_env(claims.as_ref()),
         route: "/v1/chat/completions",
         requested_model: &requested_model,
@@ -3098,11 +3126,31 @@ impl AppError {
         }
     }
 
+    fn persistent(failure: PersistentFailure) -> Self {
+        let (status, code) = match failure {
+            PersistentFailure::NotAllowed => (StatusCode::BAD_REQUEST, "persistent_not_allowed"),
+            PersistentFailure::LimitReached => (StatusCode::FORBIDDEN, "persistent_request_limit"),
+            PersistentFailure::Ended => (StatusCode::FORBIDDEN, "persistent_job_ended"),
+            PersistentFailure::Refused => (StatusCode::FORBIDDEN, "persistent_request_refused"),
+            PersistentFailure::Unavailable => (
+                StatusCode::FAILED_DEPENDENCY,
+                "persistent_controller_unavailable",
+            ),
+        };
+        Self {
+            status,
+            ..Self::bad_request_with_code(code, failure)
+        }
+    }
+
     /// Every lane's failed renewal ends here, as the fixed 424, so this is
     /// where its reason is read, before the error chain that holds it is
     /// dropped.
     fn upstream(err: impl Into<anyhow::Error>) -> Self {
         let err = err.into();
+        if let Some(failure) = err.downcast_ref::<PersistentFailure>() {
+            return Self::persistent(*failure);
+        }
         let classified = upstream_error::classify(&err);
         Self {
             status: classified.status,
@@ -4279,6 +4327,7 @@ mod tests {
             for pinned_model in [None, Some("   ".to_string())] {
                 let leased = LeasedCredentials {
                     credentials: credentials.clone(),
+                    openai_credential_id: None,
                     pinned_model,
                 };
                 assert_eq!(
@@ -4293,6 +4342,7 @@ mod tests {
             // pinned model.
             let leased = LeasedCredentials {
                 credentials,
+                openai_credential_id: None,
                 pinned_model: Some("gpt-6-luna".to_string()),
             };
             assert_eq!(
@@ -4306,6 +4356,7 @@ mod tests {
     #[test]
     fn audio_routes_refuse_a_pinned_lease() {
         let pinned = LeasedCredentials {
+            openai_credential_id: None,
             credentials: api_key("https://api.openai.com/v1/responses", Some("gpt-6-luna")),
             pinned_model: Some("gpt-6-luna".to_string()),
         };
@@ -5727,6 +5778,17 @@ mod tests {
     }
 
     const BYOC_REJECTION: &str = "proxy token missing credential_id for BYOC request";
+
+    #[test]
+    fn a_persistent_job_can_never_send_responses_through_managed_search() {
+        let mut claims = controller_claims(Some("run"), None);
+        claims.job_id = Some("job".to_string());
+        claims.lease_attempt = Some(1);
+        claims.native_web_search = true;
+        assert!(managed_native_web_search_claims_allowed(Some(&claims)));
+        claims._aud = Some(crate::proxy_auth::PERSISTENT_AUDIENCE.into());
+        assert!(!managed_native_web_search_claims_allowed(Some(&claims)));
+    }
 
     #[test]
     fn managed_ai_credential_id_matches_the_controller_literal() {

@@ -12,6 +12,7 @@ use crate::auth::{Credentials, rejected_chatgpt_token};
 use crate::context_controls::ScopedResponseContext;
 use crate::login_renewal::Renewal;
 use crate::model_transport::{ModelTransportConfig, ResponseBodyLimit};
+use crate::persistent::{PERSISTENT_EFFORT, PersistentFailure, PersistentRequests};
 use crate::upstream_error::{self, ToolControlRejection, UpstreamFailure};
 use crate::usage::apply_chat_to_responses_usage;
 use crate::usage_diagnostics::{UsageAttempt, UsageDiagnostics};
@@ -85,6 +86,7 @@ pub struct CodexClient {
     service_tier: Option<Value>,
     service_tier_endpoints: ServiceTierEndpoints,
     send_hook: Option<SendHook>,
+    persistent: Option<PersistentRequests>,
     user_agent: String,
     context_controls: Option<ScopedResponseContext>,
     /// Whether the request in flight asks the upstream for a stream it passes on as it arrives.
@@ -196,8 +198,25 @@ fn global_reasoning_effort() -> Option<&'static str> {
 
 impl CodexClient {
     pub fn new(credentials: Credentials) -> Result<Self> {
+        Self::for_job(credentials, None)
+    }
+
+    pub(crate) fn for_job(
+        credentials: Credentials,
+        persistent: Option<PersistentRequests>,
+    ) -> Result<Self> {
         let transport = ModelTransportConfig::from_env()?;
-        let http = transport.http_client()?;
+        let http = if persistent.is_some() {
+            // Each attempt needs its own controller reservation. Prevent a
+            // transport retry or redirect from reusing one behind our back.
+            transport
+                .http_client_builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .build()?
+        } else {
+            transport.http_client()?
+        };
 
         Ok(Self {
             http,
@@ -220,6 +239,7 @@ impl CodexClient {
             service_tier: None,
             service_tier_endpoints: ServiceTierEndpoints::default(),
             send_hook: None,
+            persistent,
             user_agent: format!("openai-proxy-server/{}", env!("CARGO_PKG_VERSION")),
             context_controls: None,
             stream_upstream: false,
@@ -773,6 +793,20 @@ impl CodexClient {
             UpstreamWireApi::ChatCompletions => "chat_completions",
             UpstreamWireApi::GeminiCodeAssist => "gemini_code_assist",
         };
+        let disabled = payload["reasoning"]["effort"] == PERSISTENT_EFFORT;
+        if disabled
+            != self
+                .persistent
+                .as_ref()
+                .and_then(PersistentRequests::effort)
+                .is_some()
+            || payload["reasoning_effort"] == PERSISTENT_EFFORT
+        {
+            return Err(PersistentFailure::NotAllowed.into());
+        }
+        if let Some(persistent) = self.persistent.as_ref() {
+            persistent.claim().await?;
+        }
         let mut usage_attempt = self
             .usage_diagnostics
             .as_ref()

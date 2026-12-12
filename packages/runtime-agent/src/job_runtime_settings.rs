@@ -8,9 +8,10 @@ use std::future::Future;
 use std::pin::Pin;
 
 use runtime_contracts::multi_agent::AgentRuntimeSettings;
+use uuid::Uuid;
 
 tokio::task_local! {
-    static JOB_SETTINGS: AgentRuntimeSettings;
+    static JOB_SETTINGS: (AgentRuntimeSettings, Option<Uuid>);
 }
 
 /// Keep the large executor future on the heap before entering Tokio's task-local
@@ -18,13 +19,21 @@ tokio::task_local! {
 /// inline, doubling that state and adding large moves to Codex startup's stack.
 pub(crate) fn scope<F: Future>(
     settings: AgentRuntimeSettings,
+    persistent_job: Option<Uuid>,
     future: Pin<Box<F>>,
 ) -> impl Future<Output = F::Output> {
-    JOB_SETTINGS.scope(settings, future)
+    JOB_SETTINGS.scope((settings, persistent_job), future)
 }
 
 pub(crate) fn current() -> Option<AgentRuntimeSettings> {
-    JOB_SETTINGS.try_with(|settings| *settings).ok()
+    JOB_SETTINGS.try_with(|(settings, _)| *settings).ok()
+}
+
+/// Only the initial secrets response for this lease can authorize a Persistent turn.
+pub(crate) fn persistent_for(job_id: Uuid) -> bool {
+    JOB_SETTINGS
+        .try_with(|(_, authorized)| *authorized == Some(job_id))
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -49,7 +58,9 @@ mod tests {
         ) -> (usize, usize) {
             (
                 std::mem::size_of::<F>(),
-                returned_size(|future: Pin<Box<F>>| scope(AgentRuntimeSettings::default(), future)),
+                returned_size(|future: Pin<Box<F>>| {
+                    scope(AgentRuntimeSettings::default(), None, future)
+                }),
             )
         }
         let (executor_bytes, scope_bytes) =
@@ -73,26 +84,36 @@ mod tests {
         };
         assert_eq!(current(), None);
         let (first, second) = tokio::join!(
-            scope(settings(10), Box::pin(observe())),
-            scope(settings(1), Box::pin(observe()))
+            scope(settings(10), None, Box::pin(observe())),
+            scope(settings(1), None, Box::pin(observe()))
         );
         assert_eq!((first, second), (10, 1));
         assert_eq!(current(), None);
 
+        let job_id = Uuid::new_v4();
         scope(
             settings(10),
+            Some(job_id),
             Box::pin(async {
                 // An unrelated spawned job receives no authority from its parent's task.
                 assert_eq!(tokio::spawn(async { current() }).await.unwrap(), None);
+                assert!(persistent_for(job_id));
+                assert!(!persistent_for(Uuid::new_v4()));
                 scope(
                     settings(64),
-                    Box::pin(async { assert_eq!(current(), Some(settings(64))) }),
+                    None,
+                    Box::pin(async {
+                        assert_eq!(current(), Some(settings(64)));
+                        assert!(!persistent_for(job_id));
+                    }),
                 )
                 .await;
                 assert_eq!(current(), Some(settings(10)));
+                assert!(persistent_for(job_id));
             }),
         )
         .await;
         assert_eq!(current(), None);
+        assert!(!persistent_for(job_id));
     }
 }

@@ -1337,6 +1337,7 @@ async fn verify_proxy_job_token_rejects_forged_expired_wrong_audience_and_unboun
             Some(ProxyJobBinding {
                 job_id: platform_job,
                 lease_attempt: 2,
+                persistent: false,
                 native_web_search: false,
                 calls_models: true,
             }),

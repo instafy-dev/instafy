@@ -295,6 +295,7 @@ where
         .merge(crate::automations::router())
         .merge(crate::device_grants::router())
         .merge(crate::secrets::router())
+        .merge(crate::persistent::router())
         .merge(crate::runtime::router())
         .with_state(state.clone());
     let body_pool = pool.clone();

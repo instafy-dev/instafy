@@ -1750,6 +1750,20 @@ impl CodexClient {
             .transpose()?;
         let mut options = options;
         options.proxy_auth = options.proxy_auth.or_else(crate::job_proxy_auth::current);
+        // A caller-supplied effort (including an isolated worker request) carries no
+        // authority on its own. Check the lease before moving work to a fresh task.
+        if options.reasoning_effort == Some(ReasoningEffort::Persistent)
+            && (!options.job_id.is_some_and(|job_id| {
+                crate::job_runtime_settings::persistent_for(job_id)
+                    && options
+                        .proxy_auth
+                        .as_ref()
+                        .is_some_and(|auth| auth.allows_persistent(job_id))
+            }) || options.isolated_tool_worker
+                || options.final_output_schema == CodexFinalOutputSchema::RoutingPreflight)
+        {
+            options.reasoning_effort = None;
+        }
         // Capture before callback-free runs move to a fresh task. Neither the cached
         // CodexClient nor a restored rollout may retain a previous job's policy.
         let runtime_settings = crate::job_runtime_settings::current();
@@ -2401,6 +2415,26 @@ impl CodexClient {
                 "enabled Apps feature because MCP servers are configured"
             );
         }
+        // Select the effort before applying catalog policy. Only the authorized main turn
+        // can use the Persistent preset. A model change at refresh must not carry it over.
+        let effort = if options.reasoning_effort == Some(ReasoningEffort::Persistent)
+            && !bounded
+            && config.model.as_deref() == Some(crate::job_model::PERSISTENT_MODEL)
+        {
+            ReasoningEffort::Persistent
+        } else {
+            resolve_runtime_reasoning_effort(
+                optional_env("CODEX_RUNTIME_REASONING_EFFORT").as_deref(),
+                options.reasoning_effort.clone(),
+                agent_reasoning_effort_override(),
+            )
+        };
+        tracing::info!(
+            from = ?config.model_reasoning_effort,
+            to = ?effort,
+            "applied effective Codex reasoning effort for runtime-agent run"
+        );
+        config.model_reasoning_effort = Some(effort);
         // The loaded config is complete now (provider, MCP servers, model id). Pin billing,
         // instructions and features before anything reads it.
         crate::codex_policy::apply_runtime_codex_policy(
@@ -2444,18 +2478,6 @@ impl CodexClient {
             config.include_apps_instructions = false;
             tracing::info!("suppressed broad contextual instructions for focused Codex run");
         }
-        let runtime_effort = optional_env("CODEX_RUNTIME_REASONING_EFFORT");
-        let effort = resolve_runtime_reasoning_effort(
-            runtime_effort.as_deref(),
-            options.reasoning_effort.clone(),
-            agent_reasoning_effort_override(),
-        );
-        tracing::info!(
-            from = ?config.model_reasoning_effort,
-            to = ?effort,
-            "applied effective Codex reasoning effort for runtime-agent run"
-        );
-        config.model_reasoning_effort = Some(effort);
         let routing_execution = RoutingExecutionConfig::capture(&config, &options);
         if options.disable_shell_tool || granted_mode {
             // For browser-session jobs we want MCP-first behavior and to avoid shell-script fallbacks.
@@ -5213,27 +5235,30 @@ pub(crate) fn resolve_runtime_reasoning_effort(
     // An explicit runtime setting must not be lowered by a job heuristic (for
     // example, a feature job's High when the operator selected Max). Preserve
     // the controller's per-agent override as the most specific selection.
+    // FromStr and deserialized worker requests also accept custom efforts, including
+    // "disabled". Only an authorized main call can select Persistent or its wire value.
+    let ordinary = |effort: &ReasoningEffort| {
+        !matches!(
+            effort,
+            ReasoningEffort::Custom(_) | ReasoningEffort::Persistent
+        )
+    };
     let runtime_effort = runtime_effort
         .and_then(|value| value.parse::<ReasoningEffort>().ok())
-        // FromStr also accepts unknown strings. Persistent would start a long-running
-        // turn but the proxy cannot forward its "disabled" effort to the chosen model.
-        .filter(|effort| {
-            !matches!(
-                effort,
-                ReasoningEffort::Custom(_) | ReasoningEffort::Persistent
-            )
-        });
+        .filter(ordinary);
     agent_effort
+        .filter(ordinary)
         .or(runtime_effort)
-        .or(job_effort)
+        .or(job_effort.filter(ordinary))
         .unwrap_or(ReasoningEffort::Low)
 }
 
 /// Parse the per-agent reasoning effort the controller emits as
-/// `CODEX_AGENT_REASONING_EFFORT`. Only the four supported values
+/// `CODEX_AGENT_REASONING_EFFORT`. Only the four ordinary values
 /// (minimal|low|medium|high, case-insensitive) are honored, mapping to the real
 /// `ReasoningEffort` variants; anything else (including unset/empty) yields None
 /// so callers fall back to the existing per-job / global reasoning behavior.
+/// Persistent is authorized separately by the controller for a specific job.
 /// Note: we intentionally match explicitly rather than `str::parse::<ReasoningEffort>()`,
 /// whose FromStr is case-sensitive and coerces unknown strings into a Custom variant.
 fn agent_reasoning_effort_override() -> Option<ReasoningEffort> {
@@ -11376,6 +11401,7 @@ mod tests {
             Some("maax"),
             Some("future-effort"),
             Some("persistent"),
+            Some("disabled"),
         ] {
             assert_eq!(
                 resolve_runtime_reasoning_effort(runtime_effort, Some(ReasoningEffort::High), None),
@@ -11383,6 +11409,19 @@ mod tests {
             );
             assert_eq!(
                 resolve_runtime_reasoning_effort(runtime_effort, None, None),
+                ReasoningEffort::Low
+            );
+        }
+    }
+
+    #[test]
+    fn persistent_and_its_wire_value_cannot_be_worker_defaults() {
+        for effort in [
+            ReasoningEffort::Persistent,
+            ReasoningEffort::Custom("disabled".into()),
+        ] {
+            assert_eq!(
+                resolve_runtime_reasoning_effort(None, Some(effort.clone()), Some(effort)),
                 ReasoningEffort::Low
             );
         }

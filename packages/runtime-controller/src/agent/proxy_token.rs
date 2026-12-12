@@ -41,7 +41,7 @@ pub(super) async fn renew(
     .await?;
     let row = transaction
         .query_opt(
-            "select project_id, run_id, credential_id, payload, lease_expires_at, intent, engine
+            "select project_id, run_id, credential_id, payload, lease_expires_at, intent, engine, persistent_model_requests
          from agent_jobs
          where id = $1 and project_id = $2 and status = 'leased'
            and leased_by_runtime_id = $3 and lease_attempts = $4
@@ -108,6 +108,9 @@ pub(super) async fn renew(
         Some(ProxyJobBinding {
             job_id,
             lease_attempt: request.lease_attempt,
+            persistent: row
+                .get::<_, Option<i32>>("persistent_model_requests")
+                .is_some(),
             native_web_search: crate::credentials::job_allows_native_web_search(
                 &transaction,
                 &state.config,

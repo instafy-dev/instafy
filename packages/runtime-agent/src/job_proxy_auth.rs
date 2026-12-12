@@ -116,6 +116,10 @@ pub(crate) fn bind_provider(
     Ok(())
 }
 
+// A proxy that predates the shared request allowance rejects the new audience
+// before any request, including the routing step, can reach a provider.
+const PERSISTENT_AUDIENCE: &str = "proxy-persistent";
+
 // Decoding here checks consistency, not authenticity. Only the controller may
 // mint a grant and only the proxy verifies its signature. Never log these fields.
 #[derive(Deserialize, PartialEq, Eq)]
@@ -227,6 +231,15 @@ impl JobProxyAuth {
             && self.scope.run_id.is_some()
     }
 
+    /// Persistent usage is counted by the proxy against this exact personal job.
+    /// Renewal must preserve this audience along with the rest of the grant scope.
+    pub(crate) fn allows_persistent(&self, job_id: Uuid) -> bool {
+        self.scope.aud == PERSISTENT_AUDIENCE
+            && self.scope.job_id == job_id
+            && self.scope.credential_id.is_some()
+            && self.scope.run_id.is_some()
+    }
+
     pub fn new(
         client: Arc<ControllerClient>,
         registration: &Registration,
@@ -248,7 +261,7 @@ impl JobProxyAuth {
             .as_ref()
             .ok_or_else(|| invalid_grant("job is missing its scoped proxy grant"))?;
         let (url, claims, cached) = parse_grant(envelope)?;
-        if claims.scope.aud != "proxy"
+        if !matches!(claims.scope.aud.as_str(), "proxy" | PERSISTENT_AUDIENCE)
             || claims.scope.iss != "runtime-controller"
             || claims.scope.sub
                 != format!(
@@ -551,9 +564,19 @@ pub(crate) fn inert_grant_for_test(
     runtime_id: Uuid,
     native_web_search: bool,
 ) -> ProxyEnvelopePayload {
+    inert_grant_with_audience(job, runtime_id, native_web_search, "proxy")
+}
+
+#[cfg(test)]
+pub(crate) fn inert_grant_with_audience(
+    job: &LeaseJob,
+    runtime_id: Uuid,
+    native_web_search: bool,
+    audience: &str,
+) -> ProxyEnvelopePayload {
     let expires = Utc::now() + chrono::Duration::seconds(1800);
     let payload = serde_json::json!({
-        "aud": "proxy",
+        "aud": audience,
         "iss": "runtime-controller",
         "sub": format!(
             "proxy:{}:{runtime_id}",
@@ -661,6 +684,10 @@ mod tests {
         }
 
         async fn with_native_search(native_search: Option<bool>) -> Self {
+            Self::with_settings(native_search, "proxy").await
+        }
+
+        async fn with_settings(native_search: Option<bool>, audience: &str) -> Self {
             let mock = Arc::new(MockController {
                 reply: StdMutex::new((StatusCode::OK, Value::Null)),
                 requests: StdMutex::new(Vec::new()),
@@ -693,6 +720,7 @@ mod tests {
                 registration.runtime_id,
                 now + chrono::Duration::seconds(1800),
             );
+            change_claim(&mut initial, "aud", json!(audience));
             if let Some(enabled) = native_search {
                 change_claim(&mut initial, "native_web_search", json!(enabled));
             }
@@ -1108,6 +1136,24 @@ mod tests {
                 fixture.auth.resolve().await.is_err(),
                 "accepted changed {key}"
             );
+            assert!(fixture.signal.is_canceled());
+        }
+    }
+
+    #[tokio::test]
+    async fn persistent_audience_cannot_be_added_or_dropped_at_renewal() {
+        for (initial, changed) in [("proxy", "proxy-persistent"), ("proxy-persistent", "proxy")] {
+            let fixture = Fixture::with_settings(None, initial).await;
+            assert_eq!(
+                fixture.auth.allows_persistent(fixture.job.id),
+                initial == "proxy-persistent"
+            );
+            assert!(!fixture.auth.allows_persistent(Uuid::new_v4()));
+            fixture.advance(1740);
+            let mut replacement = fixture.replacement();
+            change_claim(&mut replacement, "aud", json!(changed));
+            fixture.reply(replacement);
+            assert!(fixture.auth.resolve().await.is_err());
             assert!(fixture.signal.is_canceled());
         }
     }

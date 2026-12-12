@@ -75,7 +75,9 @@ export interface ParticipantAgent extends ConversationRosterAgent {
   model: string | null;
   /** What to show for the model when that differs from `model` (the managed lane's model). */
   modelLabel?: string | null;
-  /** Per-agent reasoning effort (minimal|low|medium|high), or null to inherit. */
+  /** A live OpenAI connection pinned by this agent, independent of the workspace default. */
+  personalOpenAi?: boolean;
+  /** Per-agent reasoning effort, or null to inherit. */
   reasoningEffort?: string | null;
   /** The machine this agent runs in — used to group the roster by runtime. */
   runtime?: ParticipantRuntimeInfo | null;

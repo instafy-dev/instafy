@@ -208,6 +208,7 @@ struct ControllerStub {
     /// The controller's check before a managed job's searches
     /// (runtime-controller `managed_web_search`): one message for every job.
     web_searches: Arc<Mutex<WebSearchStub>>,
+    persistent: Arc<Mutex<persistent_tests::Reservations>>,
 }
 
 /// What the stub controller's web search check keeps.
@@ -413,7 +414,7 @@ async fn controller_lease_stub(
     if credential_id == BYO_CREDENTIAL_ID {
         return (
             StatusCode::OK,
-            AxumJson(json!({
+            AxumJson(stub.persistent.lock().unwrap().lease(json!({
                 "credentialId": credential_id,
                 "kind": "openai_api_key",
                 "openaiApiKey": BYO_STUB_KEY,
@@ -422,13 +423,13 @@ async fn controller_lease_stub(
                 "defaultModel": "gpt-5.6-sol",
                 "leaseExpiresInSeconds": 60,
                 "renewalAuthority": "controller",
-            })),
+            }))),
         );
     }
     if credential_id == BYO_CHATGPT_CREDENTIAL_ID {
         return (
             StatusCode::OK,
-            AxumJson(json!({
+            AxumJson(stub.persistent.lock().unwrap().lease(json!({
                 "credentialId": credential_id,
                 "kind": "codex_auth_json",
                 "accessToken": BYO_CHATGPT_STUB_TOKEN,
@@ -437,7 +438,7 @@ async fn controller_lease_stub(
                 "defaultModel": "gpt-5.6-sol",
                 "leaseExpiresInSeconds": 60,
                 "renewalAuthority": "controller",
-            })),
+            }))),
         );
     }
     (
@@ -768,6 +769,7 @@ async fn spawn_stack_with_settings(
         pinned_model: pinned_model.map(str::to_string),
         upstream_base: format!("http://{upstream_addr}"),
         web_searches: Arc::new(Mutex::new(WebSearchStub::default())),
+        persistent: Arc::default(),
     };
     let (controller_addr, controller_guard) = spawn_router(
         Router::new()
@@ -776,6 +778,10 @@ async fn spawn_stack_with_settings(
                 get(controller_lease_stub),
             )
             .route("/healthz", get(controller_health_stub))
+            .route(
+                "/internal/persistent-model-request/claim",
+                post(persistent_tests::claim),
+            )
             .route(
                 "/internal/managed-web-search/claim",
                 post(controller_web_search_claim_stub),
@@ -4841,3 +4847,6 @@ mod native_search_tests;
 
 #[path = "proxy_flow/managed_search_tests.rs"]
 mod managed_search_tests;
+
+#[path = "proxy_flow/persistent_tests.rs"]
+mod persistent_tests;

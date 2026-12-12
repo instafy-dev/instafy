@@ -118,6 +118,7 @@ describe("ParticipantsDrawer", () => {
     clearChatParticipants("conv-1");
     clearChatParticipants(null);
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
@@ -513,6 +514,37 @@ describe("ParticipantsDrawer", () => {
     );
     expect(model?.textContent).toContain("gpt-5.5");
     expect(reasoning?.textContent).toContain("High");
+  });
+
+  it("explains Persistent before selecting it and clears it in the same patch as a model change", async () => {
+    vi.stubGlobal("CSS", { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, "\\$&") });
+    const saveAgent = vi.fn().mockResolvedValue(true);
+    const publish = (reasoningEffort: string | null) => publishChatParticipants(snapshot({
+      editing: { credentials: [], saveAgent },
+      agents: [{
+        ...snapshot().agents[0], agentId: "agent-1", canEditProfile: true, providerId: "openai",
+        model: "gpt-6.3-astra", personalOpenAi: true, credentialState: "pinned", reasoningEffort,
+      }],
+    }));
+    await act(async () => publish(null));
+    await render();
+    const select = async (control: string, label: string) => {
+      const testId = `drawer-agent-${control}-select-octo`;
+      await act(async () => container.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!.click());
+      const menu = document.querySelector(`[data-testid="${testId}-menu"]`)!;
+      if (control === "reasoning") {
+        expect(menu.textContent).toContain("Stop");
+        expect(menu.textContent).toContain("50 model requests");
+        expect(menu.textContent).toContain("Provider charges");
+      }
+      const item = [...menu.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(row => row.textContent === label);
+      await act(async () => item!.click());
+    };
+    await select("reasoning", "Persistent");
+    expect(saveAgent).toHaveBeenLastCalledWith("agent-1", { reasoningEffort: "persistent" });
+    await act(async () => publish("persistent"));
+    await select("model", "Default");
+    expect(saveAgent).toHaveBeenLastCalledWith("agent-1", { model: null, reasoningEffort: null });
   });
 
   it("pinned credentials speak; default ones stay silent", async () => {

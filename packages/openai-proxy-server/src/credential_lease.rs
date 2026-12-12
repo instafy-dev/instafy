@@ -11,6 +11,9 @@ use crate::auth::Credentials;
 #[derive(Clone)]
 pub struct LeasedCredentials {
     pub credentials: Credentials,
+    /// An OpenAI credential identified in the controller lease. Other providers
+    /// can use the same Credentials variant and do not qualify for Persistent.
+    pub(crate) openai_credential_id: Option<uuid::Uuid>,
     /// The only model the controller lets these credentials serve (the
     /// managed lane, where the operator pays). `None` keeps the requested
     /// model, as for user credentials, static proxy credentials without
@@ -23,6 +26,7 @@ impl LeasedCredentials {
     pub fn unpinned(credentials: Credentials) -> Self {
         Self {
             credentials,
+            openai_credential_id: None,
             pinned_model: None,
         }
     }

@@ -42,13 +42,20 @@ import {
   resolveCredentialLabel,
 } from "../../../utils/credentialFormatting";
 import { checkCredentialLabel, savableCredentialLabel } from "../../../utils/credentialLabelRules";
+import { PERSISTENT_MODEL_ID } from "../../../ai/modelDefaults";
 import {
   AI_PROVIDER_OPTIONS,
+  isPersonalOpenAiCredential,
   modelOptionsForProvider,
   normalizeAiModelId,
   normalizeAiProviderId,
   type AiProviderId,
 } from "../../../utils/aiProviderModels";
+import {
+  normalizeReasoningEffort,
+  reasoningOptions,
+  type AiReasoningEffort,
+} from "../../../utils/aiReasoning";
 import {
   CredentialsConnectModal,
   type CredentialsConnectApiKeyProvider,
@@ -439,6 +446,8 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   /** What that engine's own fields set since it was chosen or the editor opened, or null for nothing. */
   const [agentEngineFields, setAgentEngineFields] = useState<TurnEngineAgentAiRequestFields | null>(null);
   const [agentModelDraft, setAgentModelDraft] = useState<string | null>(null);
+  // undefined preserves the saved choice. null explicitly returns to Default.
+  const [agentReasoningDraft, setAgentReasoningDraft] = useState<AiReasoningEffort | null>();
   /** The Backups list as the editor changed it, or null while it shows what the agent saved. */
   const [agentBackupsDraft, setAgentBackupsDraft] = useState<readonly AgentBackupAi[] | null>(null);
   const [agentCredentialDirty, setAgentCredentialDirty] = useState(false);
@@ -914,6 +923,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     setAgentEngineDraft(null);
     setAgentEngineFields(null);
     setAgentModelDraft(null);
+    setAgentReasoningDraft(undefined);
     setAgentBackupsDraft(null);
     setAgentCredentialDirty(false);
     setAgentModelDirty(false);
@@ -976,10 +986,14 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         : `${managedAi.dailyPromptLimit} prompts available each day.`
       : "Uses your shared team balance.";
 
+  const editingAgent = agents.find(agent => agent.id === agentProfileModal?.agentId);
+  const savedReasoning = normalizeReasoningEffort(editingAgent?.reasoningEffort);
+  const chosenReasoning = agentReasoningDraft === undefined ? savedReasoning : agentReasoningDraft;
   const openCreateBotModal = useCallback((credentialId: string | null) => {
     const credential = credentialId ? credentialsById.get(credentialId) ?? null : null;
     const provider = credential ? resolveCredentialProviderId(credential) : "openai";
     setAgentProfileModal({ mode: "create" });
+    setAgentReasoningDraft(undefined);
     setAgentAvatarFileDraft(null);
     uploadedAgentPicture.current = null;
     setAgentHandleDraft("");
@@ -1000,6 +1014,9 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
 
   const handleAgentCredentialChange = useCallback(
     (credentialId: string) => {
+      if (credentialId !== agentCredentialDraft && chosenReasoning === "persistent") {
+        setAgentReasoningDraft(null);
+      }
       setAgentCredentialDraft(credentialId);
       setAgentCredentialDirty(true);
       const credential = credentialsById.get(credentialId) ?? null;
@@ -1007,7 +1024,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
       if (provider !== agentProviderDraft) setAgentModelDirty(true);
       setAgentProviderDraft(provider);
       setAgentModelDraft((prev) => {
-        const options = modelOptionsForProvider(provider);
+        const options = modelOptionsForProvider(provider, isPersonalOpenAiCredential(credential));
         const fallback = options[0]?.id ?? null;
         const normalizedPrev = normalizeAiModelId(provider, prev);
         if (!normalizedPrev) {
@@ -1021,13 +1038,14 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
           : fallback;
       });
     },
-    [agentProviderDraft, credentialsById]
+    [agentCredentialDraft, agentProviderDraft, chosenReasoning, credentialsById]
   );
 
   const openEditBotModal = useCallback((agent: ControllerAgentProfile) => {
     setAgentCredentialDirty(false);
     setAgentModelDirty(false);
     setAgentProfileModal({ mode: "edit", agentId: agent.id });
+    setAgentReasoningDraft(undefined);
     setAgentAvatarFileDraft(null);
     uploadedAgentPicture.current = null;
     setAgentHandleDraft(`@${agent.handle}`);
@@ -1046,7 +1064,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     setAgentEngineFields(null);
     setAgentBackupsDraft(null);
     setAgentModelDraft(() => {
-      const options = modelOptionsForProvider(provider);
+      const options = modelOptionsForProvider(provider, Boolean(agent.credentialId) && isPersonalOpenAiCredential(credential));
       const fallback = options[0]?.id ?? null;
       const current = normalizeAiModelId(provider, agent.model);
       if (!current) {
@@ -1060,6 +1078,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     setAgentCredentialDirty(false);
     setAgentModelDirty(false);
     setAgentProfileModal({ mode: "octo", agentId: agent.id });
+    setAgentReasoningDraft(undefined);
     setAgentAvatarFileDraft(null);
     uploadedAgentPicture.current = null;
     setAgentHandleDraft("@octo");
@@ -1078,7 +1097,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     setAgentEngineFields(null);
     setAgentBackupsDraft(null);
     setAgentModelDraft(() => {
-      const options = modelOptionsForProvider(provider);
+      const options = modelOptionsForProvider(provider, Boolean(agent.credentialId) && isPersonalOpenAiCredential(credential));
       const fallback = options[0]?.id ?? null;
       const current = normalizeAiModelId(provider, agent.model);
       if (!current) {
@@ -1115,6 +1134,34 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     onOpenAgentProfile?.();
     clearPendingAgentProfileTarget();
   }, [agentProfileModal, botAgents, octoAgent, onOpenAgentProfile, openEditBotModal, openOctoProfileModal]);
+
+  // Resolve the primary sign-in as it will be saved. A default connection
+  // displayed in the picker and an agent's backups never count as a pin.
+  const savedAgentEngineId = agentAiEngineOf(editingAgent?.provider)?.id ?? null;
+  const agentOwnAi = useMemo(() => agentProfileModal
+    ? resolveAgentOwnAi({
+        mode: agentProfileModal.mode,
+        engine: turnEngineContributionOf(agentEngineDraft),
+        agent: editingAgent ?? null,
+        engineFields: agentEngineFields,
+        engineChanged: agentEngineDraft !== savedAgentEngineId,
+        credentialDraft: agentCredentialDraft,
+        credentialDirty: agentCredentialDirty,
+        hasConnections: codexCredentials.length > 0,
+      })
+    : null, [
+      agentProfileModal, agentEngineDraft, editingAgent, agentEngineFields, savedAgentEngineId,
+      agentCredentialDraft, agentCredentialDirty, codexCredentials.length,
+    ]);
+  const pinnedCredential = agentOwnAi?.signIn && "credentialId" in agentOwnAi.signIn
+    ? credentialsById.get(agentOwnAi.signIn.credentialId)
+    : null;
+  const personalOpenAi = !agentEngineDraft && agentProviderDraft === "openai" && isPersonalOpenAiCredential(pinnedCredential);
+  const inheritedOpenAi = !agentOwnAi && agentCredentialDraft && isPersonalOpenAiCredential(credentialsById.get(agentCredentialDraft));
+  const pinnedModel = agentProfileModal?.mode === "create" || agentModelDirty ? agentModelDraft : editingAgent?.model ?? null;
+  const agentReasoningOptions = reasoningOptions(personalOpenAi, pinnedModel);
+  const agentReasoning = agentReasoningOptions.find(option => option.id === chosenReasoning)?.id ?? null;
+  const agentReasoningChanged = agentReasoningDraft !== undefined && agentReasoning !== savedReasoning;
 
   const handleSaveAgentProfile = useCallback(async () => {
     if (!agentProfileModal) {
@@ -1179,19 +1226,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         };
         // Its backups after its first AI (docs/Local-Engine-Turns.md 11.20),
         // the whole list in order; none for Instafy AI or the default.
-        const backupAis = backupsToSave(
-          agentBackupsDraft ?? NO_BACKUPS,
-          resolveAgentOwnAi({
-            mode: "create",
-            engine: turnEngineContributionOf(engineId),
-            agent: null,
-            engineFields: agentEngineFields,
-            engineChanged: false,
-            credentialDraft: credentialId,
-            credentialDirty: agentCredentialDirty,
-            hasConnections: codexCredentials.length > 0,
-          }),
-        );
+        const backupAis = backupsToSave(agentBackupsDraft ?? NO_BACKUPS, agentOwnAi);
         const backups = backupAis.length > 0 ? { backupAis } : {};
         const result = await createMyAgent(
           engineId
@@ -1201,6 +1236,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
                 credentialId: credentialId || null,
                 ...(!credentialId ? { provider: agentProviderDraft } : {}),
                 model: agentModelDraft,
+                ...(agentReasoning ? { reasoningEffort: agentReasoning } : {}),
                 ...backups,
               },
         );
@@ -1285,19 +1321,9 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     // only when they changed: none of the agent's own first AI, and nothing
     // for Instafy AI or the default, which the controller clears itself.
     const savedBackups = existingAgent?.backupAis ?? NO_BACKUPS;
-    const agentOwnAiAfterSave = resolveAgentOwnAi({
-      mode: agentProfileModal.mode,
-      engine: turnEngineContributionOf(agentEngineDraft),
-      agent: existingAgent,
-      engineFields: agentEngineFields,
-      engineChanged,
-      credentialDraft: credentialId,
-      credentialDirty: agentCredentialDirty,
-      hasConnections,
-    });
-    const backupAis = backupsToSave(agentBackupsDraft ?? savedBackups, agentOwnAiAfterSave);
+    const backupAis = backupsToSave(agentBackupsDraft ?? savedBackups, agentOwnAi);
     const backupsPatch =
-      agentOwnAiAfterSave && !sameBackupList(backupAis, savedBackups) ? { backupAis } : {};
+      agentOwnAi && !sameBackupList(backupAis, savedBackups) ? { backupAis } : {};
 
     agentSaveLock.current = true;
     setAgentActionPendingId(agentId);
@@ -1322,6 +1348,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         description: trimmedDescription.length > 0 ? trimmedDescription : null,
         bio: trimmedBio || null,
         ...aiPatch,
+        ...(agentReasoningChanged ? { reasoningEffort: agentReasoning } : {}),
         ...backupsPatch,
       });
       if (!mounted.current) return;
@@ -1360,6 +1387,9 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     agentHandleDraft,
     agentModelDraft,
     agentModelDirty,
+    agentReasoning,
+    agentReasoningChanged,
+    agentOwnAi,
     agentNameDraft,
     agentProfileModal,
     closeAgentProfileModal,
@@ -1402,10 +1432,8 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     [agentActionPendingId, agentProfileModal, closeAgentProfileModal, loadCredentials, notifyAiConfigChanged, showStatus]
   );
 
-  const editingAgent = agents.find(agent => agent.id === agentProfileModal?.agentId);
   const editingAgentFace = editingAgent ? savedAgentHatchling(editingAgent) : null;
   // The engine the agent being edited uses as its AI now, and the one chosen.
-  const savedAgentEngineId = agentAiEngineOf(editingAgent?.provider)?.id ?? null;
   const chosenAgentAiEngine = agentEngineDraft
     ? AGENT_AI_ENGINES.find((engine) => engine.id === agentEngineDraft) ?? null
     : null;
@@ -1413,18 +1441,6 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   // after a save is one of the person's own sign-ins, and never that one.
   const savedAgentBackups =
     agentProfileModal?.mode === "create" ? NO_BACKUPS : editingAgent?.backupAis ?? NO_BACKUPS;
-  const agentOwnAi = agentProfileModal
-    ? resolveAgentOwnAi({
-        mode: agentProfileModal.mode,
-        engine: turnEngineContributionOf(agentEngineDraft),
-        agent: editingAgent ?? null,
-        engineFields: agentEngineFields,
-        engineChanged: agentEngineDraft !== savedAgentEngineId,
-        credentialDraft: agentCredentialDraft,
-        credentialDirty: agentCredentialDirty,
-        hasConnections: codexCredentials.length > 0,
-      })
-    : null;
   const shownAgentBackups = backupsToSave(agentBackupsDraft ?? savedAgentBackups, agentOwnAi);
   const agentBackupsChanged = agentOwnAi !== null && !sameBackupList(shownAgentBackups, savedAgentBackups);
   const agentProfileDirty = agentProfileModal?.mode === "create" || Boolean(agentAvatarFileDraft) ||
@@ -1435,12 +1451,12 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     agentDescriptionDraft.trim() !== (editingAgent?.description ?? "") ||
     (agentProfileModal?.mode === "edit" && normalizeAgentHandle(agentHandleDraft) !== editingAgent?.handle) ||
     agentCredentialDirty || agentModelDirty || agentEngineDraft !== savedAgentEngineId || agentEngineFields !== null ||
-    agentBackupsChanged;
+    agentReasoningChanged || agentBackupsChanged;
 
   const agentEditorDirty = agentProfileModal?.mode === "create"
     ? Boolean(agentNameDraft || agentHandleDraft || agentAvatarUrlDraft || agentAvatarFileDraft ||
         agentBioDraft || agentDescriptionDraft || agentCredentialDirty || agentModelDirty || agentEngineDraft ||
-        agentEngineFields || shownAgentBackups.length > 0) ||
+        agentReasoningChanged || agentEngineFields || shownAgentBackups.length > 0) ||
       agentFaceDraft !== defaultBotFace
     : agentProfileDirty;
   const dismissAgentProfileModal = useStudioEditorDismissal({
@@ -1515,9 +1531,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     return selected ? [selected, ...list] : list;
   }, [agentCredentialDraft, agentProviderDraft, codexCredentials, credentialsByProvider]);
 
-  const agentModelOptions = useMemo(() => {
-    return modelOptionsForProvider(agentProviderDraft);
-  }, [agentProviderDraft]);
+  const agentModelOptions = modelOptionsForProvider(agentProviderDraft, personalOpenAi);
 
   const handleAgentProviderChange = useCallback(
     (provider: AiProviderId) => {
@@ -1538,13 +1552,13 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         if (!normalizedPrev) {
           return normalizedPrev;
         }
-        const allowed = modelOptionsForProvider(provider).some(
+        const allowed = modelOptionsForProvider(provider, personalOpenAi).some(
           (option) => option.id === normalizedPrev,
         );
         return allowed ? normalizedPrev : null;
       });
     },
-    [agentProviderDraft, credentialsByProvider]
+    [agentProviderDraft, credentialsByProvider, personalOpenAi]
   );
 
   // The turn engines the open space's runtime status says the editor may
@@ -1622,6 +1636,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     (agentAiEngineChoices.length > 0 && !hasAgentAiConnections ? INSTAFY_AI_CHOICE : agentProviderDraft);
   const handleAgentAiChange = useCallback(
     (choice: string) => {
+      if (choice !== agentAiChoice) setAgentReasoningDraft(null);
       // Another AI starts without the fields an engine set.
       if (choice !== agentEngineDraft) {
         setAgentEngineFields(null);
@@ -1638,7 +1653,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         setAgentBackupsDraft(NO_BACKUPS);
       }
     },
-    [agentEngineDraft, handleAgentProviderChange],
+    [agentAiChoice, agentEngineDraft, handleAgentProviderChange],
   );
 
   // The engines whose sign-ins Backups offers, those the editor offers as an
@@ -1703,6 +1718,9 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         // A turn engine as the agent's AI takes no connection, model or
         // effort: it runs on the person's own defaults (11.3).
         credentials={chosenAgentAiEngine ? [] : agentCredentialOptions}
+        credentialHint={inheritedOpenAi
+          ? `This agent follows your default connection. Select a credential to pin it and make ${PERSISTENT_MODEL_ID} available.`
+          : undefined}
         onCredentialChange={handleAgentCredentialChange}
         onConnectCredential={handleConnectCredentialFromModal}
         providerId={agentAiChoice}
@@ -1739,7 +1757,15 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
               : `Uses ${managedAi?.label?.trim() || "Instafy AI"} by default. ${managedAiUnavailable ?? "It is currently unavailable."}`
             : "No AI connection yet. You can save this profile now and connect AI before chatting."
           : undefined}
-        onModelChange={(modelId) => { setAgentModelDraft(modelId); setAgentModelDirty(true); }}
+        onModelChange={(modelId) => {
+          if (modelId !== pinnedModel && chosenReasoning === "persistent") setAgentReasoningDraft(null);
+          setAgentModelDraft(modelId);
+          setAgentModelDirty(true);
+        }}
+        reasoningEffort={agentReasoning}
+        reasoningOptions={!creatingWithoutConnection && !chosenAgentAiEngine && agentProviderDraft === "openai"
+          ? agentReasoningOptions : []}
+        onReasoningChange={setAgentReasoningDraft}
         handle={agentHandleDraft}
         onHandleChange={setAgentHandleDraft}
         handleDisabled={agentProfileModalMode === "octo"}

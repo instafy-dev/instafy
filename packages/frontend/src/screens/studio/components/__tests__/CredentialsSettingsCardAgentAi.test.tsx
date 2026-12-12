@@ -247,6 +247,19 @@ describe("Claude Code as an agent's AI in Your AI", () => {
     expect(mocks.updateAgent.mock.lastCall?.[1]).not.toHaveProperty("credentialId");
   });
 
+  it("drops Persistent on switching to a local engine", async () => {
+    mocks.listAgents.mockResolvedValue({ success: true, agents: [
+      agent({ credentialId: CONNECTION.id, model: "gpt-6.3-astra", reasoningEffort: "persistent" }),
+    ] });
+    await renderAgents();
+    await open("bots-edit-agent-1");
+    expect(mocks.agentProfileProps?.reasoningEffort).toBe("persistent");
+    await choose("claude-code");
+    expect(mocks.agentProfileProps?.reasoningOptions).toEqual([]);
+    await save();
+    expect(mocks.updateAgent.mock.lastCall?.[1]).toMatchObject({ provider: "claude-code", reasoningEffort: null });
+  });
+
   it("goes back to a connection by sending that connection, even the one the pickers show", async () => {
     mocks.listAgents.mockResolvedValue({ success: true, agents: [OCTO, agent({ provider: "claude-code" })] });
     await renderAgents();

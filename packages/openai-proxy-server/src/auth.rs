@@ -10,6 +10,7 @@ use crate::login_renewal::{
     RenewalReason, StaticLoginRenewalFailure, refusal_code, transport_failure,
 };
 
+pub(crate) const DEFAULT_OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/responses";
 const REFRESH_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 pub const REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR: &str = "CODEX_REFRESH_TOKEN_URL_OVERRIDE";
 pub const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
@@ -55,10 +56,9 @@ impl Credentials {
                 endpoint: Some(endpoint),
                 ..
             } => endpoint.as_str(),
-            Self::ApiKey { .. } => override_endpoint(
-                "CODEX_OPENAI_ENDPOINT",
-                "https://api.openai.com/v1/responses",
-            ),
+            Self::ApiKey { .. } => {
+                override_endpoint("CODEX_OPENAI_ENDPOINT", DEFAULT_OPENAI_ENDPOINT)
+            }
             Self::GeminiCodeAssist {
                 endpoint: Some(endpoint),
                 ..

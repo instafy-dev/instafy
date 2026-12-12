@@ -1761,8 +1761,8 @@ impl RuntimeAgent {
 
         // A local-engine turn takes no project secrets (2.5): its `claude` gets an environment
         // of its own, from the launch snapshot (3.4).
-        let runtime_settings = if parallel_scoped || local_engine {
-            AgentRuntimeSettings::default()
+        let (runtime_settings, persistent_job) = if parallel_scoped || local_engine {
+            (AgentRuntimeSettings::default(), None)
         } else {
             let fetched = {
                 let _step = crate::turn_phases::span(job.id, crate::turn_phases::Phase::Secrets);
@@ -1772,7 +1772,14 @@ impl RuntimeAgent {
             if fetched.as_ref().is_err_and(is_lease_lost) {
                 lease_lost_signal.cancel();
             }
-            install_fetched_job_secrets(&secret_env_keys, fetched, job.id)
+            let persistent_job = fetched
+                .as_ref()
+                .is_ok_and(|secrets| persistent_authorized(&job, secrets))
+                .then_some(job.id);
+            (
+                install_fetched_job_secrets(&secret_env_keys, fetched, job.id),
+                persistent_job,
+            )
         };
         // A job whose lease the first heartbeat or the secrets request found gone, or that the
         // heartbeat lost since, ends here: before its folder is refreshed, its thread restored or
@@ -1903,6 +1910,7 @@ impl RuntimeAgent {
                     } else {
                         crate::job_runtime_settings::scope(
                             runtime_settings,
+                            persistent_job,
                             Box::pin(executor.run_apply_with_progress(
                                 client.clone(),
                                 registration,
@@ -2515,8 +2523,39 @@ fn repoll_at_once(
 /// given.
 const SECRET_INVENTORY_ENV_KEY: &str = "INSTAFY_PROJECT_SECRET_INVENTORY";
 
+/// A project secret can share a name with a controller setting in the legacy env map.
+/// Require a complete inventory and take the opt-in from this response only, never from
+/// the process environment or a credentials refresh.
+fn persistent_authorized(job: &LeaseJob, secrets: &JobSecrets) -> bool {
+    let setting = |name| secrets.env.get(name).map(String::as_str);
+    job.intent.as_deref() == Some("feature")
+        && job.credential_id.is_some()
+        && job.run_id.is_some()
+        && job.engine.is_none()
+        && job.grants.is_empty()
+        && secrets.inventory_complete
+        && setting(crate::job_model::PERSISTENT_ALLOWED) == Some("1")
+        && setting("CODEX_AGENT_REASONING_EFFORT") == Some("persistent")
+        && setting(crate::job_model::MODEL_ENV_KEY) == Some(crate::job_model::PERSISTENT_MODEL)
+        && !secrets.inventory.iter().any(|secret| {
+            [
+                crate::job_model::PERSISTENT_ALLOWED,
+                "CODEX_AGENT_REASONING_EFFORT",
+                crate::job_model::MODEL_ENV_KEY,
+            ]
+            .iter()
+            .any(|key| secret.name.eq_ignore_ascii_case(key))
+        })
+}
+
 pub(crate) fn resolved_job_environment(secrets: &JobSecrets) -> HashMap<String, String> {
     let mut resolved_env = secrets.env.clone();
+    // Neither the grant nor this special effort belongs to a worker or tool environment.
+    resolved_env.retain(|name, value| {
+        !name.eq_ignore_ascii_case(crate::job_model::PERSISTENT_ALLOWED)
+            && !(name.eq_ignore_ascii_case("CODEX_AGENT_REASONING_EFFORT")
+                && value.trim().eq_ignore_ascii_case("persistent"))
+    });
     crate::research_budget::ResearchBudgetAccess::scrub(&mut resolved_env);
     apply_canonical_secret_aliases(&mut resolved_env, &secrets.inventory);
     if let Some(serialized_inventory) = serialize_secret_inventory(&secrets.inventory) {
@@ -2713,7 +2752,7 @@ fn serialize_secret_inventory(inventory: &[AgentSecretInventoryItem]) -> Option<
     let mut payload: Vec<serde_json::Value> = Vec::new();
     for item in inventory {
         let name = item.name.trim();
-        if name.is_empty() {
+        if name.is_empty() || name.eq_ignore_ascii_case(crate::job_model::PERSISTENT_ALLOWED) {
             continue;
         }
         let description = item

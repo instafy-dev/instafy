@@ -10,6 +10,7 @@ pub(crate) const INTERNAL_CREDENTIAL_ENV_KEYS: &[&str] = &[
     "ORIGIN_INTERNAL_TOKEN",
     "ORIGIN_ACCESS_TOKEN",
     // Other runtime, origin, and interactive launcher credentials.
+    crate::job_model::PERSISTENT_ALLOWED,
     "ORIGIN_TOKEN",
     "WORKSPACE_ACCESS_TOKEN",
     "WORKSPACE_INTERNAL_TOKEN",

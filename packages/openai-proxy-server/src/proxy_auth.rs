@@ -5,6 +5,10 @@ use axum::http::{HeaderMap, header};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use serde::{Deserialize, Serialize};
 
+/// Older proxies accept only "proxy". A separate audience makes them reject
+/// Persistent jobs before sending any unmetered helper or main requests.
+pub(crate) const PERSISTENT_AUDIENCE: &str = "proxy-persistent";
+
 #[derive(Clone)]
 pub struct ProxyTokenValidator {
     decoding_key: DecodingKey,
@@ -44,6 +48,12 @@ pub struct ProxyClaims {
     pub exp: Option<i64>,
 }
 
+impl ProxyClaims {
+    pub(crate) fn is_persistent(&self) -> bool {
+        self._aud.as_deref() == Some(PERSISTENT_AUDIENCE)
+    }
+}
+
 impl ProxyTokenValidator {
     pub fn from_env(require: bool) -> Option<Self> {
         let secret = read_env("PROXY_SIGNING_SECRET").or_else(|| {
@@ -65,7 +75,7 @@ impl ProxyTokenValidator {
 
     fn from_secret(secret: &str) -> Self {
         let mut validation = Validation::new(Algorithm::HS256);
-        validation.set_audience(&["proxy"]);
+        validation.set_audience(&["proxy", PERSISTENT_AUDIENCE]);
 
         Self {
             decoding_key: DecodingKey::from_secret(secret.as_bytes()),
@@ -91,6 +101,9 @@ impl ProxyTokenValidator {
             .map_err(|error| anyhow!("invalid proxy token: {error}"))?
             .claims;
 
+        if claims.is_persistent() && claims._iss.as_deref() != Some("runtime-controller") {
+            return Err(anyhow!("invalid Persistent proxy token issuer"));
+        }
         if claims.project_id.trim().is_empty() {
             return Err(anyhow!("proxy token missing project_id claim"));
         }
@@ -148,6 +161,34 @@ mod tests {
     }
 
     #[test]
+    fn persistent_tokens_require_the_controller_and_are_rejected_by_older_proxies() {
+        let validator = ProxyTokenValidator::from_secret(SECRET);
+        let mut previous = ProxyTokenValidator::from_secret(SECRET);
+        previous.validation.set_audience(&["proxy"]);
+        let mut token = controller_claims();
+        token["aud"] = json!("proxy-persistent");
+        let headers = bearer(&token);
+        assert!(validator.authenticate(&headers).unwrap().is_persistent());
+        assert!(previous.authenticate(&headers).is_err());
+        for issuer in [Value::Null, json!("other")] {
+            token["iss"] = issuer;
+            assert!(validator.authenticate(&bearer(&token)).is_err());
+        }
+
+        // A flag in an ordinary grant cannot opt a job into Persistent.
+        let mut ordinary = controller_claims();
+        ordinary["persistent"] = json!(true);
+        assert!(
+            !validator
+                .authenticate(&bearer(&ordinary))
+                .unwrap()
+                .is_persistent()
+        );
+        ordinary["aud"] = json!("other");
+        assert!(validator.authenticate(&bearer(&ordinary)).is_err());
+    }
+
+    #[test]
     fn proxy_claims_accept_job_binding_and_legacy_tokens() {
         let validator = ProxyTokenValidator::from_secret(SECRET);
 
@@ -164,6 +205,7 @@ mod tests {
         );
         assert_eq!(claims.lease_attempt, Some(2));
         assert!(claims.native_web_search);
+        assert!(!claims.is_persistent());
         assert_eq!(
             claims.run_id.as_deref(),
             Some("33333333-3333-4333-8333-333333333333")
@@ -176,6 +218,7 @@ mod tests {
         assert_eq!(claims.job_id, None);
         assert_eq!(claims.lease_attempt, None);
         assert!(!claims.native_web_search);
+        assert!(!claims.is_persistent());
         assert_eq!(
             claims.run_id.as_deref(),
             Some("33333333-3333-4333-8333-333333333333")

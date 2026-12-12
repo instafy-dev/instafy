@@ -2615,3 +2615,6 @@ async fn a_backup_login_is_passed_over_while_the_switch_does_not_cover_its_owner
     )
     .await
 }
+
+#[path = "tests_persistent.rs"]
+mod persistent;
