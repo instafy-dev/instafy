@@ -4,8 +4,9 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import {
+  databasesElsewhere,
   readLocalSupabaseStatusEnv,
-  resolveLocalSupabaseDbUrl,
+  resolveLocalOnlyDbUrl,
 } from "./lib/localSupabaseEnv.mjs";
 import {
   SKIP_MIGRATIONS_ENV,
@@ -28,7 +29,26 @@ function run(command, args, options = {}) {
 }
 
 function resolveExplicitDatabaseUrl() {
-  return resolveLocalSupabaseDbUrl({ env: process.env });
+  const elsewhere = databasesElsewhere(process.env);
+  if (elsewhere.length > 0 && !process.env.TEST_DATABASE_URL) {
+    console.warn(
+      `[test-controller] Not used, because it names a database that is not known to be on this computer: ${elsewhere.join(", ")}. The tests write to their database and delete from it. To run them on that one, put its address in TEST_DATABASE_URL.`
+    );
+  }
+  return resolveLocalOnlyDbUrl({ env: process.env });
+}
+
+/** Where the tests run, without the address's user and password. */
+function describeDatabase(dbUrl) {
+  try {
+    const { host, pathname, search, hash } = new URL(dbUrl);
+    // An "@" after the host means a "/", "?" or "#" in the password ended the host early, and
+    // the rest of the password is in what follows.
+    if (!`${pathname}${search}${hash}`.includes("@")) return `${host}${pathname}`;
+  } catch {
+    // Not an address this can read.
+  }
+  return "the one TEST_DATABASE_URL names";
 }
 
 function ensureSupabaseEnv() {
@@ -74,14 +94,14 @@ function main() {
 
   const explicitDbUrl = resolveExplicitDatabaseUrl();
   const statusEnv = explicitDbUrl ? null : ensureSupabaseEnv();
-  const dbUrl = explicitDbUrl || resolveLocalSupabaseDbUrl({ env: process.env, statusEnv });
+  const dbUrl = explicitDbUrl || resolveLocalOnlyDbUrl({ env: process.env, statusEnv });
   if (!dbUrl) {
     throw new Error(
       "[test-controller] Unable to resolve a database URL. Export TEST_DATABASE_URL explicitly or run 'pnpm supabase:up' first."
     );
   }
 
-  console.log(`[test-controller] Using TEST_DATABASE_URL=${dbUrl}`);
+  console.log(`[test-controller] Database: ${describeDatabase(dbUrl)}`);
   const cargoArgs = [
     "test",
     "--manifest-path",

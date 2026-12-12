@@ -99,13 +99,13 @@ const cameraPrompt =
   (reverseDesktopProviderFlow ? '@octo take a photo' : '@octo capture a front selfie');
 const secondCameraPrompt = process.env.TRI_CLIENT_SECOND_PROMPT?.trim() || cameraPrompt;
 const automationTempDir = createAutomationRunTempDir('tri-client-local-camera-smoke', {});
+// The smoke signs its user up and resets its password, so it takes the local stack's address and
+// key, never those of a hosted project whose settings the shell has loaded.
 const localSupabaseUrl =
   process.env.TRI_CLIENT_SUPABASE_URL?.trim() ||
-  pickEnvValue(process.env, 'SUPABASE_PROJECT_URL', 'VITE_SUPABASE_URL', 'SUPABASE_URL') ||
   pickEnvValue(dockerEnvLocal, 'SUPABASE_PROJECT_URL', 'SUPABASE_URL') ||
   'http://127.0.0.1:54321';
 const localSupabaseServiceRoleKey =
-  pickEnvValue(process.env, 'SUPABASE_SERVICE_ROLE_KEY', 'SERVICE_ROLE_KEY') ||
   pickEnvValue(dockerEnvLocal, 'SUPABASE_SERVICE_ROLE_KEY', 'SERVICE_ROLE_KEY');
 
 function resolveLocalReversePort(urlValue) {

@@ -3,7 +3,9 @@
 import { spawnSync } from "node:child_process";
 import {
   readLocalSupabaseStatusEnv,
+  resolveLocalOnlyDbUrl,
   resolveLocalSupabaseDbUrl,
+  withoutPostgresVariables,
 } from "./lib/localSupabaseEnv.mjs";
 
 function run(command, args, options = {}) {
@@ -25,8 +27,8 @@ function escapeSqlLiteral(value) {
   return value.replace(/'/g, "''");
 }
 
-function resolveDbUrl() {
-  const dbUrl = resolveLocalSupabaseDbUrl({
+function resolveDbUrl(resolve) {
+  const dbUrl = resolve({
     env: process.env,
     statusEnv: readLocalSupabaseStatusEnv({ required: true }),
   });
@@ -36,9 +38,9 @@ function resolveDbUrl() {
   return dbUrl;
 }
 
-function runSql(dbUrl, sql) {
+function runSql(dbUrl, sql, env = process.env) {
   if (commandExists("psql")) {
-    run("psql", ["-d", dbUrl, "-v", "ON_ERROR_STOP=1", "-c", sql]);
+    run("psql", ["-d", dbUrl, "-v", "ON_ERROR_STOP=1", "-c", sql], { env });
     return;
   }
 
@@ -123,13 +125,16 @@ async function main() {
     return;
   }
 
-  const dbUrl = resolveDbUrl();
   if (command === "default") {
-    runSql(dbUrl, buildDefaultProviderSql());
+    // Providers of a local stack, which replace the ones a database has: only in the database its
+    // controller uses (DATABASE_URL or the stack's own), and never in a hosted one.
+    const { DATABASE_URL } = process.env;
+    const dbUrl = resolveDbUrl(({ statusEnv }) => resolveLocalOnlyDbUrl({ env: { DATABASE_URL }, statusEnv }));
+    runSql(dbUrl, buildDefaultProviderSql(), withoutPostgresVariables());
     return;
   }
   if (command === "hetzner") {
-    runSql(dbUrl, buildHetznerProviderSql());
+    runSql(resolveDbUrl(resolveLocalSupabaseDbUrl), buildHetznerProviderSql());
     return;
   }
 

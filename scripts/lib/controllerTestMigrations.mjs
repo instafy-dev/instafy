@@ -7,9 +7,9 @@
  * old schema. That surfaces as dozens of unrelated "column does not exist"
  * failures. Applying the pending migrations first removes the whole class.
  *
- * Only the local stack is ever touched. An explicit TEST_DATABASE_URL or
- * DATABASE_URL may point at CI or at somebody else's database, so it is used
- * exactly as given.
+ * Only the local stack is ever touched. An explicit TEST_DATABASE_URL may point
+ * at CI or at somebody else's database, so it is used exactly as given. So is a
+ * DATABASE_URL on this computer; one on another computer is left alone.
  */
 export const SKIP_MIGRATIONS_ENV = "INSTAFY_TEST_CONTROLLER_SKIP_MIGRATIONS";
 

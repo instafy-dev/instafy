@@ -1,6 +1,11 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import {
+  isDatabaseOnThisComputer,
+  resolveLocalOnlyDbUrl,
+  withoutPostgresVariables,
+} from "../../../../../scripts/lib/localSupabaseEnv.mjs";
 
 /**
  * What the Playwright suite may clean up on a local stack it shares with a developer's own
@@ -153,15 +158,6 @@ export function runtimeComposeNames(env: PlaywrightEnvironment): {
   };
 }
 
-function isLocalDbUrl(dbUrl: string): boolean {
-  try {
-    const host = new URL(dbUrl).hostname.trim().toLowerCase();
-    return host === "127.0.0.1" || host === "localhost" || host === "::1";
-  } catch {
-    return false;
-  }
-}
-
 /**
  * The repo's local Supabase database container, for running psql inside it when the host has no
  * psql: SUPABASE_DB_CONTAINER when set, else `supabase_db_<project_id>` from the repo's Supabase
@@ -209,30 +205,39 @@ function readSupabaseConfig(cwd: string): string | null {
   }
 }
 
+type LocalDbOptions = {
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  psqlBin: string | null;
+  /** What `supabase status` reports, for a stack on another port than the default one. */
+  statusEnv?: Record<string, string> | null;
+};
+
 /**
  * Run `sql` against the local stack's database (host psql, else psql in the repo's local Supabase
- * container, see `localSupabaseDbContainer`) and return its unaligned output. Throws when it cannot
- * run; never targets a database that is not on this machine.
+ * container, see `localSupabaseDbContainer`) and return its unaligned output. An address in `env`
+ * counts only when it is on this computer (see `resolveLocalOnlyDbUrl`). Throws when it cannot run;
+ * never targets a database that is not known to be on this computer.
  */
-export function queryLocalDb(
-  sql: string,
-  options: { dbUrl: string; cwd: string; env: NodeJS.ProcessEnv; psqlBin: string | null },
-): string {
-  if (!isLocalDbUrl(options.dbUrl)) {
-    throw new Error("refusing to clean up a database that is not on this machine");
+export function queryLocalDb(sql: string, options: LocalDbOptions): string {
+  const dbUrl =
+    resolveLocalOnlyDbUrl({ env: options.env, statusEnv: options.statusEnv }) ||
+    "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
+  if (!isDatabaseOnThisComputer(dbUrl)) {
+    throw new Error("refusing to clean up a database that is not known to be on this computer");
   }
   const psqlArgs = ["-At", "-v", "ON_ERROR_STOP=1", "-c", sql];
   const spawnOptions = {
     cwd: options.cwd,
-    env: options.env,
+    env: withoutPostgresVariables(options.env),
     encoding: "utf8" as const,
     stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"],
   };
   let result;
   if (options.psqlBin) {
-    result = spawnSync(options.psqlBin, ["-d", options.dbUrl, ...psqlArgs], spawnOptions);
+    result = spawnSync(options.psqlBin, ["-d", dbUrl, ...psqlArgs], spawnOptions);
   } else {
-    const container = localSupabaseDbContainer(options.dbUrl, readSupabaseConfig(options.cwd), options.env);
+    const container = localSupabaseDbContainer(dbUrl, readSupabaseConfig(options.cwd), options.env);
     if (!container) {
       throw new Error(
         "no psql on the PATH, and the database is not the repo's local Supabase (set SUPABASE_DB_CONTAINER)",
@@ -275,11 +280,6 @@ export function findPsql(env: NodeJS.ProcessEnv): string | null {
 }
 
 /** The projects owned by the suite's own users, read from the local stack's database. */
-export function readPlaywrightOwnedProjectIds(options: {
-  dbUrl: string;
-  cwd: string;
-  env: NodeJS.ProcessEnv;
-  psqlBin: string | null;
-}): string[] {
+export function readPlaywrightOwnedProjectIds(options: LocalDbOptions): string[] {
   return parseProjectIds(queryLocalDb(ownedProjectIdsSql(options.env), options));
 }

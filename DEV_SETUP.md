@@ -65,7 +65,7 @@ the shared writers refuse unsafe destinations before writing.
 
 Need to run the Rust controller (or the tunnel-enabled Playwright suite) locally? Use this loop:
 
-1. Run `pnpm test:controller` to exercise the controller harness single-threaded. The wrapper auto-resolves `TEST_DATABASE_URL` from the local Supabase stack, starts Supabase for you when needed, and applies any pending migrations to an already-running stack first so the suite never runs against a stale schema. An explicit `TEST_DATABASE_URL` is used as given and never migrated; set `INSTAFY_TEST_CONTROLLER_SKIP_MIGRATIONS=1` to test the local stack exactly as it is, or run `pnpm supabase:migrate` on its own.
+1. Run `pnpm test:controller` to exercise the controller harness single-threaded. The wrapper auto-resolves `TEST_DATABASE_URL` from the local Supabase stack, starts Supabase for you when needed, and applies any pending migrations to an already-running stack first so the suite never runs against a stale schema. An explicit `TEST_DATABASE_URL` is used as given and never migrated; a `DATABASE_URL` in the shell counts only when it is on this computer, since the tests write to their database and delete from it; set `INSTAFY_TEST_CONTROLLER_SKIP_MIGRATIONS=1` to test the local stack exactly as it is, or run `pnpm supabase:migrate` on its own.
 2. (Optional) Export the self-hosted tunnel broker env vars (`TUNNEL_BROKER_BASE_URL`, `TUNNEL_BROKER_TOKEN`, etc.) if you are running tunnel grant/desktop-origin tests.
 3. When you are finished, `pnpm supabase:down` tears the containers down if you no longer need the local database.
    Supabase images come from ECR Public by default. If its anonymous pull limit gets in the way, `SUPABASE_IMAGE_MIRROR=ghcr pnpm supabase:up` pulls the same pinned digests from the project's GHCR mirror first, as CI does (see [Supabase CI image mirror](docs/Testing.md#supabase-ci-image-mirror)).
@@ -222,9 +222,9 @@ Instafy Studio now always targets a real Supabase instance (hosted or local). Co
 3. Start the app with `pnpm dev` — the Studio will talk to the hosted project.
 4. Run Playwright against the hosted stack:
    ```bash
-   pnpm test:e2e
+   PLAYWRIGHT_ALLOW_HOSTED_SUPABASE=1 pnpm test:e2e
    ```
-   The helper expects `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` to be present in the environment when it runs.
+   The helper expects `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` to be present in the environment when it runs. Its setup signs the suite's users up, so without `PLAYWRIGHT_ALLOW_HOSTED_SUPABASE=1` it refuses a Supabase that is not on this computer.
 
 ### 4.2 Self-hosted Supabase (Docker)
 

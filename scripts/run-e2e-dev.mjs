@@ -49,6 +49,7 @@ import { buildBeforeLaunch, resolveRustBinaryLaunch } from "./lib/prebuiltRustBi
 import { ensureLocalAuthorPseudonymKeys } from "./lib/localAuthorPseudonymKeys.mjs";
 import { ensureLocalUserTokenSecret } from "./lib/localUserTokenSecret.mjs";
 import { ensureLocalSecret } from "./lib/localSecret.mjs";
+import { requireLocalDatabase } from "./lib/localSupabaseEnv.mjs";
 import {
   controllerHoldsHookSecret,
   controllerReuseDecision,
@@ -811,29 +812,6 @@ async function ensureSupabase() {
   ensureTmpDir();
   fs.writeFileSync(supabaseFlag, String(Date.now()));
   return { running: true, started: true };
-}
-function configureSupabaseSecrets(supabaseEnv = {}) {
-  const supabaseToken =
-    process.env.SUPABASE_ACCESS_TOKEN || process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseToken) {
-    console.log(
-      "[runtime-dev] Skipping Supabase secrets set (no SUPABASE_ACCESS_TOKEN; local defaults will be used)",
-    );
-    return;
-  }
-  const serviceRoleKey =
-    supabaseEnv.SERVICE_ROLE_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
-  const secrets = ["AGENT_LOGIN_KEY=dev-agent-key"];
-  if (serviceRoleKey) secrets.push(`JWT_SECRET=${serviceRoleKey}`);
-  for (const entry of secrets) {
-    const key = entry.split("=", 1)[0];
-    try {
-      console.log(`[runtime-dev] Setting Supabase secret ${key}...`);
-      runSupabase(["secrets", "set", entry]);
-    } catch (error) {
-      console.warn(`[runtime-dev] Unable to set ${key}: ${error.message}`);
-    }
-  }
 }
 function ensureEdgeEnvSupabase(projectUrl) {
   if (!projectUrl) {
@@ -3492,9 +3470,6 @@ async function buildRuntimeContext(options = {}) {
     }
   }
 
-  if (shouldEnsureSupabase) {
-    configureSupabaseSecrets(supabaseEnv);
-  }
   const supabaseProjectUrl =
     process.env.SUPABASE_PROJECT_URL ||
     process.env.SUPABASE_URL ||
@@ -3554,6 +3529,8 @@ async function buildRuntimeContext(options = {}) {
 
   ensureComposeEnv(supabaseEnv);
   reportComposeEnv();
+  // Once more: the line above took what the shell leaves unset from docker/.env.local.
+  requireLocalDatabase();
 
   const runtimeRepoHost = process.env.RUNTIME_REPO_HOST ?? sandboxDir;
   const runtimeCodexHome = runtimeCodexVolume(runtimeRepoHost);
@@ -4148,6 +4125,7 @@ async function runtimeComposeStatus() {
 
 // ───────────────────────── up / down / status / test ─────────────────────────
 async function up() {
+  requireLocalDatabase();
   // Before anything starts: the provider hands its environment to docker
   // compose, which gives each space's proxy these secrets.
   ensureDevProxySecrets(process.env);
@@ -4391,6 +4369,7 @@ async function main(argv = []) {
       await testCmd(args);
       break;
     case "controller:start": {
+      requireLocalDatabase();
       if ((process.env.GIT_CANONICAL || "").trim() === "") {
         process.env.GIT_CANONICAL = "1";
         console.log(

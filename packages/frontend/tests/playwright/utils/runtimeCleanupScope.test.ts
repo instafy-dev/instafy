@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   DISPOSABLE_TEST_USER_EMAIL_PATTERNS,
@@ -9,6 +12,7 @@ import {
   ownedRuntimeNetworkIds,
   ownedRuntimeRowsCleanupSql,
   parseProjectIds,
+  queryLocalDb,
   runtimeCleanupDisabled,
   runtimeComposeNames,
 } from "./runtimeCleanupScope.js";
@@ -137,5 +141,26 @@ describe("Playwright runtime cleanup scope", () => {
     expect(
       localSupabaseDbContainer("postgresql://127.0.0.1:55432/postgres", config, { SUPABASE_DB_CONTAINER: " other_db " }),
     ).toBe("other_db");
+  });
+
+  it("asks a database on this computer only, whatever the shell's addresses and PG variables say", () => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-cleanup-psql-"));
+    try {
+      // Answers with the address it was given and the PG variables it sees.
+      const psqlBin = path.join(bin, "psql");
+      fs.writeFileSync(psqlBin, '#!/bin/sh\necho "$2"\nenv | grep "^PG" || true\n', { mode: 0o755 });
+      const ask = (env: NodeJS.ProcessEnv, statusEnv?: Record<string, string>) =>
+        queryLocalDb("select 1", { cwd: bin, env: { PATH: process.env.PATH, ...env }, psqlBin, statusEnv }).trim();
+      const hosted = "postgresql://postgres:hosted-password@db.example.com:5432/postgres";
+      const shell = { DATABASE_URL: hosted, PGHOSTADDR: "203.0.113.7", PGSERVICE: "hosted" };
+      expect(ask(shell)).toBe("postgresql://postgres:postgres@127.0.0.1:54322/postgres");
+      const status = "postgresql://postgres:postgres@127.0.0.1:55432/postgres";
+      expect(ask(shell, { DB_URL: status })).toBe(status);
+      const own = "postgresql://postgres@127.0.0.1:55433/own";
+      expect(ask({ DATABASE_URL: own })).toBe(own);
+      expect(() => ask({ TEST_DATABASE_URL: hosted })).toThrow("not known to be on this computer");
+    } finally {
+      fs.rmSync(bin, { recursive: true, force: true });
+    }
   });
 });
