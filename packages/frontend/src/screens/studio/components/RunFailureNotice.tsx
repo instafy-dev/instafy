@@ -33,7 +33,9 @@ import {
   viewerSignInsScopeFor,
 } from "../../../conversations/aiSignIns";
 import { useOptionalRuntimeState } from "../../../runtime/RuntimeStateProvider";
+import type { ControllerAgentProfile } from "../../../sdk/instafy";
 import type { ChatMessage } from "../types";
+import { extractAgentIdentityFromMetadata } from "./chatAssistantIdentity";
 import { TurnActivityLine } from "./TurnActivityLine";
 import type { ScheduledRunFailureAutoRetry } from "./useRunFailureAutoRetry";
 
@@ -76,6 +78,11 @@ export type RunFailureRetryContextValue = {
    * failures whose cause is a missing credential (kind === "needs_ai").
    */
   onConnectAi?: () => void;
+  /** The current viewer's profiles. Opening one edits nothing until they save. */
+  loginEditor?: {
+    agentsById: ReadonlyMap<string, Pick<ControllerAgentProfile, "handle" | "provider" | "credentialId">>;
+    open: (handle: string, agentId: string) => void;
+  };
   /**
    * Whose turn a message belongs to (its failure, or its reply), as far as the
    * chat can tell; null when it cannot. A failed turn-engine turn's card words
@@ -87,6 +94,21 @@ export type RunFailureRetryContextValue = {
 };
 
 const RunFailureRetryContext = createContext<RunFailureRetryContextValue | null>(null);
+
+// Never infer a profile from a handle, or send a backup failure to an
+// unrelated primary provider's editor.
+function failedAgentLoginEditor(
+  editor: RunFailureRetryContextValue["loginEditor"],
+  message: ChatMessage,
+  engineId: string,
+) {
+  const failed = extractAgentIdentityFromMetadata(message.metadata);
+  if (!editor || !failed?.id) return null;
+  const { id } = failed;
+  const current = editor.agentsById.get(id);
+  if (!current || current.handle !== failed.handle || current.credentialId || current.provider !== engineId) return null;
+  return () => editor.open(current.handle, id);
+}
 
 export function RunFailureRetryProvider({
   value,
@@ -347,12 +369,13 @@ export function RunFailureMessageBody({
   const nextSignInStamp = presentation.nextSignIn ?? null;
   const turnOwner = retryContext?.turnEngineOwnerOf?.(message) ?? null;
   const sender = turnOwner?.isViewer === true;
+  const loginIssue = sender && presentation.turnEngine?.loginUnavailable ? presentation.turnEngine : null;
   // A turn that stopped at its sign-in's plan's limit, while the agent's next
   // turns use another of its owner's sign-ins (docs/Local-Engine-Turns.md
   // 11.20): its owner reads which, by their own names for them, and may send
   // it again, since a resend goes there. Nobody else reads either name.
   const signIns = useViewerSignIns(
-    nextSignInStamp && sender
+    loginIssue ? "all" : nextSignInStamp && sender
       ? viewerSignInsScopeFor([nextSignInStamp.stopped, nextSignInStamp.next], { count: false })
       : "off",
   );
@@ -417,6 +440,11 @@ export function RunFailureMessageBody({
   const missingInput = startNewMessage ? retryContext?.retryInputOf?.(message) : null;
   const showRetry = showManualControls && (retryPending || (!superseded && !withdrawn));
   const showRetried = showManualControls && superseded && !retryPending;
+  const editLogin = loginIssue && !superseded && !retryPending && !withdrawn
+    ? failedAgentLoginEditor(retryContext?.loginEditor, message, loginIssue.engineId) : null;
+  // The profile's login picker only appears once the owner has a choice.
+  const hasAlternative = (signIns?.engines.find(({ engine }) => engine.id === loginIssue?.engineId)?.signIns?.length ?? 0) > 1;
+  const loginAction = editLogin && (hasAlternative ? editLogin : onConnectAi);
 
   const retryButtonRef = useRef<HTMLButtonElement | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -562,6 +590,18 @@ export function RunFailureMessageBody({
             </p>
           ) : null}
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {loginAction ? (
+              <Button
+                type="button"
+                variant="text"
+                size="sm"
+                tone="accent"
+                data-testid="run-failure-choose-login"
+                onPress={loginAction}
+              >
+                {hasAlternative ? "Choose another login" : "Manage logins"}
+              </Button>
+            ) : null}
             {needsAi && onConnectAi ? (
               <Button
                 variant="primary"

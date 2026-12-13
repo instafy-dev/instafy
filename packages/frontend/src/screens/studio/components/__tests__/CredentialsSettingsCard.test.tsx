@@ -516,6 +516,14 @@ describe("CredentialsSettingsCard", () => {
     expect(container.querySelector('[data-testid="credentials-list-codex"]')).toBeNull();
   });
 
+  it.each(["agent-1", "replacement"])("binds a failure’s edit link to the original agent when @helper is now %s", async (id) => {
+    mocks.listAgents.mockResolvedValue({ success: true, agents: [{ ...inheritedAgent, id }] });
+    setPendingAgentProfileTarget("helper", "agent-1");
+    await act(async () => { root.render(<AiPanel />); await flush(); });
+    expect(mocks.agentProfileProps?.isOpen).toBe(id === "agent-1");
+    expect(mocks.updateAgent).not.toHaveBeenCalled();
+  });
+
   it("keeps picture changes local until Save and discards them on Cancel", async () => {
     await renderAgent(); await openAgent();
     expect(mocks.agentProfileProps?.dirty).toBe(false);

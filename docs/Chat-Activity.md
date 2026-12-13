@@ -32,6 +32,9 @@ owner's session. Dispatch checks again when the message is sent. The receipt sho
    connection. You can also add a separate account and name its agent.
 2. **Draft review** opens an editable request with the saved revision. It lists up to
    twelve confirmed paths. For larger changes it asks for the whole revision.
+   When the save includes both Git revisions, the draft includes
+   `instafy git diff BASE HEAD` so the reviewer can inspect that exact change
+   from the space folder. Older saves can have only the revision to review.
    The reviewer gets the original reply only if you
    add it to the message. Check the draft before sending it to the chat. Instafy hides
    this shortcut for partial saves. Resolve conflicts in the file card first.
@@ -49,6 +52,14 @@ The controller gives a review a read-only workspace scope and prevents publishin
 its edits. Local tools can still affect files on the machine. A manual retry keeps
 the reviewer and any requirement for a different provider. If the original inputs are
 missing, start from the saved edit and reattach them.
+
+If the reviewer’s login fails, the sender can use **Choose another login** to open
+that agent in **Your AI**, or **Manage logins** to add one. Save the choice and retry
+the original message. Instafy never switches accounts automatically for this failure.
+
+A saved edit can still need testing. When the runtime reports a blocked test command,
+look for the note below the files and run the relevant tests locally. “Changes saved”
+only confirms the save. It says nothing about whether the tests passed.
 
 Keep the instructions for a sequence at the start of the message, beginning with a handle.
 In `@north fix, then @east and @west check`, both reviewers need North to succeed.

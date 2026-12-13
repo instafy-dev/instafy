@@ -65,11 +65,13 @@ describe("which Claude Code login an agent uses", () => {
   async function renderChoice(
     editing: ControllerAgentProfile | null,
     fields: TurnEngineAgentAiRequestFields | null = null,
+    focusSignIn = false,
   ) {
     await act(async () => {
       root.render(
         <ClaudeCodeAgentAiLogin
           agent={editing}
+          focusSignIn={focusSignIn}
           fields={fields}
           onFieldsChange={onFieldsChange}
           disabled={false}
@@ -92,6 +94,7 @@ describe("which Claude Code login an agent uses", () => {
 
   it("lists the person's logins by name, the oldest marked as the first, under a Login label", async () => {
     await renderChoice(agent(null));
+    expect(document.activeElement).not.toBe(trigger());
     expect(container.textContent).toContain("Login");
     // An agent that names no login runs on the first one.
     expect(trigger()?.textContent).toContain("Personal (first login)");
@@ -100,6 +103,14 @@ describe("which Claude Code login an agent uses", () => {
     expect(bannedWordIn(container.textContent ?? "")).toBeNull();
     // The list is asked for each time the editor opens: a login added elsewhere shows.
     expect(loader).toHaveBeenCalledTimes(1);
+  });
+
+  it("focuses the login picker from a failed turn without opening it or changing the profile", async () => {
+    await renderChoice(agent(null), null, true);
+    // React Aria defers autofocus while the editor is opening.
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger()));
+    expect(options()).toEqual([]);
+    expect(onFieldsChange).not.toHaveBeenCalled();
   });
 
   it("sets the login chosen, and null for the first one", async () => {

@@ -111,6 +111,7 @@ export type { FrontendTurnEnginePresentation, TurnEngineFailureInput, TurnEngine
 /** A failed turn-engine turn, as its card words it. */
 export type TurnEngineRunFailure = {
   engineId: string;
+  loginUnavailable?: boolean;
   /** The sentence of the person whose turn it was, given the status entry of the runtime that ran it. */
   authorText: (runtime: ControllerRuntimeStatusEntry | null) => string;
   /** What everyone else reads. */
@@ -502,6 +503,7 @@ function turnEngineFailurePresentation(
     rawText,
     turnEngine: {
       engineId,
+      ...(presentation.isLoginUnavailable?.(metadata) ? { loginUnavailable: true } : {}),
       authorText,
       teammateText: (ownerName) => presentation.describeTeammateTurnFailure(ownerName),
     },

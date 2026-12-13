@@ -780,6 +780,30 @@ impl<'a> Matcher<'a> {
         Some(found)
     }
 
+    /// Only skip literal loader options. A `--test` after the script name or as
+    /// the argument to another option does not invoke Node's test runner.
+    fn node_test(mut args: &[Word]) -> bool {
+        while let Some(flag) = args.first().and_then(Word::exact) {
+            match flag {
+                "--test" => return true,
+                "--import" | "--loader" | "--require" | "-r"
+                    if args.get(1).and_then(Word::exact).is_some() =>
+                {
+                    args = &args[2..]
+                }
+                _ if matches!(
+                    flag.split_once('='),
+                    Some(("--import" | "--loader" | "--require", _))
+                ) =>
+                {
+                    args = &args[1..]
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
     fn generic_label(words: &[Word]) -> Option<Found> {
         let program = basename(words.first()?.exact()?);
         // A package manager's subcommand, past options that take a value.
@@ -817,10 +841,14 @@ impl<'a> Matcher<'a> {
                         .and_then(Word::exact)
                         .filter(|_| matches!(sub, "run" | "run-script"))
                 };
+                // Other test:* scripts can just build fixtures or clean up.
+                let suite =
+                    |name: &str| matches!(name, "test:unit" | "test:integration" | "test:e2e");
                 match sub {
                     "install" | "i" | "add" => &INSTALL,
                     "ci" if program == "npm" => &INSTALL,
                     "test" => &TESTS,
+                    name if program != "npm" && suite(name) => &TESTS,
                     "vitest" if program == "pnpm" => &TESTS,
                     "exec" if program == "pnpm" => match words.get(index + 1).and_then(Word::exact)
                     {
@@ -830,6 +858,7 @@ impl<'a> Matcher<'a> {
                     "build" if program != "npm" => &BUILD,
                     "run" | "run-script" => match script() {
                         Some("test") => &TESTS,
+                        Some(name) if suite(name) => &TESTS,
                         Some("build") => &BUILD,
                         _ => return None,
                     },
@@ -842,6 +871,7 @@ impl<'a> Matcher<'a> {
                 _ => return None,
             },
             "pytest" | "vitest" => &TESTS,
+            "node" if Self::node_test(&words[1..]) => &TESTS,
             "python" | "python3" => match (words.get(1)?.exact()?, words.get(2)?.exact()?) {
                 ("-m", "pytest") => &TESTS,
                 _ => return None,
@@ -856,6 +886,28 @@ impl<'a> Matcher<'a> {
             },
             _ => return None,
         };
+        // A request to identify the runner, collect tests, or build them without
+        // running them is not a test attempt, even under a package manager.
+        if label.key == TESTS.key
+            && (words.iter().filter_map(Word::exact).any(|arg| {
+                matches!(
+                    arg,
+                    "--no-run"
+                        | "--list"
+                        | "--collect-only"
+                        | "--collectonly"
+                        | "--co"
+                        | "--version"
+                        | "-V"
+                        | "--dry-run"
+                )
+            }) || words.windows(2).any(|pair| {
+                pair[0].exact().map(basename) == Some("vitest")
+                    && matches!(pair[1].exact(), Some("list" | "-v"))
+            }))
+        {
+            return None;
+        }
         Some(Found::builtin(label, Some(1)))
     }
 
@@ -1537,6 +1589,16 @@ fn label_command_with(
     command: &str,
 ) -> Option<JsonValue> {
     scan_command_with(packs, argv, command).activity()
+}
+
+/// Whether denying the whole Bash call blocked a recognized test command. Check before
+/// labels are condensed: even `node --test | tail` requests tests, though the exit status
+/// of that pipeline would not tell us how they went.
+pub(crate) fn includes_test_command(command: &str) -> bool {
+    scan_command_with(installed_pack_activities(), None, command)
+        .found
+        .iter()
+        .any(|label| label.key == TESTS.key)
 }
 
 /// The `activity` of a command, from its argv (`command_argv`), else its command line.
@@ -2383,6 +2445,39 @@ mod tests {
     }
 
     #[test]
+    fn test_commands_are_distinct_from_test_names_and_descriptions() {
+        assert!(includes_test_command(
+            "cd lib && node --test src/*.js 2>&1 | tail -10"
+        ));
+        assert!(includes_test_command("bash -lc 'npm test'"));
+        assert!(includes_test_command("node --import=tsx --test"));
+        assert!(includes_test_command("pnpm test:unit"));
+        assert!(includes_test_command("pytest -v"));
+        for script in [
+            "node check.js --test",
+            "node -p '--test'",
+            "node --require --test",
+            "node --test-reporter spec",
+            "node --test --help",
+            "echo 'node --test | tail'",
+            "cat math.test.js",
+            "node() { echo hi; }; node --test",
+            "test -e file",
+            "npm run test:setup",
+            "cargo test --no-run",
+            "cargo test -- --list",
+            "pytest --collect-only",
+            "python -m pytest --co",
+            "vitest list",
+            "pnpm exec vitest list",
+            "vitest --version",
+            "npx vitest -v",
+        ] {
+            assert!(!includes_test_command(script), "{script}");
+        }
+    }
+
+    #[test]
     fn common_tools_have_built_in_labels() {
         for (script, key) in [
             ("pnpm install", "builtin/install"),
@@ -2395,6 +2490,7 @@ mod tests {
             ("pytest -q", "builtin/test"),
             ("python3 -m pytest", "builtin/test"),
             ("npx vitest run", "builtin/test"),
+            ("node --test math.test.js", "builtin/test"),
             ("pnpm build", "builtin/build"),
             ("npm run build", "builtin/build"),
             ("cargo build --release", "builtin/build"),

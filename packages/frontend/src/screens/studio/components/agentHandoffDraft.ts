@@ -1,9 +1,9 @@
 import type { ChatMessage } from "../types";
-import { extractUnsavedPathsFromMetadata } from "../../../conversations/conversationMessageUtils";
+import { extractUnsavedPathsFromMetadata, isChatSaveRevision } from "../../../conversations/conversationMessageUtils";
 import { readPromptAgentReview } from "../../../conversations/agentReview";
 import { agentSteps } from "../../../conversations/agentHandoff";
 import { extractAgentIdentityFromMetadata, extractRunIdFromMetadata } from "./chatAssistantIdentity";
-import { getMessageType, isHiddenByPresentation } from "./chatMessageMetadata";
+import { extractMessageDetails, getMessageType, isHiddenByPresentation } from "./chatMessageMetadata";
 import { extractAgentJobId } from "./chatMessagePresentation";
 import { threadMessagesOf } from "./chatLaterChanges";
 
@@ -59,7 +59,7 @@ function ownReply(message: ChatMessage, profiles: Profiles) {
   return source?.id && profiles.get(source.id)?.handle === source.handle ? source : null;
 }
 
-function savedFiles(changes: ChatMessage[]) {
+export function readTurnSave(changes: ChatMessage[]) {
   // A file event shows work in progress. Only the final publish can say
   // which of those files made it to the shared version.
   const retry = changes.findLast((row) => row.savedAfterRetry);
@@ -76,15 +76,21 @@ function savedFiles(changes: ChatMessage[]) {
     }
     for (const { path } of extractUnsavedPathsFromMetadata(row.metadata)) excluded.add(path);
     const artifacts = row.metadata?.artifacts;
-    if ((row.unsavedReason && !retry) || row.metadata?.kind === "claude_code_save_not_saved" ||
+    const kind = extractMessageDetails(row.metadata)?.kind ?? row.metadata?.kind;
+    if ((row.unsavedReason && !retry) || kind === "claude_code_save_not_saved" || kind === "claude_code_changes_not_saved" ||
         (Array.isArray(artifacts) && artifacts.some((item) => item?.metadata?.fileConflict === true))) partial = true;
   }
   const confirmed = saved?.savedPaths ?? receipt?.files?.map((file) => file.workspacePath || file.path) ?? [];
   const paths = [...new Set(confirmed)].filter((path) => visible.has(path) && !excluded.has(path) &&
     path.length <= 256 && !/[\p{C}\p{Zl}\p{Zp}`]/u.test(path));
   partial ||= excluded.size > 0 || paths.length < visible.size;
-  const revision = saved?.source === "git" && /^[a-f\d]{7,64}$/i.test(saved.head) && paths.length ? saved.head : null;
-  return { paths, revision, partial, savedLater: !!retry };
+  const revision = saved?.source === "git" && paths.length && typeof saved.head === "string" &&
+    /^[a-f\d]{7,64}$/i.test(saved.head) && !/^0+$/.test(saved.head) ? saved.head : null;
+  // Older saves can name a version without a usable base. Only offer a
+  // command for two complete Git IDs from this same confirmed save.
+  const baseRevision = revision && !partial && typeof saved?.base === "string" &&
+    isChatSaveRevision(saved.base, revision) && !/^0+$/.test(saved.base) ? saved.base : null;
+  return { paths, revision, ...(baseRevision ? { baseRevision } : {}), partial, savedLater: !!retry };
 }
 
 function feedbackRecipient(messages: readonly ChatMessage[], reply: ChatMessage, profiles: Profiles, viewer?: string | null) {
@@ -112,7 +118,7 @@ export function latestHandoff(messages: readonly ChatMessage[], ownIds: Profiles
     const changes = runId ? messages.filter((row) =>
       row.role === "assistant" && extractRunIdFromMetadata(row.metadata) === runId && !isHiddenByPresentation(row),
     ) : [message];
-    const saved = savedFiles(changes);
+    const saved = readTurnSave(changes);
     const context = saved.revision ? `${saved.paths.slice(0, 12).join(", ")}${saved.paths.length > 12 ? " and more" : ""} at ${saved.revision.slice(0, 12)}` : "";
     const note = saved.partial ? "Some changes were not saved." : saved.savedLater ? "Saved later, possibly with newer edits." : "";
     const text = message.content.trimEnd();
@@ -151,5 +157,11 @@ export function reviewRequest(handle: string, handoff: AgentHandoff) {
   }
   const files = handoff.paths.length > 12 ? `all ${handoff.paths.length} changed files`
     : handoff.paths.map((path) => "`" + path + "`").join(", ");
-  return `@${handle} Review ${files} at ${handoff.revision?.slice(0, 12)}. Report bugs and missing tests. Don’t edit files.`;
+  const { baseRevision, revision } = handoff;
+  let target = revision ? ` at ${revision.slice(0, 12)}` : "";
+  if (baseRevision && revision) {
+    const length = baseRevision.slice(0, 12).toLowerCase() === revision.slice(0, 12).toLowerCase() ? revision.length : 12;
+    target = ` using \`instafy git diff ${baseRevision.slice(0, length)} ${revision.slice(0, length)}\``;
+  }
+  return `@${handle} Review ${files}${target}. Report bugs and missing tests. Don’t edit files.`;
 }

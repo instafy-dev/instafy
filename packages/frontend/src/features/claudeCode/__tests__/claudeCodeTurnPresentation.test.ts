@@ -89,7 +89,7 @@ const EXPECTED: Record<ClaudeCodeFailureCode, string> = {
   plan_limit:
     "Your Claude plan's usage limit was reached, so this turn stopped. Send your message again after it resets.",
   subscription_unusable:
-    "Claude Code can't use your Claude subscription, usually because a payment is past due. Pay or renew at claude.ai/settings/billing, or give this agent another Claude Code login in Your AI, then send your message again.",
+    "Claude Code couldn’t use this login. Check this agent’s login in Your AI, then retry your original message.",
   binary_missing:
     "Instafy Desktop can't find Claude Code on the computer running this space. Set it up again in Your AI, then send your message again.",
   // The runtime gives this one code for the copy and for a login-shell
@@ -218,7 +218,7 @@ describe("Claude Code turn wording", () => {
     expect(sentence(`resets 1${"0".repeat(60)}`)).toBe(EXPECTED.plan_limit);
   });
 
-  it("names the login whose subscription Claude Code can't use, once the person has more than one", () => {
+  it("names a refused login without assuming why it failed, once the person has more than one", () => {
     const unusable = (loginId: string | null) =>
       failure("subscription_unusable", {
         metadata: {
@@ -235,7 +235,7 @@ describe("Claude Code turn wording", () => {
       { id: PERSONAL, label: "Personal", createdAt: "" },
     ];
     expect(describeClaudeCodeTurnFailure(unusable(PERSONAL), two)).toBe(
-      "Claude Code (Personal) can't use its Claude subscription, usually because a payment is past due. Pay or renew at claude.ai/settings/billing, or give this agent another Claude Code login in Your AI, then send your message again.",
+      "Claude Code couldn’t use the “Personal” login. Check this agent’s login in Your AI, then retry your original message.",
     );
     // One login, none listed yet, a stamp that names none, or a login that isn't theirs: no name.
     expect(describeClaudeCodeTurnFailure(unusable(PERSONAL), [two[1]!])).toBe(EXPECTED.subscription_unusable);

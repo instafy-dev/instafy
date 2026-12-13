@@ -181,6 +181,39 @@ describe("a turn's notes under its reply", () => {
     [...container.querySelectorAll('[data-testid="turn-reply-note"]')].map((note) => note.textContent);
   const line = () => container.querySelector<HTMLButtonElement>('[data-testid="turn-activity-line"]');
 
+  it("pairs a blocked test command only with a complete save from this attempt", async () => {
+    const text = "Test command blocked. Run tests locally.";
+    const note = replyNote("denied", text, base, { kind: "claude_code_permission_denials", testsBlocked: true });
+    const file = {
+      path: "clock.js", workspacePath: "clock.js", label: "clock.js", changeType: "changed" as const, lineRanges: [],
+    };
+    const commitRange = { source: "git" as const, base: "a".repeat(40), head: "b".repeat(40) };
+    const saved = { ...reply(base + 1), files: [file], commitRange };
+    await render([note, saved]);
+    expect(notes()).toEqual([`Changes saved. ${text}`]);
+    expect(note.content).toBe(text);
+
+    const uncertain: ChatMessage[] = [
+      reply(base + 1),
+      { ...saved, commitRange: { ...commitRange, source: "apply" } },
+      { ...saved, commitRange: { ...commitRange, head: commitRange.base } },
+      { ...saved, metadata: { ...saved.metadata, jobId: RUNTIME_ID } },
+      { ...saved, unsavedReason: "save_failed" },
+      { ...saved, files: [file, {
+        ...file, path: "b", workspacePath: "b", notSaved: { reason: "excluded", keptSavedVersion: false },
+      }] },
+      { ...saved, metadata: { ...saved.metadata, artifacts: [{ metadata: { fileConflict: true } }] } },
+    ];
+    for (const result of uncertain) {
+      await render([note, result]);
+      expect(notes()).toEqual([text]);
+    }
+    await render([note, replyNote("local", NOT_SAVED, base, { kind: "claude_code_changes_not_saved" }), saved]);
+    expect(notes()).toEqual([text, NOT_SAVED]);
+    await render([replyNote("denied", DENIALS, base, { kind: "claude_code_permission_denials" }), saved]);
+    expect(notes()).toEqual([DENIALS]);
+  });
+
   it("are read by the generic placement hint, and stay out of the chat's flat list", () => {
     const note = replyNote("note", NOT_SAVED, base, { kind: "claude_code_changes_not_saved", reason: "save_failed" });
     expect(isTurnReplyNote(note)).toBe(true);

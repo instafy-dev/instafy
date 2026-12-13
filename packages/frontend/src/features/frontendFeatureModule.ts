@@ -147,6 +147,8 @@ export interface FrontendTurnEnginePresentation {
   describeTurnFailure(failure: TurnEngineFailureInput): string;
   /** A plan limit needs time or a backup sign-in before the agent can run again. */
   isPlanLimit?(metadata: Record<string, unknown>): boolean;
+  /** The owner can choose a different login for this agent before retrying. */
+  isLoginUnavailable?(metadata: Record<string, unknown>): boolean;
   /** What everyone else reads for a failed turn; `ownerName` is null when the chat does not know it. */
   describeTeammateTurnFailure(ownerName: string | null): string;
   /**
@@ -251,6 +253,8 @@ export function turnEngineAgentAiRequestFields(
 export interface FrontendTurnEngineAgentAiFieldsProps {
   /** The agent being edited, as the agents list returned it; null while a new one is made. */
   agent: ControllerAgentProfile | null;
+  /** The owner opened the editor from a failed turn to choose a sign-in. */
+  focusSignIn?: boolean;
   /** What the fields set since the editor opened (or since the engine was chosen), or null for nothing yet. */
   fields: TurnEngineAgentAiRequestFields | null;
   /** Sets what saving sends; setting anything makes the editor's draft one to save. */
