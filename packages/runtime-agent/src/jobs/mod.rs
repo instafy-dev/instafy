@@ -32847,6 +32847,12 @@ pub(crate) mod tests {
         learn::ensure_project_memory_scaffold(tmp.path());
         let content = read_workspace_file_utf8(tmp.path(), COLLABORATION_SKILL_PATH).unwrap();
         let section = extract_markdown_h2_section(&content, "Routing preflight").unwrap();
+        // A turn omits preflight *after* reading the first file budget. If that cuts
+        // this section short, less room returns to the skills loaded after it.
+        assert!(
+            content.find(&section).unwrap() + section.len() <= PROJECT_MEMORY_MAX_FILE_BYTES,
+            "keep the full collaboration preflight inside the memory snapshot's file budget"
+        );
         let ordinary = section
             .split("### Pending worker replies")
             .next()

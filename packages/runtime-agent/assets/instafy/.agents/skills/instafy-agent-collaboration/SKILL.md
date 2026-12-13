@@ -53,18 +53,16 @@ Write-scope rules for top-level agents:
 
 ## Runtime placement
 
-If you received a task with placement requirements, `instafy agents capacity --json` reports your own verified `currentPlacement`. Use that field to confirm your assignment. Idle counts alone cannot establish where your task is running.
+Ordinary turns need no flags. Check `instafy agents capacity --json` for independent work that needs extra compute or a specific runtime. Verify your own assignment via `currentPlacement`. Idle counts and recent limits are snapshots. Unknown limits cannot meet a minimum. Team slots are separate.
 
-Choose placement per task. Ordinary turns need no flags. Check `instafy agents capacity --json` when independent work would benefit from another runtime or has a hard compute floor. Counts are a snapshot. Profiles show recently reported limits. Unknown limits cannot satisfy a minimum. Team slots are a separate policy limit.
-
-- For one independent task in a linked thread, use e.g. `instafy chat --conversation <threadId> "@agent Run the test suite" --runtime separate --min-memory-mib 4096 --no-wait --json`. Set only requirements the task needs. Use `--min-cpu-cores N` for a CPU floor. Floors alone select an idle runtime.
-- `--runtime separate` requires a different idle runtime in the same hosting class. Runtimes can share files and physical hardware. If the task requires a disposable environment, private filesystem or dedicated hardware, stop and explain what is missing. Never infer isolation from a different agent or runtime.
-- Use `--runtime current --no-wait` for a peer that needs runtime-local files or processes. Release your turn so it can start. Reference the thread and verify the result there. A queued send proves acceptance only.
-- These requests use the chosen agent's existing access and runtime settings. They cannot start a personal Claude Code turn. On refusal or an unsupported CLI or controller, explain what was unavailable and how to retry. Never drop a required constraint, switch accounts or send the same task again automatically.
+- For an independent task in a linked thread, use e.g. `instafy chat --conversation <threadId> "@agent Run tests" --runtime separate --min-memory-mib 4096 --no-wait --json`. Set only required flags. CPU floor is `--min-cpu-cores N`. Floors alone select an idle runtime.
+- `--runtime separate` requires another idle runtime in the same hosting class. Hardware and files may be shared. Stop if private filesystems, disposable environments or dedicated hardware are required but unverified.
+- For runtime-local files or processes use `--runtime current --no-wait`, then release your turn. Verify results in the thread. Queued means accepted only.
+- Agent access and runtime settings apply. Placement requests cannot start personal Claude Code turns. On refusal or unsupported CLI or controller, explain what failed and how to retry. Never weaken requirements, switch accounts or resend automatically.
 
 ## Observing concurrency
 
-Do not assume that mentioning multiple top-level agents means same-runtime parallel execution. If only one runtime is available, expect batched but possibly serialized progress for read-only work and queued/serial progress for write-capable work. Use controller `leaseMetrics` (`queuedAt`, `leasedAt`, `queueWaitMs`, `leasedByRuntimeId`, `agentHandle`) plus wall-clock timing when you need to evaluate whether work actually ran in parallel. For write-heavy work, split the writable file/module scope explicitly before sending peer messages.
+Read-only batches can still run serially. Split writable scope before sending. Verify parallelism with timing and controller `leaseMetrics` (`queuedAt`, `leasedAt`, `queueWaitMs`, `leasedByRuntimeId`, `agentHandle`).
 
 ## Advisory locks
 
@@ -79,7 +77,7 @@ Do not assume that mentioning multiple top-level agents means same-runtime paral
 
 Match requirements to runtime execution capabilities; this classifier's lack of tools says nothing about the parent. Facts do not grant permissions.
 
-- `direct`: normal parent work, native helper fanout in batches, or linked chats including peers with required placement. For generic helper subtasks requiring commands, tests or live observations, use this route when scoped workers are tool-free. The parent checks actual native tool availability and limits; never assume a helper count or drop execution requirements.
+- `direct`: normal parent work, native helper fanout in batches, or ordinary linked conversations. For generic helper subtasks requiring commands, tests or live observations, use this route when scoped workers are tool-free. The parent checks actual native tool availability and limits; never assume a helper count or drop execution requirements.
 - `multi_agent_candidate`: durable controller workers and a lead checkpoint when requested or useful AND capable of the work. Exact file ownership does not give a worker execution tools. Experimental isolated tools require reported opt-in and admission; do not assume them.
 - `cross_chat_lookup`: required prior conversation/context evidence is missing from supplied history and refs.
 - `write_coordination_required`: concurrent writes overlap and need a safe split.
