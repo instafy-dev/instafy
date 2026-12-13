@@ -110,8 +110,11 @@ describe("agents command", () => {
     const projectId = randomUUID();
     const snapshot = {
       readyRuntimes: 1, idleRuntimes: 0, separateIdleRuntimes: 0, teamWorkerSlotsAvailable: 3, profiles: [],
+      currentPlacement: { runtime: "separate", minMemoryMiB: 512 },
     };
-    const { server, captured } = startMockController(() => ({ status: 200, body: snapshot }));
+    const { server, captured } = startMockController(() => ({
+      status: 200, body: { ...snapshot, currentPlacement: { ...snapshot.currentPlacement, runtimeId: randomUUID() } },
+    }));
     await once(server, "listening");
     const { port } = server.address() as { port: number };
     const env = {

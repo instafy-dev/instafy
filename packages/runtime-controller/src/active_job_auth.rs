@@ -35,6 +35,7 @@ pub(crate) struct ActiveJobAuthorization {
     pub(crate) conversation_id: Uuid,
     pub(crate) root_conversation_id: Uuid,
     pub(crate) plan_group_id: Option<Uuid>,
+    pub(crate) current_placement: Option<crate::runtime::agent_capacity::Placement>,
     conversation_is_private: bool,
     subject_is_service: bool,
 }
@@ -368,7 +369,14 @@ pub(crate) async fn authorize_active_job(
         .get::<_, Option<Uuid>>("plan_group_id")
         .or_else(|| payload_plan_group_id(&payload));
 
+    // Report placement only for the job this token is actually running,
+    // and only if its controller-selected target matches its verified lease.
+    let current_placement = payload
+        .get("required_placement")
+        .filter(|_| payload_uuid(&payload, "required_runtime_id") == Some(runtime_id))
+        .and_then(|value| serde_json::from_value(value.clone()).ok());
     Ok(ActiveJobAuthorization {
+        current_placement,
         job_id: row.get("id"),
         project_id,
         subject_user_id,
@@ -462,6 +470,7 @@ mod tests {
             conversation_id,
             root_conversation_id: root,
             plan_group_id: None,
+            current_placement: None,
             conversation_is_private: false,
             subject_is_service: false,
         }

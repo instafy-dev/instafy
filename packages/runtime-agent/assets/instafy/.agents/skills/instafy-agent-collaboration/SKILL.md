@@ -53,6 +53,8 @@ Write-scope rules for top-level agents:
 
 ## Runtime placement
 
+If you received a task with placement requirements, `instafy agents capacity --json` reports your own verified `currentPlacement`. Use that field to confirm your assignment. Idle counts alone cannot establish where your task is running.
+
 Choose placement per task. Ordinary turns need no flags. Check `instafy agents capacity --json` when independent work would benefit from another runtime or has a hard compute floor. Counts are a snapshot. Profiles show recently reported limits. Unknown limits cannot satisfy a minimum. Team slots are a separate policy limit.
 
 - For one independent task in a linked thread, use e.g. `instafy chat --conversation <threadId> "@agent Run the test suite" --runtime separate --min-memory-mib 4096 --no-wait --json`. Set only requirements the task needs. Use `--min-cpu-cores N` for a CPU floor. Floors alone select an idle runtime.

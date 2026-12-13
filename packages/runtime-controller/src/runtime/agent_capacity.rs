@@ -7,7 +7,7 @@ use axum::{
     Json,
 };
 use chrono::{Duration, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_postgres::Transaction;
 use uuid::Uuid;
@@ -29,19 +29,21 @@ use crate::{
 
 type Error = (StatusCode, Json<ApiError>);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Affinity {
     Current,
     Separate,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Placement {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime: Option<Affinity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub min_cpu_cores: Option<u32>,
-    #[serde(rename = "minMemoryMiB")]
+    #[serde(rename = "minMemoryMiB", skip_serializing_if = "Option::is_none")]
     pub min_memory_mib: Option<u32>,
 }
 
@@ -381,11 +383,11 @@ pub(super) async fn read(
         .await
         .map_err(|e| internal_error(format!("failed to count active workers: {e}")))?
         .get(0);
-    Ok(Json(summary(
-        &visible,
-        job.is_some(),
-        (i64::from(max) - active).max(0),
-    )))
+    let mut response = summary(&visible, job.is_some(), (i64::from(max) - active).max(0));
+    if let Some(placement) = job.and_then(|job| job.current_placement) {
+        response["currentPlacement"] = json!(placement);
+    }
+    Ok(Json(response))
 }
 
 #[cfg(test)]
@@ -649,7 +651,18 @@ mod placement_http {
                 assert!(row.get::<_, bool>("unchanged"));
                 assert!(row.get::<_, bool>("retry_guard"));
             }
-            assert_eq!(h.lease(space.other_machine).await?["id"], sent["jobId"]);
+            let child = h.lease(space.other_machine).await?;
+            assert_eq!(child["id"], sent["jobId"]);
+            let inspector = child["controller_token"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("missing inspector token"))?;
+            let (_, view) = h.call("GET", &path, Some(inspector), None).await?;
+            assert_eq!(
+                view["currentPlacement"],
+                json!({"runtime":"separate","minMemoryMiB":1024})
+            );
+            let (_, owner_view) = h.call("GET", &path, Some(&owner), None).await?;
+            assert!(owner_view.get("currentPlacement").is_none());
             h.end_turns().await?;
             assert_eq!(
                 h.call("GET", &path, Some(token), None).await?.0,

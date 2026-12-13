@@ -6787,11 +6787,12 @@ pub(crate) fn build_agent_job_payload(
         .and_then(|metadata| metadata.get("bootstrap"))
         .cloned();
     map.insert("version".to_string(), JsonValue::String("1.0".into()));
-    if request.placement.is_some() {
+    if let Some(placement) = request.placement.as_ref() {
         let runtime_id = request
             .runtime_id
             .ok_or_else(|| internal_error("Cannot queue a placed message without its runtime"))?;
         map.insert("required_runtime_id".into(), json!(runtime_id));
+        map.insert("required_placement".into(), json!(placement));
     }
     map.insert(
         "project_id".to_string(),

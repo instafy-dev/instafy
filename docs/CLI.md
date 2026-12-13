@@ -198,6 +198,8 @@ has a `count`, `cpuCores` and `memoryMiB`. Unknown hardware values are `null`. F
 `separateIdleRuntimes` counts other idle runtimes within its hosting boundary. Otherwise it is `null`.
 The snapshot contains no runtime identifiers and reserves no slots. CPU and memory are recent
 reported limits at dispatch. Free resources can change while a job waits.
+For a placed job, `currentPlacement` confirms the requirements matched by its own active lease.
+This field is absent for ordinary jobs and signed-in people.
 
 To run a task on an idle runtime with enough resources, send one ordinary chat message to one agent
 in an existing conversation or thread.

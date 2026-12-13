@@ -70,6 +70,7 @@ type ControllerAgent = {
 };
 
 type AgentCapacity = {
+  currentPlacement?: { runtime?: "current" | "separate"; minCpuCores?: number; minMemoryMiB?: number };
   readyRuntimes: number;
   idleRuntimes: number;
   separateIdleRuntimes: number | null;
@@ -268,7 +269,19 @@ export async function agentCapacity(options: AgentCommonOptions): Promise<void> 
   };
   const optionalCount = (value: number | null) => value === null ? null : count(value);
   if (!Array.isArray(capacity?.profiles)) throw new Error("Invalid runtime capacity response.");
+  const placement = capacity.currentPlacement;
+  const currentPlacement: AgentCapacity["currentPlacement"] = {};
+  if (placement) {
+    if (placement.runtime !== undefined) {
+      if (placement.runtime !== "current" && placement.runtime !== "separate") throw new Error("Invalid runtime placement.");
+      currentPlacement.runtime = placement.runtime;
+    }
+    if (placement.minCpuCores !== undefined) currentPlacement.minCpuCores = count(placement.minCpuCores);
+    if (placement.minMemoryMiB !== undefined) currentPlacement.minMemoryMiB = count(placement.minMemoryMiB);
+    if (!Object.keys(currentPlacement).length) throw new Error("Invalid runtime placement.");
+  }
   const snapshot = {
+    ...(placement ? { currentPlacement } : {}),
     readyRuntimes: count(capacity.readyRuntimes),
     idleRuntimes: count(capacity.idleRuntimes),
     separateIdleRuntimes: optionalCount(capacity.separateIdleRuntimes),
@@ -285,6 +298,14 @@ export async function agentCapacity(options: AgentCommonOptions): Promise<void> 
   }
 
   const separate = snapshot.separateIdleRuntimes === null ? "" : ` (${snapshot.separateIdleRuntimes} other idle runtimes)`;
+  if (placement) {
+    const confirmed = [
+      currentPlacement.runtime === "separate" ? "separate runtime" : currentPlacement.runtime === "current" ? "same runtime" : null,
+      currentPlacement.minCpuCores && `at least ${currentPlacement.minCpuCores} CPU cores`,
+      currentPlacement.minMemoryMiB && `at least ${currentPlacement.minMemoryMiB} MiB`,
+    ].filter(Boolean);
+    console.log(`This task · ${confirmed.join(", ")}`);
+  }
   console.log(`Runtimes · ${snapshot.readyRuntimes} ready, ${snapshot.idleRuntimes} idle${separate}`);
   console.log(`Team worker slots available · ${snapshot.teamWorkerSlotsAvailable}`);
   for (const profile of snapshot.profiles) {

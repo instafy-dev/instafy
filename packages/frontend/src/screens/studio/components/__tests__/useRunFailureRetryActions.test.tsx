@@ -804,7 +804,7 @@ describe("useRunFailureRetryActions", () => {
     await render({ messages: [prompt, failed], submit });
     expect(latest?.canRetryPrompt?.(failed)).toBe(false);
     const recovery = latest?.retryInputOf?.(failed);
-    expect(recovery?.guidance).toContain("runtime requirements");
+    expect(recovery?.guidance).toBe("Ask your agent to retry with the same machine requirements.");
     expect(recovery?.draft).toBeUndefined();
     await act(async () => latest?.requestRetry(failed));
     expect(submit).not.toHaveBeenCalled();
