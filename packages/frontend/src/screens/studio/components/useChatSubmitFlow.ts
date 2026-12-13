@@ -678,7 +678,7 @@ export function useChatSubmitFlow({
     // reference or switch an existing job to a different browser page.
     const effectiveIntent = requestedIntent !== "steer" ? requestedIntent
       : participationRecordOnly || effectiveTargetAgentHandles.length === 0 ? "send"
-      : artifact || skipBrowser ? "queue" : "steer";
+      : artifact || override?.metadata?.artifactContext ? "queue" : "steer";
 
     if (effectiveIntent === "queue" || effectiveIntent === "steer") {
       if (carriedImages.length > 0) {
