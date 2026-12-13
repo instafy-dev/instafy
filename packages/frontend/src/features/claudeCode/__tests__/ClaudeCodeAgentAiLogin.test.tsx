@@ -107,7 +107,8 @@ describe("which Claude Code login an agent uses", () => {
 
   it("focuses the login picker from a failed turn without opening it or changing the profile", async () => {
     await renderChoice(agent(null), null, true);
-    expect(document.activeElement).toBe(trigger());
+    // React Aria defers autofocus while the editor is opening.
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger()));
     expect(options()).toEqual([]);
     expect(onFieldsChange).not.toHaveBeenCalled();
   });
