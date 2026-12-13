@@ -97,6 +97,7 @@ type ChatComposerSurfaceProps = {
   pendingNewTab?: { onCancel: () => void } | null;
   /** Compact conversation views stay in the measured overlay above the input. */
   viewNavigation?: ReactNode;
+  artifactControl?: ReactNode;
   /**
    * Touch-first input: Enter adds a new line and the Send button sends
    * (resolveComposerEnterAction), so the spoken hints must not promise that
@@ -312,6 +313,7 @@ export function ChatComposerSurface({
   replyContext,
   pendingNewTab = null,
   viewNavigation,
+  artifactControl,
   touchLikeInput = false,
   compactBrowserViewport,
   onSubmit,
@@ -1421,13 +1423,14 @@ export function ChatComposerSurface({
               style={{ "--chat-composer-viewport-height": `${visibleViewport.height}px` } as CSSProperties}
               data-testid="chat-composer-surface"
             >
-              {contextToken || viewNavigation || stashTrayProps?.stashes.length || queuedMessageCount > 0 || queueEditingItem ? (
+              {contextToken || viewNavigation || artifactControl || stashTrayProps?.stashes.length || queuedMessageCount > 0 || queueEditingItem ? (
                 <div
                   ref={joinedToolbarRef}
                   className="flex min-w-0 flex-wrap items-center gap-2 px-1 pb-1"
                   data-testid="chat-composer-joined-toolbar"
                 >
                   {contextToken}
+                  {artifactControl}
                   {/* Wrap the saved controls before squeezing the view labels into
                       an overflowing strip (font metrics vary across platforms). */}
                   {viewNavigation ? <div className="min-w-0 max-w-full flex-auto">{viewNavigation}</div> : null}

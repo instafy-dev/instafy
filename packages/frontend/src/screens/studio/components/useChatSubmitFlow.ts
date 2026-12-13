@@ -28,6 +28,7 @@ import {
   type BrowserSessionPageTarget,
 } from "./browserSessionPages";
 import { resolvePrivateConversationInvitePrompt } from "./chatPrivateConversationInvitePrompt";
+import type { ComposerArtifact } from "./composerArtifact";
 import { buildChatSubmitPlan, type ChatSubmitOverride } from "./chatSubmitPlanning";
 import { runChatSubmitPreflight } from "./chatSubmitPreflight";
 import { pressedBrowserCardSites } from "./browserRequest";
@@ -65,6 +66,8 @@ export type SubmitMessageFn = (
      * stashed with. The images in the tray go with it.
      */
     fromComposer?: boolean;
+    /** A fresh voice transcript uses the visible target, without sending staged attachments. */
+    voiceTranscript?: boolean;
     /**
      * Called when the message was put in a send queue behind a busy agent
      * instead of being sent. It goes out later, though the submit resolves
@@ -185,6 +188,8 @@ export function useChatSubmitFlow({
   clearComposerAfterQueue,
   clearComposerIfUnchanged,
   clearPendingBrowserLaunchMode,
+  composerArtifact,
+  composerBrowserTransport,
   createConversation,
   createOrgInvitation,
   credentialsReady,
@@ -256,6 +261,9 @@ export function useChatSubmitFlow({
   clearComposerAfterQueue: (conversationId: string, expectedDraft: string) => void;
   clearComposerIfUnchanged: (conversationId: string, expectedDraft: string) => void;
   clearPendingBrowserLaunchMode: () => void;
+  /** A choice on the current draft. Replays always carry their own context. */
+  composerArtifact?: ComposerArtifact | null;
+  composerBrowserTransport?: "personal" | "shared" | null;
   createConversation: () => { localId: string };
   createOrgInvitation: (input: {
     orgId: string;
@@ -389,8 +397,6 @@ export function useChatSubmitFlow({
    */
   targetsWaitForBusyAgents: (targetAgentHandles: string[]) => boolean;
 }) {
-  const personalBrowserActive = personalBrowserShown && !skillSetupConversation;
-  const sharedBrowserActive = sharedBrowserShown && !skillSetupConversation;
   const submitMessageInFlightRef = useRef(false);
   const [submissionPending, setSubmissionPending] = useState(false);
   const submitMessageOnce = useCallback<SubmitMessageFn>(async (override, options) => {
@@ -403,6 +409,18 @@ export function useChatSubmitFlow({
     const automatic = options?.automatic === true;
     const reviewRetry = override && !options?.fromComposer ? readPromptAgentReview(override.metadata) : undefined;
     const review = !override || options?.fromComposer ? reviewDraft : reviewRetry;
+    // A queued message, restored stash or site action is independent of the
+    // current draft. A saved workspace target also wins over a now-open browser.
+    const artifact = (!override || options?.voiceTranscript) && !automatic && !review && !skillSetupConversation &&
+      !pendingBrowserLaunchMode && !(override?.message ?? inputValue).trimStart().startsWith("/") ? composerArtifact : null;
+    const detachedStash = options?.fromComposer && override && !override.runtimeOverride &&
+      !override.browserPageTarget && !override.browserLaunchMode;
+    const skipBrowser = detachedStash || Boolean(override?.metadata?.artifactContext) ||
+      (artifact != null && artifact.kind !== "browser");
+    const transport = artifact?.kind === "browser" && browserSessionOpen ? composerBrowserTransport : null;
+    const browserAllowed = !skillSetupConversation && !skipBrowser;
+    const personalBrowserActive = browserAllowed && (transport ? transport === "personal" : personalBrowserShown);
+    const sharedBrowserActive = browserAllowed && (transport ? transport === "shared" : sharedBrowserShown);
     if ((override?.metadata?.agentReview && !review) || (review && !review.targetAgentId)) {
       showStatus("Choose the recipient again to keep your review settings.", "info", 4500);
       return false;
@@ -431,7 +449,7 @@ export function useChatSubmitFlow({
     } = buildChatSubmitPlan({
       activeConversationMessages,
       autoTargetBrowserPage: !skillSetupConversation,
-      browserTargetingEnabled: !personalBrowserActive && !automatic && !review,
+      browserTargetingEnabled: !skipBrowser && !personalBrowserActive && !automatic && !review,
       browserSessionOpen,
       hasHiddenBrowserSession,
       imageAttachmentCount: carriedImages.length,
@@ -529,7 +547,12 @@ export function useChatSubmitFlow({
     const effectiveTargetAgentHandles = participationRecordOnly
       ? []
       : agentSelection.targetHandles;
-    const resolvedBaseSubmitMetadata = participationPreflight.metadata;
+    // Keep the user's text intact. This metadata follows the message through
+    // direct sends and the queue, including its original file revision.
+    const resolvedBaseSubmitMetadata = messageRequiresAi && !participationRecordOnly &&
+      artifact && artifact.kind !== "browser" && artifact.kind !== "none"
+      ? { ...participationPreflight.metadata, artifactContext: artifact }
+      : participationPreflight.metadata;
     if (options?.requireAgentTurn && (participationRecordOnly || effectiveTargetAgentHandles.length === 0)) {
       return false;
     }
@@ -651,11 +674,11 @@ export function useChatSubmitFlow({
         clearPendingBrowserLaunchMode();
       }
     };
-    const effectiveIntent =
-      requestedIntent === "steer" &&
-      (participationRecordOnly || effectiveTargetAgentHandles.length === 0)
-        ? "send"
-        : requestedIntent;
+    // The active job receives only steering text. Never drop a workspace
+    // reference or switch an existing job to a different browser page.
+    const effectiveIntent = requestedIntent !== "steer" ? requestedIntent
+      : participationRecordOnly || effectiveTargetAgentHandles.length === 0 ? "send"
+      : artifact || override?.metadata?.artifactContext ? "queue" : "steer";
 
     if (effectiveIntent === "queue" || effectiveIntent === "steer") {
       if (carriedImages.length > 0) {
@@ -699,7 +722,7 @@ export function useChatSubmitFlow({
         mode: effectiveIntent,
         request,
         targetAgentHandles: effectiveTargetAgentHandles,
-        expectedActiveJobId: options?.expectedActiveJobId ?? null,
+        expectedActiveJobId: effectiveIntent === "steer" ? options?.expectedActiveJobId ?? null : null,
       });
       if (!accepted) {
         return false;
@@ -938,7 +961,10 @@ export function useChatSubmitFlow({
         );
         return false;
       }
-      openInvitePrompt(invitePromptRequest);
+      openInvitePrompt({
+        ...invitePromptRequest,
+        artifactContext: resolvedBaseSubmitMetadata?.artifactContext,
+      });
       consumeBrowserComposerTarget();
       return false;
     }
@@ -977,6 +1003,8 @@ export function useChatSubmitFlow({
     clearComposerAfterQueue,
     clearComposerIfUnchanged,
     clearPendingBrowserLaunchMode,
+    composerArtifact,
+    composerBrowserTransport,
     createConversation,
     createOrgInvitation,
     credentialsReady,
@@ -1004,7 +1032,7 @@ export function useChatSubmitFlow({
     pendingBrowserLaunchMode,
     pendingTypingBroadcastRef,
     performSubmit,
-    personalBrowserActive,
+    personalBrowserShown,
     personalBrowserAgentControlEnabled,
     personalBrowserAgentError,
     personalBrowserAgentPhase,
@@ -1023,7 +1051,7 @@ export function useChatSubmitFlow({
     runtimeReady,
     scrollToBottom,
     sendingAttachment,
-    sharedBrowserActive,
+    sharedBrowserShown,
     sharedBrowserBindingPage,
     sharedBrowserRuntimeId,
     showCredentialsGate,

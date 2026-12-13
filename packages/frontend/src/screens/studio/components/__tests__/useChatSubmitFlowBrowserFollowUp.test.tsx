@@ -171,16 +171,21 @@ describe("a message from the chat right after a browser turn", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  async function submit(options: HookOptions): Promise<boolean | undefined> {
+  async function submit(
+    options: HookOptions,
+    override?: Parameters<HookResult["submitMessage"]>[0],
+    intent?: Parameters<HookResult["submitMessage"]>[1],
+  ): Promise<boolean | undefined> {
     const resultRef: MutableRefObject<HookResult | null> = { current: null };
     await act(async () => {
       root.render(<Harness options={options} resultRef={resultRef} />);
     });
     let sent: boolean | undefined;
     await act(async () => {
-      sent = await resultRef.current?.submitMessage(undefined, {
+      sent = await resultRef.current?.submitMessage(override, {
         intent: "send",
         expectedActiveJobId: null,
+        ...intent,
       });
     });
     return sent;
@@ -215,5 +220,116 @@ describe("a message from the chat right after a browser turn", () => {
     expect(sent.runtimeOverride).toEqual(expect.objectContaining({ runtimeId: RUNTIME_ID, preferRuntime: true }));
     expect(sent.metadata).toEqual(expect.objectContaining({ browserTransport: "shared", browserPageId: RUN_TAB.id }));
     expect(sent.metadata).not.toHaveProperty(BROWSER_CONTINUES_RUN_METADATA_KEY);
+  });
+
+  it.each([
+    { kind: "file", path: "notes.md", startLine: 3, endLine: 7, blobOid: "c".repeat(40) },
+    { kind: "model", path: "stand.glb", scalePercent: 120, yaw: 90 },
+    { kind: "preview", previewId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" },
+    { kind: "none" },
+  ] as const)("keeps a $kind selection in chat despite browser-like wording", async artifact => {
+    const inputValue = "Make that page easier to read.";
+    const resolveSharedBrowserTab = vi.fn(async () => toBrowserSessionPageTarget(RUN_TAB));
+    const options = createOptions({
+      inputValue, composerArtifact: artifact, sharedBrowserActive: true, resolveSharedBrowserTab,
+    });
+    expect(await submit(options)).toBe(true);
+    const sent = payload(options);
+    expect(sent.message).toBe(inputValue);
+    expect(sent.runtimeOverride).toBeNull();
+    expect(sent.metadata).not.toHaveProperty("browserTransport");
+    if (artifact.kind === "none") expect(sent.metadata).not.toHaveProperty("artifactContext");
+    else expect(sent.metadata.artifactContext).toEqual(artifact);
+    expect(resolveSharedBrowserTab).not.toHaveBeenCalled();
+    expect(options.resolveGroupParticipationBeforeSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ hasBrowserTask: false }),
+    );
+  });
+
+  it("leaves a message to other people free of the selected file", async () => {
+    const options = createOptions({
+      composerArtifact: { kind: "file", path: "plan.txt" },
+      resolveGroupParticipationBeforeSubmit: vi.fn(async ({ metadata }) => ({ mode: "record_only" as const, metadata })),
+    });
+    expect(await submit(options)).toBe(true);
+    expect(payload(options).metadata).not.toHaveProperty("artifactContext");
+  });
+
+  it("keeps a skill setup reply in chat even with the browser selected", async () => {
+    const options = createOptions({
+      composerArtifact: { kind: "browser" }, composerBrowserTransport: "shared", skillSetupConversation: true,
+    });
+    expect(await submit(options)).toBe(true);
+    expect(payload(options).runtimeOverride).toBeNull();
+    expect(payload(options).metadata).not.toHaveProperty("browserTransport");
+  });
+
+  it("uses the chat's own tab when the person explicitly targets the browser in split view", async () => {
+    const options = createOptions({
+      composerArtifact: { kind: "browser" },
+      composerBrowserTransport: "shared",
+      resolveSharedBrowserTab: vi.fn(async () => toBrowserSessionPageTarget(RUN_TAB)),
+    });
+    expect(await submit(options)).toBe(true);
+    const sent = payload(options);
+    expect(sent.message).toBe(DRAFT);
+    expect(sent.metadata).toMatchObject({ browserTransport: "shared", browserPageId: RUN_TAB.id });
+    expect(sent.metadata).not.toHaveProperty("artifactContext");
+    expect(sent.runtimeOverride).toMatchObject({ runtimeId: RUNTIME_ID, preferRuntime: true });
+  });
+
+  it.each(["shared", "personal"] as const)("keeps a %s browser draft while its runtime is unavailable", async transport => {
+    const options = createOptions({
+      composerArtifact: { kind: "browser" }, composerBrowserTransport: transport, sharedBrowserRuntimeId: null,
+    });
+    expect(await submit(options)).toBe(false);
+    expect(options.performSubmit).not.toHaveBeenCalled();
+    expect(options.showStatus).toHaveBeenCalled();
+  });
+
+  it("keeps a detached stash independent of the current browser and model", async () => {
+    const options = createOptions({
+      composerArtifact: { kind: "model", path: "unrelated.glb" }, sharedBrowserActive: true,
+    });
+    expect(await submit(options, { message: DRAFT, editorState: null, browserPageTarget: null }, { fromComposer: true })).toBe(true);
+    expect(payload(options).metadata).not.toHaveProperty("artifactContext");
+    expect(payload(options).metadata).not.toHaveProperty("browserTransport");
+  });
+
+  it("uses the current model transform for a spoken follow-up", async () => {
+    const artifact = { kind: "model", path: "cube.glb", scalePercent: 140, yaw: 20 } as const;
+    const options = createOptions({ composerArtifact: artifact, sharedBrowserActive: true });
+    expect(await submit(options, { message: "Make this taller", editorState: null }, { voiceTranscript: true })).toBe(true);
+    expect(payload(options).metadata.artifactContext).toEqual(artifact);
+  });
+
+  it.each(["queue", "steer"] as const)("keeps the original target through %s and a later replay", async intent => {
+    const artifact = { kind: "model", path: "old.glb", scalePercent: 120 } as const;
+    const options = createOptions({ composerArtifact: artifact });
+    expect(await submit(options, undefined, { intent })).toBe(true);
+    const { request, mode } = vi.mocked(options.submitSendIntent).mock.calls[0]![0];
+    expect(mode).toBe("queue");
+    expect(request).toMatchObject({ promptText: DRAFT, metadata: { artifactContext: artifact } });
+    const replay = createOptions({
+      composerArtifact: { kind: "file", path: "unrelated.md" }, sharedBrowserActive: true,
+    });
+    expect(await submit(replay, {
+      message: DRAFT, editorState: null, metadata: request.metadata as Record<string, unknown>,
+    })).toBe(true);
+    expect(payload(replay).metadata.artifactContext).toEqual(artifact);
+    expect(payload(replay).runtimeOverride).toBeNull();
+  });
+
+  it("does not retarget site actions, restored drafts or automatic retries", async () => {
+    const options = createOptions({ composerArtifact: { kind: "file", path: "plan.txt" } });
+    const action = { message: "Show my stops", editorState: null, metadata: { siteIntent: "stops" } };
+    expect(await submit(options, action, { requireAgentTurn: true })).toBe(true);
+    expect(payload(options).metadata).not.toHaveProperty("artifactContext");
+    const browser = createOptions({ composerArtifact: { kind: "browser" }, composerBrowserTransport: "shared" });
+    expect(await submit(browser, action, { fromComposer: true })).toBe(true);
+    expect(payload(browser).runtimeOverride).toBeNull();
+    const retry = createOptions({ composerArtifact: { kind: "model", path: "plan.glb" } });
+    expect(await submit(retry, undefined, { automatic: true })).toBe(true);
+    expect(payload(retry).metadata).not.toHaveProperty("artifactContext");
   });
 });

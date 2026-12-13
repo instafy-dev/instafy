@@ -26,16 +26,26 @@ async function mount(page: Page) {
     import ARWorkspace from "/src/ar/ARWorkspace.tsx";
     const React = ReactNS.default ?? ReactNS;
     const root = (ReactDomClientNS.default ?? ReactDomClientNS).createRoot(document.getElementById("root"));
+    const onTransform = transform => {
+      if (!transform) return;
+      const { blobOid, ...adjustment } = transform;
+      document.body.dataset.transform = JSON.stringify(adjustment);
+      document.body.dataset.blob = blobOid;
+    };
+    const saved = new Map();
     const saveCopy = async (format, bytes) => {
       if (format !== "glb") {
         document.body.dataset.saved = format + "/" + btoa(String.fromCharCode(...bytes));
         return "copy." + format;
       }
-      const url = URL.createObjectURL(new Blob([bytes]));
-      root.render(React.createElement(ARWorkspace, { key: "read-only", source: { format, url } }));
-      return "copy." + format;
+      const path = "copy." + format;
+      saved.set(path, { format, url: URL.createObjectURL(new Blob([bytes])) });
+      return path;
     };
-    root.render(React.createElement(ARWorkspace, { saveCopy }));
+    const onUseSavedCopy = path => {
+      root.render(React.createElement(ARWorkspace, { key: "read-only", source: saved.get(path), onTransform }));
+    };
+    root.render(React.createElement(ARWorkspace, { saveCopy, onTransform, onUseSavedCopy }));
   `;
   const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
     <script type="module">import RefreshRuntime from "/@react-refresh";RefreshRuntime.injectIntoGlobalHook(window);window.$RefreshReg$=()=>{};window.$RefreshSig$=()=>(type)=>type;window.__vite_plugin_react_preamble_installed__=true;</script>
@@ -64,8 +74,16 @@ test("edits a local model and reopens the saved GLB with the same dimensions and
   await page.getByRole("slider", { name: "Scale" }).press("ArrowRight");
   await expect(page.getByText("101 × 80.8 × 20.2 mm")).toBeVisible();
   await page.getByLabel("Model note").fill("Fit check");
+  await expect(page.locator("body")).toHaveAttribute("data-blob", /^[a-f0-9]{40}$/);
+  const original = await page.locator("body").getAttribute("data-blob");
+  await expect(page.locator("body")).toHaveAttribute("data-transform", JSON.stringify({ scalePercent: 101, yaw: 0 }));
   await page.getByRole("button", { name: "Save copy" }).click();
+  await expect(page.getByText("Saved copy.glb")).toBeVisible();
+  await page.getByRole("button", { name: "Use saved copy in chat" }).click();
   await expect(page.getByText("Fit check")).toBeVisible();
+  await expect(page.locator("body")).toHaveAttribute("data-transform", JSON.stringify({ scalePercent: 100, yaw: 0 }));
+  await expect(page.locator("body")).toHaveAttribute("data-blob", /^[a-f0-9]{40}$/);
+  expect(await page.locator("body").getAttribute("data-blob")).not.toBe(original);
   await expect(page.getByText("101 × 80.8 × 20.2 mm")).toBeVisible();
   await expect(page.getByRole("button", { name: "Save copy" })).toHaveCount(0);
   const download = page.waitForEvent("download");

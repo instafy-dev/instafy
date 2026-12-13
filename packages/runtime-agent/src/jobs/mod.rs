@@ -44,6 +44,7 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 pub(crate) mod activity_labels;
+mod artifact_context;
 pub(crate) mod browser_hand_back;
 pub(crate) mod browser_request;
 #[cfg(test)]
@@ -12203,8 +12204,25 @@ impl JobProcessor {
         if trimmed_prompt.is_empty() {
             return Err(anyhow!("job payload missing prompt_text"));
         }
+        let multi_agent_lead_continuation_checkpoint = is_multi_agent_lead_continuation_job(job);
+        let lead_continuation_checkpoint = multi_agent_lead_continuation_checkpoint;
+        let multi_agent_worker = is_multi_agent_worker_job(job);
+        let explicit_team_planning_job = is_explicit_team_planning_job(job);
+        let multi_agent_planning_turn = explicit_team_planning_job;
+        let runtime_expectations = runtime_job_expectations(&job.payload);
+        // A browser turn's only tools are its browser's: what it is told is what it can use.
+        let browser_turn = is_browser_turn(job);
+        let artifact_context = if browser_turn
+            || multi_agent_worker
+            || lead_continuation_checkpoint
+            || job_is_an_automations_run(job)
+        {
+            None
+        } else {
+            artifact_context::section(workspace_dir, job.payload.get("metadata"))
+        };
         let supplied_contexts = collect_job_context(&job.payload);
-        let contexts_to_track = if supplied_contexts.is_empty() {
+        let contexts_to_track = if supplied_contexts.is_empty() && artifact_context.is_none() {
             vec![format!(
                 "The user did not pass a file context. Use the workspace root \"{}\" as your context root unless you find a better starting point.",
                 workspace_dir.display()
@@ -12224,14 +12242,6 @@ impl JobProcessor {
             recorded_contexts
         };
 
-        let multi_agent_lead_continuation_checkpoint = is_multi_agent_lead_continuation_job(job);
-        let lead_continuation_checkpoint = multi_agent_lead_continuation_checkpoint;
-        let multi_agent_worker = is_multi_agent_worker_job(job);
-        let explicit_team_planning_job = is_explicit_team_planning_job(job);
-        let multi_agent_planning_turn = explicit_team_planning_job;
-        let runtime_expectations = runtime_job_expectations(&job.payload);
-        // A browser turn's only tools are its browser's: what it is told is what it can use.
-        let browser_turn = is_browser_turn(job);
         // Whose page a turn that may write files changes: the rule, then the space's pages, each
         // made in this chat or in another. A browser turn or a read-only one never reads the
         // space's record of its pages. An automation's run reads neither
@@ -13383,6 +13393,15 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                 &mut prompt,
                 &mut prompt_section_metrics,
                 "undoTargetContext",
+                &section,
+            );
+        }
+
+        if let Some(section) = artifact_context {
+            append_prompt_section(
+                &mut prompt,
+                &mut prompt_section_metrics,
+                "artifactContext",
                 &section,
             );
         }
@@ -39849,6 +39868,56 @@ pub(crate) mod tests {
         assert!(section.contains("- created: BUILD_PLAN.md"));
         assert!(section.contains("- changed: README.md"));
         assert!(!section.contains("could not be resolved"));
+    }
+
+    #[test]
+    fn artifact_context_follows_the_current_message_even_on_a_restored_thread() {
+        let tmp = tempdir().expect("temp dir");
+        let processor = test_job_processor(tmp.path());
+        let project_id = Uuid::new_v4();
+        let rollout = tmp.path().join("building.jsonl");
+        fs::write(&rollout, "").expect("write rollout");
+        let restored = json!({
+            "defaultThreadId": Uuid::new_v4().to_string(),
+            "defaultRolloutPath": rollout.display().to_string(),
+            "historyReplayRequired": false,
+        });
+        let build = |metadata: JsonValue, state: Option<&JsonValue>| {
+            let job = test_lease_job(Some("feature"), json!({ "metadata": metadata }));
+            processor
+                .build_prompt_with_text(
+                    &project_id,
+                    &job,
+                    tmp.path(),
+                    "Make this wider.",
+                    true,
+                    state,
+                    &[],
+                    None,
+                    None,
+                )
+                .expect("turn prompt")
+        };
+        let selection = json!({"artifactContext": {"kind":"model", "path":"parts/blue.glb"}});
+        for state in [None, Some(&restored)] {
+            let (prompt, _, metrics) = build(selection.clone(), state);
+            assert!(metrics["promptSections"].get("artifactContext").is_some());
+            assert!(!prompt.contains("did not pass a file context"));
+            let (before, request) = prompt
+                .split_once("Latest user request:\n")
+                .expect("request");
+            assert!(before.contains("Open surface:") && before.contains("parts/blue.glb"));
+            assert!(request.starts_with("Make this wider."));
+        }
+        let mut browser = selection;
+        browser["browserTransport"] = json!("shared");
+        browser["browserPageId"] = json!("page-one");
+        browser["browserConsentVersion"] = json!(1);
+        for metadata in [json!({}), browser] {
+            let (prompt, _, metrics) = build(metadata, Some(&restored));
+            assert!(metrics["promptSections"].get("artifactContext").is_none());
+            assert!(!prompt.contains("parts/blue.glb"));
+        }
     }
 
     #[tokio::test]

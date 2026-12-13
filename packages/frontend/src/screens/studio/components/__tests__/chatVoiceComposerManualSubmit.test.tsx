@@ -215,7 +215,7 @@ describe("a dictated turn into an empty composer", () => {
     await dictate(false);
     expect(invokeSubmitMessage).toHaveBeenCalledExactlyOnceWith(
       { message: TRANSCRIPT, editorState: null },
-      { allowWhileBusy: false },
+      { allowWhileBusy: false, voiceTranscript: true },
     );
   });
 
