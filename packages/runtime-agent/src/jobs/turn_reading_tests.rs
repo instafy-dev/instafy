@@ -185,6 +185,8 @@ fn runtime_placement_guidance_reaches_executing_turns_and_planners_separately() 
         "the full delegation choice must fit"
     );
     for instruction in [
+        "Keep handoffs in this chat by default",
+        "without adding requirements",
         "instafy agents capacity --json",
         "currentPlacement",
         "instafy agents list --json",
