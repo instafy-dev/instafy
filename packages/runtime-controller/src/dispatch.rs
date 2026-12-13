@@ -310,7 +310,7 @@ pub(crate) struct DispatchPromptNormalized {
     pub(crate) goal_parent_job_id: Option<Uuid>,
     /// Authenticated job that delegated this send. Kept across routes that use
     /// its human subject for access checks; never accepted from a request body.
-    pub(crate) delegating_job_id: Option<Uuid>,
+    pub(crate) delegating_job: Option<crate::active_job_auth::ActiveJobLease>,
     /// One send, authorized by the placed-message route. Never inherited
     /// through conversation preferences, prompt metadata or a team plan.
     pub(crate) placement: Option<runtime::agent_capacity::Placement>,
@@ -1354,7 +1354,7 @@ fn instafy_ai_could_run_elsewhere(
         && runtime::provider_is_private_self_hosted_or_quarantined(state, provider)
         && !runtime::provider_is_private_self_hosted_or_quarantined(state, &hosted_provider)
         && !context.is_service_role
-        && request.delegating_job_id.is_none()
+        && request.delegating_job.is_none()
         && !metadata_uses_personal_browser(&request.metadata)
         && !metadata_uses_shared_browser(&request.metadata)
         && !metadata_allows_runtime_spread(&request.metadata)
@@ -2002,7 +2002,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
     // turn (crate::claude_code_lane, 11.5): refused here, before the busy
     // chat's check could turn it into a queue entry that drains as the
     // person's own.
-    if request.delegating_job_id.is_some() && dispatch_requires_ai_access(&request.intent) {
+    if request.delegating_job.is_some() && dispatch_requires_ai_access(&request.intent) {
         if let Some(person) = context.user_id {
             if crate::claude_code_lane::selects_a_claude_code_agent(
                 &transaction,
@@ -2522,7 +2522,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
         && has_explicit_agent_mentions(&request.metadata)
         && !skill_mode_ambient_evaluation
         && !automation_evaluation
-        && request.delegating_job_id.is_none()
+        && request.delegating_job.is_none()
         && request.plan_seed.is_none()
         && request.intent != "multi_agent_plan"
         && request.metadata.get("multiAgentPlan").is_none()
@@ -2771,7 +2771,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 &transaction,
                 project.id,
                 user_id,
-                request.delegating_job_id,
+                request.delegating_job,
                 target.runtime_id,
                 target.credential_id.is_none(),
                 placement,
@@ -3752,7 +3752,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
         && request.intent == DEFAULT_PROMPT_INTENT
         && request.thread_kind.is_none()
         && conversation.thread_kind.is_none()
-        && request.delegating_job_id.is_none()
+        && request.delegating_job.is_none()
         && request.goal_wakeup.is_none()
         && request.goal_parent_job_id.is_none()
         && request.grant_ids.is_empty()
@@ -3926,8 +3926,8 @@ pub(crate) async fn process_dispatch_prompt_timed(
         } else {
             queued_job_runtime_id(target_runtime_id, target.credential_id, unpinned_runtime_id)
         };
-        let research_parent_job_id = match agent_request.delegating_job_id {
-            Some(parent) => Some(parent),
+        let research_parent_job_id = match agent_request.delegating_job {
+            Some(parent) => Some(parent.job_id),
             None => {
                 crate::research_budget::dispatch_parent(
                     &transaction,
@@ -4827,7 +4827,7 @@ pub(crate) fn normalize_dispatch_request(
         dispatch_queue_entry_id: None,
         goal_wakeup: None,
         goal_parent_job_id: None,
-        delegating_job_id: None,
+        delegating_job: None,
         placement: None,
         allow_silent_automation_decline: false,
         allow_internal_review: false,

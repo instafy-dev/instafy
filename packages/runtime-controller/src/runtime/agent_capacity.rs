@@ -17,7 +17,7 @@ use super::{
     self_hosted_owner_user_id, RuntimeRecord,
 };
 use crate::{
-    active_job_auth::{authorize_active_job_if_scoped, ActiveJobProjectAccess},
+    active_job_auth::{authorize_active_job_if_scoped, ActiveJobLease, ActiveJobProjectAccess},
     auth::{authenticate_request, require_user_session},
     bad_request,
     dispatch::{runtime_is_dispatch_ready, DISPATCHABLE_RUNTIME_HEARTBEAT_MAX_AGE_SECONDS},
@@ -126,17 +126,44 @@ async fn parent_machine(
     tx: &Transaction<'_>,
     project: Uuid,
     user: Uuid,
-    job: Uuid,
+    job: ActiveJobLease,
     delegating: bool,
 ) -> Result<(Uuid, bool), Error> {
+    // Final validation follows the selected runtime lock and holds the
+    // parent's runtime and job through commit. Discovery takes no row locks.
+    // A progress update may hold the job and be waiting for our conversation.
+    // Never wait on it with the conversation locked.
+    let lock = if delegating {
+        "for share of r, j nowait"
+    } else {
+        ""
+    };
     let row = tx.query_opt(
-        "select r.id, r.provider, r.capabilities, j.payload, j.grant_ids is not null as granted
-         from agent_jobs j join runtimes r on r.id = j.leased_by_runtime_id and r.project_id = j.project_id
+        &format!("select r.id, r.provider, r.capabilities, j.payload, j.grant_ids is not null as granted
+         from runtimes r join agent_jobs j on r.id = j.leased_by_runtime_id and r.project_id = j.project_id
          where j.id = $1 and j.project_id = $2 and j.status = 'leased' and j.engine is null
            and j.lease_expires_at > statement_timestamp()
-           and coalesce(j.payload->>'user_id', $3::uuid::text) = $4::uuid::text",
-        &[&job, &project, &state.config.service_runtime_user_id, &user],
-    ).await.map_err(|e| internal_error(format!("failed to check active agent: {e}")))?
+           and coalesce(j.payload->>'user_id', $3::uuid::text) = $4::uuid::text
+           and r.id = $5 and j.lease_attempts = $6
+           and r.active_lease_id is not distinct from $7::uuid
+           and r.status in ('ready','running','draining')
+           and (r.active_lease_id is null or exists (
+               select 1 from runtime_leases l where l.id = r.active_lease_id
+                 and l.runtime_id = r.id and l.project_id = r.project_id
+                 and l.status = 'active' and l.released_at is null
+           )) {lock}"),
+        &[&job.job_id, &project, &state.config.service_runtime_user_id, &user,
+          &job.runtime_id, &job.attempt, &job.runtime_lease_id],
+    ).await.map_err(|e| {
+        if e.code() == Some(&tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE) {
+            (StatusCode::CONFLICT, Json(ApiError::with_details(
+                "The agent is updating its turn. No task was sent. Check capacity again before retrying.",
+                "agent_placement_busy", json!({}),
+            )))
+        } else {
+            internal_error(format!("failed to check active agent: {e}"))
+        }
+    })?
         .ok_or_else(|| forbidden("This agent's turn is no longer active."))?;
     if delegating
         && (row.get::<_, bool>("granted")
@@ -148,7 +175,12 @@ async fn parent_machine(
     }
     let caps: Value = row.get("capabilities");
     let private = runtime_is_private_self_hosted(state, row.get("provider"), &caps);
-    if private && self_hosted_owner_user_id(&caps) != Some(user) {
+    if private {
+        super::ensure_bound_runtime_generation_matches(&caps, job.generation)?;
+    }
+    if (private && self_hosted_owner_user_id(&caps) != Some(user))
+        || (!private && job.runtime_lease_id.is_none())
+    {
         return Err(forbidden("This agent cannot use that machine."));
     }
     Ok((row.get("id"), private))
@@ -159,18 +191,14 @@ async fn machines(
     tx: &Transaction<'_>,
     project: Uuid,
     user: Uuid,
-    parent_job: Option<Uuid>,
+    parent_job: Option<ActiveJobLease>,
     hosted_only: bool,
     lock_selected: Option<Uuid>,
 ) -> Result<Vec<Machine>, Error> {
-    let parent = match parent_job {
-        Some(id) => {
-            Some(parent_machine(state, tx, project, user, id, lock_selected.is_some()).await?)
-        }
-        None => None,
-    };
     let lock = if lock_selected.is_some() {
-        "for share of r"
+        // A runtime in transition is unavailable. Its lease transaction
+        // can itself need the conversation already held by dispatch.
+        "for share of r skip locked"
     } else {
         ""
     };
@@ -199,9 +227,18 @@ async fn machines(
          order by r.last_seen_at desc, r.id {lock}"
     );
     let rows = tx
-        .query(&sql, &[&project, &lock_selected, &parent.map(|p| p.0)])
+        .query(
+            &sql,
+            &[&project, &lock_selected, &parent_job.map(|p| p.runtime_id)],
+        )
         .await
         .map_err(|e| internal_error(format!("failed to read agent capacity: {e}")))?;
+    let parent = match parent_job {
+        Some(job) => {
+            Some(parent_machine(state, tx, project, user, job, lock_selected.is_some()).await?)
+        }
+        None => None,
+    };
     let mut available = Vec::new();
     for row in rows {
         let record = map_runtime_row(&row)?;
@@ -267,12 +304,12 @@ pub(crate) async fn select_runtime(
     tx: &Transaction<'_>,
     project_id: Uuid,
     user_id: Uuid,
-    parent_job_id: Option<Uuid>,
+    parent_job: Option<ActiveJobLease>,
     required_runtime_id: Option<Uuid>,
     hosted_only: bool,
     placement: &Placement,
 ) -> Result<RuntimeRecord, Error> {
-    placement.validate(parent_job_id.is_some())?;
+    placement.validate(parent_job.is_some())?;
     // Two sends from different chats must not both see the last machine
     // idle before either job commits. A capacity read takes no such lock.
     tx.query_one(
@@ -287,7 +324,7 @@ pub(crate) async fn select_runtime(
             tx,
             project_id,
             user_id,
-            parent_job_id,
+            parent_job,
             hosted_only,
             selected,
         )
@@ -364,7 +401,7 @@ pub(super) async fn read(
         &tx,
         project,
         user,
-        job.as_ref().map(|job| job.job_id),
+        job.as_ref().map(|job| job.lease()),
         hosted_only,
         None,
     )
@@ -526,6 +563,9 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod lease_tests;
 
 #[cfg(test)]
 mod placement_http {

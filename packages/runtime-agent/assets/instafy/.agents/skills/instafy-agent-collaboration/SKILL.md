@@ -22,10 +22,10 @@ Goal: let top-level agents work freely in the same project while keeping memory 
 
 ## Delegation choice
 
-- Work directly when splitting adds little. Keep handoffs in this chat by default. Create or reuse a linked conversation for a separate thread, not just a separate runtime. Pass on the task and evidence without adding requirements.
-- Use native helpers for bounded work when tools are available directly or through discovery. They share the parent's workspace, permissions and proxy identity, without controller write scopes, team cards or durable personas. Respect native limits, batch reusable slots and report hard limits. Integrate their results, wait for needed helpers and stop unfinished ones before finishing.
+- Work directly when splitting adds little. Keep handoffs in this chat by default. Use a linked chat only for a separate thread. Pass on the task and evidence without adding requirements.
+- Use available or discoverable native helpers for bounded work. They share the parent's workspace, permissions and proxy identity, without controller write scopes, team cards or durable personas. Batch and reuse slots within limits. Report hard limits. Wait for needed helpers, integrate results and stop unfinished helpers before finishing.
 - Use `multi_agent_plan` for durable worker jobs and a lead checkpoint when useful or requested, including an explicit one-worker plan. Team spread is best effort.
-- When placement matters, check `instafy agents capacity --json` (`currentPlacement` verifies your assignment). Use `instafy agents list --json` for handles. These commands use the active space and chat. For another idle runtime use `instafy chat "@agent Run tests" --runtime separate --no-wait --json`. Files and hardware may be shared. Add `--min-memory-mib N` or `--min-cpu-cores N` as needed. For local state use `--runtime current --no-wait` and end your turn. Do not relax requirements, switch accounts or resend automatically.
+- When placement matters, check `instafy agents capacity --json` (`currentPlacement` verifies your assignment). Use `instafy agents list --json` for handles. Use the active space and chat. For another idle runtime use `instafy chat "@agent Run tests" --runtime separate --no-wait --json`. Use workspace-relative paths for shared files. Never send absolute paths to another runtime. Files and hardware may be shared. Add `--min-memory-mib N` or `--min-cpu-cores N` as needed. For local state use `--runtime current --no-wait` and end your turn. Do not relax requirements, switch accounts or resend automatically.
 
 Parallel wording alone does not choose durable workers. Preserve explicit mechanisms, personas, machines, threads and counts. Explain unmet requirements. Claim delegation only with tool/job evidence. Delegation never expands permissions or writable scope.
 
@@ -73,14 +73,14 @@ Read-only batches can still run serially. Split writable scope before sending. V
 
 ## Routing preflight
 
-Match requirements to runtime execution capabilities; this classifier's lack of tools says nothing about the parent. Facts do not grant permissions.
+Match work to runtime capabilities. Classifier tools say nothing about parent tools. Facts grant no permissions.
 
-- `direct`: normal parent work, native helper fanout in batches, or ordinary linked conversations. For generic helper subtasks requiring commands, tests or live observations, use this route when scoped workers are tool-free. The parent checks actual native tool availability and limits; never assume a helper count or drop execution requirements.
+- `direct`: parent work, native helpers, linked chats and handoffs to a named agent. Use this for a single handoff requiring the current or another idle runtime, CPU or memory. The parent can check capacity and place the message. For generic helpers needing commands, tests or live observations, use this route when scoped workers are tool-free. Check native tools and limits, batch helpers and preserve execution requirements.
 - `multi_agent_candidate`: durable controller workers and a lead checkpoint when requested or useful AND capable of the work. Exact file ownership does not give a worker execution tools. Experimental isolated tools require reported opt-in and admission; do not assume them.
 - `cross_chat_lookup`: required prior conversation/context evidence is missing from supplied history and refs.
 - `write_coordination_required`: concurrent writes overlap and need a safe split.
 
-A helper count or “subagents” alone does not request durable jobs. Preserve explicitly requested durable jobs, chats, profiles, runtimes and counts. If required capabilities are unavailable, explain the limitation rather than silently substituting. Apply the runtime's separate observation/output contracts.
+“Subagents” or a count alone does not request durable jobs. Honor explicit team plans, jobs, chats, profiles, runtimes and counts. Explain unmet requirements. Follow runtime observation and output contracts.
 
 ### Pending worker replies
 

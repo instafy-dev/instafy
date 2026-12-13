@@ -3105,7 +3105,7 @@ async fn send_conversation_message(
     request.conversation_is_new = false;
     request.placement = placement;
     request.expected_lane_idle = expected_lane_idle;
-    request.delegating_job_id = active_job.as_ref().map(|job| job.job_id);
+    request.delegating_job = active_job.as_ref().map(ActiveJobAuthorization::lease);
     // From the caller's own credential, never `access_context`: a job token
     // acts as its subject there, but is no person typing.
     request.trigger =
@@ -3432,7 +3432,7 @@ pub(crate) async fn ensure_conversation_record(
     // person (`subject_context`), with the job it is from: what it writes of
     // the goal is no one's own words (crate::conversation_goals::state).
     let saver = crate::conversation_goals::state::own_words_of(context)
-        .filter(|_| request.delegating_job_id.is_none());
+        .filter(|_| request.delegating_job.is_none());
     if let Some(metadata) = request.conversation_metadata.as_mut() {
         // Explicit goal commands save their goal before dispatch. Their inline
         // snapshot cannot overwrite a newer edit while loading the conversation.

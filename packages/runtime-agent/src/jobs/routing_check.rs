@@ -1522,9 +1522,9 @@ mod tests {
     fn the_routing_input_is_byte_identical_to_its_pinned_hashes() {
         use sha2::{Digest, Sha256};
         const SHARED_START_SHA256: &str =
-            "41f96a93fdcd8de383f5b3e6e94de9725083abaff0483235e9dd9962169f9a05";
+            "85eb22da1b49a289d5bb5bfab3d1a80d97a0126bb60c9e402ac90273ea85af70";
         const CASE_PROMPTS_SHA256: &str =
-            "a9f74dd9e01a43525317c0f995c8a1c84f879ba55010dbecdd7e999a7670bad5";
+            "9a8d2ca3e831225954c8be0919f081a69dcd1f8bb02c4893bd2bc6b71bdcc225";
         const COUNTS_LINE: &str = "History projection metadata (counts only):\n";
         let digest = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
         let without_counts = |prompt: &str| match prompt.split_once(COUNTS_LINE) {
@@ -1760,6 +1760,37 @@ mod tests {
             read_answer(&answer_json("direct", "maybe"), &comparison, &input).route,
             "invalid"
         );
+    }
+
+    #[test]
+    fn placed_messages_and_explicit_team_plans_read_their_distinct_routes() {
+        let cases = shipped();
+        let workspace = tempdir().unwrap();
+        prepare_workspace(workspace.path()).unwrap();
+        for (id, route, rule) in [
+            ("handoff-idle-runtime", "direct", "another idle runtime"),
+            (
+                "handoff-current-runtime",
+                "direct",
+                "single handoff requiring the current",
+            ),
+            (
+                "explicit-worker-plan",
+                "multi_agent_candidate",
+                "durable controller workers and a lead checkpoint",
+            ),
+        ] {
+            let item = case(&cases, id);
+            assert_eq!(item.expect.route, route, "{id}");
+            let input = routing_input(&item, workspace.path()).unwrap();
+            assert!(
+                input.shared_start.lines().any(|line| {
+                    line.starts_with(&format!("- `{route}`:")) && line.contains(rule)
+                }),
+                "{id}"
+            );
+            assert!(!input.shared_start.contains("### Pending worker replies"));
+        }
     }
 
     /// Every rule of the browser skill's routing section has a case on a subject of its own, so a

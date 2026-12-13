@@ -129,7 +129,7 @@ pub(crate) async fn bind_dispatch(
         // instructions. Dispatch verifies these stamps before calling us.
         if context.is_service_role
             || context.scoped_claims.is_some()
-            || request.delegating_job_id.is_some()
+            || request.delegating_job.is_some()
             || !request
                 .trigger
                 .as_ref()

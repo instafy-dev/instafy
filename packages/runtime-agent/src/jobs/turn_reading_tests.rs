@@ -187,6 +187,8 @@ fn runtime_placement_guidance_reaches_executing_turns_and_planners_separately() 
     for instruction in [
         "Keep handoffs in this chat by default",
         "without adding requirements",
+        "Use workspace-relative paths for shared files",
+        "Never send absolute paths to another runtime",
         "instafy agents capacity --json",
         "currentPlacement",
         "instafy agents list --json",
