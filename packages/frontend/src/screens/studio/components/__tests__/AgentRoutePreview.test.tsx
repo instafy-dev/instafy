@@ -77,7 +77,9 @@ describe("agent routing before send", () => {
     expect(draft).toContain("@sage Review `totals.js` at a1b2c3d4");
     expect(JSON.stringify(onDraft.mock.calls[0])).not.toMatch(/private|Work/);
     expect(reviewDraft).toEqual({ mode: "review", sourceMessageId: handoff.id });
-    act(() => root.render(<AgentRoutePreview {...props} selection={selection(draft)} draft={draft} reviewDraft={reviewDraft} />));
+    act(() => root.render(<AgentRoutePreview {...props} selection={selection(draft)} draft={draft} reviewDraft={reviewDraft}
+      reviewRefusal="Choose another reviewer." />));
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Choose another reviewer.");
     expect(host.textContent).toContain("Work");
     act(() => host.querySelector("input")!.click());
     expect(onReviewChange).toHaveBeenCalledWith({ ...reviewDraft, requireDifferentAi: true });

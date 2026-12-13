@@ -1,6 +1,6 @@
 import { Capacitor } from "@capacitor/core";
-import { useCallback, useRef, type MutableRefObject } from "react";
-import { ReviewRefused } from "../../../conversations/agentReview";
+import { useCallback, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { ReviewRefused, type AgentReview } from "../../../conversations/agentReview";
 import { isTurnEngineSendRefusedError } from "../../../conversations/turnEngineSendRefusal";
 import type { SubmitConversationOptions } from "../../../conversations/useConversation";
 import { isChatAttachmentUploadError } from "../../../lib/chatAttachments";
@@ -35,6 +35,9 @@ export type ChatSubmitDispatchPayload = {
 
 type UseChatSubmitDispatchOptions = {
   activeConversationId: string | null;
+  composerDraftKey?: string;
+  reviewDraft?: AgentReview;
+  inputValue?: string;
   clearInputEditor?: () => void;
   /**
    * Marks the staged images a send carries while they upload, and unmarks
@@ -59,6 +62,9 @@ type UseChatSubmitDispatchOptions = {
 
 export function useChatSubmitDispatch({
   activeConversationId,
+  composerDraftKey,
+  reviewDraft,
+  inputValue,
   clearInputEditor,
   markImageAttachmentsSending,
   removeSentImageAttachments,
@@ -76,6 +82,11 @@ export function useChatSubmitDispatch({
   // attachment upload started in.
   const activeConversationIdRef = useRef(activeConversationId);
   activeConversationIdRef.current = activeConversationId;
+  // A refusal belongs only to that version of this person's draft. Even a
+  // switch away and back to the same words invalidates a late response.
+  const version = useMemo(() => Symbol(), [composerDraftKey, activeConversationId, reviewDraft, inputValue]);
+  const attempt = useRef(0);
+  const [refusal, setRefusal] = useState<{ version: symbol; message: string }>();
 
   // Nothing was sent (an attachment upload failed, or the controller refused
   // it because a turn engine can't take it): the draft goes back into the
@@ -144,6 +155,8 @@ export function useChatSubmitDispatch({
       const carriedImages = touchComposer ? payload.imageFiles : [];
       // Keep both the draft and its routing requirement until acceptance.
       const review = !!payload.metadata?.agentReview;
+      const reviewAttempt = touchComposer && review ? ++attempt.current : undefined;
+      if (reviewAttempt) setRefusal(undefined);
       if (touchComposer) {
         shouldAutoScrollRef.current = true;
         scrollToBottom();
@@ -176,7 +189,14 @@ export function useChatSubmitDispatch({
           });
         } catch (error) {
           // The submit flow has already said why in plain copy.
-          if (error instanceof ReviewRefused) return false;
+          if (error instanceof ReviewRefused) {
+            if (reviewAttempt && attempt.current === reviewAttempt &&
+                activeConversationIdRef.current === activeConversationId &&
+                latestInputValueRef.current.trim() === composerMessage.trim()) {
+              setRefusal({ version, message: error.message });
+            }
+            return false;
+          }
           if (!isChatAttachmentUploadError(error) && !isTurnEngineSendRefusedError(error)) {
             throw error;
           }
@@ -217,6 +237,7 @@ export function useChatSubmitDispatch({
       scrollToBottom,
       setSendingAttachment,
       shouldAutoScrollRef,
+      version,
     ],
   );
 
@@ -224,5 +245,6 @@ export function useChatSubmitDispatch({
     clearComposerAfterQueue,
     clearComposerIfUnchanged,
     performSubmit,
+    reviewRefusal: refusal?.version === version ? refusal.message : undefined,
   };
 }

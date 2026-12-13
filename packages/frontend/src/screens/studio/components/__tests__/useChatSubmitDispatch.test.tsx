@@ -295,12 +295,19 @@ describe("useChatSubmitDispatch", () => {
     const send = () => resultRef.current!.performSubmit({
       message, editorState: null, imageFiles: [image], metadata: { agentReview: { requireDifferentAi: true } },
     });
-    await expect(send()).resolves.toBe(false);
+    await act(async () => { await expect(send()).resolves.toBe(false); });
+    expect(resultRef.current!.reviewRefusal).toBe("Choose another reviewer.");
     expect(options.onInputChange).not.toHaveBeenCalled();
     expect(latestInputValueRef.current).toBe(message);
     expect(vi.mocked(options.onSubmit).mock.calls[0][2]?.onAttachmentsStored).toBeUndefined();
     expect(options.removeSentImageAttachments).not.toHaveBeenCalled();
-    await expect(send()).resolves.toBe(true);
+    await act(async () => {
+      root.render(<Harness options={{ ...options, composerDraftKey: "other-chat" }} resultRef={resultRef} />);
+    });
+    expect(resultRef.current!.reviewRefusal).toBeUndefined();
+    await act(async () => { root.render(<Harness options={options} resultRef={resultRef} />); });
+    expect(resultRef.current!.reviewRefusal).toBeUndefined();
+    await act(async () => { await expect(send()).resolves.toBe(true); });
     expect(options.removeSentImageAttachments).toHaveBeenCalledExactlyOnceWith([image]);
     expect(options.onInputChange).toHaveBeenCalledWith("chat", "", null);
   });

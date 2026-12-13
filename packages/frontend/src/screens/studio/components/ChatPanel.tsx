@@ -4569,8 +4569,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // minus the viewer, so an org-shared space counts its teammates too.
   const spaceHasTeammates = mentionableUsers.length > 0;
 
-  const { clearComposerAfterQueue, clearComposerIfUnchanged, performSubmit } = useChatSubmitDispatch({
+  const { clearComposerAfterQueue, clearComposerIfUnchanged, performSubmit, reviewRefusal } = useChatSubmitDispatch({
     activeConversationId,
+    composerDraftKey,
+    reviewDraft: activeConversation?.reviewDraft,
+    inputValue,
     clearInputEditor,
     markImageAttachmentsSending,
     removeSentImageAttachments,
@@ -7249,6 +7252,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             draft={inputValue}
             nextDraft={activeConversation?.nextDraft}
             reviewDraft={activeConversation?.reviewDraft}
+            reviewRefusal={reviewRefusal}
             supportsReview={supportsReview}
             onAddAgent={openAiManager}
             onReviewChange={(review) => {

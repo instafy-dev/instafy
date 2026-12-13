@@ -12,6 +12,7 @@ type PreviewProps = {
   routes: ReadonlyMap<string, AgentRoute>;
   handoff: AgentHandoff | null;
   reviewDraft?: AgentReview;
+  reviewRefusal?: string;
   supportsReview?: boolean;
   onReviewChange?: (review?: AgentReview) => void;
   onAddAgent?: () => void;
@@ -64,7 +65,7 @@ function ReviewAction({ handoff, routes, onAddAgent, onDraft }: Pick<PreviewProp
 
 export function AgentRoutePreview({
   selection, routes, draft, nextDraft, handoff, onDraft, onManage, onWait, disabled, canEdit, busy,
-  reviewDraft, onReviewChange, onAddAgent, supportsReview = true,
+  reviewDraft, reviewRefusal, onReviewChange, onAddAgent, supportsReview = true,
 }: PreviewProps) {
   // Only the unsent follow-up is persisted with the chat's draft. Undo is local.
   const [undo, setUndo] = useState<{ first: string; original: string } | null>(null);
@@ -129,6 +130,7 @@ export function AgentRoutePreview({
         </div>
       ) : null}
       {reviewDraft ? <>
+        {reviewRefusal ? <span role="alert" className="w-full py-1 text-amber-900 dark:text-amber-200">{reviewRefusal}</span> : null}
         {reviewDraft.mode === "review" ? <span>Review only · No publishing</span> : null}
         {reviewDraft.mode === "review" ? (
           <label className="flex items-center gap-1 py-1">

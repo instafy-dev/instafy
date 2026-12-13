@@ -479,9 +479,12 @@ export function useConversationControllerDispatch({
           return { ok: false, errorMessage: "This agent has changed. Choose a recipient again before sending." };
         }
         if (error instanceof ControllerApiError && error.code === "agent_review_unavailable") {
-          return { ok: false, errorMessage: "Choose another reviewer or turn off “Require a different AI”. Your draft is still here." };
+          return { ok: false, errorMessage: "Couldn’t confirm a different AI. Change reviewer or turn off “Require a different AI”." };
         }
         const turnEngineRefusal = readTurnEngineSendRefusal(error);
+        if (metadata?.agentReview && !turnEngineRefusal) {
+          return { ok: false, errorMessage: "Couldn’t send this request. Check your connection and try again." };
+        }
         const message = turnEngineRefusal
           ? turnEngineRefusal.sentence
           : error instanceof Error

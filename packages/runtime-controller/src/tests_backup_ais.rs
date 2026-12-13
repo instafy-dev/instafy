@@ -2696,6 +2696,20 @@ async fn independent_review_checks_the_actual_backup_and_source_owner() -> anyho
         assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
         assert!(response["message"].as_str().unwrap().contains("same AI"), "{response}");
         assert_eq!(lane.jobs_in(chat).await?, vec![source]);
+        // Opting out allows this same-provider backup. Its job loop takes
+        // only apply, with the read-only write scope doing the enforcement.
+        let mut flexible = review();
+        flexible["metadata"]["agentReview"]["requireDifferentAi"] = json!(false);
+        let proxy_id = lane.admitted(chat, &flexible).await?;
+        let proxy = lane.job(proxy_id).await?;
+        assert_eq!(proxy.credential_id, Some(other));
+        assert!(proxy.engine.is_none());
+        assert_eq!(proxy.payload["metadata"]["execution_mode"], "apply");
+        assert_eq!(proxy.payload["metadata"]["writeScope"]["mode"], "read_only");
+        assert_eq!(proxy.payload["executionMode"], "shared_read");
+        assert_eq!(proxy.payload["writeIntent"], false);
+        assert!(!crate::origins::job_allows_workspace_mutation(&proxy.payload));
+        lane.end_job(proxy_id).await?;
         limit(&lane, first, None).await?;
         let job = lane.admitted(chat, &review()).await?;
         let actual = lane.job(job).await?;

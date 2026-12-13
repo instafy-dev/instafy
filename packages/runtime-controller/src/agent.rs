@@ -6826,7 +6826,26 @@ pub(crate) fn build_agent_job_payload(
             )),
         );
     } else if let Some(metadata) = request.metadata.as_object() {
-        map.insert("metadata".to_string(), JsonValue::Object(metadata.clone()));
+        let mut metadata = metadata.clone();
+        // The proxy-backed runtime rejects plan_only before it reads the
+        // prompt. Run its normal job loop with the review's read-only scope.
+        // Keep plan_only on the recorded request and on local-engine jobs.
+        if request
+            .metadata
+            .pointer("/agentReview/mode")
+            .and_then(JsonValue::as_str)
+            == Some("review")
+            && workspace_mode == "shared_read"
+            && request
+                .metadata
+                .pointer("/writeScope/mode")
+                .and_then(JsonValue::as_str)
+                == Some("read_only")
+            && metadata.get("writeIntent") == Some(&JsonValue::Bool(false))
+        {
+            metadata.insert("execution_mode".into(), json!("apply"));
+        }
+        map.insert("metadata".to_string(), JsonValue::Object(metadata));
     } else {
         map.insert("metadata".to_string(), request.metadata.clone());
     }
