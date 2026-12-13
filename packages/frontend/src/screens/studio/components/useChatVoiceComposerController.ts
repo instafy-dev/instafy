@@ -31,7 +31,7 @@ import {
 } from "../../../voice/voiceDebugState";
 import { useContinuousVoiceSession } from "../../../voice/useContinuousVoiceSession";
 import type { ChatInputHandle } from "./chat-input/ChatInput";
-import type { ChatSubmitOverride } from "./chatSubmitPlanning";
+import type { SubmitMessageFn } from "./useChatSubmitFlow";
 import type { ChatMessage } from "../types";
 import { deriveChatVoiceComposerViewState } from "./chatVoiceComposerViewState";
 
@@ -44,11 +44,6 @@ type OnInputChange = (
   value: string,
   editorState: string | null,
 ) => void;
-type SubmitMessageFn = (
-  override?: ChatSubmitOverride,
-  options?: { allowWhileBusy?: boolean; metadata?: Record<string, unknown> | null },
-) => Promise<boolean>;
-
 type UseChatVoiceComposerControllerOptions = {
   activeConversationId: string | null;
   activeProjectId: string | null;
@@ -550,7 +545,7 @@ export function useChatVoiceComposerController({
             message: transcript,
             editorState: null,
           },
-          { allowWhileBusy: false },
+          { allowWhileBusy: false, voiceTranscript: true },
         );
       } finally {
         voiceDraftBaseRef.current = null;

@@ -18,6 +18,9 @@ export type ConversationSitePreviewView = {
 export type ConversationSurfaces = {
   activeId: string;
   resourceId: string;
+  /** A conversation-local composer choice. null explicitly detaches it.
+   * Restoring a tab layout never silently attaches its contents to a new draft. */
+  artifactId?: string | null;
   split: boolean;
   ratio: number;
   files: ConversationFileView[];
@@ -88,15 +91,27 @@ export function useConversationSurfacesOwner() {
     const next = change(current);
     if (next === current) return;
     states.current.set(scope, next);
-    try { sessionStorage.setItem(storageKey(scope), JSON.stringify(next)); } catch { /* session-only fallback */ }
+    try { sessionStorage.setItem(storageKey(scope), JSON.stringify({ ...next, artifactId: undefined })); } catch { /* session-only fallback */ }
     setRevision(value => value + 1);
   }, [read]);
   return useMemo(() => ({ read, update, revision }), [read, update, revision]);
 }
 
 export function selectConversationView(state: ConversationSurfaces, id: string): ConversationSurfaces {
-  if (state.activeId === id) return state;
-  return { ...state, activeId: id, resourceId: id === "chat" ? state.resourceId : id };
+  if (id === "chat") return state.activeId === id ? state : { ...state, activeId: id };
+  // Merely revealing a browser (including an automatic approval prompt)
+  // must not opt a split-view chat into browser control.
+  const artifactId = id === "browser" ? undefined : id;
+  if (state.activeId === id && state.artifactId === artifactId) return state;
+  return { ...state, activeId: id, resourceId: id, artifactId };
+}
+
+/** Choose a target without covering the transcript on a small screen. */
+export function chooseConversationArtifact(state: ConversationSurfaces, id: string | null): ConversationSurfaces {
+  if (id === null) return { ...state, artifactId: null };
+  if (id !== "browser" && !state.files.some(file => file.id === id) &&
+      !state.previews.some(preview => preview.id === id)) return state;
+  return { ...state, activeId: state.activeId === "chat" ? "chat" : id, resourceId: id, artifactId: id };
 }
 
 /** A browser prompt shows in Chat and in Browser: either stays in front, anything else gives way to Chat. */
@@ -123,6 +138,7 @@ export function closeConversationFile(state: ConversationSurfaces, id: string, h
     ...state, files,
     activeId: state.activeId === id ? nextId : state.activeId,
     resourceId: state.resourceId === id ? nextId : state.resourceId,
+    artifactId: state.artifactId === id ? null : state.artifactId,
   };
 }
 
@@ -149,6 +165,7 @@ export function closeConversationPreview(state: ConversationSurfaces, id: string
     ...state, previews,
     activeId: state.activeId === id ? nextId : state.activeId,
     resourceId: state.resourceId === id ? nextId : state.resourceId,
+    artifactId: state.artifactId === id ? null : state.artifactId,
   };
 }
 
@@ -162,7 +179,9 @@ export function closeConversationBrowser(state: ConversationSurfaces): Conversat
   const activeId = state.activeId === "browser" ? "chat" : state.activeId;
   const resourceId = state.resourceId === "browser"
     ? state.files[0]?.id ?? state.previews[0]?.id ?? "browser" : state.resourceId;
-  return activeId === state.activeId && resourceId === state.resourceId ? state : { ...state, activeId, resourceId };
+  const artifactId = state.artifactId === "browser" ? undefined : state.artifactId;
+  return activeId === state.activeId && resourceId === state.resourceId && artifactId === state.artifactId
+    ? state : { ...state, activeId, resourceId, artifactId };
 }
 
 /**
