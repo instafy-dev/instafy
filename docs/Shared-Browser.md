@@ -3275,7 +3275,9 @@ browser's toolbar, beside its options, while the person controls the page,
 never a button floating over the page. It opens a local 16px text field at the
 bottom of the page so iOS/Android can summon their software keyboard, then sends
 bounded text, paste, IME composition, Backspace/Delete, Enter, Tab, Escape, and
-arrow keys through the same origin-authorized input socket. The control
+arrow keys through the same origin-authorized input socket. The keyboard sends
+each completed IME composition once, even if the device immediately repeats
+the committed text in a final input event. The control
 uses neutral capitalization with autocorrection and spellcheck disabled because
 it cannot infer the remote field's type, and disappears immediately when human
 authority is revoked. RFB remains the final

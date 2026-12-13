@@ -22,6 +22,7 @@ describe("RemoteBrowserMobileKeyboard", () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    vi.useRealTimers();
     host.remove();
     slot.remove();
     vi.restoreAllMocks();
@@ -284,6 +285,56 @@ describe("RemoteBrowserMobileKeyboard", () => {
 
     expect(onMessage).toHaveBeenCalledOnce();
     expect(onMessage).toHaveBeenCalledWith({ type: "text", text: "日本語" });
+  });
+
+  async function openKeyboardForComposition() {
+    const onMessage = vi.fn();
+    await act(async () => root.render(<RemoteBrowserMobileKeyboard triggerPortalTarget={slot} enabled onMessage={onMessage} />));
+    await act(async () => slot.querySelector<HTMLButtonElement>('[data-testid="shared-browser-mobile-keyboard-open"]')!.click());
+    const input = host.querySelector<HTMLInputElement>("input")!;
+    const commit = (data: string) => {
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data }));
+    };
+    return { input, onMessage, commit };
+  }
+
+  it.each(["insertText", "insertReplacementText"])("forwards a composition once despite a matching %s", async (inputType) => {
+    const { input, onMessage, commit } = await openKeyboardForComposition();
+    const data = "日本語";
+    const paired = new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType, data });
+    act(() => {
+      commit(data);
+      input.dispatchEvent(paired);
+    });
+    expect(paired.defaultPrevented).toBe(true);
+    expect(onMessage).toHaveBeenCalledOnce();
+    expect(onMessage).toHaveBeenCalledWith({ type: "text", text: data });
+    expect(input.value).toBe("");
+  });
+
+  it("accepts identical text in the next task even without a paired input event", async () => {
+    const { input, onMessage, commit } = await openKeyboardForComposition();
+    vi.useFakeTimers();
+    act(() => {
+      commit("語");
+      vi.runOnlyPendingTimers();
+      input.dispatchEvent(new InputEvent("beforeinput", {
+        bubbles: true, cancelable: true, inputType: "insertText", data: "語",
+      }));
+    });
+    expect(onMessage.mock.calls.map(([message]) => message.text)).toEqual(["語", "語"]);
+  });
+
+  it("preserves unrelated input immediately after an IME commit", async () => {
+    const { input, onMessage, commit } = await openKeyboardForComposition();
+    act(() => {
+      commit("語");
+      input.value = "a";
+      input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "a" }));
+    });
+    expect(onMessage.mock.calls.map(([message]) => message.text)).toEqual(["語", "a"]);
+    expect(input.value).toBe("");
   });
 
   it("does not suppress later text after a cancelled IME composition", async () => {
