@@ -47,6 +47,25 @@ describe("conversation surface ownership", () => {
     expect(readConversationSurfaces("test")).toBe(DEFAULT_CONVERSATION_SURFACES);
   });
 
+  it("restores workspace focus without restoring a manual override, browser permission or paused views", () => {
+    const file = { id: "file:notes.md", path: "notes.md" };
+    const restore = (resourceId: string, artifactId: string | null) => {
+      sessionStorage.setItem("instafy:conversation-views:test", JSON.stringify({
+        activeId: "chat", resourceId, files: [file], artifactId, artifactPicked: true, recentViews: ["file:hidden.md"],
+      }));
+      return readConversationSurfaces("test");
+    };
+    const workspace = restore(file.id, "browser");
+    expect(workspace.artifactId).toBe(file.id);
+    expect(workspace.artifactPicked).toBeUndefined();
+    expect(workspace.recentViews).toBeUndefined();
+    expect(restore("browser", "browser").artifactId).toBeUndefined();
+    const paused = restore(file.id, null);
+    expect(paused.artifactId).toBeNull();
+    expect(selectConversationView(paused, "browser").artifactId).toBeNull();
+    expect(selectConversationView(paused, file.id).artifactId).toBe(file.id);
+  });
+
   it("opens, refocuses and closes site preview views by id, keeping at most ten", () => {
     const pid = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
     let state = openConversationPreview(DEFAULT_CONVERSATION_SURFACES, { previewId: pid(1), title: " Docs site " });
@@ -168,7 +187,8 @@ describe("conversation surface ownership", () => {
     await act(async () => delayed());
     expect(owner.read(first).resourceId).toBe("file:a.md");
     expect(owner.read(first).artifactId).toBe("file:a.md");
-    expect(readConversationSurfaces(first).artifactId).toBeUndefined();
+    expect(readConversationSurfaces(first).artifactId).toBe("file:a.md");
+    expect(readConversationSurfaces(first).recentViews).toBeUndefined();
     others.forEach(scope => expect(owner.read(scope)).toBe(DEFAULT_CONVERSATION_SURFACES));
     await act(async () => root.unmount());
     expect(readConversationSurfaces(first).files).toEqual([{ id: "file:a.md", path: "a.md" }]);

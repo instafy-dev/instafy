@@ -708,7 +708,11 @@ describe("useChatSubmitFlow group participation ordering", () => {
     }
   });
 
-  it("keeps an editable retry separate from a read-only draft and a newly opened browser", async () => {
+  it.each([
+    { reviewOfMessageId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" },
+    { retryOfMessageId: "failed" },
+    { retryOfMessageId: "failed", artifactAwareness: { mode: "auto", open: [{ kind: "file", path: "a.md" }] } },
+  ])("keeps a retry separate from a read-only draft and a newly opened browser (%j)", async metadata => {
     const source = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     const options = createOptions({
       inputValue: "@sky Review the patch.", reviewDraft: { mode: "review", sourceMessageId: source },
@@ -720,7 +724,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
     });
     const resultRef: MutableRefObject<HookResult | null> = { current: null };
     await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
-    const retry = { message: options.inputValue, editorState: null, metadata: { reviewOfMessageId: source } };
+    const retry = { message: options.inputValue, editorState: null, metadata };
     await act(async () => { expect(await resultRef.current!.submitMessage(retry)).toBe(true); });
     const submitted = vi.mocked(options.performSubmit).mock.calls[0][0];
     expect(submitted).toMatchObject({ message: retry.message, runtimeOverride: null, preserveComposer: true, metadata: retry.metadata });

@@ -277,8 +277,8 @@ export function useRunFailureRetryActions({
       const sourceId = readReviewSourceId(promptMessage.metadata);
       // Reuse the original resource, including its file revision or model transform.
       // The current composer and its open browser belong to a different message.
-      const artifactContext = promptMetadataRecords(promptMessage.metadata)
-        .find(record => record.artifactContext != null)?.artifactContext;
+      const { artifactContext, artifactAwareness } = promptMetadataRecords(promptMessage.metadata)
+        .find(record => record.artifactContext != null || record.artifactAwareness != null) ?? {};
       const submitted = await submit(
         {
           message: promptText,
@@ -289,6 +289,7 @@ export function useRunFailureRetryActions({
             ...carriedChoiceAnswer(promptMessage?.metadata),
             ...(sourceId ? { reviewOfMessageId: sourceId } : {}),
             ...(artifactContext != null ? { artifactContext } : {}),
+            ...(artifactAwareness != null ? { artifactAwareness } : {}),
             ...(plan.review ? { agentReview: plan.review } : {}),
           },
         },

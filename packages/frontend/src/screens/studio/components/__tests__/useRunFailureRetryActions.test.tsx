@@ -860,7 +860,8 @@ describe("useRunFailureRetryActions", () => {
     const failed = failure("failure-1", MISSING_FINAL_MESSAGE, 2);
     failed.metadata = { ...failed.metadata, agent: { id: review.targetAgentId, handle: "checker" } };
     const artifactContext = { kind: "model", path: "house.glb", yaw: 90, scalePercent: 120, blobOid: "a".repeat(40) };
-    const input = { reviewOfMessageId: review.sourceMessageId, artifactContext };
+    const artifactAwareness = { mode: "auto", open: [{ kind: "file", path: "plan.md" }] };
+    const input = { reviewOfMessageId: review.sourceMessageId, artifactContext, artifactAwareness };
     const prompt = { ...PROMPT, content: "@checker Review this model.", metadata: stored ? { prompt_metadata: input } : input };
     const submit = vi.fn<Submit>().mockResolvedValue(true);
     await render({ messages: [prompt, failed], submit });
@@ -1016,6 +1017,19 @@ describe("useRunFailureRetryActions", () => {
       submit: vi.fn().mockResolvedValue(true),
     });
     expect(latest?.isRetrySuperseded?.(failed)).toBe(false);
+  });
+
+  it("carries only the original open views for an automatic resend without a primary view", async () => {
+    const submit = sendingSubmit();
+    const artifactAwareness = { mode: "auto", open: [{ kind: "file", path: "instructions.md" }] };
+    const prompt = { ...PROMPT, metadata: { ...PROMPT.metadata, prompt_metadata: { artifactAwareness, unrelated: "private" } } };
+    await render({ messages: [prompt], submit });
+    const failed = failure("failure-1", MISSING_FINAL_MESSAGE, 2);
+    await render({ messages: [prompt, failed], submit });
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      message: prompt.content, editorState: null,
+      metadata: { retryOfMessageId: failed.id, retryAutomatic: true, artifactAwareness },
+    }, expect.objectContaining({ automatic: true }));
   });
 
   it("links an automatic resend to its failure too", async () => {
