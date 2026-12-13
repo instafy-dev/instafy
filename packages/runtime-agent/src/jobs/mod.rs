@@ -440,9 +440,25 @@ struct RoutingPreObservation {
 #[derive(Debug, Clone)]
 struct RoutingPreObservationCommand {
     display: String,
-    program: String,
+    program: RoutingPreObservationProgram,
     args: Vec<String>,
     output_transform: RoutingPreObservationOutputTransform,
+}
+
+/// What a pre-observation starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RoutingPreObservationProgram {
+    /// A program by its name: `find`, `ls`, `pwd`, or the `instafy` CLI for a form that is not
+    /// `instafy git`.
+    Named(String),
+    /// The runtime's own git in the workspace's own repository
+    /// ([`crate::git_env::isolated_for_workspace`]), for a `git` command: it reads none of the
+    /// repository's settings that could name a program and gets nothing of the job's environment.
+    WorkspaceGit,
+    /// The same git in the folder's `.instafy/.git`, the repository an `instafy git` command
+    /// reads. The CLI's own git would read that repository's settings, so the runtime does not
+    /// start it.
+    InstafyGit,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -6360,7 +6376,7 @@ fn routing_pre_observation_command_for_workspace(
     if let Some(find_args) = routing_pre_observation_find_count_args(&normalized) {
         return Some(RoutingPreObservationCommand {
             display: normalized,
-            program: "find".to_string(),
+            program: RoutingPreObservationProgram::Named("find".to_string()),
             args: find_args,
             output_transform: RoutingPreObservationOutputTransform::CountStdoutLines,
         });
@@ -6368,39 +6384,54 @@ fn routing_pre_observation_command_for_workspace(
     let tokens = split_routing_pre_observation_command(&normalized)?;
     let (program, args) = tokens.split_first()?;
 
-    if program == "git" && workspace_uses_instafy_canonical_git(workspace_dir) {
+    if program == "git" {
         return Some(RoutingPreObservationCommand {
-            display: format!("instafy {normalized}"),
-            program: "git".to_string(),
-            args: canonical_git_args(workspace_dir, args),
+            // In a space whose repository is its `.instafy/.git`, that is what `instafy git` reads.
+            display: if workspace_uses_instafy_canonical_git(workspace_dir) {
+                format!("instafy {normalized}")
+            } else {
+                normalized
+            },
+            program: RoutingPreObservationProgram::WorkspaceGit,
+            args: routing_pre_observation_git_args(args),
             output_transform: RoutingPreObservationOutputTransform::Identity,
         });
     }
 
-    if program == "instafy"
-        && args.first().is_some_and(|arg| arg == "git")
-        && workspace_uses_instafy_canonical_git(workspace_dir)
-    {
+    if program == "instafy" && args.first().is_some_and(|arg| arg == "git") {
         return Some(RoutingPreObservationCommand {
             display: normalized,
-            program: "git".to_string(),
-            args: canonical_git_args(workspace_dir, &args[1..]),
+            program: RoutingPreObservationProgram::InstafyGit,
+            args: routing_pre_observation_git_args(&args[1..]),
             output_transform: RoutingPreObservationOutputTransform::Identity,
         });
     }
 
     Some(RoutingPreObservationCommand {
         display: normalized,
-        program: program.clone(),
+        program: RoutingPreObservationProgram::Named(program.clone()),
         args: args.to_vec(),
         output_transform: RoutingPreObservationOutputTransform::Identity,
     })
 }
 
-fn workspace_uses_instafy_canonical_git(workspace_dir: &Path) -> bool {
-    workspace_dir.join(".instafy").join(".git").exists() && !workspace_dir.join(".git").exists()
+/// The words after `git` as the runtime's own git gets them. A status and a diff are told not to
+/// look inside a nested repository that the index lists as a submodule: git starts a git of its
+/// own there otherwise, which reads that repository's settings, and a `.gitmodules` in the folder
+/// can ask for that look whatever git is told elsewhere. A new commit there is still listed.
+fn routing_pre_observation_git_args(args: &[String]) -> Vec<String> {
+    let mut git_args = args.to_vec();
+    if matches!(args.first().map(String::as_str), Some("status" | "diff")) {
+        git_args.insert(1, "--ignore-submodules=dirty".to_string());
+    }
+    git_args
 }
 
+fn workspace_uses_instafy_canonical_git(workspace_dir: &Path) -> bool {
+    crate::git_env::uses_instafy_git(workspace_dir)
+}
+
+#[cfg(test)]
 fn canonical_git_args(workspace_dir: &Path, args: &[String]) -> Vec<String> {
     let mut canonical = vec![
         "--git-dir".to_string(),
@@ -6426,9 +6457,11 @@ fn routing_pre_observation_direct_command_is_safe(command: &str) -> bool {
     };
 
     match (*command_name, rest) {
-        ("git", [subcommand, ..]) => routing_pre_observation_git_subcommand_is_safe(subcommand),
-        ("instafy", ["git", subcommand, ..]) => {
+        ("git", [subcommand, words @ ..]) | ("instafy", ["git", subcommand, words @ ..]) => {
             routing_pre_observation_git_subcommand_is_safe(subcommand)
+                && !words.iter().any(|word| {
+                    routing_pre_observation_git_word_reaches_submodules(subcommand, word)
+                })
         }
         ("instafy", ["automations", subcommand, rest @ ..]) => {
             routing_pre_observation_instafy_automations_subcommand_is_safe(subcommand, rest)
@@ -6610,6 +6643,36 @@ fn routing_pre_observation_git_subcommand_is_safe(subcommand: &str) -> bool {
     )
 }
 
+/// Whether `word` of `git <subcommand>` asks git to look inside the nested repositories that the
+/// index lists as submodules, with or without a value, turned off (`--no-` in front), or cut short
+/// the way git takes a long option. For each of them git starts a git of its own inside such a
+/// repository or reads it itself, and so reads that repository's settings:
+///
+/// - `--ignore-submodules`, `--submodule` and `--recurse-submodules`.
+/// - `--remerge-diff` and `--diff-merges`, which can make a merge once more, that of a submodule
+///   with it.
+/// - Any `-v` or `--verbose` of a status. Asked twice for more, a status prints the changes inside
+///   the files as well, and what it is told about submodules does not hold for those.
+fn routing_pre_observation_git_word_reaches_submodules(subcommand: &str, word: &str) -> bool {
+    let is_status = subcommand == "status";
+    let Some(option) = word.strip_prefix("--") else {
+        return is_status && word.starts_with('-') && word.contains('v');
+    };
+    let name = option.split_once('=').map_or(option, |(name, _)| name);
+    let name = name.strip_prefix("no-").unwrap_or(name);
+    !name.is_empty()
+        && [
+            "ignore-submodules",
+            "submodule",
+            "recurse-submodules",
+            "remerge-diff",
+            "diff-merges",
+        ]
+        .into_iter()
+        .chain(is_status.then_some("verbose"))
+        .any(|full| full.starts_with(name) || name.starts_with(full))
+}
+
 fn routing_pre_observation_instafy_automations_subcommand_is_safe(
     subcommand: &str,
     args: &[&str],
@@ -6717,21 +6780,9 @@ async fn run_single_agent_routing_pre_observation_command(
     workspace_dir: &Path,
     command: RoutingPreObservationCommand,
 ) -> RoutingPreObservation {
-    let mut process = Command::new(command.program.as_str());
-    // An observation reads the workspace's own repository, never the one an inherited GIT_DIR or
-    // GIT_INDEX_FILE names (crate::git_env).
-    for key in origin_http_server::git::REPOSITORY_ENV {
-        process.env_remove(key);
-    }
-    process
-        .args(&command.args)
-        .current_dir(workspace_dir)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
     let output_result = tokio::time::timeout(
         std::time::Duration::from_secs(ROUTING_PRE_OBSERVATION_TIMEOUT_SECS),
-        process.output(),
+        routing_pre_observation_output(workspace_dir, &command),
     )
     .await;
 
@@ -6769,6 +6820,55 @@ async fn run_single_agent_routing_pre_observation_command(
             output: format!("command timed out after {ROUTING_PRE_OBSERVATION_TIMEOUT_SECS}s"),
         },
     }
+}
+
+/// Starts a pre-observation's program in the workspace and waits for it to end. An error is what
+/// the observation says of a command that did not start.
+async fn routing_pre_observation_output(
+    workspace_dir: &Path,
+    command: &RoutingPreObservationCommand,
+) -> std::result::Result<std::process::Output, String> {
+    let instafy_git_dir = match &command.program {
+        RoutingPreObservationProgram::Named(program) => {
+            let mut process = Command::new(program.as_str());
+            // What it starts reads the workspace's own repository, never the one an inherited
+            // GIT_DIR or GIT_INDEX_FILE names.
+            for key in origin_http_server::git::REPOSITORY_ENV {
+                process.env_remove(key);
+            }
+            process
+                .args(&command.args)
+                .current_dir(workspace_dir)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            return process.output().await.map_err(|error| error.to_string());
+        }
+        RoutingPreObservationProgram::WorkspaceGit => None,
+        RoutingPreObservationProgram::InstafyGit => {
+            Some(workspace_dir.join(".instafy").join(".git"))
+        }
+    };
+    let opened = match instafy_git_dir {
+        Some(git_dir) => crate::git_env::isolated_async(&git_dir, workspace_dir).await,
+        None => crate::git_env::isolated_for_workspace_async(workspace_dir).await,
+    };
+    let mut git = match opened {
+        Ok(repository) => repository.into_command(),
+        Err(error) => {
+            warn!(
+                error = %format!("{error:#}"),
+                "a routing pre-observation found no repository it could read"
+            );
+            return Err("this folder has no git repository the runtime can read".to_string());
+        }
+    };
+    // A status takes no lock then, so it leaves the repository's index as it is. A diff can still
+    // refresh the index, as before.
+    git.args(&command.args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    git.output().await.map_err(|error| error.to_string())
 }
 
 fn combine_routing_pre_observations(
@@ -7908,7 +8008,10 @@ impl JobProcessor {
         // An earlier runtime's copy becomes this one's first, as in any turn.
         learn::ensure_project_memory_scaffold_in(&folder, learn::ScaffoldScope::Local);
         let args = ["diff-tree", "-r", "-z", "--name-only", "HEAD", main];
-        let Ok(changed) = workspace_git_command(&folder, &args).output().await else {
+        let Ok(mut diff_tree) = workspace_git_command(&folder, &args).await else {
+            return false;
+        };
+        let Ok(changed) = diff_tree.output().await else {
             return false;
         };
         let changed = String::from_utf8_lossy(&changed.stdout);
@@ -22233,63 +22336,32 @@ async fn fetch_agent_context_cards_for_scope(
     Ok(filter_project_context_cards(cards, terms))
 }
 
-/// `args` for the workspace's own repository. Canonical workspaces keep it at `.instafy/.git` with
-/// no top-level `.git`, so a plain `git status` fails and silently disables the only file-change
-/// evidence channel for write jobs, and a plain `git restore` puts nothing back.
-fn workspace_git_args(workspace_dir: &Path, args: &[&str]) -> Vec<String> {
-    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-    if workspace_uses_instafy_canonical_git(workspace_dir) {
-        canonical_git_args(workspace_dir, &args)
-    } else {
-        args
-    }
-}
-
-/// `git` in the workspace's own repository, as the status read runs it: with that repository's
-/// hooks and file monitor off and only the allowlisted environment. A turn can write the
-/// repository's settings, so nothing in them runs with a job's credentials.
+/// `git` in the workspace's own repository, as the status read runs it
+/// ([`crate::git_env::isolated_for_workspace`]): a canonical workspace keeps it at `.instafy/.git`
+/// with no top-level `.git`, where plain `git` finds nothing. A turn can write the repository's
+/// settings, so this git reads none of them that could name a program, and nothing of a job's
+/// credentials is in its environment. An error when the folder has no repository of its own or
+/// the repository cannot be read: a caller takes it as a command that did not start.
 ///
 /// The paths it is given come from the folder's status, so a turn names them, and each is taken
 /// as that path and nothing more (`--literal-pathspecs`). Read as a pattern, `sites/porto/[a].json`
 /// is also `sites/porto/a.json`, and a file named `:(exclude)x` at the top of the workspace is
 /// every path but `x`: putting that one file back took everything else that was not saved.
-fn workspace_git_command(workspace_dir: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new("git");
-    command
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.fsmonitor=false",
-            "--literal-pathspecs",
-        ])
-        .args(workspace_git_args(workspace_dir, args))
-        .current_dir(workspace_dir);
-    apply_allowlisted_tokio_environment(&mut command, &[]);
-    command
-}
-
-fn git_status_command_args(workspace_dir: &Path) -> Vec<String> {
-    workspace_git_args(
-        workspace_dir,
-        &[
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--no-renames",
-            "--untracked-files=all",
-        ],
-    )
+async fn workspace_git_command(
+    workspace_dir: &Path,
+    args: &[&str],
+) -> Result<crate::git_env::IsolatedCommand> {
+    let mut command = crate::git_env::isolated_for_workspace_async(workspace_dir)
+        .await?
+        .into_command();
+    command.arg("--literal-pathspecs").args(args);
+    Ok(command)
 }
 
 async fn collect_git_status_porcelain(
     workspace_dir: &Path,
 ) -> Option<HashMap<String, GitStatusEntry>> {
-    workspace_change_detection::collect_git_status_porcelain(
-        workspace_dir,
-        &git_status_command_args(workspace_dir),
-    )
-    .await
+    workspace_change_detection::collect_git_status_porcelain(workspace_dir).await
 }
 
 fn git_status_delta_paths(
@@ -22320,7 +22392,8 @@ fn git_status_delta_paths(
 /// whose repository is its `.instafy/.git`.
 ///
 /// A turn with no step that writes a file (`writes` false: a browser or granted turn, which has no
-/// command and no edit) changed nothing of its own, so nothing goes back.
+/// command and no edit) changed nothing of its own, so nothing goes back. Neither does a file with
+/// a filter ([`restore_clean_baseline_git_status_delta_excluding`]).
 async fn put_back_read_only_turn_changes(
     workspace_dir: &Path,
     before: Option<&HashMap<String, GitStatusEntry>>,
@@ -22356,6 +22429,7 @@ async fn put_back_read_only_turn_changes(
             before,
             &own,
             coordination_paths,
+            &unsaved_attributes(before, &after),
         )
         .await
     } else {
@@ -22376,49 +22450,96 @@ fn read_only_turn_changed(
         || (!is_runtime_owned_workspace_path(path) && steps.reached_path(path))
 }
 
+fn is_attributes_file(path: &str) -> bool {
+    // A disk that does not tell letter case apart finds the file by any of its names.
+    path.rsplit('/')
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case(".gitattributes"))
+}
+
+/// The `.gitattributes` files of the folder that a put-back goes by beside the ones in the index:
+/// those not saved when the turn began that are as they were, by the folder's status `before` the
+/// turn and `after` it. A turn can write a `.gitattributes` that names a filter for every file
+/// there is, and must not keep its changes that way.
+fn unsaved_attributes(
+    before: &HashMap<String, GitStatusEntry>,
+    after: &HashMap<String, GitStatusEntry>,
+) -> Vec<String> {
+    before
+        .iter()
+        .filter(|(path, entry)| is_attributes_file(path) && after.get(*path) == Some(*entry))
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
 /// Puts each path that `after` lists as changed and `before` did not back as the workspace's
 /// repository holds it, leaving out `excluded_paths`, and returns those put back: a tracked one is
 /// restored, a new one removed. It runs in the workspace's own repository, as the status read does
 /// ([`workspace_git_command`]): with plain `git`, a space whose repository is its `.instafy/.git`
 /// got nothing back. Each path is that path and no other, whatever its name
 /// (`--literal-pathspecs`).
+///
+/// A path to which an attribute gives a filter stays as it is, and is not among those returned.
+/// The runtime runs no filter, so what the repository holds for it is not what the file held
+/// ([`crate::git_env::paths_with_a_filter`]). That is asked once the `.gitattributes` files are
+/// back, and by the ones in the index and of the folder's `unsaved` ones ([`unsaved_attributes`]).
 async fn restore_clean_baseline_git_status_delta_excluding(
     workspace_dir: &Path,
     before: &HashMap<String, GitStatusEntry>,
     after: &HashMap<String, GitStatusEntry>,
     excluded_paths: &HashSet<String>,
+    unsaved: &[String],
 ) -> Vec<String> {
-    let mut restore_paths = Vec::new();
-    let mut clean_paths = Vec::new();
+    let mut changed: Vec<String> = after
+        .keys()
+        .filter(|path| !excluded_paths.contains(*path) && !before.contains_key(*path))
+        .cloned()
+        .collect();
+    changed.sort();
 
-    for (path, status) in after {
-        if excluded_paths.contains(path) {
-            continue;
+    let mut restored = Vec::new();
+    if !workspace_uses_instafy_canonical_git(workspace_dir) {
+        let (attributes_files, others) = changed
+            .into_iter()
+            .partition::<Vec<_>, _>(|path| is_attributes_file(path));
+        restored = put_back_paths(workspace_dir, after, &attributes_files).await;
+        let filtered = crate::git_env::paths_with_a_filter(workspace_dir, &others, unsaved).await;
+        let (left, others) = others
+            .into_iter()
+            .partition::<Vec<_>, _>(|path| filtered.contains(path));
+        if !left.is_empty() {
+            warn!(
+                paths = ?left,
+                "left changed files as they are: an attribute gives them a filter, and what the repository holds is not what they held"
+            );
         }
-        if before.contains_key(path) {
-            continue;
-        }
-        if status.code == "??" {
-            clean_paths.push(path.clone());
-        } else {
-            restore_paths.push(path.clone());
-        }
+        changed = others;
     }
+    restored.extend(put_back_paths(workspace_dir, after, &changed).await);
+    restored.sort();
+    restored
+}
 
-    restore_paths.sort();
-    restore_paths.dedup();
-    clean_paths.sort();
-    clean_paths.dedup();
+/// Restores each of `paths` that `status` lists as tracked and removes each one it lists as new,
+/// and returns those that are back.
+async fn put_back_paths(
+    workspace_dir: &Path,
+    status: &HashMap<String, GitStatusEntry>,
+    paths: &[String],
+) -> Vec<String> {
+    let (clean_paths, restore_paths) = paths
+        .iter()
+        .cloned()
+        .partition::<Vec<_>, _>(|path| status.get(path).is_some_and(|entry| entry.code == "??"));
 
     let mut restored = Vec::new();
     if !restore_paths.is_empty() {
-        let mut command =
-            workspace_git_command(workspace_dir, &["restore", "--worktree", "--staged", "--"]);
-        command
-            .args(&restore_paths)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        match command.output().await {
+        let ran = run_workspace_git_quietly(
+            workspace_dir,
+            &["restore", "--worktree", "--staged", "--"],
+            &restore_paths,
+        );
+        match ran.await {
             Ok(output) if output.status.success() => restored.extend(restore_paths.clone()),
             Ok(output) => {
                 warn!(
@@ -22438,13 +22559,18 @@ async fn restore_clean_baseline_git_status_delta_excluding(
     }
 
     if !clean_paths.is_empty() {
-        let mut command = workspace_git_command(workspace_dir, &["clean", "-fd", "--"]);
-        command
-            .args(&clean_paths)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        match command.output().await {
-            Ok(output) if output.status.success() => restored.extend(clean_paths.clone()),
+        let ran = run_workspace_git_quietly(workspace_dir, &["clean", "-fd", "--"], &clean_paths);
+        match ran.await {
+            Ok(output) if output.status.success() => {
+                // git passes over what is inside another repository and still ends well.
+                let (there, gone) = clean_paths.into_iter().partition::<Vec<_>, _>(|path| {
+                    fs::symlink_metadata(workspace_dir.join(path)).is_ok()
+                });
+                if !there.is_empty() {
+                    warn!(paths = ?there, "git clean left read-only workspace changes in place");
+                }
+                restored.extend(gone);
+            }
             Ok(output) => {
                 warn!(
                     status = ?output.status.code(),
@@ -22461,10 +22587,27 @@ async fn restore_clean_baseline_git_status_delta_excluding(
             }
         }
     }
-
-    restored.sort();
-    restored.dedup();
     restored
+}
+
+/// Runs `git <args> <paths>` in the workspace's own repository ([`workspace_git_command`]) to its
+/// end, with nothing printed. It has no time limit, and it runs on in a task of its own when its
+/// caller is dropped: a `git restore` cut off while it holds the repository's index leaves the
+/// index locked, and the repository stays open for as long as git reads it.
+async fn run_workspace_git_quietly(
+    workspace_dir: &Path,
+    args: &[&str],
+    paths: &[String],
+) -> Result<std::process::Output> {
+    let mut command = workspace_git_command(workspace_dir, args).await?;
+    command
+        .args(paths)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let output = tokio::spawn(async move { command.output().await })
+        .await
+        .context("the task that ran git failed")??;
+    Ok(output)
 }
 
 /// The files a turn's checkpoint saves: what the turn reported, plus every
@@ -27879,8 +28022,7 @@ pub(crate) mod tests {
                 learn::commit_test_checkout(&workspace, version, "someone@example.com", &files);
             }
             for args in [&["branch", "saved"][..], &["reset", "--hard", "HEAD~1"][..]] {
-                let output = workspace_git_command(&workspace, args).output().await;
-                assert!(output.unwrap().status.success(), "git {args:?}");
+                crate::git_env::test_support::instafy_git(&workspace, args);
             }
             // An earlier turn left the runtime's copies there.
             learn::ensure_project_memory_scaffold(&workspace);
@@ -27895,9 +28037,9 @@ pub(crate) mod tests {
                 read_only_refresh: Some(crate::origin::ReadOnlyRefresh::new(move || {
                     let folder = folder.clone();
                     async move {
-                        let reset = workspace_git_command(&folder, &["reset", "--keep", "saved"])
-                            .output()
-                            .await?;
+                        let reset = crate::git_env::test_support::plain_instafy_git(&folder)
+                            .args(["reset", "--keep", "saved"])
+                            .output()?;
                         Ok(json!({ "rev": "saved", "checkoutMoved": reset.status.success() }))
                     }
                 })),
@@ -36784,23 +36926,87 @@ pub(crate) mod tests {
         .expect("command");
 
         assert_eq!(command.display, "instafy git status --short --branch");
-        assert_eq!(command.program, "git");
+        assert_eq!(command.program, RoutingPreObservationProgram::WorkspaceGit);
         assert_eq!(
             command.args,
-            vec![
-                "--git-dir".to_string(),
-                tmp.path()
-                    .join(".instafy")
-                    .join(".git")
-                    .display()
-                    .to_string(),
-                "--work-tree".to_string(),
-                tmp.path().display().to_string(),
-                "status".to_string(),
-                "--short".to_string(),
-                "--branch".to_string(),
-            ]
+            ["status", "--ignore-submodules=dirty", "--short", "--branch"]
         );
+    }
+
+    /// Every git form of a pre-observation is run by the runtime's own git, which reads none of
+    /// the repository's settings that could name a program: a `git` command in the workspace's
+    /// own repository, and an `instafy git` command in the folder's `.instafy/.git`, which is what
+    /// the CLI reads, so the CLI is not started. A status and a diff are told not to look inside a
+    /// submodule, and a word that asks git for that look is refused, however it is spelled.
+    #[test]
+    fn routing_pre_observation_git_is_the_runtimes_own() {
+        let tmp = tempdir().expect("temp dir");
+        fs::create_dir_all(tmp.path().join(".git")).expect("own git dir");
+        fs::create_dir_all(tmp.path().join(".instafy").join(".git")).expect("instafy git dir");
+        let command = |text: &str| {
+            routing_pre_observation_command_for_workspace(tmp.path(), text).expect("command")
+        };
+
+        let plain = command("git diff --stat");
+        assert_eq!(plain.display, "git diff --stat");
+        assert_eq!(plain.program, RoutingPreObservationProgram::WorkspaceGit);
+        assert_eq!(plain.args, ["diff", "--ignore-submodules=dirty", "--stat"]);
+        let instafy = command("instafy git log -p -1");
+        assert_eq!(instafy.display, "instafy git log -p -1");
+        assert_eq!(instafy.program, RoutingPreObservationProgram::InstafyGit);
+        assert_eq!(instafy.args, ["log", "-p", "-1"]);
+        let cli = command("instafy agents status 9f1c2b7e-3a44-4c1d-8f0a-2b6f5d1e7c90");
+        assert_eq!(
+            cli.program,
+            RoutingPreObservationProgram::Named("instafy".to_string())
+        );
+
+        for refused in [
+            "git status --ignore-submodules=none",
+            "git status --ignore-submodules",
+            "git status --ignore-sub=untracked",
+            "git status --no-ignore-submodules",
+            "git diff --submodule=diff",
+            "git diff --sub=diff",
+            "git show --submodule HEAD",
+            "git log -p -1 --submodule=diff",
+            "git ls-files --recurse-submodules",
+            "git ls-files --recurse",
+            "git show --remerge-diff HEAD",
+            "git log -1 --diff-merges=remerge",
+            "git log -1 --diff-merges r",
+            "git status -vv -- a.txt",
+            "git status -v -v -- a.txt",
+            "git status --verbose --verbose -- a.txt",
+            "git status --verb --verb -- a.txt",
+            "git status -sbv",
+            "git status --long -uno -vv",
+            "instafy git diff --submodule=diff",
+            "instafy git status -vv -- a.txt",
+            "bash -lc 'git status --ignore-submodules=none'",
+        ] {
+            assert_eq!(
+                normalize_routing_pre_observation_command(refused),
+                None,
+                "{refused}"
+            );
+        }
+        for allowed in [
+            "git status --short --ignored",
+            "git diff --stat --ignore-space-change",
+            "git log --oneline --since=yesterday --no-renames",
+            "git show --stat --summary HEAD",
+            "git diff --diff-filter=M --name-only",
+            "git branch --remotes --sort=refname",
+            "git branch -vv",
+            "git remote --verbose",
+            "git ls-files --stage",
+        ] {
+            assert!(
+                normalize_routing_pre_observation_command(allowed).is_some(),
+                "{allowed}"
+            );
+        }
     }
 
     #[test]
@@ -38692,6 +38898,191 @@ pub(crate) mod tests {
             "the status of the workspace's own repository: {}",
             observation.output
         );
+    }
+
+    /// What the pre-observation of `command` in `folder` gives.
+    async fn pre_observed(folder: &Path, command: &str) -> RoutingPreObservation {
+        let job = test_lease_job(Some("feature"), json!({ "metadata": {} }));
+        let mut preflight =
+            test_agent_routing_preflight(AgentRoutingPreflightRoute::Direct, false, true);
+        preflight.observation_commands = vec![command.to_string()];
+        let routed = job_with_agent_routing_preflight(&job, &preflight);
+        run_agent_routing_pre_observation(folder, &routed)
+            .await
+            .expect("pre-observation")
+    }
+
+    /// A pre-observation's git runs no filter, textconv, external diff or file monitor that the
+    /// repository's settings name, and prints what plain git prints of the same folder with
+    /// nothing planted. The remote, the branches, a branch's upstream and a remote-tracking branch
+    /// still answer: git reads the refs from the repository's real git folder. Plain git, as a
+    /// pre-observation ran it before, runs the planted programs.
+    #[tokio::test]
+    async fn routing_pre_observation_git_runs_no_program_the_repository_names() {
+        use crate::git_env::test_support::{
+            PLANTED_ATTRIBUTES, Planted, instafy_git, instafy_space, plain_instafy_git,
+            rewrite_for_a_second_look, write,
+        };
+        let temp = tempdir().expect("temp dir");
+        let planted = Planted::new(&temp.path().join("planted"));
+        let build = |name: &str| {
+            let folder = temp.path().join(name);
+            instafy_space(&folder, &[("a.txt", "alpha\n"), ("b.txt", "beta\n")]);
+            write(&folder.join("b.txt"), "beta two\n");
+            instafy_git(&folder, &["commit", "-q", "-a", "-m", "second"]);
+            instafy_git(
+                &folder,
+                &["update-ref", "refs/remotes/origin/main", "HEAD~1"],
+            );
+            for (key, value) in [
+                ("remote.origin.url", "https://git.example.invalid/space.git"),
+                (
+                    "remote.origin.fetch",
+                    "+refs/heads/main:refs/remotes/origin/main",
+                ),
+                ("branch.main.remote", "origin"),
+                ("branch.main.merge", "refs/heads/main"),
+            ] {
+                instafy_git(&folder, &["config", key, value]);
+            }
+            write(&folder.join(".gitattributes"), PLANTED_ATTRIBUTES);
+            rewrite_for_a_second_look(&folder.join("a.txt"), "ALPHA\n");
+            write(&folder.join("new.txt"), "new\n");
+            folder
+        };
+        let (space, twin) = (build("space"), build("twin"));
+        planted.define_in(&space.join(".instafy").join(".git"));
+
+        let observations = [
+            "status --short --branch",
+            "diff",
+            "log -p -1",
+            "log --oneline @{u}..HEAD",
+            "show HEAD",
+            "remote -v",
+            "branch -a",
+            "rev-parse origin/main",
+        ];
+        for words in observations {
+            let words: Vec<&str> = words.split(' ').collect();
+            let before = plain_instafy_git(&space)
+                .args(&words)
+                .output()
+                .expect("git");
+            assert!(before.status.success(), "{words:?}");
+        }
+        let ran = planted.ran();
+        for role in ["clean", "textconv"] {
+            assert!(
+                ran.contains(&role.to_string()),
+                "run as before, a pre-observation runs the planted {role}: {ran:?}"
+            );
+        }
+        planted.forget();
+
+        for words in observations {
+            let observation = pre_observed(&space, &format!("git {words}")).await;
+            let plain = plain_instafy_git(&twin)
+                .args(words.split(' '))
+                .output()
+                .expect("git");
+            assert_eq!(observation.exit_code, Some(0), "{words}");
+            assert_eq!(
+                observation.output,
+                combine_command_output_for_prompt(&plain.stdout, &plain.stderr),
+                "{words}"
+            );
+            assert!(!plain.stdout.is_empty(), "{words} answers");
+        }
+        assert_eq!(planted.ran(), Vec::<String>::new());
+    }
+
+    /// An `instafy git` command is read by the runtime's own git in the folder's `.instafy/.git`,
+    /// also where the folder has a repository of its own: the CLI is not started, whose git reads
+    /// that repository's settings and ran the file monitor planted there. A folder without
+    /// `.instafy/.git` has nothing for that form to read.
+    #[tokio::test]
+    async fn routing_pre_observation_reads_instafy_git_without_the_cli() {
+        use crate::git_env::test_support::{Planted, instafy_space, own_repository};
+        let temp = tempdir().expect("temp dir");
+        let planted = Planted::new(&temp.path().join("planted"));
+        let both = temp.path().join("both");
+        instafy_space(&both, &[("in-instafy.txt", "a\n")]);
+        own_repository(&both, &[("in-own.txt", "b\n")]);
+        planted.define_in(&both.join(".instafy").join(".git"));
+
+        let instafy = pre_observed(&both, "instafy git ls-files").await;
+        assert_eq!(instafy.command, "instafy git ls-files");
+        assert_eq!(instafy.exit_code, Some(0), "{}", instafy.output);
+        assert_eq!(instafy.output, "in-instafy.txt");
+        assert_eq!(planted.ran(), Vec::<String>::new());
+        let own = pre_observed(&both, "git ls-files").await;
+        assert_eq!(own.command, "git ls-files");
+        assert_eq!(own.output, "in-own.txt");
+
+        let plain = temp.path().join("plain");
+        own_repository(&plain, &[("in-own.txt", "b\n")]);
+        let nothing = pre_observed(&plain, "instafy git ls-files").await;
+        assert_eq!(nothing.exit_code, None);
+        assert!(!nothing.timed_out);
+        assert_eq!(
+            nothing.output,
+            "failed to start command: this folder has no git repository the runtime can read"
+        );
+    }
+
+    /// Neither a pre-observation's status and diff nor the runtime's own status start a git
+    /// inside a nested repository that the index lists as a submodule, also where a `.gitmodules`
+    /// in the folder asks for that look: that git reads the nested repository's settings, and
+    /// plain git ran the filter they name.
+    #[tokio::test]
+    async fn no_status_or_diff_starts_git_in_a_submodule() {
+        use crate::git_env::test_support::{
+            PLANTED_ATTRIBUTES, Planted, instafy_git, instafy_space, own_repository,
+            plain_instafy_git, rewrite_for_a_second_look, write,
+        };
+        let temp = tempdir().expect("temp dir");
+        let planted = Planted::new(&temp.path().join("planted"));
+        let space = temp.path().join("space");
+        instafy_space(&space, &[("a.txt", "alpha\n")]);
+        let nested = space.join("vendor/lib");
+        own_repository(&nested, &[("in.txt", "inner\n")]);
+        instafy_git(&space, &["add", "--", "vendor/lib"]);
+        instafy_git(&space, &["commit", "-q", "-m", "lists a submodule"]);
+        planted.define_in(&nested.join(".git"));
+        write(&nested.join(".git/info/attributes"), PLANTED_ATTRIBUTES);
+        rewrite_for_a_second_look(&nested.join("in.txt"), "INNER\n");
+        write(
+            &space.join(".gitmodules"),
+            "[submodule \"vendor/lib\"]\n\tpath = vendor/lib\n\turl = ./vendor/lib\n\tignore = none\n",
+        );
+
+        let before = plain_instafy_git(&space)
+            .args(["status", "--short"])
+            .output()
+            .expect("git");
+        assert!(before.status.success());
+        assert!(
+            planted.ran().contains(&"clean".to_string()),
+            "plain git looks inside the submodule: {:?}",
+            planted.ran()
+        );
+        planted.forget();
+
+        for command in [
+            "git status --short",
+            "git status",
+            "git diff",
+            "git diff HEAD",
+            "instafy git status --short",
+        ] {
+            let observation = pre_observed(&space, command).await;
+            assert_eq!(observation.exit_code, Some(0), "{command}");
+            assert_eq!(planted.ran(), Vec::<String>::new(), "{command}");
+        }
+        let status = collect_git_status_porcelain(&space).await.expect("status");
+        assert_eq!(planted.ran(), Vec::<String>::new());
+        assert!(!status.contains_key("vendor/lib"), "{:?}", status.keys());
     }
 
     #[test]
@@ -43425,50 +43816,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn git_status_command_args_uses_canonical_git_dir_for_instafy_layout() {
-        let temp = tempdir().expect("tempdir");
-        fs::create_dir_all(temp.path().join(".instafy").join(".git")).expect("canonical git dir");
-
-        let args = git_status_command_args(temp.path());
-
-        assert_eq!(
-            args,
-            vec![
-                "--git-dir".to_string(),
-                temp.path()
-                    .join(".instafy")
-                    .join(".git")
-                    .display()
-                    .to_string(),
-                "--work-tree".to_string(),
-                temp.path().display().to_string(),
-                "status".to_string(),
-                "--porcelain=v1".to_string(),
-                "-z".to_string(),
-                "--no-renames".to_string(),
-                "--untracked-files=all".to_string(),
-            ]
-        );
-    }
-
-    #[test]
-    fn git_status_command_args_uses_plain_invocation_for_standard_git_layout() {
-        let temp = tempdir().expect("tempdir");
-        fs::create_dir_all(temp.path().join(".git")).expect("git dir");
-
-        assert_eq!(
-            git_status_command_args(temp.path()),
-            vec![
-                "status".to_string(),
-                "--porcelain=v1".to_string(),
-                "-z".to_string(),
-                "--no-renames".to_string(),
-                "--untracked-files=all".to_string(),
-            ]
-        );
-    }
-
-    #[test]
     fn format_client_context_section_reads_nested_prompt_metadata() {
         let metadata = json!({
             "prompt_metadata": {
@@ -44101,10 +44448,11 @@ pub(crate) mod tests {
     /// repository the status read finds there: run as plain `git`, which finds none there, the
     /// restore put nothing back. A file the turn changed is restored, one it deleted comes back and
     /// one it added goes; one already changed when the turn began, or one left out, stays. The
-    /// restore runs none of that repository's hooks or file monitor, which a turn can write, and a
-    /// turn with no step that writes a file (a browser turn) puts nothing back: what changed while
-    /// it ran is someone else's. The run here kept no record of its steps, so every change counts
-    /// as the turn's.
+    /// restore runs none of that repository's hooks, file monitor or filters, which a turn can
+    /// write, so a file goes back with the bytes that were saved; plain git with the hooks and the
+    /// file monitor off ran the filter. A turn with no step that writes a file (a browser turn)
+    /// puts nothing back: what changed while it ran is someone else's. The run here kept no record
+    /// of its steps, so every change counts as the turn's.
     #[tokio::test]
     async fn a_read_only_turns_changes_go_back_where_the_spaces_repository_is_its_instafy_git() {
         let workspace = tempdir().expect("workspace");
@@ -44168,10 +44516,33 @@ pub(crate) mod tests {
             fs::set_permissions(file, fs::Permissions::from_mode(0o755)).expect("executable");
         }
         git(&["config", "core.fsmonitor", &script.display().to_string()]);
+        // And a filter, which the repository's own attributes file names for every file.
+        let filter = format!("echo ran >> '{}'; cat", ran.display());
+        git(&["config", "filter.planted.smudge", &filter]);
+        git(&["config", "filter.planted.clean", &filter]);
+        fs::create_dir_all(ws.join(".instafy/.git/info")).expect("info");
+        fs::write(
+            ws.join(".instafy/.git/info/attributes"),
+            "* filter=planted\n",
+        )
+        .expect("attributes");
+        // The fixture bites: plain git with the hooks and the file monitor off runs the filter.
+        git(&[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "cat-file",
+            "--filters",
+            "HEAD:notes.md",
+        ]);
+        assert!(ran.exists(), "the planted filter runs for plain git");
+        fs::remove_file(&ran).expect("marker");
         fs::write(ws.join("notes.md"), "an edit from before the turn\n").expect("edit");
         let before = collect_git_status_porcelain(ws)
             .await
             .expect("status before");
+        assert!(!ran.exists(), "the status ran a planted program");
 
         fs::write(ws.join("sites/porto/index.html"), "<h1>Lisbon</h1>\n").expect("turn edit");
         fs::remove_file(ws.join("sites/porto/data.json")).expect("turn delete");
@@ -44234,7 +44605,240 @@ pub(crate) mod tests {
             "the turn's edit\n"
         );
         assert!(ws.join("handoff.md").exists());
-        assert!(!ran.exists(), "a planted hook or file monitor ran");
+        assert!(!ran.exists(), "a planted hook, file monitor or filter ran");
+    }
+
+    /// What a read-only turn whose run kept no record of its steps changed in `space` since
+    /// `before`, and what of that went back.
+    async fn put_back_after_a_read_only_turn(
+        space: &Path,
+        before: &HashMap<String, GitStatusEntry>,
+    ) -> (Vec<String>, Vec<String>) {
+        put_back_read_only_turn_changes(
+            space,
+            Some(before),
+            &HashSet::new(),
+            true,
+            &space_pages::TurnSteps::unknown(),
+        )
+        .await
+    }
+
+    /// In a folder with a repository of its own, a file to which an attribute gives a filter is
+    /// left as it is, whether the attribute was saved or not when the turn began. The repository
+    /// holds such a file without what the filter left out, and the runtime's git, which runs no
+    /// filter, lists it as changed once anything gives it another time: put back, a notebook that
+    /// nobody edited lost its output, and one the turn moved was taken away with nothing in its
+    /// place. The turn's other changes go back.
+    #[tokio::test]
+    async fn a_read_only_turn_leaves_a_file_with_a_filter_as_it_is() {
+        use crate::git_env::test_support::{
+            date, git, own_repository, save_through_a_filter, write,
+        };
+        let temp = tempdir().expect("temp dir");
+        let notebook = "source\noutput 1\n";
+        for saved in [true, false] {
+            let space = temp.path().join(format!("attributes-saved-{saved}"));
+            own_repository(&space, &[("notes.md", "saved\n")]);
+            write(&space.join(".gitattributes"), "*.nb filter=strip\n");
+            if saved {
+                git(&space, &["add", "--", ".gitattributes"]);
+            }
+            for name in ["read.nb", "moved.nb"] {
+                save_through_a_filter(&space, name, notebook);
+            }
+            let before = collect_git_status_porcelain(&space).await.expect("status");
+            assert_eq!(before.contains_key(".gitattributes"), !saved);
+            assert!(!before.contains_key("read.nb"), "{:?}", before.keys());
+
+            date(&space.join("read.nb"), 1_100_000_000);
+            fs::rename(space.join("moved.nb"), space.join("here.nb")).expect("move");
+            fs::write(space.join("notes.md"), "the turn's edit\n").expect("turn edit");
+            let (changed, restored) = put_back_after_a_read_only_turn(&space, &before).await;
+            assert_eq!(changed, ["here.nb", "moved.nb", "notes.md", "read.nb"]);
+            assert_eq!(restored, ["notes.md"], "attributes saved: {saved}");
+            for name in ["read.nb", "here.nb"] {
+                assert_eq!(fs::read_to_string(space.join(name)).unwrap(), notebook);
+            }
+            assert!(!space.join("moved.nb").exists());
+            assert_eq!(
+                fs::read_to_string(space.join("notes.md")).unwrap(),
+                "saved\n"
+            );
+        }
+    }
+
+    /// A turn keeps none of its changes by naming a filter for them in a `.gitattributes`: one it
+    /// wrote, one it staged as well, one that was saved, one that was not when it began (which
+    /// stays, as every such file does), or one it hid behind ignore rules of its own.
+    #[tokio::test]
+    async fn a_turn_keeps_no_change_by_naming_a_filter_for_it() {
+        use crate::git_env::test_support::{git, own_repository, write};
+        const ALL: &str = "* filter=mine\n";
+        type Step = fn(&Path);
+        let nothing: Step = |_| {};
+        let writes: Step = |space| write(&space.join(".gitattributes"), ALL);
+        let writes_in_capitals: Step = |space| write(&space.join(".GITATTRIBUTES"), ALL);
+        let stages: Step = |space| {
+            write(&space.join(".gitattributes"), ALL);
+            git(space, &["add", "--", ".gitattributes"]);
+        };
+        let saves: Step = |space| {
+            write(&space.join(".gitattributes"), "*.md text\n");
+            git(space, &["add", "--", ".gitattributes"]);
+            git(space, &["commit", "-q", "-m", "attributes"]);
+        };
+        let begins: Step = |space| write(&space.join(".gitattributes"), "*.md text\n");
+        let hides: Step = |space| {
+            write(&space.join("pages/.gitattributes"), ALL);
+            write(&space.join("pages/.gitignore"), "*\n");
+        };
+        let (file, page) = (".gitattributes", "pages/one.md");
+        let temp = tempdir().expect("temp dir");
+        for (what, before, turn, back) in [
+            ("new", nothing, writes, &[file, page][..]),
+            (
+                "capitals",
+                nothing,
+                writes_in_capitals,
+                &[".GITATTRIBUTES", page],
+            ),
+            ("staged", nothing, stages, &[file, page]),
+            ("saved", saves, writes, &[file, page]),
+            ("begun", begins, writes, &[page]),
+            ("hidden", nothing, hides, &[page]),
+            ("begun-and-hidden", begins, hides, &[page]),
+        ] {
+            let space = temp.path().join(what);
+            own_repository(&space, &[(page, "saved\n")]);
+            before(&space);
+            let before = collect_git_status_porcelain(&space).await.expect("status");
+            turn(&space);
+            fs::write(space.join(page), "the turn's edit\n").expect("turn edit");
+            let (_, restored) = put_back_after_a_read_only_turn(&space, &before).await;
+            assert_eq!(restored, back, "{what}");
+            assert_eq!(
+                fs::read_to_string(space.join(page)).unwrap(),
+                "saved\n",
+                "{what}"
+            );
+        }
+    }
+
+    /// In a folder with a repository of its own, line endings are the ones the repository's config
+    /// asks for, the work tree's own, the person's or the system's, as with plain git. A file git
+    /// stored with others, which nobody changed and which only has another time, is not listed and
+    /// keeps its bytes, and one the turn changed goes back as plain git writes it.
+    #[tokio::test]
+    async fn a_read_only_turn_leaves_line_endings_as_plain_git_does() {
+        use crate::git_env::test_support::{
+            date, git, name_home_for, own_repository, persons_git, printed, write,
+        };
+        let temp = tempdir().expect("temp dir");
+        let lines = "one\r\ntwo\r\n";
+        for (setting, value) in [
+            ("core.autocrlf", "true"),
+            ("core.autocrlf", "input"),
+            ("core.eol", "crlf"),
+        ] {
+            for place in ["config", "config.worktree", "home", "system"] {
+                let what = format!("{setting}={value} in {place}");
+                let home = temp.path().join(format!("{what}, home"));
+                fs::create_dir(&home).expect("home");
+                let plain =
+                    |folder: &Path, args: &[&str]| printed(persons_git(folder, &home).args(args));
+                let [space, twin] = ["space", "twin"].map(|name| {
+                    let folder = temp.path().join(format!("{what}, {name}"));
+                    own_repository(&folder, &[(".gitattributes", "text*.md text\n")]);
+                    git(&folder, &["config", "extensions.worktreeConfig", "true"]);
+                    let scope = match place {
+                        "config" => "--local",
+                        "config.worktree" => "--worktree",
+                        "home" => "--global",
+                        _ => "--system",
+                    };
+                    plain(&folder, &["config", scope, setting, value]);
+                    assert_eq!(plain(&folder, &["config", setting]), value, "{what}");
+                    for name in ["read.md", "edited.md", "text-read.md", "text-edited.md"] {
+                        write(&folder.join(name), lines);
+                        plain(&folder, &["add", "--", name]);
+                    }
+                    plain(&folder, &["commit", "-q", "-m", "line endings"]);
+                    folder
+                });
+                name_home_for(&space, &home);
+                let before = collect_git_status_porcelain(&space).await.expect("status");
+                assert!(before.is_empty(), "{what}: {:?}", before.keys());
+
+                for folder in [&space, &twin] {
+                    for name in ["read.md", "text-read.md"] {
+                        date(&folder.join(name), 1_100_000_000);
+                    }
+                    for name in ["edited.md", "text-edited.md"] {
+                        write(&folder.join(name), "the turn's edit\r\n");
+                    }
+                }
+                let (changed, restored) = put_back_after_a_read_only_turn(&space, &before).await;
+                assert_eq!(changed, ["edited.md", "text-edited.md"], "{what}");
+                assert_eq!(restored, changed, "{what}");
+                for name in ["read.md", "text-read.md"] {
+                    assert_eq!(fs::read_to_string(space.join(name)).unwrap(), lines);
+                }
+                plain(&twin, &["restore", "--", "edited.md", "text-edited.md"]);
+                for name in ["edited.md", "text-edited.md"] {
+                    let [ours, plains] = [&space, &twin]
+                        .map(|folder| fs::read_to_string(folder.join(name)).unwrap());
+                    assert_eq!(ours, plains, "{what}: {name}");
+                }
+            }
+        }
+    }
+
+    /// In a space whose repository is its `.instafy/.git` an attribute that names a filter keeps
+    /// nothing from going back, and the person's line endings change nothing in what does: the
+    /// bytes saved there are the bytes the file had.
+    #[tokio::test]
+    async fn a_put_back_in_an_instafy_git_writes_the_bytes_that_were_saved() {
+        use crate::git_env::test_support::{instafy_space, name_home_for, write};
+        let temp = tempdir().expect("temp dir");
+        let space = temp.path().join("space");
+        let home = temp.path().join("home");
+        write(&home.join(".gitconfig"), "[core]\n\tautocrlf = true\n");
+        name_home_for(&space, &home);
+        let attributes = "* filter=strip\n";
+        let book = "source\noutput 1\n";
+        instafy_space(&space, &[(".gitattributes", attributes), ("book.nb", book)]);
+        let before = collect_git_status_porcelain(&space).await.expect("status");
+        write(&space.join(".gitattributes"), "* text\n");
+        write(&space.join("book.nb"), "the turn's edit\n");
+        write(&space.join("new.nb"), "the turn's\n");
+        let (changed, restored) = put_back_after_a_read_only_turn(&space, &before).await;
+        assert_eq!(changed, [".gitattributes", "book.nb", "new.nb"]);
+        assert_eq!(restored, changed);
+        assert_eq!(fs::read_to_string(space.join("book.nb")).unwrap(), book);
+        assert_eq!(
+            fs::read_to_string(space.join(".gitattributes")).unwrap(),
+            attributes
+        );
+        assert!(!space.join("new.nb").exists());
+    }
+
+    /// A new file git does not take away is not said to be back: git passes over what is inside
+    /// another repository, and ends as if all were well.
+    #[tokio::test]
+    async fn a_new_file_that_stays_is_not_said_to_be_put_back() {
+        use crate::git_env::test_support::{instafy_space, own_repository, write};
+        let temp = tempdir().expect("temp dir");
+        let space = temp.path().join("space");
+        instafy_space(&space, &[("notes.md", "saved\n")]);
+        let before = collect_git_status_porcelain(&space).await.expect("status");
+        own_repository(&space.join("vendor/lib"), &[("a.txt", "a\n")]);
+        write(&space.join("vendor/lib/b.txt"), "b\n");
+        write(&space.join("new.txt"), "the turn's\n");
+        let (changed, restored) = put_back_after_a_read_only_turn(&space, &before).await;
+        assert_eq!(changed, ["new.txt", "vendor/lib/b.txt"]);
+        assert_eq!(restored, ["new.txt"]);
+        assert!(space.join("vendor/lib/b.txt").exists() && !space.join("new.txt").exists());
     }
 
     /// A space whose repository is its `.instafy/.git`, as a hosted space's is, with `files`

@@ -303,8 +303,11 @@ fn normalized_git_bool(value: &str) -> Option<String> {
     }
 }
 
+/// A setting of a git config when it is data, which can name no program, and
+/// `None` for every other. `key` is as git lists it, with its section and its
+/// name in lower case.
 fn trusted_git_config_entry(key: &str, value: &str) -> Option<TrustedGitConfigEntry> {
-    let key = key.trim().to_ascii_lowercase();
+    let key = key.trim();
     if let Some(name) = key.strip_prefix("core.") {
         let (name, value) = match name {
             "repositoryformatversion" if matches!(value.trim(), "0" | "1") => {
@@ -437,10 +440,14 @@ fn render_trusted_git_config(mut entries: Vec<TrustedGitConfigEntry>) -> String 
         }
         seen_single.insert((entry.section, entry.subsection.clone(), entry.name))
     });
+    render_git_config(&entries)
+}
 
+/// A config file that holds `entries`, in their order.
+fn render_git_config(entries: &[TrustedGitConfigEntry]) -> String {
     let mut output = String::new();
     let mut current_section: Option<(&str, Option<&str>)> = None;
-    for entry in &entries {
+    for entry in entries {
         let section = (entry.section, entry.subsection.as_deref());
         if current_section != Some(section) {
             if !output.is_empty() {
@@ -526,6 +533,234 @@ fn remember_reduced(config_path: &Path, bytes: &[u8]) {
     }
 }
 
+/// What git lists of the config file `file` as it is written, without the
+/// files it includes: each setting ended by a NUL, its key and its value apart
+/// by a line break. `command` is the git that lists it, and `file` is named as
+/// that git's folder sees it; `config_path` names the file in errors. Listing
+/// a config runs nothing it names, and a file git cannot parse is an error.
+fn listed_git_config(mut command: Command, file: &Path, config_path: &Path) -> Result<Vec<u8>> {
+    let parsed = command
+        .arg("config")
+        .arg("--file")
+        .arg(file)
+        .arg("--null")
+        .arg("--list")
+        .arg("--no-includes")
+        .output()
+        .with_context(|| format!("failed to inspect git config {:?}", config_path))?;
+    if !parsed.status.success() {
+        let stderr = String::from_utf8_lossy(&parsed.stderr);
+        anyhow::bail!(
+            "failed to inspect git config {:?}: {}",
+            config_path,
+            stderr.trim()
+        );
+    }
+    Ok(parsed.stdout)
+}
+
+/// The extensions of a repository's format that an isolated git is not told
+/// about, because it reads the repository right without them: which objects
+/// are kept or can be fetched, a second name for each object, that a linked
+/// work tree is named by a relative path, and that each work tree has a config
+/// of its own ([`ListedGitConfig::add_the_work_trees_own`]).
+const EXTENSIONS_LEFT_OUT: &[&str] = &[
+    "compatobjectformat",
+    "noop",
+    "noop-v1",
+    "partialclone",
+    "preciousobjects",
+    "relativeworktrees",
+    "worktreeconfig",
+];
+
+/// The settings of a repository whose config stays as it is, for the config an
+/// isolated git reads in its place
+/// ([`crate::untrusted_git::IsolatedRepository`]): each key and its value, in
+/// the order they are written. A key without a value is a switch that is on.
+/// A setting that is not UTF-8 is left out, as every other one that is not
+/// kept.
+#[derive(Default)]
+pub(crate) struct ListedGitConfig(Vec<(String, String)>);
+
+impl ListedGitConfig {
+    /// The settings of the config file at `config`, which `command` lists.
+    pub(crate) fn listed_by(command: Command, config: &Path) -> Result<Self> {
+        let listed = listed_git_config(command, config, config)?;
+        let settings = listed
+            .split(|byte| *byte == 0)
+            .filter_map(|entry| std::str::from_utf8(entry).ok())
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                let (key, value) = entry.split_once('\n').unwrap_or((entry, "true"));
+                (key.to_string(), value.to_string())
+            })
+            .collect();
+        Ok(Self(settings))
+    }
+
+    /// The value git goes by for a setting that has one: the last one written.
+    pub(crate) fn last(&self, key: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .rev()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.trim())
+    }
+
+    /// Fails for a repository in a format that is not known here, as git
+    /// fails for one it does not know itself: a version above 1, or in version
+    /// 1 an extension that is neither kept nor known to change nothing for a
+    /// reader ([`EXTENSIONS_LEFT_OUT`]). In version 0 git takes no notice of an
+    /// extension it does not know.
+    pub(crate) fn ensure_known_format(&self) -> Result<()> {
+        match self.last("core.repositoryformatversion") {
+            None | Some("0") => return Ok(()),
+            Some("1") => {}
+            Some(version) => anyhow::bail!("unknown git repository format version {version:?}"),
+        }
+        for (key, value) in &self.0 {
+            let Some(extension) = key.strip_prefix("extensions.") else {
+                continue;
+            };
+            anyhow::ensure!(
+                EXTENSIONS_LEFT_OUT.contains(&extension)
+                    || trusted_git_config_entry(key, value).is_some(),
+                "unknown git repository extension {extension:?} = {value:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether each work tree of the repository has a config of its own, next
+    /// to its index (`extensions.worktreeConfig`).
+    pub(crate) fn has_one_for_each_work_tree(&self) -> bool {
+        self.last("extensions.worktreeconfig")
+            .and_then(normalized_git_bool)
+            .is_some_and(|on| on == "true")
+    }
+
+    /// Adds the settings of a work tree's own config, which git reads after
+    /// the one all work trees share. The repository's format is not among
+    /// them: git takes it from the shared config alone.
+    pub(crate) fn add_the_work_trees_own(&mut self, own: Self) {
+        self.0.extend(own.0.into_iter().filter(|(key, _)| {
+            key != "core.repositoryformatversion" && !key.starts_with("extensions.")
+        }));
+    }
+
+    /// The config an isolated git reads: the settings that can name no program
+    /// ([`trusted_git_config_entry`], [`isolated_git_config_entry`]), as they
+    /// are written and in their order, so that git takes the last of a setting
+    /// written twice and each address of a remote as it always does.
+    pub(crate) fn data_only(&self) -> String {
+        let entries: Vec<TrustedGitConfigEntry> = self
+            .0
+            .iter()
+            .filter_map(|(key, value)| {
+                trusted_git_config_entry(key, value)
+                    .or_else(|| isolated_git_config_entry(key, value))
+            })
+            .collect();
+        render_git_config(&entries)
+    }
+}
+
+/// A setting an isolated git is given on top of those the origin keeps in a
+/// checkout of its own. None of them can name a program:
+///
+/// - `core.checkStat` and `core.trustctime` say how the repository tells
+///   whether a file changed since its index was written. A copy of a folder
+///   keeps its files' sizes and modification times and nothing else of them,
+///   and says so with these two. A git that did not read them would read every
+///   file of such a folder again for each status.
+/// - `core.sparseCheckout` and `core.sparseCheckoutCone` say that the folder
+///   leaves out files the index holds. A git that did not read them would not
+///   list a file that a command wrote where one is left out.
+/// - `core.autocrlf` and `core.eol` ([`line_ending_setting`]) say which line
+///   endings a file has in the folder when git stored it with others. A git
+///   that did not read them would list such a file as changed when nobody
+///   changed it, and write it back with other line endings.
+/// - `core.sharedRepository` says who else may read and write the files of the
+///   git folder, an index that git writes anew among them.
+/// - `branch.<name>.remote` and `branch.<name>.merge` name a branch's upstream,
+///   and `remote.<name>.fetch`, in any form, says which ref here stands for it.
+///   A git that did not read them would say that the branch has none.
+/// - `remote.<name>.pushurl` is where a push would go, which `git remote -v`
+///   prints. An isolated git uses no transport.
+fn isolated_git_config_entry(key: &str, value: &str) -> Option<TrustedGitConfigEntry> {
+    let (section, name) = key.split_once('.')?;
+    // The name of a branch or a remote can hold dots itself.
+    if let Some((subsection, name)) = name.rsplit_once('.') {
+        let (section, name) = [
+            ("branch", "merge"),
+            ("branch", "remote"),
+            ("remote", "fetch"),
+            ("remote", "pushurl"),
+        ]
+        .into_iter()
+        .find(|kept| *kept == (section, name))?;
+        return Some(TrustedGitConfigEntry {
+            section,
+            subsection: Some(subsection.to_string()),
+            name,
+            value: value.to_string(),
+        });
+    }
+    let (name, value) = match key {
+        "core.autocrlf" => ("autocrlf", line_ending_setting(key, value)?),
+        "core.eol" => ("eol", line_ending_setting(key, value)?),
+        "core.sharedrepository" => ("sharedRepository", shared_repository(value)?),
+        "core.checkstat" => {
+            let value = value.trim().to_ascii_lowercase();
+            if !matches!(value.as_str(), "default" | "minimal") {
+                return None;
+            }
+            ("checkStat", value)
+        }
+        "core.trustctime" => ("trustctime", normalized_git_bool(value)?),
+        "core.sparsecheckout" => ("sparseCheckout", normalized_git_bool(value)?),
+        "core.sparsecheckoutcone" => ("sparseCheckoutCone", normalized_git_bool(value)?),
+        _ => return None,
+    };
+    Some(TrustedGitConfigEntry {
+        section: "core",
+        subsection: None,
+        name,
+        value,
+    })
+}
+
+/// The value of `core.autocrlf` or `core.eol` when it is one git knows, and
+/// `None` for any other value and for every other setting. `key` is as git lists
+/// it, in lower case.
+pub fn line_ending_setting(key: &str, value: &str) -> Option<String> {
+    let value = value.trim().to_ascii_lowercase();
+    match key {
+        "core.autocrlf" if value == "input" => Some(value),
+        "core.autocrlf" => normalized_git_bool(&value),
+        "core.eol" if matches!(value.as_str(), "lf" | "crlf" | "native") => Some(value),
+        _ => None,
+    }
+}
+
+/// The value of `core.sharedRepository` when it is one git knows: a word (2 is
+/// what `git init` writes for `all`), a switch, or a file mode in octal digits
+/// that lets the owner read and write.
+fn shared_repository(value: &str) -> Option<String> {
+    let value = value.trim();
+    if matches!(
+        value,
+        "umask" | "group" | "all" | "world" | "everybody" | "2"
+    ) {
+        return Some(value.to_string());
+    }
+    normalized_git_bool(value).or_else(|| {
+        let mode = u32::from_str_radix(value, 8).ok()?;
+        (mode & 0o600 == 0o600).then(|| value.to_string())
+    })
+}
+
 pub(crate) fn refresh_instafy_git_worktree_config(workspace_root: &Path) -> Result<()> {
     let config_path = instafy_git_dir(workspace_root).join("config");
     let workspace = WorkspaceDir::open(workspace_root)
@@ -558,33 +793,17 @@ pub(crate) fn refresh_instafy_git_worktree_config(workspace_root: &Path) -> Resu
     // be writable by an attacker running as the same OS uid as the server.
     let mut command = server_git_command();
     pin_command_cwd(&mut command, &workspace)?;
-    let parsed = command
-        .arg("config")
-        .arg("--file")
-        .arg(".instafy/.git/config")
-        .arg("--null")
-        .arg("--list")
-        .arg("--no-includes")
-        .output()
-        .with_context(|| format!("failed to inspect git config {:?}", config_path))?;
-    if !parsed.status.success() {
-        let stderr = String::from_utf8_lossy(&parsed.stderr);
-        anyhow::bail!(
-            "failed to inspect git config {:?}: {}",
-            config_path,
-            stderr.trim()
-        );
-    }
+    let listed = listed_git_config(command, Path::new(".instafy/.git/config"), &config_path)?;
 
     let mut entries = Vec::new();
-    for raw_entry in parsed.stdout.split(|byte| *byte == 0) {
+    for raw_entry in listed.split(|byte| *byte == 0) {
         if raw_entry.is_empty() {
             continue;
         }
         let entry = std::str::from_utf8(raw_entry)
             .with_context(|| format!("git config {:?} contains invalid UTF-8", config_path))?;
         let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
-        if let Some(entry) = trusted_git_config_entry(key, value) {
+        if let Some(entry) = trusted_git_config_entry(&key.to_ascii_lowercase(), value) {
             entries.push(entry);
         }
     }

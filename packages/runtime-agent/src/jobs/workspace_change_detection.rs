@@ -7,10 +7,7 @@ use std::time::UNIX_EPOCH;
 
 use origin_http_server::untrusted_git::list_untrusted_worktree_status;
 use serde::{Deserialize, Serialize};
-use tokio::process::Command;
 use tracing::warn;
-
-use crate::model_environment::apply_allowlisted_tokio_environment;
 
 const FULL_FINGERPRINT_MAX_BYTES: u64 = 1024 * 1024;
 const LARGE_FILE_SAMPLE_BYTES: usize = 64 * 1024;
@@ -35,24 +32,42 @@ impl GitStatusEntry {
     }
 }
 
+/// What the status of a workspace's own repository is asked for: every path on a line of its own,
+/// untracked files one by one, and no look inside a nested repository that the index lists as a
+/// submodule. git starts a git of its own there otherwise, which reads that repository's settings;
+/// a new commit there is still listed, uncommitted edits inside it are not.
+const GIT_STATUS_ARGS: [&str; 6] = [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--no-renames",
+    "--untracked-files=all",
+    "--ignore-submodules=dirty",
+];
+
+/// The status of the workspace's own repository ([`crate::git_env::isolated_for_workspace`]), by
+/// path, or `None` when it cannot be read: a folder with no repository of its own, a repository
+/// git cannot read, or a status that takes too long. The git that reads it runs no program the
+/// repository's settings name, takes no lock and leaves the repository's index as it is.
 pub(super) async fn collect_git_status_porcelain(
     workspace_dir: &Path,
-    git_args: &[String],
 ) -> Option<HashMap<String, GitStatusEntry>> {
-    let mut command = Command::new("git");
-    command
-        .args(["-c", "core.fsmonitor=false"])
-        .args(git_args)
-        .current_dir(workspace_dir);
-    apply_allowlisted_tokio_environment(&mut command, &[]);
-    command.env("GIT_OPTIONAL_LOCKS", "0");
-    command.kill_on_drop(true);
-    let output = match tokio::time::timeout(GIT_STATUS_TIMEOUT, command.output()).await {
+    let status = async {
+        let mut command = crate::git_env::isolated_for_workspace_async(workspace_dir)
+            .await?
+            .into_command();
+        command
+            .args(GIT_STATUS_ARGS)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .kill_on_drop(true);
+        anyhow::Ok(command.output().await?)
+    };
+    let output = match tokio::time::timeout(GIT_STATUS_TIMEOUT, status).await {
         Ok(Ok(output)) => output,
         Ok(Err(error)) => {
             warn!(
                 workspace_dir = %workspace_dir.display(),
-                %error,
+                error = %format!("{error:#}"),
                 "failed to run git status; workspace file-change detection is unavailable"
             );
             return None;
@@ -298,9 +313,15 @@ fn hash_reader(file: &mut File, hash: &mut u64, max_bytes: usize) -> std::io::Re
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use anyhow::{Context, Result, ensure};
 
     use super::*;
+    use crate::git_env::test_support::{
+        PLANTED_ATTRIBUTES, Planted, date, fixture_git, instafy_space, name_home_for,
+        own_repository, plain_instafy_git, rewrite_for_a_second_look, write,
+    };
 
     fn run_git(repo: &Path, args: &[&str]) -> Result<()> {
         let output = crate::git_env::git_command()
@@ -347,23 +368,12 @@ mod tests {
         std::fs::write(nested.join("notes.md"), "alpha\n")?;
         let nested_git_config_before = std::fs::read(nested.join(".git/config"))?;
 
-        let args = [
-            "--git-dir".to_string(),
-            canonical_git_dir.display().to_string(),
-            "--work-tree".to_string(),
-            workspace.display().to_string(),
-            "status".to_string(),
-            "--porcelain=v1".to_string(),
-            "-z".to_string(),
-            "--no-renames".to_string(),
-            "--untracked-files=all".to_string(),
-        ];
-        let before = collect_git_status_porcelain(workspace, &args)
+        let before = collect_git_status_porcelain(workspace)
             .await
             .context("missing before status")?;
         std::fs::write(nested.join("notes.md"), "bravo\n")?;
         std::fs::write(nested.join("tracked.txt"), "bravo\n")?;
-        let after = collect_git_status_porcelain(workspace, &args)
+        let after = collect_git_status_porcelain(workspace)
             .await
             .context("missing after status")?;
 
@@ -387,22 +397,186 @@ mod tests {
         run_git(workspace, &["commit", "-m", "baseline"])?;
         std::fs::write(workspace.join("tracked.txt"), "alpha\n")?;
 
-        let args = [
-            "status".to_string(),
-            "--porcelain=v1".to_string(),
-            "-z".to_string(),
-            "--no-renames".to_string(),
-            "--untracked-files=all".to_string(),
-        ];
-        let before = collect_git_status_porcelain(workspace, &args)
+        let before = collect_git_status_porcelain(workspace)
             .await
             .context("missing before status")?;
         std::fs::write(workspace.join("tracked.txt"), "bravo\n")?;
-        let after = collect_git_status_porcelain(workspace, &args)
+        let after = collect_git_status_porcelain(workspace)
             .await
             .context("missing after status")?;
 
         ensure!(before.get("tracked.txt") != after.get("tracked.txt"));
+        Ok(())
+    }
+
+    /// The status as the runtime read it before: plain git with only the file monitor off, on
+    /// `.instafy/.git` where that is the folder's repository. `home` is the home folder whose
+    /// config it reads, if any.
+    fn status_as_before(folder: &Path, instafy: bool, home: Option<&Path>) -> Vec<u8> {
+        let mut command = if instafy {
+            plain_instafy_git(folder)
+        } else {
+            fixture_git(folder)
+        };
+        if let Some(home) = home {
+            command.env("HOME", home).env_remove("GIT_CONFIG_GLOBAL");
+        }
+        let output = command
+            .args(["-c", "core.fsmonitor=false"])
+            .args(&GIT_STATUS_ARGS[..5])
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .output()
+            .expect("git starts");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    }
+
+    /// Each path of a status with its two letters.
+    fn codes(status: &HashMap<String, GitStatusEntry>) -> BTreeMap<&str, &str> {
+        status
+            .iter()
+            .map(|(path, entry)| (path.as_str(), entry.code.as_str()))
+            .collect()
+    }
+
+    /// A turn can write the repository's config and its `info/attributes`, and any save can
+    /// write a `.gitattributes`: a filter and a file monitor planted there do not run when the
+    /// runtime reads the folder's status, whether the repository is the folder's `.instafy/.git`
+    /// or its own `.git`, and the status is the one plain git gives of the same folder with
+    /// nothing planted. It leaves the repository's index as it is, also where a file nobody
+    /// changed has another time. Read as before, the same folder runs the planted filter.
+    #[tokio::test]
+    async fn a_status_runs_no_program_the_repositorys_settings_name() -> Result<()> {
+        for instafy in [true, false] {
+            for named_in_the_folder in [true, false] {
+                let temp = tempfile::tempdir()?;
+                let planted = Planted::new(&temp.path().join("planted"));
+                let build = |name: &str| {
+                    let folder = temp.path().join(name);
+                    let files = [
+                        ("a.txt", "alpha\n"),
+                        ("b.txt", "beta\n"),
+                        ("sub/c.txt", "gamma\n"),
+                    ];
+                    if instafy {
+                        instafy_space(&folder, &files);
+                    } else {
+                        own_repository(&folder, &files);
+                    }
+                    if named_in_the_folder {
+                        write(&folder.join(".gitattributes"), PLANTED_ATTRIBUTES);
+                    }
+                    // What a turn leaves: a tracked file git has to read again to know whether
+                    // it changed, a deleted one, a new one and the runtime's own log.
+                    rewrite_for_a_second_look(&folder.join("a.txt"), "ALPHA\n");
+                    date(&folder.join("sub/c.txt"), 1_000_000_000);
+                    std::fs::remove_file(folder.join("b.txt")).unwrap();
+                    write(&folder.join("new.txt"), "new\n");
+                    write(&folder.join(".instafy/agent/logs/run.txt"), "a line\n");
+                    folder
+                };
+                let (space, twin) = (build("space"), build("twin"));
+                let git_dir = if instafy {
+                    space.join(".instafy").join(".git")
+                } else {
+                    space.join(".git")
+                };
+                planted.define_in(&git_dir);
+                if !named_in_the_folder {
+                    write(&git_dir.join("info/attributes"), PLANTED_ATTRIBUTES);
+                }
+                let what =
+                    format!("instafy: {instafy}, named in the folder: {named_in_the_folder}");
+
+                status_as_before(&space, instafy, None);
+                ensure!(
+                    planted.ran().contains(&"clean".to_string()),
+                    "{what}: read as before, the planted filter runs: {:?}",
+                    planted.ran()
+                );
+                planted.forget();
+
+                let index = std::fs::read(git_dir.join("index"))?;
+                let status = collect_git_status_porcelain(&space)
+                    .await
+                    .context("the status")?;
+                ensure!(planted.ran().is_empty(), "{what}: ran {:?}", planted.ran());
+                ensure!(std::fs::read(git_dir.join("index"))? == index, "{what}");
+                let plain = parse_porcelain_status(&status_as_before(&twin, instafy, None))
+                    .context("the twin's status")?;
+                ensure!(
+                    codes(&status) == codes(&plain),
+                    "{what}: {:?} is not {:?}",
+                    codes(&status),
+                    codes(&plain)
+                );
+                ensure!(codes(&status).get("a.txt") == Some(&" M"), "{what}");
+                ensure!(codes(&status).get("b.txt") == Some(&" D"), "{what}");
+                ensure!(codes(&status).get("new.txt") == Some(&"??"), "{what}");
+                ensure!(
+                    codes(&status).get(".instafy/agent/logs/run.txt") == Some(&"??"),
+                    "{what}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Of a person's home config the status of an `.instafy/.git` reads their ignore file, as a
+    /// list of patterns, and nothing else: a file they told git never to list stays out of a
+    /// turn's changes, and a filter their config defines does not run, though an attribute names
+    /// it. Read as before, with that home folder, the same status runs the filter.
+    #[tokio::test]
+    async fn a_status_reads_the_persons_ignore_file_and_nothing_else_of_their_home_config()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let planted = Planted::new(&temp.path().join("planted"));
+        let home = temp.path().join("home");
+        write(&home.join(".gitignore_global"), ".DS_Store\n.idea/\n");
+        write(
+            &home.join(".gitconfig"),
+            format!(
+                "[core]\n\texcludesFile = ~/.gitignore_global\n[filter \"planted\"]\n\tclean = \"{}\"\n",
+                planted.command("clean")
+            ),
+        );
+        write(&home.join(".config/git/attributes"), PLANTED_ATTRIBUTES);
+        let space = temp.path().join("space");
+        instafy_space(&space, &[("a.txt", "alpha\n")]);
+        rewrite_for_a_second_look(&space.join("a.txt"), "ALPHA\n");
+        write(&space.join(".DS_Store"), "finder\n");
+        write(&space.join(".idea/workspace.xml"), "<project/>\n");
+        write(&space.join("new.txt"), "new\n");
+
+        // Without their ignore file, what they never want listed is a change of every turn.
+        let unnamed = collect_git_status_porcelain(&space)
+            .await
+            .context("the status")?;
+        ensure!(unnamed.contains_key(".DS_Store"), "{:?}", codes(&unnamed));
+
+        name_home_for(&space, &home);
+        let status = collect_git_status_porcelain(&space)
+            .await
+            .context("the status")?;
+        ensure!(
+            codes(&status) == BTreeMap::from([("a.txt", " M"), ("new.txt", "??")]),
+            "{:?}",
+            codes(&status)
+        );
+        ensure!(planted.ran().is_empty(), "ran {:?}", planted.ran());
+
+        let before = parse_porcelain_status(&status_as_before(&space, true, Some(&home)))
+            .context("the status as before")?;
+        ensure!(codes(&before) == codes(&status), "{:?}", codes(&before));
+        ensure!(
+            planted.ran().contains(&"clean".to_string()),
+            "read as before, the filter of the home config runs: {:?}",
+            planted.ran()
+        );
         Ok(())
     }
 

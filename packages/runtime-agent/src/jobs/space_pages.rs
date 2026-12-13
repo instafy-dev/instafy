@@ -1807,6 +1807,7 @@ impl HeldPages {
         // The status is read from the turn's beginning each time, so this reading covers what an
         // earlier one could not.
         self.unchecked.clear();
+        let unsaved = super::unsaved_attributes(start, &now);
         let held = |status: &HashMap<String, GitStatusEntry>| -> HashMap<String, GitStatusEntry> {
             status
                 .iter()
@@ -1848,6 +1849,7 @@ impl HeldPages {
             &start,
             &saved,
             &HashSet::new(),
+            &unsaved,
         )
         .await;
         // Not saved then: back to the bytes it held then.
@@ -4389,6 +4391,101 @@ mod tests {
             ])
         );
         assert_eq!(std::fs::read_to_string(&own).unwrap(), "{\"weights\":true}");
+    }
+
+    /// A file a command changed in another chat's page goes back with the bytes the latest save
+    /// holds, read by a git that runs no filter the repository's settings name. A turn can write
+    /// those settings, and plain git with the hooks and the file monitor off ran the planted filter
+    /// to read the same file.
+    #[tokio::test]
+    async fn a_held_pages_file_goes_back_through_no_filter_of_the_repositorys() {
+        use crate::git_env::test_support::{Planted, plain_instafy_git, write};
+        let (this, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let workspace = space_with_two_pages(&this, &other);
+        let ws = workspace.path();
+        let outside = tempfile::tempdir().unwrap();
+        let planted = Planted::new(outside.path());
+        let git_dir = ws.join(".instafy/.git");
+        planted.define_in(&git_dir);
+        write(&git_dir.join("info/attributes"), "* filter=planted\n");
+        let before = plain_instafy_git(ws)
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+            ])
+            .args(["--literal-pathspecs", "cat-file", "--filters"])
+            .arg("HEAD:sites/framework-laptops/data.json")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&before.stdout), THEIRS);
+        assert!(
+            planted.ran().contains(&"smudge".to_string()),
+            "read as before, the planted filter runs: {:?}",
+            planted.ran()
+        );
+        planted.forget();
+
+        let (_start, _held, hold) = hold_for(ws, &this).await;
+        let theirs = ws.join("sites/framework-laptops/data.json");
+        assert_eq!(
+            command_held(
+                &hold,
+                "printf '{}' > sites/framework-laptops/data.json",
+                ws,
+                "write",
+                || std::fs::write(&theirs, "{}").unwrap()
+            )
+            .await,
+            Some(command_put_back(OWN_PAGE))
+        );
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), THEIRS);
+        assert_eq!(planted.ran(), Vec::<String>::new());
+    }
+
+    /// In a folder with a repository of its own, a file of another chat's page to which an attribute
+    /// gives a filter stays as it is: neither the command's end nor the turn's end writes what the
+    /// repository holds of it, which is not what the file held. A turn that names a filter itself
+    /// keeps nothing by it: such a file is left as the command ends and goes back at the turn's end.
+    #[tokio::test]
+    async fn a_held_pages_file_with_a_filter_is_left_as_it_is() {
+        use crate::git_env::test_support::{date, git, save_through_a_filter, write};
+        let (this, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let workspace = space_with_two_pages(&this, &other);
+        let ws = workspace.path();
+        std::fs::rename(ws.join(".instafy/.git"), ws.join(".git")).unwrap();
+        let (data, book) = (
+            "sites/framework-laptops/data.json",
+            "sites/framework-laptops/book.nb",
+        );
+        write(&ws.join(".gitattributes"), "*.nb filter=strip\n");
+        git(ws, &["add", "--", ".gitattributes"]);
+        save_through_a_filter(ws, book, "source\noutput 1\n");
+
+        let (start, mut held, hold) = hold_for(ws, &this).await;
+        let command = "python3 build.py sites/framework-laptops";
+        let answer = command_held(&hold, command, ws, "build", || {
+            date(&ws.join(book), 1_100_000_000);
+            write(&ws.join(data), "{}");
+        });
+        let answer = answer.await.expect("the command changed the page");
+        assert_ne!(answer, command_put_back(OWN_PAGE), "not all of it is back");
+        let read = |path: &str| std::fs::read_to_string(ws.join(path)).unwrap();
+        assert_eq!(read(data), THEIRS);
+        assert_eq!(read(book), "source\noutput 1\n");
+
+        command_held(&hold, command, ws, "again", || {
+            write(&ws.join(".gitattributes"), "* filter=mine\n");
+            write(&ws.join(data), "{}");
+        })
+        .await;
+        assert_eq!(read(data), "{}", "left to the turn's end");
+        let steps = TurnSteps::of_events(ws, &[command_step(command)]);
+        held.put_back(ws, Some(&start), steps).await;
+        assert_eq!(read(data), THEIRS);
+        assert_eq!(read(book), "source\noutput 1\n");
+        assert_eq!(held.left().collect::<Vec<_>>(), [book]);
     }
 
     /// What a command changed is what changed while it ran. A viewer's click the page's own server
