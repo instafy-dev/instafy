@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { $getRoot, createEditor } from "lexical";
+import { $applyChatInputText } from "../chat-input/chatInputState";
+import { AssistantMentionNode } from "../chat-input/AssistantMentionNode";
 import { agentSteps } from "../../../../conversations/agentHandoff";
 import { extractAtMentionHandles } from "../../../../conversations/assistantMentions";
 import type { ChatMessage } from "../../types";
@@ -18,6 +21,17 @@ const files: ChatMessage = {
 };
 
 describe("editable handoffs", () => {
+  it("keeps the quoted reply intact through composer hydration and another recipient change", () => {
+    const text = "@review Check this.\n> From build\n> def f():\n>   print('@org/ui')\n>\n> Done.";
+    const editor = createEditor({ nodes: [AssistantMentionNode], onError: (error) => { throw error; } });
+    const roundTrip = (draft: string) => {
+      editor.update(() => $applyChatInputText(draft), { discrete: true });
+      return editor.getEditorState().read(() => $getRoot().getTextContent());
+    };
+    expect(roundTrip(text)).toBe(text);
+    expect(roundTrip(roundTrip(text).replace("@review", "@audit"))).toBe(text.replace("@review", "@audit"));
+  });
+
   it("uses the selected collapsed turn’s own reply and never a newer note or another chat", () => {
     const reply = { ...message, metadata: { ...message.metadata, jobId: "j" } };
     const selected = { ...message, id: "agent-job-thread:j", messageType: "agent_job_thread",

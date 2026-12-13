@@ -1,4 +1,4 @@
-import { $createParagraphNode, $createTextNode, $getRoot } from "lexical";
+import { $createLineBreakNode, $createParagraphNode, $createTextNode, $getRoot } from "lexical";
 import { parseAssistantMentions } from "../assistantMentionUI";
 import { $createAssistantMentionNode } from "./AssistantMentionNode";
 
@@ -6,8 +6,11 @@ import { $createAssistantMentionNode } from "./AssistantMentionNode";
 export function $applyChatInputText(text: string) {
   const root = $getRoot();
   root.clear();
-  for (const line of text.split(/\n/)) {
-    const paragraph = $createParagraphNode();
+  // Lexical joins adjacent paragraphs with two newlines. A draft must
+  // round-trip exactly, including quoted code and intentional blank lines.
+  const paragraph = $createParagraphNode();
+  for (const [index, line] of text.split(/\n/).entries()) {
+    if (index) paragraph.append($createLineBreakNode());
     for (const chunk of parseAssistantMentions(line)) {
       if (chunk.type === "text") {
         if (chunk.value.length > 0) paragraph.append($createTextNode(chunk.value));
@@ -15,6 +18,6 @@ export function $applyChatInputText(text: string) {
         paragraph.append($createAssistantMentionNode(chunk.value));
       }
     }
-    root.append(paragraph);
   }
+  root.append(paragraph);
 }
