@@ -70,6 +70,10 @@ export type MessageContentBlock =
 
 const WORKSPACE_FILE_REFERENCE_REGEX =
   /^((?:\/workspace\/[^/\s<>"'`()]+\/)?[0-9A-Za-z_.-]+(?:\/[0-9A-Za-z_.-]+)*\.(?:markdown|md|json|tsx?|jsx?|ya?ml|toml|py|rs|css|html|txt|sh|sql))(?:#L(\d+)|:(\d+))?/;
+// Model actions accept complete relative paths only. Never reinterpret part
+// of a URL, a parent path or an archive name as a workspace model.
+const MODEL_REFERENCE_REGEX =
+  /^(?:\.\/)?([\w-][\w.-]*(?:\/[\w-][\w.-]*)*\.(?:glb|usdz))(?=$|[\s,;!)}\]'"\x60]|\.(?:$|\s))/i;
 const URL_REFERENCE_REGEX = /^(https?:\/\/[^\s<>"'`]+)/i;
 // Only the exact PR/issue page shape chips. Deeper paths (files, comments,
 // diffs) and other GitHub pages keep their full URL rendering.
@@ -142,7 +146,10 @@ export function findWorkspaceFileReferenceAt(
     return null;
   }
   const slice = text.slice(index);
-  const match = slice.match(WORKSPACE_FILE_REFERENCE_REGEX);
+  const model = (!index || /[\s([{'"\x60]/.test(text[index - 1] ?? ""))
+    ? slice.match(MODEL_REFERENCE_REGEX)
+    : null;
+  const match = model ?? slice.match(WORKSPACE_FILE_REFERENCE_REGEX);
   if (!match) {
     return null;
   }

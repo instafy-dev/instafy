@@ -12,6 +12,20 @@ const { getWorkspaceFileRawUrl, readWorkspaceFile } = vi.hoisted(() => ({
   getWorkspaceFileRawUrl: vi.fn(),
   readWorkspaceFile: vi.fn(),
 }));
+const modelPreview = vi.hoisted(() => ({
+  capabilities: vi.fn(),
+  previewWorkspaceModel: vi.fn(),
+  versioning: vi.fn(),
+}));
+vi.mock("../../../../ar/nativeAR", () => ({
+  capabilities: modelPreview.capabilities,
+  previewFormat: () => "glb",
+}));
+vi.mock("../../../../ar/modelPreview", () => ({ previewWorkspaceModel: modelPreview.previewWorkspaceModel }));
+vi.mock("../../../../runtime/useRuntime", () => ({ useRuntime: () => ({ effectiveRuntimeId: "runtime-1" }) }));
+vi.mock("../../../../workspace/useActiveWorkspaceVersioning", () => ({
+  useWorkspaceVersioningForProject: modelPreview.versioning,
+}));
 const openConversationTab = vi.fn();
 const openPanelTab = vi.fn();
 const requestUrlPush = vi.fn();
@@ -581,6 +595,147 @@ describe("ChatMessageContent", () => {
     expect(open).toHaveBeenCalledWith({ path: "notes.md", line: 4, projectId: "project-1", returnTarget: "assistant" });
     expect(openPanelTab).not.toHaveBeenCalled();
     expect(requestUrlPush).not.toHaveBeenCalled();
+  });
+
+  describe("assistant model references", () => {
+    const message: ChatMessage = {
+      id: "model-reply", role: "assistant", content: "Try [the model](models/stand.glb).", timestamp: 1,
+    };
+    const signedUrl = "https://origin.invalid/raw/models/stand.glb?token=private-token";
+    const open = vi.fn();
+    const button = (text: string) => Array.from(container.querySelectorAll("button"))
+      .find(node => node.textContent?.includes(text));
+    const renderReply = async (projectId: string | null = "project-1") => {
+      await act(async () => {
+        root.render(
+          <ConversationFileContext.Provider value={open}>
+            <AssistantMessageEntry message={message} conversationMessages={[message]} projectId={projectId} />
+          </ConversationFileContext.Provider>,
+        );
+      });
+    };
+    const tap = async (text: string) => {
+      const target = button(text);
+      expect(target).toBeInstanceOf(HTMLButtonElement);
+      await act(async () => {
+        target!.click();
+        await vi.dynamicImportSettled();
+      });
+    };
+
+    beforeEach(() => {
+      open.mockReset();
+      modelPreview.capabilities.mockReset().mockResolvedValue({ preview: true });
+      modelPreview.previewWorkspaceModel.mockReset().mockResolvedValue(undefined);
+      modelPreview.versioning.mockReset().mockReturnValue({ mode: "legacy", originId: null, resolved: true });
+      getWorkspaceFileRawUrl.mockResolvedValue(signedUrl);
+    });
+
+    it("previews the active runtime's model only after tapping View in AR", async () => {
+      await renderReply();
+      expect(getWorkspaceFileRawUrl).not.toHaveBeenCalled();
+      expect(modelPreview.previewWorkspaceModel).not.toHaveBeenCalled();
+      await tap("View in AR");
+      expect(getWorkspaceFileRawUrl).toHaveBeenCalledExactlyOnceWith({
+        projectId: "project-1", path: "models/stand.glb", runtimeId: "runtime-1",
+      });
+      expect(modelPreview.previewWorkspaceModel).toHaveBeenCalledExactlyOnceWith(signedUrl, "glb", expect.any(AbortSignal));
+      expect(container.innerHTML).not.toContain("private-token");
+      expect(readWorkspaceFile).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+    });
+
+    it("opens only the returned cube, without reactivating a quoted reply or launching twice", async () => {
+      const grant = Promise.withResolvers<string>();
+      getWorkspaceFileRawUrl.mockReturnValueOnce(grant.promise);
+      const reply = { ...message, content: "> **`old.glb`**\n\nHere’s `cube.glb`, a blue cube measuring 20 cm per side." };
+      await act(async () => {
+        root.render(<AssistantMessageEntry message={reply} conversationMessages={[reply]} projectId="project-1" />);
+      });
+      expect(modelPreview.capabilities).toHaveBeenCalledOnce();
+      await tap("View in AR");
+      expect(button("Opening")?.disabled).toBe(true);
+      await tap("Opening");
+      expect(getWorkspaceFileRawUrl).toHaveBeenCalledExactlyOnceWith({
+        projectId: "project-1", path: "cube.glb", runtimeId: "runtime-1",
+      });
+      await act(async () => {
+        grant.resolve(signedUrl);
+        await vi.dynamicImportSettled();
+      });
+      expect(modelPreview.previewWorkspaceModel).toHaveBeenCalledOnce();
+      expect(button("View in AR")?.disabled).toBe(false);
+    });
+
+    it("allows retry after a native failure and keeps the reason private", async () => {
+      modelPreview.previewWorkspaceModel.mockRejectedValueOnce(new Error("denied: private-token"));
+      await renderReply();
+      await tap("View in AR");
+      expect(container.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+      expect(container.innerHTML).not.toContain("private-token");
+      await tap("View in AR");
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(modelPreview.previewWorkspaceModel).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps the filename in the conversation file viewer when AR is unavailable", async () => {
+      modelPreview.capabilities.mockResolvedValue({ preview: false });
+      await renderReply();
+      expect(button("View in AR")).toBeUndefined();
+      await tap("stand.glb");
+      expect(open).toHaveBeenCalledExactlyOnceWith({
+        projectId: "project-1", path: "models/stand.glb", returnTarget: "assistant",
+      });
+      expect(getWorkspaceFileRawUrl).not.toHaveBeenCalled();
+      expect(openPanelTab).not.toHaveBeenCalled();
+    });
+
+    it.each(["missing", "rejected"])("handles a %s access grant without disclosing the pinned origin URL", async failure => {
+      modelPreview.versioning.mockReturnValue({ mode: "desktop", originId: "origin-1", resolved: true });
+      if (failure === "missing") getWorkspaceFileRawUrl.mockResolvedValue(null);
+      else getWorkspaceFileRawUrl.mockRejectedValue(new Error(`Access denied at ${signedUrl}`));
+      await renderReply();
+      await tap("View in AR");
+      expect(getWorkspaceFileRawUrl).toHaveBeenCalledExactlyOnceWith({
+        projectId: "project-1", path: "models/stand.glb", routing: "default", originId: "origin-1",
+      });
+      expect(container.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+      expect(container.innerHTML).not.toContain("private-token");
+      expect(modelPreview.previewWorkspaceModel).not.toHaveBeenCalled();
+      await tap("stand.glb");
+      expect(open).toHaveBeenCalledOnce();
+    });
+
+    it("discards a late signed URL even after switching back to the original project", async () => {
+      const pending = Promise.withResolvers<string>();
+      getWorkspaceFileRawUrl.mockReturnValueOnce(pending.promise);
+      await renderReply();
+      await tap("View in AR");
+      expect(getWorkspaceFileRawUrl).toHaveBeenCalledOnce();
+      await renderReply("project-2");
+      await renderReply();
+      await act(async () => {
+        pending.resolve(signedUrl);
+        await vi.dynamicImportSettled();
+      });
+      expect(modelPreview.previewWorkspaceModel).not.toHaveBeenCalled();
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    });
+
+    it("keeps file links without AR for own messages, collaborators and replies without a project", async () => {
+      const user: ChatMessage = { ...message, id: "user-model", role: "user" };
+      await act(async () => {
+        root.render(<>
+          <UserMessageBubble message={user} projectId="project-1" align="right" />
+          <UserMessageBubble message={user} projectId="project-1" align="left" />
+          <AssistantMessageEntry message={message} conversationMessages={[message]} projectId={null} />
+        </>);
+      });
+      expect(container.querySelectorAll('button[data-workspace-path="models/stand.glb"]')).toHaveLength(3);
+      expect(button("View in AR")).toBeUndefined();
+      expect(modelPreview.capabilities).not.toHaveBeenCalled();
+      expect(getWorkspaceFileRawUrl).not.toHaveBeenCalled();
+    });
   });
 
   it("renders inline code without leaking markdown backticks", async () => {

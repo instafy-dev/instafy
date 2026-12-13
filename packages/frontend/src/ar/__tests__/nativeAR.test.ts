@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   platform: vi.fn(), available: vi.fn(), getStatus: vi.fn(), preview: vi.fn(),
@@ -13,6 +13,11 @@ vi.mock("@capacitor/core", () => ({
   registerPlugin: () => mocks,
 }));
 import { capabilities, NO_AR, previewModel, scan, measure } from "../nativeAR";
+
+import { previewWorkspaceModel } from "../modelPreview";
+import { triangle } from "./triangle";
+
+afterEach(() => { vi.unstubAllGlobals(); });
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -52,5 +57,46 @@ describe("native AR bridge", () => {
     expect(await measure()).toBeNull();
     expect(await measure()).toBe(0.1);
     await expect(measure()).rejects.toThrow();
+  });
+});
+
+describe("workspace model preview", () => {
+  const url = "https://example.invalid/raw?secret=private";
+
+  it("converts GLB locally for Quick Look and passes only bytes to each platform", async () => {
+    const bytes = triangle();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(bytes)));
+    const { signal } = new AbortController();
+    await previewWorkspaceModel(url, "glb", signal);
+    expect(mocks.preview).toHaveBeenCalledExactlyOnceWith({
+      format: "usdz", dataBase64: expect.stringMatching(/^UEsDB/),
+    });
+    mocks.platform.mockReturnValue("android");
+    await previewWorkspaceModel(url, "glb", signal);
+    expect(mocks.preview).toHaveBeenLastCalledWith({
+      format: "glb", dataBase64: btoa(String.fromCharCode(...bytes)),
+    });
+    expect(mocks.preview).toHaveBeenCalledTimes(2);
+  });
+
+  it("never launches a preview after the user leaves, even when the response arrives", async () => {
+    const controller = new AbortController();
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      controller.abort();
+      return new Response(triangle());
+    }));
+    await previewWorkspaceModel(url, "glb", controller.signal);
+    await previewWorkspaceModel(url, "glb", controller.signal);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.preview).not.toHaveBeenCalled();
+  });
+
+  it("rejects malformed or externally linked files before any native call", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(triangle({ images: [{ uri: url }] }))));
+    const { signal } = new AbortController();
+    await expect(previewWorkspaceModel(url, "glb", signal)).rejects.toThrow();
+    await expect(previewWorkspaceModel(url, "usdz", signal)).rejects.toThrow();
+    expect(mocks.preview).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 });

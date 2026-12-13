@@ -1,3 +1,5 @@
+import { modelFormat } from "../../../ar/modelFile";
+import { ChatModelReference } from "./ChatModelReference";
 import { useConversationFileOpener } from "../../../workspace/ConversationFileContext";
 import { useConversationMessageOpener } from "../../../workspace/ConversationMessageContext";
 import {
@@ -1348,6 +1350,7 @@ function GitHubReferenceGlyph({ kind }: { kind: "pull" | "issue" }) {
 export type MessageContentProps = {
   content: string;
   isOwnMessage?: boolean;
+  allowModelPreview?: boolean;
   /** The verified, unedited quote of the preceding agent reply, including its byline. */
   repeatedQuote?: string;
   className?: string;
@@ -1379,6 +1382,7 @@ export const MessageContent = memo(function MessageContent(props: MessageContent
 const MessageContentBody = memo(function MessageContentBody({
   content,
   isOwnMessage,
+  allowModelPreview,
   repeatedQuote,
   className,
   metadata,
@@ -1603,6 +1607,7 @@ const MessageContentBody = memo(function MessageContentBody({
     token: ChatLineTokenChunk,
     tokenIndex: number,
     keyPrefix: string,
+    inQuote: boolean,
   ): ReactNode => {
       if (token.type === "text") {
         return token.value;
@@ -1613,7 +1618,7 @@ const MessageContentBody = memo(function MessageContentBody({
             key={`${keyPrefix}-strong-${tokenIndex}`}
             className="font-semibold text-slate-900 dark:text-slate-50"
           >
-            {renderInlineTokens(token.value, `${keyPrefix}-strong-${tokenIndex}`)}
+            {renderInlineTokens(token.value, `${keyPrefix}-strong-${tokenIndex}`, inQuote)}
           </strong>
         );
       }
@@ -1720,6 +1725,16 @@ const MessageContentBody = memo(function MessageContentBody({
         );
       }
       const reference = token.value;
+      const format = modelFormat(reference.path);
+      if (format) {
+        return <ChatModelReference
+          key={`${keyPrefix}-${projectId}-${reference.path}-${tokenIndex}`}
+          format={format}
+          path={reference.path}
+          previewProjectId={allowModelPreview && !isOwnMessage && !inQuote ? projectId : null}
+          onOpen={() => handleWorkspaceFileClick(reference)}
+        />;
+      }
       return (
         <WorkspaceFileReferenceChip
           key={`${keyPrefix}-${reference.path}-${tokenIndex}`}
@@ -1736,7 +1751,7 @@ const MessageContentBody = memo(function MessageContentBody({
   // followed by punctuation renders with that punctuation. Text code may wrap
   // within the available width; long snippets share their block with trailing
   // punctuation, kept as a sibling outside the copyable code text.
-  const renderInlineTokens = (line: string, keyPrefix: string): ReactNode[] => {
+  const renderInlineTokens = (line: string, keyPrefix: string, inQuote = false): ReactNode[] => {
     const tokens = tokenizeChatLine(line, agentMentionHandles);
     const nodes: ReactNode[] = [];
     for (let tokenIndex = 0; tokenIndex < tokens.length; tokenIndex += 1) {
@@ -1744,7 +1759,7 @@ const MessageContentBody = memo(function MessageContentBody({
       if (!token) {
         continue;
       }
-      const rendered = renderInlineToken(token, tokenIndex, keyPrefix);
+      const rendered = renderInlineToken(token, tokenIndex, keyPrefix, inQuote);
       const nextToken = tokens[tokenIndex + 1];
       const gluedPunctuation =
         (token.type === "inline-code" ||
@@ -1915,7 +1930,7 @@ const MessageContentBody = memo(function MessageContentBody({
                 repeatedQuote={blockIndex === contentBlocks.length - 1 ? repeatedQuote : undefined}
                 selectedQuote={selection?.selectedQuote}
                 sourceButton={renderQuoteSourceBadge(sourceReferenceForQuote)}
-                renderLine={(line, index) => renderInlineTokens(line, "quote-" + blockIndex + "-line-" + index)}
+                renderLine={(line, index) => renderInlineTokens(line, "quote-" + blockIndex + "-line-" + index, true)}
               />
             );
           }
@@ -1936,7 +1951,7 @@ const MessageContentBody = memo(function MessageContentBody({
                   key={`quote-${blockIndex}-line-${lineIndex}`}
                   className={lineIndex > 0 ? "mt-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]" : "whitespace-pre-wrap break-words [overflow-wrap:anywhere]"}
                 >
-                  {line ? renderInlineTokens(line, `quote-${blockIndex}-line-${lineIndex}`) : "\u00a0"}
+                  {line ? renderInlineTokens(line, `quote-${blockIndex}-line-${lineIndex}`, true) : "\u00a0"}
                 </p>
               ))}
               </div>

@@ -3,23 +3,15 @@ import { CubeScan } from "iconoir-react";
 import { Button } from "../components/Button";
 import { Input } from "../components/Input";
 import { LoadingStatus } from "../components/LoadingStatus";
-import { editedGlb, initialEdit, type Edit } from "./glb";
+import { initialEdit, type Edit } from "./glb";
 import { checkSize, modelFormat, readModel, type ModelFile, type ModelFormat } from "./modelFile";
-import { disposeModel, exportUsdz, loadScene, mountView, type ModelScene } from "./modelScene";
-import { capabilities, measure, NO_AR, previewFormat, previewModel, scan } from "./nativeAR";
+import { disposeModel, mountView, type ModelScene } from "./modelScene";
+import { modelCopy, prepare, previewAsset, type Asset } from "./modelPreview";
+import { capabilities, measure, NO_AR, previewFormat, scan } from "./nativeAR";
 
 export interface ARWorkspaceProps {
   source?: { format: ModelFormat; url: string };
   saveCopy?: (format: ModelFormat | "json", bytes: Uint8Array) => Promise<string>;
-}
-
-type Asset = { file: ModelFile; scene?: ModelScene };
-
-async function prepare(file: ModelFile): Promise<Asset> {
-  if (file.format === "glb") return { file, scene: await loadScene(file.bytes) };
-  // USDZ is opaque here. Only the native viewer validates and opens the archive.
-  if (new DataView(file.bytes.buffer).getUint32(0, true) !== 0x04034b50) throw new Error("Invalid USDZ.");
-  return { file };
 }
 
 function ModelEditor({ scene, edit, onEdit, busy }: {
@@ -152,10 +144,6 @@ export default function ARWorkspace({ source, saveCopy }: ARWorkspaceProps) {
     setEdit(initialEdit);
   }
 
-  function copy({ file }: Asset): ModelFile {
-    return file.format === "glb" ? { format: "glb", bytes: editedGlb(file.bytes, edit) } : file;
-  }
-
   async function save(file: { format: ModelFormat | "json"; bytes: Uint8Array }) {
     if (saveCopy) setMessage(`Saved ${await saveCopy(file.format, file.bytes)}`);
   }
@@ -209,14 +197,12 @@ export default function ARWorkspace({ source, saveCopy }: ARWorkspaceProps) {
           <p>USDZ model · {(asset.file.bytes.length / 1048576).toFixed(2)} MiB. Preview it in the iOS app.</p>}
         <div className="flex flex-wrap gap-2">
           {canPreview && <Button size="sm" isDisabled={busy} onPress={() => void run(async () => {
-            const file = previewFormat() === "usdz" && asset.scene
-              ? { format: "usdz" as const, bytes: await exportUsdz(asset.scene, edit) } : copy(asset);
-            if (!lifetime.current?.signal.aborted) await previewModel(file);
+            if (lifetime.current) await previewAsset(asset, edit, lifetime.current.signal);
           }, "Could not open AR. Check camera access and use a simpler model up to 12 MiB.")}>View in AR</Button>}
           {saveCopy && <Button size="sm" variant={canPreview ? "outline" : "primary"} isDisabled={busy}
-            onPress={() => void run(() => save(copy(asset)), saveError)}>Save copy</Button>}
+            onPress={() => void run(() => save(modelCopy(asset, edit)), saveError)}>Save copy</Button>}
           <Button size="sm" variant="outline" isDisabled={busy} onPress={() => void run(async () => {
-            download(copy(asset));
+            download(modelCopy(asset, edit));
           }, "Could not export this model.")}>Download {asset.file.format.toUpperCase()}</Button>
           {!source && <Button size="sm" variant="ghost" isDisabled={busy} onPress={() => {
             setAsset(undefined);
