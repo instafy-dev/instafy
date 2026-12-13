@@ -98,6 +98,7 @@ import {
 } from "./providers.js";
 import { diagnosticsRunResult, diagnosticsRuntimeEvents } from "./diagnostics.js";
 import {
+  claimSupportEvent,
   supportList,
   supportMessages,
   supportReply,
@@ -1263,6 +1264,26 @@ const automationsCommand = program
   .description("Manage scheduled automations (run prompts on a schedule)");
 
 failWithGroupHelp(automationsCommand);
+
+// Create this leaf separately so its error writer isn't shared with other commands.
+const claimSupportEventCommand = new Command("claim-support-event")
+  .description("Claim the support event assigned to this runtime job")
+  .argument("<event-id>", "Event UUID from the automation prompt")
+  .option("--json", "Output the claim receipt as JSON")
+  .allowExcessArguments(false)
+  // Commander normally echoes unknown options, which may contain a token.
+  .configureOutput({ writeErr: () => console.error("Invalid support event arguments. See --help.") })
+  .action(async (eventId, opts) => {
+    try {
+      const receipt = await claimSupportEvent(eventId);
+      console.log(opts.json ? JSON.stringify(receipt) : `Support event claimed (${receipt.action}).`);
+    } catch {
+      console.error("Could not confirm the support event claim for this job.");
+      process.exitCode = 1;
+    }
+  });
+
+automationsCommand.addCommand(claimSupportEventCommand);
 
 const automationsListCommand = automationsCommand
   .command("list")

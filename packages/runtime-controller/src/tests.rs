@@ -67,6 +67,8 @@ mod browser_hand_back_tests;
 #[path = "browser_profile_e2e_fixture.rs"]
 mod browser_profile_e2e_fixture;
 
+#[path = "support_automation_tests.rs"]
+mod support_automation_tests;
 #[path = "support_workflow_tests.rs"]
 mod support_workflow_tests;
 
