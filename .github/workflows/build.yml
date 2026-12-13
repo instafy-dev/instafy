@@ -10,9 +10,11 @@ on:
       - checks_requested
   workflow_dispatch:
 
+# A merge group's Build may still be running when main advances to its SHA.
+# The image coordinator queues its push pass behind that exact Build.
 concurrency:
-  group: public-build-${{ github.ref }}
-  cancel-in-progress: true
+  group: public-build-${{ github.event_name == 'merge_group' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 permissions:
   contents: read

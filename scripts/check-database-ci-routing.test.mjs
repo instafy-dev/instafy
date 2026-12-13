@@ -230,13 +230,12 @@ test('every pull request and merge group runs Controller DB, and its required jo
   assert.deepEqual(relevancePatterns(), CONTROLLER_DB_PATHS);
 });
 
-test('merge groups keep their own concurrency group, as Public Build does', () => {
-  // A queued group's ref is its own gh-readonly-queue branch, so a newer group
-  // never cancels an older group's required run; pull requests and main keep
-  // cancelling superseded runs of the same ref.
+test('database and Public Build checks isolate merge groups and cancel superseded pull request and main runs', () => {
+  // Database tests use the group's own queue ref. Public Build uses its SHA
+  // so the protected-main image coordinator can queue behind it.
   assert.match(raw(jobs[0]), /^concurrency:\n  group: controller-db-tests-\$\{\{ github\.ref \}\}\n  cancel-in-progress: true\n/mu);
   assert.match(fs.readFileSync(path.join(root, '.github/workflows/build.yml'), 'utf8'),
-    /^concurrency:\n  group: public-build-\$\{\{ github\.ref \}\}\n  cancel-in-progress: true\n/mu);
+    /^concurrency:\n  group: public-build-\$\{\{ github\.event_name == 'merge_group' && github\.sha \|\| github\.ref \}\}\n  cancel-in-progress: \$\{\{ github\.event_name != 'merge_group' \}\}\n/mu);
 });
 
 test('the database job is skipped only by a successful negative decision, never by a missing or cancelled one', () => {

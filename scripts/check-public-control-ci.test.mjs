@@ -15,11 +15,10 @@ const jobs = [
   { file: "npm-release.yml", key: "select", label: "public-npm-select", name: "Select version or publish mode", minutes: 15,
     tools: ["bash", "git", "curl", "tar", "sha256sum", "unzip", "gh"],
     baseline: "cc6e1f9c78e8ce69b7d34a816d785c71c20febc1c7b7fbc92b95c440a6c78670" },
-  // Re-pinned when the merge queue's passed Build of the exact commit became
-  // CI evidence; the baseline changed by exactly that diff.
+  // Re-pinned only for the coordinator's concurrency and comment changes.
   { file: "continuous-image-publication.yml", key: "publish", label: "public-image-coordinator", name: "Publish exact protected-main images after CI", minutes: 7,
     tools: ["bash", "gh", "jq", "date"],
-    baseline: "dae4d08379e93e8c590abb069c06760fc72b3360a9dff61b43cd8e7bf774f0a4" },
+    baseline: "7850a1453266cf0fb93f2002f05cf8034abf0cd2e5f4cc8092b9d947e661572c" },
   { file: "npm-release.yml", key: "pack", label: "public-npm-pack", name: "Test and pack exact npm artifacts", minutes: 25,
     tools: ["bash", "git", "curl", "tar", "sha256sum", "unzip"],
     baseline: "cc6e1f9c78e8ce69b7d34a816d785c71c20febc1c7b7fbc92b95c440a6c78670" },

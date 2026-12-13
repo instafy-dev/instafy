@@ -228,7 +228,10 @@ test("a merge-queue Build counts only from main's queue branch of this repositor
   // A push Build never ran on a queue branch.
   assert.equal(ciDecision({ ...pushRun(1, "completed", "success"), head_branch: queueBranch }), "refused");
 });
-test("a Build completion for a commit main has moved past yields without error", () => {
+test("a push leaving the queue or a Build completion yields when main has moved on", () => {
+  const stalePush = run(steps.source, { [mainPath]: "b".repeat(40) }, {
+    GITHUB_EVENT_NAME: "push", REQUESTED_COMMIT: sha, GITHUB_SHA: sha });
+  passed(stalePush); assert.equal(stalePush.output, "current=false\n");
   const moved = run(steps.source, {}, {
     GITHUB_EVENT_NAME: "workflow_run", REQUESTED_COMMIT: sha, GITHUB_SHA: "b".repeat(40) });
   passed(moved); assert.equal(moved.output, "current=false\n"); assert.equal(moved.calls.length, 0);
@@ -252,7 +255,7 @@ function evaluate(expression, github) {
 }
 function folded(block) { return block.split("\n").map((line) => line.trim()).join(" "); }
 const jobGuard = folded(source.slice(source.indexOf("    if: >-\n") + 11, source.indexOf("    runs-on:")));
-const groupExpression = folded(source.slice(source.indexOf("  group: >-\n") + 12, source.indexOf("  cancel-in-progress: false")));
+const groupExpression = folded(source.match(/^    concurrency:\n      group: >-\n((?: {8}.*\n)+)      cancel-in-progress: false\n      queue: max$/mu)[1]);
 const qualifying = { event: "push", conclusion: "success", head_branch: "main", path: ".github/workflows/build.yml",
   repository: { full_name: "instafy-dev/instafy" }, head_repository: { full_name: "instafy-dev/instafy" } };
 const completion = (changes = {}) => ({ repository: "instafy-dev/instafy", ref: "refs/heads/main", run_id: "9",
@@ -268,6 +271,32 @@ const disqualified = {
   "foreign head repository": { head_repository: { full_name: "attacker/instafy" } },
   "foreign repository": { repository: { full_name: "attacker/instafy" } },
 };
+test("only the push coordinator shares the exact merge-group Build's non-cancelling workflow group", () => {
+  const build = fs.readFileSync(new URL("../.github/workflows/build.yml", import.meta.url), "utf8");
+  function concurrency(workflow, github) {
+    const [, group, cancel] = workflow.match(/^concurrency:\n  group: (.+)\n  cancel-in-progress: (.+)$/mu);
+    return { group: group.replace(/\$\{\{ (.+) \}\}/u, (_, expression) => evaluate(expression, github)),
+      cancel: evaluate(cancel, github) };
+  }
+  const push = { event_name: "push", ref: "refs/heads/main", sha, run_id: "8" };
+  const merge = { event_name: "merge_group", ref: `refs/heads/${queueBranch}`, sha };
+  const queued = concurrency(build, merge);
+  assert.deepEqual(queued, { group: `public-build-${sha}`, cancel: false });
+  assert.deepEqual(concurrency(source, push), queued);
+  assert.match(source, /^  cancel-in-progress: false\n  queue: max$/mu);
+  const next = "b".repeat(40);
+  assert.notEqual(concurrency(build, { ...merge, sha: next }).group, queued.group);
+  assert.notEqual(concurrency(source, { ...push, sha: next }).group, queued.group);
+  for (const event of [push, { ...push, event_name: "workflow_dispatch" },
+    { ...push, event_name: "pull_request", ref: "refs/pull/42/merge" }]) {
+    assert.deepEqual(concurrency(build, event), { group: `public-build-${event.ref}`, cancel: true });
+  }
+  for (const event_name of ["workflow_run", "schedule", "workflow_dispatch"]) {
+    const event = { ...push, event_name };
+    assert.deepEqual(concurrency(source, event), { group: "image-coordinator-8", cancel: false });
+    assert.equal(concurrency(source, { ...event, run_id: "9" }).group, "image-coordinator-9");
+  }
+});
 test("the job guard admits only the exact successful protected-main push Build, evaluated", () => {
   assert.equal(evaluate(jobGuard, completion()), true);
   for (const [label, changes] of Object.entries(disqualified)) {
@@ -278,7 +307,7 @@ test("the job guard admits only the exact successful protected-main push Build, 
   }
   assert.equal(evaluate(jobGuard, { ...completion(), ref: "refs/heads/other" }), false);
 });
-test("a skipped Build completion never joins the shared group, so it cannot cancel a pending pass", () => {
+test("the publication job serializes all qualifying triggers separately from skipped completions", () => {
   assert.equal(evaluate(groupExpression, completion()), "continuous-production-images");
   for (const [label, changes] of Object.entries(disqualified)) {
     assert.equal(evaluate(groupExpression, completion(changes)), "continuous-production-images-ignored-9", label);

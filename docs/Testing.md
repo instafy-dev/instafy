@@ -212,9 +212,9 @@ check; push and manual runs always run it. Only a successful decision of
 `relevant=false` skips it: a failed, cancelled or skipped decision still starts
 the job, whose first step then fails it, and cancelling the workflow still
 cancels a database run that has started. Merge-group runs use hosted runners
-and restore the compiler cache without saving it. Their concurrency group is
-keyed on `github.ref`, which is unique to each queued group, as in Public Build,
-so a newer group never cancels an older one. `node --test scripts/check-database-ci-routing.test.mjs`
+and restore the compiler cache without saving it. Controller DB Tests keys
+concurrency on each queued group's own `github.ref`, so a newer group never
+cancels an older one. `node --test scripts/check-database-ci-routing.test.mjs`
 runs the decision step against fixture repositories and checks the job
 condition; these source tests do not prove GitHub's queue behavior.
 
@@ -239,13 +239,23 @@ merge-group Public Build as CI for the commit it tested once that commit is
 current protected `main`. The queue fast-forwards `main` to the group commit,
 so the group run and `main`'s push run build the same commit with the same
 workflow file. The group run uses hosted runners and skips `Secret scan`,
-which runs only for `main`. Publication therefore no longer waits for `main`'s
-push Build, which the next merge cancels whenever merges land faster than a
-Build takes. A push Build of the commit that has failed still refuses
-publication, and one that passed decides as before. The coordinator keeps its
-single `workflow_run` trigger on a passed push Build; a group run's completion
-starts no pass. `node --test scripts/check-image-coordinator.test.mjs` covers
-this decision.
+which runs only for `main`.
+
+The required checks can finish before the entire group Build. That Build
+and the coordinator's push pass share the `public-build-<sha>` workflow
+concurrency group with cancellation disabled. GitHub queues the pass behind
+the running Build before assigning a runner. Other commits, scheduled and
+manual passes and Build completions can proceed independently. Public Build
+keeps cancelling superseded runs of the same ref for all other events.
+
+The coordinator serializes its publication job across triggers. Each job
+rechecks current `main` and inspects exact CI once. A successful group Build
+allows dispatch while the push Build is running. A failed push Build still
+blocks publication. If evidence is missing, a successful protected-main
+push Build starts another pass through the existing guarded `workflow_run`
+trigger, with the six-hour schedule as a fallback. Group completions start
+no privileged workflow. `node --test scripts/check-image-coordinator.test.mjs`
+checks both workflows' group expressions and the CI decision offline.
 
 The boundary job alone has a temporary, default-off runner bootstrap switch:
 `CI_BOOTSTRAP_SELF_HOSTED=true`. It selects a disposable Linux ARM64 runner only
@@ -349,7 +359,7 @@ The separate, default-off `CI_PUBLIC_CONTROL_SELF_HOSTED=true` switch covers
 four protected-`main` push jobs: npm `select` (15 minutes, suffix
 `public-npm-select`), npm `version` (15 minutes, suffix `public-npm-version`),
 npm `pack` (25 minutes, suffix `public-npm-pack`) and the
-image coordinator (5 minutes, suffix `public-image-coordinator`). All require the
+image coordinator (7 minutes including the arm64 step, suffix `public-image-coordinator`). All require the
 canonical private repository and repository ID, a protected main ref and their exact main workflow ref. They use
 the disposable Linux ARM64 main group and per-run/attempt labels above. Public
 visibility, PRs, forks, schedules and unsupported events retain

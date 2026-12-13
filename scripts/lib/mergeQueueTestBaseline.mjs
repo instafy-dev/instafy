@@ -199,7 +199,15 @@ const controllerDb = [
   ["    steps:\n" + controllerDbGuardStep + controllerDbPreflight.slice("    steps:\n".length), controllerDbPreflight],
 ];
 const inverses = {
-  "build.yml": [["      - main\n" + MERGE_GROUP_TRIGGER + "  workflow_dispatch:\n", "      - main\n  workflow_dispatch:\n"]],
+  "build.yml": [
+    ["      - main\n" + MERGE_GROUP_TRIGGER + "  workflow_dispatch:\n", "      - main\n  workflow_dispatch:\n"],
+    // The image coordinator's push pass shares only the merge group's SHA.
+    ["# A merge group's Build may still be running when main advances to its SHA.\n"
+      + "# The image coordinator queues its push pass behind that exact Build.\n"
+      + "concurrency:\n  group: public-build-${{ github.event_name == 'merge_group' && github.sha || github.ref }}\n"
+      + "  cancel-in-progress: ${{ github.event_name != 'merge_group' }}\n",
+    "concurrency:\n  group: public-build-${{ github.ref }}\n  cancel-in-progress: true\n"],
+  ],
   "npm-release.yml": npm,
   "controller-db-tests.yml": controllerDb,
 };
