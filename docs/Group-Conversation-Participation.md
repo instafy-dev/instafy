@@ -56,6 +56,8 @@ If the client-side participation preflight request fails or times out, the norma
 
 Reserved metadata is stripped on both the record and dispatch endpoints: a project writer cannot forge controller-enforced `groupParticipation`, runtime, or custom-agent metadata, including through nested metadata. Record-then-dispatch with the same client message id reuses the recorded row instead of duplicating it.
 
+When the controller records a group message without starting an agent turn, it leaves out the sender's workspace view references (`artifactContext` and `artifactAwareness`). This also applies when it marks a previously recorded message silent. Explicit attachments and replies stay with the message. An agent that receives the turn and later declines has already received its context.
+
 ## Authorization and delivery guarantees
 
 Participation controls who speaks, not what is authorized. Project permissions, provider access, credit checks, confirmation requirements, and destructive or external-action safeguards remain enforced in code. Ambient participation may answer or inspect, but ambiguous, destructive, security-sensitive, billing, deployment, or externally visible mutations still require clear human intent.
