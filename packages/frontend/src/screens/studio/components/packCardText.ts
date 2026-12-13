@@ -47,6 +47,7 @@ const IDENTITY_PRODUCT_NAMES = [
   "github",
   "discord",
   "freefinance",
+  "instafy ar",
   "google",
   "apple",
   "microsoft",

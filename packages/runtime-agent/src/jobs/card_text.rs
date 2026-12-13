@@ -59,6 +59,7 @@ const IDENTITY_PRODUCT_NAMES: &[&str] = &[
     "github",
     "discord",
     "freefinance",
+    "instafy ar",
     "google",
     "apple",
     "microsoft",
@@ -84,6 +85,7 @@ pub const CONNECTOR_IDENTITIES: &[(&str, &str, &[&str])] = &[
             "FREEFINANCE_API_BASE_URL",
         ],
     ),
+    ("Instafy AR", "instafy-ar", &[]),
 ];
 
 /// Our own name. A pack may say what the value lets Instafy do, because that is
