@@ -614,6 +614,12 @@ describe("ChatMessageContent", () => {
         );
       });
     };
+    const delayGrant = () => {
+      let release!: () => void;
+      const grant = new Promise<string>(resolve => { release = () => resolve(signedUrl); });
+      getWorkspaceFileRawUrl.mockReturnValueOnce(grant);
+      return release;
+    };
     const tap = async (text: string) => {
       const target = button(text);
       expect(target).toBeInstanceOf(HTMLButtonElement);
@@ -646,8 +652,7 @@ describe("ChatMessageContent", () => {
     });
 
     it("opens only the returned cube, without reactivating a quoted reply or launching twice", async () => {
-      const grant = Promise.withResolvers<string>();
-      getWorkspaceFileRawUrl.mockReturnValueOnce(grant.promise);
+      const releaseGrant = delayGrant();
       const reply = { ...message, content: "> **`old.glb`**\n\nHere’s `cube.glb`, a blue cube measuring 20 cm per side." };
       await act(async () => {
         root.render(<AssistantMessageEntry message={reply} conversationMessages={[reply]} projectId="project-1" />);
@@ -660,7 +665,7 @@ describe("ChatMessageContent", () => {
         projectId: "project-1", path: "cube.glb", runtimeId: "runtime-1",
       });
       await act(async () => {
-        grant.resolve(signedUrl);
+        releaseGrant();
         await vi.dynamicImportSettled();
       });
       expect(modelPreview.previewWorkspaceModel).toHaveBeenCalledOnce();
@@ -707,15 +712,14 @@ describe("ChatMessageContent", () => {
     });
 
     it("discards a late signed URL even after switching back to the original project", async () => {
-      const pending = Promise.withResolvers<string>();
-      getWorkspaceFileRawUrl.mockReturnValueOnce(pending.promise);
+      const releaseGrant = delayGrant();
       await renderReply();
       await tap("View in AR");
       expect(getWorkspaceFileRawUrl).toHaveBeenCalledOnce();
       await renderReply("project-2");
       await renderReply();
       await act(async () => {
-        pending.resolve(signedUrl);
+        releaseGrant();
         await vi.dynamicImportSettled();
       });
       expect(modelPreview.previewWorkspaceModel).not.toHaveBeenCalled();
