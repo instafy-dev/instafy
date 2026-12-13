@@ -315,6 +315,7 @@ test("cells equal the publishers' matrices and run on the same hosted runners", 
   for (const section of [scan.runtime, scan.services]) assert.match(section, /^ {6}fail-fast: false$/mu);
   for (const section of runtimePublishers) assert.deepEqual(strategy(scan.runtime), strategy(section));
   assert.deepEqual(strategy(scan.services), strategy(publisher.services));
+  assert.deepEqual(strategy(publisher.services), ["      fail-fast: false", "      max-parallel: 4"]);
 
   assert.match(scan.runtime, /^ {4}runs-on: \$\{\{ matrix\.runner \}\}$/mu);
   assert.match(publisher.runtime, /\|\| matrix\.runner \}\}\n/u);

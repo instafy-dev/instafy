@@ -238,7 +238,9 @@ export async function runSharedBrowserAgentTabsFixture() {
           INSTAFY_PLAYWRIGHT_CDP_URL: `http://127.0.0.1:${port}`,
           INSTAFY_BROWSER_AGENT_CONTROL_FILE: markerPath,
           INSTAFY_SHARED_BROWSER_APPROVAL_DIR: approvalDirectory,
-          INSTAFY_SHARED_BROWSER_APPROVAL_TIMEOUT_MS: "5000",
+          // The approval clock starts before Chromium can present the prompt.
+          // Share the runner with a second browser and retain the 30s tool cap.
+          INSTAFY_SHARED_BROWSER_APPROVAL_TIMEOUT_MS: "15000",
           INSTAFY_BROWSER_ACTIONS_FILE: actionsPath,
         },
         stdio: ["pipe", "pipe", "pipe"],

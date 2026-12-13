@@ -39,7 +39,7 @@ export const MANUAL_CI_JOBS = [
 export const MANUAL_CI_BASELINES = {
   // The reviewed Build baseline additionally selects proxy_retry_budget, the
   // broker's provider_mcp tests and filtered read-reference integration tests, builds the Codex code-mode host and
-  // runs proxy_retry_budget per model, plus the inert native_compaction,
+  // runs proxy_retry_budget per model alongside the library and client tests, plus the inert native_compaction,
   // native_images, granted_turns, native_subagents, browser_hand_back, stopped_turn, thread_mode, evidence_retry, reply_draft_stream, page_cards, codex_never_starts_claude, pages_of_their_own_chats, saved_change_reload, turn_wrap_up, client_timezone, proxy_stream, codex_embedded_ and isolated_tool_workers selectors,
   // the hermetic local-engine turn targets (claude_code_lane, claude_code_supervision, claude_code_live) and the inert
   // run_instructions target;
@@ -62,7 +62,7 @@ export const MANUAL_CI_BASELINES = {
   // which it installs (check-rust-ci binds that too). The contracts lane checks a pull
   // request's or merge group's added migrations against its base, which its checkout
   // keeps by fetching two commits deep.
-  "build.yml": { sha256: "eae8909d1dc93eb76bf28d4940f0190f524c468d4f80853f4170a02d82d4ac51" },
+  "build.yml": { sha256: "05f98417b6a32672d657fb62a98b2a867a7bee2eefb41914279f1aa101c8ca18" },
   "browser-e2e.yml": { sha256: "5a227820568dfe71f344bd816f77fe41c4d1d8980041937792de09ab956c121b" },
   // The reviewed Auth and Controller DB baselines additionally trigger on the
   // GHCR image-mirror helper (and its lock/test for Auth, the serial-pull helper
