@@ -35,23 +35,40 @@ owner's session. Dispatch checks again when the message is sent. The receipt sho
    The reviewer gets the original reply only if you
    add it to the message. Check the draft before sending it to the chat. Instafy hides
    this shortcut for partial saves. Resolve conflicts in the file card first.
-3. **Require a different AI** is optional. The controller checks the actual provider of
-   your earlier job in this chat against the reviewer’s provider after selecting a backup.
-   Two accounts with the same provider count as the same AI. If the controller cannot
-   verify the difference, the draft stays open. Change the recipient or clear the check.
+3. Use **Review options** to see the provider and account or to **Require a different
+   provider**. This option starts off. If you enable it, the controller compares the
+   provider that ran the original job with the one that would run the review, including
+   any backup. A second account with the same provider does not qualify. If the
+   providers match or the controller cannot verify the difference, the draft stays
+   open. Choose another reviewer or clear the option.
 4. When the review comes back, **Draft with feedback** quotes the visible review for the
    original agent. You can change the recipient and edit the quote. Only sending that
-   message starts another turn. **Regular message** removes the review settings.
+   message starts another turn. **Switch to regular message** removes the review settings.
 
 The controller gives a review a read-only workspace scope and prevents publishing
 its edits. Local tools can still affect files on the machine. A manual retry keeps
-the reviewer and any requirement for a different AI. If the original inputs are
+the reviewer and any requirement for a different provider. If the original inputs are
 missing, start from the saved edit and reattach them.
 
 Keep the instructions for a sequence at the start of the message, beginning with a handle.
 In `@north fix, then @east and @west check`, both reviewers need North to succeed.
 With a preamble, all recipients get the whole message and no success dependency.
 Block quotes and names in backticks are text. They do not select extra recipients.
+
+## Reading and writing replies
+
+On narrow screens, a multiline draft gets the full width of the editor. Its controls
+move below the text. When the keyboard leaves less room, scroll inside the draft.
+
+After you send, a thin line marks quoted text in your message. **Show quote** expands
+a copy of the preceding agent reply when the source and text match. A long selection
+from a message can also be expanded in place. Your instructions stay visible. A
+source button opens the original message when available. These shortcuts affect
+only the display. They never shorten what you send.
+
+Open an inline chat link to see that conversation. On a narrow chat, a count such as
+**+2** reveals the remaining links in a group. Use **View changes** next to edited files
+to inspect a diff without starting a review.
 
 ## During and after a turn
 
@@ -88,7 +105,7 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
 | A turn asked for Instafy's browser (`request_browser`) | the card, with its button, the site it is for and the reason, only while it needs the person. While Studio opens it by itself, `Opening Instafy's browser…` in its place, with no box. Once the browser opened for it, by Studio or by the person's press, the card leaves the chat, also after a reload: the continuation's one line ("Octo opened Instafy's browser for …", or "Opened Instafy's browser for …" after a press) and the browser turn's own line are the record. A card a newer card followed leaves too |
 | Done, no step but notes, a plan or a thread in Details | a neutral count, so Details opens: `Wrote 2 notes`, `Made a plan, wrote a note`, `Started a thread` (`detailsOnlySummary`; never the notes' own words; reasoning titles alone give no line, and a status the runtime wrote itself, such as a retry, is no note) |
 | Done, nothing of its own after a retry | `Took two tries` (`Took three tries`, …), so Details opens on the first try |
-| Stopped by the person | `Stopped · looked up 9 places`, or `Stopped`, in one row: who stopped it follows the line only when it was someone else (`Sam stopped this`), and the chat's newest stopped turn offers Continue there, as a failed turn's row offers Try again. The controller's notice of the Stop has no row of its own, unless its turn has none (a turn stopped before it showed anything): then that row reads `Stopped` (`synthesizeAgentJobThreadMessages`, `ChatRunStopNotice.tsx`). A turn learns of a Stop within about a second (its next heartbeat), and a step it sent before then has run: an edit it made is kept, and its line names it once, `Stopped · read a page, edited a file`, with the files under it (Review changes, Undo; Not saved when the turn never saved them) and a new picture on the card of a site it changed ([A stopped turn's changes](#a-stopped-turns-changes)) |
+| Stopped by the person | `Stopped · looked up 9 places`, or `Stopped`, in one row: who stopped it follows the line only when it was someone else (`Sam stopped this`), and the chat's newest stopped turn offers Continue there, as a failed turn's row offers Try again. The controller's notice of the Stop has no row of its own, unless its turn has none (a turn stopped before it showed anything): then that row reads `Stopped` (`synthesizeAgentJobThreadMessages`, `ChatRunStopNotice.tsx`). A turn learns of a Stop within about a second (its next heartbeat), and a step it sent before then has run: an edit it made is kept, and its line names it once, `Stopped · read a page, edited a file`, with the files under it (View changes, Undo; Not saved when the turn never saved them) and a new picture on the card of a site it changed ([A stopped turn's changes](#a-stopped-turns-changes)) |
 | No news for 45 seconds while not in flight | `Status unavailable` |
 
 - While the turn runs, the line changes only to a label that has lasted: each one it shows stays at
@@ -506,7 +523,7 @@ the turn's own edit steps name it. When the chat already shows a file, because t
 was recorded before the press, the controller leaves it out of the step; when the chat shows every
 file the report names, the report restates the turn's newest edit step (its own item, so Details
 keeps one row for it) with the files attached. So the line reads `Stopped · read a page, edited a
-file`, Details lists each edit once, and the files show under the line with Review changes and
+file`, Details lists each edit once, and the files show under the line with View changes and
 Undo. A turn that lost its lease never saved its changes: its files say Not saved ("Stopped before
 these changes were saved"), and a later turn saves only what it changes itself. A turn stopped
 while it saved shows what that save left, with its version. Until the report comes, the stopped
@@ -563,7 +580,7 @@ Stop). When the turn's save then takes a file that still held it, the turn's rep
 `stopped-turn/saved-later` artifact that names the stopped row and those files. Once a save has
 taken every file that row still shows, it reads "Saved later" in place of "Not saved" ("Stopped
 before these changes were saved. A later change saved what was left of them with its own."), its
-Review changes stays, and its Undo says a later turn changed the file and offers to ask the agent.
+View changes stays, and its Undo says a later turn changed the file and offers to ask the agent.
 Unless the person asked to go on with the change, the reply also ends with one sentence: "This also
 saved what was left of the change that was stopped earlier (“…”)." The quote is the person's own
 words, without the lines the controller adds for what they attached. A save takes the file as the

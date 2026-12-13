@@ -62,6 +62,7 @@ type ChatInputProps = {
   // Narrow (< sm) viewports cap growth at fewer lines; the composer passes the
   // same JS breakpoint it uses for its own layout so both agree.
   compactViewport?: boolean;
+  compactTextHeight?: number;
   expanded?: boolean;
   readOnly?: boolean;
   onReadOnlyKeyDown?: () => void;
@@ -95,6 +96,7 @@ function ChatInputEditor(
     recordingIndicatorLabel,
     compact,
     compactViewport = false,
+    compactTextHeight,
     expanded = false,
     readOnly = false,
     onReadOnlyKeyDown,
@@ -118,14 +120,17 @@ function ChatInputEditor(
   // Browser-session condensed bar (compact) keeps its own tighter box. The
   // overlays sit on the first line, so they carry the same top offset.
   const textPaddingClass = compact && !expanded ? "py-0.5" : CHAT_INPUT_VERTICAL_PADDING_CLASS;
+  // Keep the padding outside the scrolling multiline field so it never
+  // exposes half of the previous or next line at the scroll limits.
+  const padOutside = compactTextHeight !== undefined;
   const editorBoxClass = expanded
     ? "h-full min-h-0"
     : compact
     ? "min-h-7 max-h-24"
-    : CHAT_INPUT_CONTROL_HEIGHT_CLASS;
+    : padOutside ? "min-h-5" : CHAT_INPUT_CONTROL_HEIGHT_CLASS;
   const overlayTopClass = compact ? "top-1 sm:top-0.5" : CHAT_INPUT_OVERLAY_TOP_CLASS;
   const overlayPaddingClass = compact ? "py-1 sm:py-0.5" : CHAT_INPUT_VERTICAL_PADDING_CLASS;
-  const maxHeightPx = expanded || compact ? null : resolveChatInputMaxHeightPx({ compactViewport, coarsePointer });
+  const maxHeightPx = expanded || compact ? null : compactTextHeight ?? resolveChatInputMaxHeightPx({ compactViewport, coarsePointer });
   const showGhostSuggestion = !showRecordingIndicator && Boolean(ghostSuggestionRemainder && ghostSuggestionRemainder.length > 0);
   const displayedGhostSuggestionRemainder = showGhostSuggestion
     ? formatGhostSuggestionRemainderForDisplay(ghostSuggestionRemainder ?? "")
@@ -177,7 +182,7 @@ function ChatInputEditor(
           "aria-placeholder": placeholder,
           placeholder: (
             <div
-              className={`pointer-events-none absolute inset-x-0 z-10 block overflow-hidden text-ellipsis whitespace-nowrap pr-2 ${CHAT_INPUT_TYPOGRAPHY_CLASS} ${textTones.subtle} ${overlayTopClass} ${
+              className={`pointer-events-none absolute inset-x-0 z-10 block overflow-hidden text-ellipsis whitespace-nowrap pr-2 ${CHAT_INPUT_TYPOGRAPHY_CLASS} ${textTones.muted} ${overlayTopClass} ${
                 readOnly ? "opacity-60" : ""
               }`}
             >
@@ -310,7 +315,7 @@ function ChatInputEditor(
   );
 
   return (
-    <div className={expanded ? "relative h-full min-h-0" : "relative"}>
+    <div className={expanded ? "relative h-full min-h-0" : padOutside ? `relative ${textPaddingClass}` : "relative"}>
       {showGhostSuggestion ? (
         <div
           aria-hidden="true"
@@ -373,7 +378,7 @@ function ChatInputEditor(
             // truth (see chatInputGrowth.ts).
             style={maxHeightPx === null ? undefined : { maxHeight: `${maxHeightPx}px` }}
             data-max-height-px={maxHeightPx ?? undefined}
-            className={`relative z-0 w-full overflow-auto whitespace-pre-wrap break-words outline-none ${CHAT_INPUT_TYPOGRAPHY_CLASS} ${textTones.primary} ${editorBoxClass} ${textPaddingClass} ${
+            className={`relative z-0 w-full overflow-auto whitespace-pre-wrap break-words outline-none ${CHAT_INPUT_TYPOGRAPHY_CLASS} ${textTones.primary} ${editorBoxClass} ${padOutside ? "" : textPaddingClass} ${
               readOnly ? "cursor-not-allowed opacity-60" : ""
             }`}
           />
@@ -412,6 +417,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     recordingIndicatorLabel,
     compact,
     compactViewport,
+    compactTextHeight,
     expanded,
     readOnly,
     onReadOnlyKeyDown,
@@ -458,6 +464,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
         recordingIndicatorLabel={recordingIndicatorLabel}
         compact={compact}
         compactViewport={compactViewport}
+        compactTextHeight={compactTextHeight}
         expanded={expanded}
         readOnly={readOnly}
         onReadOnlyKeyDown={onReadOnlyKeyDown}

@@ -1693,8 +1693,7 @@ export function ChatFileChangeList({
 
   return (
     <div ref={cardRef} className="mt-2 text-sm" data-testid="chat-file-change-summary">
-      {/* Chips and their actions flow as one row: actions follow the chips after a thin
-          divider (no far-right gap on single-file rails) and wrap together on narrow widths. */}
+      {/* Keep the actions together when the files fill a narrow row. */}
       <div className="flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-1.5">
           {showSummaryToggle ? (
             <button
@@ -1851,11 +1850,7 @@ export function ChatFileChangeList({
         ) : null}
 
         {pendingCount > 0 ? (
-          <>
-            <span
-              className="mx-0.5 h-4 w-px shrink-0 self-center bg-slate-200 dark:bg-white/[0.1]"
-              aria-hidden="true"
-            />
+          <div className="flex max-w-full flex-wrap items-center gap-1.5">
             <button
               type="button"
               className={actionChipClass}
@@ -1864,7 +1859,7 @@ export function ChatFileChangeList({
               data-testid="chat-file-change-review"
             >
               <Eye className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
-              <span>Review changes</span>
+              <span>View changes</span>
             </button>
             {projectWriteEnabled && !saving && savesAreVersions ? (
               // One Undo. Where the change's saved version can be undone, it
@@ -1908,7 +1903,7 @@ export function ChatFileChangeList({
                 </button>
               )
             ) : null}
-          </>
+          </div>
         ) : null}
       </div>
 
@@ -1956,7 +1951,7 @@ export function ChatFileChangeList({
 
       {/* Hover shows the reason as a title; a tap or Enter on Not saved shows it
           here for touch and keyboard users. Screen readers always get it, via
-          described-by on Review changes. */}
+          described-by on View changes. */}
       {unsavedNote ? (
         <p
           id={unsavedNoteId}

@@ -12,11 +12,110 @@ async function openFixture(page: Page, scenario = "thinking") {
   for (const [path, body] of Object.entries(RUN_STOP_FIXTURE_STUBS)) {
     await page.route(`**${path}*`, route => route.fulfill({ contentType: "application/javascript", body }));
   }
+  if (scenario === "review") {
+    await page.goto(`${FIXTURE}?navigation=compact&review`);
+    await expect(page.getByTestId("chat-input")).toBeVisible();
+    return errors;
+  }
   await page.goto(FIXTURE);
   await expect(page.getByRole("heading", { name: "Run Stop playground" }), errors.join("; ")).toBeVisible();
   if (scenario !== "thinking") await page.getByRole("combobox", { name: "Scenario" }).selectOption(scenario);
   return errors;
 }
+
+test("wide review drafts keep their side controls", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  const errors = await openFixture(page, "review");
+  await page.getByRole("button", { name: /Add @alpha/ }).click();
+  const input = page.getByTestId("chat-input");
+  await expect(input).toContainText("From alpha");
+  const field = (await input.boundingBox())!;
+  const send = (await page.getByTestId("chat-send-button").boundingBox())!;
+  expect(send.x).toBeGreaterThanOrEqual(field.x + field.width);
+  expect(send.y + send.height).toBeCloseTo(field.y + field.height, 0);
+  expect(errors).toEqual([]);
+});
+
+test.describe("compact review composer", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test("a quoted draft keeps its reviewer, instructions and Send in a short pane", async ({ page }) => {
+    const errors = await openFixture(page, "review");
+    const input = page.getByTestId("chat-input");
+    const retained = (await input.elementHandle())!;
+    await page.getByRole("button", { name: /Add @alpha/ }).click();
+    await expect(input).toContainText("From alpha");
+    await input.focus();
+    await input.evaluate(node => {
+      const selection = document.getSelection()!;
+      selection.selectAllChildren(node);
+      selection.collapseToEnd();
+    });
+    await page.keyboard.type(" Also check the README.");
+    await expect(page.getByTestId("composer-draft")).toContainText("Also check the README.");
+    const draft = await page.getByTestId("composer-draft").textContent();
+    const recipient = page.getByLabel("Change recipient");
+    const send = page.getByTestId("chat-send-button");
+    for (const viewport of [{ width: 390, height: 490 }, { width: 320, height: 410 }]) {
+      await page.setViewportSize(viewport);
+      await expect.poll(async () => {
+        const field = (await input.boundingBox())!;
+        return field.width >= viewport.width * .8 && field.y + field.height <= (await send.boundingBox())!.y;
+      }).toBe(true);
+      for (const control of [recipient, page.getByRole("alert"), input, send]) {
+        await expect(control).toBeInViewport({ ratio: 1 });
+      }
+      // Vertical padding inside the scroller would show a fraction of the
+      // next line, even at either end of the draft.
+      await expect.poll(() => input.evaluate(node => node.clientHeight % parseFloat(getComputedStyle(node).lineHeight))).toBe(0);
+      // The caret at the end of the draft stays visible after the viewport
+      // contracts, without another keypress to bring it back into view.
+      await expect.poll(() => input.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThanOrEqual(1);
+      await expect(input).toBeFocused();
+      await expect(page.getByTestId("composer-draft")).toHaveText(draft!);
+    }
+    // At this height the open disclosure can exceed the available pane.
+    // Its details must be reachable and collapsing it gives space back.
+    const options = page.getByRole("button", { name: "Review options" });
+    await options.click();
+    await expect(page.getByRole("alert")).toBeInViewport({ ratio: 1 });
+    await send.scrollIntoViewIfNeeded();
+    await expect(send).toBeInViewport({ ratio: 1 });
+    await recipient.scrollIntoViewIfNeeded();
+    await expect(recipient).toBeInViewport({ ratio: 1 });
+    await page.getByRole("checkbox", { name: "Require a different provider" }).uncheck();
+    await options.click();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(send).toBeInViewport({ ratio: 1 });
+    await expect(recipient).toBeInViewport({ ratio: 1 });
+    expect(await retained.evaluate(node => node.isConnected)).toBe(true);
+    await send.click();
+    await expect(page.getByTestId("sent-messages")).toHaveText(JSON.stringify([draft]));
+    expect(errors).toEqual([]);
+  });
+
+  test("soft wrapping gives controls their own row and deleting text brings them back", async ({ page }) => {
+    const errors = await openFixture(page, "review");
+    const input = page.getByTestId("chat-input");
+    const retained = (await input.elementHandle())!;
+    const stacked = async () => {
+      const field = (await input.boundingBox())!;
+      return (await page.getByTestId("chat-send-button").boundingBox())!.y >= field.y + field.height;
+    };
+    await input.fill("Hi");
+    await expect.poll(stacked).toBe(false);
+    const shortWidth = (await input.boundingBox())!.width;
+    // One line with the full width, two with the controls beside it.
+    await input.fill("Review these files before I share them");
+    await expect.poll(stacked).toBe(true);
+    await expect(input).toBeFocused();
+    await input.fill("Review");
+    await expect.poll(stacked).toBe(false);
+    expect((await input.boundingBox())!.width).toBe(shortWidth);
+    expect(await retained.evaluate(node => node.isConnected)).toBe(true);
+    expect(errors).toEqual([]);
+  });
+});
 
 async function requests(page: Page): Promise<string[][]> {
   return JSON.parse(await page.getByTestId("cancel-requests").textContent() ?? "[]");

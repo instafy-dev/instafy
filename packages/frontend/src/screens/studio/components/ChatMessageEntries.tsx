@@ -482,6 +482,7 @@ export function BrowserRequestNoticeRow({ message }: { message: ChatMessage }) {
 
 export type UserMessageBubbleProps = {
   message: ChatMessage;
+  repeatedQuote?: string;
   projectId?: string | null;
   runtimeId?: string | null;
   align?: "left" | "right";
@@ -493,6 +494,7 @@ export type UserMessageBubbleProps = {
 
 export function UserMessageBubble({
   message,
+  repeatedQuote,
   projectId,
   runtimeId,
   align = "right",
@@ -507,6 +509,7 @@ export function UserMessageBubble({
   return (
     <PersonMessageBubble
       message={message}
+      repeatedQuote={repeatedQuote}
       projectId={projectId}
       runtimeId={runtimeId}
       align={align}
@@ -520,6 +523,7 @@ export function UserMessageBubble({
 
 function PersonMessageBubble({
   message,
+  repeatedQuote,
   projectId,
   runtimeId,
   align = "right",
@@ -576,6 +580,8 @@ function PersonMessageBubble({
       ) : hasText ? (
         <MessageContent
           content={message.content}
+          isOwnMessage={isOwnMessage}
+          repeatedQuote={repeatedQuote}
           metadata={
             message.metadata && isRecord(message.metadata)
               ? (message.metadata as Record<string, unknown>)

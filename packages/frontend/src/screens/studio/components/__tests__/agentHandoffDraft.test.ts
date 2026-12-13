@@ -5,7 +5,7 @@ import { AssistantMentionNode } from "../chat-input/AssistantMentionNode";
 import { agentSteps } from "../../../../conversations/agentHandoff";
 import { extractAtMentionHandles } from "../../../../conversations/assistantMentions";
 import type { ChatMessage } from "../../types";
-import { latestHandoff, reviewRequest, selectedReplyHandoff, splitAgentDraft } from "../agentHandoffDraft";
+import { latestHandoff, repeatedHandoffQuote, reviewRequest, selectedReplyHandoff, splitAgentDraft } from "../agentHandoffDraft";
 
 const allowed = ["build", "review"];
 const own = new Map([["a", { handle: "build" }]]);
@@ -21,6 +21,29 @@ const files: ChatMessage = {
 };
 
 describe("editable handoffs", () => {
+  it("only folds the exact reply of the adjacent agent, including inside a collapsed turn", () => {
+    const reply = { ...message, id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", metadata: { ...message.metadata, jobId: "j" } };
+    const handoff = latestHandoff([reply], own)!;
+    const feedback: ChatMessage = {
+      ...message, role: "user", metadata: { prompt_metadata: { agentReview: { sourceMessageId: reply.id, mode: "feedback" } } },
+      content: reviewRequest("review", { ...handoff, feedbackTo: "review" }),
+    };
+    const turn = { ...message, messageType: "agent_job_thread", metadata: { jobId: "j", threadMessages: [reply] } };
+    expect(repeatedHandoffQuote(feedback, reply)).toBe(handoff.reply);
+    expect(repeatedHandoffQuote(feedback, turn)).toBe(handoff.reply);
+    for (const previous of [
+      null, { ...reply, id: "other" }, { ...reply, content: "Changed" },
+      { ...turn, metadata: { ...turn.metadata, jobId: "another" } },
+      { ...turn, metadata: { ...turn.metadata, threadLocalId: "elsewhere" } },
+      { ...turn, metadata: { ...turn.metadata, threadMessages: [reply, { ...reply, id: "newer" }] } },
+    ]) expect(repeatedHandoffQuote(feedback, previous)).toBeUndefined();
+    expect(repeatedHandoffQuote({ ...feedback, metadata: null }, reply)).toBeUndefined();
+    for (const content of [
+      feedback.content + "\n> More context", feedback.content + "\nKeep the rest.", feedback.content.replace("Bluebird", "another"),
+      feedback.content.replace("From build", "From someone"), feedback.content.replace(">  Ask", "> Ask"),
+    ]) expect(repeatedHandoffQuote({ ...feedback, content }, reply)).toBeUndefined();
+  });
+
   it("keeps the quoted reply intact through composer hydration and another recipient change", () => {
     const text = "@review Check this.\n> From build\n> def f():\n>   print('@org/ui')\n>\n> Done.";
     const editor = createEditor({ nodes: [AssistantMentionNode], onError: (error) => { throw error; } });

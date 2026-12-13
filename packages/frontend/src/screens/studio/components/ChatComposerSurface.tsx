@@ -43,6 +43,7 @@ import { ChatRunStopFeedback } from "./ChatRunStopControl";
 import type { ChatRunStopController } from "./useChatRunStop";
 import { ChatInput, type ChatInputHandle } from "./chat-input/ChatInput";
 import { CHAT_INPUT_CONTROL_HEIGHT_CLASS } from "./chat-input/chatInputGrowth";
+import { useCompactComposerLayout } from "./chat-input/useCompactComposerLayout";
 import {
   resolveComposerSendModifierAction,
   type ComposerSendModifierKeys,
@@ -605,6 +606,9 @@ export function ChatComposerSurface({
   const showGoalHelpAction = goalHealthTone === "blocked";
   // Chat and Browser keep the editor and controls in the same positions.
   const composerInlineControlsInTextRow = !showVoiceActiveStrip;
+  const compactLayout = useCompactComposerLayout(
+    formRef, composerOverlayRef, compactBrowserViewport && composerInlineControlsInTextRow && !draftExpanded, visibleViewport.height,
+  );
   const mobileChatsNavigation = showComposerNavigationButton && composerNavigationDestination === "chats";
   const compactNavigationLayout = showComposerNavigationButton && composerNavigationDestination !== "drawer";
   const foldSuggestionIntoMenu = showMobileGhostSuggestionAcceptButton;
@@ -1196,6 +1200,7 @@ export function ChatComposerSurface({
           className={`chat-composer-form chat-composer-reading-column chat-reading-inset pointer-events-none ${CHAT_COMPOSER_COLUMN_CLASS_NAME} ${draftExpanded ? "h-full min-h-0" : ""}`}
           style={{
             "--chat-composer-viewport-height": `${visibleViewport.height}px`,
+            "--chat-composer-pane-height": compactLayout.paneHeight ? `${compactLayout.paneHeight}px` : undefined,
             paddingBottom: nativeKeyboardOpen
               ? "0.5rem"
               : "max(var(--instafy-safe-area-inset-bottom), 0.5rem)",
@@ -1663,6 +1668,7 @@ export function ChatComposerSurface({
               <div
                 className={`relative ${draftExpanded ? "grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] grid-rows-[minmax(0,1fr)_auto] gap-1" : `flex items-end ${composerInlineControlsInTextRow ? "chat-composer-text-row--inline" : ""} ${compactNavigationLayout ? "gap-1" : "gap-2"}`}`}
                 data-testid="chat-composer-text-row"
+                data-multiline={compactLayout.multiline || undefined}
                 onDragOver={onDragOver}
                 onDrop={onDrop}
               >
@@ -1689,6 +1695,7 @@ export function ChatComposerSurface({
                     {...chatInputProps}
                     compact={false}
                     compactViewport={compactBrowserViewport}
+                    compactTextHeight={compactLayout.textHeight}
                     expanded={draftExpanded}
                     readOnly={mutationDisabled || accessChecking}
                     onReadOnlyKeyDown={handleReadOnlyKeyDown}

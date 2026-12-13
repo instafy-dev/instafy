@@ -8,6 +8,7 @@ import {
   CHAT_INPUT_VERTICAL_PADDING_CLASS,
   CHAT_INPUT_VERTICAL_PADDING_COARSE_POINTER_PX,
   CHAT_INPUT_VERTICAL_PADDING_FINE_POINTER_PX,
+  compactDraftTextHeight,
   resolveChatInputMaxHeightPx,
   resolveChatInputMaxLines,
   resolveChatInputVerticalPaddingPx,
@@ -38,6 +39,15 @@ describe("chatInputGrowth", () => {
   it("caps the editor at 6 lines below sm and 10 lines at sm+", () => {
     expect(resolveChatInputMaxLines({ compactViewport: true })).toBe(6);
     expect(resolveChatInputMaxLines({ compactViewport: false })).toBe(10);
+  });
+
+  it("fits whole lines between compact controls and keeps one line when the form must scroll", () => {
+    expect(compactDraftTextHeight(320)).toBe(120);
+    expect(compactDraftTextHeight(80)).toBe(80);
+    expect(compactDraftTextHeight(79)).toBe(60);
+    expect(compactDraftTextHeight(-24)).toBe(20);
+    expect(compactDraftTextHeight(79, 30)).toBe(60);
+    expect(compactDraftTextHeight(111, 30)).toBe(90);
   });
 
   it("pads the editor so a line centres on the row's controls: (control − line) / 2 a side", () => {

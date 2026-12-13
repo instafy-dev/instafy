@@ -19,7 +19,7 @@ const baselineActionAppearance = {
 const reviewImageBytes = Uint8Array.from(atob(reviewImageUrl.split(",")[1]), character => character.charCodeAt(0));
 
 /** The real composer and Lexical editor; only submission and peripheral panes are inert. */
-export function Composer({ controller, readOnly, recording, viewNavigation, queueReview, utilityReview, attachmentCount, attachmentSending = false, fullPage = false, newTab = false, stashMessages, composerActions, scrollbarInset, accessNotice, accessChecking, chatInputOverrides }: { controller: ChatRunStopController; readOnly: boolean; recording: boolean; viewNavigation?: ReactNode; queueReview?: { count: number; initialDraft?: string; withStash?: boolean }; utilityReview?: { goalStatus: "active" | "paused" | "blocked" }; attachmentCount?: number; attachmentSending?: boolean; fullPage?: boolean; newTab?: boolean; stashMessages?: string[]; composerActions?: Partial<Parameters<typeof ChatComposerSurface>[0]["composerActionMenuProps"]>; scrollbarInset?: number; accessNotice?: string; accessChecking?: boolean; chatInputOverrides?: Partial<Parameters<typeof ChatComposerSurface>[0]["chatInputProps"]> }) {
+export function Composer({ controller, replyContext, readOnly, recording, viewNavigation, queueReview, utilityReview, attachmentCount, attachmentSending = false, fullPage = false, newTab = false, stashMessages, composerActions, scrollbarInset, accessNotice, accessChecking, chatInputOverrides }: { controller: ChatRunStopController; replyContext?: (draft: string, change: (text: string) => void) => ReactNode; readOnly: boolean; recording: boolean; viewNavigation?: ReactNode; queueReview?: { count: number; initialDraft?: string; withStash?: boolean }; utilityReview?: { goalStatus: "active" | "paused" | "blocked" }; attachmentCount?: number; attachmentSending?: boolean; fullPage?: boolean; newTab?: boolean; stashMessages?: string[]; composerActions?: Partial<Parameters<typeof ChatComposerSurface>[0]["composerActionMenuProps"]>; scrollbarInset?: number; accessNotice?: string; accessChecking?: boolean; chatInputOverrides?: Partial<Parameters<typeof ChatComposerSurface>[0]["chatInputProps"]> }) {
   const overlay = useRef<HTMLDivElement>(null);
   const input = useRef<ChatInputHandle>(null);
   const image = useRef<HTMLInputElement>(null);
@@ -77,6 +77,7 @@ export function Composer({ controller, readOnly, recording, viewNavigation, queu
         viewNavigation={viewNavigation} touchLikeInput={Boolean(viewNavigation)}
         pendingNewTab={newTabPending ? { onCancel: () => setNewTabPending(false) } : null}
         onSubmit={event => { event.preventDefault(); send(); }}
+        replyContext={replyContext?.(draft, text => onDraftChange(text, null))}
         queueSurfaceProps={queue.props}
         stashTrayProps={queueReview?.withStash ? { stashes, restoredStashId, busy: readOnly,
           onRestore: stash => { if (!draft.trim()) { onDraftChange(stash.text, null); setRestoredStashId(stash.id); } },
@@ -96,7 +97,7 @@ export function Composer({ controller, readOnly, recording, viewNavigation, queu
         imageInputRef={image} onImageInputChange={noop} imageAttachments={attachments} onOpenImage={(src, alt) => setImageLightbox({ src, alt })} onRemoveImageAttachment={id => setAttachments(current => current.filter(attachment => attachment.id !== id))}
         showVoiceStatus={recording} voiceStatusMessage={recording ? "Recording…" : ""} providerTriggerNoticeProps={null}
         showComposerNavigationButton={new URLSearchParams(location.search).get("navigation") === "compact"}
-        composerNavigationDestination={viewNavigation ? "sheet" : "chats"} onOpenNavigation={noop} homeAttentionCount={0} homeAttentionBadge=""
+        composerNavigationDestination={viewNavigation ? "sheet" : "chats"} onOpenNavigation={noop} homeAttentionCount={0}
         composerActionMenuProps={{ pendingNewBrowser: false, onOpenBrowser: noop, onOpenNewBrowser: noop,
           onOpenInvite: noop, onImportGithubRepo: noop, onInsertCommand: value => { setDraft(value); setEditorState(null); },
           showBrowserAction: false, showNewBrowserAction: false, showInviteAction: false, ...composerActions }}

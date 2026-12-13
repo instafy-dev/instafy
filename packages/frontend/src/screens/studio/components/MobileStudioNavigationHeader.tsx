@@ -57,9 +57,10 @@ export function MobileStudioNavigationHeader({
     action();
   };
 
+  const showTeam = teamName?.trim() && teamName.trim() !== spaceName.trim();
   const contextCaption = showSpaceName ? (
-    <span className="flex min-w-0 items-center gap-1 text-xs font-normal text-slate-600 dark:text-slate-400" title={teamName ? `${teamName} / ${spaceName}` : spaceName}>
-      {teamName ? <><span className="max-w-[55%] truncate" data-testid="mobile-header-team">{teamName}</span><span aria-hidden="true" className="shrink-0 text-slate-400">/</span></> : null}
+    <span className="flex min-w-0 items-center gap-1 text-xs font-normal text-slate-600 dark:text-slate-400" title={showTeam ? `${teamName} / ${spaceName}` : spaceName}>
+      {showTeam ? <><span className="max-w-[55%] truncate" data-testid="mobile-header-team">{teamName}</span><span aria-hidden="true" className="shrink-0 text-slate-400">/</span></> : null}
       <span className="truncate" data-testid="mobile-header-space">{spaceName}</span>
     </span>
   ) : null;

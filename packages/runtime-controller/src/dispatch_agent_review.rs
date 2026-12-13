@@ -103,8 +103,8 @@ pub(super) async fn check(
     }
     let unavailable = || {
         refused(
-        "Couldn’t confirm two different AIs. Choose another reviewer or turn off “Require a different AI”.",
-    )
+            "Couldn’t confirm two different providers. Choose another reviewer or turn off “Require a different provider” in Review options.",
+        )
     };
     let user = user.ok_or_else(unavailable)?;
     let source = review
@@ -134,7 +134,7 @@ pub(super) async fn check(
     let chosen = provider(engine, row.get(3), row.get(4)).ok_or_else(unavailable)?;
     if original == chosen {
         return Err(refused(
-            "This reviewer would use the same AI. Choose another agent or turn off “Require a different AI”.",
+            "This reviewer would use the same provider. Choose another reviewer or turn off “Require a different provider” in Review options.",
         ));
     }
     Ok(())

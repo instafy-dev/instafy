@@ -14,6 +14,10 @@ import { useChatRunStop, type ChatRunStopTarget } from "../../../src/screens/stu
 import type { TurnActivity } from "../../../src/screens/studio/components/turnActivity";
 import type { ChatMessage } from "../../../src/screens/studio/types";
 import { Composer } from "./Composer";
+import { AgentRoutePreview } from "../../../src/screens/studio/components/AgentRoutePreview";
+import { reviewRequest } from "../../../src/screens/studio/components/agentHandoffDraft";
+import type { AgentReview } from "../../../src/conversations/agentReview";
+import { resolvePromptAgentSelection } from "../../../src/conversations/assistantMentions";
 import "../../../src/styles/tailwind.css";
 
 const VIEWER = "11111111-1111-4111-8111-111111111111";
@@ -83,7 +87,7 @@ function Rail({ single, running }: { single: boolean; running: boolean }) {
 // When the Stop was pressed, when its request went out and when a long chat
 // had drawn "Stopping…", in the page's clock.
 type StopTiming = { pressedAt?: number; sentAt?: number; drawnAt?: number };
-const stopTiming = ((window as Window & { __stopTiming?: StopTiming }).__stopTiming = {});
+const stopTiming: StopTiming = ((window as Window & { __stopTiming?: StopTiming }).__stopTiming = {});
 addEventListener("pointerdown", (event) => {
   if ((event.target as Element | null)?.closest?.('[data-testid="chat-run-stop-button"]')) stopTiming.pressedAt ??= performance.now();
 }, true);
@@ -225,4 +229,42 @@ function Playground() {
   </main>;
 }
 
-createRoot(document.getElementById("root")!).render(<Playground />);
+const reply = "> From alpha\n> Renamed the project in README.md and wrote docs/notes.md.";
+const handoff = {
+  id: OCTO.jobId, handle: "alpha", paths: ["README.md", "docs/notes.md"], revision: "31dd283c4d5c",
+  partial: false, reply, quoted: reply, shortened: false, savedLater: false, feedbackTo: null,
+};
+const reviewer = "engineering-reviewer";
+const routes = new Map([[reviewer, {
+  handle: reviewer, primary: "Codex", provider: "Codex", engine: false, backup: false, resetsAt: null,
+  accountLabel: "European Engineering Product and Infrastructure Review Group",
+}]]);
+const agentHandles = [reviewer];
+
+// The chat pane clips at the mobile header. Keep the actual review controls
+// and editor, with an inert refusal and no submission to a controller.
+function ReviewComposer() {
+  const [review, setReview] = useState<AgentReview | undefined>({
+    sourceMessageId: handoff.id, mode: "review", requireDifferentAi: true,
+  });
+  const controller = useChatRunStop({ conversationId: null, targets: [], canStop: false, viewerUserId: null });
+  return <main className="relative mt-[57px] h-[calc(100dvh-57px)] overflow-hidden">
+    <Composer controller={controller} readOnly={false} recording={false} fullPage
+      queueReview={{ count: 0, initialDraft: reviewRequest(reviewer, handoff) }}
+      chatInputOverrides={{ agentHandles }}
+      replyContext={(draft, onDraft) => (
+        <AgentRoutePreview draft={draft} onDraft={onDraft} handoff={handoff} routes={routes}
+          selection={resolvePromptAgentSelection({ prompt: draft, assistantEnabled: true, extraAgentHandles: [], configuredAgentHandles: agentHandles })}
+          reviewDraft={review} onReviewChange={setReview} canEdit busy={false} disabled={false} onManage={() => {}}
+          reviewRefusal={review?.requireDifferentAi
+            ? "Couldn’t confirm a different provider. Change reviewer or turn off the check in Review options."
+            : undefined}
+        />
+      )}
+    />
+  </main>;
+}
+
+createRoot(document.getElementById("root")!).render(
+  new URLSearchParams(location.search).has("review") ? <ReviewComposer /> : <Playground />,
+);

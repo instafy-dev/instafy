@@ -17,7 +17,7 @@ const CONTENT = [
   `Inspect \`${MULTILINE}\`.`,
 ].join("\n\n");
 
-async function mountFixture(page: Page, dark: boolean): Promise<void> {
+async function mountFixture(page: Page, dark: boolean, ownMessage?: { content: string; repeatedQuote: string }): Promise<void> {
   const deps = await resolveViteReactDependencies(page);
   const main = `
     import "/src/styles/tailwind.css";
@@ -28,7 +28,8 @@ async function mountFixture(page: Page, dark: boolean): Promise<void> {
     const { createRoot } = ReactDomClientNS.default ?? ReactDomClientNS;
     // Human and assistant bodies both use MessageContent with its default typography.
     createRoot(document.getElementById("root")).render(
-      React.createElement("main", { style: { padding: "16px" } },
+      React.createElement("main", { style: { padding: "16px", container: "chat-transcript / inline-size" } },
+        ${ownMessage ? `React.createElement(MessageContent, ${JSON.stringify({ ...ownMessage, isOwnMessage: true })}),` : ""}
         ...["human", "assistant"].map((role) => React.createElement("article", {
           key: role, "data-testid": "reading-" + role,
           style: { width: "100%", maxWidth: "800px", marginBottom: "32px" },
@@ -51,10 +52,10 @@ async function mountFixture(page: Page, dark: boolean): Promise<void> {
   await page.route(`**${FIXTURE_PATH}`, (route) => route.fulfill({ contentType: "text/html", body: html }));
   await page.route(`**${FIXTURE_PATH}/main.js`, (route) => route.fulfill(js(main)));
   await page.route("**/src/conversations/ConversationMessageMetadata.tsx*", (route) => route.fulfill(js(
-    "export function useConversationMessageMetadata() { return { extraAgentHandles: [], resolveConversationLocalId: () => null }; }",
+    "export function useConversationMessageMetadata() { return { extraAgentHandles: [], resolveConversationLocalId: id => id }; }",
   )));
   await page.route("**/src/workspace/WorkspaceTabsProvider.tsx*", (route) => route.fulfill(js(
-    "export function useWorkspaceTabs() { return { openConversationTab() {}, openPanelTab() {}, requestUrlPush() {} }; }",
+    "export function useWorkspaceTabs() { return { openConversationTab(id) { document.body.dataset.opened = id; }, openPanelTab() {}, requestUrlPush() {} }; }",
   )));
   await page.route("**/src/status/useStatus.tsx*", (route) => route.fulfill(js(
     "export function useStatus() { return { showStatus() {} }; }",
@@ -109,6 +110,39 @@ async function expectAttachedPunctuation(code: Locator, expectedText: string, pu
   expect(result.sameLine, "punctuation stays on the last code line").toBe(true);
   expect(result.punctuationFollowsCode).toBe(true);
 }
+
+test("own references expand in a narrow chat and stay visible when the pane grows", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const repeatedQuote = "> From honey\n> The example still uses the old name.";
+  await mountFixture(page, false, {
+    content: "Compare these.\n[[conversation:rename|Project rename]] · [[thread:release|Release checklist]] · [[thread:example|Example app]]\n" + repeatedQuote,
+    repeatedQuote,
+  });
+  const quote = page.getByTestId("chat-repeated-quote-toggle");
+  const reply = page.getByText("The example still uses the old name.");
+  await expect(reply).toBeHidden();
+  await quote.press("Enter");
+  await expect(reply).toBeVisible();
+  await expect(quote).toBeFocused();
+  const group = page.getByRole("group", { name: "Referenced chats" });
+  const references = group.getByTestId("chat-message-inline-reference");
+  const toggle = group.getByRole("button");
+  await expect(references.first()).toBeVisible();
+  await expect(references.last()).toBeHidden();
+  await expect(toggle).toHaveAccessibleName("Show 2 more references");
+  await toggle.press("Enter");
+  await expect(references.last()).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await references.last().press("Enter");
+  await expect(page.locator("body")).toHaveAttribute("data-opened", "example");
+  expect(await group.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await toggle.press("Space");
+  await expect(references.last()).toBeHidden();
+  await expect(reply).toBeVisible();
+  await page.setViewportSize({ width: 960, height: 640 });
+  await expect(toggle).toBeHidden();
+  await expect(references.last()).toBeVisible();
+});
 
 for (const width of [360, 1024]) {
   for (const dark of [false, true]) {

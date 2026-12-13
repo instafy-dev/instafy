@@ -713,6 +713,7 @@ describe("ChatFileChangeList", () => {
       "This turn couldn't save these changes to the space. They're kept as unsaved work.";
     expect(state?.getAttribute("title")).toBe(explanation);
     const review = container.querySelector<HTMLButtonElement>('[data-testid="chat-file-change-review"]');
+    expect(review?.textContent).toBe("View changes");
     const describedBy = review?.getAttribute("aria-describedby") ?? "";
     expect(describedBy).not.toBe("");
     expect(document.getElementById(describedBy)?.textContent).toBe(explanation);

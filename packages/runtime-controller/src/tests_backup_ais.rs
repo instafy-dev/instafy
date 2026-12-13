@@ -2694,7 +2694,7 @@ async fn independent_review_checks_the_actual_backup_and_source_owner() -> anyho
         limit(&lane, first, Some(60)).await?;
         let (status, response) = lane.send(&lane.owner(), chat, &review()).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
-        assert!(response["message"].as_str().unwrap().contains("same AI"), "{response}");
+        assert!(response["message"].as_str().unwrap().contains("same provider"), "{response}");
         assert_eq!(lane.jobs_in(chat).await?, vec![source]);
         // Opting out allows this same-provider backup. Its job loop takes
         // only apply, with the read-only write scope doing the enforcement.

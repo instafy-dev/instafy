@@ -16,7 +16,9 @@ import {
 } from "react";
 import { ChatBubble, GitBranch, QuoteMessage, Xmark } from "iconoir-react";
 import { createPortal } from "react-dom";
-import { Dialog } from "react-aria-components";
+import { Dialog, Link } from "react-aria-components";
+import { OwnMessageQuote, OwnMessageReferenceGroup } from "./ChatMessageReferences";
+import { formatSelectionReplyComposerText } from "./messageSelectionReply";
 import { requestAgentProfile } from "./agentProfileOpen";
 import { useConversationMessageMetadata } from "../../../conversations/ConversationMessageMetadata";
 import {
@@ -193,9 +195,9 @@ function readTrimmedString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function extractReplyContextSourceReference(
+function extractSelectionReply(
   metadata?: Record<string, unknown> | null,
-): ConversationReferenceDescriptor | null {
+): { reference: ConversationReferenceDescriptor | null; selectedQuote?: string } | null {
   if (!metadata) {
     return null;
   }
@@ -215,16 +217,16 @@ function extractReplyContextSourceReference(
 
   const conversationId = readTrimmedString(replyContextValue.conversationId ?? replyContextValue.conversation_id);
   const messageId = readTrimmedString(replyContextValue.messageId ?? replyContextValue.message_id);
-  if (!conversationId || !messageId) {
-    return null;
-  }
-
+  const selectedText = readTrimmedString(replyContextValue.selectedText ?? replyContextValue.selected_text);
   return {
-    kind: "message",
-    raw: "",
-    conversationId,
-    messageId,
-    label: "quoted source",
+    reference: conversationId && messageId ? {
+      kind: "message",
+      raw: "",
+      conversationId,
+      messageId,
+      label: "quoted source",
+    } : null,
+    selectedQuote: selectedText ? formatSelectionReplyComposerText({ context: { selectedText } }) : undefined,
   };
 }
 
@@ -1345,6 +1347,9 @@ function GitHubReferenceGlyph({ kind }: { kind: "pull" | "issue" }) {
 
 export type MessageContentProps = {
   content: string;
+  isOwnMessage?: boolean;
+  /** The verified, unedited quote of the preceding agent reply, including its byline. */
+  repeatedQuote?: string;
   className?: string;
   metadata?: Record<string, unknown> | null;
   projectId?: string | null;
@@ -1373,6 +1378,8 @@ export const MessageContent = memo(function MessageContent(props: MessageContent
 
 const MessageContentBody = memo(function MessageContentBody({
   content,
+  isOwnMessage,
+  repeatedQuote,
   className,
   metadata,
   projectId,
@@ -1384,12 +1391,12 @@ const MessageContentBody = memo(function MessageContentBody({
   const upstreamGuidance = resolveProxyUpstreamErrorGuidance(content);
   const upstreamSummary = upstreamGuidance?.summary ?? null;
   const displayContent = upstreamSummary ?? content;
-  const contentBlocks = useMemo(() => parseMessageContentBlocks(displayContent), [displayContent]);
+  const contentBlocks = useMemo(() => parseMessageContentBlocks(displayContent, isOwnMessage), [displayContent, isOwnMessage]);
   const firstQuoteBlockIndex = useMemo(
     () => contentBlocks.findIndex((block) => block.kind === "quote"),
     [contentBlocks],
   );
-  const quoteSourceReference = useMemo(() => extractReplyContextSourceReference(metadata), [metadata]);
+  const selectionReply = useMemo(() => extractSelectionReply(metadata), [metadata]);
   // Message rows only need metadata, not useConversation's history polling and run effects.
   const agentMentionHandles = useMemo(() => {
     const handles = new Set<string>(listBuiltInAssistantHandles());
@@ -1518,6 +1525,21 @@ const MessageContentBody = memo(function MessageContentBody({
       ? `Open referenced ${referenceKindLabel}: ${label}`
       : `Referenced ${referenceKindLabel} is unavailable: ${label}`;
     const title = `${actionLabel}\nStable ${referenceKindLabel} id: ${stableTargetLabel}`;
+    if (isOwnMessage) {
+      return (
+        <Link key={key} onPress={() => handleConversationReferenceClick(reference)}
+          data-testid="chat-message-inline-reference"
+          data-inline-ref-kind={reference.kind}
+          data-conversation-id={reference.conversationId}
+          data-message-id={reference.messageId ?? undefined}
+          aria-label={actionLabel}
+          className="chat-own-reference cursor-pointer rounded px-0.5 py-1 text-[13px] font-medium text-primary-700 hover:bg-primary-500/10 focus-visible:outline-2 focus-visible:outline-primary-600 dark:text-primary-200 dark:focus-visible:outline-primary-300">
+          <ChatBubble className="me-1 inline size-3.5 shrink-0 align-[-2px]" aria-hidden="true"
+            data-testid="chat-message-inline-reference-icon" />
+          <span title={title}>{label}</span>
+        </Link>
+      );
+    }
     return (
       <button
         key={key}
@@ -1552,6 +1574,7 @@ const MessageContentBody = memo(function MessageContentBody({
 
   const renderQuoteSourceBadge = (reference: ConversationReferenceDescriptor | null) => {
     if (!reference) {
+      if (isOwnMessage) return null;
       return (
         <Text as="span" tone="muted" aria-hidden="true" className="shrink-0 py-1">
           <QuoteMessage className="size-4" />
@@ -1564,13 +1587,14 @@ const MessageContentBody = memo(function MessageContentBody({
       ? "Open quoted source"
       : "Quoted source is unavailable here";
     return (
-      <IconButton variant="ghost" tone="muted" className="shrink-0"
+      <IconButton variant="ghost" tone="muted" className={isOwnMessage
+        ? "min-h-11 min-w-11 shrink-0 text-primary-700 dark:text-primary-200" : "shrink-0"}
         onPress={() => handleConversationReferenceClick(reference)}
         data-testid="chat-message-quote-source-reference"
         data-conversation-id={reference.conversationId}
         data-message-id={reference.messageId ?? undefined}
         aria-label={actionLabel} title={actionLabel}>
-        <QuoteMessage className="size-4" aria-hidden="true" />
+        <QuoteMessage className={isOwnMessage ? "size-[18px]" : "size-4"} aria-hidden="true" />
       </IconButton>
     );
   };
@@ -1756,7 +1780,7 @@ const MessageContentBody = memo(function MessageContentBody({
           data-testid="chat-message-chip-glue"
           className={token.type === "inline-code"
             ? "inline-block max-w-full whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-            : "whitespace-nowrap"}
+            : token.type === "conversation-reference" && isOwnMessage ? "whitespace-normal" : "whitespace-nowrap"}
         >
           {rendered}
           {gluedPunctuation}
@@ -1839,8 +1863,16 @@ const MessageContentBody = memo(function MessageContentBody({
     <div className={`min-w-0 max-w-full ${className ?? "text-sm leading-relaxed break-words [overflow-wrap:anywhere]"}`}>
       {contentBlocks.map((block, blockIndex) => {
         const blockSpacingClassName = blockIndex > 0 ? "mt-2" : block.kind === "list" ? "mt-1" : "";
-        const teamFlow = block.kind === "paragraph" ? parseTeamFlowLine(block.line) : null;
+        const paragraph = block.kind === "paragraph" ? block.line : "";
+        const teamFlow = paragraph ? parseTeamFlowLine(paragraph, isOwnMessage) : null;
         if (teamFlow) {
+          if (isOwnMessage) {
+            return (
+              <OwnMessageReferenceGroup key={"refs-" + blockIndex}
+                label={paragraph.slice(0, paragraph.indexOf("[[")).trim()}
+                links={teamFlow.references.map((reference, i) => renderConversationReferenceButton(reference, "ref-" + i))} />
+            );
+          }
           return (
             <div
               key={`team-flow-${blockIndex}`}
@@ -1875,8 +1907,18 @@ const MessageContentBody = memo(function MessageContentBody({
           );
         }
         if (block.kind === "quote") {
-          const sourceReferenceForQuote =
-            blockIndex === firstQuoteBlockIndex ? quoteSourceReference : null;
+          const selection = blockIndex === firstQuoteBlockIndex ? selectionReply : null;
+          const sourceReferenceForQuote = selection?.reference ?? null;
+          if (isOwnMessage) {
+            return (
+              <OwnMessageQuote key={"quote-" + blockIndex} lines={block.lines}
+                repeatedQuote={blockIndex === contentBlocks.length - 1 ? repeatedQuote : undefined}
+                selectedQuote={selection?.selectedQuote}
+                sourceButton={renderQuoteSourceBadge(sourceReferenceForQuote)}
+                renderLine={(line, index) => renderInlineTokens(line, "quote-" + blockIndex + "-line-" + index)}
+              />
+            );
+          }
           return (
             <blockquote
               key={`quote-${blockIndex}`}

@@ -445,7 +445,7 @@ function basename(path: string): string {
 }
 
 // ChatFileChangeList.tsx:762-883 in its rest state: the summary toggle only
-// above one file, mono chips with their counts, the divider, Review changes
+// above one file, mono chips with their counts, View changes
 // and Undo. The count slot is reserved at the counts' width, so pills becoming
 // numbers never re-wrap the rail.
 function FileRail({
@@ -485,13 +485,10 @@ function FileRail({
             <LineDelta added={file.added} removed={file.removed} loading={loading} testId={withTestIds ? "landing-file-delta" : undefined} />
           </span>
         ))}
-        <span className={chrome.FILE_RAIL_DIVIDER} aria-hidden="true" />
-        {/* Landing-only: the two actions wrap together, so a narrow column
-            never leaves Undo alone on a line. */}
         <span className="inline-flex max-w-full items-center gap-x-1.5">
           <span className={chrome.ACTION_CHIP}>
             <Eye className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
-            <span>Review changes</span>
+            <span>View changes</span>
           </span>
           <span className={chrome.ACTION_CHIP}>
             <Undo className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />

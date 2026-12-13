@@ -297,8 +297,6 @@ export const LINE_DELTA = "[grid-area:1/1] inline-flex shrink-0 translate-y-px i
 export const LINE_DELTA_ADDED = "text-emerald-700 dark:text-emerald-300/85";
 export const LINE_DELTA_REMOVED = "text-rose-700 dark:text-rose-300/85";
 export const LOADING_PILL = "[grid-area:1/1] h-2 w-5 shrink-0 animate-pulse rounded-full bg-slate-200 dark:bg-white/[0.10]";
-// ChatFileChangeList.tsx:828-831 divider.
-export const FILE_RAIL_DIVIDER = "mx-0.5 h-4 w-px shrink-0 self-center bg-slate-200 dark:bg-white/[0.1]";
 // ChatFileChangeList.tsx:909-1030 the diff card.
 export const DIFF_CARD = "mt-2 overflow-hidden rounded-xl border border-slate-200/70 bg-white/75 shadow-sm shadow-slate-900/5 dark:border-white/[0.08] dark:bg-white/[0.035] dark:shadow-none";
 export const DIFF_CARD_HEADER = "flex items-center justify-between gap-3 px-3 py-1.5";

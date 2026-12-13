@@ -546,12 +546,13 @@ export function tokenizeChatLine(
   return tokens;
 }
 
-export function parseTeamFlowLine(line: string): TeamFlowLineDescriptor | null {
+export function parseTeamFlowLine(line: string, ownMessage = false): TeamFlowLineDescriptor | null {
   const prefixMatch = line.match(TEAM_FLOW_LINE_PREFIX_REGEX);
-  if (!prefixMatch) {
+  // Only fold a bare list when nothing would be dropped from the sentence.
+  if (!prefixMatch && !(ownMessage && line.trimStart().startsWith("[[") && line.trimEnd().endsWith("]]"))) {
     return null;
   }
-  const body = line.slice(prefixMatch[0].length);
+  const body = line.slice(prefixMatch?.[0].length ?? 0);
   if (!body.trim()) {
     return null;
   }
@@ -571,7 +572,8 @@ export function parseTeamFlowLine(line: string): TeamFlowLineDescriptor | null {
     return null;
   }
 
-  if (references.length < 2 || !TEAM_FLOW_SEPARATOR_TEXT_REGEX.test(separatorText)) {
+  const separators = ownMessage ? /^[\s,;·|]*$/ : TEAM_FLOW_SEPARATOR_TEXT_REGEX;
+  if (references.length < 2 || !separators.test(separatorText)) {
     return null;
   }
 
@@ -688,7 +690,7 @@ function parseMessageTableDelimiter(line: string): MessageTableAlignment[] | nul
   return align;
 }
 
-export function parseMessageContentBlocks(content: string): MessageContentBlock[] {
+export function parseMessageContentBlocks(content: string, ownMessage = false): MessageContentBlock[] {
   const blocks: MessageContentBlock[] = [];
   let pendingList: Extract<MessageContentBlock, { kind: "list" }> | null = null;
   // Indentation of each open list level, innermost last; a deeper-indented
@@ -935,7 +937,7 @@ export function parseMessageContentBlocks(content: string): MessageContentBlock[
     // self-contained line: it must stay its own block even with no blank
     // line around it, so the renderer's per-block `parseTeamFlowLine` check
     // still finds it instead of a merged, unparseable paragraph.
-    if (parseTeamFlowLine(line)) {
+    if (parseTeamFlowLine(line, ownMessage)) {
       flushParagraph();
       blocks.push({ kind: "paragraph", line });
       continue;
