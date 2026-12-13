@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ar_preview">View in your space</string>
+    <string name="ar_measure">Measure a distance</string>
+    <string name="ar_consent">Instafy uses your camera to find surfaces. Measurements are estimates.\n\nGoogle provides <a href="https://play.google.com/store/apps/details?id=com.google.ar.core">Google Play Services for AR</a> (ARCore) for tracking. Google collects and processes data under the <a href="https://policies.google.com/privacy">Google Privacy Policy</a>.</string>
+    <string name="ar_continue">Continue</string>
+    <string name="ar_find_plane">Move slowly to find a well-lit, textured surface.</string>
+    <string name="ar_first_point">Tap a detected surface to mark the first point.</string>
+    <string name="ar_second_point">Tap a detected surface to mark the second point.</string>
+    <string name="ar_distance">Estimated distance · %1$.2f m</string>
+    <string name="ar_place">Tap a detected floor or tabletop to place the model.</string>
+    <string name="ar_move">Actual size · Tap another surface to move.</string>
+    <string name="ar_missed">No surface there. Move slowly and tap a marked area.</string>
+    <string name="ar_reset">Reset</string>
+    <string name="ar_rotate">Rotate 30°</string>
+    <string name="ar_done">Done</string>
+    <string name="ar_use">Use distance</string>
+    <string name="ar_camera_required">Allow camera access to use AR.</string>
+    <string name="ar_unavailable">AR could not start. Check camera access and Google Play Services for AR.</string>
+    <string name="ar_invalid_model">The model could not be displayed in AR.</string>
+</resources>

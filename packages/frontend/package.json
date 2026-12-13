@@ -107,6 +107,7 @@
     "react-resizable-panels": "^3.0.6",
     "react-router-dom": "^7.18.5",
     "remark-gfm": "^4.0.1",
+    "three": "0.187.0",
     "zustand": "^4.5.2"
   },
   "devDependencies": {
@@ -120,6 +121,7 @@
     "@types/node": "^22.18.0",
     "@types/react": "^19.1.13",
     "@types/react-dom": "^19.1.9",
+    "@types/three": "0.187.0",
     "@types/wicg-file-system-access": "^2023.10.6",
     "@typescript-eslint/eslint-plugin": "^6.21.0",
     "@typescript-eslint/parser": "^6.21.0",

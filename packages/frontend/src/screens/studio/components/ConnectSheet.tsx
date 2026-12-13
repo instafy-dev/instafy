@@ -109,6 +109,9 @@ function installLine(connector: SkillConnector): ReactNode {
 }
 
 function needsLine(connector: SkillConnector): ReactNode {
+  if (!connector.secretNames.length) {
+    return "No account or API key is required.";
+  }
   return (
     <>
       Setup will ask you for whatever {connector.name} needs, one value at a time, in a card

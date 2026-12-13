@@ -29,6 +29,7 @@ These docs reflect the current product scope: a chat-first filesystem workspace 
 - A chat turn's plain-language activity line, where its labels come from and why they are trusted: [Chat activity line](Chat-Activity.md)
 - Runtime image layers, incremental Rust builds and rebuild times: [Runtime image builds](Runtime-Image-Builds.md)
 - Testing: `docs/Testing.md`
+- [3D models and augmented reality](AR.md) covers the viewer, optional skill, scans and device checks.
 - Camera operator guide: `docs/Camera-Operator.md`
 - Voice operator guide: `docs/Voice-Operator.md`
 - Voice TODO: `docs/Voice-TODO.md`
