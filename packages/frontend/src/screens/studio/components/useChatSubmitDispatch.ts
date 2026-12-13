@@ -84,9 +84,11 @@ export function useChatSubmitDispatch({
   activeConversationIdRef.current = activeConversationId;
   // A refusal belongs only to that version of this person's draft. Even a
   // switch away and back to the same words invalidates a late response.
-  const version = useMemo(() => Symbol(), [composerDraftKey, activeConversationId, reviewDraft, inputValue]);
+  const reviewText = reviewDraft ? inputValue : undefined;
+  const version = useMemo(() => ({ composerDraftKey, activeConversationId, reviewDraft, reviewText }),
+    [composerDraftKey, activeConversationId, reviewDraft, reviewText]);
   const attempt = useRef(0);
-  const [refusal, setRefusal] = useState<{ version: symbol; message: string }>();
+  const [refusal, setRefusal] = useState<{ version: typeof version; message: string }>();
 
   // Nothing was sent (an attachment upload failed, or the controller refused
   // it because a turn engine can't take it): the draft goes back into the
