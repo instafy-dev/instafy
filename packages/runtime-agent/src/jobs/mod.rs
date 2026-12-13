@@ -6261,6 +6261,7 @@ fn routing_pre_observation_direct_command_is_safe(command: &str) -> bool {
         ("instafy", ["automations", subcommand, rest @ ..]) => {
             routing_pre_observation_instafy_automations_subcommand_is_safe(subcommand, rest)
         }
+        ("instafy", ["agents", "capacity"] | ["agents", "capacity", "--json"]) => true,
         // Read-only live status of a multi-agent plan group; this is how a
         // lead answers "which lanes are still running?" with real evidence.
         ("instafy", ["agents", "status", group_id]) => Uuid::parse_str(group_id.trim()).is_ok(),
@@ -13124,7 +13125,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
               - Block a newly requested goal only when required evidence, permissions, runtime access, or user input cannot be obtained with the available safe tools. The `summary` must name that blocker and `actions` must include `goal_update` with status `blocked`.\n\
               - Sibling lanes must be self-contained at start. Do not create a preparation sibling plus dependent review siblings in the same plan; prepare shared inputs first with normal runtime tools, then emit the plan with exact paths.\n\
               - In `multi_agent_plan.lead`, describe the lead continuation checkpoint you want after sibling jobs finish. The controller only persists/leases jobs and reports statuses; the lead agent decides whether to answer, synthesize, spawn follow-ups, or ask the user.\n\
-              - Use `runtimeRouting.strategy = 'spread'` when the request explicitly values wall-clock acceleration or asks for separate/different runtimes, and sibling lanes are read-only or have clear disjoint write scope. `reuse` means sibling jobs may stay pinned to the same runtime, so never pair `strategy: 'reuse'` with a rationale that says separate runtimes are preferred.\n\
+              - Use `runtimeRouting.strategy = 'spread'` for preferred parallel runtimes on read-only or disjoint work. Spread may reuse a runtime. For required placement, follow the collaboration skill's Runtime placement section.\n\
               - Preserve exact source locators. If the user supplied URLs, commit SHAs, PR/issue links, or repo names, copy the exact locator into every worker prompt that needs it.\n\
               - For external repo, documentation, or artifact reviews, prepare needed sources under the shared workspace before planning when concrete paths/content are unknown. For small generated handoff files with known content, return normal `files` entries, declare them in `multi_agent_plan.handoffPaths`, pass exact prepared paths/globs to workers, and use `spread` only for paths all runtimes can read.\n\
               - If the user asks for a fresh/new/current marker path, create or update a visible path for this turn first. Treat older `handoff/**`, `sources/**`, and `review-inputs/**` roots as cache inputs, not the active handoff.\n\
@@ -32295,6 +32296,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn capacity_observation_is_read_only_and_bound_to_the_space() {
+        for command in ["instafy agents capacity", "instafy agents capacity --json"] {
+            assert!(normalize_routing_pre_observation_command(command).is_some());
+        }
+        for command in [
+            "instafy agents capacity --space other",
+            "instafy agents capacity --controller-url http://example.invalid",
+            "instafy chat task --runtime separate",
+        ] {
+            assert!(normalize_routing_pre_observation_command(command).is_none());
+        }
+    }
+
+    #[test]
     fn routing_pre_observation_allows_agents_status_for_valid_group() {
         assert!(
             normalize_routing_pre_observation_command(
@@ -32851,6 +32866,12 @@ pub(crate) mod tests {
         learn::ensure_project_memory_scaffold(tmp.path());
         let content = read_workspace_file_utf8(tmp.path(), COLLABORATION_SKILL_PATH).unwrap();
         let section = extract_markdown_h2_section(&content, "Routing preflight").unwrap();
+        // A turn omits preflight *after* reading the first file budget. If that cuts
+        // this section short, less room returns to the skills loaded after it.
+        assert!(
+            content.find(&section).unwrap() + section.len() <= PROJECT_MEMORY_MAX_FILE_BYTES,
+            "keep the full collaboration preflight inside the memory snapshot's file budget"
+        );
         let ordinary = section
             .split("### Pending worker replies")
             .next()

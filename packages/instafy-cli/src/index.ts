@@ -58,6 +58,7 @@ import {
   showHardwareBinding,
 } from "./hardware-bindings.js";
 import {
+  agentCapacity,
   agentContextPut,
   agentContextsList,
   agentJobsCancel,
@@ -278,6 +279,9 @@ const chatCommand = program
   .description("Send a prompt to Instafy and optionally wait for the assistant reply")
   .argument("<prompt...>", "Prompt text")
   .option("--conversation <id>", "Conversation UUID to continue")
+  .addOption(new Option("--runtime <where>", "Use the active job's runtime (current requires --no-wait) or another idle runtime").choices(["current", "separate"]))
+  .option("--min-cpu-cores <n>", "Minimum CPU cores for this message in an existing conversation")
+  .option("--min-memory-mib <n>", "Minimum memory in MiB for this message in an existing conversation")
   .option("--intent <intent>", "Prompt intent (default: feature)")
   .option("--wait", "Wait for the assistant reply (default outside active runtime jobs)")
   .option("--no-wait", "Dispatch only; print conversation id (or JSON with ids)")
@@ -297,6 +301,9 @@ chatCommand
         prompt: Array.isArray(promptParts) ? promptParts.join(" ") : String(promptParts ?? ""),
         project: resolveSpaceIdOption(opts),
         conversation: opts.conversation,
+        runtime: opts.runtime,
+        minCpuCores: opts.minCpuCores,
+        minMemoryMiB: opts.minMemoryMib,
         intent: opts.intent,
         wait: opts.wait,
         acceptStatusReply: opts.acceptStatusReply,
@@ -913,9 +920,33 @@ for (const operation of ["current", "dismiss", "remind"] as const) {
 
 const agentsCommand = program
   .command("agents")
-  .description("Inspect agents, shared multi-agent settings, and scoped agent context");
+  .description("Inspect agents, runtime capacity, shared settings, and scoped agent context");
 
 failWithGroupHelp(agentsCommand);
+
+const agentsCapacityCommand = agentsCommand
+  .command("capacity")
+  .description("Show ready and idle runtimes, idle hardware profiles and available team worker slots");
+
+addSpaceOption(agentsCapacityCommand, "Space UUID (defaults to .instafy/space.json or SPACE_ID)");
+addServerUrlOptions(agentsCapacityCommand);
+addAccessTokenOptions(agentsCapacityCommand, "Instafy access token");
+
+agentsCapacityCommand
+  .option("--json", "Output JSON")
+  .action(async (opts) => {
+    try {
+      await agentCapacity({
+        project: resolveSpaceIdOption(opts),
+        controllerUrl: opts.serverUrl,
+        accessToken: opts.accessToken,
+        json: opts.json,
+      });
+    } catch (error) {
+      console.error(kleur.red(String(error)));
+      process.exit(1);
+    }
+  });
 
 const agentsSettingsCommand = agentsCommand
   .command("settings")

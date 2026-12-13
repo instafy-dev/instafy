@@ -669,6 +669,22 @@ describe("resolveRunFailureAutoRetryDelayMs", () => {
     ).toBe(5_500);
   });
 
+  it("never retries a placed message automatically, even when its text is unchanged", () => {
+    const content = "Run the tests";
+    for (const rawText of [MISSING_FINAL_MESSAGE, PROXY_STREAMED_RATE_LIMIT]) {
+      const presentation = presentationFor(rawText);
+      expect(resolveRunFailureAutoRetryDelayMs({
+        presentation, promptMessage: { content, metadata: { runtimePlacementRequired: true } },
+      })).toBeNull();
+    }
+    // Neither a saved preference nor client-supplied metadata is a controller stamp.
+    const metadata = { runtimePreference: { runtimeId: "runtime-1" }, prompt_metadata: { runtimePlacementRequired: true } };
+    expect(resolveRunFailureAutoRetryDelayMs({
+      presentation: presentationFor(MISSING_FINAL_MESSAGE),
+      promptMessage: { content, metadata },
+    })).toBe(0);
+  });
+
   it("never resends a prompt whose dispatched text differs from what it shows", () => {
     // Targeting an open browser page stores only the wrapped text it sent; a
     // resend would carry the plain text and miss that page.

@@ -1700,6 +1700,188 @@ async fn job_status_and_error(
     Ok((row.get("status"), row.get("error_message")))
 }
 
+/// Give a queued fixture the controller's placement requirement, independently
+/// of the mutable target FK. Even spread routing must obey this requirement.
+async fn require_selected_runtime(space: &ManagedSpace, job: Uuid) -> anyhow::Result<()> {
+    let updated = space
+        .pool
+        .get()
+        .await?
+        .execute(
+            "update agent_jobs
+             set payload = jsonb_set(payload, '{metadata,runtimeRouting}', $3)
+                           || jsonb_build_object('required_runtime_id', target_runtime_id)
+             where id = $1 and target_runtime_id = $2 and status = 'queued'",
+            &[
+                &job,
+                &space.hosted_runtime_id,
+                &PgJson(json!({ "strategy": "spread" })),
+            ],
+        )
+        .await?;
+    assert_eq!(updated, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn placed_turn_leases_only_on_its_selected_runtime() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping placed turn lease test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let space = ManagedSpace::seed(pool, "placed-turn-lease").await?;
+    let test_result: anyhow::Result<()> = async {
+        let selected = space.hosted_runtime_id;
+        let other = space.acme_runtime_id;
+        let chat = insert_space_conversation(&space).await?;
+        let job = queue_pinned_platform_job(&space, chat, selected, None).await?;
+        require_selected_runtime(&space, job).await?;
+
+        // Exercise the claim itself, even when an idle poll would short-circuit.
+        // Keep the broken pins invisible to other tests' global sweeps.
+        let mut connection = space.pool.get().await?;
+        let tx = connection.transaction().await?;
+        for (target, polling) in [
+            (Some(selected), other),
+            (Some(other), other),
+            (Some(other), selected),
+            (None, other),
+            (None, selected),
+        ] {
+            tx.execute(
+                "update agent_jobs set target_runtime_id = $2 where id = $1",
+                &[&job, &target],
+            )
+            .await?;
+            let leased = agent::lease_next_agent_job(
+                &tx,
+                &space.project_id,
+                Some(&polling),
+                60,
+                true,
+                false,
+                false,
+                false,
+                None,
+                None,
+                false,
+            )
+            .await
+            .map_err(|error| controller_error("lease placed turn", error))?;
+            assert!(leased.is_none(), "target {target:?}, polling {polling}");
+        }
+        tx.rollback().await?;
+        drop(connection);
+
+        let config = space.config("placed-turn-lease");
+        let app = agent::router().with_state(build_test_state(space.pool.clone(), config.clone()));
+        assert!(lease_all_jobs(&app, &config, space.project_id, other, None)
+            .await?
+            .is_empty());
+        assert_eq!(
+            lease_all_jobs(&app, &config, space.project_id, selected, None).await?,
+            vec![job]
+        );
+        Ok(())
+    }
+    .await;
+    let cleanup = space.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+#[tokio::test]
+async fn placed_turn_stopped_before_lease_fails_and_refunds_once() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping placed turn stop test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let space = ManagedSpace::seed(pool, "placed-turn-stop").await?;
+    let test_result: anyhow::Result<()> = async {
+        let config = space.config("placed-turn-stop");
+        let state = build_test_state(space.pool.clone(), config.clone());
+        let owner = owner_context(space.owner_user_id);
+        let selected = space.hosted_runtime_id;
+        let sent = space
+            .dispatch(&state, &owner, selected, &["octo"])
+            .await
+            .map_err(|error| controller_error("managed turn before stop", error))?;
+        let job = sent.job_id.expect("queued managed job");
+        require_selected_runtime(&space, job).await?;
+        {
+            let mut connection = space.pool.get().await?;
+            let tx = connection.transaction().await?;
+            let runtime = runtime::fetch_runtime_for_update(&tx, &selected)
+                .await
+                .map_err(|error| controller_error("load selected runtime", error))?;
+            runtime::perform_runtime_stop(
+                &tx,
+                &runtime,
+                runtime::StopOptions {
+                    source: "runtime_stop",
+                    reason: Some("user_stop".into()),
+                    skip_if_active_jobs: false,
+                    require_idle_timeout: false,
+                    allow_cleanup_pending_release: false,
+                    expected_identity: None,
+                },
+            )
+            .await
+            .map_err(|error| controller_error("stop selected runtime", error))?;
+            let row = tx
+                .query_one(
+                    "select target_runtime_id, payload ->> 'required_runtime_id'
+                     from agent_jobs where id = $1",
+                    &[&job],
+                )
+                .await?;
+            assert_eq!(row.get::<_, Option<Uuid>>(0), None);
+            assert_eq!(row.get::<_, String>(1), selected.to_string());
+            tx.commit().await?;
+        }
+
+        // A second hosted runtime cannot pick up the turn between stop and settlement.
+        let app = agent::router().with_state(state.clone());
+        assert!(
+            lease_all_jobs(&app, &config, space.project_id, space.acme_runtime_id, None)
+                .await?
+                .is_empty()
+        );
+        runtime::sweep_idle_activity(&state).await?;
+        runtime::sweep_idle_activity(&state).await?;
+        let failure = space
+            .pool
+            .get()
+            .await?
+            .query_one(
+                "select j.status, r.status, j.error_message, m.content, m.metadata ->> 'kind'
+                 from agent_jobs j join runs r on r.id = j.run_id
+                 join conversation_messages m on m.run_id = r.id and m.role = 'assistant'
+                 where j.id = $1 and j.lease_attempts = 0",
+                &[&job],
+            )
+            .await?;
+        assert_eq!(failure.get::<_, String>(0), "failed");
+        assert_eq!(failure.get::<_, String>(1), "failed");
+        assert_eq!(failure.get::<_, String>(2), failure.get::<_, String>(3));
+        assert_eq!(failure.get::<_, String>(4), "agent_placement_lost");
+        assert_eq!(
+            space
+                .count(
+                    "org_credit_ledger",
+                    "project_id = $1 and reason = 'managed_ai_refund'"
+                )
+                .await?,
+            1
+        );
+        Ok(())
+    }
+    .await;
+    let cleanup = space.cleanup().await;
+    test_result?;
+    cleanup
+}
+
 /// Dispatch commits a platform job pinned to a stopped desktop and unpins it
 /// only after. An idle sweep that runs in between leaves the job alone, so the
 /// hosted runtime still answers it. A job that stays pinned there, because the

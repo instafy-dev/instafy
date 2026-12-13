@@ -328,6 +328,7 @@ async fn dispatch_security_agents_never_target_the_reserved_credential_id() -> a
         vec!["reservedpin".to_string()],
         None,
         true,
+        false,
         &HashMap::new(),
     )
     .await
@@ -348,6 +349,7 @@ async fn dispatch_security_agents_never_target_the_reserved_credential_id() -> a
             handles,
             Some(reserved_id()),
             true,
+            false,
             &HashMap::new(),
         )
         .await
@@ -369,6 +371,7 @@ async fn dispatch_security_agents_never_target_the_reserved_credential_id() -> a
         vec!["reservedpin".to_string()],
         default_credential_id,
         true,
+        false,
         &HashMap::new(),
     )
     .await
@@ -483,6 +486,7 @@ async fn dispatch_security_agents_only_use_credentials_their_owner_holds() -> an
         vec!["pinned".to_string()],
         None,
         true,
+        false,
         &HashMap::new(),
     )
     .await
@@ -506,6 +510,7 @@ async fn dispatch_security_agents_only_use_credentials_their_owner_holds() -> an
         vec!["pinned".to_string(), "ownpin".to_string()],
         default_credential_id,
         true,
+        false,
         &HashMap::new(),
     )
     .await

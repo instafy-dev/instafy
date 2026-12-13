@@ -2297,7 +2297,7 @@ fn json_references_runtime_local_source(value: &JsonValue) -> bool {
     }
 }
 
-fn text_references_runtime_local_source(text: &str) -> bool {
+pub(crate) fn text_references_runtime_local_source(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("/tmp/")
         || lower.contains("`/tmp")

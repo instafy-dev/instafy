@@ -189,6 +189,49 @@ This is the preferred agent-to-agent coordination model. The current/default age
 When this command is run from inside an active runtime agent turn, keep peer posts non-blocking (`--no-wait`) so the current turn can finish and the target agent can pick up the child-thread job.
 Actual parallelism depends on available runtime capacity and compatible workspace write scopes.
 
+### Choose resources for one message
+
+`instafy agents capacity --json` reads the linked space’s capacity with a signed-in session or an active
+job’s scoped token. Use `--space <spaceId>` to name the space explicitly. The response gives
+`readyRuntimes`, `idleRuntimes` and `teamWorkerSlotsAvailable`. Each idle hardware profile in `profiles`
+has a `count`, `cpuCores` and `memoryMiB`. Unknown hardware values are `null`. For an active job,
+`separateIdleRuntimes` counts other idle runtimes within its hosting boundary. Otherwise it is `null`.
+The snapshot contains no runtime identifiers and reserves no slots. CPU and memory are recent
+reported limits at dispatch. Free resources can change while a job waits.
+For a placed job, `currentPlacement` confirms the requirements matched by its own active lease.
+This field is absent for ordinary jobs and signed-in people.
+
+To run a task on an idle runtime with enough resources, send one ordinary chat message to one agent
+in an existing conversation or thread.
+
+```bash
+instafy agents capacity --json
+instafy chat --conversation <threadId> "@octo Run the test suite" --min-cpu-cores 4 --min-memory-mib 8192 --no-wait --json
+```
+
+Either minimum can be used alone. Both take positive whole numbers up to 4294967295. An active
+runtime job can also choose where the next task runs, with or without these minima.
+
+- `--runtime separate` requires a different idle runtime within the same hosting boundary. Runtimes
+  can share workspace files. This provides no filesystem isolation or disposable VM.
+- `--runtime current --no-wait` keeps the task on the job’s runtime, even if it is busy. Waiting for
+  the reply could block the slot needed for that task, so `--no-wait` is required.
+
+With any of these flags, omitting `--conversation` uses `INSTAFY_CONVERSATION_ID` or
+`CONVERSATION_ID` when available. Placement applies only to that message, with the default
+`feature` intent. Existing permissions still apply. Browser, device and local Claude Code turns
+are ineligible. A read-only or path-restricted parent cannot delegate a writable chat message.
+For files available only on the current runtime, use `--runtime current --no-wait`
+or share the files first.
+The controller checks availability at dispatch and never starts a runtime for this request. If
+capacity is unavailable or the controller lacks placement support, the CLI reports the failure
+without retrying as an ordinary message. Check capacity again before retrying.
+
+On self-hosted installations, upgrade every controller sharing the database before enabling
+placed sends. Older workers that lease jobs through an old controller lack the placement checks.
+
+### Shared multi-agent limits
+
 Inspect or change the linked space's shared multi-agent limits:
 
 ```bash
@@ -221,6 +264,8 @@ an upgrade is needed and sends no partial update. Lowering the concurrent
 limit prevents additional workers from starting until capacity is available; it does not cancel
 already running jobs. The per-plan limit applies when a new plan is accepted. The native helper limit applies when a
 new parent job or turn loads its execution settings; it does not resize an already running parent.
+
+### Agent context
 
 Inspect available agents and their compact scoped context cards:
 
