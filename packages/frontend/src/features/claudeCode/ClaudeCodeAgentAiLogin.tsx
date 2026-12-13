@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useLayoutEffect } from "react";
 import { Field } from "../../components/Field";
 import { Select } from "../../components/Select";
 import type {
@@ -18,11 +18,19 @@ const COPY = CLAUDE_CODE_COPY.agentAi;
  * none it shows nothing. Choosing sets `claudeCodeLoginId`, null for the first
  * login, so an agent on it follows whichever login is first.
  */
-export function ClaudeCodeAgentAiLogin({ agent, fields, onFieldsChange, disabled }: FrontendTurnEngineAgentAiFieldsProps) {
+export function ClaudeCodeAgentAiLogin({ agent, fields, onFieldsChange, disabled, focusSignIn }: FrontendTurnEngineAgentAiFieldsProps) {
   // Read each time the editor opens: a login added on another computer shows.
   const logins = useClaudeCodeLogins(0);
   const id = useId();
-  if (!logins || logins.length < 2) {
+  const hasChoice = !!logins && logins.length > 1;
+  // Select focuses without scrolling. On a phone the login choice is
+  // below the public profile, often a full screen away.
+  useLayoutEffect(() => {
+    if (focusSignIn && hasChoice) {
+      document.getElementById(id)?.scrollIntoView?.({ block: "center", inline: "nearest", behavior: "instant" });
+    }
+  }, [focusSignIn, hasChoice, id]);
+  if (!hasChoice) {
     return null;
   }
   const value = effectiveClaudeCodeLoginId(logins, draftClaudeCodeLoginId(agent, fields)) ?? "";
@@ -31,6 +39,7 @@ export function ClaudeCodeAgentAiLogin({ agent, fields, onFieldsChange, disabled
     <Field label={COPY.login} htmlFor={id}>
       <Select
         id={id}
+        autoFocus={focusSignIn}
         value={value}
         disabled={disabled}
         data-testid="agent-profile-claude-code-login"

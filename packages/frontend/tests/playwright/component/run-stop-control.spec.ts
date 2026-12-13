@@ -4,6 +4,8 @@ import { RUN_STOP_FIXTURE_STUBS } from "../../fixtures/run-stop-control/dataStub
 const FIXTURE = "/tests/fixtures/run-stop-control/index.html";
 const OCTO_JOB = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const SCRIBE_JOB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const REVIEW_PROMPT = "@engineering-reviewer Review `README.md`, `docs/notes.md` using " +
+  "`instafy git diff 4e7a81d2f694 31dd283c4d5c`. Report bugs and missing tests. Don’t edit files.";
 
 async function openFixture(page: Page, scenario = "thinking") {
   const errors: string[] = [];
@@ -26,8 +28,9 @@ async function openFixture(page: Page, scenario = "thinking") {
 test("wide review drafts keep their side controls", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 800 });
   const errors = await openFixture(page, "review");
-  await page.getByRole("button", { name: /Add @alpha/ }).click();
   const input = page.getByTestId("chat-input");
+  await expect(input).toHaveText(REVIEW_PROMPT);
+  await page.getByRole("button", { name: /Add @alpha/ }).click();
   await expect(input).toContainText("From alpha");
   const field = (await input.boundingBox())!;
   const send = (await page.getByTestId("chat-send-button").boundingBox())!;
@@ -40,8 +43,14 @@ test.describe("compact review composer", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
   test("a quoted draft keeps its reviewer, instructions and Send in a short pane", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 680 });
     const errors = await openFixture(page, "review");
     const input = page.getByTestId("chat-input");
+    await expect(input).toHaveText(REVIEW_PROMPT);
+    // Let the command wrap with the device's font, without a sideways scroll.
+    await expect.poll(() => input.evaluate(node =>
+      node.clientWidth >= innerWidth * .8 && node.scrollWidth <= node.clientWidth && node.scrollTop === 0,
+    )).toBe(true);
     const retained = (await input.elementHandle())!;
     await page.getByRole("button", { name: /Add @alpha/ }).click();
     await expect(input).toContainText("From alpha");
@@ -51,9 +60,10 @@ test.describe("compact review composer", () => {
       selection.selectAllChildren(node);
       selection.collapseToEnd();
     });
-    await page.keyboard.type(" Also check the README.");
-    await expect(page.getByTestId("composer-draft")).toContainText("Also check the README.");
-    const draft = await page.getByTestId("composer-draft").textContent();
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.type("Also check the links.");
+    const draft = REVIEW_PROMPT + "\n> From alpha\n> Renamed the project in README.md and wrote docs/notes.md.\nAlso check the links.";
+    await expect(page.getByTestId("composer-draft")).toHaveText(draft);
     const recipient = page.getByLabel("Change recipient");
     const send = page.getByTestId("chat-send-button");
     for (const viewport of [{ width: 390, height: 490 }, { width: 320, height: 410 }]) {
@@ -68,11 +78,12 @@ test.describe("compact review composer", () => {
       // Vertical padding inside the scroller would show a fraction of the
       // next line, even at either end of the draft.
       await expect.poll(() => input.evaluate(node => node.clientHeight % parseFloat(getComputedStyle(node).lineHeight))).toBe(0);
+      expect(await input.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
       // The caret at the end of the draft stays visible after the viewport
       // contracts, without another keypress to bring it back into view.
       await expect.poll(() => input.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThanOrEqual(1);
       await expect(input).toBeFocused();
-      await expect(page.getByTestId("composer-draft")).toHaveText(draft!);
+      await expect(page.getByTestId("composer-draft")).toHaveText(draft);
     }
     // At this height the open disclosure can exceed the available pane.
     // Its details must be reachable and collapsing it gives space back.

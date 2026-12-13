@@ -231,7 +231,9 @@ function Playground() {
 
 const reply = "> From alpha\n> Renamed the project in README.md and wrote docs/notes.md.";
 const handoff = {
-  id: OCTO.jobId, handle: "alpha", paths: ["README.md", "docs/notes.md"], revision: "31dd283c4d5c",
+  id: OCTO.jobId, handle: "alpha", paths: ["README.md", "docs/notes.md"],
+  baseRevision: "4e7a81d2f694c8a9e3f3cb903a648d36c99186ab",
+  revision: "31dd283c4d5cd3487a97521d5499585ade19d5f7",
   partial: false, reply, quoted: reply, shortened: false, savedLater: false, feedbackTo: null,
 };
 const reviewer = "engineering-reviewer";

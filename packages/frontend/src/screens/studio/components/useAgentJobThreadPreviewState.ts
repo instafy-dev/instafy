@@ -4,7 +4,9 @@ import { useRuntime } from "../../../runtime/useRuntime";
 import type { RunRecord } from "../../../types";
 import type { ChatMessage } from "../types";
 import type { AgentJobThreadPreviewLayoutProps } from "./AgentJobThreadPreviewLayout";
+import { readTurnSave } from "./agentHandoffDraft";
 import {
+  extractAgentJobId,
   isAgentStatusMessage,
   newestTurnMessages,
   readHandBackRunId,
@@ -674,7 +676,16 @@ export function useAgentJobThreadPreviewState({
     [intermediateUpdates],
   );
   // The turn's notes its runtime placed under the reply, in the order they came.
-  const replyNotes = useMemo(() => threadMessages.filter(isTurnReplyNote), [threadMessages]);
+  const replyNotes = useMemo(() => threadMessages.filter(isTurnReplyNote).map((note) => {
+    // Permission to run a test and the result of saving files are independent.
+    // Only pair them when this very attempt published the files shown above.
+    if (extractMessageDetails(note.metadata)?.testsBlocked !== true || !latestFileMessage) return note;
+    const job = extractAgentJobId(note);
+    if (!job || job !== extractAgentJobId(latestFileMessage)) return note;
+    const save = readTurnSave(threadMessages.filter((row) => extractAgentJobId(row) === job));
+    if (!save.baseRevision || save.savedLater || save.revision !== latestFileMessage.commitRange?.head) return note;
+    return { ...note, content: `Changes saved. ${note.content.trim()}` };
+  }), [threadMessages, latestFileMessage]);
   const detailUpdates = useMemo(
     () =>
       intermediateUpdates.filter(

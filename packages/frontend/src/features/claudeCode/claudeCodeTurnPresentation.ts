@@ -63,9 +63,9 @@ export type ClaudeCodeFailureCode =
   | "claude_code_machine_stopped"
   | "run_once_interrupted";
 
-// What the person can do about a subscription Claude Code can't use (5.5, D60).
+// A signed-in login can still be unusable. The failure doesn't establish why.
 const SUBSCRIPTION_UNUSABLE_FIX =
-  "Pay or renew at claude.ai/settings/billing, or give this agent another Claude Code login in Your AI, then send your message again.";
+  "Check this agent’s login in Your AI, then retry your original message.";
 
 const TURN_COMPUTER = "the computer running this space";
 const signInOn = (computer: string) =>
@@ -78,7 +78,7 @@ export const CLAUDE_CODE_FAILURE_SENTENCES: Readonly<Record<ClaudeCodeFailureCod
   not_signed_in: signInOn(TURN_COMPUTER),
   plan_limit:
     "Your Claude plan's usage limit was reached, so this turn stopped. Send your message again after it resets.",
-  subscription_unusable: `Claude Code can't use your Claude subscription, usually because a payment is past due. ${SUBSCRIPTION_UNUSABLE_FIX}`,
+  subscription_unusable: `Claude Code couldn’t use this login. ${SUBSCRIPTION_UNUSABLE_FIX}`,
   binary_missing: missingOn(TURN_COMPUTER),
   // The runtime refuses the copy, or a setting from the login shell that
   // Desktop granted with it (D26), with this one code.
@@ -399,7 +399,7 @@ export function describeClaudeCodeTurnFailure(
       // line would say (11.19); only they read this sentence.
       const label = claudeCodeFailureLoginLabel(failure.metadata, logins);
       return label
-        ? `Claude Code (${label}) can't use its Claude subscription, usually because a payment is past due. ${SUBSCRIPTION_UNUSABLE_FIX}`
+        ? `Claude Code couldn’t use the “${label}” login. ${SUBSCRIPTION_UNUSABLE_FIX}`
         : CLAUDE_CODE_FAILURE_SENTENCES.subscription_unusable;
     }
     default:
@@ -448,6 +448,7 @@ export const CLAUDE_CODE_TURN_PRESENTATION: FrontendTurnEnginePresentation = Obj
   ) => claudeCodeWaitingLine(owner, runtimes, Date.now(), readClaudeCodeStampLoginId(metadata)),
   describeTurnFailure: describeClaudeCodeTurnFailure,
   isPlanLimit: (metadata: Record<string, unknown>) => readClaudeCodeFailureCode(metadata) === "plan_limit",
+  isLoginUnavailable: (metadata: Record<string, unknown>) => readClaudeCodeFailureCode(metadata) === "subscription_unusable",
   describeTeammateTurnFailure: claudeCodeTeammateFailureSentence,
   describeSendRefusal: describeClaudeCodeSendRefusal,
   describeSteerRefusal: (code: string) =>

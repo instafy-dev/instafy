@@ -83,7 +83,7 @@ async function flush() {
   }
 }
 
-describe("a failure at a plan's limit, with backups", () => {
+describe("a failure with the agent’s sign-in", () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -105,11 +105,11 @@ describe("a failure at a plan's limit, with backups", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  async function render(message: ChatMessage, owner: TurnEngineTurnOwner | null) {
+  async function render(message: ChatMessage, owner: TurnEngineTurnOwner | null, actions: Partial<RunFailureRetryContextValue> = {}) {
     const presentation = resolveRunFailurePresentation({ metadata: message.metadata, content: message.content, assumeFailed: true });
     await act(async () => {
       root.render(
-        <RunFailureRetryProvider value={context(owner)}>
+        <RunFailureRetryProvider value={{ ...context(owner), ...actions }}>
           <RunFailureMessageBody message={message} presentation={presentation!} />
         </RunFailureRetryProvider>,
       );
@@ -119,6 +119,64 @@ describe("a failure at a plan's limit, with backups", () => {
 
   const sentence = () => container.querySelector('[data-testid="run-failure-body"] p')?.textContent ?? "";
   const retry = () => container.querySelector('[data-testid="run-failure-retry"]');
+  const chooseLogin = () => container.querySelector<HTMLButtonElement>('[data-testid="run-failure-choose-login"]');
+  const unavailable = failure({
+    agent: { id: "agent-1", handle: "reviewer" },
+    aiAccessMode: "claude-code",
+    aiSignIn: { claudeCodeLoginId: STUDIO_LOGIN.id },
+    claudeCode: { version: 1, loginId: STUDIO_LOGIN.id },
+    claudeCodeFailure: "subscription_unusable",
+  }, "Private login diagnostics");
+  function actionsFor(id = "agent-1", provider = "claude-code") {
+    return {
+      loginEditor: { agentsById: new Map([[id, { handle: "reviewer", provider, credentialId: null }]]), open: vi.fn() },
+      requestRetry: vi.fn(),
+      onConnectAi: vi.fn(),
+    };
+  }
+
+  it("opens only the failed agent’s login editor and leaves retry to the owner", async () => {
+    setClaudeCodeLoginsLoaderForTests(async () => ({
+      success: true, logins: [STUDIO_LOGIN, { ...STUDIO_LOGIN, id: PERSONAL, label: "Personal" }],
+    }));
+    const actions = actionsFor();
+    await render(unavailable, VIEWER, actions);
+    expect(sentence()).toContain("“Studio”");
+    expect(sentence()).toContain("retry your original message");
+    expect(chooseLogin()?.textContent).toBe("Choose another login");
+    await act(async () => chooseLogin()!.click());
+    expect(actions.loginEditor.open).toHaveBeenCalledExactlyOnceWith("reviewer", "agent-1");
+    expect(actions.onConnectAi).not.toHaveBeenCalled();
+    expect(actions.requestRetry).not.toHaveBeenCalled();
+    await act(async () => (retry() as HTMLButtonElement).click());
+    expect(actions.requestRetry).toHaveBeenCalledExactlyOnceWith(unavailable);
+    await render(unavailable, VIEWER, { ...actions, isRetrySuperseded: () => true });
+    expect(chooseLogin()).toBeNull();
+    for (const owner of [TEAMMATE, null]) {
+      await render(unavailable, owner, actions);
+      expect(chooseLogin()).toBeNull();
+      expect(container.textContent).not.toMatch(/Studio|Personal|login|Private login diagnostics/);
+      expect(retry()).toBeNull();
+    }
+  });
+
+  it("opens Your AI when there is no second login, without guessing a profile from a handle", async () => {
+    const actions = actionsFor();
+    await render(unavailable, VIEWER, actions);
+    expect(chooseLogin()?.textContent).toBe("Manage logins");
+    await act(async () => chooseLogin()!.click());
+    expect(actions.onConnectAi).toHaveBeenCalledOnce();
+    expect(actions.loginEditor.open).not.toHaveBeenCalled();
+    expect(actions.requestRetry).not.toHaveBeenCalled();
+    await render(unavailable, VIEWER, actionsFor("replacement"));
+    expect(chooseLogin()).toBeNull();
+    await render(unavailable, VIEWER, actionsFor("agent-1", "other-provider"));
+    expect(chooseLogin()).toBeNull();
+    await render({ ...unavailable, metadata: { ...unavailable.metadata, agent: { handle: "reviewer" } } }, VIEWER, actions);
+    expect(chooseLogin()).toBeNull();
+    await render({ ...unavailable, metadata: { ...unavailable.metadata, claudeCode: undefined } }, VIEWER, actions);
+    expect(chooseLogin()).toBeNull();
+  });
 
   it("tells its owner which sign-in the agent's next turns use, and offers Try again", async () => {
     await render(failure({ aiSignInNext: { credentialId: PERSONAL, backup: true } }), VIEWER);

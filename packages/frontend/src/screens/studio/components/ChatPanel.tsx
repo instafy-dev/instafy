@@ -1707,8 +1707,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [openPanelTab, requestUrlPush]);
 
   const openAgentProfileSettings = useCallback(
-    (handle: string) => {
-      setPendingAgentProfileTarget(handle);
+    (handle: string, agentId?: string) => {
+      setPendingAgentProfileTarget(handle, agentId);
       openAiManager();
     },
     [openAiManager],
@@ -2635,7 +2635,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       conversationParticipants,
     });
   }, [conversationParticipants, mentionableUsers]);
-  const runFailureRetryContextValue = useRunFailureRetryActions({
+  const failureRetryActions = useRunFailureRetryActions({
     messages,
     mentionableAgentHandles,
     resolvePromptAgentTargets,
@@ -2671,6 +2671,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     humanLabelByUserId,
     runs,
   });
+  const runFailureRetryContextValue = useMemo(() => ({
+    ...failureRetryActions,
+    loginEditor: { agentsById: availableAgentById, open: openAgentProfileSettings },
+  }), [failureRetryActions, availableAgentById, openAgentProfileSettings]);
 
   const scheduleSubmitMessage = () => {
     if (typeof window !== "undefined" && typeof window.setTimeout === "function") {

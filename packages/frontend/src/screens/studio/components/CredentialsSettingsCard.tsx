@@ -427,7 +427,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   const [actionPendingId, setActionPendingId] = useState<string | null>(null);
   const [agentActionPendingId, setAgentActionPendingId] = useState<string | null>(null);
   const [agentProfileModal, setAgentProfileModal] = useState<
-    | { mode: AgentProfileModalMode; agentId?: string }
+    | { mode: AgentProfileModalMode; agentId?: string; focusSignIn?: boolean }
     | null
   >(null);
   const [agentHandleDraft, setAgentHandleDraft] = useState("");
@@ -1043,10 +1043,10 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     [agentCredentialDraft, agentProviderDraft, chosenReasoning, credentialsById]
   );
 
-  const openEditBotModal = useCallback((agent: ControllerAgentProfile) => {
+  const openEditBotModal = useCallback((agent: ControllerAgentProfile, focusSignIn = false) => {
     setAgentCredentialDirty(false);
     setAgentModelDirty(false);
-    setAgentProfileModal({ mode: "edit", agentId: agent.id });
+    setAgentProfileModal({ mode: "edit", agentId: agent.id, focusSignIn });
     setAgentReasoningDraft(undefined);
     setAgentAvatarFileDraft(null);
     uploadedAgentPicture.current = null;
@@ -1076,10 +1076,10 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     });
   }, [credentialsById, defaultBotFace, defaultCredentialId]);
 
-  const openOctoProfileModal = useCallback((agent: ControllerAgentProfile) => {
+  const openOctoProfileModal = useCallback((agent: ControllerAgentProfile, focusSignIn = false) => {
     setAgentCredentialDirty(false);
     setAgentModelDirty(false);
-    setAgentProfileModal({ mode: "octo", agentId: agent.id });
+    setAgentProfileModal({ mode: "octo", agentId: agent.id, focusSignIn });
     setAgentReasoningDraft(undefined);
     setAgentAvatarFileDraft(null);
     uploadedAgentPicture.current = null;
@@ -1117,24 +1117,16 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     if (!pending) {
       return;
     }
-    if (pending === "octo") {
-      if (!octoAgent) {
-        return;
-      }
-      openOctoProfileModal(octoAgent);
-      onOpenAgentProfile?.();
-      clearPendingAgentProfileTarget();
-      return;
-    }
-
-    const agent =
-      botAgents.find((candidate) => (candidate.handle ?? "").toLowerCase() === pending) ?? null;
+    const agent = pending.handle === "octo" ? octoAgent
+      : botAgents.find((candidate) => (candidate.handle ?? "").toLowerCase() === pending.handle);
     if (!agent) {
       return;
     }
-    openEditBotModal(agent);
-    onOpenAgentProfile?.();
     clearPendingAgentProfileTarget();
+    if (pending.agentId && agent.id !== pending.agentId) return;
+    if (pending.handle === "octo") openOctoProfileModal(agent, !!pending.agentId);
+    else openEditBotModal(agent, !!pending.agentId);
+    onOpenAgentProfile?.();
   }, [agentProfileModal, botAgents, octoAgent, onOpenAgentProfile, openEditBotModal, openOctoProfileModal]);
 
   // Resolve the primary sign-in as it will be saved. A default connection
@@ -1774,6 +1766,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         aiFields={chosenAgentAiEngine?.agentAi.Fields ? (
           <chosenAgentAiEngine.agentAi.Fields
             agent={editingAgent ?? null}
+            focusSignIn={agentProfileModal?.focusSignIn}
             fields={agentEngineFields}
             onFieldsChange={setAgentEngineFields}
             disabled={Boolean(agentActionPendingId)}

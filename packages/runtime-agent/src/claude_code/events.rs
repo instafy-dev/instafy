@@ -47,7 +47,7 @@ use uuid::Uuid;
 
 use super::job::ENGINE;
 use super::{ExecutionMode, FailureCode, LaunchGrant};
-use crate::jobs::JobMessage;
+use crate::jobs::{JobMessage, activity_labels};
 
 /// The tool server a lane turn's tool steps name (`mcp_tool_call`, 3.7). Those steps also carry
 /// `engine: "claude-code"`, which no Codex item does: a step's label comes from the lane's own
@@ -1421,8 +1421,8 @@ struct ReportedDenials {
     reported: bool,
     /// The denied tools' names, in the order they were first reported.
     tools: Vec<String>,
-    /// The tool calls already counted, by `tool_use_id`.
-    calls: HashSet<String>,
+    /// The index of each call in `tools`, by `tool_use_id`.
+    calls: HashMap<String, usize>,
 }
 
 impl ReportedDenials {
@@ -1432,10 +1432,11 @@ impl ReportedDenials {
         }
         // A tool call reported twice, by a line of its own and in a `result`, or by two
         // `result`s, counts once. A denial with no `tool_use_id` counts each time.
-        if let Some(call) = id_field(denial, &["tool_use_id", "toolUseId"])
-            && !self.calls.insert(call)
-        {
-            return;
+        if let Some(call) = id_field(denial, &["tool_use_id", "toolUseId"]) {
+            let std::collections::hash_map::Entry::Vacant(slot) = self.calls.entry(call) else {
+                return;
+            };
+            slot.insert(self.tools.len());
         }
         self.tools.push(
             str_field(denial, "tool_name")
@@ -1608,6 +1609,9 @@ pub struct EventAdapter {
     usage: Option<TokenCounts>,
     /// The permission denials Claude Code reported.
     denials: ReportedDenials,
+    /// Bash calls requesting tests, matched by ID when the last denial report arrives.
+    /// None once a test call completed or there were too many to check.
+    test_calls: Option<HashSet<String>>,
     auth_failed: bool,
     /// An `assistant` message's `error` said Claude Code cannot use the login's subscription.
     subscription_unusable: bool,
@@ -1653,6 +1657,7 @@ impl EventAdapter {
             results: 0,
             usage: None,
             denials: ReportedDenials::default(),
+            test_calls: Some(HashSet::new()),
             auth_failed: false,
             subscription_unusable: false,
             rejection: None,
@@ -2237,6 +2242,16 @@ impl EventAdapter {
             .redactor
             .bounded(str_field(block, "name").unwrap_or("tool"), 100);
         let input = block.get("input").unwrap_or(&Value::Null);
+        if let Some(calls) = &mut self.test_calls
+            && name == "Bash"
+            && str_field(input, "command").is_some_and(activity_labels::includes_test_command)
+        {
+            if calls.len() < MAX_DENIALS {
+                calls.insert(id.to_string());
+            } else {
+                self.test_calls = None;
+            }
+        }
         let kind = match name.as_str() {
             "Bash" | "Monitor" => ToolKind::Command {
                 command: command_text(&name, input, &self.redactor),
@@ -2339,6 +2354,14 @@ impl EventAdapter {
                 continue;
             };
             let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
+            if !is_error
+                && self
+                    .test_calls
+                    .as_ref()
+                    .is_some_and(|calls| calls.contains(id))
+            {
+                self.test_calls = None;
+            }
             let text = result_text(block.get("content"));
             if is_error && reports_a_denial(&text) && self.denied.len() < MAX_DENIALS {
                 self.denied.push(tool.name.clone());
@@ -2524,7 +2547,43 @@ impl EventAdapter {
             }
         }
         let count = denials.len();
-        let content = if count == 1 {
+        // A failed command and a denial of some other Bash call can coexist. Only
+        // Claude Code's own reports, matched to every test call, establish a block.
+        // Never rely on the command's output, even for the older denial fallback.
+        let blocked_tests = self
+            .test_calls
+            .as_ref()
+            .filter(|calls| {
+                calls.iter().all(|id| {
+                    self.denials
+                        .calls
+                        .get(id)
+                        .is_some_and(|&index| self.denials.tools[index] == "Bash")
+                })
+            })
+            .map_or(0, HashSet::len);
+        let mut metadata = json!({
+            "kind": "claude_code_permission_denials",
+            "count": count,
+            "tools": tools,
+            "presentation": reply_note(),
+        });
+        let content = if blocked_tests > 0 {
+            metadata["testsBlocked"] = json!(true);
+            let mut note = "Test command blocked. Run tests locally.".to_string();
+            let other = count - blocked_tests;
+            if other > 0 {
+                let (steps, pronoun) = if other == 1 {
+                    ("step that needs", "it")
+                } else {
+                    ("steps that need", "them")
+                };
+                note.push_str(&format!(
+                    " Claude Code skipped {other} other {steps} your OK. You can allow {pronoun} in your own Claude Code settings."
+                ));
+            }
+            note
+        } else if count == 1 {
             "Claude Code skipped 1 step that needs your OK, since nobody can give it here. You can allow it in your own Claude Code settings.".to_string()
         } else {
             format!(
@@ -2534,12 +2593,7 @@ impl EventAdapter {
         Some(JobMessage {
             content,
             message_type: Some("status".to_string()),
-            metadata: Some(json!({
-                "kind": "claude_code_permission_denials",
-                "count": count,
-                "tools": tools,
-                "presentation": reply_note(),
-            })),
+            metadata: Some(metadata),
         })
     }
 
@@ -5883,11 +5937,129 @@ mod tests {
     }
 
     #[test]
+    fn tests_blocked_matches_bash_calls_across_denial_reports() {
+        let (_temp, folder, mut adapter) = adapter();
+        adapter.feed(&init(&folder));
+        adapter.feed(&assistant("m", json!([
+            {"type":"tool_use","id":"a","name":"Bash","input":{"command":"node --test math.test.js 2>&1 | tail -20"}},
+            {"type":"tool_use","id":"b","name":"Bash","input":{"command":"npm test"}},
+            {"type":"tool_use","id":"c","name":"Bash","input":{"command":"ls"}},
+        ]), None));
+        adapter.feed(&tool_result("a", json!("Denied"), true));
+        adapter.feed(&tool_result("b", json!("Denied"), true));
+        adapter.feed(&tool_result("c", json!("math.test.js"), false));
+        adapter.feed(&json!({"type":"system","subtype":"permission_denied","tool_name":"Bash","tool_use_id":"a"}));
+        let mut reply = result("Saved.", false);
+        reply["permission_denials"] = json!([
+            {"tool_name":"Bash", "tool_use_id":"a"},
+            {"tool_name":"Bash", "toolUseId":"b"}
+        ]);
+        adapter.feed(&reply);
+        let note = adapter.permission_denials_step().unwrap();
+        assert_eq!(note.content, "Test command blocked. Run tests locally.");
+        assert_eq!(
+            note.metadata,
+            Some(json!({
+                "kind":"claude_code_permission_denials", "count":2, "tools":["Bash"],
+                "presentation":{"placement":"reply_note"}, "testsBlocked":true
+            }))
+        );
+    }
+
+    #[test]
+    fn tests_blocked_keeps_other_denials_including_other_bash_calls() {
+        let (_temp, folder, mut adapter) = adapter();
+        adapter.feed(&init(&folder));
+        adapter.feed(&assistant(
+            "m",
+            json!([
+                {"type":"tool_use","id":"a","name":"Bash","input":{"command":"pytest -q"}},
+                {"type":"tool_use","id":"b","name":"Bash","input":{"command":"npm install"}},
+            ]),
+            None,
+        ));
+        let mut reply = result("Done.", false);
+        reply["permission_denials"] = json!([
+            {"tool_name":"Bash","tool_use_id":"a"},
+            {"tool_name":"Bash","tool_use_id":"b"},
+            {"tool_name":"Edit","tool_use_id":"c"}
+        ]);
+        adapter.feed(&reply);
+        let note = adapter.permission_denials_step().unwrap();
+        let metadata = note.metadata.unwrap();
+        assert_eq!(metadata["testsBlocked"], true);
+        assert_eq!(metadata["count"], 3);
+        assert_eq!(metadata["tools"], json!(["Bash", "Edit"]));
+        assert!(note.content.contains("skipped 2 other steps"));
+        assert!(note.content.contains("Claude Code settings"));
+    }
+
+    #[test]
+    fn tests_blocked_omits_the_flag_after_an_alternate_runner_succeeds() {
+        for (first, retry) in [
+            (
+                "node --test math.test.js",
+                "node --import tsx --test math.test.js",
+            ),
+            ("npm test", "npm run test:unit"),
+        ] {
+            let (_temp, folder, mut adapter) = adapter();
+            adapter.feed(&init(&folder));
+            for (id, command, failed) in [("a", first, true), ("b", retry, false)] {
+                adapter.feed(&assistant(
+                    id,
+                    json!([
+                        {"type":"tool_use","id":id,"name":"Bash","input":{"command":command}}
+                    ]),
+                    None,
+                ));
+                adapter.feed(&tool_result(id, json!(""), failed));
+            }
+            let mut reply = result("Done.", false);
+            reply["permission_denials"] = json!([{"tool_name":"Bash","tool_use_id":"a"}]);
+            adapter.feed(&reply);
+            let note = adapter.permission_denials_step().unwrap();
+            assert!(
+                note.metadata.unwrap().get("testsBlocked").is_none(),
+                "{retry}"
+            );
+            assert!(note.content.starts_with("Claude Code skipped 1 step"));
+        }
+    }
+
+    #[test]
+    fn tests_blocked_needs_exact_denials_for_every_attempt() {
+        for retry_error in [Some(false), Some(true), None] {
+            let (_temp, folder, mut adapter) = adapter();
+            adapter.feed(&init(&folder));
+            adapter.feed(&assistant("m", json!([
+                {"type":"tool_use","id":"a","name":"Bash","input":{"command":"cargo test"}},
+                {"type":"tool_use","id":"b","name":"Bash","input":{"command":"cargo test | tail"}},
+            ]), None));
+            adapter.feed(&tool_result("a", json!("Denied"), true));
+            if let Some(is_error) = retry_error {
+                adapter.feed(&tool_result("b", json!("Test output"), is_error));
+            }
+            let mut reply = result("Tests did not run.", false);
+            reply["permission_denials"] = json!([
+                {"tool_name":"Bash","tool_use_id":"a"},
+                {"tool_name":"Bash","tool_use_id":"another"},
+                {"tool_name":"Bash","tool_input":{"command":"cargo test | tail"}},
+                {"tool_name":"Edit","tool_use_id":"b"}
+            ]);
+            adapter.feed(&reply);
+            let note = adapter.permission_denials_step().unwrap();
+            assert!(note.metadata.unwrap().get("testsBlocked").is_none());
+            assert!(note.content.starts_with("Claude Code skipped 4 steps"));
+        }
+    }
+
+    #[test]
     fn permission_denials_come_from_the_result_and_otherwise_from_tool_results() {
         let (_temp, folder, mut adapter) = adapter();
         adapter.feed(&init(&folder));
         for (id, name) in [("w", "Write"), ("b", "Bash")] {
-            adapter.feed(&assistant("m", json!([{"type": "tool_use", "id": id, "name": name, "input": {"command": "rm -rf build", "file_path": "/etc/x"}}]), None));
+            adapter.feed(&assistant("m", json!([{"type": "tool_use", "id": id, "name": name, "input": {"command": "npm test", "file_path": "/etc/x"}}]), None));
             adapter.feed(&tool_result(
                 id,
                 json!(format!(
