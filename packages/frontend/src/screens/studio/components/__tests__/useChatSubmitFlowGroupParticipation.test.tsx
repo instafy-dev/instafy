@@ -657,6 +657,50 @@ describe("useChatSubmitFlow group participation ordering", () => {
     }
   });
 
+  it.each([
+    ["@sky Review the patch and fix the bug.", ["sky"], false],
+    ["@sky fix, then @north check.", ["sky", "north"], false],
+    ["@sky Review the patch and fix the bug.", ["sky"], true],
+  ] as const)("sends %s through ordinary chat unless a provider check is requested (%j, %s)", async (inputValue, handles, requireDifferentAi) => {
+    const reviewDraft = { mode: "request" as const, sourceMessageId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      targetAgentId: "22222222-bbbb-4ccc-8ddd-eeeeeeeeeeee", requireDifferentAi };
+    const options = createOptions({
+      inputValue, reviewDraft, credentialsReady: true, runtimeReady: true, isAssistantTyping: false, outOfCredits: false,
+      resolvePromptAgentTargets: () => ({ ...OCTO_SELECTION, explicitMentionedHandles: [...handles],
+        mentionedHandles: [...handles], targetHandles: [...handles] }),
+      resolveGroupParticipationBeforeSubmit: vi.fn(async ({ metadata }) => ({ mode: "dispatch" as const, metadata })),
+    });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    await act(async () => { expect(await resultRef.current!.submitMessage()).toBe(true); });
+    const submitted = vi.mocked(options.performSubmit).mock.calls[0][0];
+    expect(submitted.message).toBe(inputValue);
+    expect(submitted.metadata?.agentReview).toEqual(requireDifferentAi ? reviewDraft : undefined);
+    expect(submitted.metadata?.reviewOfMessageId).toBe(!requireDifferentAi && handles.length === 1 ? reviewDraft.sourceMessageId : undefined);
+    for (const key of ["execution_mode", "writeIntent", "writeScope", "workspaceMode"]) {
+      expect(submitted.metadata).not.toHaveProperty(key);
+    }
+  });
+
+  it("keeps an editable retry separate from a read-only draft with the same wording", async () => {
+    const source = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const options = createOptions({
+      inputValue: "@sky Review the patch.", reviewDraft: { mode: "review", sourceMessageId: source },
+      credentialsReady: true, runtimeReady: true, isAssistantTyping: false, outOfCredits: false,
+      resolvePromptAgentTargets: () => ({ ...OCTO_SELECTION, explicitMentionedHandles: ["sky"],
+        mentionedHandles: ["sky"], targetHandles: ["sky"] }),
+      resolveGroupParticipationBeforeSubmit: vi.fn(async ({ metadata }) => ({ mode: "dispatch" as const, metadata })),
+    });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    const retry = { message: options.inputValue, editorState: null, metadata: { reviewOfMessageId: source } };
+    await act(async () => { expect(await resultRef.current!.submitMessage(retry)).toBe(true); });
+    const submitted = vi.mocked(options.performSubmit).mock.calls[0][0];
+    expect(submitted).toMatchObject({ preserveComposer: true, metadata: retry.metadata });
+    expect(submitted.metadata).not.toHaveProperty("agentReview");
+    expect(submitted.metadata).not.toHaveProperty("writeScope");
+  });
+
   it("retains a manual review retry’s guard without touching a different draft or its images", async () => {
     const review = { mode: "review" as const, sourceMessageId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
       targetAgentId: "22222222-bbbb-4ccc-8ddd-eeeeeeeeeeee", requireDifferentAi: true };

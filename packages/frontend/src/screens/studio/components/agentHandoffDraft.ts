@@ -1,6 +1,6 @@
 import type { ChatMessage } from "../types";
 import { extractUnsavedPathsFromMetadata, isChatSaveRevision } from "../../../conversations/conversationMessageUtils";
-import { readPromptAgentReview } from "../../../conversations/agentReview";
+import { readPromptAgentReview, readReviewSourceId } from "../../../conversations/agentReview";
 import { agentSteps } from "../../../conversations/agentHandoff";
 import { extractAgentIdentityFromMetadata, extractRunIdFromMetadata } from "./chatAssistantIdentity";
 import { extractMessageDetails, getMessageType, isHiddenByPresentation } from "./chatMessageMetadata";
@@ -29,8 +29,8 @@ type Profiles = ReadonlyMap<string, { handle: string }>;
 // The link survives a reload. A typed “From …” or an older reply is not proof.
 export function repeatedHandoffQuote(message: ChatMessage, previous: ChatMessage | null): string | undefined {
   if (message.role !== "user" || previous?.role !== "assistant") return;
-  const review = readPromptAgentReview(message.metadata);
-  if (!review) return;
+  const sourceId = readPromptAgentReview(message.metadata)?.sourceMessageId ?? readReviewSourceId(message.metadata);
+  if (!sourceId) return;
 
   let source = previous;
   if (getMessageType(previous) === "agent_job_thread") {
@@ -42,7 +42,7 @@ export function repeatedHandoffQuote(message: ChatMessage, previous: ChatMessage
     if (!last) return;
     source = last;
   }
-  if (source.id !== review.sourceMessageId || !replyKinds.has(getMessageType(source) ?? "") ||
+  if (source.id !== sourceId || !replyKinds.has(getMessageType(source) ?? "") ||
       source.metadata?.replyDraft || isHiddenByPresentation(source)) return;
   const agent = extractAgentIdentityFromMetadata(source.metadata);
   const body = source.content.trimEnd();
@@ -98,8 +98,10 @@ function feedbackRecipient(messages: readonly ChatMessage[], reply: ChatMessage,
   const prompt = messages.find((row) => row.role === "user" && (!viewer || row.authorId === viewer) &&
     (reply.promptId ? row.promptId === reply.promptId : run && extractRunIdFromMetadata(row.metadata) === run));
   const review = readPromptAgentReview(prompt?.metadata);
-  if (review?.mode !== "review") return null;
-  const original = messages.find((row) => row.id === review.sourceMessageId);
+  if (review?.mode === "feedback") return null;
+  const sourceId = review?.sourceMessageId ?? readReviewSourceId(prompt?.metadata);
+  if (!sourceId) return null;
+  const original = messages.find((row) => row.id === sourceId);
   return original ? ownReply(original, profiles)?.handle ?? null : null;
 }
 
@@ -126,7 +128,8 @@ export function latestHandoff(messages: readonly ChatMessage[], ownIds: Profiles
     const excerpt = shortened ? text.slice(0, QUOTED_REPLY_LIMIT).trimEnd() + "…" : text;
     return {
       ...saved, id: message.id, handle: source.handle, shortened,
-      feedbackTo: feedbackRecipient(messages, message, ownIds, viewer),
+      // If the reviewer also saved a fix, offer to review that new change.
+      feedbackTo: saved.revision ? null : feedbackRecipient(messages, message, ownIds, viewer),
       reply: replyQuote(source.handle, excerpt),
       quoted: quote([`From ${source.handle}`, context, note].filter(Boolean).join(" · ") + "\n" + excerpt),
     };
@@ -163,5 +166,5 @@ export function reviewRequest(handle: string, handoff: AgentHandoff) {
     const length = baseRevision.slice(0, 12).toLowerCase() === revision.slice(0, 12).toLowerCase() ? revision.length : 12;
     target = ` using \`instafy git diff ${baseRevision.slice(0, length)} ${revision.slice(0, length)}\``;
   }
-  return `@${handle} Review ${files}${target}. Report bugs and missing tests. Don’t edit files.`;
+  return `@${handle} Review ${files}${target}. Report bugs and missing tests.`;
 }

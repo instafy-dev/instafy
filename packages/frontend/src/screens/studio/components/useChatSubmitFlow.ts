@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState, type MutableRefObject } from "react";
 import type { ResolvedPromptAgentSelection } from "../../../conversations/assistantMentions";
 import { agentSteps } from "../../../conversations/agentHandoff";
-import { readPromptAgentReview, type AgentReview } from "../../../conversations/agentReview";
+import { guardedReview, readPromptAgentReview, readReviewSourceId, type AgentReview } from "../../../conversations/agentReview";
 import { isChoiceAnswer } from "../../../conversations/choiceAnswer";
 import type {
   ConversationGroupParticipationPreflightInput,
@@ -401,8 +401,11 @@ export function useChatSubmitFlow({
     const allowWhileBusy = options?.allowWhileBusy ?? false;
     const requestedIntent = options?.intent ?? "send";
     const automatic = options?.automatic === true;
-    const reviewRetry = override && !options?.fromComposer ? readPromptAgentReview(override.metadata) : undefined;
-    const review = !override || options?.fromComposer ? reviewDraft : reviewRetry;
+    const fromComposer = !override || options?.fromComposer;
+    const draft = fromComposer ? reviewDraft : undefined;
+    const review = fromComposer ? guardedReview(draft) : readPromptAgentReview(override.metadata);
+    // A retry can carry the exact text of an unsent draft with different permissions.
+    const reviewRetry = !fromComposer && (review || readReviewSourceId(override.metadata));
     if ((override?.metadata?.agentReview && !review) || (review && !review.targetAgentId)) {
       showStatus("Choose the recipient again to keep your review settings.", "info", 4500);
       return false;
@@ -451,7 +454,7 @@ export function useChatSubmitFlow({
 
     const named = agentSelection.explicitMentionedHandles;
     if (review && !supportsReview) {
-      showStatus("Review settings are unavailable. Reload your agents or switch to a regular message.", "info", 4500);
+      showStatus("Review settings are unavailable. Reload your agents or clear the review settings.", "info", 4500);
       return false;
     }
     if (review && (requestedIntent !== "send" || sendingAttachment ||
@@ -462,7 +465,7 @@ export function useChatSubmitFlow({
     if (review && (named?.length !== 1 || agentSelection.targetHandles.length !== 1 ||
         messageToSend.match(/^@([a-z0-9_-]+)(?:\s|$)/i)?.[1]?.toLowerCase() !== named[0] ||
         agentSelection.targetHandles[0] !== named[0])) {
-      showStatus("Start with one agent’s @handle or switch to a regular message.", "info", 4500);
+      showStatus("Start with one agent’s @handle or clear the review settings.", "info", 4500);
       focusInput();
       return false;
     }
@@ -480,6 +483,10 @@ export function useChatSubmitFlow({
         withUserMentionMetadata(override?.metadata ?? options?.metadata, submittedEditorState),
         automatic,
       );
+      if (!review && draft && named?.length === 1 && agentSelection.targetHandles.length === 1 &&
+          agentSelection.targetHandles[0] === named[0]) {
+        baseSubmitMetadata.reviewOfMessageId = draft.sourceMessageId;
+      }
       if (review) {
         baseSubmitMetadata.agentReview = review;
         if (review.mode === "review") {

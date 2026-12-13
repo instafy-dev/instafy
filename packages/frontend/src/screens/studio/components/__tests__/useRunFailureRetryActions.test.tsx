@@ -824,9 +824,26 @@ describe("useRunFailureRetryActions", () => {
     mode: "review", requireDifferentAi: true,
   } as const;
   const feedback = { sourceMessageId: review.sourceMessageId, targetAgentId: review.targetAgentId, mode: "feedback" };
+  const independent = { ...review, mode: "request" } as const;
+
+  it("retries ordinary editable review text with only its source link", async () => {
+    const failed = failure("failure-1", MISSING_FINAL_MESSAGE, 2);
+    failed.metadata = { ...failed.metadata, agent: { id: review.targetAgentId, handle: "checker" } };
+    const prompt = { ...PROMPT, content: "@checker Review and fix.", metadata: {
+      prompt_metadata: { reviewOfMessageId: review.sourceMessageId },
+    } };
+    const submit = vi.fn<Submit>().mockResolvedValue(true);
+    await render({ messages: [prompt, failed], submit });
+    await act(async () => latest?.requestRetry(failed));
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      message: prompt.content, targetAgentHandles: ["checker"], editorState: null,
+      metadata: { retryOfMessageId: failed.id, reviewOfMessageId: review.sourceMessageId },
+    }, expect.objectContaining({ automatic: false }));
+  });
 
   it.each([
     [{ agentReview: review }, review],
+    [{ agentReview: independent }, independent],
     [{ prompt_metadata: { agentReview: review, execution_mode: "plan_only", other: "private" } }, review],
     [{ promptMetadata: { agentReview: feedback } }, feedback],
   ] as const)("retries an intact, targeted review or feedback only when requested, preserving its requirements %j", async (metadata, expected) => {
@@ -847,6 +864,7 @@ describe("useRunFailureRetryActions", () => {
 
   it.each([
     { agentReview: { ...review, targetAgentId: undefined } },
+    { agentReview: { ...independent, requireDifferentAi: false } },
     { agentReview: { ...review, targetAgentId: "broken" } },
     { agentReview: { ...review, requireDifferentAi: "true" } },
     { agentReview: { ...review, targetAgentId: review.sourceMessageId } },

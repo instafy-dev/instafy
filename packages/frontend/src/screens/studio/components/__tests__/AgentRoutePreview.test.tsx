@@ -76,27 +76,28 @@ describe("agent routing before send", () => {
     const [draft, , reviewDraft] = onDraft.mock.calls[0];
     expect(draft).toContain("@sage Review `totals.js` at a1b2c3d4");
     expect(JSON.stringify(onDraft.mock.calls[0])).not.toMatch(/private|Work/);
-    expect(reviewDraft).toEqual({ mode: "review", sourceMessageId: handoff.id });
+    expect(reviewDraft).toEqual({ mode: "request", sourceMessageId: handoff.id });
+    expect(draft).not.toContain("Don’t edit");
     act(() => root.render(<AgentRoutePreview {...props} selection={selection(draft)} draft={draft} reviewDraft={reviewDraft}
       reviewRefusal="Choose another reviewer." />));
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("Choose another reviewer.");
-    expect(host.textContent).toContain("Work");
-    expect(host.textContent).toContain("Review only · No publishing");
-    expect(host.textContent).not.toMatch(/Codex|Different provider required|Switch to regular message/);
+    expect(host.textContent).not.toMatch(/Work|Codex|Review only|Read only|No publishing|Different provider required|Switch to regular message/);
     expect(host.querySelector("input")).toBeNull();
     press("Add @honey’s reply");
     expect(onDraft.mock.calls.at(-1)?.[0]).toContain("> private reply");
     press("Review options");
-    expect(host.textContent).toContain("@sage · Codex · Work");
+    expect(host.textContent).toContain("Codex · Work");
     expect(host.textContent).not.toContain("private");
-    const check = host.querySelector("input")!;
+    const [readOnly, check] = host.querySelectorAll("input");
+    expect(readOnly.checked).toBe(false);
+    expect(readOnly.labels?.[0].textContent).toBe("Read only");
+    act(() => readOnly.click());
+    expect(onReviewChange).toHaveBeenLastCalledWith({ ...reviewDraft, mode: "review" });
     expect(check.checked).toBe(false);
     expect(check.labels?.[0].textContent).toBe("Require a different provider");
     expect(document.getElementById(check.getAttribute("aria-describedby")!)?.textContent).toContain("the draft stays open");
     act(() => check.click());
     expect(onReviewChange).toHaveBeenCalledWith({ ...reviewDraft, requireDifferentAi: true });
-    press("Switch to regular message");
-    expect(onReviewChange).toHaveBeenLastCalledWith();
     const feedback = { ...handoff, handle: "sky", feedbackTo: "honey", revision: null };
     act(() => root.render(<AgentRoutePreview {...props} handoff={feedback} selection={selection("")} draft="" />));
     expect(host.querySelector("select")?.value).toBe("honey");
@@ -110,7 +111,7 @@ describe("agent routing before send", () => {
     expect(onReviewChange).toHaveBeenLastCalledWith();
   });
 
-  it("keeps an active requirement, backup and warnings visible without opening options", () => {
+  it("keeps restrictions and warnings visible, with account details inside options", () => {
     const accountLabel = "Editorial".repeat(12);
     const routes = new Map<string, AgentRoute>([["build", builder], ["review", {
       ...reviewer, issue: "limited", backup: true, provider: "Alternative", accountLabel,
@@ -129,28 +130,32 @@ describe("agent routing before send", () => {
     show(reviewDraft.sourceMessageId);
     const options = host.querySelector("button[aria-expanded]")!;
     expect(options.getAttribute("aria-expanded")).toBe("false");
-    expect(host.textContent).toContain("Review only · No publishing · Different provider required · Backup");
+    expect(host.textContent).toContain("Read only · Different provider required");
+    expect(host.textContent).not.toContain(accountLabel);
     expect(host.textContent).toContain("@review would use Alternative.");
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("Choose another reviewer.");
     press("Review options");
     expect(options.getAttribute("aria-expanded")).toBe("true");
     const panel = document.getElementById(options.getAttribute("aria-controls")!)!;
-    expect(panel.textContent).toContain(`@review · Alternative (backup) · ${accountLabel}`);
-    const check = panel.querySelector("input")!;
+    expect(panel.textContent).toContain(`Alternative (backup) · ${accountLabel}`);
+    const [readOnly, check] = panel.querySelectorAll("input");
+    expect(readOnly.checked).toBe(true);
+    act(() => readOnly.click());
+    expect(onReviewChange).toHaveBeenCalledWith({ ...reviewDraft, mode: "request" });
     expect(check.checked).toBe(true);
     act(() => check.click());
     expect(onReviewChange).toHaveBeenCalledWith({ ...reviewDraft, requireDifferentAi: false });
     press("Review options");
     expect(options.getAttribute("aria-expanded")).toBe("false");
     expect(host.querySelector("input")).toBeNull();
-    expect(onReviewChange).toHaveBeenCalledOnce();
+    expect(onReviewChange).toHaveBeenCalledTimes(2);
+    press("Review options");
     const select = host.querySelector<HTMLSelectElement>('select[aria-label="Change recipient"]')!;
     select.value = "build";
     act(() => { select.dispatchEvent(new Event("change", { bubbles: true })); });
     expect(onDraft).toHaveBeenCalledWith("@build Review the saved edit.", undefined, reviewDraft);
     press("Change AI");
     expect(onManage).toHaveBeenCalledWith("review");
-    press("Review options");
     show("another-source");
     expect(host.querySelector("input")).toBeNull();
   });

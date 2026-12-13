@@ -15,7 +15,6 @@ import type { TurnActivity } from "../../../src/screens/studio/components/turnAc
 import type { ChatMessage } from "../../../src/screens/studio/types";
 import { Composer } from "./Composer";
 import { AgentRoutePreview } from "../../../src/screens/studio/components/AgentRoutePreview";
-import { reviewRequest } from "../../../src/screens/studio/components/agentHandoffDraft";
 import type { AgentReview } from "../../../src/conversations/agentReview";
 import { resolvePromptAgentSelection } from "../../../src/conversations/assistantMentions";
 import "../../../src/styles/tailwind.css";
@@ -236,26 +235,26 @@ const handoff = {
   revision: "31dd283c4d5cd3487a97521d5499585ade19d5f7",
   partial: false, reply, quoted: reply, shortened: false, savedLater: false, feedbackTo: null,
 };
-const reviewer = "engineering-reviewer";
-const routes = new Map([[reviewer, {
-  handle: reviewer, primary: "Codex", provider: "Codex", engine: false, backup: false, resetsAt: null,
+const agentHandles = ["engineering-reviewer", "sage"];
+const routes = new Map(agentHandles.map(handle => [handle, {
+  handle, primary: "Codex", provider: "Codex", engine: false, backup: false, resetsAt: null,
   accountLabel: "European Engineering Product and Infrastructure Review Group",
-}]]);
-const agentHandles = [reviewer];
+}]));
 
 // The chat pane clips at the mobile header. Keep the actual review controls
 // and editor, with an inert refusal and no submission to a controller.
 function ReviewComposer() {
-  const [review, setReview] = useState<AgentReview | undefined>({
-    sourceMessageId: handoff.id, mode: "review", requireDifferentAi: true,
-  });
+  const [review, setReview] = useState<AgentReview>();
   const controller = useChatRunStop({ conversationId: null, targets: [], canStop: false, viewerUserId: null });
   return <main className="relative mt-[57px] h-[calc(100dvh-57px)] overflow-hidden">
     <Composer controller={controller} readOnly={false} recording={false} fullPage
-      queueReview={{ count: 0, initialDraft: reviewRequest(reviewer, handoff) }}
       chatInputOverrides={{ agentHandles }}
       replyContext={(draft, onDraft) => (
-        <AgentRoutePreview draft={draft} onDraft={onDraft} handoff={handoff} routes={routes}
+        <AgentRoutePreview draft={draft} handoff={handoff} routes={routes}
+          onDraft={(text, _next, settings) => {
+            if (settings) setReview(settings);
+            onDraft(text);
+          }}
           selection={resolvePromptAgentSelection({ prompt: draft, assistantEnabled: true, extraAgentHandles: [], configuredAgentHandles: agentHandles })}
           reviewDraft={review} onReviewChange={setReview} canEdit busy={false} disabled={false} onManage={() => {}}
           reviewRefusal={review?.requireDifferentAi

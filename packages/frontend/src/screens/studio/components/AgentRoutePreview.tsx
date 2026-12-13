@@ -1,10 +1,10 @@
-import { useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { Button } from "../../../components/Button";
 import { Checkbox } from "../../../components/Checkbox";
 import { ControlChevron } from "../../../components/ControlChevron";
 import { Select } from "../../../components/Select";
 import { Text } from "../../../components/Text";
-import type { AgentReview } from "../../../conversations/agentReview";
+import { guardedReview, type AgentReview } from "../../../conversations/agentReview";
 import { agentSteps } from "../../../conversations/agentHandoff";
 import type { ResolvedPromptAgentSelection } from "../../../conversations/assistantMentions";
 import { DARK_DIVIDER_BORDER_CLASS, DARK_MESSAGE_BG_CLASS, DARK_PANEL_SOFT_BG_CLASS } from "../../../theme/darkSurfaces";
@@ -60,7 +60,7 @@ function ReviewAction({ handoff, routes, onAddAgent, onDraft }: Pick<PreviewProp
       </label>
       <Button type="button" variant="text" size="xs" tone="accent" onPress={() => {
         onDraft(reviewRequest(recipient.handle, handoff), undefined, {
-          sourceMessageId: handoff.id, mode: feedback ? "feedback" : "review",
+          sourceMessageId: handoff.id, mode: feedback ? "feedback" : "request",
         });
       }}>{feedback ? handoff.shortened ? "Draft with excerpt" : "Draft with feedback" : "Draft review"}</Button>
       {handoff.savedLater ? <span>Saved later, possibly with newer edits.</span> : null}
@@ -68,45 +68,48 @@ function ReviewAction({ handoff, routes, onAddAgent, onDraft }: Pick<PreviewProp
   );
 }
 
-function ReviewOptions({ review, recipient, refusal, onReviewChange }: {
+function ReviewOptions({ review, recipient, picker, refusal, onReviewChange }: {
   review: AgentReview;
   recipient?: AgentRoute;
+  picker: ReactNode;
   refusal?: string;
   onReviewChange: PreviewProps["onReviewChange"];
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const hint = `${id}-hint`;
+  const readOnly = review.mode === "review";
+  const restrictions = [readOnly && "Read only", review.requireDifferentAi && "Different provider required"]
+    .filter(Boolean).join(" · ");
   return (
     <>
-      <Button type="button" variant="text" size="xs" tone="accent" className="ml-auto shrink-0"
+      <Button type="button" variant="text" size="xs" tone="accent" className="shrink-0"
         aria-expanded={open} aria-controls={open ? id : undefined} onPress={() => setOpen(!open)}>
         Review options
         <span className={open ? "rotate-180" : undefined}><ControlChevron /></span>
       </Button>
-      <Text as="span" variant="caption" className="w-full">
-        Review only · No publishing{review.requireDifferentAi ? " · Different provider required" : ""}
-        {recipient?.backup ? " · Backup" : ""}
-      </Text>
+      {!open && restrictions ? <Text as="span" variant="caption">{restrictions}</Text> : null}
       {refusal && <ReviewRefusal message={refusal} />}
       {open ? (
         <div id={id} className={`w-full min-w-0 space-y-1 border-t border-slate-200 py-1 [overflow-wrap:anywhere] ${DARK_DIVIDER_BORDER_CLASS}`}>
+          {picker}
           {recipient ? (
             <Text variant="caption" tone="muted">
-              @{recipient.handle} · {recipient.provider ?? "Provider unavailable"}
+              {!picker && `@${recipient.handle} · `}{recipient.provider ?? "Provider unavailable"}
               {recipient.backup ? " (backup)" : ""}{recipient.accountLabel ? ` · ${recipient.accountLabel}` : ""}
             </Text>
           ) : null}
+          <Checkbox label="Read only" aria-describedby={`${id}-scope`} isSelected={readOnly}
+            onChange={(checked) => onReviewChange?.({ ...review, mode: checked ? "review" : "request" })} />
+          <Text id={`${id}-scope`} variant="caption" className="pl-6">
+            Instafy won’t save edits from this turn.
+          </Text>
           <Checkbox label="Require a different provider" aria-describedby={hint}
             isSelected={!!review.requireDifferentAi}
             onChange={(requireDifferentAi) => onReviewChange?.({ ...review, requireDifferentAi })} />
           <Text id={hint} variant="caption" className="pl-6">
-            A second account with the same provider doesn’t count.
-            If we can’t verify the difference, the draft stays open.
+            If we can’t confirm a different provider, the draft stays open.
           </Text>
-          <Button type="button" variant="text" size="xs" tone="accent" className="ml-6" onPress={() => onReviewChange?.()}>
-            Switch to regular message
-          </Button>
         </div>
       ) : null}
     </>
@@ -142,7 +145,8 @@ export function AgentRoutePreview({
   const warning = routeWarning(active, now);
   const steps = explicitMentionedHandles.length ? agentSteps(draft, explicitMentionedHandles) : [];
   const repeated = steps.find((step) => step.repeated);
-  const split = canEdit && !nextDraft && !reviewDraft ? splitAgentDraft(draft, steps) : null;
+  const guarded = guardedReview(reviewDraft);
+  const split = canEdit && !nextDraft && !guarded ? splitAgentDraft(draft, steps) : null;
   const quote = reviewDraft ? handoff?.reply : handoff?.quoted;
   const handoffButton = canEdit && (!reviewDraft || reviewDraft.sourceMessageId === handoff?.id) && !multi && target && handoff && target !== handoff.handle &&
     draft.trim() && quote && !draft.includes(quote) && !busy;
@@ -150,28 +154,28 @@ export function AgentRoutePreview({
   const canJoin = nextDraft && canEdit && undo?.first === draft;
   const canRestore = nextDraft && canEdit && !draft.trim();
   const showRoute = !!target && (sticky || !!draft.trim()) && !canRestore;
-  const singleReview = reviewDraft?.mode === "review" && !multi;
+  const singleReview = !!reviewDraft && !multi;
+  const picker = singleReview && showRoute && canEdit && routes.has(target) && draft.toLowerCase().startsWith(`@${target} `) ? (
+    <Select native size="xs" tone="ghost" fullWidth={false} className="inline-block max-w-full shrink-0 align-middle"
+      selectClassName="field-sizing-content pl-0 font-semibold" aria-label="Change recipient"
+      value={target} onChange={(event) => onDraft(`@${event.target.value}${draft.slice(target.length + 1)}`, undefined, reviewDraft)}>
+      {Array.from(routes.keys(), (name) => name === handoff?.handle && name !== target
+        ? null : <option key={name} value={name}>@{name}</option>)}
+    </Select>
+  ) : null;
   return (
     <div data-testid="agent-route-preview" className={`mx-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-xl bg-slate-50 px-3 py-1 text-xs text-slate-700 dark:text-slate-200 ${reviewDraft ? DARK_MESSAGE_BG_CLASS : DARK_PANEL_SOFT_BG_CLASS}`}>
-      {showRoute ? (
+      {showRoute && (!singleReview || reviewDraft.mode === "feedback") ? (
         <div className={singleReview ? "flex min-w-0 max-w-full items-center" : "flex min-w-0 flex-wrap items-center gap-x-2 py-1"}
           data-testid="agent-route-targets">
           {targetHandles.map((handle, i) => {
             const route = routes.get(handle);
-            const label = route?.accountLabel ?? route?.provider;
             const step = steps.find((entry) => entry.handle === handle);
             const together = !step?.dependent || !step.startsGroup;
             return (
               <div className={singleReview ? "flex min-w-0 items-center gap-1" : "break-all"} key={handle}>
                 {i ? <span>{together ? "+ " : "→ "}</span> : null}
-                {reviewDraft && !multi && canEdit && routes.has(handle) && draft.toLowerCase().startsWith(`@${handle} `) ? (
-                  <Select native size="xs" tone="ghost" fullWidth={false} className="inline-block max-w-full shrink-0 align-middle"
-                    selectClassName="field-sizing-content pl-0 font-semibold" aria-label="Change recipient"
-                    value={handle} onChange={(event) => onDraft(`@${event.target.value}${draft.slice(handle.length + 1)}`, undefined, reviewDraft)}>
-                    {Array.from(routes.keys(), (name) => name === handoff?.handle && name !== handle
-                      ? null : <option key={name} value={name}>@{name}</option>)}
-                  </Select>
-                ) : sticky && !reviewDraft && canEdit && routes.has(handle) ? (
+                {singleReview && picker ? picker : sticky && !reviewDraft && canEdit && routes.has(handle) ? (
                   <label>
                     To{" "}
                     <select className="max-w-40 cursor-pointer bg-transparent font-medium" aria-label="Send follow-up to"
@@ -180,7 +184,7 @@ export function AgentRoutePreview({
                     </select>
                   </label>
                 ) : <strong className="break-all">@{handle}</strong>}
-                {singleReview ? label && <span className="truncate" title={label}>· {label}</span> : <>
+                {!singleReview && <>
                   {route?.provider ? ` · ${route.provider}${route.backup ? " (backup)" : ""}` : null}
                   {route?.accountLabel && (reviewDraft || multi) ? ` · ${route.accountLabel}` : null}
                 </>}
@@ -189,8 +193,8 @@ export function AgentRoutePreview({
           })}
         </div>
       ) : null}
-      {reviewDraft?.mode === "review" ? (
-        <ReviewOptions key={reviewDraft.sourceMessageId} review={reviewDraft} refusal={reviewRefusal}
+      {reviewDraft && reviewDraft.mode !== "feedback" ? (
+        <ReviewOptions key={reviewDraft.sourceMessageId} review={reviewDraft} picker={picker} refusal={reviewRefusal}
           recipient={showRoute && !multi ? routes.get(target) : undefined} onReviewChange={onReviewChange} />
       ) : reviewDraft ? <>
         <Button type="button" variant="text" size="xs" onPress={() => onReviewChange?.()}>Switch to regular message</Button>
@@ -199,7 +203,7 @@ export function AgentRoutePreview({
       {limited && warning && showRoute ? (
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-amber-900 [overflow-wrap:anywhere] dark:text-amber-200">
           <span>{warning}</span>
-          {onWait && !nextDraft && !reviewDraft ? <Button type="button" variant="text" size="xs" onPress={onWait}>Stash for later</Button> : null}
+          {onWait && !nextDraft && !guarded ? <Button type="button" variant="text" size="xs" onPress={onWait}>Stash for later</Button> : null}
           <Button type="button" variant="text" size="xs" onPress={() => onManage(limited.handle)}>Change AI</Button>
         </div>
       ) : null}

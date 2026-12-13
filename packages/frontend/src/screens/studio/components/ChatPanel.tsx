@@ -382,6 +382,7 @@ import { AgentRoutePreview, suggestedReviewer } from "./AgentRoutePreview";
 import { useViewerSignIns } from "../../../conversations/aiSignIns";
 import { agentRoutes } from "./agentRoute";
 import { latestHandoff, reviewRequest, selectedReplyHandoff } from "./agentHandoffDraft";
+import { guardedReview } from "../../../conversations/agentReview";
 import { useWorkerQuestionReply, WorkerQuestionReplyContext, WorkerQuestionReplyStrip } from "./WorkerQuestionReply";
 import type { ControllerMessageStash } from "../../../services/runtimeController/messageStashes";
 import {
@@ -2288,7 +2289,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       const review = activeConversation?.reviewDraft;
       if (review && activeConversationId) {
         const recipient = nextValue.match(/^@([a-z0-9_-]+)\s/i)?.[1]?.toLowerCase();
-        if (recipient && !latestInputValueRef.current.toLowerCase().startsWith(`@${recipient} `)) {
+        if (!recipient && !guardedReview(review)) {
+          setReviewDraft(activeConversationId, undefined);
+        } else if (recipient && !latestInputValueRef.current.toLowerCase().startsWith(`@${recipient} `)) {
           const agent = availableAgents.find((candidate) => candidate.handle === recipient);
           if (agent) setReviewDraft(activeConversationId, { ...review, targetAgentId: agent.id });
         }
@@ -2379,7 +2382,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const [goalDetailsCollapseToken, setGoalDetailsCollapseToken] = useState(0);
 
   const reviewInProgress = useCallback(() => {
-    if (!activeConversation?.reviewDraft) return false;
+    if (!guardedReview(activeConversation?.reviewDraft)) return false;
     showStatus("Finish or clear your review draft first.", "info", 3500);
     return true;
   }, [activeConversation?.reviewDraft, showStatus]);
@@ -3336,7 +3339,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // True steering is an exact-job CAS. If older run metadata cannot identify
   // that job unambiguously, fall back to ordinary Send/Queue behavior rather
   // than risk steering a replacement run on the same agent lane.
-  const composerPrimaryActionMode = workerQuestionReply.active || activeConversation?.reviewDraft ? "send" : requireExpectedJobForSteer(
+  const composerPrimaryActionMode = workerQuestionReply.active || guardedReview(activeConversation?.reviewDraft) ? "send" : requireExpectedJobForSteer(
     candidateComposerPrimaryActionMode,
     expectedActiveJobId,
   );
@@ -5415,8 +5418,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [browserHandoff, chatViewPageIds, chooseChatBrowserTab, declineBrowserAutoStart, sharedBrowserChromePages]);
 
   const handleStashDraft = useCallback(async (): Promise<boolean> => {
-    if (activeConversation?.reviewDraft) {
-      showStatus("This draft is saved here. Switch to a regular message to stash it without review settings.", "info", 4500);
+    if (guardedReview(activeConversation?.reviewDraft)) {
+      showStatus("Clear the review settings before stashing this draft.", "info", 4500);
       return false;
     }
     if (!ensureProjectWriteAccess()) {
@@ -7215,7 +7218,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             if (!reviewer) return openAiManager();
             const value = reviewRequest(reviewer.handle, selectedHandoff);
             setReviewDraft(activeConversationId, {
-              mode: "review", sourceMessageId: selectedHandoff.id,
+              mode: "request", sourceMessageId: selectedHandoff.id,
               targetAgentId: availableAgents.find((agent) => agent.handle === reviewer.handle)?.id,
             });
             latestInputValueRef.current = value;
