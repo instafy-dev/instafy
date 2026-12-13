@@ -818,6 +818,54 @@ describe("useRunFailureRetryActions", () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  const review = {
+    sourceMessageId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    targetAgentId: "11111111-2222-4333-8444-555555555555",
+    mode: "review", requireDifferentAi: true,
+  } as const;
+  const feedback = { sourceMessageId: review.sourceMessageId, targetAgentId: review.targetAgentId, mode: "feedback" };
+
+  it.each([
+    [{ agentReview: review }, review],
+    [{ prompt_metadata: { agentReview: review, execution_mode: "plan_only", other: "private" } }, review],
+    [{ promptMetadata: { agentReview: feedback } }, feedback],
+  ] as const)("retries an intact, targeted review or feedback only when requested, preserving its requirements %j", async (metadata, expected) => {
+    const failed = failure("failure-1", MISSING_FINAL_MESSAGE, 2);
+    failed.metadata = { ...failed.metadata, agent: { id: review.targetAgentId, handle: "checker" } };
+    const prompt = { ...PROMPT, content: "@checker Check the accounting fix.", metadata };
+    const submit = vi.fn<Submit>().mockResolvedValue(true);
+    await render({ messages: [prompt], submit });
+    await render({ messages: [prompt, failed], submit });
+    expect(submit).not.toHaveBeenCalled();
+    expect(latest?.canRetryPrompt?.(failed)).toBe(true);
+    await act(async () => latest?.requestRetry(failed));
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      message: prompt.content, targetAgentHandles: ["checker"], editorState: null,
+      metadata: { retryOfMessageId: failed.id, agentReview: expected },
+    }, expect.objectContaining({ automatic: false }));
+  });
+
+  it.each([
+    { agentReview: { ...review, targetAgentId: undefined } },
+    { agentReview: { ...review, targetAgentId: "broken" } },
+    { agentReview: { ...review, requireDifferentAi: "true" } },
+    { agentReview: { ...review, targetAgentId: review.sourceMessageId } },
+    { agentReview: review, prompt_metadata: { agentReview: feedback } },
+    { agentReview: review, prompt_metadata: { attachments: [{ path: "private.png" }] } },
+    { promptMetadata: { agentReview: feedback }, replyContext: { selectedText: "private" } },
+    { agentReview: review, browserPageId: "browser" },
+  ])("blocks invalid, retargeted or mixed review retries instead of dropping requirements %j", async (metadata) => {
+    const failed = failure("failure-1", "AI busy", 2);
+    failed.metadata = { ...failed.metadata, agent: { id: review.targetAgentId, handle: "checker" } };
+    const prompt = { ...PROMPT, content: "@checker Check the accounting fix.", metadata };
+    const submit = vi.fn<Submit>();
+    await render({ messages: [prompt, failed], submit });
+    expect(latest?.canRetryPrompt?.(failed)).toBe(false);
+    expect(latest?.retryInputOf?.(failed)?.draft).toBeUndefined();
+    await act(async () => latest?.requestRetry(failed));
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it("says so instead of sending when the original prompt is gone", async () => {
     const failed = failure("failure-1", MISSING_FINAL_MESSAGE, 2);
     const submit = vi.fn().mockResolvedValue(true);

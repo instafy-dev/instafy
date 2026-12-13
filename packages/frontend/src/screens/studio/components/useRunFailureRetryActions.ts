@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { agentPromptSegment } from "../../../conversations/agentHandoff";
+import { readPromptAgentReview, type AgentReview } from "../../../conversations/agentReview";
 import { extractAtMentionHandles } from "../../../conversations/assistantMentions";
 import { carriedChoiceAnswer, isChoiceAnswer } from "../../../conversations/choiceAnswer";
 import {
@@ -26,7 +27,7 @@ import type { StatusIntent } from "../../../status/StatusProvider";
 import type { RunRecord } from "../../../types";
 import type { ChatMessage } from "../types";
 import { readBrowserHandBackOf } from "./browserHandBack";
-import { extractRunIdFromMetadata } from "./chatAssistantIdentity";
+import { extractAgentIdentityFromMetadata, extractRunIdFromMetadata } from "./chatAssistantIdentity";
 import { readBrowserRequestOf } from "./browserRequest";
 import { isLetOctoContinuePrompt } from "./useBrowserHumanInput";
 import type { ChatSubmitOverride } from "./chatSubmitPlanning";
@@ -239,12 +240,21 @@ export function useRunFailureRetryActions({
     }
     const browserContinuation = !!readBrowserRequestOf(prompt) || !!readBrowserHandBackOf(prompt) ||
       isLetOctoContinuePrompt(prompt);
-    const missing = retryInputRecovery(prompt, browserContinuation);
+    // A review can only repeat as the same single targeted request. A
+    // missing or ambiguous link must never turn it into a plain resend.
+    const review = readPromptAgentReview(prompt.metadata);
+    const failedAgent = extractAgentIdentityFromMetadata(failure.metadata);
+    const retryReview = review?.targetAgentId && !automatic && !shared && !browserContinuation &&
+        (!failedAgent?.id || failedAgent.id === review.targetAgentId) &&
+        !isChoiceAnswer(prompt.metadata) && handle && mentions.length === 1 && mentions[0] === handle &&
+        text.match(/^@([a-z0-9_-]+)(?:\s|$)/i)?.[1]?.toLowerCase() === handle
+      ? review : undefined;
+    const missing = retryInputRecovery(prompt, browserContinuation, !!retryReview);
     const input = missing ? {
       guidance: missing.guidance,
-      draft: missing.restoreText ? text : undefined,
+      draft: missing.restoreText && !review ? text : undefined,
     } : null;
-    return { prompt, text, handle: automatic ? undefined : handle, input };
+    return { prompt, text, handle: automatic ? undefined : handle, input, review: retryReview };
   }, [currentUserId, linkedPrompt, mentionableAgentHandles, messages, resolvePromptAgentTargets, turnEngineOwnerOf]);
   const canRetryPrompt = useCallback((message: ChatMessage) => retryPlan(message)?.input === null, [retryPlan]);
   const retryInputOf = useCallback((message: ChatMessage) => retryPlan(message)?.input ?? null, [retryPlan]);
@@ -258,7 +268,7 @@ export function useRunFailureRetryActions({
   const resend = useCallback(
     async (
       failureMessage: ChatMessage,
-      plan: { prompt: ChatMessage; text: string; handle?: string },
+      plan: { prompt: ChatMessage; text: string; handle?: string; review?: AgentReview },
       { automatic = false }: { automatic?: boolean } = {},
     ) => {
       let queued = false;
@@ -271,6 +281,7 @@ export function useRunFailureRetryActions({
           metadata: {
             ...buildRunFailureRetryMetadata(failureMessage, { automatic }),
             ...carriedChoiceAnswer(promptMessage?.metadata),
+            ...(plan.review ? { agentReview: plan.review } : {}),
           },
         },
         {

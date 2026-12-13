@@ -29,6 +29,8 @@ export type ChatSubmitDispatchPayload = {
    * its staged attachments, focus and the scroll position are left as they are.
    */
   automatic?: boolean;
+  /** Manual review retries can match an unrelated, unsent composer draft. */
+  preserveComposer?: boolean;
 };
 
 type UseChatSubmitDispatchOptions = {
@@ -136,7 +138,7 @@ export function useChatSubmitDispatch({
     async (payload: ChatSubmitDispatchPayload): Promise<boolean> => {
       // The person may be writing their next message or reading further up
       // while an automatic send goes out, so it changes none of that.
-      const touchComposer = payload.automatic !== true;
+      const touchComposer = !payload.automatic && !payload.preserveComposer;
       const shouldRefocus = touchComposer && isChatInputFocused();
       const composerMessage = payload.composerMessage ?? payload.message;
       const carriedImages = touchComposer ? payload.imageFiles : [];

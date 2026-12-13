@@ -129,7 +129,7 @@ export function AgentRoutePreview({
         </div>
       ) : null}
       {reviewDraft ? <>
-        {reviewDraft.mode === "review" ? <span>Read-only review</span> : null}
+        {reviewDraft.mode === "review" ? <span>Review only · No publishing</span> : null}
         {reviewDraft.mode === "review" ? (
           <label className="flex items-center gap-1 py-1">
             <input type="checkbox" checked={!!reviewDraft.requireDifferentAi}

@@ -30,8 +30,9 @@ owner's session. Dispatch checks again when the message is sent. The receipt sho
    For an earlier edit, open the reply menu and choose **Review saved change…**.
    Add another agent under **Your AI** if you have only one. Two agents can use the same
    connection. You can also add a separate account and name its agent.
-2. **Draft review** opens an editable, read-only request with the saved revision and up
-   to twelve confirmed paths. The reviewer gets the original reply only if you
+2. **Draft review** opens an editable request with the saved revision. It lists up to
+   twelve confirmed paths. For larger changes it asks for the whole revision.
+   The reviewer gets the original reply only if you
    add it to the message. Check the draft before sending it to the chat. Instafy hides
    this shortcut for partial saves. Resolve conflicts in the file card first.
 3. **Require a different AI** is optional. The controller checks the actual provider of
@@ -41,6 +42,11 @@ owner's session. Dispatch checks again when the message is sent. The receipt sho
 4. When the review comes back, **Draft with feedback** quotes the visible review for the
    original agent. You can change the recipient and edit the quote. Only sending that
    message starts another turn. **Regular message** removes the review settings.
+
+The controller gives a review a read-only workspace scope and prevents publishing
+its edits. Local tools can still affect files on the machine. A manual retry keeps
+the reviewer and any requirement for a different AI. If the original inputs are
+missing, start from the saved edit and reattach them.
 
 Keep the instructions for a sequence at the start of the message, beginning with a handle.
 In `@north fix, then @east and @west check`, both reviewers need North to succeed.

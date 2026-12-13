@@ -22,3 +22,22 @@ export function readAgentReview(value: unknown): AgentReview | undefined {
     ...(value.mode === "review" && value.requireDifferentAi === true ? { requireDifferentAi: true } : {}),
   };
 }
+
+/** Optimistic sends keep this on the prompt, stored sends nest the same settings. */
+export function readPromptAgentReview(metadata: unknown): AgentReview | undefined {
+  if (!isRecord(metadata)) return;
+  let review: AgentReview | undefined;
+  for (const record of [metadata, metadata.prompt_metadata, metadata.promptMetadata]) {
+    if (!isRecord(record) || record.agentReview === undefined) continue;
+    const raw = record.agentReview;
+    const next = readAgentReview(raw);
+    if (!next || !isRecord(raw) ||
+        (raw.targetAgentId !== undefined && !next.targetAgentId) ||
+        (raw.requireDifferentAi !== undefined && typeof raw.requireDifferentAi !== "boolean") ||
+        (raw.requireDifferentAi === true && next.mode !== "review")) return;
+    if (review && (review.sourceMessageId !== next.sourceMessageId || review.mode !== next.mode ||
+        review.targetAgentId !== next.targetAgentId || review.requireDifferentAi !== next.requireDifferentAi)) return;
+    review = next;
+  }
+  return review;
+}

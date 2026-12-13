@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState, type MutableRefObject } from "react";
 import type { ResolvedPromptAgentSelection } from "../../../conversations/assistantMentions";
 import { agentSteps } from "../../../conversations/agentHandoff";
-import type { AgentReview } from "../../../conversations/agentReview";
+import { readPromptAgentReview, type AgentReview } from "../../../conversations/agentReview";
 import { isChoiceAnswer } from "../../../conversations/choiceAnswer";
 import type {
   ConversationGroupParticipationPreflightInput,
@@ -401,6 +401,16 @@ export function useChatSubmitFlow({
     const allowWhileBusy = options?.allowWhileBusy ?? false;
     const requestedIntent = options?.intent ?? "send";
     const automatic = options?.automatic === true;
+    const reviewRetry = override && !options?.fromComposer ? readPromptAgentReview(override.metadata) : undefined;
+    const review = !override || options?.fromComposer ? reviewDraft : reviewRetry;
+    if ((override?.metadata?.agentReview && !review) || (review && !review.targetAgentId)) {
+      showStatus("Choose the recipient again to keep your review settings.", "info", 4500);
+      return false;
+    }
+    if (review && (personalBrowserActive || sharedBrowserActive)) {
+      showStatus("Switch back to chat to send this request.", "info", 4000);
+      return false;
+    }
     // A programmatic send (an Undo chip, a retry, a site's Ask Octo) carries
     // its own text and no image: the images in the tray are for the person's
     // next message, and go with a send from the composer alone.
@@ -421,7 +431,7 @@ export function useChatSubmitFlow({
     } = buildChatSubmitPlan({
       activeConversationMessages,
       autoTargetBrowserPage: !skillSetupConversation,
-      browserTargetingEnabled: !personalBrowserActive && !automatic,
+      browserTargetingEnabled: !personalBrowserActive && !automatic && !review,
       browserSessionOpen,
       hasHiddenBrowserSession,
       imageAttachmentCount: carriedImages.length,
@@ -439,7 +449,6 @@ export function useChatSubmitFlow({
       return false;
     }
 
-    const review = !override || options?.fromComposer ? reviewDraft : undefined;
     const named = agentSelection.explicitMentionedHandles;
     if (review && !supportsReview) {
       showStatus("Review settings are unavailable. Reload your agents or switch to a regular message.", "info", 4500);
@@ -835,7 +844,7 @@ export function useChatSubmitFlow({
       // else (a programmatic send like the conversational-undo request, whose
       // text never came from the composer).
       clearQueuedComposerDraft: () => {
-        if (!automatic && activeConversationId) {
+        if (!automatic && !reviewRetry && activeConversationId) {
           clearComposerAfterQueue(activeConversationId, messageToSend);
         }
       },
@@ -895,7 +904,7 @@ export function useChatSubmitFlow({
     const { editorState } = preflight;
     const controllerId = activeConversationEntry?.controllerId ?? null;
     // The person may still be typing their next message during an automatic send.
-    if (!automatic) {
+    if (!automatic && !reviewRetry) {
       pendingTypingBroadcastRef.current = null;
       if (localTypingStateRef.current.isTyping) {
         localTypingStateRef.current.isTyping = false;
@@ -943,6 +952,7 @@ export function useChatSubmitFlow({
       runtimeOverride: submitRuntimeOverride,
       expectedLaneIdle: !allowWhileBusy && !participationBypassesBusySerialization,
       automatic,
+      ...(reviewRetry ? { preserveComposer: true } : {}),
     });
     if (!sent) {
       // An attachment upload failed, or the controller refused it because a

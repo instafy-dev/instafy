@@ -2656,13 +2656,14 @@ async fn independent_review_checks_the_actual_backup_and_source_owner() -> anyho
         let source_id: Uuid = sql_one(lane.pool(),
             "select id from conversation_messages where role='assistant' and run_id=$1 limit 1",
             &[&lane.job(source).await?.run_id.unwrap()]).await?;
+        let reviewer_id = lane.agent_of(lane.space().owner, CLAUDE).await?;
         let review = || json!({
             "promptText": format!("@{CLAUDE} Review totals.js"),
             "intent": "feature",
             "metadata": metadata_for(&[CLAUDE], json!({
-                "writeIntent": false, "writeScope": {"mode":"read_only"}, "workspaceMode": "shared_read",
-                "execution_mode": "plan_only",
-                "agentReview": { "mode": "review", "sourceMessageId": source_id, "requireDifferentAi": true }
+                "writeIntent": true, "writeScope": {"mode":"unscoped"}, "workspaceMode": "shared_write",
+                "agentWriteScopes": {(CLAUDE): {"mode":"owned", "ownedPaths":["totals.js"]}},
+                "agentReview": { "mode": "review", "sourceMessageId": source_id, "targetAgentId": reviewer_id, "requireDifferentAi": true }
             }))
         });
         for handle in [CLAUDE, "removed"] {
@@ -2683,7 +2684,9 @@ async fn independent_review_checks_the_actual_backup_and_source_owner() -> anyho
             json!({"backupAis": [{"credentialId": other}]})).await?;
         assert_eq!(status, StatusCode::OK, "{response}");
         for (actor, target_chat) in [(lane.space().member, chat), (owner, lane.chat().await?)] {
-            let (status, response) = lane.send(&lane.token(actor), target_chat, &review()).await?;
+            let mut request = review();
+            request["metadata"]["agentReview"]["targetAgentId"] = json!(lane.agent_of(actor, CLAUDE).await?);
+            let (status, response) = lane.send(&lane.token(actor), target_chat, &request).await?;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
             assert!(response["message"].as_str().unwrap().contains("confirm two different"), "{response}");
         }
@@ -2701,6 +2704,10 @@ async fn independent_review_checks_the_actual_backup_and_source_owner() -> anyho
         assert_eq!(actual.payload["metadata"]["execution_mode"], "plan_only");
         assert_eq!(actual.payload["executionMode"], "shared_read");
         assert_eq!(actual.payload["writeIntent"], false);
+        assert!(!crate::origins::job_allows_workspace_mutation(&actual.payload));
+        let leased = lane.lease_one(lane.desktop, job).await?;
+        assert!(leased["controller_token"].is_null());
+        assert!(leased["workspace_token"].is_string());
         lane.end_job(job).await?;
         Ok(())
     }).await

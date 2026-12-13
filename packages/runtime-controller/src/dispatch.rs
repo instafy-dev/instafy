@@ -4911,6 +4911,9 @@ fn normalize_metadata(
         _ => JsonMap::new(),
     };
 
+    // Review settings travel with the message. Derive the effective
+    // permissions here even when a client replays only the review link.
+    agent_review::normalize(&mut map);
     let execution_mode_raw = map
         .get("execution_mode")
         .and_then(JsonValue::as_str)

@@ -1,7 +1,6 @@
 import type { ChatMessage } from "../types";
 import { extractUnsavedPathsFromMetadata } from "../../../conversations/conversationMessageUtils";
-import { readAgentReview } from "../../../conversations/agentReview";
-import { isRecord } from "../../../utils/isRecord";
+import { readPromptAgentReview } from "../../../conversations/agentReview";
 import { agentSteps } from "../../../conversations/agentHandoff";
 import { extractAgentIdentityFromMetadata, extractRunIdFromMetadata } from "./chatAssistantIdentity";
 import { getMessageType, isHiddenByPresentation } from "./chatMessageMetadata";
@@ -61,9 +60,7 @@ function feedbackRecipient(messages: readonly ChatMessage[], reply: ChatMessage,
   const run = extractRunIdFromMetadata(reply.metadata);
   const prompt = messages.find((row) => row.role === "user" && (!viewer || row.authorId === viewer) &&
     (reply.promptId ? row.promptId === reply.promptId : run && extractRunIdFromMetadata(row.metadata) === run));
-  const meta = prompt?.metadata;
-  const nested = meta?.prompt_metadata ?? meta?.promptMetadata;
-  const review = readAgentReview(meta?.agentReview ?? (isRecord(nested) ? nested.agentReview : undefined));
+  const review = readPromptAgentReview(prompt?.metadata);
   if (review?.mode !== "review") return null;
   const original = messages.find((row) => row.id === review.sourceMessageId);
   return original ? ownReply(original, profiles)?.handle ?? null : null;

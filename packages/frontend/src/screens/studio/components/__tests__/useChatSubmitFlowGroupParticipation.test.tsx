@@ -636,6 +636,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
   ] as const)("checks recipients before submitting %s", async (inputValue, handles, allowed) => {
     const reviewDraft = inputValue.includes("work") ? undefined : {
       mode: "review" as const, requireDifferentAi: true, sourceMessageId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      targetAgentId: "22222222-bbbb-4ccc-8ddd-eeeeeeeeeeee",
     };
     const options = createOptions({
       inputValue, reviewDraft, credentialsReady: true, runtimeReady: true, isAssistantTyping: false, outOfCredits: false,
@@ -654,6 +655,30 @@ describe("useChatSubmitFlow group participation ordering", () => {
       expect(options.performSubmit).not.toHaveBeenCalled();
       expect(options.clearComposerIfUnchanged).not.toHaveBeenCalled();
     }
+  });
+
+  it("retains a manual review retry’s guard without touching a different draft or its images", async () => {
+    const review = { mode: "review" as const, sourceMessageId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      targetAgentId: "22222222-bbbb-4ccc-8ddd-eeeeeeeeeeee", requireDifferentAi: true };
+    const options = createOptions({
+      inputValue: "@north unrelated", reviewDraft: { ...review, mode: "feedback" },
+      imageFiles: [new File(["private"], "draft.png")],
+      credentialsReady: true, runtimeReady: true, isAssistantTyping: false, outOfCredits: false,
+      resolvePromptAgentTargets: () => ({ ...OCTO_SELECTION, explicitMentionedHandles: ["sky"],
+        mentionedHandles: ["sky"], targetHandles: ["sky"] }),
+      resolveGroupParticipationBeforeSubmit: vi.fn(async ({ metadata }) => ({ mode: "dispatch" as const, metadata })),
+    });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    const retry = { message: "@sky review", editorState: null, metadata: { agentReview: review } };
+    await act(async () => { expect(await resultRef.current!.submitMessage(retry)).toBe(true); });
+    expect(vi.mocked(options.performSubmit).mock.calls[0][0]).toMatchObject({
+      preserveComposer: true, imageFiles: [], metadata: { agentReview: review, execution_mode: "plan_only",
+        writeIntent: false, writeScope: { mode: "read_only" }, workspaceMode: "shared_read" },
+    });
+    await act(async () => { expect(await resultRef.current!.submitMessage({ ...retry,
+      metadata: { agentReview: { ...review, targetAgentId: undefined } } })).toBe(false); });
+    expect(options.performSubmit).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a browser task unsent when no live page is available", async () => {

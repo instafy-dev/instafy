@@ -1034,9 +1034,10 @@ function hasMessageTarget(record: Record<string, unknown>): boolean {
 export function retryInputRecovery(
   prompt: Pick<ChatMessage, "content" | "metadata">,
   browserContinuation = false,
+  preservingReview = false,
 ): { guidance: string; restoreText: boolean } | null {
   const records = promptMetadataRecords(prompt.metadata);
-  if (records.some((record) => record.agentReview != null)) {
+  if (!preservingReview && records.some((record) => record.agentReview !== undefined)) {
     return { guidance: "Choose the review again to keep its original requirements.", restoreText: false };
   }
   if (records.some(hasMessageTarget)) {

@@ -723,6 +723,12 @@ describe("resolveRunFailureAutoRetryDelayMs", () => {
       { prompt_metadata: { attachments: [{ path: ".instafy/uploads/shot.png", mimeType: "image/png" }] } },
       { replyContext: { messageId: "a-0", selectedText: "the red banner" } },
       { agentReview: { sourceMessageId: "m", mode: "feedback" } },
+      { agentReview: null },
+      { promptMetadata: { agentReview: {
+        sourceMessageId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        targetAgentId: "11111111-2222-4333-8444-555555555555",
+        mode: "review", requireDifferentAi: true,
+      } } },
       { prompt_metadata: { agentReview: { sourceMessageId: "m", mode: "review", requireDifferentAi: true } } },
     ]) {
       expect(

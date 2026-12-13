@@ -3,6 +3,40 @@
 //! change between turns. Never trust a client-supplied account or provider.
 use super::*;
 
+/// One reviewer, one read-only scope. Per-agent scopes otherwise take
+/// precedence over writeScope. A feedback request is an ordinary edit.
+pub(super) fn normalize(map: &mut JsonMap<String, JsonValue>) {
+    if map
+        .get("agentReview")
+        .and_then(|r| r.get("mode"))
+        .and_then(JsonValue::as_str)
+        != Some("review")
+    {
+        return;
+    }
+    for key in [
+        "agentWriteScopes",
+        "agent_write_scopes",
+        "writeScopes",
+        "write_scopes",
+        "write_scope",
+        "write_intent",
+        "workspace_mode",
+    ] {
+        map.remove(key);
+    }
+    if let Some(selection) = map
+        .get_mut("agentSelection")
+        .and_then(JsonValue::as_object_mut)
+    {
+        selection.remove("writeScopes");
+        selection.remove("write_scopes");
+    }
+    map.insert("execution_mode".into(), json!(EXECUTION_MODE_PLAN_ONLY));
+    map.insert("workspaceMode".into(), json!(WORKSPACE_MODE_SHARED_READ));
+    map.insert("writeScope".into(), json!({"mode": "read_only"}));
+}
+
 fn refused(message: &str) -> (StatusCode, Json<ApiError>) {
     (
         StatusCode::BAD_REQUEST,
@@ -35,6 +69,15 @@ pub(super) async fn check(
     let Some(review) = metadata.get("agentReview") else {
         return Ok(());
     };
+    if !matches!(
+        review.get("mode").and_then(JsonValue::as_str),
+        Some("review" | "feedback")
+    ) || review
+        .get("requireDifferentAi")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err(refused("Choose the review settings again."));
+    }
     // A missing custom handle normally resolves to the default AI. An
     // explicit handoff must never go to that fallback or to a new profile
     // reusing the handle of a deleted or renamed agent.
@@ -45,9 +88,7 @@ pub(super) async fn check(
     let [target] = targets else {
         return Err(refused("Choose one agent to review this change."));
     };
-    if target.agent_id.is_none()
-        || (review.get("targetAgentId").is_some() && intended != target.agent_id)
-    {
+    if intended.is_none() || intended != target.agent_id {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(ApiError::with_details(

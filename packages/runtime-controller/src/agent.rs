@@ -2163,6 +2163,22 @@ fn job_requires_internal_workspace_token(job: &AgentJob, runtime_id: Option<&Uui
         return true;
     }
 
+    // Claude Code verifies the internal token even in plan mode, and never
+    // receives a model-facing token. Its computer and login are chosen at
+    // lease, not dispatch. Only that computer may receive this credential.
+    // Origin mutations still require job_allows_workspace_mutation.
+    if job.engine.as_deref() == Some(crate::claude_code_lane::ENGINE) {
+        return job.status == "leased"
+            && job.claude_code_login_id.is_some()
+            && runtime_id.is_some()
+            && runtime_id == job.leased_by_runtime_id.as_ref()
+            && job
+                .payload
+                .pointer("/metadata/execution_mode")
+                .and_then(JsonValue::as_str)
+                == Some("plan_only");
+    }
+
     // A current runtime treats `job.token.workspace-separated` as a strict
     // protocol promise: the controller token can never double as the internal
     // workspace token. Shared Browser turns may carry a read-only workspace
@@ -9402,6 +9418,44 @@ mod tests {
             read_only_jobs[0].workspace_token.is_none(),
             "explicit read-only scope must not receive a workspace credential"
         );
+
+        let claude_plan = || {
+            let mut job = build_job();
+            job.engine = Some(crate::claude_code_lane::ENGINE.to_string());
+            job.claude_code_login_id = Some(Uuid::new_v4());
+            job.target_runtime_id = None;
+            job.payload["writeIntent"] = json!(false);
+            job.payload["executionMode"] = json!("shared_read");
+            job.payload["metadata"] = json!({
+                "execution_mode": "plan_only",
+                "writeScope": { "mode": "read_only" },
+            });
+            job
+        };
+        let mut claude_plans = [claude_plan(), claude_plan(), claude_plan()];
+        claude_plans[1].leased_by_runtime_id = Some(Uuid::new_v4());
+        claude_plans[2].claude_code_login_id = None;
+        attach_controller_tokens(
+            &config,
+            Some(&runtime_id),
+            Some(&runtime_lease_id),
+            Some(runtime_generation),
+            true,
+            &mut claude_plans,
+        );
+        assert!(claude_plans
+            .iter()
+            .all(|job| job.controller_token.is_none()));
+        assert!(claude_plans[0].workspace_token.is_some());
+        assert_eq!(
+            claude_plans[0].workspace_token_scopes,
+            current.workspace_token_scopes
+        );
+        assert!(!crate::origins::job_allows_workspace_mutation(
+            &claude_plans[0].payload
+        ));
+        assert!(claude_plans[1].workspace_token.is_none());
+        assert!(claude_plans[2].workspace_token.is_none());
 
         let mut shared_browser_job = build_job();
         shared_browser_job.payload["writeIntent"] = json!(false);
