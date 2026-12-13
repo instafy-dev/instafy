@@ -425,7 +425,7 @@ import { useConversationMessageMetadata } from "../../../conversations/Conversat
 import { ConversationPreviewContext, type ConversationPreviewOpener } from "../../../workspace/ConversationPreviewContext";
 import { browserViewTabDetails } from "../../../workspace/browserViewTab";
 import { ComposerArtifactPicker } from "./ComposerArtifactPicker";
-import { conversationArtifacts } from "./composerArtifact";
+import { conversationArtifacts, workspaceArtifactMetadata } from "./composerArtifact";
 import type { FileArtifactDetails } from "./FilesPanel";
 import { chooseConversationArtifact, conversationSurfaceScope, closeConversationBrowser, closeConversationFile, closeConversationPreview, conversationFileLabel, conversationResourceId, openConversationFile, openConversationPreview, selectConversationView, visibleSitePreviewId } from "../../../workspace/conversationSurfaces";
 import { SitePreviewPanel } from "./SitePreviewPanel";
@@ -3325,14 +3325,15 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // on a phone. An idle split browser keeps its existing opt-in behavior.
   const artifacts = useMemo(() => conversationArtifacts(
     surfaces,
-    browserSessionOpen ? { label: browserActivePageTitle || "Browser", active: browserComposerShown } : null,
+    browserSessionOpen && !sentPageStaged ? { label: browserActivePageTitle || "Browser", active: browserComposerShown } : null,
     fileDetails?.scope === surfaceScope ? fileDetails.details : null,
-  ), [surfaces, browserSessionOpen, browserActivePageTitle, browserComposerShown, fileDetails, surfaceScope]);
+  ), [surfaces, browserSessionOpen, sentPageStaged, browserActivePageTitle, browserComposerShown, fileDetails, surfaceScope]);
   const showArtifactPicker = Boolean(surfaceScope && artifacts.choices.length && !normalizedJobThread &&
-    !skillSetupConversation && !sentPageStaged && !pendingBrowserLaunchMode && !projectWriteDisabled &&
+    !skillSetupConversation && !pendingBrowserLaunchMode && !projectWriteDisabled &&
     !editingQueuedItem && !restoredMessageStash && !workerQuestionReply.active && !activeConversation?.reviewDraft &&
     !inputValue.trimStart().startsWith("/"));
   const composerArtifact = showArtifactPicker && surfaces.artifactId !== undefined ? artifacts.target : null;
+  const composerAwareness = showArtifactPicker ? artifacts.awareness : null;
   const browserComposerActive = composerArtifact ? composerArtifact.kind === "browser" : browserComposerShown;
   const chooseArtifact = useCallback((id: string | null) => {
     updateSurfaces(surfaceScope, state => chooseConversationArtifact(state, id));
@@ -3374,7 +3375,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // than risk steering a replacement run on the same agent lane.
   // Steering only delivers text to the running job. An attached resource
   // needs a separate turn so its identity travels with the message.
-  const composerPrimaryActionMode = workerQuestionReply.active || activeConversation?.reviewDraft || composerArtifact
+  const composerPrimaryActionMode = workerQuestionReply.active || activeConversation?.reviewDraft ||
+    composerArtifact?.kind === "browser" || composerAwareness
     ? "send" : requireExpectedJobForSteer(candidateComposerPrimaryActionMode, expectedActiveJobId);
   composerPrimaryActionRef.current = {
     mode: composerPrimaryActionMode,
@@ -4931,6 +4933,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
   const { submissionPending, submitMessage } = useChatSubmitFlow({
     composerArtifact,
+    composerAwareness,
     composerBrowserTransport: composerArtifact?.kind === "browser" ? browserTransport : null,
     reviewDraft: activeConversation?.reviewDraft,
     supportsReview,
@@ -5487,17 +5490,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       : null;
     const pendingReplyContext = pendingReplyContextRef.current;
     const reply = shouldAttachPendingReplyContext(pendingReplyContext, text) ? { replyContext: pendingReplyContext } : null;
-    const workspaceTarget = composerArtifact && composerArtifact.kind !== "browser" && composerArtifact.kind !== "none"
-      ? composerArtifact : null;
+    const workspaceMetadata = workspaceArtifactMetadata(composerArtifact, composerAwareness);
     const metadata = restoredEnvelope ? restoredEnvelope.metadata
-      : workspaceTarget ? { ...reply, artifactContext: workspaceTarget } : reply;
+      : workspaceMetadata ? { ...reply, ...workspaceMetadata } : reply;
     const targetAgentHandles = restoredEnvelope?.targetAgentHandles ??
       resolvePromptAgentTargets(text, {
         useSticky: true,
         updateSticky: false,
       }).targetHandles;
     const browserPageTarget = restoredEnvelope ? restoredEnvelope.browserPageTarget
-      : preferredBrowserPage && !workspaceTarget && composerArtifact?.kind !== "none"
+      : preferredBrowserPage && !workspaceMetadata && composerArtifact?.kind !== "none"
         ? toBrowserSessionPageTarget(preferredBrowserPage) : null;
     const browserLaunchMode = restoredEnvelope ? restoredEnvelope.browserLaunchMode : pendingBrowserLaunchMode;
     const runtimeOverride = restoredEnvelope ? restoredEnvelope.runtimeOverride :
@@ -5548,6 +5550,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     activeConversation?.reviewDraft,
     browserComposerActive,
     composerArtifact,
+    composerAwareness,
     browserTransport,
     clearInputEditor,
     createServerMessageStash,
@@ -7328,7 +7331,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           />
         </>}
         artifactControl={showArtifactPicker
-          ? <ComposerArtifactPicker key={surfaceScope} choices={artifacts.choices} selected={artifacts.selected} onChoose={chooseArtifact} />
+          ? <ComposerArtifactPicker key={surfaceScope} choices={artifacts.choices} selected={artifacts.selected}
+              awareness={composerAwareness} onChoose={chooseArtifact} />
           : null}
         viewNavigation={hasComposerViewNavigation ? conversationWorkspace ? <ConversationWorkspaceViews placement="composer" /> : <ConversationSurfaceTabs
           presentation="composer" chatPanelId={chatPanelId} resources={resourceTabs}

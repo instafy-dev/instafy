@@ -18,9 +18,10 @@ export type ConversationSitePreviewView = {
 export type ConversationSurfaces = {
   activeId: string;
   resourceId: string;
-  /** A conversation-local composer choice. null explicitly detaches it.
-   * Restoring a tab layout never silently attaches its contents to a new draft. */
+  /** null pauses context. Only an explicit pause survives reloading the views. */
   artifactId?: string | null;
+  artifactPicked?: boolean;
+  recentViews?: string[];
   split: boolean;
   ratio: number;
   files: ConversationFileView[];
@@ -29,6 +30,7 @@ export type ConversationSurfaces = {
 export const DEFAULT_CONVERSATION_SURFACES: ConversationSurfaces = {
   activeId: "chat", resourceId: "browser", split: true, ratio: 0.55, files: [], previews: [],
 };
+const MAX_FILES = 30;
 const MAX_SITE_PREVIEWS = 10;
 const MAX_SITE_PREVIEW_TITLE = 120;
 // Controller preview ids (uuids). Anything shaped like an address or a host is refused.
@@ -48,7 +50,7 @@ export function readConversationSurfaces(scope: string): ConversationSurfaces {
     if (!value || !Array.isArray(value.files)) return DEFAULT_CONVERSATION_SURFACES;
     const files: ConversationFileView[] = value.files.filter((file: ConversationFileView) =>
       file && typeof file.path === "string" && file.path.length > 0 && file.id === `file:${file.path}`,
-    ).slice(0, 30).map((file: ConversationFileView) => ({
+    ).slice(0, MAX_FILES).map((file: ConversationFileView) => ({
       id: file.id, path: file.path,
       ...(typeof file.line === "number" && Number.isFinite(file.line) ? { line: Math.max(1, Math.floor(file.line)) } : {}),
       ...(file.markdownView === "preview" || file.markdownView === "edit" ? { markdownView: file.markdownView } : {}),
@@ -61,9 +63,11 @@ export function readConversationSurfaces(scope: string): ConversationSurfaces {
       id: preview.id, previewId: preview.previewId, title: sitePreviewTitle(preview.title),
     }));
     const valid = (id: string) => id === "browser" || files.some(file => file.id === id) || previews.some(preview => preview.id === id);
+    const resourceId = valid(value.resourceId) ? value.resourceId : "browser";
     return {
       activeId: value.activeId === "chat" || valid(value.activeId) ? value.activeId : "chat",
-      resourceId: valid(value.resourceId) ? value.resourceId : "browser",
+      resourceId,
+      artifactId: value.artifactId === null ? null : resourceId === "browser" ? undefined : resourceId,
       split: value.split !== false,
       ratio: typeof value.ratio === "number" && Number.isFinite(value.ratio) ? Math.min(0.7, Math.max(0.35, value.ratio)) : 0.55,
       files,
@@ -91,27 +95,38 @@ export function useConversationSurfacesOwner() {
     const next = change(current);
     if (next === current) return;
     states.current.set(scope, next);
-    try { sessionStorage.setItem(storageKey(scope), JSON.stringify({ ...next, artifactId: undefined })); } catch { /* session-only fallback */ }
+    // Restore the workspace layout, never a browser opt-in or browsing history.
+    const layout = { ...next, artifactId: next.artifactId === null ? null : undefined,
+      artifactPicked: undefined, recentViews: undefined };
+    try { sessionStorage.setItem(storageKey(scope), JSON.stringify(layout)); } catch { /* session-only fallback */ }
     setRevision(value => value + 1);
   }, [read]);
   return useMemo(() => ({ read, update, revision }), [read, update, revision]);
+}
+
+function rememberView(state: ConversationSurfaces, id: string) {
+  return [id, ...(state.recentViews ?? []).filter(previous => previous !== id)].slice(0, MAX_FILES + MAX_SITE_PREVIEWS + 1);
 }
 
 export function selectConversationView(state: ConversationSurfaces, id: string): ConversationSurfaces {
   if (id === "chat") return state.activeId === id ? state : { ...state, activeId: id };
   // Merely revealing a browser (including an automatic approval prompt)
   // must not opt a split-view chat into browser control.
-  const artifactId = id === "browser" ? undefined : id;
-  if (state.activeId === id && state.artifactId === artifactId) return state;
-  return { ...state, activeId: id, resourceId: id, artifactId };
+  const artifactId = id === "browser" ? (state.artifactId === null ? null : undefined) : id;
+  if (state.activeId === id && state.artifactId === artifactId && !state.artifactPicked) return state;
+  return { ...state, activeId: id, resourceId: id, artifactId, artifactPicked: false, recentViews: rememberView(state, id) };
 }
 
 /** Choose a target without covering the transcript on a small screen. */
 export function chooseConversationArtifact(state: ConversationSurfaces, id: string | null): ConversationSurfaces {
-  if (id === null) return { ...state, artifactId: null };
+  if (id === null || id === "auto") {
+    const artifactId = id === null ? null : state.resourceId === "browser" ? undefined : state.resourceId;
+    return { ...state, artifactId, artifactPicked: false };
+  }
   if (id !== "browser" && !state.files.some(file => file.id === id) &&
       !state.previews.some(preview => preview.id === id)) return state;
-  return { ...state, activeId: state.activeId === "chat" ? "chat" : id, resourceId: id, artifactId: id };
+  return { ...state, activeId: state.activeId === "chat" ? "chat" : id, resourceId: id,
+    artifactId: id, artifactPicked: true, recentViews: rememberView(state, id) };
 }
 
 /** A browser prompt shows in Chat and in Browser: either stays in front, anything else gives way to Chat. */
@@ -124,7 +139,7 @@ export function openConversationFile(state: ConversationSurfaces, file: Conversa
     ...selectConversationView(state, file.id),
     files: state.files.some(item => item.id === file.id)
       ? state.files.map(item => item.id === file.id ? file : item)
-      : [...state.files, file].slice(-30),
+      : [...state.files, file].slice(-MAX_FILES),
   };
 }
 
@@ -138,7 +153,7 @@ export function closeConversationFile(state: ConversationSurfaces, id: string, h
     ...state, files,
     activeId: state.activeId === id ? nextId : state.activeId,
     resourceId: state.resourceId === id ? nextId : state.resourceId,
-    artifactId: state.artifactId === id ? null : state.artifactId,
+    artifactId: state.artifactId === id ? undefined : state.artifactId,
   };
 }
 
@@ -165,7 +180,7 @@ export function closeConversationPreview(state: ConversationSurfaces, id: string
     ...state, previews,
     activeId: state.activeId === id ? nextId : state.activeId,
     resourceId: state.resourceId === id ? nextId : state.resourceId,
-    artifactId: state.artifactId === id ? null : state.artifactId,
+    artifactId: state.artifactId === id ? undefined : state.artifactId,
   };
 }
 
