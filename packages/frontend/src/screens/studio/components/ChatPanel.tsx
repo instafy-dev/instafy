@@ -381,7 +381,7 @@ import { ChatComposerSurface } from "./ChatComposerSurface";
 import { AgentRoutePreview, suggestedReviewer } from "./AgentRoutePreview";
 import { useViewerSignIns } from "../../../conversations/aiSignIns";
 import { agentRoutes } from "./agentRoute";
-import { latestHandoff, reviewRequest } from "./agentHandoffDraft";
+import { latestHandoff, reviewRequest, selectedReplyHandoff } from "./agentHandoffDraft";
 import { useWorkerQuestionReply, WorkerQuestionReplyContext, WorkerQuestionReplyStrip } from "./WorkerQuestionReply";
 import type { ControllerMessageStash } from "../../../services/runtimeController/messageStashes";
 import {
@@ -4304,7 +4304,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     : latestHandoff(recentMessages, availableAgentById, currentUserId, sourceId),
   [recentMessages, availableAgentById, currentUserId, activeConversation?.threadKind, sourceId]);
   const selectedHandoff = useMemo(() => selectedMessage && activeConversation?.threadKind !== "agent"
-    ? latestHandoff(recentMessages, availableAgentById, currentUserId, selectedMessage.id) : null,
+    ? selectedReplyHandoff(selectedMessage, recentMessages, availableAgentById, currentUserId) : null,
   [selectedMessage, recentMessages, availableAgentById, currentUserId, activeConversation?.threadKind]);
   // Re-read the controller's owner-only hint after a failure or a reset. No
   // polling or per-keystroke requests, and no account data in a sent message.

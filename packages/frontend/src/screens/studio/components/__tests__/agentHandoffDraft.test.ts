@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { agentSteps } from "../../../../conversations/agentHandoff";
 import { extractAtMentionHandles } from "../../../../conversations/assistantMentions";
 import type { ChatMessage } from "../../types";
-import { latestHandoff, reviewRequest, splitAgentDraft } from "../agentHandoffDraft";
+import { latestHandoff, reviewRequest, selectedReplyHandoff, splitAgentDraft } from "../agentHandoffDraft";
 
 const allowed = ["build", "review"];
 const own = new Map([["a", { handle: "build" }]]);
@@ -18,6 +18,17 @@ const files: ChatMessage = {
 };
 
 describe("editable handoffs", () => {
+  it("uses the selected collapsed turn’s own reply and never a newer note or another chat", () => {
+    const reply = { ...message, metadata: { ...message.metadata, jobId: "j" } };
+    const selected = { ...message, id: "agent-job-thread:j", messageType: "agent_job_thread",
+      metadata: { jobId: "j", threadMessages: [reply] } };
+    const history: ChatMessage[] = [files, reply, { ...message, id: "later", role: "user", content: "One more thing" }];
+    expect(selectedReplyHandoff(selected, history, own)).toMatchObject({ id: reply.id, revision: files.commitRange!.head });
+    expect(selectedReplyHandoff(selected, [files], own)).toBeNull();
+    expect(selectedReplyHandoff({ ...selected, metadata: { ...selected.metadata, threadLocalId: "elsewhere" } }, history, own)).toBeNull();
+    expect(selectedReplyHandoff({ ...selected, metadata: { ...selected.metadata, jobId: "other" } }, history, own)).toBeNull();
+  });
+
   it("keeps all three instructions in a split and never includes the linking word", () => {
     const draft = "@build inspect totals.js, then @review verify the file, then @build summarize.";
     expect(splitAgentDraft(draft, agentSteps(draft, allowed))).toEqual({

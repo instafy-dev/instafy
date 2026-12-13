@@ -4,6 +4,8 @@ import { readPromptAgentReview } from "../../../conversations/agentReview";
 import { agentSteps } from "../../../conversations/agentHandoff";
 import { extractAgentIdentityFromMetadata, extractRunIdFromMetadata } from "./chatAssistantIdentity";
 import { getMessageType, isHiddenByPresentation } from "./chatMessageMetadata";
+import { extractAgentJobId } from "./chatMessagePresentation";
+import { threadMessagesOf } from "./chatLaterChanges";
 
 export function splitAgentDraft(input: string, steps: ReturnType<typeof agentSteps>) {
   const groups = steps.filter((step) => step.startsGroup);
@@ -97,6 +99,21 @@ export function latestHandoff(messages: readonly ChatMessage[], ownIds: Profiles
 }
 
 export type AgentHandoff = NonNullable<ReturnType<typeof latestHandoff>>;
+
+// The message menu is often attached to a synthetic row representing the
+// entire job. Resolve only its newest job's visible reply, and only if the
+// underlying message belongs to this conversation's own history.
+export function selectedReplyHandoff(
+  selected: ChatMessage, messages: readonly ChatMessage[], profiles: Profiles, viewer?: string | null,
+) {
+  if (getMessageType(selected) !== "agent_job_thread") return latestHandoff(messages, profiles, viewer, selected.id);
+  const jobId = extractAgentJobId(selected);
+  if (!jobId || selected.metadata?.threadLocalId || selected.metadata?.linkedThreadId) return null;
+  const turn = threadMessagesOf(selected).filter((row) => extractAgentJobId(row) === jobId);
+  const reply = latestHandoff(turn, profiles, viewer);
+  return reply && messages.some((row) => row.id === reply.id && extractAgentJobId(row) === jobId)
+    ? latestHandoff(messages, profiles, viewer, reply.id) : null;
+}
 
 export function reviewRequest(handle: string, handoff: AgentHandoff) {
   if (handoff.feedbackTo) {
