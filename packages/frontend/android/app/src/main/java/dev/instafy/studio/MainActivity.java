@@ -28,6 +28,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(InstafyAudioPlaybackBridgePlugin.class);
         registerPlugin(InstafyVoiceInputBridgePlugin.class);
         registerPlugin(InstafyCameraExtensionPlugin.class);
+        registerPlugin(InstafyARPlugin.class);
         registerPlugin(InstafyLanDiscoveryBridgePlugin.class);
         registerPlugin(InstafySpeechHttpBridgePlugin.class);
         useNightStartupStatusBar();

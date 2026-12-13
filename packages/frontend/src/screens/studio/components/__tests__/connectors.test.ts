@@ -30,7 +30,7 @@ describe("CONNECTORS", () => {
     // developer entry follows. The first-run chip row is the first offer in an
     // empty chat, and leading it with a repo import says "this is for
     // programmers" before any copy can say otherwise.
-    expect(ids(CONNECTORS)).toEqual(["slack", "notion", "github", "discord", "freefinance", "other"]);
+    expect(ids(CONNECTORS)).toEqual(["slack", "notion", "github", "discord", "freefinance", "instafy-ar", "other"]);
     const last = CONNECTORS[CONNECTORS.length - 1]!;
     expect(last.kind).toBe("other");
     expect(last.name).toBe("Import custom skill");
@@ -76,13 +76,25 @@ describe("CONNECTORS", () => {
       if (entry.kind !== "skill") {
         continue;
       }
-      expect(entry.secretNames.length).toBeGreaterThan(0);
+      if (entry.id === "instafy-ar") {
+        expect(entry.secretNames).toEqual([]);
+      } else {
+        expect(entry.secretNames.length).toBeGreaterThan(0);
+      }
       for (const name of entry.secretNames) {
         expect(name).toMatch(/^[A-Z][A-Z0-9_]*$/);
         expect(seen.has(name), `${name} is declared twice`).toBe(false);
         seen.add(name);
       }
     }
+  });
+
+  it("connects the AR skill to the current space without requesting secrets", () => {
+    const source = "https://github.com/instafy-dev/ar-skill-pack/tree/main/skills/instafy-ar";
+    const ar = findConnectorForSkillImport(source)!;
+    expect(ar.id).toBe("instafy-ar");
+    expect(filterConnectors("augmented reality")).toContain(ar);
+    expect(buildConnectorImportMessage(ar)).toBe(`/skills import ${source} --name instafy-ar --start`);
   });
 
   it("resolves identity only when the secret name and the skill slug agree", () => {
@@ -112,6 +124,7 @@ describe("CONNECTORS", () => {
       ["docs", "Docs and notes"],
       ["code", "Code"],
       ["finance", "Finance and bookkeeping"],
+      ["design", "3D models"],
       ["email", "Email and calendar"],
       ["files", "Files"],
     ]);
@@ -131,7 +144,7 @@ describe("CONNECTORS", () => {
     ]);
   });
 
-  it("marks the unpublished packs soon and Notion, GitHub and FreeFinance available today", () => {
+  it("marks the unpublished packs soon and published connectors available today", () => {
     // Flip an entry to "available" once its pack lands in instafy-dev/skills;
     // until then it is listed in the sheet alone, greyed with a "Soon" Badge,
     // and never a chip on the card.
@@ -143,6 +156,7 @@ describe("CONNECTORS", () => {
       notion: "available",
       discord: "soon",
       freefinance: "available",
+      "instafy-ar": "available",
       github: "available",
     });
     for (const entry of CONNECTORS) {
@@ -150,6 +164,7 @@ describe("CONNECTORS", () => {
         entry.kind === "other" ||
           entry.id === "notion" ||
           entry.id === "github" ||
+          entry.id === "instafy-ar" ||
           entry.id === "freefinance",
       );
     }
@@ -258,7 +273,11 @@ describe("CONNECTORS", () => {
       expect(entry.source.split("/").pop()).toBe(entry.skillName);
       expect(entry.sourceLabel.trim().length).toBeGreaterThan(0);
       expect(entry.name.trim().length).toBeGreaterThan(0);
-      expect(entry.secretNames.length).toBeGreaterThan(0);
+      if (entry.id === "instafy-ar") {
+        expect(entry.secretNames).toEqual([]);
+      } else {
+        expect(entry.secretNames.length).toBeGreaterThan(0);
+      }
     }
   });
 

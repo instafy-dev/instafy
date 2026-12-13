@@ -1,5 +1,5 @@
 import { DARK_DIVIDER_BORDER_CLASS, DARK_DIVIDER_CLASS, DARK_PANEL_BG_CLASS, DARK_PANEL_BORDER_CLASS, DARK_RAIL_HOVER_CLASS } from "../../../theme/darkSurfaces";
-import { ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX, type SetStateAction } from "react";
+import { lazy, Suspense, ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
 import { MenuTrigger } from "react-aria-components";
 import { StudioMenu, StudioMenuItem } from "../../../components/aria/StudioMenu";
@@ -13,6 +13,10 @@ import { Card } from "../../../components/Card";
 import { InlineNotice } from "../../../components/InlineNotice";
 import { LIST_ROW_SURFACE_BASE, LIST_ROW_FOCUS_RING, listRowSurfaceToneClassName } from "../../../components/listRowStyles";
 import type { MobilePageHeader } from "./MobileStudioNavigationHeader";
+import { StudioDialogHeader } from "../../../components/aria/StudioDialogLayout";
+import { StudioDialogModal } from "../../../components/aria/StudioModal";
+import { modelFormat, type ModelFormat } from "../../../ar/modelFile";
+import { saveARCopy } from "./arWorkspaceSave";
 import { FilesExplorerToolbar } from "./FilesExplorerToolbar";
 import { ContentHeader } from "../../../components/ContentHeader";
 import { MarkdownPreview } from "../../../components/MarkdownPreview";
@@ -35,6 +39,7 @@ import { useTouchLikeInput } from "../../../hooks/useTouchLikeInput";
 import { useStudioDesktopLayout } from "../useStudioDesktopLayout";
 import {
   CloudUpload,
+  CubeScan,
   Collapse,
   Code,
   EditPencil,
@@ -177,6 +182,8 @@ const EMPTY_DIRECTORY_PLACEHOLDER = ".instafy.keep";
 const SAVE_SHORTCUT_LABEL =
   typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform ?? "") ? "⌘S" : "Ctrl+S";
 const INSTAFY_ROOT_ENTRY_NAMES = new Set([".agents", ".instafy", "AGENTS.md", "AGENTS.py", "INSTAFY.md"]);
+
+const ARWorkspace = lazy(() => import("../../../ar/ARWorkspace"));
 
 function normalizePath(path: string): string {
   if (!path) {
@@ -358,6 +365,7 @@ function isImageEntry(entry: ControllerWorkspaceEntry): boolean {
 }
 
 function isLikelyTextEntry(entry: ControllerWorkspaceEntry): boolean {
+  if (modelFormat(entry.path)) return false;
   if (entry.kind !== "file") {
     return false;
   }
@@ -1725,6 +1733,19 @@ export function FilesPanel({
     });
   }, [openExplorerMenu, resolveCreateEntryParentPath]);
 
+  const arScope = JSON.stringify([activeProjectId, workspaceOwnerKey, filesVersioning.originId]);
+  const [arDialog, setArDialog] = useState<{ scope: string; directory: string } | null>(null);
+  const arSave = useCallback((directory: string) => {
+    if (!activeProjectId || !writeReady || projectWriteDisabled) return undefined;
+    return async (format: ModelFormat | "json", bytes: Uint8Array) => {
+      const path = await saveARCopy({
+        projectId: activeProjectId, runtimeId: effectiveRuntimeId ?? null, versioning: filesVersioning, directory,
+      }, format, bytes);
+      if (activeProjectIdRef.current === activeProjectId) void loadDirectory(directory, { force: true });
+      return path;
+    };
+  }, [activeProjectId, effectiveRuntimeId, filesVersioning, loadDirectory, projectWriteDisabled, writeReady]);
+
   const explorerToolbar = (
     <FilesExplorerToolbar
       headerPortalTarget={explorerHeaderPortalTarget}
@@ -1947,6 +1968,23 @@ export function FilesPanel({
         ) : null}
       </div>
 
+      {arDialog?.scope === arScope && (
+        <StudioDialogModal
+          isOpen
+          isDismissable
+          onOpenChange={open => { if (!open) setArDialog(null); }}
+          className="h-[100dvh] min-h-0 overflow-hidden"
+          modalClassName="min-h-0 max-h-full w-full max-w-2xl overflow-y-auto overscroll-contain"
+          dialogAriaLabel="3D & AR"
+        >
+          <StudioDialogHeader title="3D & AR" description={arDialog.directory || "Space files"}
+            onClose={() => setArDialog(null)} />
+          <Suspense fallback={<LoadingStatus>Loading 3D tools…</LoadingStatus>}>
+            <ARWorkspace key={arScope} saveCopy={arSave(arDialog.directory)} />
+          </Suspense>
+        </StudioDialogModal>
+      )}
+
       {explorerMenu ? (
           <div
             ref={explorerMenuRef}
@@ -1990,6 +2028,21 @@ export function FilesPanel({
                 >
                   <FolderPlus className="h-4 w-4" aria-hidden="true" />
                   New folder
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  radius="lg"
+                  fullWidth
+                  className="justify-start gap-2"
+                  onPress={() => {
+                    setArDialog({ scope: arScope, directory: explorerMenu.targetPath });
+                    setExplorerMenu(null);
+                  }}
+                  data-testid="files-explorer-menu-ar"
+                >
+                  <CubeScan className="h-4 w-4" aria-hidden="true" />
+                  3D &amp; AR
                 </Button>
                 <Button
                   variant="ghost"
@@ -2377,7 +2430,17 @@ export function FilesPanel({
             Unable to load image preview.
           </div>
         );
-      case "unsupported":
+      case "unsupported": {
+        const path = viewerState.entry?.path ?? "";
+        const format = modelFormat(path);
+        if (format && viewerState.rawUrl) {
+          return (
+            <Suspense fallback={<LoadingStatus>Loading 3D tools…</LoadingStatus>}>
+              <ARWorkspace key={JSON.stringify([arScope, path, viewerState.entry?.modified])}
+                source={{ format, url: viewerState.rawUrl }} saveCopy={arSave(getParentPath(path) ?? "")} />
+            </Suspense>
+          );
+        }
         return (
           <div className="flex h-full flex-col items-center justify-center gap-3 px-4 text-center">
             <Badge size="sm" className="px-4 py-2 text-sm">
@@ -2398,6 +2461,7 @@ export function FilesPanel({
             </div>
           </div>
         );
+      }
       case "directory":
         return (
           <div className="flex h-full flex-col items-center justify-center gap-3 px-4 text-center text-sm text-slate-500">
@@ -2443,7 +2507,7 @@ export function FilesPanel({
           </div>
         );
     }
-  }, [focusDirectory, handleSelectEntry, normalizedRootPath, renderTextViewer, viewerState]);
+  }, [arSave, arScope, focusDirectory, handleSelectEntry, normalizedRootPath, renderTextViewer, viewerState]);
 
   const viewerModifiedAt = viewerState.entry?.modified ?? activeFile?.modifiedAt ?? null;
   const viewerPanel = useMemo(

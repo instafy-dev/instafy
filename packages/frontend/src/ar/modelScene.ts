@@ -1,0 +1,154 @@
+import {
+  Box3, Color, DirectionalLight, GridHelper, Group, HemisphereLight, LoadingManager,
+  Material, Mesh, PerspectiveCamera, Scene, Texture, Vector3, WebGLRenderer,
+} from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { parseGlb, type Edit } from "./glb";
+import { checkSize } from "./modelFile";
+
+// Only indexed vertices participate in an indexed draw. Unused positions
+// must not affect framing, scale readouts or the floor plane.
+export function modelBounds(model: Group) {
+  const box = new Box3();
+  const point = new Vector3();
+  model.updateMatrixWorld(true);
+  model.traverseVisible(mesh => {
+    if (!(mesh instanceof Mesh)) return;
+    const { index, attributes: { position } } = mesh.geometry;
+    const count = index?.count ?? position.count;
+    for (let i = 0; i < count; i++) {
+      const vertex = index ? index.getX(i) : i;
+      if (!Number.isInteger(vertex) || vertex < 0 || vertex >= position.count) {
+        throw new Error("Invalid triangle index.");
+      }
+      point.fromBufferAttribute(position, vertex).applyMatrix4(mesh.matrixWorld);
+      box.expandByPoint(point);
+    }
+  });
+  return box;
+}
+
+export async function loadScene(bytes: Uint8Array<ArrayBuffer>) {
+  const { doc } = parseGlb(bytes);
+  const manager = new LoadingManager();
+  manager.setURLModifier(url => {
+    if (!url.startsWith("blob:")) throw new Error("External assets are disabled.");
+    return url;
+  });
+  const { scene } = await new GLTFLoader(manager).parseAsync(bytes.buffer, "");
+  const model = new Group();
+  model.add(scene);
+  let radius: number;
+  try {
+    radius = modelBounds(model).getSize(new Vector3()).length() / 2;
+    if (!Number.isFinite(radius) || radius <= 0) throw new Error("This model has no measurable geometry.");
+  } catch (error) {
+    disposeModel(model);
+    throw error;
+  }
+  const notes = doc.nodes.flatMap(node => typeof node.extras?.note === "string" ? [node.extras.note] : []);
+  return { model, radius, notes };
+}
+
+export type ModelScene = Awaited<ReturnType<typeof loadScene>>;
+
+export function disposeModel(model: Group) {
+  model.traverse(object => {
+    if (!(object instanceof Mesh)) return;
+    object.geometry.dispose();
+    const materials: Material[] = Array.isArray(object.material) ? object.material : [object.material];
+    for (const material of materials) {
+      for (const item of Object.values(material)) {
+        if (item instanceof Texture) {
+          item.image?.close?.();
+          item.dispose();
+        }
+      }
+      material.dispose();
+    }
+  });
+}
+
+function transform(model: Group, edit: Edit) {
+  model.scale.setScalar(edit.percent / 100);
+  model.rotation.y = edit.yaw * Math.PI / 180;
+  model.updateMatrixWorld(true);
+}
+
+export async function exportUsdz(scene: ModelScene, edit: Edit) {
+  const { USDZExporter } = await import("three/addons/exporters/USDZExporter.js");
+  const model = scene.model.clone();
+  transform(model, edit);
+  const bytes = await new USDZExporter().parseAsync(model, { quickLookCompatible: true });
+  checkSize(bytes.length);
+  return bytes;
+}
+
+// Render on input and resize only. Keep the studio grid and camera outside
+// the export hierarchy so they never become part of a saved or placed model.
+export function mountView(canvas: HTMLCanvasElement, { model, radius }: ModelScene) {
+  const renderer = new WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  const scene = new Scene();
+  scene.background = new Color(0xeef2f6);
+  const camera = new PerspectiveCamera(38, 1, radius / 100, radius * 100);
+  const controls = new OrbitControls(camera, canvas);
+  controls.minDistance = radius * 0.1;
+  controls.maxDistance = radius * 50;
+  const light = new DirectionalLight(0xfff5e8, 2.1);
+  light.position.set(3, 5, 2);
+  const grid = new GridHelper(radius * 6, 24, 0x94a3b8, 0xcbd5e1);
+  const pivot = new Group();
+  pivot.add(model);
+  scene.add(pivot, grid, light, new HemisphereLight(0xffffff, 0xdbeafe, 2.2));
+  const render = () => renderer.render(scene, camera);
+  controls.addEventListener("change", render);
+  let framing = 1;
+  const reset = () => {
+    controls.target.set(0, 0, 0);
+    camera.position.set(1, 0.72, 1.6).normalize().multiplyScalar(3.6 * framing * radius / Math.min(1, camera.aspect));
+    controls.update();
+    render();
+  };
+  const resize = () => {
+    const { clientWidth: width, clientHeight: height } = canvas;
+    if (!width || !height) return;
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+    renderer.setSize(width, height, false);
+    reset();
+  };
+  const observer = new ResizeObserver(resize);
+  observer.observe(canvas);
+  resize();
+  return {
+    reset,
+    update(edit: Edit) {
+      // Keep user orbit and zoom while stepping back for a larger model.
+      const fit = Math.max(1, edit.percent / 100);
+      if (fit !== framing) {
+        camera.position.sub(controls.target).multiplyScalar(fit / framing).add(controls.target);
+        framing = fit;
+        controls.update();
+      }
+      pivot.position.set(0, 0, 0);
+      pivot.updateMatrixWorld();
+      transform(model, edit);
+      const box = modelBounds(model);
+      box.getCenter(pivot.position).negate();
+      const size = box.getSize(new Vector3());
+      grid.position.y = -size.y / 2;
+      render();
+      return size.toArray().map(value => Math.round(value * 10000) / 10).join(" × ");
+    },
+    dispose() {
+      controls.removeEventListener("change", render);
+      controls.dispose();
+      observer.disconnect();
+      pivot.remove(model);
+      grid.dispose();
+      renderer.dispose();
+    },
+  };
+}

@@ -18,6 +18,7 @@ const BLOB_A = "a".repeat(40);
 
 const mocks = vi.hoisted(() => ({
   availability: { issue: null as null | { kind: "connection" }, recoveryVersion: 0, reportFailure: vi.fn() },
+  getRawUrl: vi.fn(),
   list: vi.fn(),
   listAt: vi.fn(),
   read: vi.fn(),
@@ -50,6 +51,12 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../../../workspace/WorkspaceAvailabilityProvider", () => ({ useWorkspaceAvailability: () => mocks.availability }));
 
+vi.mock("../../../../ar/ARWorkspace", () => ({
+  default: ({ source, saveCopy }: { source?: { format: string }; saveCopy?: unknown }) => (
+    <div data-testid="model-viewer">{source?.format ?? "import"} {saveCopy ? "writable" : "read-only"}</div>
+  ),
+}));
+
 vi.mock("@monaco-editor/react", async () => {
   const React = await import("react");
   function EditorMock(props: { value?: string; onMount?: (editor: unknown, monaco: unknown) => void }) {
@@ -78,7 +85,7 @@ vi.mock("../../../../sdk/instafy", () => ({
     workspace: {
       files: {
         list: mocks.list, listAt: mocks.listAt, read: mocks.read, readAt: mocks.readAt, write: mocks.write,
-        delete: vi.fn(), getRawUrl: vi.fn(),
+        delete: vi.fn(), getRawUrl: mocks.getRawUrl,
       },
       git: { fetchStatus: mocks.fetchStatus, syncToRemote: mocks.syncToRemote },
       save: { changes: mocks.saveChanges },
@@ -255,6 +262,34 @@ describe("FilesPanel one Save", () => {
     window.removeEventListener("instafy:workspace-file-stale", onStale);
     vi.restoreAllMocks();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it("opens a GLB on the space origin and keeps read-only spaces read-only", async () => {
+    mocks.project.canWriteProject = false;
+    mocks.getRawUrl.mockResolvedValue("https://origin.test/raw/table.glb");
+    mocks.listAt.mockResolvedValue({
+      ok: true, entries: [{ path: "table.glb", name: "table.glb", kind: "file" }],
+      rev: REV_1, originId: "origin-1", originMode: "hosted",
+    });
+    await render([]);
+    await settle();
+    await act(async () => { query("files-entry-table-glb")!.click(); });
+    await settle();
+    expect(mocks.getRawUrl).toHaveBeenCalledWith(expect.objectContaining({
+      projectId: "space-a", originId: "origin-1", path: "table.glb", routing: "default",
+    }));
+    expect(query("model-viewer")?.textContent).toBe("glb read-only");
+    expect(mocks.saveChanges).not.toHaveBeenCalled();
+  });
+
+  it("opens the 3D import tool from Files without starting a write", async () => {
+    await render([]);
+    await settle();
+    await act(async () => { query("files-explorer-actions")!.click(); });
+    await act(async () => { query("files-explorer-menu-ar")!.click(); });
+    await settle();
+    expect(document.querySelector('[data-testid="model-viewer"]')?.textContent).toBe("import writable");
+    expect(mocks.saveChanges).not.toHaveBeenCalled();
   });
 
   it("keeps drafts and loaded files during an outage, blocks Save and refreshes reads after recovery", async () => {

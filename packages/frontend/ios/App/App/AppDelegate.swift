@@ -153,6 +153,7 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        bridge?.registerPluginInstance(InstafyARPlugin())
         bridge?.registerPluginInstance(InstafyCameraExtensionPlugin())
         bridge?.registerPluginInstance(InstafyLanDiscoveryBridgePlugin())
         bridge?.registerPluginInstance(InstafySpeechHttpBridgePlugin())

@@ -46,13 +46,13 @@
 		<string>_instafy-speech._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Instafy uses the camera when you attach the Camera extension so agents can request fresh photos from this phone.</string>
+	<string>Instafy uses the camera for AR previews, measurements, and scans you start, and for photos requested through the Camera extension.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Instafy uses your local network in development so this phone can talk to your Mac-hosted controller, Supabase, and speech services.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Instafy uses the microphone when you choose voice input so it can turn your speech into chat text.</string>
 	<key>NSMotionUsageDescription</key>
-	<string>Instafy uses motion data so you can shake the app to report the current screen.</string>
+	<string>Instafy uses motion data for AR tracking and when you shake the app to report the current screen.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

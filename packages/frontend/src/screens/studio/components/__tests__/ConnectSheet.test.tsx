@@ -255,6 +255,7 @@ describe("ConnectSheet", () => {
         "connect-category-docs",
         "connect-category-code",
         "connect-category-finance",
+        "connect-category-design",
       ]);
       const orderedLabels = CONNECTOR_CATEGORIES.map((category) => category.label);
       const renderedLabels = sections.map(
@@ -277,6 +278,7 @@ describe("ConnectSheet", () => {
       expect(rowsIn("docs")).toEqual(["connect-row-notion"]);
       expect(rowsIn("code")).toEqual(["connect-row-github"]);
       expect(rowsIn("finance")).toEqual(["connect-row-freefinance"]);
+      expect(rowsIn("design")).toEqual(["connect-row-instafy-ar"]);
       expect(query('[data-testid="connect-row-other"]')).toBeNull();
 
       // Rows: mark plus name, then the meta. A soon row is disabled (the
@@ -675,6 +677,14 @@ describe("ConnectSheet", () => {
   });
 
   describe("confirm stage", () => {
+    it("explains that the 3D skill needs no credentials", async () => {
+      const ar = CONNECTORS.find((entry): entry is SkillConnector => entry.kind === "skill" && entry.id === "instafy-ar")!;
+      const s = spies();
+      await render({ initial: ar, spies: s });
+      expect(query('[data-testid="connect-confirm-needs-line"]')?.textContent).toBe("No account or API key is required.");
+      expect(s.onConnect).not.toHaveBeenCalled();
+    });
+
     it("confirms a product without sending until Connect, with no Back when opened from a chip", async () => {
       const s = spies();
       await render({ initial: slack, spies: s });

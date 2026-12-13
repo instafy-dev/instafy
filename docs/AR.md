@@ -1,0 +1,51 @@
+# 3D models and augmented reality
+
+Open a GLB in **Files** to inspect it. Use **File actions → 3D & AR** (under **More file actions** on desktop) to import a local model, measure a distance or start a scan. The viewer works in any space, including spaces without the agent skill. No printer or external viewing service is involved.
+
+## Ask an agent to create a model
+
+Open **Connect a tool**, search for **Instafy AR** and confirm the installation. The [skill](https://github.com/instafy-dev/ar-skill-pack/tree/main/skills/instafy-ar) is installed in this space only. The equivalent chat command is
+
+```text
+/skills import https://github.com/instafy-dev/ar-skill-pack/tree/main/skills/instafy-ar --name instafy-ar --start
+```
+
+Ask for a table 80 cm wide, 45 cm high and 50 cm deep. The skill creates a metric GLB and can inspect, move, rotate, resize or annotate models. Keep the JSON recipe to revise individual parts. The sample recipe builds a 400-triangle table with those dimensions.
+
+1. Open the GLB and check the width, height and depth in millimetres. Drag to orbit and pinch or scroll to zoom. These gestures change only the camera.
+2. Set **Scale** to 120% and **Rotation** to 90°. The axis-aligned dimensions should read **600 × 540 × 960 mm**. Add a note. Existing notes are plain text and may describe an earlier size.
+3. **Save copy** creates a new file beside the opened file, or in the selected folder for imports and scans. Reopen it to check dimensions and notes. A reopened copy starts at 100% of its new size. Saving uses the space's usual versioned origin or the active legacy draft. A read-only space cannot save a copy.
+4. On a supported phone, **View in AR** opens placement at the edited size. Moving the object around the room does not save a world anchor. Use **Save copy** for edits in the 3D viewer.
+
+## Availability and data
+
+| Feature | Web and desktop | Native iOS | Native Android |
+| --- | --- | --- | --- |
+| GLB viewer, edits and export | WebGL 2 | WebGL 2 | WebGL 2 |
+| AR placement | Unavailable | Quick Look, with local GLB to USDZ conversion | ARCore and SceneView, GLB |
+| Two-point measurement | Unavailable | ARKit | ARCore |
+| Object scan | Unavailable | iOS 17+ with Object Capture and on-device reconstruction | Unavailable |
+| Room scan | Unavailable | iOS 16+ with RoomPlan support | Unavailable |
+| USDZ | Save or download | Quick Look and scan output | Save or download |
+
+The installed native shell checks each capability at runtime. Unsupported devices and older shells retain the file workflow. Android may request installation or an update of Google Play Services for AR. Camera operations start from the device UI. Installing the agent skill does not give it a camera feed or control over capture. No scan is saved to a space automatically. **Save measurement** stores an approximate distance in metres in a JSON file. A saved file is available under the space's normal access rules.
+
+Models are limited to 12 MiB. Use a self-contained glTF 2.0 binary with a single scene of static triangle meshes and one embedded buffer. External URIs, animations, skins, morph targets, extensions and sparse accessors are unsupported. Conversion may exceed the size limit even if the original GLB fits. USDZ archives remain opaque to the web viewer and skill. The iOS app checks the archive layout and delegates rendering to Quick Look. It does not inspect every dependency encoded in binary USD.
+
+## Verification
+
+Run the following from the repository root with the usual [frontend setup](../DEV_SETUP.md).
+
+```sh
+pnpm --filter @instafy/frontend exec vitest run src/ar arWorkspaceSave.test.ts FilesPanel.save.test.tsx connectors.test.ts ConnectSheet.test.tsx
+pnpm --filter @instafy/frontend exec playwright test --project=component ar-workspace.spec.ts
+```
+
+The browser test reopens a saved byte stream without a live account. For native builds follow [Capacitor](Capacitor.md). Run AppUITests/InstafyARTests in the iOS simulator and the Android app's ARModelTest and InstafyARTest on the JVM and emulator respectively.
+
+### Physical device checklist
+
+- Check permission denial and cancellation before saving. Neither operation should add files. Check backgrounding during capture and retry.
+- Place the sample beside a real object of known dimensions. Check scale, moves, rotation and tracking after walking around it. Record device, lighting and observed error.
+- Measure a known distance twice and reopen the saved JSON. Use a physical reference for fit decisions.
+- On compatible iOS hardware, scan an object and a room. Verify both models reopen in Quick Look after saving. Check that the selected space contains the USDZ only, without the input photos.

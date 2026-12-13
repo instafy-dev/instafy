@@ -1,0 +1,127 @@
+import { expect, test, type Page } from "@playwright/test";
+import { resolveViteReactDependencies } from "./viteComponentDependencies.js";
+
+const fixture = "/__ar-workspace__";
+
+// One 100 × 80 × 20 mm triangle. No external files or hardware required.
+function model() {
+  const bin = Buffer.from(new Float32Array([0, 0, 0, 0.1, 0, 0.02, 0, 0.08, 0]).buffer);
+  const metadata = JSON.stringify({
+    asset: { version: "2.0" }, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+    buffers: [{ byteLength: bin.length }], bufferViews: [{ buffer: 0, byteLength: bin.length }],
+    accessors: [{ bufferView: 0, type: "VEC3", componentType: 5126, count: 3, min: [0,0,0], max: [0.1,0.08,0.02] }],
+  });
+  const json = Buffer.from(metadata.padEnd(Math.ceil(metadata.length / 4) * 4));
+  const header = Buffer.from(new Uint32Array([0x46546c67, 2, 28 + json.length + bin.length, json.length, 0x4e4f534a]).buffer);
+  return Buffer.concat([header, json, Buffer.from(new Uint32Array([bin.length, 0x004e4942]).buffer), bin]);
+}
+
+async function mount(page: Page) {
+  const deps = await resolveViteReactDependencies(page);
+  const main = `
+    import "/src/styles/tailwind.css";
+    import ReactNS from "${deps.react}";
+    import ReactDomClientNS from "${deps.reactDomClient}";
+    import ARWorkspace from "/src/ar/ARWorkspace.tsx";
+    const React = ReactNS.default ?? ReactNS;
+    const root = (ReactDomClientNS.default ?? ReactDomClientNS).createRoot(document.getElementById("root"));
+    const saveCopy = async (format, bytes) => {
+      if (format !== "glb") {
+        document.body.dataset.saved = format + "/" + btoa(String.fromCharCode(...bytes));
+        return "copy." + format;
+      }
+      const url = URL.createObjectURL(new Blob([bytes]));
+      root.render(React.createElement(ARWorkspace, { key: "read-only", source: { format, url } }));
+      return "copy." + format;
+    };
+    root.render(React.createElement(ARWorkspace, { saveCopy }));
+  `;
+  const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
+    <script type="module">import RefreshRuntime from "/@react-refresh";RefreshRuntime.injectIntoGlobalHook(window);window.$RefreshReg$=()=>{};window.$RefreshSig$=()=>(type)=>type;window.__vite_plugin_react_preamble_installed__=true;</script>
+    </head><body><div id="root"></div><script type="module" src="${fixture}/main.js"></script></body></html>`;
+  await page.route(`**${fixture}`, route => route.fulfill({ contentType: "text/html", body: html }));
+  await page.route(`**${fixture}/main.js`, route => route.fulfill({ contentType: "application/javascript", body: main }));
+  await page.goto(fixture);
+  await expect(page.getByRole("button", { name: "Import model" })).toBeVisible({ timeout: 60_000 });
+}
+
+test.use({ launchOptions: { args: ["--enable-unsafe-swiftshader"] } });
+
+test("edits a local model and reopens the saved GLB with the same dimensions and note", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mount(page);
+  await page.locator("input[type=file]").setInputFiles({ name: "model.glb", mimeType: "model/gltf-binary", buffer: model() });
+  await expect(page.getByText("100 × 80 × 20 mm")).toBeVisible();
+  await expect(page.getByRole("button", { name: "View in AR" })).toHaveCount(0);
+  const canvas = page.locator("canvas");
+  const before = await canvas.screenshot();
+  await canvas.hover();
+  await page.mouse.down();
+  await page.mouse.move(90, 60, { steps: 6 });
+  await page.mouse.up();
+  expect(await canvas.screenshot()).not.toEqual(before);
+  await page.getByRole("slider", { name: "Scale" }).press("ArrowRight");
+  await expect(page.getByText("101 × 80.8 × 20.2 mm")).toBeVisible();
+  await page.getByLabel("Model note").fill("Fit check");
+  await page.getByRole("button", { name: "Save copy" }).click();
+  await expect(page.getByText("Fit check")).toBeVisible();
+  await expect(page.getByText("101 × 80.8 × 20.2 mm")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save copy" })).toHaveCount(0);
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download GLB" }).click();
+  expect((await download).suggestedFilename()).toBe("model.glb");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("requires explicit capture and save with a simulated iOS bridge", async ({ page }) => {
+  await page.addInitScript(() => {
+    let cancelled = true;
+    Object.assign(window, {
+      CapacitorCustomPlatform: { name: "ios" },
+      Capacitor: {
+        PluginHeaders: [{
+          name: "InstafyAR",
+          methods: ["preview", "getStatus", "scanObject", "measure"].map(name => ({ name, rtype: "promise" })),
+        }],
+        async nativePromise(plugin: string, method: string, args: { dataBase64?: string }) {
+          if (plugin !== "InstafyAR") throw new Error("Unexpected native plugin");
+          if (method === "getStatus") return { preview: true, scanObject: true, scanRoom: false, measure: true };
+          document.body.dataset.called = method;
+          if (cancelled) {
+            cancelled = false;
+            return { cancelled: true };
+          }
+          if (method === "measure") return { metres: 1.275 };
+          if (method === "preview") {
+            document.body.dataset.preview = args.dataBase64;
+            return {};
+          }
+          return { format: "usdz", dataBase64: "UEsDBA==" };
+        },
+      },
+    });
+  });
+  await mount(page);
+  const body = page.locator("body");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await expect(button("Scan object")).toBeVisible();
+  expect(await body.getAttribute("data-called")).toBeNull();
+  await expect(button("Scan room")).toHaveCount(0);
+  await button("Scan object").click();
+  await expect(body).toHaveAttribute("data-called", "scanObject");
+  await expect(button("Save copy")).toHaveCount(0);
+  await button("Scan object").click();
+  await button("View in AR").click();
+  await expect(body).toHaveAttribute("data-preview", "UEsDBA==");
+  expect(await body.getAttribute("data-saved")).toBeNull();
+  await button("Save copy").click();
+  await expect(body).toHaveAttribute("data-saved", "usdz/UEsDBA==");
+  await button("Discard").click();
+  await button("Measure").click();
+  await expect(page.getByText("Approx. 1275.0 mm")).toBeVisible();
+  await expect(body).toHaveAttribute("data-saved", "usdz/UEsDBA==");
+  await button("Save measurement").click();
+  const json = Buffer.from(JSON.stringify({ metres: 1.275, approximate: true })).toString("base64");
+  await expect(body).toHaveAttribute("data-saved", "json/" + json);
+});

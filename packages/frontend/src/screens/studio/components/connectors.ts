@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import { Discord, Github, Puzzle } from "iconoir-react";
+import { CubeScan, Discord, Github, Puzzle } from "iconoir-react";
 import { buildSkillImportMessage } from "../../../conversations/skillCommands";
 import { FreeFinanceMark, NotionMark, SlackMark } from "./connectorMarks";
 
@@ -19,7 +19,7 @@ import { FreeFinanceMark, NotionMark, SlackMark } from "./connectorMarks";
  */
 export type ConnectorAvailability = "available" | "soon";
 
-export type ConnectorCategoryId = "chat" | "docs" | "code" | "finance" | "email" | "files";
+export type ConnectorCategoryId = "chat" | "docs" | "code" | "finance" | "design" | "email" | "files";
 
 export type ConnectorCategory = {
   id: ConnectorCategoryId;
@@ -33,6 +33,7 @@ export const CONNECTOR_CATEGORIES: readonly ConnectorCategory[] = [
   { id: "docs", label: "Docs and notes" },
   { id: "code", label: "Code" },
   { id: "finance", label: "Finance and bookkeeping" },
+  { id: "design", label: "3D models" },
   // Empty today, and invisible because the sheet drops a section with no
   // rows. "email" is the landing slot for the first mail pack, which needs a
   // third-party OAuth broker in the controller before it can be written at
@@ -201,6 +202,20 @@ export const CONNECTORS: readonly Connector[] = [
       "FREEFINANCE_CLIENT_ID",
       "FREEFINANCE_API_BASE_URL",
     ],
+  },
+  {
+    id: "instafy-ar",
+    name: "Instafy AR",
+    mark: CubeScan,
+    kind: "skill",
+    category: "design",
+    availability: "available",
+    featured: false,
+    keywords: ["ar", "augmented reality", "3d", "glb", "usdz", "model", "scan", "measure"],
+    source: "https://github.com/instafy-dev/ar-skill-pack/tree/main/skills/instafy-ar",
+    sourceLabel: "instafy-dev/ar-skill-pack",
+    skillName: "instafy-ar",
+    secretNames: [],
   },
   { id: "other", name: "Import custom skill", mark: Puzzle, kind: "other" },
 ];

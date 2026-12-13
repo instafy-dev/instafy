@@ -8,10 +8,16 @@
 
 /* Begin PBXBuildFile section */
 		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
+		E730E5F3EF0C4B78805FB8A7 /* InstafyARFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8E6A75B71D14F3DBF0AC348 /* InstafyARFiles.swift */; };
+		9C19AB097A5F4988844D0070 /* InstafyARTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EFB3240FB0848A487A7B71E /* InstafyARTests.swift */; };
 		4C43F1A6B3C64E29B315DDB9 /* AppUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B160238CE6C4FBE9C5B81DC /* AppUITests.swift */; };
 		4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */ = {isa = PBXBuildFile; productRef = 4D22ABE82AF431CB00220026 /* CapApp-SPM */; };
 		50379B232058CBB4000EE86E /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = 50379B222058CBB4000EE86E /* capacitor.config.json */; };
 		504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };
+		D420DD45E61D4739A9D9D994 /* InstafyARFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8E6A75B71D14F3DBF0AC348 /* InstafyARFiles.swift */; };
+		6050E9A0A6184CC6B4B104D8 /* InstafyARPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2D980BEA30A4AFEB47E2C6F /* InstafyARPlugin.swift */; };
+		BA3DC56AA10C4FD4BA285AB6 /* InstafyARCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B5846C90D9747AA820BABBE /* InstafyARCapture.swift */; };
+		FC2CFEB459E444F294E5E81D /* InstafyARObjectCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECFE14E9B4564D1FBB6D3DB4 /* InstafyARObjectCapture.swift */; };
 		7B20AAC12FA0111200A0BEEF /* InstafyCameraExtensionPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B20AAC02FA0111200A0BEEF /* InstafyCameraExtensionPlugin.swift */; };
 		7C30AAD12FA0111300A0BEEF /* InstafyLanDiscoveryBridgePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C30AAD02FA0111300A0BEEF /* InstafyLanDiscoveryBridgePlugin.swift */; };
 		7D40AAD12FA0111400A0BEEF /* InstafySpeechHttpBridgePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D40AAD02FA0111400A0BEEF /* InstafySpeechHttpBridgePlugin.swift */; };
@@ -37,6 +43,10 @@
 		50379B222058CBB4000EE86E /* capacitor.config.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
 		504EC3041FED79650016851F /* App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = App.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		F8E6A75B71D14F3DBF0AC348 /* InstafyARFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyARFiles.swift; sourceTree = "<group>"; };
+		B2D980BEA30A4AFEB47E2C6F /* InstafyARPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyARPlugin.swift; sourceTree = "<group>"; };
+		5B5846C90D9747AA820BABBE /* InstafyARCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyARCapture.swift; sourceTree = "<group>"; };
+		ECFE14E9B4564D1FBB6D3DB4 /* InstafyARObjectCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyARObjectCapture.swift; sourceTree = "<group>"; };
 		7B20AAC02FA0111200A0BEEF /* InstafyCameraExtensionPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyCameraExtensionPlugin.swift; sourceTree = "<group>"; };
 		7C30AAD02FA0111300A0BEEF /* InstafyLanDiscoveryBridgePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyLanDiscoveryBridgePlugin.swift; sourceTree = "<group>"; };
 		7D40AAD02FA0111400A0BEEF /* InstafySpeechHttpBridgePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafySpeechHttpBridgePlugin.swift; sourceTree = "<group>"; };
@@ -45,6 +55,7 @@
 		504EC3111FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		504EC3131FED79650016851F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
+		0EFB3240FB0848A487A7B71E /* InstafyARTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyARTests.swift; sourceTree = "<group>"; };
 		6B160238CE6C4FBE9C5B81DC /* AppUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUITests.swift; sourceTree = "<group>"; };
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
 		B1AF7531F27A4724A3E7BD86 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -93,6 +104,10 @@
 			children = (
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
+				F8E6A75B71D14F3DBF0AC348 /* InstafyARFiles.swift */,
+				B2D980BEA30A4AFEB47E2C6F /* InstafyARPlugin.swift */,
+				5B5846C90D9747AA820BABBE /* InstafyARCapture.swift */,
+				ECFE14E9B4564D1FBB6D3DB4 /* InstafyARObjectCapture.swift */,
 				7B20AAC02FA0111200A0BEEF /* InstafyCameraExtensionPlugin.swift */,
 				7C30AAD02FA0111300A0BEEF /* InstafyLanDiscoveryBridgePlugin.swift */,
 				7D40AAD02FA0111400A0BEEF /* InstafySpeechHttpBridgePlugin.swift */,
@@ -109,6 +124,7 @@
 		507237BD4A624E0198557F0D /* AppUITests */ = {
 			isa = PBXGroup;
 			children = (
+				0EFB3240FB0848A487A7B71E /* InstafyARTests.swift */,
 				6B160238CE6C4FBE9C5B81DC /* AppUITests.swift */,
 				B1AF7531F27A4724A3E7BD86 /* Info.plist */,
 			);
@@ -227,6 +243,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E730E5F3EF0C4B78805FB8A7 /* InstafyARFiles.swift in Sources */,
+				9C19AB097A5F4988844D0070 /* InstafyARTests.swift in Sources */,
 				4C43F1A6B3C64E29B315DDB9 /* AppUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -236,6 +254,10 @@
 			buildActionMask = 2147483647;
 			files = (
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
+				D420DD45E61D4739A9D9D994 /* InstafyARFiles.swift in Sources */,
+				6050E9A0A6184CC6B4B104D8 /* InstafyARPlugin.swift in Sources */,
+				BA3DC56AA10C4FD4BA285AB6 /* InstafyARCapture.swift in Sources */,
+				FC2CFEB459E444F294E5E81D /* InstafyARObjectCapture.swift in Sources */,
 				7B20AAC12FA0111200A0BEEF /* InstafyCameraExtensionPlugin.swift in Sources */,
 				7C30AAD12FA0111300A0BEEF /* InstafyLanDiscoveryBridgePlugin.swift in Sources */,
 				7D40AAD12FA0111400A0BEEF /* InstafySpeechHttpBridgePlugin.swift in Sources */,
