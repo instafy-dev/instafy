@@ -242,6 +242,10 @@ fn research_pages_search_first_reads_on(raw: Option<&str>) -> bool {
 const ROUTED_BROWSER_TASK_MAX_UTF16_UNITS: usize = 8_000;
 const COLLABORATION_SKILL_DELEGATION_MAX_CHARS: usize = 1_600;
 const COLLABORATION_RESULT_POLICY_MAX_CHARS: usize = 1_200;
+// Planning turns and their recoveries do not read the ordinary delegation guidance.
+const TEAM_PLACEMENT_CONTRACT: &str = "\
+    Team `runtimeRouting.strategy` is best effort. `spread` may reuse a runtime. Neither `spread` nor `reuse` guarantees placement, isolation or minimum CPU or memory. \
+    If the task requires such a guarantee, omit the plan, explain the unmet requirement in `summary` and return empty `files` and `actions`. Do not dispatch work yourself.";
 const COLLABORATION_SKILL_PATH: &str = ".agents/skills/instafy-agent-collaboration/SKILL.md";
 /// The collaboration skill's folder under `.agents/skills`.
 const COLLABORATION_SKILL_ID: &str = "instafy-agent-collaboration";
@@ -13028,7 +13032,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                 "responseContract",
                 "\nMulti-agent planning response contract:\n\
                 - Return one JSON object only: { \"summary\": string, \"files\": [], \"actions\": [] }.\n\
-                - If the collaboration threshold is crossed, emit exactly one `multi_agent_plan` before inspection/edits; otherwise answer directly.\n\
+                - If the collaboration threshold is crossed and the plan can meet the requirements, emit exactly one `multi_agent_plan` before inspection/edits. Otherwise answer directly.\n\
                 - The focused collaboration skill snapshot is already loaded. Apply it silently; do not open or announce skill files.\n\
                 - Prepare any shared inputs before the plan when lanes need them; siblings must start self-contained and may run elsewhere.\n\
                 - Declared coordination inputs under any clear non-hidden workspace path are allowed. Give workers workspace paths/globs, not URLs alone.\n\
@@ -13048,9 +13052,12 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                 &mut prompt,
                 &mut prompt_section_metrics,
                 "studioRuntimeInvariants",
-                "\nPlanning invariants:\n\
+                &format!(
+                    "\nPlanning invariants:\n\
+                - {TEAM_PLACEMENT_CONTRACT}\n\
                 - The controller is only the durable queue/status substrate. The lead agent owns the plan and the later checkpoint decision.\n\
-                - Native helpers belong to their parent turn; top-level Instafy workers have durable jobs/threads. Actual parallel execution depends on the admitted runtime capabilities.\n",
+                - Native helpers belong to their parent turn; top-level Instafy workers have durable jobs/threads. Actual parallel execution depends on the admitted runtime capabilities.\n"
+                ),
             );
         } else if browser_turn {
             // A browser turn is told the shape of its answer and nothing of the building turns'
@@ -17260,6 +17267,7 @@ fn codex_stateful_team_planning_finalization_prompt(prompt_text: &str) -> String
         Use workspace-relative prepared paths already observed in this thread for `handoffPaths`, worker prompts, and read-only scopes only when they match the latest request and any current task/smoke/ticket marker.\n\
         For write-scoped file creation or edits, exact user-specified owned workspace paths are already concrete scoped lanes; no prepared handoff path is required.\n\
         If the prior observations are insufficient to create concrete scoped lanes, return JSON with a concise blocker `summary`, `files`: [], and no actions.\n\
+        {TEAM_PLACEMENT_CONTRACT}\n\
         Do not mention retry, recovery, provider state, or protocol mechanics.\n\n\
         Latest team-planning request:\n{}",
         prompt_text.trim()
@@ -17300,6 +17308,7 @@ fn codex_missing_final_team_planning_recovery_prompt(
         If no usable preparation path exists or the source cannot be prepared safely, return final JSON with a concrete `summary`, `files`: [], and no `multi_agent_plan`; ask one concise blocker question instead of guessing.\n\
         If no preparation is needed, emit the `multi_agent_plan` directly. For write-scoped file creation or edits, exact user-specified owned workspace paths are enough to scope sibling lanes.\n\
         Return exactly one JSON object, no Markdown: {{\"summary\":string,\"files\":[only internal handoff files when needed],\"actions\":[one valid multi_agent_plan object when planning is ready]}}. Do not end with reasoning only.\n\n\
+        {TEAM_PLACEMENT_CONTRACT}\n\n\
         Latest team-planning request:\n{}",
         workspace_snapshot,
         command_retry_guidance,

@@ -171,6 +171,48 @@ fn a_write_lane_turn_reads_the_delegation_choice_once_and_no_team_planning() {
     }
 }
 
+/// Direct and restored turns may receive only Delegation choice. A planner receives
+/// neither that excerpt nor the command examples, even when finishing a partial turn.
+#[test]
+fn runtime_placement_guidance_reaches_executing_turns_and_planners_separately() {
+    let tmp = tempdir().expect("temp dir");
+    learn::ensure_project_memory_scaffold(tmp.path());
+    let skill = fs::read_to_string(tmp.path().join(COLLABORATION_SKILL_PATH)).unwrap();
+    let choice = extract_markdown_h2_section(&skill, "Delegation choice").unwrap();
+    let write = prompt(tmp.path(), &write_lane_job());
+    assert!(
+        write.contains(&choice),
+        "the full delegation choice must fit"
+    );
+    for instruction in [
+        "Keep handoffs in this chat by default",
+        "without adding requirements",
+        "instafy agents capacity --json",
+        "currentPlacement",
+        "instafy agents list --json",
+        "instafy chat \"@agent Run tests\" --runtime separate --no-wait --json",
+        "--runtime current --no-wait",
+        "end your turn",
+        "--min-cpu-cores",
+        "--min-memory-mib",
+        "Do not relax requirements",
+    ] {
+        assert!(choice.contains(instruction), "{instruction}");
+    }
+
+    let planner = job(json!({"agentCollaboration":{"mode":"team_plan","requested":true}}));
+    for plan in [
+        prompt(tmp.path(), &planner),
+        codex_stateful_team_planning_finalization_prompt(REQUEST),
+        codex_missing_final_team_planning_recovery_prompt(REQUEST, tmp.path(), false),
+    ] {
+        assert!(plan.contains("`spread` may reuse a runtime"));
+        assert!(plan.contains("omit the plan"));
+        assert!(plan.contains("Do not dispatch work yourself"));
+        assert!(!plan.contains("instafy chat \"@agent Run tests\""));
+    }
+}
+
 /// The index of learned blocks says how to open them; a space with none loads no index, and no
 /// skill it loads says to open one. A space with a block loads the index.
 #[test]
