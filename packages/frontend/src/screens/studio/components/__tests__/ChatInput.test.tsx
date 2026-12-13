@@ -3,7 +3,8 @@
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChatInput, type ChatInputHandle } from "../chat-input/ChatInput";
+import { ChatInput, type AgentMentionMenuTrigger, type ChatInputHandle } from "../chat-input/ChatInput";
+import { $createUserMentionNode } from "../chat-input/UserMentionNode";
 import { $getRoot, getNearestEditorFromDOMNode, HISTORY_PUSH_TAG, UNDO_COMMAND } from "lexical";
 import {
   CHAT_INPUT_CONTROL_HEIGHT_CLASS,
@@ -77,6 +78,137 @@ describe("ChatInput", () => {
     await renderInput();
     expect(input?.getAttribute("aria-label")).toBe("Ask Octo");
     expect(input?.textContent).toBe("aurora");
+  });
+
+  it("opens options from a tagged agent without moving focus, changing the draft or sending", async () => {
+    const onOpen = vi.fn();
+    const onChange = vi.fn();
+    const onKeyDown = vi.fn();
+    const handles = new Map([["octo", ""], ["ben", "Read only"]]);
+    const agentHandles = ["ben"];
+    const render = (agentMentionMenu?: AgentMentionMenuTrigger) => act(async () => {
+      root.render(<ChatInput value="@octo ask @ben for help" editorState={null} placeholder="Write"
+        agentHandles={agentHandles} agentMentionMenu={agentMentionMenu} onChange={onChange} onKeyDown={onKeyDown} />);
+    });
+    await render({ handles, active: null, onOpen });
+    const input = container.querySelector<HTMLElement>('[data-testid="chat-input"]')!;
+    const editor = getNearestEditorFromDOMNode(input)!;
+    const draft = editor.getEditorState().toJSON();
+    const octo = input.querySelector<HTMLElement>('[aria-label="Options for @octo"]')!;
+    const ben = input.querySelector<HTMLElement>('[aria-label="Options for @ben, Read only"]')!;
+    expect(ben).not.toBeNull();
+    expect(ben.getAttribute("role")).toBe("button");
+    expect(ben.tabIndex).toBe(0);
+    expect(ben.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(ben.getAttribute("aria-expanded")).toBe("false");
+    const pointerDown = new MouseEvent("pointerdown", { bubbles: true, cancelable: true });
+    await act(async () => {
+      ben.dispatchEvent(pointerDown);
+      ben.click();
+    });
+    expect(pointerDown.defaultPrevented).toBe(true);
+    expect(document.activeElement).not.toBe(input);
+    expect(onOpen).toHaveBeenCalledWith("ben", ben, expect.any(Function));
+    await render({ handles, active: ben, onOpen });
+    expect(ben.getAttribute("aria-expanded")).toBe("true");
+    expect(octo.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => { octo.focus(); });
+    expect(document.activeElement).toBe(octo);
+    for (const key of ["Enter", " "]) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      await act(async () => { octo.dispatchEvent(event); });
+      expect(event.defaultPrevented).toBe(true);
+      expect(onOpen).toHaveBeenLastCalledWith("octo", octo, expect.any(Function));
+    }
+    expect(onOpen).toHaveBeenCalledTimes(3);
+    expect(onKeyDown).not.toHaveBeenCalled();
+    expect(editor.getEditorState().toJSON()).toEqual(draft);
+    expect(input.textContent).toBe("@octo ask @ben for help");
+    await render({ handles: new Map([["ben", ""]]), active: null, onOpen });
+    expect(ben.getAttribute("aria-label")).toBe("Options for @ben");
+    expect(octo.hasAttribute("role")).toBe(false);
+    await render();
+    expect(ben.hasAttribute("tabindex")).toBe(false);
+    expect(ben.hasAttribute("aria-haspopup")).toBe(false);
+    await act(async () => { ben.click(); });
+    expect(onOpen).toHaveBeenCalledTimes(3);
+  });
+
+  it("follows newly typed agent nodes and leaves matching human mentions and editor keys alone", async () => {
+    const onOpen = vi.fn();
+    const onKeyDown = vi.fn();
+    const menu = { handles: new Map([["ben", ""], ["octo", ""]]), active: null, onOpen };
+    await act(async () => {
+      root.render(<ChatInput value="" editorState={null} placeholder="Write"
+        agentHandles={["ben"]} agentMentionMenu={menu} onChange={vi.fn()} onKeyDown={onKeyDown} />);
+    });
+    const input = container.querySelector<HTMLElement>('[data-testid="chat-input"]')!;
+    const editor = getNearestEditorFromDOMNode(input)!;
+    await act(async () => {
+      editor.update(() => {
+        const selection = $getRoot().selectEnd();
+        selection.insertText("@ben ask ");
+        selection.insertNodes([$createUserMentionNode({ handle: "ben", userId: "human", displayName: "Ben" })]);
+      });
+    });
+    const tags = Array.from(input.querySelectorAll("span")).filter(span => span.textContent === "@ben");
+    expect(tags).toHaveLength(2);
+    expect(tags[0].getAttribute("role")).toBe("button");
+    expect(tags[1].hasAttribute("role")).toBe(false);
+    await act(async () => {
+      tags[1].click();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+    });
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onKeyDown).toHaveBeenCalledOnce();
+    await act(async () => {
+      editor.update(() => $getRoot().selectEnd().insertText(" ok"));
+    });
+    expect(input.textContent).toBe("@ben ask @ben ok");
+    // Select the last letter first. A collapsed deletion would use the
+    // native Selection.modify API, which jsdom doesn't implement.
+    await act(async () => {
+      editor.update(() => {
+        const selection = $getRoot().selectEnd();
+        selection.focus.set(selection.anchor.key, selection.anchor.offset - 1, selection.anchor.type);
+      });
+    });
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Backspace", bubbles: true, cancelable: true,
+      }));
+    });
+    expect(input.textContent).toBe("@ben ask @ben o");
+    expect(onOpen).not.toHaveBeenCalled();
+    await act(async () => { tags[0].click(); });
+    const edit = onOpen.mock.calls[0][2];
+    await act(async () => { edit({ quote: "> original reply" }); });
+    await act(async () => { edit({ recipient: "octo" }); });
+    expect(editor.getEditorState().read(() => $getRoot().getTextContent())).toBe("@octo ask @ben o\n> original reply");
+    expect(JSON.stringify(editor.getEditorState().toJSON())).toContain('"userId":"human"');
+  });
+
+  it("opens on a touch release without requiring a click and ignores scrolling", async () => {
+    const onOpen = vi.fn();
+    const menu = { handles: new Map([["octo", ""]]), active: null, onOpen };
+    await act(async () => {
+      root.render(<ChatInput value="@octo help" editorState={null} placeholder="Write"
+        agentHandles={[]} agentMentionMenu={menu} onChange={vi.fn()} onKeyDown={vi.fn()} />);
+    });
+    const tag = container.querySelector<HTMLElement>('[aria-label="Options for @octo"]')!;
+    const touch = (distance: number) => {
+      const start = { identifier: 1, clientX: 20, clientY: 10 };
+      tag.dispatchEvent(Object.assign(new Event("touchstart", { bubbles: true }), { touches: [start] }));
+      const end = Object.assign(new Event("touchend", { bubbles: true, cancelable: true }), {
+        touches: [], changedTouches: [{ ...start, clientY: 10 + distance }],
+      });
+      tag.dispatchEvent(end);
+      return end.defaultPrevented;
+    };
+    expect(touch(60)).toBe(false);
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(touch(2)).toBe(true);
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith("octo", tag, expect.any(Function));
   });
 
   it("clears visible editor text when the controlled draft resets", async () => {

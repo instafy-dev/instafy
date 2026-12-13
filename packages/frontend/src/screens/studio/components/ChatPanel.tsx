@@ -380,6 +380,7 @@ import {
 } from "./chatHumanIdentity";
 import { ChatComposerSurface } from "./ChatComposerSurface";
 import { AgentRoutePreview, suggestedReviewer } from "./AgentRoutePreview";
+import { useComposerAgentOptions } from "./useComposerAgentOptions";
 import { useViewerSignIns } from "../../../conversations/aiSignIns";
 import { agentRoutes } from "./agentRoute";
 import { latestHandoff, reviewRequest, selectedReplyHandoff } from "./agentHandoffDraft";
@@ -6061,6 +6062,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   });
   queuedEditSubmitRef.current = handleQueuedEditComposerSubmit;
 
+  const agentOptionsDisabled = Boolean(workerQuestionReply.active || editingQueuedItem || queueEditPending ||
+    restoredMessageStash || projectWriteDisabled || normalizedJobThread || browserComposerActive ||
+    onboardingInputLocked || composerPrimaryActionMode === "steer");
+  const agentMenu = useComposerAgentOptions(composerDraftKey, routes, activeConversation?.reviewDraft, agentOptionsDisabled);
+
   const dismissNotificationsNudge = useCallback(() => {
     setNotificationsNudgeOpen(false);
     setNotificationsNudgeAnchorTimestamp(null);
@@ -7310,9 +7316,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             routes={routes}
             selection={composerSelection}
             handoff={handoff}
-            disabled={Boolean(workerQuestionReply.active || editingQueuedItem || queueEditPending || restoredMessageStash ||
-              projectWriteDisabled || normalizedJobThread || browserComposerActive || onboardingInputLocked ||
-              composerPrimaryActionMode === "steer")}
+            disabled={agentOptionsDisabled}
+            menu={agentMenu}
             canEdit={!imageAttachments.length && !pendingReplyContextRef.current}
             busy={assistantTurnPending}
             onWait={activeConversationControllerId && !messageStashMutating && !imageAttachments.length && inputValue.trim()
@@ -7436,6 +7441,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           recordingIndicatorActive: false,
           recordingIndicatorLabel,
           agentHandles: mentionableAgentHandles,
+          agentMentionMenu: agentMenu.trigger,
           agentProfiles: mentionProfiles,
           mentionableUsers,
           placeholder: workerQuestionReply.active ? "Your reply…" : chatInputPlaceholder,

@@ -14,6 +14,7 @@ import { useChatRunStop, type ChatRunStopTarget } from "../../../src/screens/stu
 import type { TurnActivity } from "../../../src/screens/studio/components/turnActivity";
 import type { ChatMessage } from "../../../src/screens/studio/types";
 import { Composer } from "./Composer";
+import { useComposerAgentOptions } from "../../../src/screens/studio/components/useComposerAgentOptions";
 import { AgentRoutePreview } from "../../../src/screens/studio/components/AgentRoutePreview";
 import type { AgentReview } from "../../../src/conversations/agentReview";
 import { resolvePromptAgentSelection } from "../../../src/conversations/assistantMentions";
@@ -250,12 +251,13 @@ const routes = new Map(agentHandles.map(handle => [handle, {
 // and editor, with an inert refusal and no submission to a controller.
 function ReviewComposer({ followUp }: { followUp: boolean }) {
   const [review, setReview] = useState<AgentReview>();
+  const menu = useComposerAgentOptions("fixture", routes, review);
   const controller = useChatRunStop({ conversationId: null, targets: [], canStop: false, viewerUserId: null });
   return <main className="relative mt-[57px] h-[calc(100dvh-57px)] overflow-hidden">
     <Composer controller={controller} readOnly={false} recording={false} fullPage
-      chatInputOverrides={{ agentHandles }}
+      chatInputOverrides={{ agentHandles, agentMentionMenu: menu.trigger }}
       replyContext={(draft, onDraft) => (
-        <AgentRoutePreview draft={draft} handoff={followUp ? feedbackHandoff : handoff} routes={routes}
+        <AgentRoutePreview menu={menu} draft={draft} handoff={followUp ? feedbackHandoff : handoff} routes={routes}
           onDraft={(text, _next, settings) => {
             if (settings) setReview(settings);
             onDraft(text);
@@ -263,7 +265,7 @@ function ReviewComposer({ followUp }: { followUp: boolean }) {
           selection={resolvePromptAgentSelection({ prompt: draft, assistantEnabled: true, extraAgentHandles: [], configuredAgentHandles: agentHandles })}
           reviewDraft={review} onReviewChange={setReview} canEdit busy={false} disabled={false} onManage={() => {}}
           reviewRefusal={review?.requireDifferentAi
-            ? "Couldn’t confirm a different provider. Change reviewer or turn off the check in Review options."
+            ? "Couldn’t confirm a different provider. Select the @tag to change reviewer or turn off the check."
             : undefined}
         />
       )}

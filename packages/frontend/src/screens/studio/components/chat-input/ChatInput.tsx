@@ -17,6 +17,7 @@ import { AssistantMentionsPlugin, type MentionAgentProfile } from "./AssistantMe
 import { formatGhostSuggestionRemainderForDisplay } from "./ghostSuggestionDisplay";
 import { SlashCommandsPlugin } from "./SlashCommandsPlugin";
 import { UserMentionNode } from "./UserMentionNode";
+import { agentMenuAnchor, useAgentMentionTriggers, type AgentMentionMenuTrigger } from "./useAgentMentionTriggers";
 import {
   CHAT_INPUT_CONTROL_HEIGHT_CLASS,
   CHAT_INPUT_TYPOGRAPHY_CLASS,
@@ -36,6 +37,8 @@ type ChatInputPlaceholderProps = ContentEditableProps extends infer P
     : never
   : never;
 
+export type { AgentMentionMenuTrigger } from "./useAgentMentionTriggers";
+
 export type ChatInputHandle = {
   focus: () => void;
   focusAfterValueSync: () => void;
@@ -51,6 +54,7 @@ type ChatInputProps = {
   ariaLabel?: string;
   ghostSuggestionRemainder?: string | null;
   agentHandles: string[];
+  agentMentionMenu?: AgentMentionMenuTrigger;
   agentProfiles?: MentionAgentProfile[];
   mentionableUsers?: ControllerProjectMember[];
   onChange: (nextValue: string, editorState: string) => void;
@@ -87,6 +91,7 @@ function ChatInputEditor(
     ariaLabel = "Ask Octo",
     ghostSuggestionRemainder,
     agentHandles,
+    agentMentionMenu,
     agentProfiles,
     mentionableUsers,
     onChange,
@@ -104,6 +109,7 @@ function ChatInputEditor(
   ref: React.Ref<ChatInputHandle>
 ) {
   const [editor] = useLexicalComposerContext();
+  useAgentMentionTriggers(editor, readOnly ? undefined : agentMentionMenu);
   const lastValueRef = useRef(value);
   const lastEditorStateRef = useRef<string | null>(editorState ?? null);
   const controlledValueRef = useRef(value ?? "");
@@ -364,6 +370,9 @@ function ChatInputEditor(
             // A read-only editor discards keystrokes silently at the Lexical
             // layer; surface the attempt to the composer instead of eating it.
             onKeyDownCapture={(event) => {
+              // The tag handles keyboard activation before Lexical. Never let
+              // Enter on a focused tag submit the draft in React's capture phase.
+              if (agentMenuAnchor(event.target)) return;
               if (readOnly) {
                 onReadOnlyKeyDown?.();
                 return;
@@ -408,6 +417,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     ariaLabel,
     ghostSuggestionRemainder,
     agentHandles,
+    agentMentionMenu,
     agentProfiles,
     mentionableUsers,
     onChange,
@@ -455,6 +465,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
         ariaLabel={ariaLabel}
         ghostSuggestionRemainder={ghostSuggestionRemainder}
         agentHandles={agentHandles}
+        agentMentionMenu={agentMentionMenu}
         agentProfiles={agentProfiles}
         mentionableUsers={mentionableUsers}
         onChange={onChange}

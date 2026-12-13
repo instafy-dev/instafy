@@ -2,7 +2,11 @@
 
 ## Before sending to more than one agent
 
-Studio uses the send path's recipient selection to preview agents and their AIs. A follow-up
+Select an agent’s **@tag** in your draft to see its provider and account or include
+a previous reply. With a keyboard, focus the tag and press Enter or Space. Escape
+closes the menu. A single recipient at the start of the message can be changed here.
+Parallel mentions stay inline. Studio shows a separate hint for dependencies, a
+pending second draft or a problem with the selected AI. A follow-up
 with no name can still go to the last agent addressed. The **To** menu lets the sender change
 that recipient. If a primary AI is known to be at its limit, the agent's owner can see when
 it resets and which backup has room, including when both agents would use the same AI.
@@ -40,8 +44,9 @@ owner's session. Dispatch checks again when the message is sent. The receipt sho
    For older saves with only the final revision, the draft names up to twelve saved
    paths or asks for the whole revision. Resolve partial saves in the file
    card first. Use **Add reply** if you also want to share the original answer.
-4. **Review options** lets you change the recipient and see the provider and account.
-   Both options start off and apply only to this request.
+4. Select the recipient’s **@tag** to change the reviewer, inspect the account or
+   set either restriction below. Both start off and apply only to this request.
+   The tag shows a dot when a restriction is on.
    - **Read only** asks the controller for a read-only workspace and prevents Instafy
      from saving edits from the turn. Local tools can still affect files on the machine.
      Editing the text does not change this setting. Turn it off to allow fixes.

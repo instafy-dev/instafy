@@ -483,7 +483,7 @@ export function useConversationControllerDispatch({
           return {
             ok: false,
             errorMessage: readPromptAgentReview(metadata)?.requireDifferentAi
-              ? "Couldn’t confirm a different provider. Change reviewer or turn off the check in Review options."
+              ? "Couldn’t confirm a different provider. Select the @tag to change reviewer or turn off the check."
               : "Choose one agent for this request, then try again.",
           };
         }
