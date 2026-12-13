@@ -475,6 +475,12 @@ export function useConversationControllerDispatch({
         // A turn engine's refusal shows its engine's sentence, never the
         // controller's raw text, which can name the plumbing
         // (docs/Local-Engine-Turns.md 5.5, 11.6).
+        if (error instanceof ControllerApiError && error.code === "agent_review_recipient_changed") {
+          return { ok: false, errorMessage: "This agent has changed. Choose a recipient again before sending." };
+        }
+        if (error instanceof ControllerApiError && error.code === "agent_review_unavailable") {
+          return { ok: false, errorMessage: "Choose another reviewer or turn off “Require a different AI”. Your draft is still here." };
+        }
         const turnEngineRefusal = readTurnEngineSendRefusal(error);
         const message = turnEngineRefusal
           ? turnEngineRefusal.sentence
@@ -493,7 +499,7 @@ export function useConversationControllerDispatch({
           latestMessage.content === message &&
           Date.now() - latestMessage.timestamp < 15_000;
 
-        if (!duplicateRecentError && !requirements?.callerReportsErrors) {
+        if (!duplicateRecentError && !requirements?.callerReportsErrors && !metadata?.agentReview) {
           appendMessages(conversationId, [
             {
               ...createConversationMessage("assistant", message, null, {

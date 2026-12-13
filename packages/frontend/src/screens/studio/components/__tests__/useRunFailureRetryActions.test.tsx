@@ -774,6 +774,50 @@ describe("useRunFailureRetryActions", () => {
     }), expect.anything());
   });
 
+  it("never treats an intervening local note as the owner or retry source of an unmatched failure", async () => {
+    const failed = failure("failure-1", "AI busy", 2, { jobId: "job-other", runId: "run-other" });
+    const submit = vi.fn<Submit>();
+    const note = { ...PROMPT, metadata: { jobId: "job-other" } };
+    await render({ messages: [note, failed], submit });
+    expect(latest?.turnEngineOwnerOf?.(failed)).toBeNull();
+    expect(latest?.canRetryPrompt?.(failed)).toBe(false);
+    await act(async () => latest?.requestRetry(failed));
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("finds the locally dispatched prompt before its stored copy arrives even if someone else wrote meanwhile", async () => {
+    const failed = failure("failure-1", "AI busy", 2);
+    failed.promptId = "pending";
+    const submit = vi.fn<Submit>().mockResolvedValue(true);
+    const note = { ...PROMPT, id: "note", authorId: "user-2", content: "Unrelated note", metadata: null };
+    await render({ messages: [PROMPT, note, failed], submit });
+    expect(latest?.canRetryPrompt?.(failed)).toBe(true);
+    await act(async () => latest?.requestRetry(failed));
+    expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: PROMPT.content }), expect.anything());
+  });
+
+  it.each([
+    [{ attachments: [{ path: "picture.png" }] }, "Reattach", true],
+    [{ replyContext: { messageId: "reply", selectedText: "here" } }, "Select", true],
+    [{ undoTargetMessageId: "other" }, "original message", false],
+    [{ agentReview: { sourceMessageId: "a", mode: "review", requireDifferentAi: true } }, "review again", false],
+    [{ agentReview: { sourceMessageId: "b", mode: "feedback" } }, "review again", false],
+    [{ browserPageId: "page" }, "browser page", false],
+    [{ dispatchContent: "Extra instructions" }, "original action", false],
+  ] as const)("never drops the prompt inputs %j from a manual retry", async (input, guidance, restore) => {
+    const failed = failure("failure-1", "AI busy", 2);
+    failed.promptId = "linked";
+    const prompt = { ...PROMPT, promptId: "linked", metadata: { prompt_metadata: input } };
+    const submit = vi.fn<Submit>();
+    await render({ messages: [prompt, failed], submit });
+    expect(latest?.canRetryPrompt?.(failed)).toBe(false);
+    const recovery = latest?.retryInputOf?.(failed);
+    expect(recovery?.guidance).toContain(guidance);
+    expect(recovery?.draft).toBe(restore ? prompt.content : undefined);
+    await act(async () => latest?.requestRetry(failed));
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it("says so instead of sending when the original prompt is gone", async () => {
     const failed = failure("failure-1", MISSING_FINAL_MESSAGE, 2);
     const submit = vi.fn().mockResolvedValue(true);

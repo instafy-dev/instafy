@@ -97,6 +97,7 @@ interface ConversationsContextValue {
   closeConversation: (conversationId: string) => void;
   setConversationLifecycleStatus: (conversationId: string, status: ConversationLifecycleStatus) => void;
   setConversationDraft: (conversationId: string, draft: string, editorState?: string | null) => void;
+  setReviewDraft: (conversationId: string, reviewDraft?: import("./agentReview").AgentReview) => void;
   setNextDraft: (conversationId: string, nextDraft?: string) => void;
   setConversationAssistantEnabled: (conversationId: string, enabled: boolean) => void;
   addConversationAgentHandle: (conversationId: string, handle: string) => void;
@@ -360,6 +361,10 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
     setConversationLifecycleStatus(conversationId, "hidden");
   }, [setConversationLifecycleStatus]);
 
+  const setReviewDraft = useCallback((id: string, reviewDraft?: import("./agentReview").AgentReview) => {
+    dispatch({ type: "SET_REVIEW_DRAFT", id, reviewDraft });
+  }, []);
+
   const setNextDraft = useCallback((id: string, nextDraft?: string) => {
     dispatch({ type: "SET_NEXT_DRAFT", id, nextDraft });
   }, []);
@@ -547,6 +552,7 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
       closeConversation,
       setConversationLifecycleStatus,
       setConversationDraft,
+      setReviewDraft,
       setNextDraft,
       setConversationAssistantEnabled,
       addConversationAgentHandle,
@@ -579,6 +585,7 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
       closeConversation,
       setConversationLifecycleStatus,
       setConversationDraft,
+      setReviewDraft,
       setNextDraft,
       setConversationAssistantEnabled,
       addConversationAgentHandle,

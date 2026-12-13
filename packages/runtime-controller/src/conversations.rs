@@ -1332,6 +1332,10 @@ pub(crate) fn sanitize_client_recorded_message_metadata(
     crate::choice_question::strip_claims(&mut metadata);
     // Only the controller says what a message cost (crate::message_credits).
     crate::message_credits::strip_claims(&mut metadata);
+    // A later save must come from an observed git/sync, never chat input.
+    if let Some(map) = metadata.as_object_mut() {
+        map.remove("chatSaveRetry");
+    }
     if trusted_service_role {
         return metadata;
     }

@@ -309,6 +309,7 @@ impl AgentAiRow {
 #[derive(Clone, Copy, Debug)]
 struct CredentialRoom {
     id: Uuid,
+    is_default: bool,
     limited_until: Option<DateTime<Utc>>,
 }
 
@@ -338,12 +339,12 @@ impl OwnerSignIns {
         let rows = client
             .query_typed(
                 "select 'login' as kind, id, created_at, limit_resets_at,
-                        null::jsonb as subscription_usage, statement_timestamp() as now
+                        null::jsonb as subscription_usage, false as is_default, statement_timestamp() as now
                    from claude_code_logins
                   where user_id = $1
                  union all
                  select 'credential', id, created_at, limit_resets_at,
-                        subscription_usage, statement_timestamp()
+                        subscription_usage, is_default, statement_timestamp()
                    from user_credentials
                   where user_id = $1 and revoked_at is null
                  order by kind, created_at, id",
@@ -368,6 +369,7 @@ impl OwnerSignIns {
                 let usage: Option<JsonValue> = row.get("subscription_usage");
                 sign_ins.credentials.push(CredentialRoom {
                     id,
+                    is_default: row.get("is_default"),
                     limited_until: credential_limit(limit_resets_at, usage.as_ref(), now),
                 });
             }
@@ -389,6 +391,14 @@ impl OwnerSignIns {
     /// uses it (11.19).
     fn first_login(&self) -> Option<Uuid> {
         self.logins.first().map(|login| login.id)
+    }
+
+    /// An agent with no AI of its own follows the person's live default.
+    pub(crate) fn default_limit(&self) -> Option<DateTime<Utc>> {
+        self.credentials
+            .iter()
+            .find(|credential| credential.is_default)
+            .and_then(|credential| credential.limited_until)
     }
 
     /// `sign_in` is one of theirs and live, with when its limit resets.
@@ -507,6 +517,17 @@ impl AgentAis {
             }
         }
         Self { first, ais }
+    }
+
+    /// A preview and dispatch walk the same list. A turn a login cannot
+    /// take passes over backup logins. A healthy primary login still owns
+    /// its turn, so the lane can explain why it refused it.
+    pub(crate) fn choose_for_turn(&self, refuses_login: bool) -> Option<usize> {
+        self.choose_where(|ai| {
+            ai.sign_in.login().is_none()
+                || !refuses_login
+                || (ai.first && ai.limited_until.is_none())
+        })
     }
 
     /// The AI dispatch takes (11.20), of those `reachable` lets through: the
@@ -692,10 +713,7 @@ pub(crate) fn target_ai(
     if !ai_turn {
         return ais.as_before();
     }
-    let reachable = |ai: &Ai| {
-        ai.sign_in.login().is_none() || !logins.refused || (ai.first && ai.limited_until.is_none())
-    };
-    let (target, chosen) = match ais.choose_where(reachable) {
+    let (target, chosen) = match ais.choose_for_turn(logins.refused) {
         Some(index) => ais.target_of(index),
         None => ais.as_before(),
     };
@@ -1127,7 +1145,11 @@ mod tests {
     use chrono::Duration;
 
     fn credential(id: Uuid, limited_until: Option<DateTime<Utc>>) -> CredentialRoom {
-        CredentialRoom { id, limited_until }
+        CredentialRoom {
+            id,
+            is_default: false,
+            limited_until,
+        }
     }
 
     fn login(id: Uuid, limited_until: Option<DateTime<Utc>>) -> LoginRoom {

@@ -1036,6 +1036,49 @@ describe("extractWorkspaceCommitRangeFromMetadata", () => {
     expect(range).toBeNull();
   });
 
+  it("hydrates a confirmed retry for everyone and keeps the later revision when the failure event arrives late", () => {
+    const originId = "22222222-2222-2222-2222-222222222222";
+    const receipt = { version: 1, base: "a".repeat(40), head: "b".repeat(40), originId, paths: ["app.js"] };
+    const original = {
+      id: "13131313-1313-1313-1313-131313131313",
+      conversationId: "44444444-4444-4444-4444-444444444444",
+      projectId: "55555555-5555-5555-5555-555555555555",
+      sessionId: null,
+      createdBy: null,
+      promptId: null,
+      runId: null,
+      role: "assistant" as const,
+      content: "Updated the site.",
+      metadata: {
+        source: "agent",
+        artifacts: [
+          { kind: "apply/files", files: ["app.js", "tmp/test.js"].map((path) => ({ path, change: { type: "changed" } })) },
+          { kind: "origin/apply", metadata: { originId, gitSyncStatus: "failed" } },
+        ],
+      },
+      createdAt: "2026-09-26T16:00:00.000Z",
+    };
+    const failed = mapControllerMessageToChat(original);
+    const recorded = { ...original, metadata: { ...original.metadata, chatSaveRetry: receipt } };
+    const confirmed = mapControllerMessageToChat(recorded);
+    expect(failed.unsavedReason).toBe("save_failed");
+    for (const result of [confirmed, ...mergeAndSortMessages([failed, confirmed]), ...mergeAndSortMessages([confirmed, failed])]) {
+      expect(result).toMatchObject({
+        savedAfterRetry: true,
+        unsavedReason: null,
+        commitRange: { base: receipt.base, head: receipt.head, source: "git", originId, savedPaths: ["app.js"] },
+      });
+      expect(result.files?.find((file) => file.path === "app.js")?.notSaved).toBeUndefined();
+      expect(result.files?.find((file) => file.path === "tmp/test.js")?.notSaved?.reason).toBe("excluded");
+    }
+    for (const invalid of [{ head: receipt.base }, { paths: ["other.js"] }, { head: "abc0123" }, { version: 2 }]) {
+      const metadata = { ...original.metadata, chatSaveRetry: { ...receipt, ...invalid } };
+      expect(mapControllerMessageToChat({ ...original, metadata }).unsavedReason).toBe("save_failed");
+    }
+    expect(mapControllerMessageToChat({ ...recorded, createdBy: "teammate" }).savedAfterRetry).toBeUndefined();
+    expect(mapControllerMessageToChat({ ...recorded, role: "user" }).savedAfterRetry).toBeUndefined();
+  });
+
   it("stays paired with the files list that wins a duplicate-message merge", () => {
     const file = {
       path: "notes.txt",

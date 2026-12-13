@@ -32,6 +32,7 @@ export type ChatLaterChanges = ((messageId: string, paths: readonly string[]) =>
   savedLater?: (messageId: string) => ReadonlySet<string> | null;
   ranOn?: (messageId: string) => string | null;
   saveOwner?: (messageId: string) => TurnEngineTurnOwner | null;
+  savedAfterRetry?: (messageId: string) => boolean;
 };
 
 /** The `kind` of the hidden line an Undo leaves in the chat (runtime-controller `change_undone.rs`). */
@@ -191,6 +192,7 @@ export function conversationLaterChanges(
   };
   later.undone = (messageId) => undone.get(messageId) ?? null;
   later.savedLater = (messageId) => savedLater.get(messageId) ?? null;
+  later.savedAfterRetry = (messageId) => byId.get(messageId)?.savedAfterRetry === true;
   later.ranOn = (messageId) => {
     const message = byId.get(messageId);
     return message ? readRanOn(message) : null;

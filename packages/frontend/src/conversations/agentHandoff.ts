@@ -15,23 +15,33 @@ function withoutLink(text: string): string {
 export function agentSteps(input: string, allowedHandles: Iterable<string>) {
   const mentions = routedAgentMentions(input, allowedHandles);
   const leading = mentions.length > 0 && !input.slice(0, mentions[0]!.index).trim();
+  const joined = (words: string) => words.split(/[\s,;:]+/).every((word) => !word || /^(and|&|\+|plus)$/i.test(word));
   const seen = new Set<string>();
-  return mentions.map(({ handle, index, end }, i) => {
-    const next = mentions[i + 1];
-    const words = input.slice(end, next?.index);
-    const previous = mentions[i - 1];
-    const before = previous ? input.slice(previous.end, index) : "";
-    const repeated = seen.has(handle);
-    seen.add(handle);
-    return {
-      handle,
-      repeated,
-      index,
-      segment: next ? withoutLink(input.slice(index, next.index)) : input.slice(index).trimEnd(),
-      dependent: leading && !!previous && (ending.test(before) || opening.test(words)),
-      shared: !leading || (!!next && words.split(/[\s,;:]+/).every((word) => !word || /^(and|&|\+|plus)$/i.test(word))),
-    };
-  });
+  const steps = [];
+  for (let start = 0; start < mentions.length;) {
+    let end = start + 1;
+    while (end < mentions.length && joined(input.slice(mentions[end - 1]!.end, mentions[end]!.index))) end++;
+    const index = mentions[start]!.index;
+    const next = mentions[end]?.index;
+    const words = input.slice(mentions[end - 1]!.end, next);
+    const before = start ? input.slice(mentions[start - 1]!.end, index) : "";
+    const dependent = leading && start > 0 && (ending.test(before) || opening.test(words));
+    const task = withoutLink(words.replace(opening, ""));
+    const segment = next == null ? input.slice(index).trimEnd() : withoutLink(input.slice(index, next));
+    for (let i = start; i < end; i++) {
+      const handle = mentions[i]!.handle;
+      const repeated = seen.has(handle);
+      seen.add(handle);
+      steps.push({
+        handle, repeated, index, segment, dependent,
+        repeatedTask: repeated && dependent && !joined(task) && /[\p{L}\p{N}]/u.test(task),
+        shared: !leading || end - start > 1,
+        startsGroup: start === i,
+      });
+    }
+    start = end;
+  }
+  return steps;
 }
 
 /** A retry must never forward another agent's instructions or guess at a shared task. */

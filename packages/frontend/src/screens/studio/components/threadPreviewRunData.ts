@@ -98,6 +98,7 @@ function synthesizeTerminalThreadMessage(run: RunRecord, jobId: string): ChatMes
   const content = run.lastMessage?.trim() || resolveTerminalRunFallbackText(run.status);
   return {
     id: `${SYNTHESIZED_TERMINAL_MESSAGE_ID_PREFIX}${run.id}`,
+    ...(run.promptId ? { promptId: run.promptId } : {}),
     role: "assistant",
     authorId: null,
     content,

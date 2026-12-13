@@ -717,11 +717,13 @@ describe("resolveRunFailureAutoRetryDelayMs", () => {
     }
   });
 
-  it("never resends a prompt with attachments or a reply context as bare text", () => {
+  it("never resends a prompt with attachments, review requirements or a reply context as bare text", () => {
     const content = "What is wrong in this screenshot?";
     for (const metadata of [
       { prompt_metadata: { attachments: [{ path: ".instafy/uploads/shot.png", mimeType: "image/png" }] } },
       { replyContext: { messageId: "a-0", selectedText: "the red banner" } },
+      { agentReview: { sourceMessageId: "m", mode: "feedback" } },
+      { prompt_metadata: { agentReview: { sourceMessageId: "m", mode: "review", requireDifferentAi: true } } },
     ]) {
       expect(
         resolveRunFailureAutoRetryDelayMs({

@@ -344,6 +344,10 @@ export interface FrontendTurnEngineSignIns {
 
 /** What Your AI gives a turn engine's row (docs/Local-Engine-Turns.md 5.3). */
 export interface FrontendTurnEngineYourAiRowProps {
+  /** Show the owner's agents and start a draft using this login. */
+  renderLoginAgents?: (login: TurnEngineSignIn, fields: TurnEngineAgentAiRequestFields) => ReactNode;
+  /** Refresh saved agent routing after the owner's available sign-ins change. */
+  onSignInsChanged?: () => void;
   /** A space's runtime status, including whether the engine's lane covers the viewer. */
   fetchRuntimeStatus: (params: FetchRuntimeStatusParams) => Promise<FetchRuntimeStatusResult | null>;
   /** The controller this Studio talks to now, or null. */

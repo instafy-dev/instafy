@@ -1,26 +1,54 @@
 import type { ControllerAgentProfile, ControllerCredentialListItem } from "../../../sdk/instafy";
-import { CONNECTION_SIGN_IN_KEY, signInKeyOf } from "../../../conversations/aiSignIns";
+import {
+  CONNECTION_SIGN_IN_KEY, connectionSignIn, signInKey, signInKeyOf, turnEngineSignIn, viewerSignInLabel, type ViewerSignIns,
+} from "../../../conversations/aiSignIns";
 import { registeredTurnEngines, turnEngineAgentAiOf } from "../../../features/turnEngineRegistry";
-import { AI_PROVIDER_OPTIONS } from "../../../utils/aiProviderModels";
+import { AI_PROVIDER_OPTIONS, normalizeAiProviderId } from "../../../utils/aiProviderModels";
+import { savableCredentialLabel } from "../../../utils/credentialLabelRules";
 import { isRecord } from "../../../utils/isRecord";
+import { formatUsageLimitResetTime } from "../../../conversations/usageLimitReset";
 import { agentRunsOnInstafyAi, type AgentDefaultAi } from "./agentMachine";
 
-type Connection = Pick<ControllerCredentialListItem, "id" | "metadata" | "kind" | "revokedAt">;
+type Connection = Pick<ControllerCredentialListItem, "id" | "metadata" | "kind" | "revokedAt"> &
+  Partial<Pick<ControllerCredentialListItem, "label">>;
 
-function connectionLabel(connection: Connection | null | undefined) {
-  if (!connection || connection.revokedAt) return null;
-  if (connection.kind === "codex_auth_json") return "Codex";
-  const provider = isRecord(connection.metadata) ? connection.metadata.provider : null;
-  return AI_PROVIDER_OPTIONS.find((option) => option.id === (provider || "openai"))?.label ?? null;
+type Account = {
+  provider: string | null;
+  providerKey?: string | null;
+  /** Owner-side comparison only. Never render this key or send it with a message. */
+  connectionKey?: string | null;
+  accountLabel?: string | null;
+  engine: boolean;
+};
+
+function accountLabel(label: string | null | undefined, provider: string | null): string | null {
+  const name = savableCredentialLabel(label);
+  if (!name || name === provider ||
+    /^(ChatGPT( \d+)?|OpenAI|Codex|.* API key|Login session|Browser upload|Codex on this computer)$/i.test(name)) return null;
+  return name;
 }
 
-export type AgentRoute = {
+function connectionAccount(connection: Connection | null | undefined): Account {
+  if (!connection || connection.revokedAt) return { provider: null, engine: false };
+  const chat = connection.kind === "codex_auth_json";
+  const providerKey = chat ? "openai" : normalizeAiProviderId(
+    isRecord(connection.metadata) ? connection.metadata.provider : null,
+  );
+  const provider = chat ? "Codex" : AI_PROVIDER_OPTIONS.find((option) => option.id === providerKey)?.label ?? null;
+  return {
+    provider, providerKey, engine: false, connectionKey: signInKey(connectionSignIn(connection.id)),
+    accountLabel: accountLabel(connection.label, provider),
+  };
+}
+
+export type AgentRoute = Account & {
   handle: string;
   primary: string | null;
-  provider: string | null;
-  engine: boolean;
   backup: boolean;
+  /** When to ask the controller again. It may be an estimate. */
   resetsAt: number | null;
+  blocked?: boolean;
+  issue?: "limited" | "missing" | "unavailable" | "attachments";
 };
 
 /** A private composer hint. Only the controller chooses a sign-in at dispatch. */
@@ -30,36 +58,92 @@ export function agentRoutes(
   defaultConnection: Connection | null,
   defaultAi: AgentDefaultAi,
   now: number,
+  { hasAttachments = false, signIns }: { hasAttachments?: boolean; signIns?: ViewerSignIns | null } = {},
 ): Map<string, AgentRoute> {
   const byId = new Map(credentials.map((credential) => [credential.id.toLowerCase(), credential]));
+  const engines = registeredTurnEngines();
+  function engineAccount(id: string, provider: string, loginId?: string | null): Account {
+    const engine = engines.find((entry) => entry.id === id);
+    const key = engine?.signIns?.refKey;
+    const login = loginId && key ? turnEngineSignIn(key, loginId) : null;
+    return {
+      provider, providerKey: id, engine: true,
+      connectionKey: login ? signInKey(login) : null,
+      accountLabel: accountLabel(login && signIns ? viewerSignInLabel(login, signIns) : null, provider),
+    };
+  }
+  const fallback: Account = agentRunsOnInstafyAi({}, defaultAi)
+    ? { provider: "Instafy AI", providerKey: null, engine: false }
+    : connectionAccount(defaultConnection);
   return new Map(agents.map((agent) => {
     const handle = agent.handle.toLowerCase();
     const engine = turnEngineAgentAiOf(agent.provider);
-    const primary = engine?.agentAi.label ?? (agentRunsOnInstafyAi(agent, defaultAi)
-      ? "Instafy AI"
-      : connectionLabel(agent.credentialId ? byId.get(agent.credentialId.toLowerCase()) : defaultConnection));
-    const reset = Date.parse(agent.primaryLimit?.resetsAt ?? "");
-    const resetsAt = reset > now ? reset : null;
-    const backup = resetsAt && agent.primaryLimit?.backup ? signInKeyOf(agent.primaryLimit.backup) : null;
-    const backupEngine = backup && registeredTurnEngines().find((item) => item.signIns?.refKey === backup.key);
-    const provider = !backup ? primary : backup.key === CONNECTION_SIGN_IN_KEY
-      ? connectionLabel(byId.get(backup.id)) ?? "Backup connection"
-      : backupEngine?.agentAi?.label ?? "Backup AI";
-    return [handle, { handle, primary, provider, engine: backup ? !!backupEngine : !!engine, backup: !!backup, resetsAt }];
+    const loginId = engine && engines.find((item) => item.id === engine.engineId)
+      ?.signIns?.firstForAgent?.({ agent, fields: null });
+    const first = engine ? engineAccount(engine.engineId, engine.agentAi.label, loginId)
+      : agent.credentialId ? connectionAccount(byId.get(agent.credentialId.toLowerCase())) : fallback;
+    const hint = agent.routeHint;
+    const choice = hasAttachments ? hint?.attachments : hint?.text;
+    const check = Date.parse((choice ? choice.checkAt : agent.primaryLimit?.resetsAt) ?? "");
+    const resetsAt = check > now ? check : null;
+    const current = !Number.isFinite(check) || resetsAt !== null;
+    let issue: AgentRoute["issue"] = current ? hint?.reason ?? (resetsAt ? "limited" : undefined) : undefined;
+    const candidate = current ? (choice ? choice.backup : resetsAt && agent.primaryLimit?.backup) : null;
+    const backup = candidate ? signInKeyOf(candidate) : null;
+    let account = first;
+    let blocked = choice && current ? choice.blocked : !!issue && !backup;
+    if (backup?.key === CONNECTION_SIGN_IN_KEY) {
+      account = connectionAccount(byId.get(backup.id));
+      if (!account.provider) account.provider = "Backup connection";
+    } else if (backup) {
+      const entry = engines.find((item) => item.signIns?.refKey === backup.key);
+      account = entry ? engineAccount(entry.id, entry.agentAi?.label ?? "Backup AI", backup.id)
+        : { provider: "Backup AI", engine: true };
+    } else if (issue === "missing" && !engine) {
+      account = fallback;
+      blocked ||= !account.provider;
+    }
+    // Older controllers have no attachment-specific hint. Never predict a
+    // local-engine backup for an image they cannot send there.
+    if (hasAttachments && account.engine && issue !== "unavailable") {
+      issue = "attachments";
+      blocked = true;
+      if (backup) account = { provider: null, engine: false };
+    }
+    return [handle, {
+      handle, primary: first.provider, ...account, backup: !!backup && issue !== "attachments",
+      resetsAt, issue, blocked,
+    }];
   }));
 }
 
+function warnings(routes: readonly AgentRoute[], now: number) {
+  return routes.filter((route) => route.resetsAt ? route.resetsAt > now : !!route.issue);
+}
+
+export function firstRouteWarning(routes: readonly AgentRoute[], now: number) {
+  const affected = warnings(routes, now);
+  return affected.find((route) => route.blocked || !route.backup) ?? affected[0];
+}
+
 export function routeWarning(routes: readonly AgentRoute[], now: number) {
-  const limited = routes.find((route) => route.resetsAt && route.resetsAt > now);
-  if (!limited?.resetsAt) return null;
-  const reset = new Date(limited.resetsAt);
-  const sameDay = reset.toDateString() === new Date(now).toDateString();
-  const when = reset.toLocaleString(undefined, {
-    ...(!sameDay ? { month: "short", day: "numeric" } as const : {}),
-    hour: "numeric", minute: "2-digit",
-  });
-  const first = `${limited.primary || "@" + limited.handle} resets ${sameDay ? "at " : ""}${when}.`;
-  if (!limited.backup) return `${first} Wait or change AI.`;
-  const same = routes.length === 2 && routes.every((route) => route.provider === limited.provider);
-  return `${first} ${same ? "Both agents" : "@" + limited.handle} would use ${limited.provider}.`;
+  const affected = warnings(routes, now);
+  if (!affected.length) return null;
+  return affected.map((route) => {
+    const handle = "@" + route.handle;
+    if (route.issue === "attachments") return `${handle} can’t use this attachment here. Remove it or change AI.`;
+    if (route.issue === "unavailable") return `${handle}’s AI isn’t enabled. Change AI.`;
+    const waiting = route.blocked ?? !route.backup;
+    const reason = route.issue === "missing"
+      ? `${handle} has no ${route.primary ?? "primary"} sign-in.`
+      : `${handle}’s ${route.primary ?? "primary account"} reached its limit.`;
+    if (waiting) {
+      const when = route.resetsAt ? `Check again around ${formatUsageLimitResetTime(route.resetsAt, now)} or change AI.`
+        : "Set it up or change AI.";
+      return `${reason} ${when}`;
+    }
+    const same = affected.length === 1 && routes.length === 2 && !!route.provider &&
+      routes.every((entry) => entry.provider === route.provider);
+    return `${reason} ${same ? "Both agents" : handle} would use ${route.provider ?? "your default AI"}.`;
+  }).join(" ");
 }

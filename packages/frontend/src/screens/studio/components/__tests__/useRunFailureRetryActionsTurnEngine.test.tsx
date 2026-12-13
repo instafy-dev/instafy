@@ -218,9 +218,9 @@ describe("useRunFailureRetryActions for a turn-engine turn", () => {
     await render({ messages: [LANE_PROMPT, mine], submit: vi.fn<Submit>() });
     expect(latest?.turnEngineOwnerOf?.(mine)).toEqual({ isViewer: true, name: null });
 
-    const theirs = laneFailure("failure-theirs", "claude exited", 2);
+    const theirs = laneFailure("failure-theirs", "claude exited", 2, "run-teammate");
     await render({
-      messages: [TEAMMATE_PROMPT, theirs],
+      messages: [{ ...TEAMMATE_PROMPT, metadata: { ...TEAMMATE_PROMPT.metadata, runId: "run-teammate" } }, theirs],
       submit: vi.fn<Submit>(),
       humanLabelByUserId: new Map([[TEAMMATE_ID, "Sam"]]),
     });

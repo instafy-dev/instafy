@@ -84,6 +84,8 @@ vi.mock("../AgentProfileModal", () => ({ AgentProfileModal: () => null }));
 vi.mock("../useCredentialsConnectFlow", () => ({ useCredentialsConnectFlow: () => mocks.connectFlow }));
 
 import { CredentialsSettingsCard } from "../CredentialsSettingsCard";
+import { AI_CONFIG_CHANGED_EVENT } from "../aiConfigEvents";
+import { controllerClient } from "../../../../sdk/instafy";
 
 async function flush() {
   await Promise.resolve();
@@ -134,6 +136,21 @@ describe("a turn engine's row in Your AI", () => {
     await props.fetchRuntimeStatus({ projectId: "project-1", quietOnAbort: true });
     expect(mocks.fetchStatus).toHaveBeenCalledWith({ projectId: "project-1", quietOnAbort: true });
     await expect(props.resolveControllerUrl()).resolves.toBe("https://controller.example.test");
+  });
+
+  it("re-reads settings and tells chat to refresh routing after a change of sign-ins", async () => {
+    await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+    const changed = vi.fn();
+    window.addEventListener(AI_CONFIG_CHANGED_EVENT, changed);
+    try {
+      vi.mocked(controllerClient.agents.list).mockClear();
+      await act(async () => { mocks.rowProps.at(-1)!.onSignInsChanged!(); await flush(); });
+      expect(controllerClient.agents.list).toHaveBeenCalledTimes(1);
+      expect(changed).toHaveBeenCalledTimes(1);
+      expect(changed.mock.calls[0][0].detail.reason).toBe("agent_sign_ins_changed");
+    } finally {
+      window.removeEventListener(AI_CONFIG_CHANGED_EVENT, changed);
+    }
   });
 
   it("stays out of the agents view", async () => {

@@ -122,6 +122,8 @@ export interface ChatMessage {
   unsavedReason?: ChatMessageUnsavedReason | null;
   /** Runtime's original save report, moved out of the reply into the sender's details. */
   saveFooter?: string;
+  /** A manually published later version, including any edits made since the original turn. */
+  savedAfterRetry?: true;
   messageType?: string | null;
   metadata?: Record<string, unknown> | null;
 }

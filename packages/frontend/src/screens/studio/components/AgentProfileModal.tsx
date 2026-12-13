@@ -78,6 +78,7 @@ type AgentProfileModalProps = {
   connectionHint?: string;
   handlePlaceholder?: string;
   handleHelpText?: string;
+  handleError?: string;
   displayName: string;
   onDisplayNameChange: (value: string) => void;
   avatarImageUrl: string;
@@ -131,6 +132,7 @@ export function AgentProfileModal({
   connectionHint,
   handlePlaceholder,
   handleHelpText,
+  handleError,
   displayName,
   onDisplayNameChange,
   avatarImageUrl,
@@ -192,7 +194,7 @@ export function AgentProfileModal({
     if (!open && !pending) onClose();
   };
   const actions = <SettingsFormActions saveLabel={effectiveSaveLabel} saving={pending}
-    disabled={!dirty || (handleRequired && !handle.trim()) || Array.from(bio).length > PROFILE_BIO_MAX_LENGTH}
+    disabled={!dirty || Boolean(handleError) || (handleRequired && !handle.trim()) || Array.from(bio).length > PROFILE_BIO_MAX_LENGTH}
     onSave={onSave} onCancel={onClose} saveTestId="agent-profile-save" />;
   const form = (
       <StudioDialogBody scrollable={isDesktop}>
@@ -239,9 +241,13 @@ export function AgentProfileModal({
           {face && onFaceChange && !hasPicture
             ? <AgentFacePicker ref={facePickerRef} value={face} onChange={onFaceChange} disabled={pending} />
             : null}
-          <Field label="Handle" htmlFor="agent-profile-handle" hint={handleHelpText || undefined}>
+          <Field label="Handle" htmlFor="agent-profile-handle" hint={handleError ? undefined : handleHelpText}>
             <Input
               id="agent-profile-handle"
+              aria-invalid={Boolean(handleError)}
+              aria-describedby={handleError ? "agent-profile-handle-error" : undefined}
+              autoCapitalize="none"
+              spellCheck={false}
               value={handle}
               onChange={(event) => onHandleChange(event.target.value)}
               placeholder={handlePlaceholder ?? "@bob"}
@@ -250,6 +256,9 @@ export function AgentProfileModal({
               required={handleRequired}
               data-testid="agent-profile-handle-input"
             />
+            {handleError ? (
+              <Text id="agent-profile-handle-error" role="alert" variant="caption" tone="danger">{handleError}</Text>
+            ) : null}
           </Field>
 
           {onBioChange ? <ProfileBioField id="agent-profile-bio" value={bio} onChange={onBioChange} disabled={pending} isAgent /> : null}
@@ -291,15 +300,15 @@ export function AgentProfileModal({
             {aiFields}
 
             {showCredentialPicker ? (
-              <Field label="Credential" labelId="agent-profile-credential-label" htmlFor="agent-profile-credential">
+              <Field label="Connection" labelId="agent-profile-credential-label" htmlFor="agent-profile-credential">
                 <CredentialMenuSelect
                   id="agent-profile-credential"
                   ariaLabelledBy="agent-profile-credential-label"
                   value={credentialId}
                   credentials={credentials ?? []}
                   disabled={pending}
-                  ariaLabel="Select credential for this bot"
-                  placeholder="Select credential"
+                  ariaLabel="Select connection for this agent"
+                  placeholder="Select connection"
                   onSelect={(nextCredentialId) => {
                     if (!nextCredentialId) {
                       return;

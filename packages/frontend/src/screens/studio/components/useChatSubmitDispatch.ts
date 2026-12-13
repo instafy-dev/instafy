@@ -1,5 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 import { useCallback, useRef, type MutableRefObject } from "react";
+import { ReviewRefused } from "../../../conversations/agentReview";
 import { isTurnEngineSendRefusedError } from "../../../conversations/turnEngineSendRefusal";
 import type { SubmitConversationOptions } from "../../../conversations/useConversation";
 import { isChatAttachmentUploadError } from "../../../lib/chatAttachments";
@@ -139,6 +140,8 @@ export function useChatSubmitDispatch({
       const shouldRefocus = touchComposer && isChatInputFocused();
       const composerMessage = payload.composerMessage ?? payload.message;
       const carriedImages = touchComposer ? payload.imageFiles : [];
+      // Keep both the draft and its routing requirement until acceptance.
+      const review = !!payload.metadata?.agentReview;
       if (touchComposer) {
         shouldAutoScrollRef.current = true;
         scrollToBottom();
@@ -148,7 +151,7 @@ export function useChatSubmitDispatch({
             scrollToBottom();
           });
         }
-        if (activeConversationId && latestInputValueRef.current.trim() === composerMessage.trim()) {
+        if (!review && activeConversationId && latestInputValueRef.current.trim() === composerMessage.trim()) {
           latestInputValueRef.current = "";
           onInputChange(activeConversationId, "", null);
           clearInputEditor?.();
@@ -162,7 +165,7 @@ export function useChatSubmitDispatch({
             dispatchInput: payload.message !== composerMessage ? payload.message : null,
             imageFiles: payload.imageFiles,
             onAttachmentsStored:
-              carriedImages.length > 0 ? () => removeSentImageAttachments(carriedImages) : undefined,
+              !review && carriedImages.length > 0 ? () => removeSentImageAttachments(carriedImages) : undefined,
             editorState: payload.editorState,
             agentHandles: mentionableAgentHandles,
             metadata: payload.metadata ?? null,
@@ -171,15 +174,17 @@ export function useChatSubmitDispatch({
           });
         } catch (error) {
           // The submit flow has already said why in plain copy.
+          if (error instanceof ReviewRefused) return false;
           if (!isChatAttachmentUploadError(error) && !isTurnEngineSendRefusedError(error)) {
             throw error;
           }
-          if (touchComposer && activeConversationId) {
+          if (!review && touchComposer && activeConversationId) {
             restoreUnsentDraft(activeConversationId, composerMessage, payload.editorState);
           }
           return false;
         }
         if (touchComposer) {
+          if (review && activeConversationId) clearComposerIfUnchanged(activeConversationId, composerMessage);
           removeSentImageAttachments(carriedImages);
           if (shouldRefocus && !Capacitor.isNativePlatform()) {
             focusInput({ force: true });
@@ -196,6 +201,7 @@ export function useChatSubmitDispatch({
     },
     [
       activeConversationId,
+      clearComposerIfUnchanged,
       clearInputEditor,
       focusInput,
       isChatInputFocused,

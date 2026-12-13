@@ -345,7 +345,9 @@ async function createAndSetUpLogin(
  * (macOS in v1), and only for a person the controller's lane covers. Like the
  * Instafy AI row it is not a connection; unlike it, it is never the default.
  */
-export function ClaudeCodeYourAiRow({ fetchRuntimeStatus, resolveControllerUrl }: FrontendTurnEngineYourAiRowProps) {
+export function ClaudeCodeYourAiRow({
+  fetchRuntimeStatus, resolveControllerUrl, renderLoginAgents, onSignInsChanged,
+}: FrontendTurnEngineYourAiRowProps) {
   const [readings, setReadings] = useState<Readings | null>(null);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -364,13 +366,22 @@ export function ClaudeCodeYourAiRow({ fetchRuntimeStatus, resolveControllerUrl }
    * Desktop refused, leaves the wait to go on from it.
    */
   const waitingPastRef = useRef<string | null>(null);
-  const latestRef = useRef({ fetchRuntimeStatus, resolveControllerUrl });
-  latestRef.current = { fetchRuntimeStatus, resolveControllerUrl };
+  const latestRef = useRef({ fetchRuntimeStatus, resolveControllerUrl, onSignInsChanged });
+  latestRef.current = { fetchRuntimeStatus, resolveControllerUrl, onSignInsChanged };
+  const listedIds = useRef<string | null>(null);
 
   /** Lists the person's logins again, for the row and everything else that names one. */
   const listLogins = useCallback(async () => {
     const listed = await loadClaudeCodeLogins();
     setLoginsFailed(listed === null);
+    if (listed) {
+      // Adding the first login or removing a backup changes the controller's
+      // route preview. Renames already flow through the sign-in store.
+      const ids = listed.map((login) => login.id).join(",");
+      const changed = listedIds.current !== null && ids !== listedIds.current;
+      listedIds.current = ids;
+      if (changed) latestRef.current.onSignInsChanged?.();
+    }
   }, []);
 
   const refresh = useCallback(
@@ -707,6 +718,9 @@ export function ClaudeCodeYourAiRow({ fetchRuntimeStatus, resolveControllerUrl }
     ? "choose"
     : "usual";
   const pendingKey = (key: string) => pendingAction === key;
+  const loginAgents = (login: ClaudeCodeLogin) => desktop.consented && !busy && !form
+    ? renderLoginAgents?.(login, { claudeCodeLoginId: login.id })
+    : null;
   const disabledFor = (key: string, unavailable = false) => unavailable || (busy && pendingAction !== key);
 
   const actionButton = (
@@ -896,6 +910,7 @@ export function ClaudeCodeYourAiRow({ fetchRuntimeStatus, resolveControllerUrl }
             {status}
           </Text>
         ) : null}
+        {login && logins && logins.length > 1 ? loginAgents(login) : null}
         {settingUp && login
           ? smallForm({
               testId: `${testId}-set-up-form`,
@@ -1038,6 +1053,7 @@ export function ClaudeCodeYourAiRow({ fetchRuntimeStatus, resolveControllerUrl }
             {desktop.consented
               ? candidate?.usable ? actionButton("enable", COPY.enable, { variant: "secondary" }) : null
               : !enableForm ? actionButton("enable", COPY.enable, { variant: "secondary", unavailable: !desktop.found }) : null}
+            {logins?.length === 1 ? loginAgents(logins[0]) : null}
             <details className="space-y-1.5" data-testid="credentials-claude-code-manage">
               <summary className="w-fit cursor-pointer rounded-lg py-1 text-xs font-medium">
                 {COPY.manage}

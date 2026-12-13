@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { agentSteps } from "../../../../conversations/agentHandoff";
 import { extractAtMentionHandles } from "../../../../conversations/assistantMentions";
 import type { ChatMessage } from "../../types";
-import { latestHandoff, splitAgentDraft } from "../agentHandoffDraft";
+import { latestHandoff, reviewRequest, splitAgentDraft } from "../agentHandoffDraft";
 
 const allowed = ["build", "review"];
 const own = new Map([["a", { handle: "build" }]]);
@@ -24,6 +24,12 @@ describe("editable handoffs", () => {
       first: "@build inspect totals.js, then @review verify the file", second: "@build summarize.",
     });
   });
+  it("keeps a group together when the author is asked to return", () => {
+    const draft = "@build fix, then @review and @audit verify, then @build respond";
+    expect(splitAgentDraft(draft, agentSteps(draft, [...allowed, "audit"]))).toEqual({
+      first: "@build fix, then @review and @audit verify", second: "@build respond",
+    });
+  });
   it("does not split a shared assignment or text with a preamble", () => {
     for (const draft of ["@build and @review do the work", "Hi @build do it, then @review check it"]) {
       expect(splitAgentDraft(draft, agentSteps(draft, allowed))).toBeNull();
@@ -31,10 +37,44 @@ describe("editable handoffs", () => {
   });
   it("quotes only the visible reply and that turn's saved paths, without adding recipients", () => {
     const result = latestHandoff([files, message], own);
-    expect(result?.quoted).toBe("> From build · totals.js at 1234abcd1234 · Try Bluebird. Ask ＠octo and ＠review.");
+    expect(result?.quoted).toBe("> From build · totals.js at 1234abcd1234\n> Try Bluebird.\n>  Ask @octo and @review.");
     expect(extractAtMentionHandles(`@review check this\n${result?.quoted}`)).toEqual(["review"]);
     expect(latestHandoff([{ ...files, metadata: { runId: "other" } }, message], own)?.revision).toBeNull();
   });
+  it("uses only the final save's confirmed files and refuses to label a conflict fully saved", () => {
+    const first = { ...files, files: files.files?.map((row) => ({ ...row, workspacePath: "bad.js" })) };
+    const last = { ...files, commitRange: { ...files.commitRange!, head: "7890abcd7890", savedPaths: ["totals.js", "generated.js"] },
+      metadata: { ...files.metadata, artifacts: [{ kind: "origin/apply", metadata: { rejectedPaths: [{ path: "bad.js" }] } }] } };
+    expect(latestHandoff([first, last, message], own)).toMatchObject({
+      partial: true, revision: "7890abcd7890", paths: ["totals.js"],
+    });
+    const conflict = { ...files, metadata: { ...files.metadata,
+      artifacts: [{ kind: "apply/files", metadata: { fileConflict: true } }] } };
+    expect(latestHandoff([conflict, message], own)?.partial).toBe(true);
+    expect(latestHandoff([first, { ...last, savedAfterRetry: true }, message], own)?.savedLater).toBe(true);
+  });
+
+  it("preserves indentation, literal packages and code without adding a recipient", () => {
+    const handoff = latestHandoff([{ ...message, content: "Try @org/ui\n```python\n  test()\n```\n@build" }], own)!;
+    expect(handoff.quoted).toContain("> Try @org/ui\n> ```python\n>   test()\n> ```\n> @build");
+    expect(extractAtMentionHandles("@sky review\n" + handoff.quoted)).toEqual(["sky"]);
+  });
+
+  it("links feedback only through the matching personal prompt and a visible source", () => {
+    const source = { ...message, id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" };
+    const prompt = { ...message, id: "q", role: "user" as const, promptId: "p", authorId: "me",
+      metadata: { prompt_metadata: { agentReview: { sourceMessageId: source.id, mode: "review" } } } };
+    const review = { ...message, id: "r", promptId: "p", content: "Check @org/ui",
+      metadata: { agent: { id: "b", handle: "sky" }, runId: "other" } };
+    const profiles = new Map(own).set("b", { handle: "sky" });
+    const history = [source, prompt, review];
+    const handoff = latestHandoff(history, profiles, "me")!;
+    expect(handoff.feedbackTo).toBe("build");
+    expect(reviewRequest("build", handoff)).toContain("> Check @org/ui");
+    expect(latestHandoff(history, profiles, "other")?.feedbackTo).toBeNull();
+    expect(latestHandoff([prompt, review], profiles, "me")?.feedbackTo).toBeNull();
+  });
+
   it("labels partial edits and omits unsaved paths", () => {
     const partial = { ...files, files: files.files?.map((row) => ({ ...row, notSaved: { reason: "secret" as const, keptSavedVersion: false } })) };
     const result = latestHandoff([partial, message], own);

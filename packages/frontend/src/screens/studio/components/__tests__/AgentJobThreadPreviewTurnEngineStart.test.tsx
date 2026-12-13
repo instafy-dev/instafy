@@ -4,6 +4,11 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunRecord } from "../../../../types";
+import {
+  forgetPromptsSentFromThisPageForTests,
+  recordRunsStartedByPromptSentFromThisPage,
+  rememberPromptSentFromThisPage,
+} from "../../../../conversations/sentPromptRegistry";
 import type { ChatMessage } from "../../types";
 import { AgentJobThreadPreviewLayout } from "../AgentJobThreadPreviewLayout";
 import { RunFailureRetryProvider } from "../RunFailureNotice";
@@ -182,6 +187,7 @@ describe("a turn row before its first step", () => {
     live.conversationMessages = [];
     live.viewerId = SAM;
     live.otherRuns = {};
+    forgetPromptsSentFromThisPageForTests();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
@@ -190,12 +196,22 @@ describe("a turn row before its first step", () => {
   it("reads the engine's words on its person's page, from the run's stamp", async () => {
     live.viewerId = SAM;
     live.runMetadata = { jobId: JOB_ID, ...STAMP };
-    // The person's own copy of the message, before the controller's arrives.
+    // The person's own copy and the dispatch result, before the controller's copy arrives.
+    const sent = prompt({}, base - 1_000);
+    rememberPromptSentFromThisPage(sent);
+    recordRunsStartedByPromptSentFromThisPage(sent, [JOB_ID]);
     await render({}, firstNote());
     expect(activityLine()).toBe(STARTING);
     // And from the controller's copy, after a reload.
+    forgetPromptsSentFromThisPageForTests();
     await render({ ...STAMP, runId: JOB_ID }, firstNote());
     expect(activityLine()).toBe(STARTING);
+  });
+
+  it("does not claim the viewer’s computer based only on a nearby note", async () => {
+    live.runMetadata = { jobId: JOB_ID, ...STAMP };
+    await render({}, firstNote());
+    expect(activityLine()).toBe("Starting Claude Code…");
   });
 
   it("waits for its person's computer while no computer has taken it", async () => {

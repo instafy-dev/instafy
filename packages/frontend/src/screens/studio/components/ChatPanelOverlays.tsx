@@ -74,6 +74,7 @@ export function ChatMessageMenuOverlay({
   onCopyConversation,
   onCopyTokenUsage,
   selectedTextAvailable = false,
+  onReviewChange,
   onReplyToSelection,
   onSummarizeSelection,
   onExplainSelection,
@@ -90,6 +91,7 @@ export function ChatMessageMenuOverlay({
   onCopyConversation: () => void;
   onCopyTokenUsage: () => void;
   selectedTextAvailable?: boolean;
+  onReviewChange?: () => void;
   onReplyToSelection?: () => void;
   onSummarizeSelection?: () => void;
   onExplainSelection?: () => void;
@@ -182,6 +184,11 @@ export function ChatMessageMenuOverlay({
               <StudioMenuAction onPress={() => void onExplainSelection?.()}><MenuItemContent>Explain more</MenuItemContent></StudioMenuAction>
               <StudioMenuSeparator />
             </> : null}
+            {messageMenu.kind === "message" && onReviewChange ? (
+              <StudioMenuAction onPress={() => { onReviewChange(); onClose(); }}>
+                <MenuItemContent>Review saved change…</MenuItemContent>
+              </StudioMenuAction>
+            ) : null}
             {messageMenu.kind === "message" && onOpenThread ? <StudioMenuAction onPress={() => { onOpenThread(); onClose(); }}>
               <MenuItemContent>{openThreadLabel ?? "Open thread"}</MenuItemContent>
             </StudioMenuAction> : null}

@@ -67,6 +67,7 @@ import {
 } from "./sentPromptRegistry";
 import { useConversationAutoTitle } from "./useConversationAutoTitle";
 import { useConversationControllerDispatch } from "./useConversationControllerDispatch";
+import { ReviewRefused } from "./agentReview";
 import { TurnEngineSendRefusedError } from "./turnEngineSendRefusal";
 import { withUserMentionMetadata } from "./userMentions";
 
@@ -989,6 +990,12 @@ export function useConversationSubmitFlow({
           terminalRequest ? "terminal_command" : undefined,
           options?.expectedLaneIdle ?? false,
         );
+        if (!dispatched.ok && submittedMetadata.agentReview) {
+          const message = dispatched.errorMessage || "Review unavailable. Check your connection and try again.";
+          removeUnsentMessage(displayConversationId, clientMessageId);
+          showStatus(message, "info", 6000);
+          throw new ReviewRefused(message);
+        }
         if (dispatched.turnEngineRefusal) {
           // The controller refused it before it recorded anything, because a
           // turn it would start runs on a turn engine that cannot take it

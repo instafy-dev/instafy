@@ -378,9 +378,10 @@ import {
   resolveHumanChatIdentity,
 } from "./chatHumanIdentity";
 import { ChatComposerSurface } from "./ChatComposerSurface";
-import { AgentRoutePreview } from "./AgentRoutePreview";
+import { AgentRoutePreview, suggestedReviewer } from "./AgentRoutePreview";
+import { useViewerSignIns } from "../../../conversations/aiSignIns";
 import { agentRoutes } from "./agentRoute";
-import { latestHandoff } from "./agentHandoffDraft";
+import { latestHandoff, reviewRequest } from "./agentHandoffDraft";
 import { useWorkerQuestionReply, WorkerQuestionReplyContext, WorkerQuestionReplyStrip } from "./WorkerQuestionReply";
 import type { ControllerMessageStash } from "../../../services/runtimeController/messageStashes";
 import {
@@ -570,6 +571,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     createConversation,
     setConversationDraft,
     setNextDraft,
+    setReviewDraft,
   } = useConversations();
   const {
     activeConversationId,
@@ -2283,6 +2285,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const handleChatInputChange = useCallback(
     (nextValue: string, nextEditorState: string) => {
       keepComposerTabOpenForEdit(nextValue, nextEditorState);
+      const review = activeConversation?.reviewDraft;
+      if (review && activeConversationId) {
+        const recipient = nextValue.match(/^@([a-z0-9_-]+)\s/i)?.[1]?.toLowerCase();
+        if (recipient && !latestInputValueRef.current.toLowerCase().startsWith(`@${recipient} `)) {
+          const agent = availableAgents.find((candidate) => candidate.handle === recipient);
+          if (agent) setReviewDraft(activeConversationId, { ...review, targetAgentId: agent.id });
+        }
+      }
       latestInputValueRef.current = nextValue;
       if (!nextValue.trim()) {
         pendingReplyContextRef.current = null;
@@ -2346,7 +2356,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     },
     [
       activeConversation?.controllerId,
+      activeConversation?.reviewDraft,
       activeConversationId,
+      availableAgents,
+      setReviewDraft,
       broadcastTyping,
       chatClientSessionId,
       keepComposerTabOpenForEdit,
@@ -2365,6 +2378,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   );
   const [goalDetailsCollapseToken, setGoalDetailsCollapseToken] = useState(0);
 
+  const reviewInProgress = useCallback(() => {
+    if (!activeConversation?.reviewDraft) return false;
+    showStatus("Finish or clear your review draft first.", "info", 3500);
+    return true;
+  }, [activeConversation?.reviewDraft, showStatus]);
+
   const workerQuestionReply = useWorkerQuestionReply({
     scope: `${activeProjectId ?? ""}:${activeConversationId ?? ""}`,
     readDraft: () => latestInputValueRef.current ?? "",
@@ -2378,6 +2397,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     },
     hasAttachments: imageAttachments.length > 0,
     canSelect: () => {
+      if (reviewInProgress()) return false;
       if (editingQueuedItem || queueEditPending) {
         showStatus("Finish or cancel the queued message edit before replying to a worker.");
         return false;
@@ -2619,13 +2639,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     messages,
     mentionableAgentHandles,
     resolvePromptAgentTargets,
-    onStartNewMessage: (handle) => {
+    onStartNewMessage: (handle, originalText) => {
       if (!ensureProjectWriteAccess()) return;
       if (workerQuestionReply.active || editingQueuedItem || queueEditPending || restoredMessageStash ||
         pendingReplyContextRef.current || imageAttachments.length || latestInputValueRef.current?.trim()) {
         showStatus("Finish or stash your draft before starting another message.", "info", 3500);
-      } else if (handle && mentionableAgentHandles.includes(handle)) {
-        const draft = `@${handle} `;
+      } else if (originalText || (handle && mentionableAgentHandles.includes(handle))) {
+        const draft = originalText || `@${handle} `;
         latestInputValueRef.current = draft;
         latestInputEditorStateRef.current = null;
         onInputChange(activeConversationId, draft, null);
@@ -3312,7 +3332,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // True steering is an exact-job CAS. If older run metadata cannot identify
   // that job unambiguously, fall back to ordinary Send/Queue behavior rather
   // than risk steering a replacement run on the same agent lane.
-  const composerPrimaryActionMode = workerQuestionReply.active ? "send" : requireExpectedJobForSteer(
+  const composerPrimaryActionMode = workerQuestionReply.active || activeConversation?.reviewDraft ? "send" : requireExpectedJobForSteer(
     candidateComposerPrimaryActionMode,
     expectedActiveJobId,
   );
@@ -4093,6 +4113,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       closeMessageMenu();
 
       if (shouldStageSelectionReplyDraft(action)) {
+        if (reviewInProgress()) return;
         latestInputValueRef.current = nextValue;
         chatInputRef.current?.focusAfterValueSync();
         onInputChange(activeConversationId, nextValue, null);
@@ -4115,6 +4136,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       focusInput,
       invokeSubmitMessage,
       messageMenu?.selectedText,
+      reviewInProgress,
       onInputChange,
       workerQuestionReply,
       selectedMessage,
@@ -4264,18 +4286,29 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }),
     [credentialRequirements.hasDefaultCredential, credentialRequirements.managedAi, defaultAiCredential],
   );
+  const composingForAgents = Boolean(inputValue.trim() && (composerSelection.mentionedHandles.length || composerSelection.targetHandles.length > 1));
+  const routeSignIns = useViewerSignIns(composingForAgents ? "all" : "off");
   const routes = useMemo(() => agentRoutes(
     availableAgents, availableCredentials, defaultAiCredential, agentDefaultAi, Date.now(),
-  ), [availableAgents, availableCredentials, defaultAiCredential, agentDefaultAi]);
+    { hasAttachments: imageAttachments.length > 0, signIns: routeSignIns },
+  ), [availableAgents, availableCredentials, defaultAiCredential, agentDefaultAi, imageAttachments.length, routeSignIns]);
   const mentionProfiles = useMemo(() => availableAgents.map((agent) => {
     const route = routes.get(agent.handle);
     return { ...agent, providerLabel: route?.backup ? `${route.provider} (backup)` : route?.provider };
   }), [availableAgents, routes]);
-  const handoff = useMemo(() => latestHandoff(recentMessages, availableAgentById), [recentMessages, availableAgentById]);
+  // An agent's dedicated thread always routes to that agent. Cross-agent
+  // handoffs belong in the containing conversation.
+  const supportsReview = availableAgents.some((agent) => agent.supportsAgentReview);
+  const sourceId = activeConversation?.reviewDraft?.sourceMessageId;
+  const handoff = useMemo(() => activeConversation?.threadKind === "agent" ? null
+    : latestHandoff(recentMessages, availableAgentById, currentUserId, sourceId),
+  [recentMessages, availableAgentById, currentUserId, activeConversation?.threadKind, sourceId]);
+  const selectedHandoff = useMemo(() => selectedMessage && activeConversation?.threadKind !== "agent"
+    ? latestHandoff(recentMessages, availableAgentById, currentUserId, selectedMessage.id) : null,
+  [selectedMessage, recentMessages, availableAgentById, currentUserId, activeConversation?.threadKind]);
   // Re-read the controller's owner-only hint after a failure or a reset. No
   // polling or per-keystroke requests, and no account data in a sent message.
   const latestFailureId = recentMessages.findLast((message) => getMessageType(message) === "error")?.id;
-  const composingForAgents = Boolean(inputValue.trim() && (composerSelection.mentionedHandles.length || composerSelection.targetHandles.length > 1));
   useEffect(() => {
     if (!composingForAgents) return;
     // Another device may have hit a limit while the chat was idle.
@@ -4447,11 +4480,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const pendingComposerFocusRef = useRef(false);
   const handleConnectSetUpAgain = useCallback(
     (connector: SkillConnector) => {
+      if (reviewInProgress()) return;
       onInputChange(activeConversationId, `${buildSkillStartMessage(connector.skillName)} `, null);
       pendingComposerFocusRef.current = true;
       closeConnectSheet();
     },
-    [activeConversationId, closeConnectSheet, onInputChange],
+    [activeConversationId, closeConnectSheet, onInputChange, reviewInProgress],
   );
   useEffect(() => {
     if (!pendingComposerFocusRef.current || connectSheetOpen) {
@@ -4857,6 +4891,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [currentRuntime?.isLikelyLocal, ensureDesktopRuntime, ensureHostedRuntime]);
 
   const { submissionPending, submitMessage } = useChatSubmitFlow({
+    reviewDraft: activeConversation?.reviewDraft,
+    supportsReview,
     activeConversationEntry,
     activeConversationId,
     activeConversationMessages: Array.isArray(activeConversation?.messages) ? activeConversation.messages : [],
@@ -5372,6 +5408,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [browserHandoff, chatViewPageIds, chooseChatBrowserTab, declineBrowserAutoStart, sharedBrowserChromePages]);
 
   const handleStashDraft = useCallback(async (): Promise<boolean> => {
+    if (activeConversation?.reviewDraft) {
+      showStatus("This draft is saved here. Switch to a regular message to stash it without review settings.", "info", 4500);
+      return false;
+    }
     if (!ensureProjectWriteAccess()) {
       return false;
     }
@@ -5462,6 +5502,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [
     activeConversationEntry?.controllerId,
     activeConversationId,
+    activeConversation?.reviewDraft,
     browserComposerActive,
     browserTransport,
     clearInputEditor,
@@ -7154,6 +7195,28 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         onCopyConversation={() => void handleCopyConversation()}
         onCopyTokenUsage={() => void handleCopyTokenUsage()}
         selectedTextAvailable={Boolean(messageMenu?.selectedText)}
+        onReviewChange={supportsReview && selectedHandoff?.revision && !selectedHandoff.partial && !selectedHandoff.feedbackTo &&
+          !normalizedJobThread && !browserComposerActive && !projectWriteDisabled && !onboardingInputLocked &&
+          !workerQuestionReply.active && !editingQueuedItem && !queueEditPending && !restoredMessageStash &&
+          !assistantTurnPending && !messageTargetActive && !activeConversation?.nextDraft ? () => {
+            if (!activeConversationId || !ensureProjectWriteAccess()) return;
+            if (latestInputValueRef.current.trim() || pendingReplyContextRef.current || imageAttachments.length) {
+              showStatus("Finish or stash your draft before starting a review.", "info", 3500);
+              return;
+            }
+            const reviewer = suggestedReviewer(routes, selectedHandoff);
+            if (!reviewer) return openAiManager();
+            const value = reviewRequest(reviewer.handle, selectedHandoff);
+            setReviewDraft(activeConversationId, {
+              mode: "review", sourceMessageId: selectedHandoff.id,
+              targetAgentId: availableAgents.find((agent) => agent.handle === reviewer.handle)?.id,
+            });
+            latestInputValueRef.current = value;
+            latestInputEditorStateRef.current = null;
+            onInputChange(activeConversationId, value, null);
+            chatInputRef.current?.focusAfterValueSync();
+            focusInput({ force: true });
+          } : undefined}
         onReplyToSelection={() => handleSelectionReplyAction("reply")}
         onSummarizeSelection={() => handleSelectionReplyAction("summarize")}
         onExplainSelection={() => handleSelectionReplyAction("explain_more")}
@@ -7185,6 +7248,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             key={composerDraftKey}
             draft={inputValue}
             nextDraft={activeConversation?.nextDraft}
+            reviewDraft={activeConversation?.reviewDraft}
+            supportsReview={supportsReview}
+            onAddAgent={openAiManager}
+            onReviewChange={(review) => {
+              if (activeConversationId) setReviewDraft(activeConversationId, review);
+            }}
             routes={routes}
             selection={composerSelection}
             handoff={handoff}
@@ -7196,8 +7265,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             onWait={activeConversationControllerId && !messageStashMutating && !imageAttachments.length && inputValue.trim()
               ? () => { void handleStashDraft(); } : undefined}
             onManage={openAgentProfileSettings}
-            onDraft={(value, nextDraft) => {
+            onDraft={(value, nextDraft, review) => {
               if (!activeConversationId || !ensureProjectWriteAccess() || latestInputValueRef.current !== inputValue) return;
+              if (review) {
+                const recipient = value.split(/\s/, 1)[0].slice(1);
+                setReviewDraft(activeConversationId, {
+                  ...review, targetAgentId: availableAgents.find((agent) => agent.handle === recipient)?.id,
+                });
+              }
               if (nextDraft !== activeConversation?.nextDraft) setNextDraft(activeConversationId, nextDraft);
               latestInputValueRef.current = value;
               latestInputEditorStateRef.current = null;
@@ -7256,6 +7331,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             serverQueueReordering ||
             (serverSendQueueItems.length > 0 && chatSendQueue.length > 0),
           onEditQueuedMessage: (...args) => {
+            if (reviewInProgress()) return;
             if (workerQuestionReply.active) {
               showStatus("Finish or cancel your worker reply before editing a queued message.");
               return;

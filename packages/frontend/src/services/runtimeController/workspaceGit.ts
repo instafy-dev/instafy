@@ -756,6 +756,8 @@ export const DEFAULT_SYNC_MESSAGE = "instafy: sync";
 
 export interface SyncWorkspaceGitParams {
   projectId: string;
+  /** For the original sender retrying the listed files of a failed chat save. */
+  chatSaveMessageId?: string;
   message?: string | null;
   paths?: string[] | null;
   accessToken?: string | null;
@@ -775,6 +777,8 @@ export interface SyncWorkspaceGitParams {
 
 export interface SyncWorkspaceGitResult {
   ok: boolean;
+  /** Controller acknowledgment, independent of the origin's publish result. */
+  chatSaveRecorded?: boolean;
   rev?: string | null;
   /** `main` before this sync, when the origin reports it. */
   baseRev?: string | null;
@@ -817,6 +821,7 @@ function buildSyncResult(captured: CapturedOriginResponse, meta: OriginCallMeta)
   const payload = parseJsonRecord(captured.text);
   const result: SyncWorkspaceGitResult = {
     ok: true,
+    ...(typeof payload?.chatSaveRecorded === "boolean" ? { chatSaveRecorded: payload.chatSaveRecorded } : {}),
     rev: typeof payload?.rev === "string" ? payload.rev : null,
     conflict: false,
     leaseId: meta.leaseId,
@@ -958,6 +963,7 @@ export async function syncWorkspaceGitToRemoteFromController(
   }
 
   if (params.routing === "default") {
+    if (params.chatSaveMessageId && paths?.length) body.chatSaveMessageId = params.chatSaveMessageId;
     const posted = await postDefaultRoutedWrite({ ...params, projectId }, "git/sync", body);
     if (!posted.ok) {
       return {

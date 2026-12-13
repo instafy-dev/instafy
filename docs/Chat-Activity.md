@@ -5,7 +5,8 @@
 Studio uses the send path's recipient selection to preview agents and their AIs. A follow-up
 with no name can still go to the last agent addressed. The **To** menu lets the sender change
 that recipient. If a primary AI is known to be at its limit, the agent's owner can see when
-it resets and which backup has room, including when both agents would use Codex. The sender
+it resets and which backup has room, including when both agents would use the same AI.
+The preview accounts for attached images and missing sign-ins. The sender
 can change AI or stash the draft for later. The hint comes from `GET /me/agents` for the
 owner's session. Dispatch checks again when the message is sent. The receipt shows what ran.
 
@@ -22,6 +23,29 @@ owner's session. Dispatch checks again when the message is sent. The receipt sho
 - An agent runs once per message. For `@build fix, then @review check, then @build summarize`,
   splitting holds the last assignment as a separate draft. The unsent part uses the same
   tab, account, space and chat as the composer draft. Nothing sends it automatically.
+
+## Reviewing a saved edit
+
+1. After an agent saves files, choose a reviewer by **@handle** above the empty composer.
+   For an earlier edit, open the reply menu and choose **Review saved change…**.
+   Add another agent under **Your AI** if you have only one. Two agents can use the same
+   connection. You can also add a separate account and name its agent.
+2. **Draft review** opens an editable, read-only request with the saved revision and up
+   to twelve confirmed paths. The reviewer gets the original reply only if you
+   add it to the message. Check the draft before sending it to the chat. Instafy hides
+   this shortcut for partial saves. Resolve conflicts in the file card first.
+3. **Require a different AI** is optional. The controller checks the actual provider of
+   your earlier job in this chat against the reviewer’s provider after selecting a backup.
+   Two accounts with the same provider count as the same AI. If the controller cannot
+   verify the difference, the draft stays open. Change the recipient or clear the check.
+4. When the review comes back, **Draft with feedback** quotes the visible review for the
+   original agent. You can change the recipient and edit the quote. Only sending that
+   message starts another turn. **Regular message** removes the review settings.
+
+Keep the instructions for a sequence at the start of the message, beginning with a handle.
+In `@north fix, then @east and @west check`, both reviewers need North to succeed.
+With a preamble, all recipients get the whole message and no success dependency.
+Block quotes and names in backticks are text. They do not select extra recipients.
 
 ## During and after a turn
 
@@ -226,7 +250,7 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
     - `unsafe_link`: "This space links to a file outside it, so Claude Code turns from Instafy
       can't run here."
     - `preflight_failed`, which a folder with no git repository also gets (Details says so):
-      "Instafy couldn't check this space's folder on this computer, so Claude Code didn't start."
+      "Instafy couldn't check the space folder. Make sure it opens on your computer and has a Git repository, then retry."
     - `claude_code_machine_stopped`: "Instafy Desktop stopped on your computer while Claude Code
       was working, so the turn ended. Send it again to run it."
     - `run_once_interrupted`: "This Claude Code turn stopped because Instafy on your computer

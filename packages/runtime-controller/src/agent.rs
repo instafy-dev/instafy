@@ -3709,6 +3709,10 @@ pub(crate) async fn agent_complete(
     let mut run_session_id: Option<Uuid> = job_session_id;
     let mut run_conversation_id: Option<Uuid> = job_row_conversation_id.or(job_conversation_id);
     let mut run_prompt_id: Option<Uuid> = job_prompt_id;
+    // Keep a useful successful reply, but do not release an explicit follow-on
+    // to work on the wrong file. Read before the stored artifact size cap.
+    let file_conflict =
+        job_status == "completed" && crate::message_turns::file_conflict(&artifacts_value);
 
     if let Some(run_uuid) = run_id {
         // Mark the run as completed. We intentionally clear `progress_stage` so the frontend
@@ -3721,10 +3725,13 @@ pub(crate) async fn agent_complete(
                      progress = greatest(progress, 100),
                      progress_stage = null,
                      last_message = coalesce($3, last_message),
+                     metadata = case when $4 then coalesce(metadata, '{}'::jsonb)
+                                                 || jsonb_build_object('fileConflict', true)
+                                     else metadata end,
                      updated_at = now()
                  where id = $1
                  returning session_id, conversation_id, prompt_id",
-                &[&run_uuid, &run_status, &summary_ref],
+                &[&run_uuid, &run_status, &summary_ref, &file_conflict],
             )
             .await
             .map_err(|error| internal_error(format!("failed to update run: {error}")))?
@@ -4257,7 +4264,9 @@ pub(crate) async fn agent_complete(
     }
     // The settlement takes its own connections.
     drop(connection);
-    if let Some(conversation_id) = run_conversation_id.filter(|_| job_status != "completed") {
+    if let Some(conversation_id) =
+        run_conversation_id.filter(|_| job_status != "completed" || file_conflict)
+    {
         crate::runtime::skip_failed_dependencies_in_chat(&state, conversation_id).await;
     }
 

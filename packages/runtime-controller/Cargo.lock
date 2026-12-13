@@ -2798,6 +2798,7 @@ dependencies = [
  "psl",
  "rand 0.8.6",
  "redis",
+ "regex",
  "reqwest",
  "ring",
  "runtime-contracts",

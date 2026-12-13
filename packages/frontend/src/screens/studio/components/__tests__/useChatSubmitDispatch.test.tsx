@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { composerTextWithDraftRestored, useChatSubmitDispatch } from "../useChatSubmitDispatch";
 import { useChatComposerAttachments } from "../useChatComposerAttachments";
 import { ChatAttachmentUploadError } from "../../../../lib/chatAttachments";
+import { ReviewRefused } from "../../../../conversations/agentReview";
 import { TurnEngineSendRefusedError } from "../../../../conversations/turnEngineSendRefusal";
 import type { SubmitConversationOptions } from "../../../../conversations/useConversation";
 
@@ -276,6 +277,32 @@ describe("useChatSubmitDispatch", () => {
       ).rejects.toThrow("browser task was not dispatched");
       expect(options.setSendingAttachment).toHaveBeenLastCalledWith(false);
     });
+  });
+
+  it("keeps a review draft intact on a refused backup and clears it only on acceptance", async () => {
+    const message = "@sky review the changes";
+    const image = new File(["preview"], "screen.png");
+    const latestInputValueRef = { current: message };
+    const options: HookOptions = {
+      activeConversationId: "chat", clearInputEditor: vi.fn(), focusInput: vi.fn(),
+      isChatInputFocused: () => false, latestInputValueRef, mentionableAgentHandles: ["sky"],
+      onInputChange: vi.fn(), removeSentImageAttachments: vi.fn(), scrollToBottom: vi.fn(),
+      setSendingAttachment: vi.fn(), shouldAutoScrollRef: { current: false },
+      onSubmit: vi.fn(async () => {}).mockRejectedValueOnce(new ReviewRefused("Choose another reviewer.")),
+    };
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => { root.render(<Harness options={options} resultRef={resultRef} />); });
+    const send = () => resultRef.current!.performSubmit({
+      message, editorState: null, imageFiles: [image], metadata: { agentReview: { requireDifferentAi: true } },
+    });
+    await expect(send()).resolves.toBe(false);
+    expect(options.onInputChange).not.toHaveBeenCalled();
+    expect(latestInputValueRef.current).toBe(message);
+    expect(vi.mocked(options.onSubmit).mock.calls[0][2]?.onAttachmentsStored).toBeUndefined();
+    expect(options.removeSentImageAttachments).not.toHaveBeenCalled();
+    await expect(send()).resolves.toBe(true);
+    expect(options.removeSentImageAttachments).toHaveBeenCalledExactlyOnceWith([image]);
+    expect(options.onInputChange).toHaveBeenCalledWith("chat", "", null);
   });
 
   describe("when the controller refuses a send because a turn engine can't take it", () => {

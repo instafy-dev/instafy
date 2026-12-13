@@ -138,6 +138,19 @@ describe("RunFailureMessageBody", () => {
     expect(query("run-failure-connect-ai")).toBeNull();
   });
 
+  it("opens a draft to restore missing inputs instead of submitting only the text", async () => {
+    const value = contextValue({
+      onStartNewMessage: vi.fn(), canRetryPrompt: () => false,
+      retryInputOf: () => ({ guidance: "Reattach the original files before sending.", draft: "@build Inspect this." }),
+    });
+    await render(value, createMessage({ ...FAILURE, metadata: { ...FAILURE.metadata, agent: { handle: "build" } } }));
+    expect(container.textContent).toContain("Reattach");
+    expect(query("run-failure-retry")).toBeNull();
+    await act(async () => query("run-failure-new-message")?.click());
+    expect(value.onStartNewMessage).toHaveBeenCalledExactlyOnceWith("build", "@build Inspect this.");
+    expect(value.requestRetry).not.toHaveBeenCalled();
+  });
+
   it("explains the skipped step before any engine-specific error", async () => {
     const value = contextValue({ onStartNewMessage: vi.fn() });
     await render(value, createMessage({ ...FAILURE, content: "An earlier step failed.", metadata: {
@@ -145,6 +158,7 @@ describe("RunFailureMessageBody", () => {
       aiAccessMode: "claude-code", claudeCode: { version: 1 },
     } }));
     expect(container.textContent).toContain("@review skipped this step");
+    expect(container.textContent).toContain("file conflict");
     expect(query("run-failure-retry")).toBeNull();
     await act(async () => query("run-failure-new-message")?.click());
     expect(value.onStartNewMessage).toHaveBeenCalledExactlyOnceWith("review");

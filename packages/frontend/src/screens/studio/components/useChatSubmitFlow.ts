@@ -1,5 +1,7 @@
 import { useCallback, useRef, useState, type MutableRefObject } from "react";
 import type { ResolvedPromptAgentSelection } from "../../../conversations/assistantMentions";
+import { agentSteps } from "../../../conversations/agentHandoff";
+import type { AgentReview } from "../../../conversations/agentReview";
 import { isChoiceAnswer } from "../../../conversations/choiceAnswer";
 import type {
   ConversationGroupParticipationPreflightInput,
@@ -174,6 +176,8 @@ export function useChatSubmitFlow({
   activeConversationEntry,
   activeConversationId,
   activeConversationMessages,
+  reviewDraft,
+  supportsReview = true,
   activeOrgId,
   activeProjectId,
   appendMessages,
@@ -246,6 +250,8 @@ export function useChatSubmitFlow({
   activeOrgId: string | null;
   activeProjectId: string | null;
   appendMessages: (conversationId: string, messages: ChatMessage[]) => void;
+  reviewDraft?: AgentReview;
+  supportsReview?: boolean;
   broadcastTyping: (isTyping: boolean, conversationId: string | null) => void;
   clearComposerAfterQueue: (conversationId: string, expectedDraft: string) => void;
   clearComposerIfUnchanged: (conversationId: string, expectedDraft: string) => void;
@@ -433,6 +439,31 @@ export function useChatSubmitFlow({
       return false;
     }
 
+    const review = !override || options?.fromComposer ? reviewDraft : undefined;
+    const named = agentSelection.explicitMentionedHandles;
+    if (review && !supportsReview) {
+      showStatus("Review settings are unavailable. Reload your agents or switch to a regular message.", "info", 4500);
+      return false;
+    }
+    if (review && (requestedIntent !== "send" || sendingAttachment ||
+        (isAssistantTyping && targetsOverlapActiveRuns(agentSelection.targetHandles)))) {
+      showStatus("Wait for this agent to finish, then send your draft.", "info", 4000);
+      return false;
+    }
+    if (review && (named?.length !== 1 || agentSelection.targetHandles.length !== 1 ||
+        messageToSend.match(/^@([a-z0-9_-]+)(?:\s|$)/i)?.[1]?.toLowerCase() !== named[0] ||
+        agentSelection.targetHandles[0] !== named[0])) {
+      showStatus("Start with one agent’s @handle or switch to a regular message.", "info", 4500);
+      focusInput();
+      return false;
+    }
+    const repeat = named?.length ? agentSteps(messageToSend, named).find((step) => step.repeatedTask) : null;
+    if (repeat) {
+      showStatus(`Send the second task for @${repeat.handle} separately. Your draft is still here.`, "info", 4500);
+      focusInput();
+      return false;
+    }
+
     const submittedEditorState = override ? override.editorState : trimmed ? inputEditorState : null;
     let baseSubmitMetadata: Record<string, unknown>;
     try {
@@ -440,6 +471,15 @@ export function useChatSubmitFlow({
         withUserMentionMetadata(override?.metadata ?? options?.metadata, submittedEditorState),
         automatic,
       );
+      if (review) {
+        baseSubmitMetadata.agentReview = review;
+        if (review.mode === "review") {
+          baseSubmitMetadata.execution_mode = "plan_only";
+          baseSubmitMetadata.writeIntent = false;
+          baseSubmitMetadata.writeScope = { mode: "read_only" };
+          baseSubmitMetadata.workspaceMode = "shared_read";
+        }
+      }
     } catch (error) {
       showStatus(error instanceof Error ? error.message : String(error), "error", 4500);
       return false;
@@ -877,6 +917,10 @@ export function useChatSubmitFlow({
       expectedLaneIdle: !allowWhileBusy && !participationBypassesBusySerialization,
     });
     if (invitePromptRequest) {
+      if (review) {
+        showStatus("Invite teammates separately, then send this draft to one agent.", "info", 4500);
+        return false;
+      }
       if (usePersonalBrowserRuntime) {
         showStatus(
           "Personal Browser tasks cannot wait for participant confirmation. Finish the invitation first, then send the browser task again.",
@@ -913,6 +957,8 @@ export function useChatSubmitFlow({
     activeConversationEntry?.visibility,
     activeConversationId,
     activeConversationMessages,
+    reviewDraft,
+    supportsReview,
     activeOrgId,
     activeProjectId,
     appendMessages,

@@ -14,7 +14,7 @@ const ASSISTANT_MENTION_PATTERN = new RegExp(
   `^(?:${getBuiltInAssistantMentionPatternSource()})\\b`,
   "i",
 );
-const AT_MENTION_PATTERN = /@([a-z0-9][a-z0-9_-]{0,19})\b/gi;
+const AT_MENTION_PATTERN = /(?<![a-z0-9_.-])@([a-z0-9][a-z0-9_-]{0,19})(?![a-z0-9_-])/gi;
 const DELEGATED_MESSAGE_PREFIX_PATTERN =
   /\b(?:post|send|write|message|ask|tell|reply)\b[^.!?\n]{0,96}:\s*$/i;
 const CHILD_THREAD_DELEGATION_PREFIX_PATTERN =
@@ -52,8 +52,11 @@ export function routedAgentMentions(input: string, allowedHandles?: Iterable<str
       }
     }
   }
-  for (const match of input.matchAll(AT_MENTION_PATTERN)) {
-    if (!shouldRouteAtMention(input, match.index ?? 0)) {
+  // A block quote is shared text. Preserve offsets for splits and ignore
+  // unmatched code fences inside the quote when parsing the next line.
+  const unquoted = input.replace(/^[^\S\n]*>[^\n]*/gm, (line) => " ".repeat(line.length));
+  for (const match of unquoted.matchAll(AT_MENTION_PATTERN)) {
+    if (!shouldRouteAtMention(unquoted, match.index ?? 0)) {
       continue;
     }
     const normalized =

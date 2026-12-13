@@ -360,6 +360,8 @@ function isFailedOrCanceledOutcome(message: ChatMessage): boolean {
 }
 
 function mergeDuplicateMessage(existing: ChatMessage, incoming: ChatMessage): ChatMessage {
+  // The original event can arrive after the confirmed, immutable receipt.
+  if (existing.id === incoming.id && existing.savedAfterRetry && !incoming.savedAfterRetry) return existing;
   const existingMetadata =
     existing.metadata && typeof existing.metadata === "object"
       ? (existing.metadata as Record<string, unknown>)
@@ -804,6 +806,12 @@ export function attachUnsavedPathsToFileChanges(
 
 const HISTORY_EXCLUSION_MARKER = "path is excluded from space history:";
 
+export function isExcludedFromSpaceHistoryPath(path: string): boolean {
+  const normalized = path.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  return normalized === ".instafy" || normalized.startsWith(".instafy/") ||
+    normalized.split("/").some((part) => part === "tmp" || part === "node_modules" || part === ".pnpm-store");
+}
+
 // The paths the origin refused to save, from a "skipped" save's gitSyncError.
 // The runtime stores the origin's 400 as `origin git sync failed (...):
 // {"error":"path is excluded from space history: tmp/a.txt, node_modules/x"}`,
@@ -965,6 +973,30 @@ function failedSaveFooter(
   return content.endsWith(`\n\n${footer}`) ? footer : null;
 }
 
+export function isChatSaveRevision(base: string, head: string): boolean {
+  return (base.length === 40 || base.length === 64) && base.length === head.length &&
+    /^[a-f0-9]+$/i.test(base) && /^[a-f0-9]+$/i.test(head) && base.toLowerCase() !== head.toLowerCase();
+}
+
+// A manual retry publishes a later version, never a rewrite of the
+// original unsaved report. The controller alone attaches this receipt.
+function savedAfterRetry(
+  metadata: Record<string, unknown> | null,
+  files: ChatMessageFileChange[],
+): ChatMessageCommitRange | null {
+  const receipt = metadata?.chatSaveRetry;
+  if (metadata?.source !== "agent" || !isRecord(receipt) || receipt.version !== 1) return null;
+  const base = gitRevString(receipt.base);
+  const head = gitRevString(receipt.head);
+  const originId = originIdString(receipt.originId);
+  const savedPaths = readSavedPaths(receipt.paths);
+  if (!base || !head || !originId || !savedPaths.length || !isChatSaveRevision(base, head)) return null;
+  const paths = new Set(files.map((file) => file.workspacePath).filter((path) => !isExcludedFromSpaceHistoryPath(path)));
+  if (savedPaths.length !== paths.size || savedPaths.some((path) => !paths.has(path)) ||
+      files.some((file) => file.notSaved)) return null;
+  return { source: "git", base, head, originId, savedPaths };
+}
+
 export function mapControllerMessageToChat(message: ControllerConversationMessage): ChatMessage {
   const timestamp = Date.parse(message.createdAt);
   const rawMetadata = isRecord(message.metadata) ? (message.metadata as Record<string, unknown>) : null;
@@ -990,8 +1022,11 @@ export function mapControllerMessageToChat(message: ControllerConversationMessag
     extractFileChangesFromMetadata(metadata),
     extractUnsavedPathsFromMetadata(metadata),
   );
-  const commitRange = extractWorkspaceCommitRangeFromMetadata(metadata);
   const unsavedReason = extractUnsavedReasonFromMetadata(metadata);
+  const retryRange = message.role === "assistant" && !message.createdBy &&
+      (unsavedReason === "save_failed" || unsavedReason === "save_not_started")
+    ? savedAfterRetry(metadata, files)
+    : null;
   const saveFooter = message.role === "assistant" && unsavedReason === "save_failed"
     ? failedSaveFooter(message.content, metadata, files)
     : null;
@@ -1013,9 +1048,11 @@ export function mapControllerMessageToChat(message: ControllerConversationMessag
     content: saveFooter ? displayContent.slice(0, -saveFooter.length).trimEnd() : displayContent,
     ...(saveFooter ? { saveFooter } : {}),
     timestamp: Number.isFinite(timestamp) ? timestamp : Date.now(),
-    files: files.length > 0 ? files : null,
-    commitRange,
-    unsavedReason,
+    files: retryRange ? files.map((file) => retryRange.savedPaths?.includes(file.workspacePath)
+      ? file : { ...file, notSaved: { reason: "excluded", keptSavedVersion: false } }) : files.length ? files : null,
+    commitRange: retryRange ?? extractWorkspaceCommitRangeFromMetadata(metadata),
+    unsavedReason: retryRange ? null : unsavedReason,
+    ...(retryRange ? { savedAfterRetry: true as const } : {}),
     messageType: messageTypeRaw,
     metadata,
   };

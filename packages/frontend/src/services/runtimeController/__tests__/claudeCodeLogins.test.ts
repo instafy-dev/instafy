@@ -169,6 +169,24 @@ describe("the person's Claude Code logins", () => {
 });
 
 describe("an agent's Claude Code login", () => {
+  it("only accepts previews with eligible references, flags and dates", async () => {
+    const text = { backup: { credentialId: WORK }, blocked: false, checkAt: null };
+    const attachments = { backup: null, blocked: true, checkAt: "2027-01-01T10:00:00Z" };
+    const routeHint = { reason: "missing", text, attachments };
+    const base = { handle: "review", provider: "claude-code", backupAis: [{ credentialId: WORK }] };
+    answer(200, [
+      { ...base, id: "a", routeHint, supportsAgentReview: true },
+      { ...base, id: "b", routeHint: { ...routeHint, text: { ...text, backup: { credentialId: PERSONAL } } } },
+      { ...base, id: "c", routeHint: { ...routeHint, attachments: { ...attachments, checkAt: "never" } } },
+      { ...base, id: "d", routeHint: { ...routeHint, text: { ...text, blocked: "false" } } },
+    ]);
+    const { agents } = await listMyAgents();
+    expect(agents.map((agent) => agent.supportsAgentReview)).toEqual([true, undefined, undefined, undefined]);
+    expect(agents.map((agent) => agent.routeHint)).toEqual([
+      routeHint, undefined, undefined, undefined,
+    ]);
+  });
+
   it("reads a limit only with a valid reset and a backup only from the owner's list", async () => {
     const base = { handle: "review", provider: "claude-code", backupAis: [{ credentialId: WORK }] };
     const resetsAt = "2027-01-01T10:00:00Z";
