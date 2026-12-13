@@ -2,15 +2,12 @@ name: Publish images after protected main
 
 # The latest protected-main commit gets both immutable image manifests after
 # its exact CI succeeds. If main advances, older queued runs yield to the newer
-# cumulative source. Each pass reconciles once without waiting for Build or
-# child publishers. The merge queue fast-forwards main to the very commit its
-# group Build tested, so that passed Build of the exact commit is its CI too:
-# the push run usually publishes at once, although main's own push Build has
-# only just started and a newer merge may cancel it. When the queue's Build has
-# not finished, the completion of the exact push Build starts a pass that
-# publishes, and the six-hour schedule reconciles anything left. A failed push
-# Build still refuses publication. A successful coordinator is not publication
-# proof: consumers require sealed child manifests.
+# cumulative source. The merge queue fast-forwards main to the commit its
+# group Build tested. A push pass can use that exact Build's success while
+# main's own Build is running. Each pass checks once. If evidence is missing,
+# a successful push Build starts another pass and the six-hour schedule
+# reconciles anything left. A failed push Build still refuses publication.
+# Consumers require sealed child manifests even after a successful pass.
 #
 # A third, best-effort lane publishes the arm64 runtime images and multi-arch
 # tags (publish-runtime-agent-multiarch.yml) once the amd64 production runtime
@@ -37,26 +34,32 @@ permissions:
   contents: read
   actions: write
 
-# A Build completion that does not qualify is skipped by the job guard, but a
-# workflow-level group would still admit it, and GitHub keeps one pending run
-# per group: a stream of fork or failed Build completions could cancel the real
-# pending pass. Such runs get a group of their own.
+# Wait behind the same commit's merge-group Build in GitHub's queue, before
+# taking a runner or the publication lock. Other triggers remain independent.
+# The job still verifies exact CI even when no Build holds the group.
 concurrency:
-  group: >-
-    ${{ github.event_name == 'workflow_run' && !(
-          github.event.workflow_run.event == 'push' &&
-          github.event.workflow_run.conclusion == 'success' &&
-          github.event.workflow_run.head_branch == 'main' &&
-          github.event.workflow_run.path == '.github/workflows/build.yml' &&
-          github.event.workflow_run.repository.full_name == 'instafy-dev/instafy' &&
-          github.event.workflow_run.head_repository.full_name == 'instafy-dev/instafy')
-        && format('continuous-production-images-ignored-{0}', github.run_id)
-        || 'continuous-production-images' }}
+  group: ${{ github.event_name == 'push' && format('public-build-{0}', github.sha) || format('image-coordinator-{0}', github.run_id) }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   publish:
     name: Publish exact protected-main images after CI
+    # Serialize reconciliation and dispatch across all qualifying triggers.
+    # A late pass for an older commit must never evict a pending current pass.
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'workflow_run' && !(
+              github.event.workflow_run.event == 'push' &&
+              github.event.workflow_run.conclusion == 'success' &&
+              github.event.workflow_run.head_branch == 'main' &&
+              github.event.workflow_run.path == '.github/workflows/build.yml' &&
+              github.event.workflow_run.repository.full_name == 'instafy-dev/instafy' &&
+              github.event.workflow_run.head_repository.full_name == 'instafy-dev/instafy')
+            && format('continuous-production-images-ignored-{0}', github.run_id)
+            || 'continuous-production-images' }}
+      cancel-in-progress: false
+      queue: max
     # A Build completion runs with this repository's token, so only the exact
     # successful protected-main push Build of this repository may start a pass;
     # a fork or pull-request Build never does.
