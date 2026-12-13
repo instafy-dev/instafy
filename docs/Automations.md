@@ -58,9 +58,11 @@ the destination owner must be different users, and the destination must be
 a separate project. The destination conversation must stay private with the
 owner as its sole participant.
 
-Apply `20261213150000_private_support_automation_events.sql` before updating
-the controller. Wait until all old controllers and schedulers have retired
-before adding a route. Older schedulers do not recognize this reservation.
+Apply `20261213145958_private_support_automation_routes.sql`, then
+`20261213150000_private_support_automation_events.sql`, in separate
+transactions before updating the controller. Wait until all old controllers
+and schedulers have retired before adding a route. Older schedulers do not
+recognize this reservation.
 Provision a dedicated paused prompt automation in an isolated project with
 a compatible runtime. After checking for outstanding jobs and leases, a
 trusted database administrator can bind its exact automation, owner, project
@@ -77,15 +79,23 @@ automation. Neither table is available to browser roles.
 - The scheduler appends only an opaque event UUID to the configured prompt.
   It records the run and job in the dispatch transaction. A failed launch
   leaves the event pending. A committed job is never dispatched again
-  because an acknowledgement was lost.
+  because an acknowledgement was lost. Jobs on a local engine lack the
+  required controller credential and leave the event pending.
 - In the assigned runtime job, run
   `instafy automations claim-support-event <event-id> --json`.
   Only the exact active job may claim the current event. Retrying that
   request returns the same receipt while the case is unchanged. An
   `investigate` receipt records an assignment. A `reconcile` receipt
-  preserves prior work on a follow-up. Stop on a stale or rejected claim.
+  preserves prior work on a follow-up only while the original worker
+  still owns it. Stop on a stale or rejected claim.
   The command does not return report content, answer or resolve the case,
   or grant operator access.
+
+Pausing prevents new claims, including an already dispatched job's first
+claim. On resume, check events with a recorded job and no `claimed_at`.
+Retry the command only from that same live job. If it has ended, reconcile
+the case privately before taking further action. A committed job is never
+automatically replaced.
 
 To retire a route, disable intake, pause the automation, reconcile open work
 and remove the dedicated automation. Deleting the automation removes its

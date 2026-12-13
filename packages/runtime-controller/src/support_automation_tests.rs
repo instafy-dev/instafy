@@ -697,7 +697,7 @@ async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
         )
         .await?;
         let lease_prompt =
-            async |run: Uuid| {
+            async |run: Uuid, legacy: bool| {
                 let leased = sql(&case.pool,
                 "update agent_jobs set status='leased', leased_by_runtime_id=$2, leased_at=now(),
                  lease_expires_at=now()+interval '5 minutes' where run_id=$1",
@@ -713,11 +713,15 @@ async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
                         origin_id: None,
                         runtime_id: Some(runtime.to_string()),
                         protocol: None,
-                        scopes: vec![
-                            "prompt.execute".into(),
-                            crate::origins::JOB_TOKEN_SEPARATED_SCOPE.into(),
-                        ],
-                        lease_id: Some(lease.to_string()),
+                        scopes: if legacy {
+                            vec!["prompt.execute".into()]
+                        } else {
+                            vec![
+                                "prompt.execute".into(),
+                                crate::origins::JOB_TOKEN_SEPARATED_SCOPE.into(),
+                            ]
+                        },
+                        lease_id: (!legacy).then(|| lease.to_string()),
                         run_id: Some(run.to_string()),
                         prefer_runtime: None,
                         ttl_seconds: Some(300),
@@ -726,7 +730,8 @@ async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
                 .map(|issued| issued.token)
                 .map_err(|error| controller_error("support job token", error))
             };
-        let token = lease_prompt(run).await?;
+        let legacy = lease_prompt(run, true).await?;
+        let token = lease_prompt(run, false).await?;
         // A live sibling with the same owner, runtime, thread and copied payload
         // still lacks the event's run binding.
         let sibling = Uuid::new_v4();
@@ -744,7 +749,7 @@ async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
             &[&job, &sibling],
         )
         .await?;
-        let wrong = lease_prompt(sibling).await?;
+        let wrong = lease_prompt(sibling, false).await?;
         let claim = async |id: Uuid, bearer: &str| {
             automation_json_request(
                 &case.app,
@@ -761,6 +766,7 @@ async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
             &case.reporter_token,
             &runtime_token,
             &wrong,
+            &legacy,
         ] {
             let (status, _) = claim(event, denied).await?;
             assert!(matches!(status.as_u16(), 401 | 403 | 404), "{status}");
@@ -873,7 +879,31 @@ async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
         assert!(matches!(claim(event, &token).await?.0.as_u16(), 401 | 403));
         case.tick().await?;
         let next = dispatch("follow_up").await?;
-        let next_token = lease_prompt(next.get("run_id")).await?;
+        let next_token = lease_prompt(next.get("run_id"), false).await?;
+        // A shared assignee alone must never transfer an earlier worker's case.
+        let foreign = json!(format!("autofix:worker:{}", Uuid::new_v4()));
+        for labels in [
+            json!(["autofix:claimed", foreign]),
+            json!(["autofix:claimed", labels[1], foreign]),
+            json!(["autofix:claimed"]),
+        ] {
+            sql(
+                &case.pool,
+                "update bug_reports set labels=$2, updated_at=clock_timestamp() where id=$1",
+                &[&report, &labels],
+            )
+            .await?;
+            assert_eq!(
+                claim(next.get("id"), &next_token).await?.0,
+                StatusCode::CONFLICT
+            );
+        }
+        sql(
+            &case.pool,
+            "update bug_reports set labels=$2, updated_at=clock_timestamp() where id=$1",
+            &[&report, &assigned["labels"]],
+        )
+        .await?;
         let (status, body) = claim(next.get("id"), &next_token).await?;
         assert_eq!(status, StatusCode::OK);
         receipt(&next, "follow_up", "reconcile", &body);
@@ -883,6 +913,74 @@ async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
         assert_eq!(reconciled["assignee"], "autofix");
         assert_eq!(reconciled["status"], "open");
         assert_eq!(reconciled["messages"], 1);
+        sql(
+            &case.pool,
+            "update support_automation_routes set enabled=false where id=$1",
+            &[&case.route_id],
+        )
+        .await?;
+        assert_eq!(
+            claim(next.get("id"), &next_token).await?.0,
+            StatusCode::NOT_FOUND
+        );
+        sql(
+            &case.pool,
+            "update support_automation_routes set enabled=true where id=$1",
+            &[&case.route_id],
+        )
+        .await?;
+        sql(
+            &case.pool,
+            "update agent_jobs set lease_expires_at=now()-interval '1 second' where run_id=$1",
+            &[&next.get::<_, Uuid>("run_id")],
+        )
+        .await?;
+        assert_eq!(
+            claim(next.get("id"), &next_token).await?.0,
+            StatusCode::UNAUTHORIZED
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn support_event_stays_pending_for_a_local_engine_job() -> anyhow::Result<()> {
+    use crate::config::{ClaudeCodeLaneUsers, DeviceGrantUsers};
+
+    with_fixture("support-local-engine", async |case| {
+        // With no selection metadata dispatch uses the owner's @octo. A local
+        // engine can take ordinary turns, but cannot claim a support event.
+        let mut state = case.state.clone();
+        state.config.claude_code_lane =
+            ClaudeCodeLaneUsers(DeviceGrantUsers::Only(vec![case.owner_id]));
+        sql(
+            &case.pool,
+            "with login as (
+                 insert into claude_code_logins (id, user_id, label) values ($1,$2,'Claude Code')
+             )
+             insert into user_agents (user_id, provider, handle, display_name, avatar_seed)
+             values ($2,$3,'octo','Octo','octo')
+             on conflict (user_id, lower(handle)) where deleted_at is null
+             do update set provider=excluded.provider, credential_id=null",
+            &[
+                &Uuid::new_v4(),
+                &case.owner_id,
+                &crate::claude_code_lane::PROVIDER,
+            ],
+        )
+        .await?;
+        case.report().await?;
+        crate::automations::run_support_automation_tick(&state, Some(case.automation_id)).await?;
+        assert_eq!(case.jobs().await?, 0);
+        let pending: bool = sql_one(
+            &case.pool,
+            "select run_id is null and job_id is null and not superseded
+             from support_automation_events where route_id=$1",
+            &[&case.route_id],
+        )
+        .await?;
+        assert!(pending);
         Ok(())
     })
     .await

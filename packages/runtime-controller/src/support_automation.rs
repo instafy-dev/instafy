@@ -152,6 +152,9 @@ pub(super) async fn require_private_thread(
 impl Claim {
     // Called under the conversation dispatch fence. The job, its receipt
     // and lease release commit together, even if the response is lost.
+    // Owner edits lock the automation before the thread. Skip an edit in
+    // progress rather than waiting on that lock while holding the thread.
+    // Local-engine jobs have no active job credential and cannot claim.
     pub(crate) async fn bind_run(
         self,
         transaction: &Transaction<'_>,
@@ -175,7 +178,7 @@ impl Claim {
                and b.status<>'resolved' and b.customer_last_message_at=e.activity_at
                and not exists (select 1 from agent_jobs where conversation_id=$5
                    and status in ('queued','leased') and run_id is distinct from $8)
-             for update of a,r,b",
+             for update of a skip locked for update of r,b",
             &[&self.automation_id, &self.event_id, &project, &owner, &conversation,
               &self.locked_until, &self.revision, &run],
         ).await.map_err(|_| internal_error("failed to check support dispatch"))?;
@@ -185,7 +188,7 @@ impl Claim {
                     "update support_automation_events e set run_id=$2, job_id=$3
                      where e.id=$1 and e.run_id is null and not e.superseded
                        and exists(select 1 from agent_jobs where id=$3 and run_id=$2
-                                  and conversation_id=$4 and status='queued')",
+                                  and conversation_id=$4 and status='queued' and engine is null)",
                     &[&self.event_id, &run, &job, &conversation],
                 )
                 .await
@@ -274,8 +277,8 @@ pub(crate) async fn claim_event(
             "select e.report_id, e.kind, e.activity_at, e.claim_action, e.claimed_version,
                 b.customer_last_message_at, b.updated_at, b.status, b.assignee, b.labels,
                 b.duplicate_of is null as original, b.github_issue_url is null as unlinked,
-                exists (select 1 from support_automation_events prev where prev.route_id=r.id
-                        and prev.report_id=b.id and prev.claim_action='investigate') as owned
+                (select prev.id from support_automation_events prev where prev.route_id=r.id
+                  and prev.report_id=b.id and prev.claim_action='investigate') as worker_id
            from support_automation_events e
            join support_automation_routes r on r.id=e.route_id and r.enabled
            join automations a on a.id=r.automation_id and a.user_id=r.owner_id
@@ -287,7 +290,7 @@ pub(crate) async fn claim_event(
           where e.id=$1 and j.id=$2 and r.project_id=$3 and r.owner_id=$4 and r.conversation_id=$5
             and j.status='leased' and j.lease_expires_at>clock_timestamp()
             and a.status='active' and a.result_visibility='private' and a.mode='prompt'
-          for update of j,a,r,b,e",
+          for update of a skip locked for update of j,r,b,e",
             &[
                 &event_id,
                 &job.job_id,
@@ -311,6 +314,24 @@ pub(crate) async fn claim_event(
     if current.job_id != job.job_id || current.subject_user_id != job.subject_user_id {
         return Err(unavailable());
     }
+    // Transaction-start time can predate a wait on the job row. Even a
+    // cached receipt needs a live lease when we return it.
+    let token_lease = context
+        .scoped_claims
+        .as_ref()
+        .and_then(|claims| claims.lease_id.as_ref())
+        .map(|lease| Uuid::parse_str(lease))
+        .transpose()
+        .map_err(|_| unavailable())?;
+    let live: bool = transaction.query_one(
+        "select exists(select 1 from agent_jobs j join runtimes rt on rt.id=j.leased_by_runtime_id
+                       where j.id=$1 and j.lease_expires_at>clock_timestamp()
+                         and rt.active_lease_id is not distinct from $2)",
+        &[&job.job_id, &token_lease],
+    ).await.map_err(storage_error)?.get(0);
+    if !live {
+        return Err(unavailable());
+    }
     let activity: DateTime<Utc> = row.get("activity_at");
     let version: DateTime<Utc> = row.get("updated_at");
     let kind: &str = row.get("kind");
@@ -321,16 +342,32 @@ pub(crate) async fn claim_event(
     {
         return Err(stale_event());
     }
+    let worker_id: Option<Uuid> = row.get("worker_id");
+    let assignee: Option<&str> = row.get("assignee");
+    let labels: JsonValue = row.get("labels");
+    let labels = labels.as_array().ok_or_else(stale_event)?;
+    if let Some(worker_id) = worker_id {
+        // Several workers can share the same assignee. Only the exact
+        // earlier investigation can accept a follow-up or replay a receipt.
+        let mut workers = labels
+            .iter()
+            .filter_map(|label| label.as_str()?.trim().strip_prefix("autofix:worker:"));
+        let expected = worker_id.to_string();
+        if assignee != Some("autofix")
+            || workers.next() != Some(expected.as_str())
+            || workers.next().is_some()
+        {
+            return Err(stale_event());
+        }
+    }
     let action = if let Some(previous) = row.get::<_, Option<&str>>("claim_action") {
         if row.get::<_, Option<DateTime<Utc>>>("claimed_version") != Some(version) {
             return Err(stale_event());
         }
         previous
     } else {
-        let assignee: Option<&str> = row.get("assignee");
-        let labels: JsonValue = row.get("labels");
-        let labels = labels.as_array().ok_or_else(stale_event)?;
-        let (action, claimed_version) = if assignee.is_none()
+        let (action, claimed_version) = if worker_id.is_none()
+            && assignee.is_none()
             && status == "open"
             && kind != "reopened"
             && row.get::<_, bool>("unlinked")
@@ -352,8 +389,7 @@ pub(crate) async fn claim_event(
                 .map_err(storage_error)?
                 .ok_or_else(stale_event)?;
             ("investigate", written.get::<_, DateTime<Utc>>(0))
-        } else if kind != "submitted" && assignee == Some("autofix") && row.get::<_, bool>("owned")
-        {
+        } else if kind != "submitted" && worker_id.is_some() {
             // A follow-up keeps the first worker, labels and PR. This is
             // never permission for a second fix or a customer-visible answer.
             ("reconcile", version)
