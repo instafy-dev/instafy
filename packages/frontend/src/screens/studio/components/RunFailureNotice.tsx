@@ -43,7 +43,8 @@ export type RunFailureRetryContextValue = {
   requestRetry: (failureMessage: ChatMessage) => void | Promise<void>;
   /** A retry needs an unambiguous original prompt for just the failed agent. */
   canRetryPrompt?: (failureMessage: ChatMessage) => boolean;
-  onStartNewMessage?: (agentHandle: string | null) => void;
+  onStartNewMessage?: (agentHandle: string | null, originalText?: string) => void;
+  retryInputOf?: (failureMessage: ChatMessage) => { guidance: string; draft?: string } | null;
   /**
    * Message id of the failure that is currently being re-dispatched
    * automatically, if any. When it matches a failure card, that card shows the
@@ -82,7 +83,7 @@ export type RunFailureRetryContextValue = {
    * engine ran it (docs/Local-Engine-Turns.md 5.5-5.7), and only that person
    * reads which of their sign-ins ran a turn (11.20).
    */
-  turnEngineOwnerOf?: (message: Pick<ChatMessage, "id" | "timestamp" | "metadata">) => TurnEngineTurnOwner | null;
+  turnEngineOwnerOf?: (message: Pick<ChatMessage, "id" | "timestamp" | "metadata" | "promptId">) => TurnEngineTurnOwner | null;
 };
 
 const RunFailureRetryContext = createContext<RunFailureRetryContextValue | null>(null);
@@ -413,6 +414,7 @@ export function RunFailureMessageBody({
   const showManualControls = !quiet && sender && (canRetry || retryPending || superseded);
   const startNewMessage = !quiet && sender && !superseded && !retryPending && !canRetry &&
       !resendWaitsForReset && recovery !== "wait" ? retryContext?.onStartNewMessage : undefined;
+  const missingInput = startNewMessage ? retryContext?.retryInputOf?.(message) : null;
   const showRetry = showManualControls && (retryPending || (!superseded && !withdrawn));
   const showRetried = showManualControls && superseded && !retryPending;
 
@@ -553,6 +555,7 @@ export function RunFailureMessageBody({
       ) : (
         <div className="min-w-0 space-y-1.5">
           <p className="whitespace-pre-wrap break-words text-sm">{friendlyText}</p>
+          {missingInput ? <p className="text-sm">{missingInput.guidance}</p> : null}
           {sender && presentation.usedNoCredits ? (
             <p data-testid="run-failure-no-credits" className="text-xs text-slate-500 dark:text-slate-400">
               {RUN_FAILURE_NO_CREDITS_TEXT}
@@ -587,9 +590,11 @@ export function RunFailureMessageBody({
                 size="sm"
                 radius="xl"
                 data-testid="run-failure-new-message"
-                onPress={() => startNewMessage(handle || null)}
+                onPress={() => missingInput?.draft
+                  ? startNewMessage(handle || null, missingInput.draft)
+                  : startNewMessage(handle || null)}
               >
-                Start a new message
+                {missingInput?.draft ? "Review draft" : "Start a new message"}
               </Button>
             ) : null}
             {showRetry ? (

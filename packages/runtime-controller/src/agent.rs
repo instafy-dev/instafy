@@ -2163,6 +2163,22 @@ fn job_requires_internal_workspace_token(job: &AgentJob, runtime_id: Option<&Uui
         return true;
     }
 
+    // Claude Code verifies the internal token even in plan mode, and never
+    // receives a model-facing token. Its computer and login are chosen at
+    // lease, not dispatch. Only that computer may receive this credential.
+    // Origin mutations still require job_allows_workspace_mutation.
+    if job.engine.as_deref() == Some(crate::claude_code_lane::ENGINE) {
+        return job.status == "leased"
+            && job.claude_code_login_id.is_some()
+            && runtime_id.is_some()
+            && runtime_id == job.leased_by_runtime_id.as_ref()
+            && job
+                .payload
+                .pointer("/metadata/execution_mode")
+                .and_then(JsonValue::as_str)
+                == Some("plan_only");
+    }
+
     // A current runtime treats `job.token.workspace-separated` as a strict
     // protocol promise: the controller token can never double as the internal
     // workspace token. Shared Browser turns may carry a read-only workspace
@@ -3709,6 +3725,10 @@ pub(crate) async fn agent_complete(
     let mut run_session_id: Option<Uuid> = job_session_id;
     let mut run_conversation_id: Option<Uuid> = job_row_conversation_id.or(job_conversation_id);
     let mut run_prompt_id: Option<Uuid> = job_prompt_id;
+    // Keep a useful successful reply, but do not release an explicit follow-on
+    // to work on the wrong file. Read before the stored artifact size cap.
+    let file_conflict =
+        job_status == "completed" && crate::message_turns::file_conflict(&artifacts_value);
 
     if let Some(run_uuid) = run_id {
         // Mark the run as completed. We intentionally clear `progress_stage` so the frontend
@@ -3721,10 +3741,13 @@ pub(crate) async fn agent_complete(
                      progress = greatest(progress, 100),
                      progress_stage = null,
                      last_message = coalesce($3, last_message),
+                     metadata = case when $4 then coalesce(metadata, '{}'::jsonb)
+                                                 || jsonb_build_object('fileConflict', true)
+                                     else metadata end,
                      updated_at = now()
                  where id = $1
                  returning session_id, conversation_id, prompt_id",
-                &[&run_uuid, &run_status, &summary_ref],
+                &[&run_uuid, &run_status, &summary_ref, &file_conflict],
             )
             .await
             .map_err(|error| internal_error(format!("failed to update run: {error}")))?
@@ -4257,7 +4280,9 @@ pub(crate) async fn agent_complete(
     }
     // The settlement takes its own connections.
     drop(connection);
-    if let Some(conversation_id) = run_conversation_id.filter(|_| job_status != "completed") {
+    if let Some(conversation_id) =
+        run_conversation_id.filter(|_| job_status != "completed" || file_conflict)
+    {
         crate::runtime::skip_failed_dependencies_in_chat(&state, conversation_id).await;
     }
 
@@ -6801,7 +6826,26 @@ pub(crate) fn build_agent_job_payload(
             )),
         );
     } else if let Some(metadata) = request.metadata.as_object() {
-        map.insert("metadata".to_string(), JsonValue::Object(metadata.clone()));
+        let mut metadata = metadata.clone();
+        // The proxy-backed runtime rejects plan_only before it reads the
+        // prompt. Run its normal job loop with the review's read-only scope.
+        // Keep plan_only on the recorded request and on local-engine jobs.
+        if request
+            .metadata
+            .pointer("/agentReview/mode")
+            .and_then(JsonValue::as_str)
+            == Some("review")
+            && workspace_mode == "shared_read"
+            && request
+                .metadata
+                .pointer("/writeScope/mode")
+                .and_then(JsonValue::as_str)
+                == Some("read_only")
+            && metadata.get("writeIntent") == Some(&JsonValue::Bool(false))
+        {
+            metadata.insert("execution_mode".into(), json!("apply"));
+        }
+        map.insert("metadata".to_string(), JsonValue::Object(metadata));
     } else {
         map.insert("metadata".to_string(), request.metadata.clone());
     }
@@ -9393,6 +9437,44 @@ mod tests {
             read_only_jobs[0].workspace_token.is_none(),
             "explicit read-only scope must not receive a workspace credential"
         );
+
+        let claude_plan = || {
+            let mut job = build_job();
+            job.engine = Some(crate::claude_code_lane::ENGINE.to_string());
+            job.claude_code_login_id = Some(Uuid::new_v4());
+            job.target_runtime_id = None;
+            job.payload["writeIntent"] = json!(false);
+            job.payload["executionMode"] = json!("shared_read");
+            job.payload["metadata"] = json!({
+                "execution_mode": "plan_only",
+                "writeScope": { "mode": "read_only" },
+            });
+            job
+        };
+        let mut claude_plans = [claude_plan(), claude_plan(), claude_plan()];
+        claude_plans[1].leased_by_runtime_id = Some(Uuid::new_v4());
+        claude_plans[2].claude_code_login_id = None;
+        attach_controller_tokens(
+            &config,
+            Some(&runtime_id),
+            Some(&runtime_lease_id),
+            Some(runtime_generation),
+            true,
+            &mut claude_plans,
+        );
+        assert!(claude_plans
+            .iter()
+            .all(|job| job.controller_token.is_none()));
+        assert!(claude_plans[0].workspace_token.is_some());
+        assert_eq!(
+            claude_plans[0].workspace_token_scopes,
+            current.workspace_token_scopes
+        );
+        assert!(!crate::origins::job_allows_workspace_mutation(
+            &claude_plans[0].payload
+        ));
+        assert!(claude_plans[1].workspace_token.is_none());
+        assert!(claude_plans[2].workspace_token.is_none());
 
         let mut shared_browser_job = build_job();
         shared_browser_job.payload["writeIntent"] = json!(false);

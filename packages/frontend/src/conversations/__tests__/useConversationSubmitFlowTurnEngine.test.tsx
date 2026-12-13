@@ -241,6 +241,17 @@ describe("useConversationSubmitFlow and a turn engine's refusal", () => {
     expect((thrown as TurnEngineSendRefusedError).refusal).toEqual(refusal);
   });
 
+  it("returns an unaccepted review to its composer even on a connection failure", async () => {
+    sendPromptToControllerMock.mockResolvedValue({ ok: false, errorMessage: "Controller unavailable." });
+    await act(async () => {
+      await expect(flow!.handleSubmit("conversation-local", "@reviewer review the last change", {
+        metadata: { ...PERSON_METADATA, agentReview: { mode: "review", requireDifferentAi: true } },
+        runtimeOverride: PINNED_RUNTIME,
+      })).rejects.toThrow("Controller unavailable.");
+    });
+    expect(removeUnsentMessageMock).toHaveBeenCalledOnce();
+  });
+
   it("leaves a send that failed any other way in the chat", async () => {
     sendPromptToControllerMock.mockResolvedValue({ ok: false, errorMessage: "Controller unavailable. Try again shortly." });
     await act(async () => {

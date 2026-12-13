@@ -305,6 +305,19 @@ describe("default routing", () => {
     expect(body).toEqual({ message: "instafy: sync", paths: ["a"] });
   });
 
+  it.each([true, false])("keeps the chat receipt acknowledgment (%s) separate from the Git publish result", async (recorded) => {
+    fetchMock().mockResolvedValue(json(200, {
+      rev: "new", baseRev: "old", gitSyncStatus: "published", chatSaveRecorded: recorded,
+    }));
+    const result = await syncWorkspaceGitToRemoteFromController({
+      projectId: "p", originId: "desk", routing: "default", chatSaveMessageId: "msg", paths: ["a"],
+    });
+    expect(JSON.parse(String(lastRequest().init.body))).toEqual({
+      message: "instafy: sync", paths: ["a"], chatSaveMessageId: "msg",
+    });
+    expect(result).toMatchObject({ ok: true, rev: "new", baseRev: "old", chatSaveRecorded: recorded });
+  });
+
   it("sync reads the stateless answer", async () => {
     fetchMock().mockResolvedValue(json(200, { rev: "m", baseRev: "m", committed: false }));
     const result = await syncWorkspaceGitToRemoteFromController({ projectId: "p", paths: ["a"], message: "Update a", routing: "default" });

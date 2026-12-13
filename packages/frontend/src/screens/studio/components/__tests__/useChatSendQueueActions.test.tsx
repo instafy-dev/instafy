@@ -3,7 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { MutableRefObject } from "react";
-import { $createParagraphNode, $createTextNode, $getRoot, createEditor } from "lexical";
+import { $createLineBreakNode, $createParagraphNode, $createTextNode, $getRoot, createEditor } from "lexical";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EditingQueuedChatItem, QueuedChatSendItem } from "../chatSendQueueStorage";
 import { useChatSendQueueActions } from "../useChatSendQueueActions";
@@ -66,9 +66,13 @@ function createLocalItem(overrides: Partial<QueuedChatSendItem> = {}): QueuedCha
 function plainEditorState(message: string, format = 0): string {
   const editor = createEditor({ onError: (error) => { throw error; } });
   editor.update(() => {
-    for (const line of message.split("\n")) {
-      $getRoot().append($createParagraphNode().append($createTextNode(line).setFormat(format)));
+    const paragraph = $createParagraphNode();
+    for (const [index, line] of message.split("\n").entries()) {
+      if (index) paragraph.append($createLineBreakNode());
+      paragraph.append($createTextNode(line).setFormat(format));
     }
+    $getRoot().append(paragraph);
+    expect($getRoot().getTextContent()).toBe(message);
   }, { discrete: true });
   return JSON.stringify(editor.getEditorState().toJSON());
 }

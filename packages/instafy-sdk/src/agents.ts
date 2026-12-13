@@ -23,6 +23,15 @@ export const AGENT_BIO_MAX_LENGTH = 500;
  */
 export type AgentBackupAi = { credentialId: string } | { claudeCodeLoginId: string };
 
+/** A private preview of an exception to the primary account, never a dispatch instruction. */
+export interface AgentRouteChoice {
+  /** One of backupAis, including the earliest to recover if all are limited. */
+  backup: AgentBackupAi | null;
+  blocked: boolean;
+  /** When to refresh the estimate. A provider may not have supplied a reset. */
+  checkAt: string | null;
+}
+
 /** The keys that name a sign-in in an {@link AgentBackupAi}. */
 export const AGENT_SIGN_IN_KEYS = ["credentialId", "claudeCodeLoginId"] as const;
 
@@ -79,6 +88,12 @@ export interface ControllerAgentProfile {
   backupAis?: AgentBackupAi[];
   /** Owner-only list hint. Actual dispatch checks eligibility again for this turn. */
   primaryLimit?: { resetsAt: string; backup: AgentBackupAi | null };
+  supportsAgentReview?: boolean;
+  routeHint?: {
+    reason: "limited" | "missing" | "unavailable";
+    text: AgentRouteChoice;
+    attachments: AgentRouteChoice;
+  };
   runtimeId: string | null;
   deletedAt?: string | null;
   createdAt: string;

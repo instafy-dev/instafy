@@ -1,5 +1,6 @@
 import { Capacitor } from "@capacitor/core";
-import { useCallback, useRef, type MutableRefObject } from "react";
+import { useCallback, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { ReviewRefused, type AgentReview } from "../../../conversations/agentReview";
 import { isTurnEngineSendRefusedError } from "../../../conversations/turnEngineSendRefusal";
 import type { SubmitConversationOptions } from "../../../conversations/useConversation";
 import { isChatAttachmentUploadError } from "../../../lib/chatAttachments";
@@ -28,10 +29,15 @@ export type ChatSubmitDispatchPayload = {
    * its staged attachments, focus and the scroll position are left as they are.
    */
   automatic?: boolean;
+  /** Manual review retries can match an unrelated, unsent composer draft. */
+  preserveComposer?: boolean;
 };
 
 type UseChatSubmitDispatchOptions = {
   activeConversationId: string | null;
+  composerDraftKey?: string;
+  reviewDraft?: AgentReview;
+  inputValue?: string;
   clearInputEditor?: () => void;
   /**
    * Marks the staged images a send carries while they upload, and unmarks
@@ -56,6 +62,9 @@ type UseChatSubmitDispatchOptions = {
 
 export function useChatSubmitDispatch({
   activeConversationId,
+  composerDraftKey,
+  reviewDraft,
+  inputValue,
   clearInputEditor,
   markImageAttachmentsSending,
   removeSentImageAttachments,
@@ -73,6 +82,13 @@ export function useChatSubmitDispatch({
   // attachment upload started in.
   const activeConversationIdRef = useRef(activeConversationId);
   activeConversationIdRef.current = activeConversationId;
+  // A refusal belongs only to that version of this person's draft. Even a
+  // switch away and back to the same words invalidates a late response.
+  const reviewText = reviewDraft ? inputValue : undefined;
+  const version = useMemo(() => ({ composerDraftKey, activeConversationId, reviewDraft, reviewText }),
+    [composerDraftKey, activeConversationId, reviewDraft, reviewText]);
+  const attempt = useRef(0);
+  const [refusal, setRefusal] = useState<{ version: typeof version; message: string }>();
 
   // Nothing was sent (an attachment upload failed, or the controller refused
   // it because a turn engine can't take it): the draft goes back into the
@@ -135,10 +151,14 @@ export function useChatSubmitDispatch({
     async (payload: ChatSubmitDispatchPayload): Promise<boolean> => {
       // The person may be writing their next message or reading further up
       // while an automatic send goes out, so it changes none of that.
-      const touchComposer = payload.automatic !== true;
+      const touchComposer = !payload.automatic && !payload.preserveComposer;
       const shouldRefocus = touchComposer && isChatInputFocused();
       const composerMessage = payload.composerMessage ?? payload.message;
       const carriedImages = touchComposer ? payload.imageFiles : [];
+      // Keep both the draft and its routing requirement until acceptance.
+      const review = !!payload.metadata?.agentReview;
+      const reviewAttempt = touchComposer && review ? ++attempt.current : undefined;
+      if (reviewAttempt) setRefusal(undefined);
       if (touchComposer) {
         shouldAutoScrollRef.current = true;
         scrollToBottom();
@@ -148,7 +168,7 @@ export function useChatSubmitDispatch({
             scrollToBottom();
           });
         }
-        if (activeConversationId && latestInputValueRef.current.trim() === composerMessage.trim()) {
+        if (!review && activeConversationId && latestInputValueRef.current.trim() === composerMessage.trim()) {
           latestInputValueRef.current = "";
           onInputChange(activeConversationId, "", null);
           clearInputEditor?.();
@@ -162,7 +182,7 @@ export function useChatSubmitDispatch({
             dispatchInput: payload.message !== composerMessage ? payload.message : null,
             imageFiles: payload.imageFiles,
             onAttachmentsStored:
-              carriedImages.length > 0 ? () => removeSentImageAttachments(carriedImages) : undefined,
+              !review && carriedImages.length > 0 ? () => removeSentImageAttachments(carriedImages) : undefined,
             editorState: payload.editorState,
             agentHandles: mentionableAgentHandles,
             metadata: payload.metadata ?? null,
@@ -171,15 +191,24 @@ export function useChatSubmitDispatch({
           });
         } catch (error) {
           // The submit flow has already said why in plain copy.
+          if (error instanceof ReviewRefused) {
+            if (reviewAttempt && attempt.current === reviewAttempt &&
+                activeConversationIdRef.current === activeConversationId &&
+                latestInputValueRef.current.trim() === composerMessage.trim()) {
+              setRefusal({ version, message: error.message });
+            }
+            return false;
+          }
           if (!isChatAttachmentUploadError(error) && !isTurnEngineSendRefusedError(error)) {
             throw error;
           }
-          if (touchComposer && activeConversationId) {
+          if (!review && touchComposer && activeConversationId) {
             restoreUnsentDraft(activeConversationId, composerMessage, payload.editorState);
           }
           return false;
         }
         if (touchComposer) {
+          if (review && activeConversationId) clearComposerIfUnchanged(activeConversationId, composerMessage);
           removeSentImageAttachments(carriedImages);
           if (shouldRefocus && !Capacitor.isNativePlatform()) {
             focusInput({ force: true });
@@ -196,6 +225,7 @@ export function useChatSubmitDispatch({
     },
     [
       activeConversationId,
+      clearComposerIfUnchanged,
       clearInputEditor,
       focusInput,
       isChatInputFocused,
@@ -209,6 +239,7 @@ export function useChatSubmitDispatch({
       scrollToBottom,
       setSendingAttachment,
       shouldAutoScrollRef,
+      version,
     ],
   );
 
@@ -216,5 +247,6 @@ export function useChatSubmitDispatch({
     clearComposerAfterQueue,
     clearComposerIfUnchanged,
     performSubmit,
+    reviewRefusal: refusal?.version === version ? refusal.message : undefined,
   };
 }

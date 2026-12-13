@@ -169,7 +169,7 @@ describe("Undo of a change a Stop left unsaved", () => {
 
   async function renderCard(
     chat: ChatMessage[] = [STOPPED],
-    card: { files?: ChatMessageFileChange[]; unsavedReason?: ChatMessage["unsavedReason"] } = {},
+    card: { files?: ChatMessageFileChange[]; unsavedReason?: ChatMessage["unsavedReason"]; commitRange?: ChatMessage["commitRange"] } = {},
     owner: { isViewer: boolean; name: string | null } | null = { isViewer: true, name: null },
   ) {
     await act(async () => {
@@ -178,7 +178,8 @@ describe("Undo of a change a Stop left unsaved", () => {
           <ChatFileChangeList
             files={card.files ?? STOPPED.files ?? []}
             projectId="p1"
-            unsavedReason={card.unsavedReason ?? "stopped_before_save"}
+            commitRange={card.commitRange}
+            unsavedReason={card.unsavedReason === undefined ? "stopped_before_save" : card.unsavedReason}
             messageId={STOPPED.id}
             messageTimestamp={STOPPED.timestamp}
           />
@@ -276,6 +277,8 @@ describe("Undo of a change a Stop left unsaved", () => {
     );
   });
 
+  const retryHead = "a".repeat(40);
+  const retryBase = "c".repeat(40);
   const failedSave = {
     ...STOPPED, files: [fileChange(APP)], unsavedReason: "save_failed" as const,
     metadata: { jobId: "job-failed", leaseMetrics: { leasedByRuntimeId: "runtime-2" } },
@@ -301,7 +304,7 @@ describe("Undo of a change a Stop left unsaved", () => {
 
   it("asks before saving current paths on the original machine, then reviews the confirmed version", async () => {
     runtimeState.runtimeStatuses.push(saveMachine);
-    syncToRemote.mockResolvedValue({ ok: true, committed: true, rev: "aaabbbb", baseRev: "cccdddd" });
+    syncToRemote.mockResolvedValue({ ok: true, committed: true, rev: retryHead, baseRev: retryBase });
     await renderCard([failedSave], failedSave);
     expect(container.textContent).toContain("Studio Mac");
     await act(async () => retrySave()?.click());
@@ -313,15 +316,55 @@ describe("Undo of a change a Stop left unsaved", () => {
     await settle();
     expect(syncToRemote).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       projectId: "p1", paths: [APP], runtimeId: "runtime-2", originId: "studio-mac-origin", routing: "default",
+      chatSaveMessageId: failedSave.id,
     }));
     expect(retrySave()).toBeNull();
     expect(container.textContent).toContain("Saved as a new version.");
+    expect(container.textContent).toContain("Chat couldn’t record this save.");
     const opened = vi.fn();
     window.addEventListener("instafy:open-git-review", opened, { once: true });
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="chat-file-change-review"]')?.click());
     expect(opened.mock.calls[0]?.[0].detail.review.entries).toEqual([
-      expect.objectContaining({ path: APP, change: { state: "saved", base: "cccdddd", head: "aaabbbb" } }),
+      expect.objectContaining({ path: APP, change: { state: "saved", base: retryBase, head: retryHead } }),
     ]);
+  });
+
+  it("saves only eligible paths and keeps excluded paths out of the pinned review", async () => {
+    runtimeState.runtimeStatuses.push(saveMachine);
+    const mixed = { ...failedSave, files: [fileChange(APP), fileChange(PLAN)] };
+    syncToRemote.mockResolvedValue({ ok: true, committed: true, rev: retryHead, baseRev: retryBase, chatSaveRecorded: true });
+    await renderCard([mixed], mixed);
+    await act(async () => retrySave()?.click());
+    await settle();
+    const dialog = document.querySelector('[data-testid="chat-file-change-retry-save-dialog"]');
+    expect(dialog?.textContent).toContain(APP);
+    expect(dialog?.textContent).not.toContain(PLAN);
+    expect(dialog?.textContent).toContain("excluded from History");
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="chat-file-change-retry-save-dialog-confirm"]')?.click());
+    await settle();
+    expect(syncToRemote).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ paths: [APP] }));
+    expect(container.textContent).toContain("Saved as a new version.");
+    expect(container.textContent).not.toContain("Chat couldn’t record");
+    const opened = vi.fn();
+    window.addEventListener("instafy:open-git-review", opened, { once: true });
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="chat-file-change-review"]')?.click());
+    expect(opened.mock.calls[0]?.[0].detail.review.entries).toEqual([
+      expect.objectContaining({ path: APP, change: { state: "saved", base: retryBase, head: retryHead } }),
+      expect.objectContaining({ path: PLAN, change: { state: "unsaved" } }),
+    ]);
+  });
+
+  it("shows a durable saved version after a teammate reloads, without offering another retry", async () => {
+    const hydrated = {
+      ...failedSave, savedAfterRetry: true as const, unsavedReason: null,
+      commitRange: { source: "git" as const, head: retryHead, base: retryBase, savedPaths: [APP] },
+    };
+    await renderCard([hydrated], hydrated, { isViewer: false, name: "Ada" });
+    expect(container.textContent).toContain("Saved as a new version.");
+    expect(container.textContent).not.toContain("Not saved");
+    expect(container.textContent).not.toContain("Ada can retry");
+    expect(retrySave()).toBeNull();
+    expect(syncToRemote).not.toHaveBeenCalled();
   });
 
   it("never redirects an offline save to the selected machine or marks a partial response saved", async () => {
@@ -331,7 +374,7 @@ describe("Undo of a change a Stop left unsaved", () => {
     expect(retrySave()).toBeNull();
     runtimeState.runtimeStatuses = [saveMachine];
     syncToRemote.mockResolvedValue({
-      ok: true, committed: true, rev: "aaabbbb", baseRev: "cccdddd",
+      ok: true, committed: true, rev: retryHead, baseRev: retryBase,
       report: { rejectedPaths: [], conflictedPaths: [APP], gitSyncStatus: "partial" },
     });
     await renderCard([failedSave], failedSave);

@@ -4,6 +4,7 @@ import { Eye, NavArrowRight, OpenNewWindow, Undo, WarningTriangle } from "iconoi
 import { Button, IconButton } from "../../../components/Button";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { StudioConfirmDialog } from "../../../components/aria/StudioConfirmDialog";
+import { isChatSaveRevision, isExcludedFromSpaceHistoryPath } from "../../../conversations/conversationMessageUtils";
 import { runtimeEntryIsReady } from "../../../runtime/utils/runtimeEntry";
 import type { ChatReviewChange } from "../../../workspace/gitReviewTypes";
 import { useStatus } from "../../../status/useStatus";
@@ -228,20 +229,6 @@ export function resolveUniqueChatFileChanges(files: ChatMessageFileChange[]): Re
   return entries;
 }
 
-function isExcludedFromSpaceHistoryPath(path: string): boolean {
-  const normalized = normalizeWorkspacePath(path).trim();
-  if (!normalized) {
-    return false;
-  }
-  if (normalized === ".instafy" || normalized.startsWith(".instafy/")) {
-    return true;
-  }
-  return normalized
-    .split("/")
-    .filter((segment) => segment.length > 0)
-    .some((segment) => segment === "tmp" || segment === "node_modules" || segment === ".pnpm-store");
-}
-
 function countUnifiedDiffStats(diff: string): { added: number; removed: number } {
   let added = 0;
   let removed = 0;
@@ -447,12 +434,14 @@ export function ChatFileChangeList({
   const [savedRetry, setSavedRetry] = useState<{
     key: string;
     range: ChatMessageCommitRange;
+    recorded: boolean;
   } | null>(null);
   const changeKey = JSON.stringify([projectId, messageId, messageTimestamp, files.map((file) => file.workspacePath)]);
   const savedRange = savedRetry?.key === changeKey ? savedRetry.range : null;
   const commitRange = savedRange ?? turnRange;
   const unsavedReason = savedRange ? null : turnUnsavedReason;
   const laterChanges = useChatLaterChanges();
+  const recordedRetry = messageId && laterChanges?.savedAfterRetry?.(messageId);
   const projectAccess = useOptionalProjectAccess();
   // How the space keeps versions. Instances share one probe and cache, and
   // the store's origin counts only when it belongs to this card's project.
@@ -671,15 +660,17 @@ export function ChatFileChangeList({
   const saveOwner = saveFailed && messageId ? laterChanges?.saveOwner?.(messageId) : null;
   const saveOriginId = runtimeFolderOriginId(runtimeStatuses, ranOn);
   const saveComputer = ranOnMachine?.displayName?.trim() || "the computer that ran this turn";
-  const canRetrySave = saveOwner?.isViewer && projectWriteEnabled && projectId && pendingCount > 0 &&
-    !notSavedCount && pendingPaths.every((path) =>
-      isFolderRevertablePath(path) && !isExcludedFromSpaceHistoryPath(path) &&
+  const savePaths = pendingPaths.filter((path) => !isExcludedFromSpaceHistoryPath(path));
+  const eligible = saveFailed && !revertedCount && !notSavedCount && savePaths.length > 0 &&
+    savePaths.every((path) =>
+      isFolderRevertablePath(path) &&
       !path.split("/").some((part) => !part || part === "." || part === "..")
     );
+  const canRetrySave = eligible && saveOwner?.isViewer && projectWriteEnabled && projectId;
   const saveTarget = canRetrySave && saveOriginId && ranOn && runtimeEntryIsReady(ranOnMachine)
-    ? JSON.stringify([changeKey, ranOn, saveOriginId, pendingPaths]) : null;
+    ? JSON.stringify([changeKey, ranOn, saveOriginId, savePaths]) : null;
   const retrySave = async () => {
-    if (!projectId || !saveTarget || confirmSave !== saveTarget || saveInFlight.current) return;
+    if (!projectId || !messageId || !saveTarget || confirmSave !== saveTarget || saveInFlight.current) return;
     saveInFlight.current = true;
     setSaving(true);
     setConfirmSave(null);
@@ -689,7 +680,8 @@ export function ChatFileChangeList({
         runtimeId: ranOn,
         originId: saveOriginId,
         routing: "default",
-        paths: pendingPaths,
+        paths: savePaths,
+        chatSaveMessageId: messageId,
         message: "Save changes from chat",
         leaseConflictRetryDelayMs: WORKSPACE_SAVE_LEASE_RETRY_DELAY_MS,
       }).catch(() => null);
@@ -697,9 +689,9 @@ export function ChatFileChangeList({
       const saved = result?.ok && !result.conflict && result.committed !== false &&
         !report?.conflictedPaths.length && !report?.rejectedPaths.length && !report?.failure &&
         (report?.gitSyncStatus === "published" || (!report?.gitSyncStatus && result.committed === true));
-      if (saved && result.rev && result.baseRev && result.rev !== result.baseRev) {
-        setSavedRetry({ key: changeKey, range: {
-          base: result.baseRev, head: result.rev, source: "git", savedPaths: pendingPaths,
+      if (saved && result.rev && result.baseRev && isChatSaveRevision(result.baseRev, result.rev)) {
+        setSavedRetry({ key: changeKey, recorded: result.chatSaveRecorded === true, range: {
+          base: result.baseRev, head: result.rev, source: "git", savedPaths: savePaths,
           originId: saveOriginId ?? undefined,
         } });
         showStatus("Saved as a new version.", "success", 3000);
@@ -920,9 +912,10 @@ export function ChatFileChangeList({
         return;
       }
       // Same pinning as the card: the tab shows what this run changed.
-      openGitDiffTab({ path: normalizedPath, commitRange: commitRange ?? null });
+      const saved = (!recordedRetry && !savedRange) || commitRange?.savedPaths?.includes(normalizedPath);
+      openGitDiffTab({ path: normalizedPath, commitRange: saved ? commitRange ?? null : null });
     },
-    [commitRange, openGitDiffTab],
+    [commitRange, openGitDiffTab, recordedRetry, savedRange],
   );
 
   const handleReview = useCallback(() => {
@@ -932,7 +925,7 @@ export function ChatFileChangeList({
     }
     const hasExcludedSelectedPaths = pendingPaths.some((path) => isExcludedFromSpaceHistoryPath(path));
     const reviewDetail = {
-      review: hasExcludedSelectedPaths
+      review: hasExcludedSelectedPaths && !savedRange && !recordedRetry
         ? {
             kind: "workingTree" as const,
             title: "Review changes",
@@ -959,7 +952,8 @@ export function ChatFileChangeList({
               code: "",
               embeddedRepoRoot: null,
               change: ((): ChatReviewChange | undefined => {
-                if (file.notSaved || (unsavedReason && !savedLater)) return { state: "unsaved" };
+                if (file.notSaved || (unsavedReason && !savedLater) ||
+                    ((savedRange || recordedRetry) && isExcludedFromSpaceHistoryPath(path))) return { state: "unsaved" };
                 if (commitRange?.source === "git" && (!commitRange.savedPaths || commitRange.savedPaths.includes(path))) {
                   return { state: "saved", head: commitRange.head, base: commitRange.base };
                 }
@@ -978,7 +972,7 @@ export function ChatFileChangeList({
         }),
       );
     }
-  }, [changeTypeByPath, commitRange, pendingEntries, pendingPaths, savedLater, statsByPath, unsavedReason]);
+  }, [changeTypeByPath, commitRange, pendingEntries, pendingPaths, recordedRetry, savedLater, savedRange, statsByPath, unsavedReason]);
 
   const toggleFileCard = useCallback((path: string) => {
     setExpandedDiffByPath((prev) => ({ ...prev, [path]: !prev[path] }));
@@ -1935,7 +1929,7 @@ export function ChatFileChangeList({
           <StudioConfirmDialog
             isOpen={Boolean(saveTarget && confirmSave === saveTarget)}
             title="Save the current files?"
-            body={`This saves the listed files from ${saveComputer}, including any edits made since this turn.`}
+            body={`This saves the listed files from ${saveComputer}, including any edits made since this turn.${savePaths.length < pendingCount ? " Files excluded from History will stay out of this version." : ""}`}
             cancelLabel="Cancel"
             confirmLabel="Save version"
             onCancel={() => setConfirmSave(null)}
@@ -1943,16 +1937,21 @@ export function ChatFileChangeList({
             testId="chat-file-change-retry-save-dialog"
           >
             <ul className="max-h-40 overflow-auto font-mono text-xs [overflow-wrap:anywhere]">
-              {pendingPaths.map((path) => <li key={path}>{path}</li>)}
+              {savePaths.map((path) => <li key={path}>{path}</li>)}
             </ul>
           </StudioConfirmDialog>
         </div>
-      ) : saveOwner && !saveOwner.isViewer && pendingCount > 0 && !notSavedCount ? (
+      ) : eligible && saveOwner && !saveOwner.isViewer ? (
         <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
           {saveOwner.name || "The sender"} can retry saving from the original computer.
         </p>
-      ) : savedRange ? (
-        <p className="mt-1 text-xs text-slate-600 dark:text-slate-300" role="status">Saved as a new version.</p>
+      ) : savedRange || recordedRetry ? (
+        <p className="mt-1 text-xs text-slate-600 dark:text-slate-300" role="status">
+          Saved as a new version.
+          {savePaths.length < pendingCount ? " Files excluded from History weren’t saved." : ""}
+          {savedRange && !savedRetry?.recorded && !recordedRetry
+            ? " Chat couldn’t record this save. Check History for the saved version." : ""}
+        </p>
       ) : null}
 
       {/* Hover shows the reason as a title; a tap or Enter on Not saved shows it

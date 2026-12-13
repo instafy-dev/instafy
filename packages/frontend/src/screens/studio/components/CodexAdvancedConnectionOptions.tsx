@@ -15,6 +15,7 @@ import { openExternalUrl } from "../../../utils/openExternalUrl";
 
 type CodexAdvancedConnectionOptionsProps = {
   allowAuthJsonImport: boolean;
+  showImportLabel?: boolean;
   expanded: boolean;
   label: string;
   onExpandedChange: (expanded: boolean) => void;
@@ -31,6 +32,7 @@ const ADVANCED_OPTIONS_ID = "credentials-codex-advanced-options";
 
 export function CodexAdvancedConnectionOptions({
   allowAuthJsonImport,
+  showImportLabel = false,
   expanded,
   label,
   onExpandedChange,
@@ -44,6 +46,30 @@ export function CodexAdvancedConnectionOptions({
   const [desktopSetupShareFailed, setDesktopSetupShareFailed] = useState(false);
   const canShareDesktopSetup =
     !desktopSetupShareFailed && canShareDesktopSetupLink();
+  const showAdvanced = !allowAuthJsonImport || !showImportLabel || (canDevSeed && onDevSeed);
+  const importLabel = (
+    <Field
+      label="Imported connection label (optional)"
+      hint={showImportLabel ? "Pick a distinct name. Teammates can see it on the new agent." : undefined}
+      htmlFor="credentials-codex-label"
+      className="w-full"
+    >
+      <Input
+        id="credentials-codex-label"
+        value={label}
+        onChange={(event) => onLabelChange(event.target.value)}
+        placeholder="Work, Personal…"
+        size="sm"
+        radius="xl"
+        autoComplete="off"
+        disabled={busy}
+        data-testid="credentials-codex-label-input"
+        data-lpignore="true"
+        data-bwignore="true"
+        data-1p-ignore="true"
+      />
+    </Field>
+  );
 
   useEffect(() => {
     if (!expanded || typeof panelRef.current?.scrollIntoView !== "function") {
@@ -63,6 +89,7 @@ export function CodexAdvancedConnectionOptions({
           <Text variant="caption" tone="muted">
             Instafy stores the imported Codex login on this server with your account for hosted runs.
           </Text>
+          {showImportLabel ? importLabel : null}
           {onChooseAuthJson ? (
             <Button
               type="button"
@@ -80,7 +107,7 @@ export function CodexAdvancedConnectionOptions({
           ) : null}
         </div>
       ) : null}
-      <div className="flex justify-end">
+      {showAdvanced ? <div className="flex justify-end">
         <Button
           type="button"
           onPress={() => onExpandedChange(!expanded)}
@@ -102,9 +129,9 @@ export function CodexAdvancedConnectionOptions({
             aria-hidden="true"
           />
         </Button>
-      </div>
+      </div> : null}
 
-      {expanded ? (
+      {showAdvanced && expanded ? (
         <div
           ref={panelRef}
           id={ADVANCED_OPTIONS_ID}
@@ -140,25 +167,7 @@ export function CodexAdvancedConnectionOptions({
                   </Button>
                 </div>
               ) : null}
-              <Field
-                label="Imported connection label (optional)"
-                htmlFor="credentials-codex-label"
-                className="w-full"
-              >
-                <Input
-                  id="credentials-codex-label"
-                  value={label}
-                  onChange={(event) => onLabelChange(event.target.value)}
-                  placeholder="Work, Personal…"
-                  size="sm"
-                  radius="xl"
-                  autoComplete="off"
-                  data-testid="credentials-codex-label-input"
-                  data-lpignore="true"
-                  data-bwignore="true"
-                  data-1p-ignore="true"
-                />
-              </Field>
+              {!showImportLabel ? importLabel : null}
             </>
           ) : (
             <>

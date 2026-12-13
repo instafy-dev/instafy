@@ -177,12 +177,18 @@ pub(super) fn programs_stopped_step(count: usize) -> Option<JobMessage> {
 
 /// The `apply/files` artifact of a lane save: the files it saved, by their folder-relative paths,
 /// as Studio's file list and Undo read them (3.8).
-fn apply_files_artifact(files: &[CodexFileDescriptor]) -> JsonValue {
-    json!({
+fn apply_files_artifact(files: &[CodexFileDescriptor], file_conflict: bool) -> JsonValue {
+    let mut artifact = json!({
         "kind": "apply/files",
         "files": files.iter().map(apply_files_entry).collect::<Vec<_>>(),
         "metadata": { "provider": PROVIDER },
-    })
+    });
+    // A turn folder can keep a conflicting version aside before /apply
+    // runs. Let the controller hold dependent work even if no file applied.
+    if file_conflict {
+        artifact["metadata"]["fileConflict"] = json!(true);
+    }
+    artifact
 }
 
 /// `wait`, a wait for the space's folder, unless the turn is stopped or the runtime shuts down
@@ -651,6 +657,7 @@ impl JobProcessor {
             without_a_folder.into_iter().chain(rest_waits).collect();
         let mut files: Vec<CodexFileDescriptor> = Vec::new();
         let mut saved = false;
+        let mut file_conflict = false;
         if let Some((turn_folder, started)) = isolated.as_ref()
             && saves
         {
@@ -671,6 +678,7 @@ impl JobProcessor {
                 .await?;
             files = saving.files;
             saved = saving.saved;
+            file_conflict = saving.file_conflict;
             artifacts.extend(saving.artifacts);
             not_saved.extend(saving.not_saved);
             status_steps.extend(saving.status_steps);
@@ -797,7 +805,7 @@ impl JobProcessor {
             cancel_signal.clone(),
             self.picture_sender(),
         );
-        artifacts.insert(0, apply_files_artifact(&files));
+        artifacts.insert(0, apply_files_artifact(&files, file_conflict));
         artifacts.extend(held_pages.artifact());
 
         // What stayed on this computer, and what was not saved: notes of their own, never lines
@@ -907,6 +915,8 @@ struct TurnFolderSaving {
     /// The files it saved, as `apply/files` lists them.
     files: Vec<CodexFileDescriptor>,
     saved: bool,
+    /// The space kept its version of a file the turn also changed.
+    file_conflict: bool,
     artifacts: Vec<JsonValue>,
     /// "Not saved: …" sentences.
     not_saved: Vec<String>,
@@ -1405,6 +1415,7 @@ impl JobProcessor {
                 // The versions nothing kept wait in the turn's folder, which stays for them.
                 let mut unkept = Vec::new();
                 if !outcome.kept.is_empty() {
+                    saving.file_conflict = true;
                     let (kept_at, left) = self
                         .keep_turn_folder_versions(turn.turn_folder.path(), &outcome.kept)
                         .await;
@@ -1488,6 +1499,7 @@ impl JobProcessor {
                         turn.job,
                     )
                     .await;
+                saving.file_conflict = !kept_aside.is_empty();
                 saving.not_saved.extend(kept_aside);
                 saving.artifacts.push(json!({
                     "kind": "origin/apply-error",
@@ -1939,6 +1951,16 @@ mod tests {
             panic!("one note: {:?}", saving.status_steps);
         };
         assert_eq!(note.content, CHANGES_NOT_SAVED);
+        assert!(saving.file_conflict);
+        assert_eq!(
+            apply_files_artifact(&saving.files, saving.file_conflict)["metadata"]["fileConflict"],
+            true,
+        );
+        assert!(
+            apply_files_artifact(&[], false)["metadata"]
+                .get("fileConflict")
+                .is_none()
+        );
         assert_eq!(
             saving.not_saved,
             [
@@ -2016,6 +2038,7 @@ mod tests {
                     .await
                     .expect("a save");
                 assert!(saving.artifacts.is_empty(), "{:?}", saving.artifacts);
+                assert!(saving.file_conflict);
                 saving.status_steps
             } else {
                 let (_, waits) = processor

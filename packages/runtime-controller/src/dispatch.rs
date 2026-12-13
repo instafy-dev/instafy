@@ -36,6 +36,8 @@ use crate::{
 
 #[path = "dispatch_agent_faces.rs"]
 mod agent_faces;
+#[path = "dispatch_agent_review.rs"]
+mod agent_review;
 
 pub(crate) const DEFAULT_PROMPT_INTENT: &str = "feature";
 const DEFAULT_PROMPT_PRIORITY: i32 = 100;
@@ -411,77 +413,139 @@ fn strip_leading_agent_mentions(input: &str) -> String {
     rest.trim().to_string()
 }
 
-/// The first mention of each of `explicit_handles` in `prompt`, in order, with
-/// where it starts and ends; none unless the message starts with a mention, as
-/// only such a message is split into each agent's part.
-fn agent_mentions_in(prompt: &str, explicit_handles: &[String]) -> Vec<(String, usize, usize)> {
-    let allowed_handles = explicit_handles
-        .iter()
-        .filter_map(|handle| normalize_agent_handle(handle))
-        .collect::<HashSet<_>>();
-    if allowed_handles.is_empty() {
-        return Vec::new();
-    }
-
-    let leading_text_start = prompt
-        .char_indices()
-        .find(|(_index, ch)| !ch.is_whitespace())
-        .map(|(index, _ch)| index)
-        .unwrap_or(prompt.len());
-    let mut first_any_mention_start: Option<usize> = None;
-    let mut seen = HashSet::<String>::new();
-    let mut mentions: Vec<(String, usize, usize)> = Vec::new();
-    for (index, ch) in prompt.char_indices() {
-        if ch != '@' {
-            continue;
-        }
-        let Some((handle, end)) = parse_agent_mention_at(prompt, index) else {
-            continue;
-        };
-        first_any_mention_start.get_or_insert(index);
-        if !allowed_handles.contains(&handle) {
-            continue;
-        }
-        if seen.insert(handle.clone()) {
-            mentions.push((handle, index, end));
+/// Keep quoted text and literal code in the instruction, but never let them
+/// select the boundary between two agents. Match Studio's routedAgentMentions.
+fn routed_mentions(prompt: &str, personal: bool) -> Vec<(String, usize, usize)> {
+    static DELEGATED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:post|send|write|message|ask|tell|reply)\b[^.!?\n]{0,96}:\s*$")
+            .unwrap()
+    });
+    static CHILD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:that|child|linked|agent|work)\s+(?:thread|conversation|chat)\b[^.!?\n]{0,120}\b(?:post|send|message|ask|tell|address(?:ed)?|mention)\b").unwrap()
+    });
+    // Keep byte positions in the original text. A quoted "send this:" or
+    // an unmatched backtick must not swallow a real instruction below it.
+    let mut unquoted = std::borrow::Cow::Borrowed(prompt);
+    if personal && prompt.contains('>') {
+        let mut start = 0;
+        for line in prompt.split_inclusive('\n') {
+            if line.trim_start().starts_with('>') {
+                let len = line.trim_end_matches('\n').len();
+                unquoted
+                    .to_mut()
+                    .replace_range(start..start + len, &" ".repeat(len));
+            }
+            start += line.len();
         }
     }
-
-    if first_any_mention_start
-        .map(|start| start != leading_text_start)
-        .unwrap_or(false)
-    {
-        return Vec::new();
+    let prompt = unquoted.as_ref();
+    let mut mentions = Vec::new();
+    let mut in_code = false;
+    let mut offset = 0;
+    for line in prompt.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let mut sentence_start = 0;
+        for (index, ch) in line.char_indices() {
+            if personal && ch == '`' {
+                in_code = !in_code;
+            }
+            if matches!(ch, '.' | '!' | '?') {
+                sentence_start = index + 1;
+            }
+            if ch != '@' || in_code {
+                continue;
+            }
+            let at = start + index;
+            let Some((handle, end)) = parse_agent_mention_at(prompt, at) else {
+                continue;
+            };
+            if personal {
+                let prefix = &prompt[..at];
+                let recent = prefix.char_indices().rev().nth(139).map_or(0, |(i, _)| i);
+                if DELEGATED.is_match(&prefix[recent..])
+                    || CHILD.is_match(&line[sentence_start..index])
+                {
+                    continue;
+                }
+            }
+            mentions.push((handle, at, end));
+        }
     }
     mentions
 }
 
-/// Each agent's part of a message that names several, by handle: from its
-/// mention to the next agent's. Mentions joined by nothing but "and", "&",
-/// commas or spaces share one part, which each of them gets: "@alpha and
-/// @beta add your names to names.txt" hands both the whole task
-/// (`message_turns::joins_mentions`).
-fn build_prompt_segments_by_handle(
+#[derive(Default, Debug)]
+struct AgentParts {
+    segments: HashMap<String, String>,
+    follow_on: crate::message_turns::FollowOns,
+}
+
+/// Split only messages starting with a mention. A handle has one job per
+/// message, so a second ordered instruction must become a new send.
+fn agent_parts(
     prompt: &str,
     explicit_handles: &[String],
-) -> HashMap<String, String> {
-    let mentions = agent_mentions_in(prompt, explicit_handles);
-    let mut segments = HashMap::new();
+    personal: bool,
+) -> Result<AgentParts, String> {
+    let mut parts = AgentParts::default();
+    let mut occurrences = routed_mentions(prompt, personal);
+    if occurrences
+        .first()
+        .is_none_or(|(_, at, _)| *at != prompt.len() - prompt.trim_start().len())
+    {
+        return Ok(parts);
+    }
+    let allowed: HashSet<_> = explicit_handles
+        .iter()
+        .filter_map(|s| normalize_agent_handle(s))
+        .collect();
+    occurrences.retain(|(handle, _, _)| allowed.contains(handle));
+    let joined = |left: &(String, usize, usize), right: &(String, usize, usize)| {
+        crate::message_turns::joins_mentions(&prompt[left.2..right.1])
+    };
+    let mut seen = HashSet::new();
+    let mut mentions = Vec::new();
+    let mut index = 0;
+    for group in occurrences.chunk_by(joined) {
+        let start = index;
+        index += group.len();
+        let repeated_task = personal
+            && start > 0
+            && crate::message_turns::repeated_assignment(
+                &prompt[occurrences[start - 1].2..group[0].1],
+                &prompt[occurrences[index - 1].2
+                    ..occurrences.get(index).map_or(prompt.len(), |next| next.1)],
+            );
+        for occurrence in group {
+            if seen.insert(&occurrence.0) {
+                mentions.push(occurrence.clone());
+            } else if repeated_task {
+                return Err(occurrence.0.clone());
+            }
+        }
+    }
     let mut group_start = 0;
-    while group_start < mentions.len() {
-        let mut group_end = group_start + 1;
-        while group_end < mentions.len()
-            && crate::message_turns::joins_mentions(
-                &prompt[mentions[group_end - 1].2..mentions[group_end].1],
+    for group in mentions.chunk_by(joined) {
+        let group_end = group_start + group.len();
+        let start = group[0].1;
+        let next_start = mentions.get(group_end).map_or(prompt.len(), |next| next.1);
+        // A shared instruction has one set of prerequisites. Nobody in
+        // this group needs a peer's result in order to do the same task.
+        if group_start != 0
+            && crate::message_turns::follows_on(
+                &prompt[mentions[group_start - 1].2..start],
+                &prompt[mentions[group_end - 1].2..next_start],
             )
         {
-            group_end += 1;
+            let required: HashSet<_> = mentions[..group_start]
+                .iter()
+                .map(|(handle, _, _)| handle.clone())
+                .collect();
+            for (handle, _, _) in group {
+                parts.follow_on.insert(handle.clone(), required.clone());
+            }
         }
-        let start = mentions[group_start].1;
-        let next_start = mentions
-            .get(group_end)
-            .map(|(_handle, next_start, _end)| *next_start)
-            .unwrap_or(prompt.len());
         let raw_segment = prompt[start..next_start].trim();
         // A "then" that ends the part is the next agent's (11.23, D58), and
         // the comma or semicolon before the next agent's mention is neither's:
@@ -504,44 +568,20 @@ fn build_prompt_segments_by_handle(
                 raw_segment
             };
             if !segment.is_empty() {
-                for (handle, _start, _end) in &mentions[group_start..group_end] {
-                    segments.insert(handle.clone(), segment.to_string());
+                for (handle, _start, _end) in group {
+                    parts.segments.insert(handle.clone(), segment.to_string());
                 }
             }
         }
         group_start = group_end;
     }
 
-    segments
+    Ok(parts)
 }
 
-/// Whether `handle`'s turn is one the person asked for after the earlier
-/// agents' ([`follow_on_handles`]).
-fn follows_on_earlier(follow_on: &HashSet<String>, handle: &str) -> bool {
-    normalize_agent_handle(handle).is_some_and(|handle| follow_on.contains(&handle))
-}
-
-/// The agents of a message split into parts whose turns the person asked for
-/// after the earlier agents' ("@alpha write a poem, then @beta translate it",
-/// `message_turns::follows_on`, 11.23, D58), by handle.
-fn follow_on_handles(prompt: &str, explicit_handles: &[String]) -> HashSet<String> {
-    let mentions = agent_mentions_in(prompt, explicit_handles);
-    let mut follow_on = HashSet::new();
-    for index in 1..mentions.len() {
-        let (_, earlier_start, _) = &mentions[index - 1];
-        let (handle, start, end) = &mentions[index];
-        let next_start = mentions
-            .get(index + 1)
-            .map(|(_handle, next_start, _end)| *next_start)
-            .unwrap_or(prompt.len());
-        if crate::message_turns::follows_on(
-            &prompt[*earlier_start..*start],
-            &prompt[*end..next_start],
-        ) {
-            follow_on.insert(handle.clone());
-        }
-    }
-    follow_on
+#[cfg(test)]
+fn build_prompt_segments_by_handle(prompt: &str, handles: &[String]) -> HashMap<String, String> {
+    agent_parts(prompt, handles, true).unwrap().segments
 }
 
 fn extract_agent_selection_prompt_segments(
@@ -2448,18 +2488,6 @@ pub(crate) async fn process_dispatch_prompt_timed(
             "Shared Browser requests must target exactly one agent",
         ));
     }
-    let mut prompt_segments =
-        extract_agent_selection_prompt_segments(&request.metadata, &agent_handles);
-    // The agents whose turns the person asked for after the earlier agents'
-    // ("…, then @beta …"), which wait for them whatever their AI (11.23).
-    let mut follow_on = HashSet::new();
-    if has_explicit_agent_mentions(&request.metadata) {
-        prompt_segments.extend(build_prompt_segments_by_handle(
-            &request.prompt_text,
-            &agent_handles,
-        ));
-        follow_on = follow_on_handles(&request.prompt_text, &agent_handles);
-    }
     // A person's own message that names its agents, which no team plan,
     // evaluation or agent's job made: when it names several and may change
     // files, with no write scope for any of them, each agent's turn gets the
@@ -2475,6 +2503,20 @@ pub(crate) async fn process_dispatch_prompt_timed(
         && request.intent != "multi_agent_plan"
         && request.metadata.get("multiAgentPlan").is_none()
         && request.metadata.get("multi_agent_plan").is_none();
+    let mut prompt_segments =
+        extract_agent_selection_prompt_segments(&request.metadata, &agent_handles);
+    let mut follow_on = crate::message_turns::FollowOns::new();
+    if has_explicit_agent_mentions(&request.metadata) {
+        let parts = agent_parts(&request.prompt_text, &agent_handles, may_take_turns).map_err(
+            |handle| {
+                bad_request(format!(
+                    "@{handle} runs once per message. Send its next step separately."
+                ))
+            },
+        )?;
+        prompt_segments.extend(parts.segments);
+        follow_on = parts.follow_on;
+    }
     // How each target's turn may use its agent's Claude Code logins
     // (crate::sign_in_room::LoginUse, docs/Local-Engine-Turns.md 11.20): one
     // the lane's gates would refuse this turn on (L1-L3, or a write scope it
@@ -2561,6 +2603,15 @@ pub(crate) async fn process_dispatch_prompt_timed(
         default_credential_id,
         ai_turn,
         &login_uses,
+    )
+    .await?;
+    agent_review::check(
+        &transaction,
+        context.user_id,
+        project.id,
+        conversation.id,
+        &request.metadata,
+        &agent_targets,
     )
     .await?;
     // Before anything is stamped with them: each AI without a profile wears
@@ -2818,8 +2869,8 @@ pub(crate) async fn process_dispatch_prompt_timed(
     let takes_turns = write_scope_plan
         .values()
         .any(AgentWriteScopeAssignment::takes_turns);
-    let needs_results =
-        |target: &AgentTarget| may_take_turns && follows_on_earlier(&follow_on, &target.handle);
+    let prerequisites =
+        |target: &AgentTarget| follow_on.get(&target.handle).filter(|_| may_take_turns);
     // A Claude Code agent's turn can be held to the whole space or to none of
     // it: it runs read-only under a read-only scope (11.12), and takes its
     // turn with the whole space when a message's agents take turns (11.22).
@@ -2873,19 +2924,19 @@ pub(crate) async fn process_dispatch_prompt_timed(
             .filter_map(|turn| turn.run_id)
             .map(|busy_run_id| (busy_run_id, target.handle.as_str()))
             .collect();
-        let requires_success = needs_results(target) && !earlier_turn_runs.is_empty();
-        if takes_turns || requires_success {
-            waited_for.extend(crate::message_turns::waited_for(
-                &earlier_turn_runs,
-                target.claude_code && !requires_success,
-            ));
-        }
+        let required = prerequisites(target);
+        waited_for.extend(crate::message_turns::waited_for(
+            &earlier_turn_runs,
+            takes_turns,
+            target.claude_code,
+            required,
+        ));
         earlier_turn_runs.push(((*run_id, target.handle.as_str()), target.claude_code));
         if !waited_for.is_empty() {
             crate::message_turns::stamp_run(
                 ensure_object(&mut run_request.metadata),
                 &waited_for,
-                requires_success,
+                required,
             );
         }
         if target.claude_code {
@@ -3641,7 +3692,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
     let mut research_dispatch_parent = None;
     // The jobs of the agents named before each, and whether each is a Claude
     // Code turn, while the agents take turns.
-    let mut earlier_turn_jobs: Vec<(Uuid, bool)> = Vec::new();
+    let mut earlier_turn_jobs: Vec<((Uuid, &str), bool)> = Vec::new();
     for (run_id, target) in agent_runs.iter() {
         if is_skipped(run_id) {
             continue;
@@ -3854,14 +3905,17 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 .flatten()
                 .map(|turn| turn.job_id)
                 .collect();
-            let requires_success = needs_results(target);
-            if takes_turns || requires_success {
-                waited_for.extend(crate::message_turns::waited_for(
+            waited_for.extend(
+                crate::message_turns::waited_for(
                     &earlier_turn_jobs,
-                    target.claude_code && !requires_success,
-                ));
-            }
-            earlier_turn_jobs.push((job_uuid, target.claude_code));
+                    takes_turns,
+                    target.claude_code,
+                    prerequisites(target),
+                )
+                .into_iter()
+                .map(|(job, _)| job),
+            );
+            earlier_turn_jobs.push(((job_uuid, target.handle.as_str()), target.claude_code));
             if !waited_for.is_empty() {
                 crate::message_turns::wait_for(&transaction, &project.id, &job_uuid, &waited_for)
                     .await?;
@@ -4857,6 +4911,9 @@ fn normalize_metadata(
         _ => JsonMap::new(),
     };
 
+    // Review settings travel with the message. Derive the effective
+    // permissions here even when a client replays only the review link.
+    agent_review::normalize(&mut map);
     let execution_mode_raw = map
         .get("execution_mode")
         .and_then(JsonValue::as_str)
@@ -5105,11 +5162,9 @@ async fn has_verified_custom_agent_mention(
 }
 
 fn prompt_contains_explicit_octo_mention(prompt: &str) -> bool {
-    prompt
-        .char_indices()
-        .filter(|(_, ch)| *ch == '@')
-        .filter_map(|(index, _)| parse_agent_mention_at(prompt, index))
-        .any(|(handle, _)| handle == "octo")
+    routed_mentions(prompt, true)
+        .iter()
+        .any(|(handle, _, _)| handle == "octo")
 }
 
 fn should_route_worker_input(
@@ -9172,6 +9227,70 @@ mod tests {
     }
 
     #[test]
+    fn literal_mentions_never_split_an_ordered_request() {
+        let handles = vec!["alpha".to_string(), "beta".to_string()];
+        for task in [
+            "replace `@beta` in README",
+            "inspect\n```\n@beta\n```",
+            "edit the quoted text\n  > @beta review the `draft\nwhen ready",
+            "write this: @beta send a report",
+            "in that thread ask @beta to reply.",
+        ] {
+            let prompt = format!("@alpha {task}, then @beta review");
+            let parts = agent_parts(&prompt, &handles, true).unwrap();
+            assert_eq!(parts.segments["alpha"], format!("@alpha {task}"));
+            assert_eq!(parts.segments["beta"], "@beta review");
+            assert_eq!(parts.follow_on["beta"], HashSet::from(["alpha".into()]));
+        }
+        assert!(!prompt_contains_explicit_octo_mention(
+            "read:\n> @octo\n`@octo`"
+        ));
+        assert!(prompt_contains_explicit_octo_mention(
+            "> `\n@octo read this"
+        ));
+        assert!(prompt_contains_explicit_octo_mention(
+            "> tell Zoe:\n@octo read this"
+        ));
+    }
+
+    #[test]
+    fn ordered_shared_tasks_require_only_earlier_groups() {
+        let handles = vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()];
+        for prompt in [
+            "@alpha draft, then @beta and @gamma review",
+            "@alpha draft, @beta + @gamma then review",
+        ] {
+            let parts = agent_parts(prompt, &handles, true).unwrap();
+            assert_eq!(parts.segments["beta"], parts.segments["gamma"]);
+            for reviewer in ["beta", "gamma"] {
+                assert_eq!(parts.follow_on[reviewer], HashSet::from(["alpha".into()]));
+            }
+        }
+    }
+
+    #[test]
+    fn an_ordered_repeat_is_a_new_assignment_only_when_it_has_a_task() {
+        let handles = vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()];
+        for prompt in [
+            "@alpha draft, then @beta review, then @alpha revise",
+            "@alpha draft, @beta review, @alpha next revise",
+            "@alpha draft, then @beta review, then @alpha and @gamma revise",
+        ] {
+            assert_eq!(agent_parts(prompt, &handles, true).unwrap_err(), "alpha");
+            assert!(agent_parts(prompt, &handles, false).is_ok());
+        }
+        for prompt in [
+            "@alpha draft, then @beta review @alpha's work",
+            "@alpha draft, then @beta review, then @alpha",
+            "@alpha draft, then @beta review, @alpha then.",
+            "@alpha inspect `@alpha`",
+            "Please @alpha draft, then @beta review, then @alpha revise",
+        ] {
+            assert!(agent_parts(prompt, &handles, true).is_ok(), "{prompt}");
+        }
+    }
+
+    #[test]
     fn agents_joined_by_and_share_one_part() {
         let handles = vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()];
         let part = |prompt: &str, handle: &str| {
@@ -9206,8 +9325,11 @@ mod tests {
             Some("@gamma pick the best")
         );
         assert_eq!(
-            follow_on_handles(prompt, &handles),
-            HashSet::from(["gamma".to_string()])
+            agent_parts(prompt, &handles, true).unwrap().follow_on,
+            HashMap::from([(
+                "gamma".to_string(),
+                HashSet::from(["alpha".to_string(), "beta".to_string()])
+            )])
         );
         // "and" between two parts is neither's.
         let prompt = "@alpha create a.txt and @beta create b.txt";
@@ -9216,15 +9338,18 @@ mod tests {
             Some("@alpha create a.txt")
         );
         assert_eq!(part(prompt, "beta").as_deref(), Some("@beta create b.txt"));
-        assert!(follow_on_handles(prompt, &handles).is_empty());
+        assert!(agent_parts(prompt, &handles, true)
+            .unwrap()
+            .follow_on
+            .is_empty());
         let prompt = "@alpha create a.txt, and then @beta check it";
         assert_eq!(
             part(prompt, "alpha").as_deref(),
             Some("@alpha create a.txt")
         );
         assert_eq!(
-            follow_on_handles(prompt, &handles),
-            HashSet::from(["beta".to_string()])
+            agent_parts(prompt, &handles, true).unwrap().follow_on,
+            HashMap::from([("beta".to_string(), HashSet::from(["alpha".to_string()]))])
         );
     }
 

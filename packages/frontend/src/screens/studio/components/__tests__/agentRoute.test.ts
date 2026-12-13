@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ControllerAgentProfile } from "@instafy/sdk/agents";
-import { agentRoutes, routeWarning } from "../agentRoute";
+import { agentRoutes, firstRouteWarning, routeWarning } from "../agentRoute";
 
 vi.mock("../../../../features/turnEngineRegistry", () => ({
-  turnEngineAgentAiOf: (id: string) => id === "local" ? { agentAi: { label: "Local" } } : null,
-  registeredTurnEngines: () => [],
+  turnEngineAgentAiOf: (id: string) => id === "local" ? { engineId: id, agentAi: { label: "Local" } } : null,
+  registeredTurnEngines: () => [{
+    id: "local", agentAi: { label: "Local" },
+    signIns: { refKey: "claudeCodeLoginId", firstForAgent: () => "login" },
+  }],
 }));
 
 const owner = { hasDefaultCredential: true };
@@ -24,6 +27,11 @@ describe("private composer preview", () => {
     expect(routes.get("build")?.provider).toBe("Codex");
     expect(routeWarning([...routes.values()], now)).toBeNull();
   });
+  it("does not claim a different provider for an agent using managed AI", () => {
+    const managed = { hasDefaultCredential: false, managedAi: { enabled: true } };
+    const routes = agentRoutes([{ ...builder, credentialId: null }], [], null, managed, now);
+    expect(routes.get("build")).toMatchObject({ provider: "Instafy AI", providerKey: null });
+  });
   it("warns before using the same backup provider, only until reset", () => {
     const limited = { ...reviewer, primaryLimit: { resetsAt, backup: { credentialId: personal.id } } };
     const routes = agentRoutes([builder, limited], [personal], personal, owner, now);
@@ -32,6 +40,59 @@ describe("private composer preview", () => {
   });
   it("offers a different action when there is no available backup", () => {
     const routes = agentRoutes([{ ...reviewer, primaryLimit: { resetsAt, backup: null } }], [], null, owner, now);
-    expect(routeWarning([...routes.values()], now)).toContain("Wait or change AI.");
+    expect(routeWarning([...routes.values()], now)).toContain("Check again around");
+  });
+  it("honors the controller's attachment choice and keeps owner labels separate from providers", () => {
+    const work = { ...personal, id: "work", label: "Work", kind: "openai_api_key" };
+    const limited = {
+      ...builder,
+      routeHint: {
+        reason: "limited" as const,
+        text: { backup: { claudeCodeLoginId: "login" }, blocked: false, checkAt: resetsAt },
+        attachments: { backup: { credentialId: work.id }, blocked: false, checkAt: resetsAt },
+      },
+    };
+    const routes = (hasAttachments: boolean) => agentRoutes(
+      [limited, reviewer], [personal, work], personal, owner, now, { hasAttachments },
+    );
+    expect(routes(false).get("build")).toMatchObject({ provider: "Local", backup: true, blocked: false });
+    expect(routes(false).get("build")?.connectionKey).toBe(routes(false).get("review")?.connectionKey);
+    expect(routes(true).get("build")).toMatchObject({
+      provider: "OpenAI", providerKey: "openai", backup: true, accountLabel: "Work", blocked: false,
+    });
+    expect(routes(true).get("review")).toMatchObject({ blocked: true, issue: "attachments" });
+    expect(routeWarning([...routes(true).values()], now)).not.toContain("Work");
+  });
+  it("does not claim the primary can accept a turn without its login", () => {
+    const choice = { backup: { credentialId: personal.id }, blocked: false, checkAt: null };
+    const agent = { ...reviewer, routeHint: { reason: "missing" as const, text: choice, attachments: choice } };
+    const routes = agentRoutes([agent], [personal], personal, owner, now);
+    expect(routes.get("review")).toMatchObject({ provider: "Codex", engine: false, backup: true, blocked: false });
+    expect(routeWarning([...routes.values()], now)).toContain("@review has no Local sign-in.");
+  });
+  it("warns about both limits and opens the blocked agent first, including its earliest backup", () => {
+    const choice = { backup: { credentialId: personal.id }, blocked: true, checkAt: resetsAt };
+    const waiting = { ...builder, routeHint: { reason: "limited" as const, text: choice, attachments: choice } };
+    const backup = { ...reviewer, primaryLimit: { resetsAt, backup: { credentialId: personal.id } } };
+    const routes = [...agentRoutes([backup, waiting], [personal], personal, owner, now).values()];
+    expect(firstRouteWarning(routes, now)?.handle).toBe("build");
+    const warning = routeWarning(routes, now);
+    expect(warning).toContain("@build");
+    expect(warning).toContain("@review");
+    expect(warning).not.toContain("Both agents");
+    expect(warning).not.toContain("resets");
+    expect(warning).toContain("Check again around");
+  });
+  it("distinguishes accounts on the same provider without deriving a label from private fields", () => {
+    const work = { ...personal, id: "w", label: "Work" };
+    const other = { ...personal, label: "person@example.com", metadata: { account_id: "opaque" } };
+    const routes = agentRoutes([builder, { ...builder, handle: "other", credentialId: work.id }],
+      [other, work], personal, owner, now);
+    expect(routes.get("build")?.connectionKey).not.toBe(routes.get("other")?.connectionKey);
+    expect(routes.get("build")?.providerKey).toBe(routes.get("other")?.providerKey);
+    expect(routes.get("build")?.accountLabel).toBeNull();
+    expect(routes.get("other")?.accountLabel).toBe("Work");
+    expect(agentRoutes([builder], [{ ...personal, label: "Browser upload" }], personal, owner, now)
+      .get("build")?.accountLabel).toBeNull();
   });
 });

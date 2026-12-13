@@ -55,6 +55,7 @@ use runtime_contracts::{
 };
 
 mod browser_relay_telemetry;
+mod chat_save;
 #[cfg(test)]
 pub(crate) mod contact_tests;
 pub(crate) mod workspace_persist;
@@ -3536,8 +3537,8 @@ pub(crate) async fn record_access_grant(
 }
 
 /// origin_access_grants records one row per short-lived origin token mint. The
-/// rows are never read back (tokens are validated statelessly from their JWT
-/// jti/exp claims) and are worthless minutes after issue, yet accumulate
+/// rows are only needed while a grant can be used, e.g. to check the
+/// audience of a chat save. Tokens are validated statelessly and grants accumulate
 /// forever with no retention — the same unbounded-growth shape that made
 /// runtime_events blow the database size quota.
 ///
@@ -4753,6 +4754,14 @@ async fn proxy_origin_request(
             }
         })?;
 
+    // A personal chat retry is still the ordinary, leased git/sync. Only
+    // the controller associates the origin's answer with the conversation.
+    let mut body = body;
+    let chat_save = if method == Method::POST && canonical_path.normalized == "git/sync" {
+        chat_save::ChatSave::take_request(&claims, &mut body)
+    } else {
+        None
+    };
     let idle = crate::proxy_read::ORIGIN_PROXY_IDLE_TIMEOUT;
     let mut upstream = crate::proxy_read::send_within_idle(builder.body(body), idle)
         .await
@@ -4786,6 +4795,17 @@ async fn proxy_origin_request(
             })?
     };
 
+    // A failed receipt must not hide a successful save, or cause a retry of it.
+    let mut headers = headers;
+    let mut bytes = bytes;
+    if let Some(chat_save) = chat_save.filter(|_| status.is_success()) {
+        if let Ok(mut report @ JsonValue::Object(_)) = serde_json::from_slice(&bytes) {
+            let recorded = chat_save.record(&state, &report).await;
+            report["chatSaveRecorded"] = JsonValue::Bool(recorded);
+            headers.remove("content-length");
+            bytes = Bytes::from(report.to_string());
+        }
+    }
     let status = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut response = Response::builder().status(status);
     for (name, value) in headers.iter() {
@@ -8459,7 +8479,8 @@ pub(crate) async fn post_access_token(
     } else {
         None
     };
-    let author = match origin_token_author_user(&context, lease_required, subject_user) {
+    let person_write = origin_token_author_user(&context, lease_required, subject_user);
+    let author = match person_write {
         Some(author_user) => {
             crate::author_identity::author_claims_for_user(
                 &state.config,
@@ -8505,7 +8526,9 @@ pub(crate) async fn post_access_token(
         scoped_token.expires_at,
         Some(&scoped_token.jti),
         None,
-        None,
+        person_write
+            .map(|_| json!({"personalWrite": true}))
+            .as_ref(),
     )
     .await
     .map_err(|error| internal_error(format!("failed to record access grant: {error}")))?;

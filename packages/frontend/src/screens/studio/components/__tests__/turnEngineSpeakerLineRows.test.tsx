@@ -286,7 +286,7 @@ describe("a Claude Code turn of an agent of the person's own", () => {
     expect(speakerNames()).toEqual(["cctrial"]);
     expect(faces.map((face) => face?.id)).toEqual([CCTRIAL.id]);
     expect(container.textContent).toContain(
-      "Instafy couldn't check this space's folder on this computer, so Claude Code didn't start.",
+      "Instafy couldn't check the space folder. Make sure it opens on your computer and has a Git repository, then retry.",
     );
   });
 

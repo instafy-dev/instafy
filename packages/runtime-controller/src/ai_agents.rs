@@ -68,6 +68,11 @@ pub(crate) struct AgentProfile {
     /// turn's permissions, current usage, and which engines can take it.
     #[serde(skip_serializing_if = "Option::is_none")]
     primary_limit: Option<PrimaryLimit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    route_hint: Option<RouteHint>,
+    /// Older controllers ignore agentReview. Studio may offer guarded
+    /// handoffs only when the serving controller enforces them.
+    supports_agent_review: bool,
     runtime_id: Option<String>,
     deleted_at: Option<String>,
     created_at: String,
@@ -79,6 +84,85 @@ pub(crate) struct AgentProfile {
 struct PrimaryLimit {
     resets_at: String,
     backup: Option<JsonValue>,
+}
+
+/// Exceptions to a normal primary, only on the owner's list. No names,
+/// usage totals, or references beyond the agent's own listed backups.
+#[derive(Debug, Serialize)]
+struct RouteHint {
+    reason: RouteReason,
+    text: RouteChoice,
+    attachments: RouteChoice,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RouteReason {
+    Limited,
+    Missing,
+    Unavailable,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RouteChoice {
+    backup: Option<JsonValue>,
+    blocked: bool,
+    /// Next time to check the ordering, not a provider-guaranteed reset.
+    check_at: Option<String>,
+}
+
+fn route_hint(
+    ais: &sign_in_room::AgentAis,
+    lane_allowed: bool,
+    default_limit: Option<DateTime<Utc>>,
+) -> Option<RouteHint> {
+    use sign_in_room::FirstAi;
+    let first = ais.ais.first().filter(|ai| ai.first);
+    let inherited = ais.first == FirstAi::NotOwn;
+    let reason = match first {
+        Some(ai) if ai.limited_until.is_some() => RouteReason::Limited,
+        Some(ai) if !lane_allowed && ai.sign_in.login().is_some() => RouteReason::Unavailable,
+        Some(_) => return None,
+        None if inherited && default_limit.is_some() => RouteReason::Limited,
+        None if inherited => return None,
+        None => RouteReason::Missing,
+    };
+    let choice = |refuses_login: bool| {
+        let selected = ais
+            .choose_for_turn(refuses_login)
+            .map(|index| &ais.ais[index]);
+        let backup = selected.filter(|ai| !ai.first).map(|ai| ai.sign_in.entry());
+        // A missing connection with no live backup falls back to the
+        // person's default. A Claude Code agent without a login waits.
+        let falls_back = selected.is_none() && !matches!(ais.first, FirstAi::ClaudeCode(_));
+        let blocked = if falls_back {
+            default_limit.is_some()
+        } else {
+            selected.is_none_or(|ai| {
+                ai.limited_until.is_some() || (refuses_login && ai.sign_in.login().is_some())
+            })
+        };
+        let check_at = if falls_back {
+            default_limit
+        } else {
+            ais.ais
+                .iter()
+                .filter(|ai| !refuses_login || ai.sign_in.login().is_none())
+                .filter_map(|ai| ai.limited_until)
+                .min()
+        };
+        RouteChoice {
+            backup,
+            blocked,
+            check_at: check_at.map(|time| time.to_rfc3339()),
+        }
+    };
+    Some(RouteHint {
+        reason,
+        text: choice(!lane_allowed),
+        attachments: choice(true),
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -816,6 +900,8 @@ async fn list_my_agents(
         .map_err(|error| internal_error(format!("failed to list agents: {error}")))?;
     let owner_sign_ins = OwnerSignIns::load(&transaction, &user_id).await?;
 
+    let default_limit = owner_sign_ins.default_limit();
+    let lane_allowed = state.config.claude_code_lane.allow(user_id);
     let agents = rows
         .into_iter()
         .map(|row| {
@@ -865,6 +951,12 @@ async fn list_my_agents(
                 claude_code_login_id: claude_code_login_id.map(|value| value.to_string()),
                 backup_ais,
                 primary_limit,
+                supports_agent_review: true,
+                route_hint: if active_job.is_none() {
+                    route_hint(&ais, lane_allowed, default_limit)
+                } else {
+                    None
+                },
                 runtime_id: runtime_id.map(|value| value.to_string()),
                 deleted_at: deleted_at.map(|dt| dt.to_rfc3339()),
                 created_at: created_at.to_rfc3339(),
@@ -1090,6 +1182,8 @@ async fn create_my_agent(
         claude_code_login_id: claude_code_login_id.map(|value| value.to_string()),
         backup_ais,
         primary_limit: None,
+        supports_agent_review: true,
+        route_hint: None,
         runtime_id: None,
         deleted_at: deleted_at.map(|dt| dt.to_rfc3339()),
         created_at: created_at.to_rfc3339(),
@@ -1513,6 +1607,8 @@ async fn update_my_agent(
         claude_code_login_id: claude_code_login_id.map(|value| value.to_string()),
         backup_ais,
         primary_limit: None,
+        supports_agent_review: true,
+        route_hint: None,
         runtime_id: agent_runtime_id.map(|value| value.to_string()),
         deleted_at: deleted_at.map(|dt| dt.to_rfc3339()),
         created_at: created_at.to_rfc3339(),
@@ -1597,6 +1693,60 @@ mod tests {
     };
     use serde_json::json;
     use uuid::Uuid;
+
+    #[test]
+    fn route_hint_skips_unavailable_logins_without_changing_the_agents_backups() {
+        use crate::sign_in_room::{AgentAis, Ai, FirstAi, SignIn};
+        let account = Uuid::new_v4();
+        let login = Uuid::new_v4();
+        let mut ais = AgentAis {
+            first: FirstAi::ClaudeCode(None),
+            ais: vec![Ai {
+                sign_in: SignIn::Credential(account),
+                first: false,
+                limited_until: None,
+            }],
+        };
+        let hint = super::route_hint(&ais, true, None).unwrap();
+        assert!(matches!(hint.reason, super::RouteReason::Missing));
+        assert_eq!(hint.text.backup, Some(json!({"credentialId": account})));
+        assert!(!hint.text.blocked);
+        ais.ais.clear();
+        assert!(super::route_hint(&ais, true, None).unwrap().text.blocked);
+        let reset = chrono::Utc::now() + chrono::Duration::minutes(30);
+        ais.first = FirstAi::NotOwn;
+        let hint = super::route_hint(&ais, true, Some(reset)).unwrap();
+        assert!(hint.text.blocked);
+        assert_eq!(hint.text.check_at, Some(reset.to_rfc3339()));
+
+        ais.first = FirstAi::Connection(Uuid::nil());
+        ais.ais = vec![
+            Ai {
+                sign_in: SignIn::Credential(Uuid::nil()),
+                first: true,
+                limited_until: Some(reset),
+            },
+            Ai {
+                sign_in: SignIn::Login(login),
+                first: false,
+                limited_until: None,
+            },
+            Ai {
+                sign_in: SignIn::Credential(account),
+                first: false,
+                limited_until: None,
+            },
+        ];
+        let hint = super::route_hint(&ais, true, None).unwrap();
+        assert_eq!(hint.text.backup, Some(json!({"claudeCodeLoginId": login})));
+        assert_eq!(
+            hint.attachments.backup,
+            Some(json!({"credentialId": account}))
+        );
+        assert!(!hint.attachments.blocked);
+        let hint = super::route_hint(&ais, false, None).unwrap();
+        assert_eq!(hint.text.backup, Some(json!({"credentialId": account})));
+    }
 
     #[test]
     fn saved_agents_wear_a_picture_or_one_of_the_eight_hatchlings() {

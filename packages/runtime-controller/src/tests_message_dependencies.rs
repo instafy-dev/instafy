@@ -71,6 +71,129 @@ async fn assert_skipped(lane: &Lane, job_id: Uuid) -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn no_job_gets_another_agents_repeated_assignment() -> anyhow::Result<()> {
+    with_lane(
+        "ordered-repeat",
+        |_, _| {},
+        |lane| async move {
+            let chat = lane.chat().await?;
+            let (status, response) = lane
+                .send(
+                    &lane.owner(),
+                    chat,
+                    &json!({
+                        "promptText": "@helper draft, then @claude review, then @helper revise",
+                        "intent": "feature", "runtimeId": lane.desktop,
+                        "metadata": metadata_for(&["helper", CLAUDE], json!({})),
+                    }),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+            assert!(
+                response["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("@helper runs once"),
+                "{response}"
+            );
+            assert_eq!(
+                sql_one::<i64>(
+                    lane.pool(),
+                    "select count(*) from agent_jobs where conversation_id=$1",
+                    &[&chat]
+                )
+                .await?,
+                0
+            );
+            Ok(())
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn both_reviewers_wait_for_the_author_but_can_survive_a_peers_failure() -> anyhow::Result<()>
+{
+    with_lane("shared-review", |_, _| {}, |lane| async move {
+        lane.claude_code_agent(lane.space().owner, "audit").await?;
+        for (write, author_stopped) in [(false, true), (true, true), (true, false)] {
+            let chat = lane.chat().await?;
+            let (status, response) = lane.send(
+                &lane.owner(), chat,
+                &json!({
+                    "promptText": "@claude draft, then @helper and @audit review",
+                    "intent": "feature", "runtimeId": lane.desktop,
+                    "metadata": metadata_for(&[CLAUDE, "helper", "audit"], json!({"writeIntent": write})),
+                }),
+            ).await?;
+            assert_eq!(status, StatusCode::OK, "{response}");
+            let (local, other) = lane.jobs_of(&response).await?;
+            let local_run = |name: &str| local.iter()
+                .find(|job| job.payload["metadata"]["agent"]["handle"] == name)
+                .unwrap().run_id.unwrap();
+            let author_run = local_run(CLAUDE);
+            let (author, _) = lane.turn_of(author_run).await?;
+            let (review, review_waits) = lane.turn_of(other[0].run_id.unwrap()).await?;
+            let (audit, audit_waits) = lane.turn_of(local_run("audit")).await?;
+            assert_eq!(review_waits, Some(vec![author]));
+            assert_eq!(audit_waits, Some(if write { vec![author, review] } else { vec![author] }));
+            lane.lease_one(lane.desktop, author).await?;
+            lane.leases_nothing(lane.second_desktop, "both reviewers need the author").await?;
+            if author_stopped {
+                let (status, body) = lane.harness.call(
+                    "POST", format!("/jobs/{author}/cancel"), Some(&lane.owner()), Some(json!({})),
+                ).await?;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                assert_skipped(&lane, review).await?;
+                assert_skipped(&lane, audit).await?;
+            } else {
+                let stamp = lane.metadata_of("select metadata from runs where id=$1", local_run("audit")).await?;
+                assert_eq!(stamp["takesTurns"]["requiresSuccessOf"], json!([author_run]));
+                lane.end_job(author).await?;
+                lane.lease_one(lane.desktop, review).await?;
+                lane.harness.complete(lane.desktop, review, json!({
+                    "outcome": "failed", "error_message": "Failed to review."
+                })).await?;
+                lane.lease_one(lane.desktop, audit).await?;
+                lane.end_job(audit).await?;
+            }
+        }
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+async fn a_conflicting_version_blocks_only_follow_ons_and_keeps_the_reply() -> anyhow::Result<()> {
+    with_lane("file-conflict", |_, _| {}, |lane| async move {
+        for (order, then, conflict, artifact) in [
+            ([CLAUDE, "helper"], true, true, json!({"kind":"apply/files","metadata":{"fileConflict":true}})),
+            (["helper", CLAUDE], true, true, json!({"kind":"origin/apply","metadata":{"gitSyncStatus":"partial","conflictedPaths":["totals.js"]}})),
+            (["helper", CLAUDE], false, true, json!({"kind":"origin/apply","metadata":{"conflictedPaths":["totals.js"]}})),
+            ([CLAUDE, "helper"], true, false, json!({"kind":"origin/apply","metadata":{"gitSyncStatus":"failed","conflictedPaths":[]}})),
+        ] {
+            let [first, second] = pair(&lane, lane.chat().await?, order, true, then).await?;
+            lane.lease_one(lane.desktop, first).await?;
+            lane.harness.complete(lane.desktop, first, json!({
+                "outcome": "succeeded", "summary": "Finished my edit.", "artifacts": [artifact],
+            })).await?;
+            let job = lane.job(first).await?;
+            assert_eq!(job.status, "completed");
+            let run = job.run_id.unwrap();
+            assert_eq!(lane.run_status(run).await?, "success");
+            let stamp = lane.metadata_of("select metadata from runs where id=$1", run).await?;
+            assert_eq!(stamp["fileConflict"].as_bool().unwrap_or_default(), conflict);
+            if conflict && then {
+                assert_skipped(&lane, second).await?;
+            } else {
+                lane.lease_one(lane.desktop, second).await?;
+                lane.end_job(second).await?;
+            }
+        }
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
 async fn then_also_orders_read_only_turns_without_sharing_answers() -> anyhow::Result<()> {
     with_lane(
         "read-only-then",

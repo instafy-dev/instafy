@@ -37,9 +37,9 @@ export const CLAUDE_CODE_COPY = {
     /** In Instafy Desktop, on a computer where Claude Code isn't set up yet. */
     setUpHere:
       "Claude Code isn't set up on this computer yet. Set it up in Connections, under Claude Code on this computer.",
-    noLogins: "No Claude Code login yet. Set one up in Instafy Desktop before this agent can run.",
+    noLogins: "No Claude Code login yet. Set one up in Instafy Desktop. Until then, a backup can take this agent’s turns.",
     yourComputer: "your computer",
-    signInOn: (computer: string) => `Sign in to Claude Code on ${computer} to use this agent.`,
+    signInOn: (computer: string) => `Sign in to Claude Code on ${computer} to use this login.`,
     showSetup: "Show setup steps",
     setupSteps:
       "On your computer, sign in to Claude Code. In Instafy Desktop, open Your AI → Connections, choose Use Claude Code on this computer and start this space there.",

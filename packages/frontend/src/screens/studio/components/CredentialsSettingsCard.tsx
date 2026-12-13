@@ -34,7 +34,7 @@ import {
   normalizeCustomAgentAvatarSrc,
 } from "../../../utils/agentAvatar";
 import { defaultAgentFace, hatchlingSeed, resolveAiFace, type Hatchling } from "../../../utils/aiFace";
-import { normalizeCustomAgentHandle } from "../../../assistants/localBuiltInAssistantCatalog";
+import { isReservedBuiltInAgentHandle, normalizeCustomAgentHandle } from "../../../assistants/localBuiltInAssistantCatalog";
 import {
   formatCredentialKind,
   isChatGptDeviceSignIn,
@@ -591,15 +591,12 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     // move while the connect modal is open.
     isCredentialDefault: (credentialId: string) =>
       Boolean(credentialsById.get(credentialId)?.isDefault),
-    // Adding a connection here never takes the default from Instafy AI while
-    // it can run this person's turns; "Make default" on the new row does.
-    newConnectionDefault: () =>
-      credentialRequirements?.success &&
-      !credentialRequirements.hasDefaultCredential &&
-      credentialRequirements.managedAi?.enabled &&
-      credentialRequirements.managedAi.available
-        ? false
-        : undefined,
+    // Adding a second sign-in here, including a device login, never moves
+    // existing chats to it. Make default on the new row does.
+    newConnectionDefault: () => codexCredentials.some((credential) => credential.isDefault) ||
+      (credentialRequirements?.success && (credentialRequirements.hasDefaultCredential ||
+        (credentialRequirements.managedAi?.enabled && credentialRequirements.managedAi.available)))
+      ? false : undefined,
   });
 
   useStudioNavigationProtection(connectModalProps.connectModalOpen, "AI connection setup",
@@ -985,6 +982,13 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
       : "Uses your shared team balance.";
 
   const editingAgent = agents.find(agent => agent.id === agentProfileModal?.agentId);
+  const proposedHandle = normalizeAgentHandle(agentHandleDraft);
+  const handleError = agentProfileModal?.mode === "octo" || !agentHandleDraft.trim() ? undefined
+    : isReservedBuiltInAgentHandle(agentHandleDraft) ? "This handle is reserved. Choose another, like @reviewer."
+    : !proposedHandle ? "Start with a letter or number. Use up to 20 letters, numbers, hyphens or underscores."
+    : agents.some((agent) => agent.id !== editingAgent?.id && agent.handle.toLowerCase() === proposedHandle)
+      ? `You already use @${proposedHandle}. Choose another handle.`
+      : undefined;
   const savedReasoning = normalizeReasoningEffort(editingAgent?.reasoningEffort);
   const chosenReasoning = agentReasoningDraft === undefined ? savedReasoning : agentReasoningDraft;
   const openCreateBotModal = useCallback((credentialId: string | null) => {
@@ -1165,6 +1169,10 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
       return;
     }
     if (agentActionPendingId || agentSaveLock.current || !user) {
+      return;
+    }
+    if (handleError) {
+      showStatus(handleError, "error", 4500);
       return;
     }
 
@@ -1382,6 +1390,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     agentDescriptionDraft,
     agentBioDraft,
     agentHandleDraft,
+    handleError,
     agentModelDraft,
     agentModelDirty,
     agentReasoning,
@@ -1589,9 +1598,10 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   const agentAiEngineChoices = useMemo(
     () =>
       AGENT_AI_ENGINES.filter(
-        (engine) => (agentRuntimeStatus && engine.agentAi.offeredBy(agentRuntimeStatus)) || engine.id === savedAgentEngineId,
+        (engine) => (agentRuntimeStatus && engine.agentAi.offeredBy(agentRuntimeStatus)) ||
+          engine.id === savedAgentEngineId || engine.id === agentEngineDraft,
       ),
-    [agentRuntimeStatus, savedAgentEngineId],
+    [agentRuntimeStatus, savedAgentEngineId, agentEngineDraft],
   );
   const hasAgentAiConnections = codexCredentials.length > 0;
   // Without an engine to offer, the AI choice is the connections' provider
@@ -1679,6 +1689,29 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   const handleCreateBotFromManager = useCallback(() => {
     openCreateBotModal(defaultCredentialId);
   }, [defaultCredentialId, openCreateBotModal]);
+
+  // A connected account already gets an agent. Make it easy to give that
+  // agent a new handle, or create a separate role on the very same account.
+  const accountAgents = (label: string, linked: ControllerAgentProfile[], create: () => void) => {
+    const link = (agent: ControllerAgentProfile) => (
+      <button key={agent.id} type="button" className={`${PAGE_LINK_CLASS_NAME} min-h-6 break-all`}
+        aria-label={`Edit @${agent.handle}`} disabled={!!agentActionPendingId}
+        onClick={() => agent === octoAgent ? openOctoProfileModal(agent) : openEditBotModal(agent)}
+        data-testid={`connection-edit-agent-${agent.id}`}>
+        @{agent.handle}
+      </button>
+    );
+    return (
+      <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs">
+        {linked.map(link)}
+        <button type="button" disabled={!!agentActionPendingId}
+          aria-label={`New agent using ${label}`} className={`${PAGE_LINK_CLASS_NAME} min-h-6`}
+          data-testid="connection-new-agent" onClick={create}>
+          New agent
+        </button>
+      </span>
+    );
+  };
 
   const handleConnectCredentialFromModal = useCallback(() => {
     const step =
@@ -1771,18 +1804,20 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
           ? agentReasoningOptions : []}
         onReasoningChange={setAgentReasoningDraft}
         handle={agentHandleDraft}
+        handleError={handleError}
         onHandleChange={setAgentHandleDraft}
         handleDisabled={agentProfileModalMode === "octo"}
-        handleRequired={agentProfileModalMode === "create" && (!agentCredentialDraft || chosenAgentAiEngine !== null)}
+        handleRequired={agentProfileModalMode === "edit" ||
+          (agentProfileModalMode === "create" && (!agentCredentialDraft || chosenAgentAiEngine !== null))}
         handlePlaceholder={
           agentProfileModalMode === "create" && agentCredentialDraft && !chosenAgentAiEngine ? "@bot (optional)" : "@reviewer"
         }
         handleHelpText={
           agentProfileModalMode === "create"
             ? agentCredentialDraft && !chosenAgentAiEngine
-              ? "Leave empty to auto-generate a handle from the connection label."
+              ? "Mention this handle in chat. Leave it empty to use the connection name."
               : "Required. Use this handle to mention your agent in chats."
-            : undefined
+            : agentProfileModalMode === "edit" ? "Change how you mention this agent in chat. Your connection keeps its name." : undefined
         }
         displayName={agentNameDraft}
         onDisplayNameChange={setAgentNameDraft}
@@ -1807,7 +1842,9 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         {section === "connections" ? (
         <StudioListSection
           title="AI connections"
-          description="Choose what powers your chats. Agents use this default unless you choose a connection for them."
+          description={agents.some((agent) => agent.credentialId || agentAiEngineOf(agent.provider))
+            ? "Select an @handle to edit it. Choose New agent to add another role on the same account."
+            : "Agents can use separate accounts or share the same connection."}
           tone="activity"
           icon={<Cpu className="h-5 w-5" aria-hidden={true} />}
           actions={
@@ -2022,9 +2059,14 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
                         subtitle={
                           <>
                             {kindLabel}
-                            {accountHint ? ` · ${accountHint}` : ""}
+                            {accountHint ? <> · <span className="whitespace-nowrap">{accountHint}</span></> : ""}
+                            {!renaming ? accountAgents(
+                              label, agents.filter((agent) => agent.credentialId === credential.id),
+                              () => openCreateBotModal(credential.id),
+                            ) : null}
                           </>
                         }
+                        subtitleClassName="!whitespace-normal"
                         detail={
                           testPending ? (
                             <LoadingStatus size="xs">Testing…</LoadingStatus>
@@ -2265,6 +2307,21 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
                       key={engine.id}
                       fetchRuntimeStatus={fetchTurnEngineRuntimeStatus}
                       resolveControllerUrl={resolveTurnEngineControllerUrl}
+                      onSignInsChanged={() => {
+                        if (!mounted.current) return;
+                        void loadCredentials({ silent: true });
+                        notifyAiConfigChanged("agent_sign_ins_changed");
+                      }}
+                      renderLoginAgents={(login, fields) => accountAgents(
+                        login.label,
+                        agents.filter((agent) => agent.provider === engine.id &&
+                          engine.signIns?.firstForAgent?.({ agent, fields: null }) === login.id),
+                        () => {
+                          openCreateBotModal(null);
+                          setAgentEngineDraft(engine.id);
+                          setAgentEngineFields(fields);
+                        },
+                      )}
                     />
                   ) : null,
                 )
@@ -2306,7 +2363,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         {section === "agents" ? (
         <StudioListSection
           title="Agents"
-          description="Customize profiles and instructions."
+          description="Use @handles in chat. Agents can share a connection and have different instructions."
           tone="suggestion"
           icon={<Brain className="h-5 w-5" aria-hidden={true} />}
           actions={
@@ -2488,7 +2545,8 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         data-testid="credentials-reconnect-auth-json-input"
         onChange={handleReconnectCredentialFile}
       />
-      <CredentialsConnectModal {...connectModalProps} />
+      <CredentialsConnectModal {...connectModalProps}
+        hasCodexLogin={codexCredentials.some((credential) => credential.kind === "codex_auth_json")} />
     </>
   );
 }

@@ -50,6 +50,31 @@ use crate::{internal_error, ApiError};
 /// waits for. Only dispatch writes it ([`strip_client_marks`]).
 pub(crate) const RUN_KEY: &str = "takesTurns";
 
+/// A conflicted version is off to the side. A simple failed publish, on the
+/// other hand, can leave the very files the next turn needs in the workspace.
+pub(crate) fn file_conflict(artifacts: &JsonValue) -> bool {
+    artifacts.as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| match item.get("kind").and_then(JsonValue::as_str) {
+                Some("origin/apply") => item
+                    .pointer("/metadata/conflictedPaths")
+                    .and_then(JsonValue::as_array)
+                    .is_some_and(|paths| {
+                        paths
+                            .iter()
+                            .any(|p| p.as_str().is_some_and(|s| !s.is_empty()))
+                    }),
+                Some("apply/files") => {
+                    item.pointer("/metadata/fileConflict")
+                        .and_then(JsonValue::as_bool)
+                        == Some(true)
+                }
+                _ => false,
+            })
+    })
+}
+
 /// A failed prerequisite in this message. The same agent's busy turns of
 /// *other* messages can also be in after_job_ids, but their outcome never
 /// determines whether the person's new request may run. Only dispatch sets
@@ -57,13 +82,20 @@ pub(crate) const RUN_KEY: &str = "takesTurns";
 macro_rules! failed_prerequisite {
     ($job:literal) => {
         concat!(
-            "(earlier_turn.status in ('failed', 'canceled', 'expired')
-              and earlier_turn.prompt_id = ", $job, ".prompt_id
+            "(earlier_turn.prompt_id = ", $job, ".prompt_id
               and exists (
                   select 1 from runs dependent_run
                    where dependent_run.id = ", $job, ".run_id
                      and dependent_run.metadata #> '{takesTurns,requiresSuccess}' = 'true'::jsonb
-              ))"
+                     and coalesce((dependent_run.metadata #> '{takesTurns,requiresSuccessOf}')
+                                  ? earlier_turn.run_id::text, true)
+              )
+              and (earlier_turn.status in ('failed', 'canceled', 'expired')
+                   or (earlier_turn.status = 'completed' and exists (
+                       select 1 from runs earlier_run
+                        where earlier_run.id = earlier_turn.run_id
+                          and earlier_run.metadata -> 'fileConflict' = 'true'::jsonb
+                   ))))"
         )
     };
 }
@@ -151,10 +183,11 @@ fn follow_on_ending(text: &str) -> Option<usize> {
 /// waits for the earlier ones whatever its AI, so it starts from what they
 /// left.
 pub(crate) fn follows_on(words_before: &str, own_words: &str) -> bool {
-    if follow_on_ending(words_before).is_some() {
-        return true;
-    }
-    let opening = own_words.trim_start().to_lowercase();
+    follow_on_ending(words_before).is_some() || after_follow_on_opening(own_words).is_some()
+}
+
+fn after_follow_on_opening(own_words: &str) -> Option<&str> {
+    let opening = own_words.trim_start();
     [
         "then",
         "next",
@@ -164,13 +197,26 @@ pub(crate) fn follows_on(words_before: &str, own_words: &str) -> bool {
         "after this",
     ]
     .iter()
-    .any(|words| {
-        opening.starts_with(words)
-            && opening[words.len()..]
+    .find_map(|words| {
+        let (first, rest) = opening.split_at_checked(words.len())?;
+        (first.eq_ignore_ascii_case(words)
+            && rest
                 .chars()
                 .next()
-                .is_none_or(|after| !after.is_alphanumeric())
+                .is_none_or(|after| !after.is_alphanumeric()))
+        .then_some(rest)
     })
+}
+
+/// A repeated name can be a reference. Only a separate, ordered
+/// instruction with words of its own needs a new message.
+pub(crate) fn repeated_assignment(before: &str, after: &str) -> bool {
+    let opening = after_follow_on_opening(after);
+    if opening.is_none() && follow_on_ending(before).is_none() {
+        return false;
+    }
+    let task = without_follow_on_ending(opening.unwrap_or(after));
+    !joins_mentions(task) && task.chars().any(char::is_alphanumeric)
 }
 
 /// `part`, an agent's part of a message, without the "then" or "after that"
@@ -250,6 +296,10 @@ pub(crate) fn after_joining_word(text: &str) -> Option<&str> {
     })
 }
 
+/// A follow-on group needs the earlier groups' results. Members of the
+/// same group may share a task without depending on one another.
+pub(crate) type FollowOns = HashMap<String, HashSet<String>>;
+
 /// Of a message's agents (`handles`, normalized, in its order), the ones a
 /// person's Try again on a failed turn of it runs again (11.22), by each
 /// agent's turns of that message (`turns`, its handle and its job's status):
@@ -264,7 +314,7 @@ pub(crate) fn after_joining_word(text: &str) -> Option<&str> {
 pub(crate) fn agents_to_run_again(
     handles: &[String],
     turns: &[(String, String)],
-    follow_on: &std::collections::HashSet<String>,
+    follow_on: &FollowOns,
 ) -> Option<Vec<String>> {
     let with_status = |statuses: &[&str]| -> std::collections::HashSet<&str> {
         turns
@@ -276,15 +326,14 @@ pub(crate) fn agents_to_run_again(
     let running = with_status(&["queued", "leased"]);
     let completed = with_status(&["completed"]);
     let mut again = Vec::new();
-    let mut rerun_before = false;
     for handle in handles {
         if running.contains(handle.as_str()) {
             continue;
         }
-        if !completed.contains(handle.as_str()) {
-            again.push(handle.clone());
-            rerun_before = true;
-        } else if rerun_before && follow_on.contains(handle) {
+        let needs_rerun = follow_on
+            .get(handle)
+            .is_some_and(|required| again.iter().any(|earlier| required.contains(earlier)));
+        if !completed.contains(handle.as_str()) || needs_rerun {
             again.push(handle.clone());
         }
     }
@@ -358,7 +407,7 @@ pub(crate) async fn agents_a_retry_runs(
     conversation_id: &Uuid,
     metadata: &JsonValue,
     handles: &[String],
-    follow_on: &std::collections::HashSet<String>,
+    follow_on: &FollowOns,
 ) -> Result<Option<Vec<String>>, (StatusCode, Json<ApiError>)> {
     if handles.len() < 2 {
         return Ok(None);
@@ -396,15 +445,20 @@ pub(crate) async fn agents_a_retry_runs(
     Ok(agents_to_run_again(handles, &turns, follow_on))
 }
 
-/// Of a message's earlier turns, each with whether it is a Claude Code
-/// turn, the ones a turn waits for (11.22, 11.23): every one, unless the turn
-/// is a Claude Code turn, which waits only for the turns of agents on other
-/// AIs. Claude Code turns work in folders of their own, merged back as each
-/// saves (D55, D57), so they run beside each other.
-pub(crate) fn waited_for<T: Copy>(earlier: &[(T, bool)], claude_code: bool) -> Vec<T> {
+/// Writers serialize except when both use Claude Code's separate folders.
+/// A prerequisite always comes first, even for read-only work (11.23).
+pub(crate) fn waited_for<'a>(
+    earlier: &[((Uuid, &'a str), bool)],
+    takes_turns: bool,
+    claude_code: bool,
+    required: Option<&HashSet<String>>,
+) -> Vec<(Uuid, &'a str)> {
     earlier
         .iter()
-        .filter(|(_, earlier_claude_code)| !(claude_code && *earlier_claude_code))
+        .filter(|((_, handle), earlier_claude_code)| {
+            (takes_turns && !(claude_code && *earlier_claude_code))
+                || required.is_some_and(|handles| handles.contains(*handle))
+        })
         .map(|(turn, _)| *turn)
         .collect()
 }
@@ -580,15 +634,25 @@ pub(crate) async fn resume_after_waiting(
 pub(crate) fn stamp_run(
     metadata: &mut JsonMap<String, JsonValue>,
     earlier: &[(Uuid, &str)],
-    requires_success: bool,
+    required: Option<&HashSet<String>>,
 ) {
     let after: Vec<JsonValue> = earlier
         .iter()
         .map(|(run_id, handle)| json!({ "runId": run_id, "agent": handle }))
         .collect();
     let mut stamp = json!({ "version": 1, "after": after });
-    if requires_success {
+    let prerequisites: Vec<Uuid> = earlier
+        .iter()
+        .filter(|(_, handle)| required.is_some_and(|handles| handles.contains(*handle)))
+        .map(|(run, _)| *run)
+        .collect();
+    if !prerequisites.is_empty() {
         stamp["requiresSuccess"] = json!(true);
+        // A writer ahead of this agent can be its peer in a shared task.
+        // Legacy stamps without this list require all same-message waits.
+        if prerequisites.len() != earlier.len() {
+            stamp["requiresSuccessOf"] = json!(prerequisites);
+        }
     }
     metadata.insert(RUN_KEY.to_string(), stamp);
 }
@@ -598,6 +662,7 @@ pub(crate) fn stamp_run(
 pub(crate) fn strip_client_marks(metadata: &mut JsonValue) {
     if let Some(map) = metadata.as_object_mut() {
         map.remove(RUN_KEY);
+        map.remove("fileConflict");
     }
 }
 
@@ -671,11 +736,20 @@ mod tests {
     #[test]
     fn a_claude_code_turn_waits_only_for_the_earlier_agents_on_other_ais() {
         // "@claude1 do x, @codex do y, @claude2 do z, @helper do w"
-        let earlier = [(1, true), (2, false), (3, true)];
-        assert_eq!(waited_for(&earlier, true), vec![2]);
-        assert_eq!(waited_for(&earlier, false), vec![1, 2, 3]);
-        assert!(waited_for(&[(1, true)], true).is_empty());
-        assert!(waited_for::<u8>(&[], false).is_empty());
+        let a = (Uuid::new_v4(), "claude1");
+        let b = (Uuid::new_v4(), "codex");
+        let c = (Uuid::new_v4(), "claude2");
+        let earlier = [(a, true), (b, false), (c, true)];
+        assert_eq!(waited_for(&earlier, true, true, None), vec![b]);
+        assert_eq!(waited_for(&earlier, true, false, None), vec![a, b, c]);
+        assert!(waited_for(&[(a, true)], true, true, None).is_empty());
+        assert!(waited_for(&earlier, false, false, None).is_empty());
+        let required = HashSet::from(["claude1".to_string()]);
+        assert_eq!(
+            waited_for(&earlier, true, true, Some(&required)),
+            vec![a, b]
+        );
+        assert_eq!(waited_for(&earlier, false, false, Some(&required)), vec![a]);
     }
 
     #[test]
@@ -741,7 +815,7 @@ mod tests {
     fn a_run_names_the_runs_and_agents_it_waits_for() {
         let (first, second) = (Uuid::nil(), Uuid::max());
         let mut metadata = JsonMap::new();
-        stamp_run(&mut metadata, &[(first, "a"), (second, "b")], false);
+        stamp_run(&mut metadata, &[(first, "a"), (second, "b")], None);
         assert_eq!(
             metadata.get(RUN_KEY),
             Some(&json!({
@@ -758,7 +832,7 @@ mod tests {
     fn a_client_cannot_say_a_run_waits() {
         let mut metadata = json!({
             RUN_KEY: {"version": 1, "after": [{"runId": Uuid::nil(), "agent": "a"}], "requiresSuccess": true},
-            "other": true,
+            "fileConflict": true, "other": true,
         });
         strip_client_marks(&mut metadata);
         assert_eq!(metadata, json!({"other": true}));
@@ -819,10 +893,29 @@ mod tests {
     }
 
     #[test]
+    fn a_completed_peer_of_the_failed_reviewer_stands_on_retry() {
+        let handles = vec!["author".into(), "review".into(), "audit".into()];
+        let turns = vec![
+            ("author".into(), "completed".into()),
+            ("review".into(), "failed".into()),
+            ("audit".into(), "completed".into()),
+        ];
+        let required = HashSet::from(["author".to_string()]);
+        let groups = FollowOns::from([
+            ("review".into(), required.clone()),
+            ("audit".into(), required),
+        ]);
+        assert_eq!(
+            agents_to_run_again(&handles, &turns, &groups),
+            Some(vec!["review".into()])
+        );
+    }
+
+    #[test]
     fn a_retry_runs_only_the_agents_whose_turns_did_not_finish() {
         let handles = vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()];
         let turn = |handle: &str, status: &str| (handle.to_string(), status.to_string());
-        let at_once = std::collections::HashSet::new();
+        let at_once = FollowOns::new();
         let names = |names: &[&str]| {
             Some(
                 names
@@ -913,12 +1006,8 @@ mod tests {
         let handles = vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()];
         let turn =
             |handle: &str, status: &str, back: i32| (handle.to_string(), status.to_string(), back);
-        let again = |turns: Vec<(String, String, i32)>, follow_on: &[&str]| {
-            agents_to_run_again(
-                &handles,
-                &latest_turns(turns),
-                &follow_on.iter().map(|handle| handle.to_string()).collect(),
-            )
+        let again = |turns: Vec<(String, String, i32)>, follow_on: FollowOns| {
+            agents_to_run_again(&handles, &latest_turns(turns), &follow_on)
         };
         let names = |names: &[&str]| Some(names.iter().map(|name| name.to_string()).collect());
         // Only beta failed, so the first Try again ran beta alone, which failed
@@ -931,7 +1020,7 @@ mod tests {
                     turn("beta", "failed", 1),
                     turn("gamma", "completed", 1),
                 ],
-                &[],
+                FollowOns::new(),
             ),
             names(&["beta"])
         );
@@ -946,7 +1035,10 @@ mod tests {
                     turn("beta", "failed", 1),
                     turn("gamma", "completed", 1),
                 ],
-                &["gamma"],
+                FollowOns::from([(
+                    "gamma".into(),
+                    HashSet::from(["alpha".into(), "beta".into()])
+                )]),
             ),
             names(&["gamma"])
         );
@@ -958,7 +1050,10 @@ mod tests {
         // gamma ran on what the failed beta left, so it picks again after beta.
         let handles = vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()];
         let turn = |handle: &str, status: &str| (handle.to_string(), status.to_string());
-        let follow_on = std::collections::HashSet::from(["gamma".to_string()]);
+        let follow_on = FollowOns::from([(
+            "gamma".into(),
+            HashSet::from(["alpha".into(), "beta".into()]),
+        )]);
         assert_eq!(
             agents_to_run_again(
                 &handles,
@@ -986,7 +1081,7 @@ mod tests {
         );
         // A follow-on agent before every rerun one keeps its work: "then"
         // followed only what came before it.
-        let follow_on = std::collections::HashSet::from(["beta".to_string()]);
+        let follow_on = FollowOns::from([("beta".into(), HashSet::from(["alpha".into()]))]);
         assert_eq!(
             agents_to_run_again(
                 &handles,

@@ -87,6 +87,7 @@ export type CredentialsConnectModalProps = {
    * which replace nothing, stay off that step.
    */
   signInAgainOf?: string | null;
+  hasCodexLogin?: boolean;
   connectPending: boolean;
   deviceAuthBusy: boolean;
   deviceAuthCompleting: boolean;
@@ -133,6 +134,7 @@ export function CredentialsConnectModal({
   connectModalOpen,
   connectModalStep,
   signInAgainOf = null,
+  hasCodexLogin = false,
   connectPending,
   deviceAuthBusy,
   deviceAuthCompleting,
@@ -397,6 +399,7 @@ export function CredentialsConnectModal({
           {signingInAgain ? null : (
             <CodexAdvancedConnectionOptions
               allowAuthJsonImport={allowAuthJsonImport}
+              showImportLabel={hasCodexLogin}
               expanded={showAdvanced}
               label={labelDraft}
               onExpandedChange={onShowAdvancedChange}

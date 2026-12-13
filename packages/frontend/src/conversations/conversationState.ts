@@ -61,6 +61,7 @@ export interface ConversationState {
   draft: string;
   /** Unsent second half of a split assignment. Never goes in a turn envelope. */
   nextDraft?: string;
+  reviewDraft?: import("./agentReview").AgentReview;
   draftEditorState: string | null;
   assistantEnabled: boolean;
   extraAgentHandles: string[];
@@ -119,6 +120,7 @@ export type ConversationsAction =
   | { type: "SET_LIFECYCLE"; id: string; status: ConversationLifecycleStatus }
   | { type: "RETIRE_INTERNAL"; id: string }
   | { type: "SET_DRAFT"; id: string; draft: string; editorState: string | null }
+  | { type: "SET_REVIEW_DRAFT"; id: string; reviewDraft?: ConversationState["reviewDraft"] }
   | { type: "SET_NEXT_DRAFT"; id: string; nextDraft: string | undefined }
   | { type: "SET_ASSISTANT_ENABLED"; id: string; enabled: boolean }
   | {
@@ -518,6 +520,12 @@ export function conversationsReducer(
         runMap: Object.fromEntries(Object.entries(state.runMap).filter(([, id]) => id !== action.id)),
       };
     }
+    case "SET_REVIEW_DRAFT":
+      return {
+        ...state,
+        conversations: state.conversations.map((conversation) =>
+          conversation.localId === action.id ? { ...conversation, reviewDraft: action.reviewDraft } : conversation),
+      };
     case "SET_NEXT_DRAFT":
       return {
         ...state,
@@ -533,6 +541,7 @@ export function conversationsReducer(
             ? {
                 ...conversation,
                 draft: action.draft,
+                reviewDraft: trimmed ? conversation.reviewDraft : undefined,
                 draftEditorState: trimmed.length > 0 ? action.editorState : null,
               }
             : conversation,

@@ -329,11 +329,45 @@ describe("CredentialsSettingsCard", () => {
     await act(async () => { root.render(<CredentialsSettingsCard key="used-up" />); await flush(); });
     expect(mocks.connectFlowOptions?.newConnectionDefault?.()).toBeUndefined();
 
-    // The person's own AI is the default: unchanged rules.
+    // A second device sign-in leaves the first in place too.
     mocks.listCredentials.mockResolvedValue({ success: true, credentials: [oldCredential] });
     mocks.getCredentialRequirements.mockResolvedValue({ ...managedRequirements, hasDefaultCredential: true });
     await act(async () => { root.render(<CredentialsSettingsCard key="own-default" />); await flush(); });
-    expect(mocks.connectFlowOptions?.newConnectionDefault?.()).toBeUndefined();
+    expect(mocks.connectFlowOptions?.newConnectionDefault?.()).toBe(false);
+  });
+
+  it("edits a generated handle and adds a second role on the chosen account without moving the default", async () => {
+    const second = { ...oldCredential, id: "second", isDefault: false, label: "Work" };
+    const generated = { ...inheritedAgent, id: "work", handle: "work", credentialId: second.id };
+    const personal = { ...inheritedAgent, handle: "builder", credentialId: oldCredential.id };
+    mocks.listCredentials.mockResolvedValue({ success: true, credentials: [oldCredential, second] });
+    mocks.listAgents.mockResolvedValue({ success: true, agents: [personal, generated] });
+    mocks.updateAgent.mockResolvedValue({ success: true, agent: { ...generated, handle: "review" } });
+    await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+    const row = container.querySelector('[data-testid="credentials-connection-row-second"]')!;
+    expect(row.textContent).toContain("@work");
+    expect(row.textContent).not.toContain("@builder");
+    await act(async () => row.querySelector<HTMLButtonElement>('[data-testid="connection-edit-agent-work"]')!.click());
+    expect(mocks.agentProfileProps?.handle).toBe("@work");
+    await act(async () => mocks.agentProfileProps!.onHandleChange("@octo"));
+    expect(mocks.agentProfileProps?.handleError).toContain("reserved");
+    await act(async () => mocks.agentProfileProps!.onHandleChange("@Builder"));
+    expect(mocks.agentProfileProps?.handleError).toContain("already use @builder");
+    await act(async () => mocks.agentProfileProps!.onSave());
+    expect(mocks.updateAgent).not.toHaveBeenCalled();
+    await act(async () => mocks.agentProfileProps!.onHandleChange("@review"));
+    await act(async () => { mocks.agentProfileProps!.onSave(); await flush(); });
+    expect(mocks.updateAgent).toHaveBeenCalledWith("work", expect.objectContaining({ handle: "review" }));
+    expect(mocks.updateAgent.mock.lastCall?.[1]).not.toHaveProperty("credentialId");
+    expect(mocks.renameCredential).not.toHaveBeenCalled();
+
+    await act(async () => row.querySelector<HTMLButtonElement>('[data-testid="connection-new-agent"]')!.click());
+    expect(mocks.agentProfileProps?.credentialId).toBe("second");
+    await act(async () => mocks.agentProfileProps!.onHandleChange("@editor"));
+    mocks.createAgent.mockResolvedValue({ success: true, agent: { ...generated, handle: "editor" } });
+    await act(async () => { mocks.agentProfileProps!.onSave(); await flush(); });
+    expect(mocks.createAgent).toHaveBeenCalledWith(expect.objectContaining({ handle: "editor", credentialId: "second" }));
+    expect(mocks.setDefaultCredential).not.toHaveBeenCalled();
   });
 
   it("explains when managed AI is disabled without offering a default action", async () => {

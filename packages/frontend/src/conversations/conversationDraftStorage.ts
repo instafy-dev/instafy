@@ -1,4 +1,5 @@
 import { createInitialConversation, type ConversationState, type ConversationsState } from "./conversationState";
+import { readAgentReview } from "./agentReview";
 import { isUuid } from "./conversationMessageUtils";
 
 const keyFor = (userId: string, projectId: string) =>
@@ -14,7 +15,7 @@ export function saveConversationDrafts(userId: string, state: ConversationsState
     const drafts = state.conversations.filter(c => (c.draft.trim() || c.nextDraft) && c.lifecycleStatus !== "deleted").slice(-MAX_DRAFTS).map(c => ({
       localId: c.localId, controllerId: c.controllerId, title: c.title,
       visibility: c.visibility, draft: c.draft, draftEditorState: c.draftEditorState,
-      nextDraft: c.nextDraft,
+      nextDraft: c.nextDraft, reviewDraft: readAgentReview(c.reviewDraft),
       createdAt: c.createdAt, lifecycleStatus: c.lifecycleStatus,
     }));
     if (!drafts.length) { if (sessionStorage.getItem(key)) sessionStorage.removeItem(key); return; }
@@ -52,6 +53,7 @@ export function restoreConversationDrafts(userId: string, state: ConversationsSt
           : entry.lifecycleStatus === "hidden" || entry.lifecycleStatus === "archived" ? entry.lifecycleStatus : "active",
         createdAt: existing?.createdAt ?? (Number.isFinite(entry.createdAt) ? entry.createdAt : Date.now()),
         draft: entry.draft,
+        reviewDraft: entry.draft.trim() ? readAgentReview(entry.reviewDraft) : undefined,
         nextDraft,
         draftEditorState: typeof entry.draftEditorState === "string" ? entry.draftEditorState : null,
         // A saved controller chat may have been titled or written in since;

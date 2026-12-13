@@ -360,7 +360,7 @@ const RUN_FAILURE_FRIENDLY_TEXT: Record<Exclude<RunFailureKind, "turn_engine">, 
   persistent_unavailable: "Instafy couldn't confirm that this Persistent turn could continue. Start a new message in a moment.",
   persistent_job_ended: "This Persistent turn ended. Start a new message to continue.",
   persistent_not_allowed: "Persistent needs a personal OpenAI connection with GPT-6.3 Astra. Check the agent's AI settings or choose another reasoning level.",
-  dependency_failed: "This step was skipped because an earlier step failed or stopped.",
+  dependency_failed: "This step was skipped because an earlier step failed, stopped, or left a file conflict.",
   missing_verification: "The turn ended before it could check its work.",
   needs_ai:
     "No AI is connected for this turn. Connect AI, then try again.",
@@ -1030,6 +1030,38 @@ function hasMessageTarget(record: Record<string, unknown>): boolean {
   );
 }
 
+/** A plain text resend would lose one or more original inputs. */
+export function retryInputRecovery(
+  prompt: Pick<ChatMessage, "content" | "metadata">,
+  browserContinuation = false,
+  preservingReview = false,
+): { guidance: string; restoreText: boolean } | null {
+  const records = promptMetadataRecords(prompt.metadata);
+  if (!preservingReview && records.some((record) => record.agentReview !== undefined)) {
+    return { guidance: "Choose the review again to keep its original requirements.", restoreText: false };
+  }
+  if (records.some(hasMessageTarget)) {
+    return { guidance: "Repeat the action from the original message to keep the correct target.", restoreText: false };
+  }
+  const images = records.some(hasAttachments);
+  const selection = records.some(hasReplyContext);
+  if (images || selection) {
+    const guidance = images && selection
+      ? "Reattach the files and select the original text again before sending."
+      : images ? "Reattach the original files before sending." : "Select the original text again before sending.";
+    return { guidance, restoreText: !browserContinuation };
+  }
+  if (browserContinuation) return null;
+  if (records.some((record) => hasBrowserRouting(record) || hasBrowserHandBack(record))) {
+    return { guidance: "Select the original browser page again before sending.", restoreText: false };
+  }
+  if (records.some(({ dispatchContent }) => typeof dispatchContent === "string" &&
+      dispatchContent.trim() && dispatchContent.trim() !== prompt.content.trim())) {
+    return { guidance: "Start the original action again to keep its settings.", restoreText: false };
+  }
+  return null;
+}
+
 /**
  * True when an automatic resend of this prompt would be the same request it
  * was. An automatic resend carries only the prompt's text: no attachments, no
@@ -1055,29 +1087,7 @@ function hasMessageTarget(record: Record<string, unknown>): boolean {
 export function isRunFailurePromptAutoResendable(
   promptMessage: Pick<ChatMessage, "content" | "metadata">,
 ): boolean {
-  if (usesTurnEngine(promptMessage.metadata)) {
-    return false;
-  }
-  const records = promptMetadataRecords(promptMessage.metadata);
-  if (records.some(
-      (record) =>
-        hasBrowserRouting(record) ||
-        hasBrowserHandBack(record) ||
-        hasAttachments(record) ||
-        hasReplyContext(record) ||
-        hasMessageTarget(record),
-    )) {
-    return false;
-  }
-  const shownText = promptMessage.content.trim();
-  return !records.some((record) => {
-    const dispatchContent = record["dispatchContent"];
-    return (
-      typeof dispatchContent === "string" &&
-      dispatchContent.trim().length > 0 &&
-      dispatchContent.trim() !== shownText
-    );
-  });
+  return !usesTurnEngine(promptMessage.metadata) && !retryInputRecovery(promptMessage);
 }
 
 function trimmedStringField(record: Record<string, unknown> | null, keys: string[]): string {
@@ -1424,7 +1434,7 @@ export function resolveRunFailurePresentation(params: {
     return {
       kind: "dependency_failed",
       friendlyText: name
-        ? `${name} skipped this step because an earlier step failed or stopped. Send a new message when it’s ready.`
+        ? `${name} skipped this step because an earlier step failed, stopped, or left a file conflict. Resolve it before continuing.`
         : RUN_FAILURE_FRIENDLY_TEXT.dependency_failed,
       rawText,
     };
@@ -1615,6 +1625,21 @@ function readSteerSendIntent(message: Pick<ChatMessage, "metadata">): Record<str
   const metadata = isRecord(message.metadata) ? message.metadata : null;
   const sendIntent = metadata && isRecord(metadata["sendIntent"]) ? metadata["sendIntent"] : null;
   return normalizedStringField(sendIntent, "mode") === "steer" ? sendIntent : null;
+}
+
+/** A nearby note alone cannot establish ownership or authorize a retry. */
+export function resolveLinkedRunPrompt(
+  conversationMessages: ChatMessage[],
+  failureMessage: RunFailureMessageRef,
+  sentToRun: (prompt: ChatMessage, ids: readonly string[]) => boolean,
+): ChatMessage | null {
+  const prompt = resolveRunFailureRetrySource({ conversationMessages, failureMessage });
+  if (failureMessage.promptId && prompt?.promptId === failureMessage.promptId) return prompt;
+  const ids = readRunFailureRunIds(failureMessage);
+  if (!ids.length) return null;
+  if (prompt && (readPromptRunIds(prompt).some((id) => ids.includes(id)) || sentToRun(prompt, ids))) return prompt;
+  // The dispatch result can arrive before the controller's stored prompt.
+  return conversationMessages.find((row) => isTurnPrompt(row) && !row.promptId && sentToRun(row, ids)) ?? null;
 }
 
 /**

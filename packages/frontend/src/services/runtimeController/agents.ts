@@ -7,7 +7,7 @@ import {
 
 export type { ControllerAgentProfile } from "@instafy/sdk/agents";
 import {
-  type AgentBackupAi, type ControllerAgentProfile, type CreateMyAgentInput, type UpdateMyAgentInput,
+  type AgentBackupAi, type AgentRouteChoice, type ControllerAgentProfile, type CreateMyAgentInput, type UpdateMyAgentInput,
   type ControllerPublicAgentProfile, AGENT_BACKUP_AIS_MAX, getProjectAgentProfile, readAgentSignIn,
 } from "@instafy/sdk/agents";
 
@@ -93,6 +93,25 @@ function readBackupAis(value: unknown): AgentBackupAi[] {
   return entries;
 }
 
+/** Only accept a preview that names one of this same profile's live backups. */
+function readRouteHint(value: unknown, backups: AgentBackupAi[]): ControllerAgentProfile["routeHint"] {
+  if (!isRecord(value)) return;
+  const reason = value.reason;
+  if (reason !== "missing" && reason !== "limited" && reason !== "unavailable") return;
+  function readChoice(choice: unknown): AgentRouteChoice | null {
+    if (!isRecord(choice) || typeof choice.blocked !== "boolean") return null;
+    const checkAt = choice.checkAt;
+    if (checkAt !== null && (typeof checkAt !== "string" || !Number.isFinite(Date.parse(checkAt)))) return null;
+    const signIn = readAgentSignIn(choice.backup);
+    const backup = backups.find((entry) => JSON.stringify(entry) === JSON.stringify(signIn)) ?? null;
+    if (!backup && choice.backup !== null) return null;
+    return { backup, blocked: choice.blocked, checkAt };
+  }
+  const text = readChoice(value.text);
+  const attachments = readChoice(value.attachments);
+  if (text && attachments) return { reason, text, attachments };
+}
+
 function mapAgentPayload(payload: Record<string, unknown>): ControllerAgentProfile | null {
   const id = typeof payload.id === "string" ? payload.id : "";
   if (!id) {
@@ -104,6 +123,7 @@ function mapAgentPayload(payload: Record<string, unknown>): ControllerAgentProfi
   }
   const limit = payload.primaryLimit;
   const backupAis = readBackupAis(payload.backupAis);
+  const routeHint = readRouteHint(payload.routeHint, backupAis);
   const backup = isRecord(limit) ? readAgentSignIn(limit.backup) : null;
   const primaryLimit = isRecord(limit) && typeof limit.resetsAt === "string" && Number.isFinite(Date.parse(limit.resetsAt))
     ? {
@@ -130,6 +150,8 @@ function mapAgentPayload(payload: Record<string, unknown>): ControllerAgentProfi
         : null,
     backupAis,
     ...(primaryLimit ? { primaryLimit } : {}),
+    ...(routeHint ? { routeHint } : {}),
+    ...(payload.supportsAgentReview === true ? { supportsAgentReview: true } : {}),
     runtimeId: typeof payload.runtimeId === "string" ? payload.runtimeId : null,
     createdAt: typeof payload.createdAt === "string" ? payload.createdAt : "",
     updatedAt: typeof payload.updatedAt === "string" ? payload.updatedAt : "",

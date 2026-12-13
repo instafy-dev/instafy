@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CredentialsSettingsCard } from "../CredentialsSettingsCard";
 import type { AgentProfileModal } from "../AgentProfileModal";
-import type { FrontendTurnEngineAgentAiFieldsProps } from "../../../../features/frontendFeatureModule";
+import type { FrontendTurnEngineAgentAiFieldsProps, FrontendTurnEngineYourAiRowProps } from "../../../../features/frontendFeatureModule";
 import { setClaudeCodeLoginsLoaderForTests } from "../../../../features/claudeCode/claudeCodeLoginsStore";
 
 // docs/Settings-UI.md, Bot profiles, and docs/Local-Engine-Turns.md 11.20: an
@@ -57,6 +57,13 @@ vi.mock("../../../../sdk/instafy", () => ({
   },
 }));
 vi.mock("../CredentialsConnectModal", () => ({ CredentialsConnectModal: () => null }));
+vi.mock("../../../../features/claudeCode/ClaudeCodeYourAiRow", () => ({
+  ClaudeCodeYourAiRow: ({ renderLoginAgents }: FrontendTurnEngineYourAiRowProps) => (
+    <div data-testid="studio-login">
+      {renderLoginAgents?.(STUDIO_LOGIN, { claudeCodeLoginId: STUDIO_LOGIN.id })}
+    </div>
+  ),
+}));
 vi.mock("../AgentProfileModal", () => ({
   AgentProfileModal: (props: ComponentProps<typeof AgentProfileModal>) => {
     mocks.agentProfileProps = props;
@@ -178,6 +185,22 @@ describe("an agent's Backups in Your AI", () => {
   const setBackups = (next: Record<string, string>[]) => act_(() => backups()!.onChange(next as never));
   const engineFields = () =>
     mocks.agentProfileProps?.aiFields as ReactElement<FrontendTurnEngineAgentAiFieldsProps> | null | undefined;
+
+  it("creates a role on the selected local login and keeps the first login available as a backup", async () => {
+    await act_(() => root.render(<CredentialsSettingsCard section="connections" />));
+    await act_(() => container.querySelector<HTMLButtonElement>(
+      '[data-testid="studio-login"] [data-testid="connection-new-agent"]',
+    )!.click());
+    expect(engineFields()?.props.fields).toEqual({ claudeCodeLoginId: STUDIO_LOGIN.id });
+    expect(choiceLabels()).toContain("Home");
+    expect(choiceLabels()).not.toContain("Studio");
+    await act_(() => mocks.agentProfileProps!.onHandleChange("@studio"));
+    await save();
+    expect(mocks.createAgent).toHaveBeenCalledWith(expect.objectContaining({
+      handle: "studio", provider: "claude-code", claudeCodeLoginId: STUDIO_LOGIN.id,
+    }));
+    expect(mocks.createAgent.mock.lastCall?.[0]).not.toHaveProperty("credentialId");
+  });
 
   it("shows them for an agent on a connection of its own, offering the person's other sign-ins by name", async () => {
     await renderAgents();

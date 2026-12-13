@@ -776,6 +776,14 @@ explicit handle. Require that handle in the editor, leave the model unset, and e
 the profile will use managed AI or needs an AI connection before chatting. Do not present a
 list of disabled providers when no personal connections exist.
 
+On **Connections**, a newly saved hosted account comes with an agent. Select its
+**@handle** to edit the Handle field and save how you mention it in chat. Choose a
+unique handle for each role. Octo keeps its built-in handle. Use **New agent** on
+the same account to add another role with its own handle and instructions. This
+preselects that exact connection, even with multiple accounts from one provider.
+Adding a second account here keeps your existing default. Choose **Make default**
+on its row to change it.
+
 ### Persistent reasoning
 
 In **Your AI → Agents**, choose a personal OpenAI API key or ChatGPT login for the agent.
@@ -883,6 +891,10 @@ to sign in. With multiple local logins, it shows the number ready. **Manage** gi
 status and actions. Until Desktop can verify a login, a one-time note can explain how to sign in.
 The web, phones and Desktop on other systems omit this local management row.
 
+When Claude Code is enabled, a single login shows its agent handles and **New agent**
+on the connection row. With several logins, open **Manage** and use those actions
+under the login you want. Creating an agent there preselects that login.
+
 **Manage** lists the person's **Claude Code logins**
 ([Local-engine turns](Local-Engine-Turns.md) 11.19): each a Claude Code folder they signed in to
 themselves with Claude Code's own `/login`, one subscription each. The first login is made by
@@ -911,7 +923,10 @@ to the same page.
 
 On computers, the ChatGPT or Codex step offers **Import auth.json** alongside login and explains
 that Instafy stores the imported login with the person's account on this server for hosted runs.
-The optional label stays in **Advanced options**. Desktop can also import the detected local login
+For a first import, find the optional label in **Advanced options**. When adding another
+ChatGPT login, the label appears beside the import action so you can distinguish the accounts.
+Choose a name you can share, as teammates may see it on the new agent.
+Desktop can also import the detected local login
 through its native bridge. Phones offer device-code login and **Set up on your computer**.
 **Sign in again** stays restricted to device-code login.
 Provider selection alone never creates a credential or changes the default. Existing connection
@@ -1102,6 +1117,13 @@ count after the AI ("Reviewer · ChatGPT · 2 backups"). A turn's reply shows it
 ran it once they have more than one ("Ran on Work ChatGPT", "Ran on Personal, a backup"), and a
 turn that stopped at a plan's limit says which one the agent's next turns use and offers Try again.
 Nobody else sees which sign-in ran a turn.
+
+The private composer preview uses the owner's agent list and the draft's attachments.
+For a missing or limited primary it shows the eligible backup, if any. An image skips
+local login backups. An agent whose healthy primary cannot accept the attachment
+needs a change of AI or the attachment removed. With several limited accounts, the
+time shown is when to check again. Dispatch checks the current limits and the turn's
+permissions at send time. Account labels in this preview stay out of the message.
 
 Bot pictures use the shared PNG/JPEG/WebP validation and 2 MB limit. Native file selection
 creates a local preview; Save profile uploads and then saves the URL. Cancel discards the

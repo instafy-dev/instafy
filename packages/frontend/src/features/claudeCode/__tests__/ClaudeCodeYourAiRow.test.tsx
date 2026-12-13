@@ -159,12 +159,17 @@ describe("Claude Code in Your AI", () => {
 
   // Each render mounts the row anew: it reads Desktop and the controller when
   // it mounts, and again when the window gets focus.
-  async function render() {
+  async function render(
+    renderLoginAgents?: React.ComponentProps<typeof ClaudeCodeYourAiRow>["renderLoginAgents"],
+    onSignInsChanged?: () => void,
+  ) {
     await act(async () => root.unmount());
     root = createRoot(container);
     await act(async () => {
       root.render(
         <ClaudeCodeYourAiRow
+          renderLoginAgents={renderLoginAgents}
+          onSignInsChanged={onSignInsChanged}
           fetchRuntimeStatus={fetchRuntimeStatus as never}
           resolveControllerUrl={async () => CONTROLLER_URL}
         />,
@@ -200,6 +205,34 @@ describe("Claude Code in Your AI", () => {
   const desktopCalls = (method: string) =>
     invokeDesktopExtension.mock.calls.map(([request]) => request).filter((request) => request.method === method);
   const login = (id: string, part?: string) => text(`credentials-claude-code-login-${id}${part ? `-${part}` : ""}`);
+
+  it("refreshes agent routing when logins appear or disappear, skipping the initial read and renames", async () => {
+    const changed = vi.fn();
+    const refresh = () => act(async () => { window.dispatchEvent(new Event("focus")); });
+    personLogins = [];
+    await render(undefined, changed);
+    expect(changed).not.toHaveBeenCalled();
+    personLogins = [FIRST];
+    await refresh();
+    expect(changed).toHaveBeenCalledTimes(1);
+    personLogins = [{ ...FIRST, label: "Renamed" }];
+    await refresh();
+    expect(changed).toHaveBeenCalledTimes(1);
+    personLogins = [];
+    await refresh();
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
+
+  it("offers the exact signed-in login's agents only from an enabled row", async () => {
+    const renderAgents = vi.fn(() => <span data-testid="agent-links">New agent</span>);
+    desktopStatus = ON;
+    await render(renderAgents);
+    expect(renderAgents).toHaveBeenCalledWith(expect.objectContaining({ id: LOGIN }), { claudeCodeLoginId: LOGIN });
+    expect(container.querySelector('[data-testid="agent-links"]')?.closest("details")).toBeNull();
+    desktopStatus = { ...ON, consented: false };
+    await render(renderAgents);
+    expect(text("agent-links")).toBeNull();
+  });
 
   it("shows only in Desktop, where it is supported, for a person the lane covers", async () => {
     delete (window as { instafyDesktop?: unknown }).instafyDesktop;

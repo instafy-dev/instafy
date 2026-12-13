@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { agentPromptSegment } from "../../../conversations/agentHandoff";
+import { readPromptAgentReview, type AgentReview } from "../../../conversations/agentReview";
 import { extractAtMentionHandles } from "../../../conversations/assistantMentions";
 import { carriedChoiceAnswer, isChoiceAnswer } from "../../../conversations/choiceAnswer";
 import {
@@ -7,11 +8,12 @@ import {
   isRunFailurePromptSharedWithOtherRuns,
   messageAgentHandle,
   promptTargetAgentHandles,
+  retryInputRecovery,
   resolveRunFailurePresentation,
   runFailureRecovery,
   isRunFailureRetryQueued,
   isRunFailureRetrySuperseded,
-  resolveRunFailureRetrySource,
+  resolveLinkedRunPrompt,
   turnEngineTurnOwner,
   type TurnEngineTurnOwner,
 } from "../../../conversations/runFailurePresentation";
@@ -19,12 +21,13 @@ import {
   claimAutoRetryForPromptSentFromThisPage,
   didSendFailForPromptSentFromThisPage,
   readRetrySentFromThisPage,
+  wasRunStartedByPromptSentFromThisPage,
 } from "../../../conversations/sentPromptRegistry";
 import type { StatusIntent } from "../../../status/StatusProvider";
 import type { RunRecord } from "../../../types";
 import type { ChatMessage } from "../types";
 import { readBrowserHandBackOf } from "./browserHandBack";
-import { extractRunIdFromMetadata } from "./chatAssistantIdentity";
+import { extractAgentIdentityFromMetadata, extractRunIdFromMetadata } from "./chatAssistantIdentity";
 import { readBrowserRequestOf } from "./browserRequest";
 import { isLetOctoContinuePrompt } from "./useBrowserHumanInput";
 import type { ChatSubmitOverride } from "./chatSubmitPlanning";
@@ -122,7 +125,7 @@ export function useRunFailureRetryActions({
   resendBrowserRequest?: (promptMessage: ChatMessage, retryMetadata: Record<string, unknown>) => Promise<boolean>;
   showStatus: (message: string, intent?: StatusIntent, durationMs?: number) => void;
   onConnectAi?: () => void;
-  onStartNewMessage?: (agentHandle: string | null) => void;
+  onStartNewMessage?: RunFailureRetryContextValue["onStartNewMessage"];
   mentionableAgentHandles?: readonly string[];
   resolvePromptAgentTargets?: (
     prompt: string, options: { updateSticky: false },
@@ -169,6 +172,14 @@ export function useRunFailureRetryActions({
     });
   }, []);
 
+  // Nearest-message fallback is useful for layout. It cannot establish
+  // ownership, or authorize replay of a teammate's intervening note.
+  const linkedPrompt = useCallback((message: Pick<ChatMessage, "id" | "timestamp" | "metadata" | "promptId">) => {
+    const runId = extractRunIdFromMetadata(message.metadata);
+    const promptId = message.promptId ?? (runId ? runs?.[runId]?.promptId : null);
+    return resolveLinkedRunPrompt(messages, { ...message, promptId }, wasRunStartedByPromptSentFromThisPage);
+  }, [messages, runs]);
+
   /**
    * Whose turn-engine turn a message belongs to: the person its run names,
    * else the author of the prompt that started it, by
@@ -176,27 +187,24 @@ export function useRunFailureRetryActions({
    * card and line words for everyone else.
    */
   const turnEngineOwnerOf = useCallback(
-    (message: Pick<ChatMessage, "id" | "timestamp" | "metadata">): TurnEngineTurnOwner | null => {
+    (message: Pick<ChatMessage, "id" | "timestamp" | "metadata" | "promptId">): TurnEngineTurnOwner | null => {
       const runId = extractRunIdFromMetadata(message.metadata);
       return turnEngineTurnOwner(
         {
           runMetadata: runId ? runs?.[runId]?.metadata ?? null : null,
-          prompt: resolveRunFailureRetrySource({
-            conversationMessages: messages,
-            failureMessage: message,
-          }),
+          prompt: linkedPrompt(message),
         },
         { currentUserId, nameOf: (userId) => humanLabelByUserId?.get(userId) },
       );
     },
-    [currentUserId, humanLabelByUserId, messages, runs],
+    [currentUserId, humanLabelByUserId, linkedPrompt, runs],
   );
 
   // The final dispatch resolves mentions again from the text. Narrow both
   // the text and the target, so neither that path nor a queued send can
   // replay another agent's step. Never guess when the parts overlap.
   const retryPlan = useCallback((failure: ChatMessage, automatic = false) => {
-    const prompt = resolveRunFailureRetrySource({ conversationMessages: messages, failureMessage: failure });
+    const prompt = linkedPrompt(failure);
     const presentation = resolveRunFailurePresentation({ ...failure, assumeFailed: true });
     if (!prompt || !turnEngineOwnerOf(failure)?.isViewer ||
         (prompt.authorId && prompt.authorId !== currentUserId) ||
@@ -230,9 +238,26 @@ export function useRunFailureRetryActions({
         text = `@${handle} ${text}`;
       }
     }
-    return { prompt, text, handle: automatic ? undefined : handle };
-  }, [currentUserId, mentionableAgentHandles, messages, resolvePromptAgentTargets, turnEngineOwnerOf]);
-  const canRetryPrompt = useCallback((message: ChatMessage) => retryPlan(message) !== null, [retryPlan]);
+    const browserContinuation = !!readBrowserRequestOf(prompt) || !!readBrowserHandBackOf(prompt) ||
+      isLetOctoContinuePrompt(prompt);
+    // A review can only repeat as the same single targeted request. A
+    // missing or ambiguous link must never turn it into a plain resend.
+    const review = readPromptAgentReview(prompt.metadata);
+    const failedAgent = extractAgentIdentityFromMetadata(failure.metadata);
+    const retryReview = review?.targetAgentId && !automatic && !shared && !browserContinuation &&
+        (!failedAgent?.id || failedAgent.id === review.targetAgentId) &&
+        !isChoiceAnswer(prompt.metadata) && handle && mentions.length === 1 && mentions[0] === handle &&
+        text.match(/^@([a-z0-9_-]+)(?:\s|$)/i)?.[1]?.toLowerCase() === handle
+      ? review : undefined;
+    const missing = retryInputRecovery(prompt, browserContinuation, !!retryReview);
+    const input = missing ? {
+      guidance: missing.guidance,
+      draft: missing.restoreText && !review ? text : undefined,
+    } : null;
+    return { prompt, text, handle: automatic ? undefined : handle, input, review: retryReview };
+  }, [currentUserId, linkedPrompt, mentionableAgentHandles, messages, resolvePromptAgentTargets, turnEngineOwnerOf]);
+  const canRetryPrompt = useCallback((message: ChatMessage) => retryPlan(message)?.input === null, [retryPlan]);
+  const retryInputOf = useCallback((message: ChatMessage) => retryPlan(message)?.input ?? null, [retryPlan]);
 
   /**
    * Resolves to whether the resend can still start a run: it was sent and
@@ -243,7 +268,7 @@ export function useRunFailureRetryActions({
   const resend = useCallback(
     async (
       failureMessage: ChatMessage,
-      plan: { prompt: ChatMessage; text: string; handle?: string },
+      plan: { prompt: ChatMessage; text: string; handle?: string; review?: AgentReview },
       { automatic = false }: { automatic?: boolean } = {},
     ) => {
       let queued = false;
@@ -256,6 +281,7 @@ export function useRunFailureRetryActions({
           metadata: {
             ...buildRunFailureRetryMetadata(failureMessage, { automatic }),
             ...carriedChoiceAnswer(promptMessage?.metadata),
+            ...(plan.review ? { agentReview: plan.review } : {}),
           },
         },
         {
@@ -306,8 +332,8 @@ export function useRunFailureRetryActions({
         return;
       }
       const plan = retryPlan(failureMessage);
-      if (!plan) {
-        showStatus("Couldn't find the original message to send again.", "info", 4000);
+      if (!plan || plan.input) {
+        showStatus(plan?.input?.guidance ?? "Couldn't find the original message to send again.", "info", 4000);
         return;
       }
       const promptMessage = plan.prompt;
@@ -368,7 +394,7 @@ export function useRunFailureRetryActions({
   const autoRetry = useCallback(
     ({ failureMessage }: { failureMessage: ChatMessage }) => {
       const plan = retryPlan(failureMessage, true);
-      return plan ? resend(failureMessage, plan, { automatic: true }) : Promise.resolve(false);
+      return plan && !plan.input ? resend(failureMessage, plan, { automatic: true }) : Promise.resolve(false);
     },
     [resend, retryPlan],
   );
@@ -390,6 +416,7 @@ export function useRunFailureRetryActions({
       pendingRetryKey,
       requestRetry,
       canRetryPrompt,
+      retryInputOf,
       onStartNewMessage,
       autoRetryingKey,
       scheduledAutoRetry,
@@ -407,6 +434,7 @@ export function useRunFailureRetryActions({
       onConnectAi,
       onStartNewMessage,
       canRetryPrompt,
+      retryInputOf,
       pendingRetryKey,
       requestRetry,
       scheduledAutoRetry,

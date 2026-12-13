@@ -52,6 +52,58 @@ describe("agent routing before send", () => {
     act(() => button!.click());
   }
 
+  it("chooses a handle, allows a second agent on the same connection and shares no reply until asked", () => {
+    const honey = { ...builder, handle: "honey", connectionKey: "private", providerKey: "openai", accountLabel: "Work" };
+    const sage = { ...honey, handle: "sage" };
+    const sky = { ...reviewer, handle: "sky", providerKey: "local" };
+    const handoff = {
+      id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", handle: "honey", paths: ["totals.js"], revision: "a1b2c3d4",
+      partial: false, reply: "> private reply", quoted: "> private reply", shortened: false, savedLater: false, feedbackTo: null,
+    };
+    const routes = new Map([["honey", honey], ["sage", sage], ["sky", sky]]);
+    const onReviewChange = vi.fn();
+    const props = { routes, handoff, onDraft, onManage, onReviewChange, canEdit: true, disabled: false, busy: false };
+    const selection = (prompt: string) => resolvePromptAgentSelection({
+      prompt, assistantEnabled: true, extraAgentHandles: [], configuredAgentHandles: routes.keys(),
+    });
+    act(() => root.render(<AgentRoutePreview {...props} selection={selection("")} draft="" />));
+    const select = host.querySelector("select")!;
+    expect(select.value).toBe("sky");
+    expect(host.textContent).not.toMatch(/Codex|Claude/);
+    select.value = "sage";
+    act(() => { select.dispatchEvent(new Event("change", { bubbles: true })); });
+    press("Draft review");
+    const [draft, , reviewDraft] = onDraft.mock.calls[0];
+    expect(draft).toContain("@sage Review `totals.js` at a1b2c3d4");
+    expect(JSON.stringify(onDraft.mock.calls[0])).not.toMatch(/private|Work/);
+    expect(reviewDraft).toEqual({ mode: "review", sourceMessageId: handoff.id });
+    act(() => root.render(<AgentRoutePreview {...props} selection={selection(draft)} draft={draft} reviewDraft={reviewDraft}
+      reviewRefusal="Choose another reviewer." />));
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Choose another reviewer.");
+    expect(host.textContent).toContain("Work");
+    act(() => host.querySelector("input")!.click());
+    expect(onReviewChange).toHaveBeenCalledWith({ ...reviewDraft, requireDifferentAi: true });
+    press("Add @honey’s reply");
+    expect(onDraft.mock.calls.at(-1)?.[0]).toContain("> private reply");
+    press("Regular message");
+    expect(onReviewChange).toHaveBeenLastCalledWith();
+    const feedback = { ...handoff, handle: "sky", feedbackTo: "honey", revision: null };
+    act(() => root.render(<AgentRoutePreview {...props} handoff={feedback} selection={selection("")} draft="" />));
+    expect(host.querySelector("select")?.value).toBe("honey");
+    press("Draft with feedback");
+    expect(onDraft.mock.calls.at(-1)?.[0]).toContain("@honey Check this feedback");
+  });
+
+  it("shows grouped checks side by side and only shows an arrow with a dependency", () => {
+    render("@build and @review fix");
+    expect(host.textContent).not.toContain("→");
+    render("Please @build fix, then @review test");
+    expect(host.textContent).toContain("Each agent gets the whole message");
+    expect(host.textContent).not.toContain("→");
+    render("@build fix, then @review test");
+    expect(host.textContent).toContain("→");
+  });
+
   it("explains repeated assignments, can undo a split and only restores into an empty composer", () => {
     const both = "@build fix, then @review test";
     const next = "@build summarize";

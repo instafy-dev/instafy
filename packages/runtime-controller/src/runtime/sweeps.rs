@@ -1200,7 +1200,7 @@ pub(super) async fn settle_failed_queued_jobs_with_message(
 }
 
 const DEPENDENCY_FAILED: &str = "dependency_failed";
-const DEPENDENCY_FAILED_MESSAGE: &str = "Skipped this step because an earlier step failed or was stopped. Retry the earlier step or send this agent a new message.";
+const DEPENDENCY_FAILED_MESSAGE: &str = "Skipped this step because an earlier step failed, stopped, or left a file conflict. Resolve the earlier step and send this agent a new message.";
 
 /// Close the skipped steps promptly after an unsuccessful finish. The lease
 /// already refuses them. Their prior turn has committed, so a failed cleanup
@@ -1212,7 +1212,7 @@ pub(crate) async fn skip_failed_dependencies_in_chat(state: &AppState, conversat
     }
 }
 
-/// An explicit follow-on waits for *all* earlier agents of its message,
+/// An explicit follow-on waits for *all* earlier groups of its message,
 /// so one pass also reaches the tail of a chain. A Stop of the whole chat
 /// has canceled those jobs already and gets no extra messages. Concurrent
 /// sweeps never write the same failure or refund a turn twice.

@@ -100,7 +100,7 @@ export const CLAUDE_CODE_FAILURE_SENTENCES: Readonly<Record<ClaudeCodeFailureCod
     "A CLAUDE.md, CLAUDE.local.md or AGENTS.md file in this space's folder brings in files that aren't part of the space, so Claude Code turns from Instafy can't run here.",
   unsafe_link: "This space links to a file outside it, so Claude Code turns from Instafy can't run here.",
   preflight_failed:
-    "Instafy couldn't check this space's folder on this computer, so Claude Code didn't start.",
+    "Instafy couldn't check the space folder. Make sure it opens on your computer and has a Git repository, then retry.",
   claude_code_machine_stopped:
     "Instafy Desktop stopped on your computer while Claude Code was working, so the turn ended. Send it again to run it.",
   run_once_interrupted:

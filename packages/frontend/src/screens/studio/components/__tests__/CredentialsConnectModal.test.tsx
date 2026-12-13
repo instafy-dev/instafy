@@ -443,6 +443,17 @@ describe("CredentialsConnectModal", () => {
     expect(upload!.disabled).toBe(true);
   });
 
+  it("offers a name directly for another import but never on a device-only replacement", async () => {
+    mockDesktopWidth(true, true);
+    const props = createProps({ canUseDesktopConnect: false, connectModalStep: "codex", hasCodexLogin: true });
+    await act(async () => root.render(<CredentialsConnectModal {...props} />));
+    expect(document.getElementById("credentials-codex-label")).not.toBeNull();
+    expect(document.body.textContent).toContain("Teammates can see it on the new agent");
+    expect(document.querySelector('[data-testid="credentials-codex-advanced-toggle"]')).toBeNull();
+    await act(async () => root.render(<CredentialsConnectModal {...props} signInAgainOf="Work" />));
+    expect(document.getElementById("credentials-codex-label")).toBeNull();
+  });
+
   it("keeps advanced Codex options structured and accessible", async () => {
     const onShowAdvancedChange = vi.fn();
     const onLabelDraftChange = vi.fn();

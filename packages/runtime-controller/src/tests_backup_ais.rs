@@ -578,7 +578,10 @@ async fn a_turn_runs_on_the_first_of_its_agents_ais_with_room() -> anyhow::Resul
             };
 
             // The first AI, with room.
-            assert!(listed(&lane, reviewer).await?.get("primaryLimit").is_none());
+            let hint = listed(&lane, reviewer).await?;
+            assert!(hint.get("primaryLimit").is_none());
+            assert!(hint.get("routeHint").is_none());
+            assert_eq!(hint["supportsAgentReview"], true);
             let (_, job) = sent(&lane, "reviewer").await?;
             codex_on(&job, chatgpt, "the first AI");
             assert_eq!(run_sign_in(&lane, &job).await?, stamp(SignIn::Credential(chatgpt), false));
@@ -628,6 +631,12 @@ async fn a_turn_runs_on_the_first_of_its_agents_ais_with_room() -> anyhow::Resul
             all_room(&lane, owner).await?;
             limit(&lane, SignIn::Credential(chatgpt), Some(60)).await?;
             limit(&lane, SignIn::Credential(chatgpt_2), Some(30)).await?;
+            let hint = listed(&lane, reviewer).await?;
+            assert_eq!(hint["routeHint"]["reason"], "limited");
+            assert_eq!(hint["routeHint"]["text"]["backup"], json!({ "claudeCodeLoginId": work }));
+            assert_eq!(hint["routeHint"]["text"]["blocked"], false);
+            assert_eq!(hint["routeHint"]["attachments"]["backup"], json!({ "credentialId": chatgpt_2 }));
+            assert_eq!(hint["routeHint"]["attachments"]["blocked"], true);
             let (_, job) = sent(&lane, "reviewer").await?;
             assert_eq!(job.engine.as_deref(), Some(claude_code_lane::ENGINE));
             assert_eq!(job.credential_id, None);
@@ -683,6 +692,9 @@ async fn a_turn_runs_on_the_first_of_its_agents_ais_with_room() -> anyhow::Resul
             let hint = listed(&lane, lane.owner_claude).await?;
             assert!(hint["primaryLimit"]["resetsAt"].is_string());
             assert!(hint["primaryLimit"]["backup"].is_null());
+            assert_eq!(hint["routeHint"]["text"]["backup"], json!({ "claudeCodeLoginId": home }));
+            assert_eq!(hint["routeHint"]["text"]["blocked"], true);
+            assert!(hint["routeHint"]["text"]["checkAt"].as_str().unwrap() < hint["primaryLimit"]["resetsAt"].as_str().unwrap());
             let (_, job) = sent(&lane, CLAUDE).await?;
             assert_eq!(job.claude_code_login_ids, stretch);
             assert_eq!(run_sign_in(&lane, &job).await?, stamp(SignIn::Login(home), true));
@@ -2629,3 +2641,88 @@ async fn a_backup_login_is_passed_over_while_the_switch_does_not_cover_its_owner
 
 #[path = "tests_persistent.rs"]
 mod persistent;
+
+// The original job's provider and the actual backup govern a strict
+// review. The same saved reply is not authority for another member/chat.
+#[tokio::test]
+async fn independent_review_checks_the_actual_backup_and_source_owner() -> anyhow::Result<()> {
+    with_lane("independent-review", |_, _| {}, |lane| async move {
+        let chat = lane.chat().await?;
+        let source = lane.admitted(chat, &send_to("helper", lane.desktop)).await?;
+        lane.lease_one(lane.desktop, source).await?;
+        lane.harness.complete(lane.desktop, source, json!({
+            "outcome": "succeeded", "summary": "Updated totals.js."
+        })).await?;
+        let source_id: Uuid = sql_one(lane.pool(),
+            "select id from conversation_messages where role='assistant' and run_id=$1 limit 1",
+            &[&lane.job(source).await?.run_id.unwrap()]).await?;
+        let reviewer_id = lane.agent_of(lane.space().owner, CLAUDE).await?;
+        let review = || json!({
+            "promptText": format!("@{CLAUDE} Review totals.js"),
+            "intent": "feature",
+            "metadata": metadata_for(&[CLAUDE], json!({
+                "writeIntent": true, "writeScope": {"mode":"unscoped"}, "workspaceMode": "shared_write",
+                "agentWriteScopes": {(CLAUDE): {"mode":"owned", "ownedPaths":["totals.js"]}},
+                "agentReview": { "mode": "review", "sourceMessageId": source_id, "targetAgentId": reviewer_id, "requireDifferentAi": true }
+            }))
+        });
+        for handle in [CLAUDE, "removed"] {
+            let stale = json!({
+                "promptText": format!("@{handle} Check the feedback"),
+                "intent": "feature",
+                "metadata": metadata_for(&[handle], json!({
+                    "agentReview": { "mode": "feedback", "sourceMessageId": source_id, "targetAgentId": Uuid::new_v4() }
+                }))
+            });
+            let (status, response) = lane.send(&lane.owner(), chat, &stale).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+            assert_eq!(response["code"], "agent_review_recipient_changed", "{response}");
+        }
+        let owner = lane.space().owner;
+        let other = connection_of(&lane, owner, "Second connection").await?;
+        let (status, response) = save(&lane, lane.owner_claude,
+            json!({"backupAis": [{"credentialId": other}]})).await?;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        for (actor, target_chat) in [(lane.space().member, chat), (owner, lane.chat().await?)] {
+            let mut request = review();
+            request["metadata"]["agentReview"]["targetAgentId"] = json!(lane.agent_of(actor, CLAUDE).await?);
+            let (status, response) = lane.send(&lane.token(actor), target_chat, &request).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+            assert!(response["message"].as_str().unwrap().contains("confirm two different"), "{response}");
+        }
+        let first = SignIn::Login(first_login_of(owner));
+        limit(&lane, first, Some(60)).await?;
+        let (status, response) = lane.send(&lane.owner(), chat, &review()).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+        assert!(response["message"].as_str().unwrap().contains("same AI"), "{response}");
+        assert_eq!(lane.jobs_in(chat).await?, vec![source]);
+        // Opting out allows this same-provider backup. Its job loop takes
+        // only apply, with the read-only write scope doing the enforcement.
+        let mut flexible = review();
+        flexible["metadata"]["agentReview"]["requireDifferentAi"] = json!(false);
+        let proxy_id = lane.admitted(chat, &flexible).await?;
+        let proxy = lane.job(proxy_id).await?;
+        assert_eq!(proxy.credential_id, Some(other));
+        assert!(proxy.engine.is_none());
+        assert_eq!(proxy.payload["metadata"]["execution_mode"], "apply");
+        assert_eq!(proxy.payload["metadata"]["writeScope"]["mode"], "read_only");
+        assert_eq!(proxy.payload["executionMode"], "shared_read");
+        assert_eq!(proxy.payload["writeIntent"], false);
+        assert!(!crate::origins::job_allows_workspace_mutation(&proxy.payload));
+        lane.end_job(proxy_id).await?;
+        limit(&lane, first, None).await?;
+        let job = lane.admitted(chat, &review()).await?;
+        let actual = lane.job(job).await?;
+        assert_eq!(actual.engine.as_deref(), Some("claude-code"));
+        assert_eq!(actual.payload["metadata"]["writeScope"]["mode"], "read_only");
+        assert_eq!(actual.payload["metadata"]["execution_mode"], "plan_only");
+        assert_eq!(actual.payload["executionMode"], "shared_read");
+        assert_eq!(actual.payload["writeIntent"], false);
+        assert!(!crate::origins::job_allows_workspace_mutation(&actual.payload));
+        let leased = lane.lease_one(lane.desktop, job).await?;
+        assert!(leased["controller_token"].is_null());
+        assert!(leased["workspace_token"].is_string());
+        lane.end_job(job).await?;
+        Ok(())
+    }).await
+}
