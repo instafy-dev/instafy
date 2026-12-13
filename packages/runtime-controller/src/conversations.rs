@@ -1712,6 +1712,27 @@ pub(crate) fn is_controller_enforced_silent_group_message(metadata: &JsonValue) 
     controller_enforced_silent_group_participation(metadata).is_some()
 }
 
+// These fields describe the sender's open workspace. A human-only group
+// message keeps its explicit attachments and replies, but has no agent turn
+// that needs the view references.
+const WORKSPACE_VIEW_KEYS: &[&str] = &["artifactContext", "artifactAwareness"];
+
+pub(crate) fn strip_silent_group_views(metadata: &mut JsonValue) {
+    let Some(map) = metadata.as_object_mut() else {
+        return;
+    };
+    for key in WORKSPACE_VIEW_KEYS {
+        map.remove(*key);
+    }
+    for key in ["prompt_metadata", "promptMetadata"] {
+        if let Some(nested) = map.get_mut(key).and_then(JsonValue::as_object_mut) {
+            for key in WORKSPACE_VIEW_KEYS {
+                nested.remove(*key);
+            }
+        }
+    }
+}
+
 pub(crate) async fn persist_controller_enforced_group_participation(
     transaction: &tokio_postgres::Transaction<'_>,
     message: &ConversationMessageRow,
@@ -1725,11 +1746,20 @@ pub(crate) async fn persist_controller_enforced_group_participation(
         ));
     };
     let participation = PgJson(participation);
+    // Record-then-dispatch can have saved the views already. Remove them
+    // from the current row atomically with marking it silent, preserving
+    // unrelated fields and returning the sanitized row for republication.
     let row = transaction
         .query_opt(
             "update conversation_messages
              set metadata = jsonb_set(
-                   coalesce(metadata, '{}'::jsonb),
+                   (coalesce(metadata, '{}'::jsonb) - $5::text[]) ||
+                   coalesce((
+                     select jsonb_object_agg(key, value - $5::text[])
+                     from jsonb_each(metadata)
+                     where key in ('prompt_metadata', 'promptMetadata')
+                       and jsonb_typeof(value) = 'object'
+                   ), '{}'::jsonb),
                    '{groupParticipation}',
                    $4::jsonb,
                    true
@@ -1754,6 +1784,7 @@ pub(crate) async fn persist_controller_enforced_group_participation(
                 &message.conversation_id,
                 &message.project_id,
                 &participation,
+                &WORKSPACE_VIEW_KEYS,
             ],
         )
         .await

@@ -2407,6 +2407,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 if request.placement.is_some() {
                     return Err(bad_request("Mention an agent to start a placed turn."));
                 }
+                conversations::strip_silent_group_views(&mut request.metadata);
                 let (user_message, silenced_existing_message) =
                     match existing_recorded_message.as_ref() {
                         Some(existing) => {

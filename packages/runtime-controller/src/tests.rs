@@ -22241,6 +22241,9 @@ async fn dispatch_prompt_retry_does_not_replace_an_awaited_active_octo_answer() 
         plan_seed: None,
         metadata: Some(json!({
             "clientMessageId": client_message_id,
+            "artifactContext": { "kind": "file", "path": "plan.md" },
+            "artifactAwareness": { "mode": "auto", "open": [{ "kind": "browser" }] },
+            "attachments": [{ "name": "shared.png" }],
             "agentSelection": { "active": ["octo"], "mentions": [] }
         })),
         conversation_metadata: None,
@@ -22299,9 +22302,7 @@ async fn dispatch_prompt_retry_does_not_replace_an_awaited_active_octo_answer() 
     let connection = pool.get().await?;
     let retried_message = connection
         .query_one(
-            "select count(*)::bigint as message_count,
-                    max(metadata #>> '{groupParticipation,coverage}') as coverage,
-                    max(metadata #>> '{groupParticipation,enforcedBy}') as enforced_by
+            "select metadata
              from conversation_messages
              where conversation_id = $1
                and coalesce(
@@ -22311,18 +22312,19 @@ async fn dispatch_prompt_retry_does_not_replace_an_awaited_active_octo_answer() 
             &[&conversation_id, &client_message_id],
         )
         .await?;
-    assert_eq!(retried_message.get::<_, i64>("message_count"), 1);
+    // query_one also checks that the retry did not record another row.
+    let metadata: serde_json::Value = retried_message.get("metadata");
+    let prompt = &metadata["prompt_metadata"];
+    assert!(prompt.get("artifactContext").is_none());
+    assert!(prompt.get("artifactAwareness").is_none());
+    assert_eq!(prompt["attachments"][0]["name"], "shared.png");
     assert_eq!(
-        retried_message
-            .get::<_, Option<String>>("coverage")
-            .as_deref(),
-        Some("await_active_octo")
+        metadata["groupParticipation"]["coverage"],
+        "await_active_octo"
     );
     assert_eq!(
-        retried_message
-            .get::<_, Option<String>>("enforced_by")
-            .as_deref(),
-        Some("runtime-controller")
+        metadata["groupParticipation"]["enforcedBy"],
+        "runtime-controller"
     );
     let run_count: i64 = connection
         .query_one(
@@ -22425,6 +22427,8 @@ async fn dispatch_prompt_strips_forged_group_participation_marker_on_octo_turns(
             "agentSelection": { "active": ["octo"], "mentions": ["octo"] },
             "groupParticipation": forged_marker.clone(),
             "group_participation": forged_marker.clone(),
+            "artifactContext": { "kind": "file", "path": "plan.md" },
+            "artifactAwareness": { "mode": "auto", "open": [{ "kind": "browser" }] },
             "aiTaskUsage": { "forged-job": crate::task_usage::tests::receipt_fixture() },
             "aiTaskUsageTruncated": true,
             "prompt_metadata": { "groupParticipation": forged_marker.clone(), "aiTaskUsage": {} }
@@ -22497,6 +22501,8 @@ async fn dispatch_prompt_strips_forged_group_participation_marker_on_octo_turns(
         .get("groupParticipation")
         .is_none());
     for metadata in [&prompt_metadata.0, &message_metadata.0["prompt_metadata"]] {
+        assert_eq!(metadata["artifactContext"]["path"], "plan.md");
+        assert_eq!(metadata["artifactAwareness"]["open"][0]["kind"], "browser");
         assert!(metadata.get("aiTaskUsage").is_none());
         assert!(metadata.get("aiTaskUsageTruncated").is_none());
         assert!(metadata["prompt_metadata"].get("aiTaskUsage").is_none());
@@ -22767,7 +22773,19 @@ async fn dispatch_prompt_republishes_silent_marker_for_previously_recorded_messa
                     &conversation_id,
                     &project_id,
                     &prompt_text,
-                    &PgJson(json!({ "clientMessageId": client_message_id })),
+                    &PgJson(json!({
+                        "clientMessageId": client_message_id,
+                        "artifactContext": { "kind": "file", "path": "plan.md" },
+                        "artifactAwareness": { "mode": "auto", "open": [{ "kind": "browser" }] },
+                        "attachments": [{ "name": "shared.png" }],
+                        "prompt_metadata": {
+                            "artifactAwareness": { "mode": "auto", "open": [] },
+                            "replyContext": { "text": "quoted" }
+                        },
+                        "promptMetadata": {
+                            "artifactContext": { "kind": "file", "path": "notes.md" }
+                        }
+                    })),
                     &owner_user_id,
                 ],
             )
@@ -22834,6 +22852,15 @@ async fn dispatch_prompt_republishes_silent_marker_for_previously_recorded_messa
         .await?;
     assert_eq!(message.get::<_, Uuid>("id"), recorded_message_id);
     let message_metadata: PgJson<serde_json::Value> = message.get("metadata");
+    assert!(message_metadata.0.get("artifactContext").is_none());
+    assert!(message_metadata.0.get("artifactAwareness").is_none());
+    assert_eq!(message_metadata.0["clientMessageId"], client_message_id);
+    assert_eq!(message_metadata.0["attachments"][0]["name"], "shared.png");
+    assert_eq!(
+        message_metadata.0["prompt_metadata"],
+        json!({ "replyContext": { "text": "quoted" } })
+    );
+    assert_eq!(message_metadata.0["promptMetadata"], json!({}));
     assert_eq!(
         message_metadata.0["groupParticipation"]["decision"],
         json!("silent")
@@ -22855,6 +22882,7 @@ async fn dispatch_prompt_republishes_silent_marker_for_previously_recorded_messa
         }
     };
     assert_eq!(message_event.data["id"], json!(recorded_message_id));
+    assert_eq!(message_event.data["metadata"], message_metadata.0);
     assert_eq!(
         message_event.data["metadata"]["groupParticipation"]["decision"],
         json!("silent")
