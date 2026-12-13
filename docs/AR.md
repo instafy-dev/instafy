@@ -10,6 +10,18 @@ Open **Connect a tool**, search for **Instafy AR** and confirm the installation.
 /skills import https://github.com/instafy-dev/ar-skill-pack/tree/main/skills/instafy-ar --name instafy-ar --start
 ```
 
+Try asking “Can you show me a 3D cube in front of me?” The skill's default is a blue cube measuring 20 cm per side. The assistant should return a relative path such as `cube.glb` in its reply. Tap the filename to open the 3D viewer without using the camera. The file opens at its current contents in this space, so give each revision a new name to keep the original.
+
+On a supported phone, tap **View in AR** beside the filename. Reading a reply only checks device support. The tap starts the download and local validation. The app passes model bytes to the native viewer and keeps the workspace download URL private.
+
+- **iOS** opens Quick Look. Choose AR if it opens in Object mode. Follow the system prompts and point the camera at a clear surface.
+- **Android** displays the ARCore notice. Tap **Continue**, allow camera access if prompted, then tap a detected tabletop or floor.
+- If AR is unavailable or access is denied, use the GLB filename for 3D. A browser or older app may require opening the file through **Files**.
+
+The phone handles permission prompts. Chat cannot confirm placement, see the camera feed or position the cube in the room by itself.
+
+## Edit and save a model
+
 Ask for a table 80 cm wide, 45 cm high and 50 cm deep. The skill creates a metric GLB and can inspect, move, rotate, resize or annotate models. Keep the JSON recipe to revise individual parts. The sample recipe builds a 400-triangle table with those dimensions.
 
 1. Open the GLB and check the width, height and depth in millimetres. Drag to orbit and pinch or scroll to zoom. These gestures change only the camera.
@@ -37,7 +49,7 @@ Models are limited to 12 MiB. Use a self-contained glTF 2.0 binary with a single
 Run the following from the repository root with the usual [frontend setup](../DEV_SETUP.md).
 
 ```sh
-pnpm --filter @instafy/frontend exec vitest run src/ar arWorkspaceSave.test.ts FilesPanel.save.test.tsx connectors.test.ts ConnectSheet.test.tsx
+pnpm --filter @instafy/frontend exec vitest run src/ar ChatMessageContent.test.tsx chatMessageDialect.test.ts arWorkspaceSave.test.ts FilesPanel.save.test.tsx connectors.test.ts ConnectSheet.test.tsx
 pnpm --filter @instafy/frontend exec playwright test --project=component ar-workspace.spec.ts
 ```
 
@@ -45,6 +57,7 @@ The browser test reopens a saved byte stream without a live account. For native 
 
 ### Physical device checklist
 
+- Install the current skill in a test space. Ask for the cube, check that the reply does not open the camera, and tap the filename to confirm **200 × 200 × 200 mm**. Test **View in AR** on first use and after granting and denying permission. Verify the file remains viewable in 3D after cancelling.
 - Check permission denial and cancellation before saving. Neither operation should add files. Check backgrounding during capture and retry.
 - Place the sample beside a real object of known dimensions. Check scale, moves, rotation and tracking after walking around it. Record device, lighting and observed error.
 - Measure a known distance twice and reopen the saved JSON. Use a physical reference for fit decisions.

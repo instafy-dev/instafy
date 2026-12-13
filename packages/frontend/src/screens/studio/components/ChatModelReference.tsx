@@ -1,0 +1,92 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { CubeScan } from "iconoir-react";
+import type { ModelFormat } from "../../../ar/modelFile";
+import { capabilities, previewFormat } from "../../../ar/nativeAR";
+import { Button } from "../../../components/Button";
+import { useRuntime } from "../../../runtime/useRuntime";
+import { controllerClient } from "../../../sdk/instafy";
+import { useWorkspaceVersioningForProject } from "../../../workspace/useActiveWorkspaceVersioning";
+import { isVersionedFilesMode } from "./filesVersioning";
+
+interface ModelReferenceProps {
+  format: ModelFormat;
+  path: string;
+  previewProjectId?: string | null;
+  onOpen: () => void;
+}
+
+// Binary models never use the text chip's hover or long-press file reader.
+export function ChatModelReference({ format, path, previewProjectId, onOpen }: ModelReferenceProps) {
+  const [available, setAvailable] = useState(false);
+  useEffect(() => {
+    if (!previewProjectId || (format !== "glb" && format !== previewFormat())) return;
+    let active = true;
+    void capabilities().then(status => {
+      if (active) setAvailable(status.preview);
+    });
+    return () => { active = false; };
+  }, [format, previewProjectId]);
+
+  return <span className="inline-flex max-w-full flex-wrap items-center gap-1 align-middle"
+    onPointerDown={event => event.stopPropagation()}>
+    <Button size="sm" variant="secondary" className="min-w-0 max-w-full"
+      aria-label={format === "glb" ? `Open ${path} in 3D` : `Open ${path}`}
+      data-workspace-path={path} onPress={onOpen}>
+      <CubeScan className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <span className="truncate">{path}</span>
+    </Button>
+    {previewProjectId && available &&
+      <PreviewAction projectId={previewProjectId} path={path} format={format} />}
+  </span>;
+}
+
+function PreviewAction({ projectId, path, format }: { projectId: string; path: string; format: ModelFormat }) {
+  const { effectiveRuntimeId } = useRuntime();
+  const versioning = useWorkspaceVersioningForProject({ projectId });
+  const versioned = isVersionedFilesMode(versioning);
+  const originId = versioning.originId;
+  const pending = useRef<AbortController | null>(null);
+  const [state, setState] = useState<"idle" | "loading" | "error">("idle");
+
+  // A grant can finish after a space switch, even after switching back.
+  useLayoutEffect(() => {
+    setState("idle");
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, [projectId, path, versioned, originId, effectiveRuntimeId]);
+
+  async function preview() {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setState("loading");
+    try {
+      const url = await controllerClient.workspace.files.getRawUrl(
+        versioned ? { projectId, path, routing: "default", originId }
+          : { projectId, path, runtimeId: effectiveRuntimeId ?? null },
+      );
+      if (controller.signal.aborted) return;
+      if (!url) throw new Error("Missing model.");
+      const { previewWorkspaceModel } = await import("../../../ar/modelPreview");
+      if (controller.signal.aborted) return;
+      await previewWorkspaceModel(url, format, controller.signal);
+      if (!controller.signal.aborted) setState("idle");
+    } catch {
+      if (!controller.signal.aborted) setState("error");
+    } finally {
+      if (pending.current === controller) pending.current = null;
+    }
+  }
+
+  return <>
+    <Button size="sm" variant="primary" isDisabled={state === "loading"} onPress={() => void preview()}>
+      {state === "loading" ? "Opening…" : "View in AR"}
+    </Button>
+    {state === "error" && <span role="alert" className="basis-full whitespace-normal text-xs">
+      Could not open AR. Check file and camera access.
+      {format === "glb" && " Tap the filename to view in 3D."}
+    </span>}
+  </>;
+}

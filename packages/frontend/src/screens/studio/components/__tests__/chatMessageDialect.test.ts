@@ -8,6 +8,22 @@ import {
 } from "../chatMessageDialect";
 
 describe("chatMessageDialect", () => {
+  it("recognizes complete relative model paths in prose, code and local links", () => {
+    const tokens = tokenizeChatLine("Open cube.glb. Or `./parts/body.GLB` and [table](room/table.usdz)");
+    expect(tokens.filter(t => t.type === "workspace-file").map(t => t.value.path))
+      .toEqual(["cube.glb", "parts/body.GLB", "room/table.usdz"]);
+  });
+
+  it("does not turn external, unsafe or partial model paths into workspace actions", () => {
+    for (const path of [
+      "https://example.com/cube.glb", "file:///model.usdz", "/tmp/file.glb", "../cube.glb",
+      "bad/../cube.glb", "model.glb.zip", "model.glb?token=secret", "cube.glb#1", "folder//cube.glb",
+      "cube.glb/other", "/workspace/other/cube.glb", "a%2fb.glb",
+    ]) {
+      expect(tokenizeChatLine(path).some(t => t.type === "workspace-file"), path).toBe(false);
+    }
+  });
+
   it("groups paragraphs and compact markdown-style lists into explicit blocks", () => {
     expect(parseMessageContentBlocks("Summary:\n- Inspect `TODO.md`\n- Run checks\n\n2. Second\n3. Third")).toEqual([
       { kind: "paragraph", line: "Summary:" },
