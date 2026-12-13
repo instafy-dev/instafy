@@ -3,7 +3,9 @@ import { useEffect, useRef } from "react";
 
 export interface ShakeDetectorState {
   lastMagnitude: number | null;
+  armed: boolean;
   firstPeakAt: number | null;
+  lastPeakAt: number | null;
   peakCount: number;
   lastTriggeredAt: number;
 }
@@ -11,6 +13,7 @@ export interface ShakeDetectorState {
 export interface ShakeSample {
   magnitude: number;
   timestamp: number;
+  includesGravity?: boolean;
 }
 
 export interface ShakeDetectorSnapshot extends ShakeDetectorState {
@@ -20,87 +23,73 @@ export interface ShakeDetectorSnapshot extends ShakeDetectorState {
 
 export const NATIVE_SHAKE_REPORT_EVENT = "instafy:native-shake";
 
-const SHAKE_DELTA_THRESHOLD = 14;
-const SHAKE_WINDOW_MS = 600;
-const SHAKE_REQUIRED_PEAKS = 2;
+// DeviceMotion reports m/s². Count separate excursions from near rest, never
+// both sides of one impact. A lower rearm threshold rejects noisy plateaus.
+const WITH_GRAVITY = { peak: 22, rearm: 13 };
+const LINEAR = { peak: 14, rearm: 6 };
+const MIN_PEAK_INTERVAL_MS = 100;
+const SHAKE_WINDOW_MS = 800;
+const SHAKE_REQUIRED_PEAKS = 3;
 const SHAKE_COOLDOWN_MS = 8_000;
 
 export const INITIAL_SHAKE_DETECTOR_STATE: ShakeDetectorState = {
   lastMagnitude: null,
+  armed: false,
   firstPeakAt: null,
+  lastPeakAt: null,
   peakCount: 0,
   lastTriggeredAt: Number.NEGATIVE_INFINITY,
 };
 
+function resetGesture(lastTriggeredAt: number): ShakeDetectorState {
+  return { ...INITIAL_SHAKE_DETECTOR_STATE, lastTriggeredAt };
+}
+
 export function advanceShakeDetector(
   state: ShakeDetectorState,
-  sample: ShakeSample,
+  { magnitude, timestamp, includesGravity = true }: ShakeSample,
 ): { nextState: ShakeDetectorState; triggered: boolean } {
-  const nextBase: ShakeDetectorState = {
+  if (!Number.isFinite(magnitude) || magnitude < 0 || !Number.isFinite(timestamp)) {
+    return { nextState: resetGesture(state.lastTriggeredAt), triggered: false };
+  }
+
+  const { peak, rearm } = includesGravity ? WITH_GRAVITY : LINEAR;
+  const expired = state.firstPeakAt != null && timestamp - state.firstPeakAt > SHAKE_WINDOW_MS;
+  const next = {
     ...state,
-    lastMagnitude: sample.magnitude,
+    lastMagnitude: magnitude,
+    armed: magnitude <= rearm || (state.armed && magnitude < peak),
+    firstPeakAt: expired ? null : state.firstPeakAt,
+    peakCount: expired ? 0 : state.peakCount,
   };
-
-  if (state.lastMagnitude == null) {
-    return {
-      nextState: nextBase,
-      triggered: false,
-    };
+  if (
+    !state.armed || magnitude < peak ||
+    timestamp - state.lastTriggeredAt < SHAKE_COOLDOWN_MS ||
+    (state.lastPeakAt != null && timestamp - state.lastPeakAt < MIN_PEAK_INTERVAL_MS)
+  ) {
+    return { nextState: next, triggered: false };
   }
 
-  if (sample.timestamp - state.lastTriggeredAt < SHAKE_COOLDOWN_MS) {
+  if (next.peakCount + 1 >= SHAKE_REQUIRED_PEAKS) {
     return {
-      nextState: nextBase,
-      triggered: false,
-    };
-  }
-
-  const delta = Math.abs(sample.magnitude - state.lastMagnitude);
-  if (delta < SHAKE_DELTA_THRESHOLD) {
-    if (
-      state.firstPeakAt != null &&
-      sample.timestamp - state.firstPeakAt > SHAKE_WINDOW_MS
-    ) {
-      return {
-        nextState: {
-          ...nextBase,
-          firstPeakAt: null,
-          peakCount: 0,
-        },
-        triggered: false,
-      };
-    }
-    return {
-      nextState: nextBase,
-      triggered: false,
-    };
-  }
-
-  const windowExpired =
-    state.firstPeakAt == null || sample.timestamp - state.firstPeakAt > SHAKE_WINDOW_MS;
-  const peakCount = windowExpired ? 1 : state.peakCount + 1;
-  const firstPeakAt = windowExpired ? sample.timestamp : state.firstPeakAt;
-
-  if (peakCount >= SHAKE_REQUIRED_PEAKS) {
-    return {
-      nextState: {
-        lastMagnitude: sample.magnitude,
-        firstPeakAt: null,
-        peakCount: 0,
-        lastTriggeredAt: sample.timestamp,
-      },
+      nextState: { ...resetGesture(timestamp), lastMagnitude: magnitude },
       triggered: true,
     };
   }
-
   return {
     nextState: {
-      ...nextBase,
-      firstPeakAt,
-      peakCount,
+      ...next,
+      firstPeakAt: next.firstPeakAt ?? timestamp,
+      lastPeakAt: timestamp,
+      peakCount: next.peakCount + 1,
     },
     triggered: false,
   };
+}
+
+function motionMagnitude(source: DeviceMotionEventAcceleration | null) {
+  if (source?.x == null || source.y == null || source.z == null) return null;
+  return Math.hypot(source.x, source.y, source.z);
 }
 
 export function useShakeToReport({
@@ -133,77 +122,76 @@ export function useShakeToReport({
   }, [onDetectorStateChange]);
 
   useEffect(() => {
-    if (!enabled || typeof window === "undefined" || typeof window.addEventListener !== "function") {
-      detectorRef.current = INITIAL_SHAKE_DETECTOR_STATE;
-      return;
-    }
+    if (!enabled || typeof window === "undefined") return;
 
-    const triggerShake = (source: string | null) => {
-      if (runningRef.current) {
-        return;
-      }
-      onShakeDetectedRef.current?.(source);
+    const clearGesture = () => {
+      // Opening the dialog suspends listeners. Closing it must not cancel the cooldown.
+      detectorRef.current = resetGesture(detectorRef.current.lastTriggeredAt);
+    };
+
+    const triggerShake = (source: string) => {
+      if (runningRef.current) return;
       runningRef.current = true;
+      onShakeDetectedRef.current?.(source);
       void Promise.resolve(onShakeRef.current()).finally(() => {
         runningRef.current = false;
       });
     };
 
-    const cleanupCallbacks: Array<() => void> = [];
-
-    if (Capacitor.isNativePlatform()) {
-      const handleNativeShake = (event: Event) => {
-        const detail =
-          event instanceof CustomEvent && typeof event.detail === "object" && event.detail
-            ? (event.detail as { source?: unknown })
-            : null;
-        const source = typeof detail?.source === "string" ? detail.source : "native";
-        onDetectorStateChangeRef.current?.({
-          ...detectorRef.current,
-          lastSampleAt: Date.now(),
-          lastSource: source,
-        });
-        triggerShake(source);
-      };
-
-      window.addEventListener(NATIVE_SHAKE_REPORT_EVENT, handleNativeShake);
-      cleanupCallbacks.push(() => {
-        window.removeEventListener(NATIVE_SHAKE_REPORT_EVENT, handleNativeShake);
+    const handleNativeShake = (event: Event) => {
+      if (document.hidden) return;
+      // Capacitor puts the source on the event. The iOS bridge also sends
+      // CustomEvent.detail. Older shells report single bumps as "accelerometer".
+      const source = event instanceof CustomEvent
+        ? event.detail?.source
+        : (event as Event & { source?: unknown }).source;
+      if (source !== "uikit" && source !== "simulated") return;
+      const now = Date.now();
+      if (source === "uikit") {
+        if (now - detectorRef.current.lastTriggeredAt < SHAKE_COOLDOWN_MS) return;
+        detectorRef.current = resetGesture(now);
+      }
+      onDetectorStateChangeRef.current?.({
+        ...detectorRef.current,
+        lastSampleAt: now,
+        lastSource: source,
       });
-    }
+      triggerShake(source);
+    };
 
     const handleMotion = (event: DeviceMotionEvent) => {
-      const source = event.accelerationIncludingGravity ?? event.acceleration;
-      if (!source) {
+      if (document.hidden) return;
+      const total = motionMagnitude(event.accelerationIncludingGravity);
+      const magnitude = total ?? motionMagnitude(event.acceleration);
+      if (magnitude == null) {
+        clearGesture();
         return;
       }
-      const x = typeof source.x === "number" ? source.x : 0;
-      const y = typeof source.y === "number" ? source.y : 0;
-      const z = typeof source.z === "number" ? source.z : 0;
-      const magnitude = Math.sqrt(x * x + y * y + z * z);
+      const timestamp = Date.now();
       const { nextState, triggered } = advanceShakeDetector(detectorRef.current, {
         magnitude,
-        timestamp: Date.now(),
+        timestamp,
+        includesGravity: total != null,
       });
       detectorRef.current = nextState;
       onDetectorStateChangeRef.current?.({
         ...nextState,
-        lastSampleAt: Date.now(),
+        lastSampleAt: timestamp,
         lastSource: "motion",
       });
-      if (!triggered) {
-        return;
-      }
-      triggerShake("motion");
+      if (triggered) triggerShake("motion");
     };
 
+    if (Capacitor.isNativePlatform()) {
+      window.addEventListener(NATIVE_SHAKE_REPORT_EVENT, handleNativeShake);
+    }
     window.addEventListener("devicemotion", handleMotion);
-    cleanupCallbacks.push(() => {
-      window.removeEventListener("devicemotion", handleMotion);
-    });
-
+    document.addEventListener("visibilitychange", clearGesture);
     return () => {
-      cleanupCallbacks.forEach((cleanup) => cleanup());
+      clearGesture();
+      document.removeEventListener("visibilitychange", clearGesture);
+      window.removeEventListener("devicemotion", handleMotion);
+      window.removeEventListener(NATIVE_SHAKE_REPORT_EVENT, handleNativeShake);
     };
   }, [enabled]);
 }
