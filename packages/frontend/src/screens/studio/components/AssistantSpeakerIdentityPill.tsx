@@ -111,13 +111,13 @@ export function AssistantSpeakerIdentityLabel({
             size="xs"
           />
         </span>
-        <span className="min-w-0 truncate font-semibold text-slate-600 dark:text-slate-300" data-testid="chat-speaker-name">
+        <span className="min-w-0 truncate font-semibold text-slate-800 dark:text-slate-300" data-testid="chat-speaker-name">
           {shownName}
         </span>
       </Button>
       {timestampInfo ? (
         <time
-          className="flex-none text-xxs font-medium text-slate-400 dark:text-slate-500"
+          className="flex-none text-xxs font-medium text-slate-600 dark:text-slate-500"
           dateTime={timestampInfo.dateTime}
           title={timestampInfo.title}
         >

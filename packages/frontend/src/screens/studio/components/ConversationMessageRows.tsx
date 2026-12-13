@@ -3,6 +3,7 @@ import { showsTurnEngineSpeakerLine } from "../../../conversations/runFailurePre
 import { useEffect, useMemo, type JSX, type MouseEvent as ReactMouseEvent } from "react";
 import type { ChatMessage } from "../types";
 import { isCurrentUserChatMessage } from "./chatMessageDetailHelpers";
+import { repeatedHandoffQuote } from "./agentHandoffDraft";
 import { getMessageType } from "./chatMessageMetadata";
 import {
   type AssistantAgentIdentity,
@@ -497,6 +498,8 @@ export function ConversationMessageRows({
           message.role === "user" ? (
             <UserMessageBubble
               message={message}
+              repeatedQuote={isOwnUserMessage && message.id !== targetedMessageId
+                ? repeatedHandoffQuote(message, previousMessage) : undefined}
               projectId={projectId}
               runtimeId={runtimeId}
               align={isLeftAligned ? "left" : "right"}

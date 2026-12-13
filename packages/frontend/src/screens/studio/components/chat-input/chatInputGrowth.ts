@@ -56,3 +56,11 @@ export function resolveChatInputMaxHeightPx({
     2 * resolveChatInputVerticalPaddingPx({ coarsePointer })
   );
 }
+
+// Multiline phone drafts scroll between their paddings. Give the editor
+// whole lines after the recipient, notices and controls have taken their
+// space. At one line the form itself can still scroll.
+export function compactDraftTextHeight(availableHeight: number, lineHeight = CHAT_INPUT_LINE_HEIGHT_PX): number {
+  const lines = Math.floor(availableHeight / lineHeight);
+  return Math.max(1, Math.min(CHAT_INPUT_MAX_LINES_COMPACT_VIEWPORT, lines)) * lineHeight;
+}

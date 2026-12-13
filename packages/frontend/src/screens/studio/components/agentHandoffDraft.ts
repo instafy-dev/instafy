@@ -21,7 +21,36 @@ export function splitAgentDraft(input: string, steps: ReturnType<typeof agentSte
 // names intact even when pasted into another agent's editable message.
 const quote = (text: string) => `> ${text.replace(/\r\n?|\n|\u2028|\u2029/g, "\n> ")}`;
 const replyKinds = new Set(["", "assistant_message", "message", "text"]);
+const QUOTED_REPLY_LIMIT = 4000;
+const replyQuote = (handle: string, text: string) => quote(`From ${handle}\n${text}`);
 type Profiles = ReadonlyMap<string, { handle: string }>;
+
+// Only fold a verbatim copy of the reply immediately above our own request.
+// The link survives a reload. A typed “From …” or an older reply is not proof.
+export function repeatedHandoffQuote(message: ChatMessage, previous: ChatMessage | null): string | undefined {
+  if (message.role !== "user" || previous?.role !== "assistant") return;
+  const review = readPromptAgentReview(message.metadata);
+  if (!review) return;
+
+  let source = previous;
+  if (getMessageType(previous) === "agent_job_thread") {
+    // A collapsed turn can include earlier attempts or a linked conversation.
+    const job = extractAgentJobId(previous);
+    if (!job || previous.metadata?.threadLocalId || previous.metadata?.linkedThreadId) return;
+    const last = threadMessagesOf(previous).findLast((row) =>
+      row.role === "assistant" && extractAgentJobId(row) === job && row.content.trim() && !isHiddenByPresentation(row));
+    if (!last) return;
+    source = last;
+  }
+  if (source.id !== review.sourceMessageId || !replyKinds.has(getMessageType(source) ?? "") ||
+      source.metadata?.replyDraft || isHiddenByPresentation(source)) return;
+  const agent = extractAgentIdentityFromMetadata(source.metadata);
+  const body = source.content.trimEnd();
+  if (!agent?.id || !body || body.length > QUOTED_REPLY_LIMIT) return;
+  const expected = replyQuote(agent.handle, body);
+  const start = message.content.indexOf("\n>");
+  if (start > 0 && message.content.slice(start + 1) === expected) return expected;
+}
 
 function ownReply(message: ChatMessage, profiles: Profiles) {
   if (message.role !== "assistant" || isHiddenByPresentation(message) || message.metadata?.replyDraft ||
@@ -87,11 +116,12 @@ export function latestHandoff(messages: readonly ChatMessage[], ownIds: Profiles
     const context = saved.revision ? `${saved.paths.slice(0, 12).join(", ")}${saved.paths.length > 12 ? " and more" : ""} at ${saved.revision.slice(0, 12)}` : "";
     const note = saved.partial ? "Some changes were not saved." : saved.savedLater ? "Saved later, possibly with newer edits." : "";
     const text = message.content.trimEnd();
-    const excerpt = text.length > 4000 ? text.slice(0, 4000).trimEnd() + "…" : text;
+    const shortened = text.length > QUOTED_REPLY_LIMIT;
+    const excerpt = shortened ? text.slice(0, QUOTED_REPLY_LIMIT).trimEnd() + "…" : text;
     return {
-      ...saved, id: message.id, handle: source.handle, shortened: text.length > 4000,
+      ...saved, id: message.id, handle: source.handle, shortened,
       feedbackTo: feedbackRecipient(messages, message, ownIds, viewer),
-      reply: quote(`From ${source.handle}\n${excerpt}`),
+      reply: replyQuote(source.handle, excerpt),
       quoted: quote([`From ${source.handle}`, context, note].filter(Boolean).join(" · ") + "\n" + excerpt),
     };
   }

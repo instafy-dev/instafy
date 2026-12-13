@@ -31,13 +31,12 @@ import {
   CONTROL_TRIGGER_BASE,
   type ControlSize,
   type ControlRadius,
+  type ControlTone,
 } from "./controlStyles";
 
 // Shared value picker with native <option> children. The app-rendered default
 // uses our listbox styles; `native` preserves OS picker and keyboard behavior.
 // Compact native toolbar pickers can show a count or icon through nativeTrigger.
-
-type ControlTone = "default" | "muted";
 
 const BASE =
   "min-w-0 appearance-none border text-midnight outline-none transition pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-primary-400/40 focus-visible:border-primary-400 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:text-slate-100 dark:disabled:bg-[var(--color-studio-dark-active)] dark:disabled:text-slate-500";

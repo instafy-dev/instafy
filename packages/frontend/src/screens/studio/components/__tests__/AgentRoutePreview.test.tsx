@@ -81,17 +81,78 @@ describe("agent routing before send", () => {
       reviewRefusal="Choose another reviewer." />));
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("Choose another reviewer.");
     expect(host.textContent).toContain("Work");
-    act(() => host.querySelector("input")!.click());
-    expect(onReviewChange).toHaveBeenCalledWith({ ...reviewDraft, requireDifferentAi: true });
+    expect(host.textContent).toContain("Review only · No publishing");
+    expect(host.textContent).not.toMatch(/Codex|Different provider required|Switch to regular message/);
+    expect(host.querySelector("input")).toBeNull();
     press("Add @honey’s reply");
     expect(onDraft.mock.calls.at(-1)?.[0]).toContain("> private reply");
-    press("Regular message");
+    press("Review options");
+    expect(host.textContent).toContain("@sage · Codex · Work");
+    expect(host.textContent).not.toContain("private");
+    const check = host.querySelector("input")!;
+    expect(check.checked).toBe(false);
+    expect(check.labels?.[0].textContent).toBe("Require a different provider");
+    expect(document.getElementById(check.getAttribute("aria-describedby")!)?.textContent).toContain("the draft stays open");
+    act(() => check.click());
+    expect(onReviewChange).toHaveBeenCalledWith({ ...reviewDraft, requireDifferentAi: true });
+    press("Switch to regular message");
     expect(onReviewChange).toHaveBeenLastCalledWith();
     const feedback = { ...handoff, handle: "sky", feedbackTo: "honey", revision: null };
     act(() => root.render(<AgentRoutePreview {...props} handoff={feedback} selection={selection("")} draft="" />));
     expect(host.querySelector("select")?.value).toBe("honey");
     press("Draft with feedback");
-    expect(onDraft.mock.calls.at(-1)?.[0]).toContain("@honey Check this feedback");
+    const [reply, , feedbackDraft] = onDraft.mock.calls.at(-1)!;
+    expect(reply).toContain("@honey Check this feedback");
+    act(() => root.render(<AgentRoutePreview {...props} handoff={feedback} selection={selection(reply)}
+      draft={reply} reviewDraft={feedbackDraft} />));
+    expect(host.textContent).not.toMatch(/Review options|No publishing/);
+    press("Switch to regular message");
+    expect(onReviewChange).toHaveBeenLastCalledWith();
+  });
+
+  it("keeps an active requirement, backup and warnings visible without opening options", () => {
+    const accountLabel = "Editorial".repeat(12);
+    const routes = new Map<string, AgentRoute>([["build", builder], ["review", {
+      ...reviewer, issue: "limited", backup: true, provider: "Alternative", accountLabel,
+    }]]);
+    const draft = "@review Review the saved edit.";
+    const selection = resolvePromptAgentSelection({
+      prompt: draft, assistantEnabled: true, extraAgentHandles: [], configuredAgentHandles: routes.keys(),
+    });
+    const reviewDraft = { mode: "review", sourceMessageId: "source", targetAgentId: "recipient", requireDifferentAi: true } as const;
+    const onReviewChange = vi.fn();
+    const show = (sourceMessageId: string) => act(() => root.render(
+      <AgentRoutePreview routes={routes} selection={selection} draft={draft} handoff={null} onDraft={onDraft}
+        onManage={onManage} canEdit disabled={false} busy={false} reviewDraft={{ ...reviewDraft, sourceMessageId }}
+        onReviewChange={onReviewChange} reviewRefusal="Choose another reviewer." />,
+    ));
+    show(reviewDraft.sourceMessageId);
+    const options = host.querySelector("button[aria-expanded]")!;
+    expect(options.getAttribute("aria-expanded")).toBe("false");
+    expect(host.textContent).toContain("Review only · No publishing · Different provider required · Backup");
+    expect(host.textContent).toContain("@review would use Alternative.");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Choose another reviewer.");
+    press("Review options");
+    expect(options.getAttribute("aria-expanded")).toBe("true");
+    const panel = document.getElementById(options.getAttribute("aria-controls")!)!;
+    expect(panel.textContent).toContain(`@review · Alternative (backup) · ${accountLabel}`);
+    const check = panel.querySelector("input")!;
+    expect(check.checked).toBe(true);
+    act(() => check.click());
+    expect(onReviewChange).toHaveBeenCalledWith({ ...reviewDraft, requireDifferentAi: false });
+    press("Review options");
+    expect(options.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector("input")).toBeNull();
+    expect(onReviewChange).toHaveBeenCalledOnce();
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="Change recipient"]')!;
+    select.value = "build";
+    act(() => { select.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(onDraft).toHaveBeenCalledWith("@build Review the saved edit.", undefined, reviewDraft);
+    press("Change AI");
+    expect(onManage).toHaveBeenCalledWith("review");
+    press("Review options");
+    show("another-source");
+    expect(host.querySelector("input")).toBeNull();
   });
 
   it("shows grouped checks side by side and only shows an arrow with a dependency", () => {

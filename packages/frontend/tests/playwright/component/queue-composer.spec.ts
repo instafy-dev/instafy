@@ -340,7 +340,9 @@ for (const width of [390, 1280]) for (const theme of ["light", "dark"]) {
 
 for (const width of [320, 390]) for (const theme of ["light", "dark"]) for (const fontSize of [24, 32]) {
   test(`composer preserves a readable draft with ${fontSize}px root text in ${theme} at ${width}px`, async ({ page }) => {
-    const draft = "Compare these screenshots and keep my unfinished draft.";
+    // Keep a single line at normal scale. A wrapped draft already gets its
+    // own row before larger controls make that layout mandatory.
+    const draft = "See images";
     const { errors } = await openFixture(page, { width, theme, count: 3, attachments: 4, draft });
     const input = editor(page);
     const originalInput = (await input.boundingBox())!;

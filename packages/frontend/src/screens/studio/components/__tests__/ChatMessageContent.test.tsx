@@ -231,6 +231,119 @@ describe("ChatMessageContent", () => {
     expect(openConversationTab).toHaveBeenNthCalledWith(2, "thread-local-123");
   });
 
+  it("folds only the verified repeat in my own bubble and reveals the complete reply on request", async () => {
+    const repeatedQuote = "> From honey\n> Check the name.\n> \n> Add a test for this case.";
+    const instruction = "@alpha Check this feedback before editing.";
+    const content = instruction + "\n" + repeatedQuote;
+    await act(async () => root.render(<MessageContent isOwnMessage content={content} repeatedQuote={repeatedQuote} />));
+    const toggle = container.querySelector<HTMLButtonElement>('[data-testid="chat-repeated-quote-toggle"]')!;
+    expect(container.textContent).toContain(instruction);
+    expect(toggle.textContent).toContain("From honey");
+    expect(toggle.textContent).toContain("Show quote");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const details = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    expect(details.hidden).toBe(true);
+    expect(container.querySelector('[data-testid="chat-message-quote-source-reference"]')).toBeNull();
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(details.hidden).toBe(false);
+    expect(Array.from(details.querySelectorAll("p"), (line) => line.textContent?.trim()))
+      .toEqual(["Check the name.", "", "Add a test for this case."]);
+    await act(async () => toggle.click());
+    expect(details.hidden).toBe(true);
+    expect(container.textContent).toContain(instruction);
+  });
+
+  it("keeps ordinary, edited and other senders’ quotes visible even if their bylines match", async () => {
+    const quote = "> From honey\n> First line.\n> Second line.\n> Third line.";
+    for (const props of [
+      { isOwnMessage: true, content: quote },
+      { isOwnMessage: true, content: quote + "\n> Keep this edit.", repeatedQuote: quote },
+      { isOwnMessage: true, content: quote + "\nMy instruction.", repeatedQuote: quote },
+      { content: quote, repeatedQuote: quote },
+    ]) {
+      await act(async () => root.render(<MessageContent {...props} />));
+      expect(container.querySelector("blockquote button")).toBeNull();
+      expect(container.textContent).toContain("Third line.");
+    }
+  });
+
+  it("shows a two-line teaser for a long selected passage, independently from the original source action", async () => {
+    resolveConversationByController.mockReturnValue({ localId: "local" });
+    const selectedText = "Check the project name.\nThe setup still mentions the old name.\nRun setup again.";
+    const content = "> Check the project name.\n> The setup still mentions the old name.\n> Run setup again.\n\nFix just the example.";
+    const metadata = { prompt_metadata: { replyContext: {
+      kind: "message_selection", conversationId: "source-chat", messageId: "source-reply", selectedText,
+    } } };
+    await act(async () => root.render(<MessageContent content={content} isOwnMessage metadata={metadata} />));
+    const toggle = container.querySelector<HTMLButtonElement>('[data-testid="chat-selected-quote-toggle"]')!;
+    const source = container.querySelector<HTMLButtonElement>('[data-testid="chat-message-quote-source-reference"]')!;
+    expect(container.textContent).toContain("Fix just the example.");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.querySelector(".line-clamp-2")?.textContent).toContain("Check the project name.");
+    expect(toggle.contains(source)).toBe(false);
+    await act(async () => source.click());
+    expect(openConversationTab).toHaveBeenCalledWith("local");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(Array.from(container.querySelectorAll("blockquote p"), (line) => line.textContent).join("\n")).toBe(selectedText);
+    expect(container.textContent).toContain("Fix just the example.");
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => root.render(<MessageContent content={content.replace("Run setup", "Never run setup")} isOwnMessage metadata={metadata} />));
+    expect(container.querySelector('[data-testid="chat-selected-quote-toggle"]')).toBeNull();
+    expect(container.textContent).toContain("Never run setup again.");
+  });
+
+  it("leaves a short selection open and its file links available", async () => {
+    const selectedText = "Check `README.md`";
+    const metadata = { replyContext: { kind: "message_selection", selectedText } };
+    await act(async () => root.render(<MessageContent content={"> " + selectedText} isOwnMessage metadata={metadata} />));
+    expect(container.querySelector('[data-testid="chat-selected-quote-toggle"]')).toBeNull();
+    expect(container.querySelector('[data-testid="chat-message-file-reference-inline"]')?.textContent).toContain("README.md");
+  });
+
+  it("wraps a long chat title without truncating it or dropping its punctuation or navigation", async () => {
+    const title = "Project rename and migration checklist for the release candidate on Friday";
+    resolveConversationByController.mockReturnValue({ localId: "local" });
+    await act(async () => root.render(<MessageContent content={"Check [[conversation:chat-id|" + title + "]]!"} isOwnMessage />));
+    const ref = container.querySelector<HTMLElement>('[data-testid="chat-message-inline-reference"]')!;
+    expect(ref.textContent).toBe(title);
+    expect(ref.getAttribute("role")).toBe("link");
+    expect(ref.getAttribute("aria-label")).toBe("Open referenced conversation: " + title);
+    expect(ref.querySelector(".truncate")).toBeNull();
+    expect(ref.closest('[data-testid="chat-message-chip-glue"]')?.textContent).toBe(title + "!");
+    await act(async () => ref.click());
+    expect(openConversationTab).toHaveBeenCalledWith("local");
+  });
+
+  it("groups a bare list with a narrow-pane disclosure but never folds intervening instructions", async () => {
+    const first = "[[conversation:a|First]]";
+    const second = "[[thread:b|Second]]";
+    const group = first + " · " + second + ", [[conversation:c|Third]]";
+    await act(async () => root.render(<MessageContent content={"Check these.\n" + group + "\nThen reply."} isOwnMessage />));
+    const rail = container.querySelector('[data-testid="team-flow-inline-status"]')!;
+    const toggle = rail.querySelector<HTMLButtonElement>("button")!;
+    expect(toggle.textContent).toBe("+2");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(rail.getAttribute("data-open")).toBe("false");
+    expect(container.textContent).toContain("Check these.");
+    expect(container.textContent).toContain("Then reply.");
+    await act(async () => toggle.click());
+    expect(rail.getAttribute("data-open")).toBe("true");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(Array.from(rail.querySelectorAll('[data-testid="chat-message-inline-reference"]'), (el) => el.textContent))
+      .toEqual(["First", "Second", "Third"]);
+    await act(async () => toggle.click());
+    expect(rail.getAttribute("data-open")).toBe("false");
+    for (const content of [first + " and " + second, first + " → " + second, "Compare: " + group, group + "?"]) {
+      await act(async () => root.render(<MessageContent content={content} isOwnMessage />));
+      expect(container.querySelector('[data-testid="team-flow-inline-status"]')).toBeNull();
+      expect(container.textContent).toBe(content.replace(/\[\[(?:conversation|thread):.\|([^\]]+)\]\]/g, "$1"));
+    }
+  });
+
   it("renders markdown-style quotes as compact quote blocks", async () => {
     await act(async () => {
       root.render(

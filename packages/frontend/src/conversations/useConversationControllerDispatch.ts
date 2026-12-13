@@ -8,6 +8,7 @@ import { runtimeEntryIsReady } from "../runtime/utils/runtimeEntry";
 import { getDefaultRuntimeMetadata } from "../runtime/utils/webdevRuntime";
 import { ControllerApiError } from "../services/runtimeController/core";
 import { generateUUID, isUUID } from "../utils/uuid";
+import { readPromptAgentReview } from "./agentReview";
 import { mapControllerMessageToChat } from "./conversationMessageUtils";
 import { createConversationTaskQueue } from "./conversationTaskQueue";
 import { createConversationRoutingMetadataPatch } from "./conversationRoutingMetadata";
@@ -479,7 +480,12 @@ export function useConversationControllerDispatch({
           return { ok: false, errorMessage: "This agent has changed. Choose a recipient again before sending." };
         }
         if (error instanceof ControllerApiError && error.code === "agent_review_unavailable") {
-          return { ok: false, errorMessage: "Couldn’t confirm a different AI. Change reviewer or turn off “Require a different AI”." };
+          return {
+            ok: false,
+            errorMessage: readPromptAgentReview(metadata)?.requireDifferentAi
+              ? "Couldn’t confirm a different provider. Change reviewer or turn off the check in Review options."
+              : "Choose one agent for this request, then try again.",
+          };
         }
         const turnEngineRefusal = readTurnEngineSendRefusal(error);
         if (metadata?.agentReview && !turnEngineRefusal) {

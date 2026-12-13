@@ -2,7 +2,7 @@
   /* Enlarged text plus a short keyboard viewport can exceed the whole screen.
      Keep the form's top reachable; normal composers do not gain a scrollbar.
      Menus and saved-message popovers remain in their existing portals. */
-  max-block-size: calc(min(100dvh, var(--chat-composer-viewport-height, 100dvh)) - var(--instafy-safe-area-inset-top, 0px) - 0.5rem);
+  max-block-size: min(var(--chat-composer-pane-height, 100dvh), calc(min(100dvh, var(--chat-composer-viewport-height, 100dvh)) - var(--instafy-safe-area-inset-top, 0px) - 0.5rem));
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scroll-padding-block: 0.5rem;
@@ -33,6 +33,27 @@
 
 .chat-composer-attachment-list[data-expanded="true"] {
   max-height: clamp(4rem, calc(var(--chat-composer-viewport-height, 100dvh) / 4), 6rem);
+}
+
+/* Keep the compact single line. Once text wraps, give the draft the full
+   width and keep its controls on the line below, as in expanded drafts. */
+@container chat-composer (17rem < width <= 26rem) {
+  .chat-composer-text-row--inline[data-multiline] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .chat-composer-text-row--inline[data-multiline] > .chat-composer-editor {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    padding-inline: 0.4375rem;
+  }
+
+  .chat-composer-text-row--inline[data-multiline] > .chat-composer-trailing-controls {
+    justify-self: end;
+    max-inline-size: 100%;
+    flex-wrap: wrap;
+  }
 }
 
 /* Larger text also enlarges rem-sized controls. Give writing the full line

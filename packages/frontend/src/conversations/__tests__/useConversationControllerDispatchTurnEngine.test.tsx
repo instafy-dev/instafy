@@ -156,6 +156,20 @@ describe("a send refused because a turn it would start runs on a turn engine", (
     expect((await send(TO_AGENT)).errorMessage).toBe("Claude Code couldn't take this message.");
   });
 
+  it("only suggests turning off the provider check when the draft requires it", async () => {
+    sendMessageMock.mockRejectedValue(refusal(400, "agent_review_unavailable", "private error"));
+    const review = { mode: "review", sourceMessageId: CONTROLLER_CONVERSATION_ID };
+    for (const mode of ["review", "feedback"]) {
+      expect((await send({ ...TO_AGENT, agentReview: { ...review, mode } })).errorMessage).toBe(
+        "Choose one agent for this request, then try again.",
+      );
+    }
+    expect((await send({ ...TO_AGENT, agentReview: { ...review, requireDifferentAi: true } })).errorMessage).toBe(
+      "Couldn’t confirm a different provider. Change reviewer or turn off the check in Review options.",
+    );
+    expect(appendedRows()).toHaveLength(0);
+  });
+
   it("adds no row when the caller reports what became of the send", async () => {
     sendMessageMock.mockRejectedValue(refusal(403, "claude_code_turn_not_allowed", "not allowed"));
     const result = await send(TO_AGENT, { callerReportsErrors: true });

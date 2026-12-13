@@ -39,6 +39,14 @@ describe("MobileStudioNavigationHeader", () => {
     expect(target).toBeDefined(); await act(async () => target!.click());
   }
 
+  it("names the space once when the team has the same name", async () => {
+    props.teamName = props.spaceName;
+    await render();
+    expect(query("mobile-header-team")).toBeNull();
+    expect(query("mobile-header-space")?.parentElement?.textContent).toBe("Alpha space");
+    expect(query("mobile-header-space")?.parentElement?.title).toBe("Alpha space");
+  });
+
   it("switches open chats across spaces and keeps the current chat selected without reopening it", async () => {
     props.teamName = "Personal";
     props.conversationSwitcher = {

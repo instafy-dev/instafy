@@ -186,6 +186,33 @@ describe("ConversationMessageRows", () => {
     });
   }
 
+  it("folds a linked duplicate only for the sender and leaves the instructions visible", async () => {
+    const reply = createMessage({
+      id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", content: "Update the example.", timestamp: 1000,
+      metadata: { agent: { id: "h", handle: "honey" } },
+    });
+    const request = createMessage({
+      id: "request", role: "user", authorId: "user-1", timestamp: 2000,
+      content: "@alpha Check this.\n> From honey\n> Update the example.",
+      metadata: { agentReview: { sourceMessageId: reply.id, mode: "feedback" } },
+    });
+    const bubble = () => container.querySelector('[data-testid="chat-bubble-user"]')!;
+    const toggle = () => bubble().querySelector<HTMLButtonElement>('[data-testid="chat-repeated-quote-toggle"]');
+    await renderSpeakerBoundaryMessages([reply, request]);
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
+    expect(bubble().textContent).toContain("Check this.");
+    expect(bubble().textContent).not.toContain(reply.content);
+    await act(async () => toggle()!.click());
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+    expect(bubble().textContent).toContain(reply.content);
+    await renderSpeakerBoundaryMessages([reply, request], request.id);
+    expect(toggle()).toBeNull();
+    expect(bubble().textContent).toContain(reply.content);
+    await renderSpeakerBoundaryMessages([reply, { ...request, authorId: "another" }]);
+    expect(toggle()).toBeNull();
+    expect(bubble().textContent).toContain(reply.content);
+  });
+
   it("omits repeated solo reply headings while preserving speaker semantics and message actions", async () => {
     const message = createMessage({ content: "The route is ready.", timestamp: Date.UTC(2026, 10, 2, 10), metadata: { agent: { handle: "octo" } } });
     await renderSpeakerBoundaryMessages([message], undefined, undefined, "solo");
