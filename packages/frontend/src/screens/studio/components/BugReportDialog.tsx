@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -65,6 +66,23 @@ interface BugReportSubmissionAttempt {
   payload: BugReportSubmissionPayload;
 }
 
+interface AutomationDraft {
+  userId: string;
+  projectId: string | null;
+  signal: AbortSignal;
+  steps: string;
+}
+
+function automationStepsError(steps: string): string | null {
+  if (/(?![\t\n])[\p{Cc}\p{Bidi_Control}\p{Cs}]/u.test(steps)) {
+    return "Remove hidden control or direction characters from the steps.";
+  }
+  if (new TextEncoder().encode(steps.trim()).byteLength > 2048) {
+    return "Shorten the steps to 2,048 UTF-8 bytes or less.";
+  }
+  return null;
+}
+
 function trimOptional(value: string): string | null {
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
@@ -119,6 +137,7 @@ export function BugReportDialog({
   const [screenshots, setScreenshots] = useState<BugReportScreenshotDraft[]>([]);
   const [selectedScreenshotId, setSelectedScreenshotId] = useState<string | null>(null);
   const [includeDiagnostics, setIncludeDiagnostics] = useState(false);
+  const [automationDraft, setAutomationDraft] = useState<AutomationDraft | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const { showStatus } = useStatus();
 
@@ -152,6 +171,29 @@ export function BugReportDialog({
       });
     };
   }, [screenshots]);
+
+  // Invalidate a previous lookup and any in-flight diagnostic capture before
+  // a new space or account can use the form, even when switching back quickly.
+  useLayoutEffect(() => {
+    setAutomationDraft(null);
+    if (!isOpen || !currentUserId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void controllerClient.bugReports.automationAvailable(currentUserId, activeProjectId, signal)
+      .then((available) => {
+        if (available === true && !signal.aborted) {
+          setAutomationDraft({ userId: currentUserId, projectId: activeProjectId, signal, steps: "" });
+        }
+      });
+    return () => controller.abort();
+  }, [activeProjectId, currentUserId, isOpen]);
+
+  const automation = isOpen && automationDraft?.userId === currentUserId &&
+    automationDraft.projectId === activeProjectId && isUserSessionCurrent(currentUserId)
+    ? automationDraft
+    : null;
+  const automationReproduction = trimOptional(automation?.steps ?? "");
+  const stepsError = automation ? automationStepsError(automation.steps) : null;
 
   const attachFiles = useCallback(
     async (files: File[]) => {
@@ -267,11 +309,14 @@ export function BugReportDialog({
       );
       return;
     }
-    if (submissionInFlightRef.current) {
+    if (stepsError || submissionInFlightRef.current) {
       return;
     }
     const submissionUserId = currentUserId;
-    if (!isUserSessionCurrent(submissionUserId)) return;
+    const signal = automationReproduction ? automation?.signal : undefined;
+    const isCurrentSubmission = () => mountedRef.current &&
+      isUserSessionCurrent(submissionUserId) && !signal?.aborted;
+    if (!isCurrentSubmission()) return;
 
     const reportScreenshots = screenshots.map((screenshot) => ({
       fileName: screenshot.fileName,
@@ -295,6 +340,7 @@ export function BugReportDialog({
     const basePayload = {
       message: buildBugReportSummary(normalizedDescription),
       details: normalizedDescription,
+      ...(automationReproduction ? { automationReproduction } : {}),
       projectId: activeProjectId,
       conversationId: activeConversationId,
       runtimeId: activeRuntimeId,
@@ -310,6 +356,7 @@ export function BugReportDialog({
     const submissionKey = JSON.stringify({
       message: basePayload.message,
       details: basePayload.details,
+      automationReproduction,
       projectId: basePayload.projectId,
       conversationId: basePayload.conversationId,
       runtimeId: basePayload.runtimeId,
@@ -326,7 +373,7 @@ export function BugReportDialog({
         const releaseMetadata = includeDiagnostics
           ? await collectAppReleaseMetadata().catch(() => null)
           : null;
-        if (!mountedRef.current || !isUserSessionCurrent(submissionUserId)) return;
+        if (!isCurrentSubmission()) return;
         const payload: BugReportSubmissionPayload = {
           ...basePayload,
           metadata: includeDiagnostics
@@ -344,8 +391,8 @@ export function BugReportDialog({
       const result = await submitControllerBugReport({
         ...attempt.payload,
         clientRequestId: attempt.requestId,
-      });
-      if (!mountedRef.current || !isUserSessionCurrent(submissionUserId)) return;
+      }, signal);
+      if (!isCurrentSubmission()) return;
       const reportId = result?.id;
       if (!reportId || !UUID_PATTERN.test(reportId)) {
         throw new Error("Couldn’t confirm the report was sent. Try again.");
@@ -365,7 +412,7 @@ export function BugReportDialog({
       });
       onOpenChange(false);
     } catch (error) {
-      if (!mountedRef.current || !isUserSessionCurrent(submissionUserId)) return;
+      if (!isCurrentSubmission()) return;
       const nextMessage = error instanceof Error ? error.message : "Unable to submit issue report.";
       showStatus(nextMessage, "error", 4500);
     } finally {
@@ -378,6 +425,8 @@ export function BugReportDialog({
     activeProjectId,
     activeRuntimeId,
     appLogs,
+    automation,
+    automationReproduction,
     controllerProjectMissing,
     description,
     includeDiagnostics,
@@ -387,6 +436,7 @@ export function BugReportDialog({
     onOpenReport,
     screenshots,
     showStatus,
+    stepsError,
   ]);
 
   return (
@@ -491,12 +541,52 @@ export function BugReportDialog({
                 ))}
               </div>
             ) : null}
+            {automation ? (
+              <div className="space-y-2 py-2">
+                <Text
+                  as="label"
+                  variant="caption"
+                  className="block font-medium"
+                  htmlFor="bug-report-automation-reproduction"
+                >
+                  Steps for private AI automation (optional)
+                </Text>
+                <Text id="bug-report-automation-help" variant="caption">
+                  Help the AI reproduce this issue. Only the steps you enter here go to the
+                  private AI automation. Leave out emails, passwords and other private information.
+                </Text>
+                <Textarea
+                  id="bug-report-automation-reproduction"
+                  data-testid="bug-report-automation-reproduction"
+                  aria-describedby={stepsError
+                    ? "bug-report-automation-help bug-report-automation-error"
+                    : "bug-report-automation-help"}
+                  aria-invalid={Boolean(stepsError)}
+                  autoComplete="off"
+                  disabled={submitting}
+                  value={automation.steps}
+                  onChange={(event) => setAutomationDraft({ ...automation, steps: event.target.value })}
+                  radius="2xl"
+                  rows={3}
+                />
+                {stepsError ? (
+                  <Text id="bug-report-automation-error" role="alert" variant="caption" tone="danger">
+                    {stepsError}
+                  </Text>
+                ) : null}
+              </div>
+            ) : null}
             <Card tone="muted" radius="2xl" shadow="none" padding="sm" className="space-y-3">
               <div>
                 <Text variant="bodyStrong">What will be sent</Text>
                 <Text variant="caption" tone="secondary" className="mt-1 block">
                   Your description, the current space and conversation context, and only the screenshots shown above. Your signed-in identity and email are attached for ownership and support contact.
                 </Text>
+                {automationReproduction && !stepsError ? (
+                  <Text variant="caption" className="mt-1 block">
+                    Your reproduction steps will go to the private AI automation.
+                  </Text>
+                ) : null}
               </div>
               <div className="grid grid-cols-1 gap-1 sm:grid-cols-3">
                 <Text variant="caption" tone="secondary">Space context: {activeProjectId ? "Included" : "None"}</Text>
@@ -544,7 +634,7 @@ export function BugReportDialog({
               variant="primary"
               size="sm"
               radius="full"
-              isDisabled={submitting}
+              isDisabled={submitting || Boolean(stepsError)}
               data-testid="bug-report-submit"
             >
               {submitting ? "Sending…" : "Send report"}

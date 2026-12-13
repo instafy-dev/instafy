@@ -10,6 +10,7 @@ import { fetchWithControllerAuth } from "./controller-fetch.js";
 import { resolveRuntimeControllerCredential } from "./runtime-controller-binding.js";
 
 const MAX_SUMMARY_CHARS = 500;
+const MAX_STEPS_BYTES = 2048;
 const MAX_DETAILS_BYTES = 20_000;
 const MAX_METADATA_BYTES = 64 * 1024;
 const MAX_LOGS_BYTES = 1024 * 1024;
@@ -394,27 +395,24 @@ function printJson(value: unknown) {
 
 // An event belongs to the job that received it. Never use customer auth, a
 // saved profile or caller-selected connection options for this request.
-export async function claimSupportEvent(rawEventId: string) {
+async function requestSupportEvent(rawEventId: string, operation: "claim" | "reproduction") {
   const eventId = requiredCursorUuid(rawEventId, "event-id").toLowerCase();
   const credential = resolveRuntimeControllerCredential();
   if (credential?.kind !== "job") {
-    throw new Error("Claiming a support event requires an active job.");
+    throw new Error("Support events require an active job.");
   }
   const { response } = await fetchWithControllerAuth({
-    url: new URL(`/support/automation-events/${eventId}/claim`, credential.controllerUrl).href,
+    url: new URL(`/support/automation-events/${eventId}/${operation}`, credential.controllerUrl).href,
     accessToken: credential.token,
     tokenSource: "env",
-    init: {
-      method: "POST",
-      headers: { accept: "application/json", "content-type": "application/json" },
-      body: "{}",
-      redirect: "error",
-    },
+    init: operation === "claim"
+      ? { method: "POST", headers: { accept: "application/json", "content-type": "application/json" }, body: "{}", redirect: "error" }
+      : { method: "GET", headers: { accept: "application/json" }, redirect: "error", cache: "no-store" },
   });
 
-  // The controller returns only a small receipt. Never print its raw body,
-  // including error responses, or treat a different event as confirmation.
-  const invalid = new Error("Unconfirmed support event claim.");
+  // Allow for JSON escaping of quotes, newlines and tabs in 2 KiB of steps.
+  const maxBytes = operation === "claim" ? 4096 : 2 * MAX_STEPS_BYTES + 512;
+  const invalid = new Error("Invalid support event response.");
   if (response.status !== 200 || !response.body ||
       response.headers.get("content-type")?.split(";")[0].trim() !== "application/json") {
     await response.body?.cancel();
@@ -427,21 +425,38 @@ export async function claimSupportEvent(rawEventId: string) {
     const { done, value } = await reader.read();
     if (done) break;
     bytes += value.byteLength;
-    if (bytes > 4096) {
+    if (bytes > maxBytes) {
       await reader.cancel();
       throw invalid;
     }
     chunks.push(value);
   }
-  const receipt: JsonRecord = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  const { kind, activityAt, action } = receipt;
-  if (receipt.eventId !== eventId || receipt.claimed !== true ||
+  const payload: JsonRecord = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+  const { kind, activityAt, action } = payload;
+  if (payload.eventId !== eventId ||
       (kind !== "submitted" && kind !== "follow_up" && kind !== "reopened") ||
       typeof activityAt !== "string" || !isRfc3339(activityAt) ||
       (action !== "investigate" && action !== "reconcile")) {
     throw invalid;
   }
-  return { eventId, kind, activityAt, action, claimed: true } as const;
+  return { event: { eventId, kind, activityAt, action } as const, payload };
+}
+
+export async function claimSupportEvent(rawEventId: string) {
+  const { event, payload } = await requestSupportEvent(rawEventId, "claim");
+  if (payload.claimed !== true) throw new Error("Unconfirmed support event claim.");
+  return { ...event, claimed: true } as const;
+}
+
+export async function readSupportReproduction(rawEventId: string) {
+  const { event, payload } = await requestSupportEvent(rawEventId, "reproduction");
+  const { untrustedSteps } = payload;
+  if (typeof untrustedSteps !== "string" || !untrustedSteps.trim() ||
+      Buffer.byteLength(untrustedSteps, "utf8") > MAX_STEPS_BYTES ||
+      /(?![\t\n])[\p{Cc}\p{Cs}\p{Bidi_Control}]/u.test(untrustedSteps)) {
+    throw new Error("Invalid support reproduction steps.");
+  }
+  return { ...event, untrustedSteps };
 }
 
 export async function supportReport(options: SupportReportOptions): Promise<void> {

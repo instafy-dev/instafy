@@ -287,6 +287,14 @@ async fn support_submission_replay_enqueues_once() -> anyhow::Result<()> {
             &[&case.route_id, &report_id],
         )
         .await?;
+        let shared: i64 = sql_one(
+            &case.pool,
+            "select count(*) from support_automation_reproductions p
+              join support_automation_events e on e.id=p.submission_id where e.report_id=$1",
+            &[&report_id],
+        )
+        .await?;
+        assert_eq!(shared, 0);
         assert_eq!(count, 1);
         assert_eq!(case.event_count().await?, 1);
         Ok(())
@@ -637,6 +645,114 @@ async fn support_route_refuses_manual_runs_sharing_and_new_participants() -> any
     }).await
 }
 
+const SHARED_STEPS: &str = "Open the draft.\nDismiss it, then repeat.";
+
+#[tokio::test]
+async fn reproduction_sharing_requires_the_exact_enrollment_and_consent() -> anyhow::Result<()> {
+    with_fixture("support-reproduction", async |case| {
+        let path = format!(
+            "/support/automation-availability?expectedUserId={}",
+            case.reporter_id
+        );
+        for (query, expected) in [
+            (path.clone(), true),
+            (format!("{path}&projectId={}", case.project_id), false),
+        ] {
+            let (status, body) = automation_json_request(
+                &case.app,
+                "GET",
+                &query,
+                &case.reporter_token,
+                Value::Null,
+            )
+            .await?;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, json!({"available": expected}));
+        }
+        let wrong =
+            automation_json_request(&case.app, "GET", &path, &case.owner_token, Value::Null)
+                .await?;
+        assert_eq!(wrong.0, StatusCode::CONFLICT);
+        let id = Uuid::new_v4();
+        let submit = async |steps: &str| {
+            automation_json_request(
+                &case.app,
+                "POST",
+                "/support/reports",
+                &case.reporter_token,
+                json!({
+                    "expectedUserId": case.reporter_id,
+                    "clientRequestId": id,
+                    "message": "Private notes",
+                    "automationReproduction": steps,
+                }),
+            )
+            .await
+        };
+        let enabled = async |value: bool| {
+            sql(
+                &case.pool,
+                "update support_automation_routes set enabled=$2 where id=$1",
+                &[&case.route_id, &value],
+            )
+            .await
+        };
+        enabled(false).await?;
+        assert_eq!(submit(SHARED_STEPS).await?.0, StatusCode::CONFLICT);
+        assert_eq!(case.event_count().await?, 0);
+        enabled(true).await?;
+        case.set_status("paused").await?;
+        let original = submit(SHARED_STEPS).await?;
+        assert_eq!(original.0, StatusCode::CREATED);
+        let retry = submit(SHARED_STEPS).await?;
+        assert_eq!(retry.0, StatusCode::OK);
+        assert_eq!(retry.1, original.1);
+        assert_eq!(submit("Changed").await?.0, StatusCode::CONFLICT);
+        assert_eq!(case.event_count().await?, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn reproduction_text_validation_precedes_storage() -> anyhow::Result<()> {
+    // Keep each reporter below the normal five-attempt submission limit.
+    for (name, invalid) in [
+        ("support-controls", ["\u{202e}unsafe", "one\rtwo", "   "]),
+        (
+            "support-sensitive",
+            [
+                "token=example",
+                "contact@example.invalid",
+                &"é".repeat(1025),
+            ],
+        ),
+    ] {
+        with_fixture(name, async |case| {
+            for steps in invalid {
+                let (status, _) = automation_json_request(
+                    &case.app,
+                    "POST",
+                    "/support/reports",
+                    &case.reporter_token,
+                    json!({
+                        "expectedUserId": case.reporter_id,
+                        "clientRequestId": Uuid::new_v4(),
+                        "message": "Private notes",
+                        "automationReproduction": steps,
+                    }),
+                )
+                .await?;
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+            }
+            assert_eq!(case.event_count().await?, 0);
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
 // Exercise the scoped job API against the real dispatch row, without a worker.
 #[tokio::test]
 async fn only_the_current_leased_support_job_can_claim_an_event_once() -> anyhow::Result<()> {
@@ -654,7 +770,23 @@ async fn built_cli_replays_the_same_support_claim() -> anyhow::Result<()> {
 async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
     with_fixture("support-job-claim", async |case| {
         case.prepare_dispatch().await?;
-        let report = case.report().await?;
+        let (created, response) = automation_json_request(
+            &case.app,
+            "POST",
+            "/support/reports",
+            &case.reporter_token,
+            json!({
+                "expectedUserId": case.reporter_id,
+                "clientRequestId": Uuid::new_v4(),
+                "message": "PRIVATE-SUPPORT-SUMMARY",
+                "details": "PRIVATE-SUPPORT-DETAILS",
+                "automationReproduction": SHARED_STEPS,
+                "logs": [{"message": "PRIVATE-LOG"}],
+            }),
+        )
+        .await?;
+        assert_eq!(created, StatusCode::CREATED);
+        let report: Uuid = serde_json::from_value(response["id"].clone())?;
         case.tick().await?;
         let dispatch = async |kind: &str| {
             case.pool
@@ -760,6 +892,16 @@ async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
             )
             .await
         };
+        let read = async |id: Uuid, bearer: &str| {
+            automation_json_request(
+                &case.app,
+                "GET",
+                &format!("/support/automation-events/{id}/reproduction"),
+                bearer,
+                Value::Null,
+            )
+            .await
+        };
         for denied in [
             &case.owner_token,
             &case.operator_token,
@@ -768,6 +910,10 @@ async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
             &wrong,
             &legacy,
         ] {
+            assert!(matches!(
+                read(event, denied).await?.0.as_u16(),
+                401 | 403 | 404
+            ));
             let (status, _) = claim(event, denied).await?;
             assert!(matches!(status.as_u16(), 401 | 403 | 404), "{status}");
         }
@@ -780,6 +926,7 @@ async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
                 &[&report],
             ).await
         };
+        assert_eq!(read(event, &token).await?.0, StatusCode::CONFLICT);
         assert!(assignment().await?["assignee"].is_null());
         let (first, second) = tokio::try_join!(claim(event, &token), claim(event, &token))?;
         let receipt = |row: &tokio_postgres::Row, kind: &str, action: &str, body: &Value| {
@@ -810,6 +957,39 @@ async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
         assert_eq!(claim(event, &token).await?, first);
         assert_eq!(assignment().await?, assigned);
 
+        let expected = json!({
+            "eventId":event,
+            "kind":"submitted",
+            "activityAt":first.1["activityAt"],
+            "action":"investigate",
+            "untrustedSteps":SHARED_STEPS,
+        });
+        assert_eq!(
+            read(event, &token).await?,
+            (StatusCode::OK, expected.clone())
+        );
+        assert!(matches!(
+            read(event, &wrong).await?.0.as_u16(),
+            401 | 403 | 404
+        ));
+        assert_eq!(assignment().await?, assigned);
+
+        // A new participant after the claim must also block reading the steps.
+        sql(
+            &case.pool,
+            "insert into conversation_participants (conversation_id, user_id, role, added_by)
+             values ($1,$2,'member',$3)",
+            &[&case.conversation_id, &case.operator_id, &case.owner_id],
+        )
+        .await?;
+        assert_eq!(read(event, &token).await?.0, StatusCode::FORBIDDEN);
+        sql(
+            &case.pool,
+            "delete from conversation_participants where conversation_id=$1 and user_id=$2",
+            &[&case.conversation_id, &case.operator_id],
+        )
+        .await?;
+
         if let Some(cli) = cli {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
             let url = format!("http://{}", listener.local_addr()?);
@@ -817,29 +997,33 @@ async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
             let server = tokio::spawn(async move { axum::serve(listener, app).await });
             let credential = token.clone();
             let conversation = case.conversation_id;
-            let output = tokio::task::spawn_blocking(move || {
-                std::process::Command::new("node")
-                    .env_clear()
-                    .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-                    .env("RUNTIME_ID", runtime.to_string())
-                    .env("INSTAFY_CONVERSATION_ID", conversation.to_string())
-                    .env("CONTROLLER_BASE_URL", url)
-                    .env("CONTROLLER_ACCESS_TOKEN", credential)
-                    .args([
-                        cli.as_str(),
-                        "automations",
-                        "claim-support-event",
-                        &event.to_string(),
-                        "--json",
-                    ])
-                    .output()
+            let outputs = tokio::task::spawn_blocking(move || {
+                ["claim-support-event", "read-support-reproduction"].map(|command| {
+                    std::process::Command::new("node")
+                        .env_clear()
+                        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                        .env("RUNTIME_ID", runtime.to_string())
+                        .env("INSTAFY_CONVERSATION_ID", conversation.to_string())
+                        .env("CONTROLLER_BASE_URL", &url)
+                        .env("CONTROLLER_ACCESS_TOKEN", &credential)
+                        .args([
+                            cli.as_str(),
+                            "automations",
+                            command,
+                            &event.to_string(),
+                            "--json",
+                        ])
+                        .output()
+                })
             })
             .await?;
             server.abort();
-            let output = output?;
-            assert!(output.status.success());
-            assert!(output.stderr.is_empty());
-            assert_eq!(serde_json::from_slice::<Value>(&output.stdout)?, first.1);
+            for (output, body) in outputs.into_iter().zip([first.1, expected]) {
+                let output = output?;
+                assert!(output.status.success());
+                assert!(output.stderr.is_empty());
+                assert_eq!(serde_json::from_slice::<Value>(&output.stdout)?, body);
+            }
             assert_eq!(assignment().await?, assigned);
         }
 
@@ -869,6 +1053,7 @@ async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
             case.follow_up(report, Uuid::new_v4()).await?.0,
             StatusCode::CREATED
         );
+        assert_eq!(read(event, &token).await?.0, StatusCode::CONFLICT);
         assert_eq!(claim(event, &token).await?.0, StatusCode::CONFLICT);
         sql(
             &case.pool,
@@ -907,6 +1092,30 @@ async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
         let (status, body) = claim(next.get("id"), &next_token).await?;
         assert_eq!(status, StatusCode::OK);
         receipt(&next, "follow_up", "reconcile", &body);
+        let (status, follow_up) = read(next.get("id"), &next_token).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            follow_up,
+            json!({
+                "eventId": next.get::<_, Uuid>("id"),
+                "kind": "follow_up",
+                "activityAt": body["activityAt"],
+                "action": "reconcile",
+                "untrustedSteps": SHARED_STEPS,
+            })
+        );
+        // A claim without any shared text must never fall back to the
+        // customer's private report, even when the owner and lease match.
+        sql(
+            &case.pool,
+            "delete from support_automation_reproductions where submission_id=$1",
+            &[&event],
+        )
+        .await?;
+        assert_eq!(
+            read(next.get("id"), &next_token).await?.0,
+            StatusCode::NOT_FOUND
+        );
         let reconciled = assignment().await?;
         assert_eq!(reconciled["labels"], assigned["labels"]);
         assert_eq!(reconciled["issue"], issue);

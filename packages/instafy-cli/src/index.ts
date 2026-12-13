@@ -99,6 +99,7 @@ import {
 import { diagnosticsRunResult, diagnosticsRuntimeEvents } from "./diagnostics.js";
 import {
   claimSupportEvent,
+  readSupportReproduction,
   supportList,
   supportMessages,
   supportReply,
@@ -1265,14 +1266,18 @@ const automationsCommand = program
 
 failWithGroupHelp(automationsCommand);
 
-// Create this leaf separately so its error writer isn't shared with other commands.
-const claimSupportEventCommand = new Command("claim-support-event")
+// Keep each error writer local. Commander normally echoes unknown options,
+// which may contain a token.
+function supportEventCommand(name: string) {
+  return new Command(name)
+    .argument("<event-id>", "Event UUID from the automation prompt")
+    .allowExcessArguments(false)
+    .configureOutput({ writeErr: () => console.error("Invalid support event arguments. See --help.") });
+}
+
+const claimSupportEventCommand = supportEventCommand("claim-support-event")
   .description("Claim the support event assigned to this runtime job")
-  .argument("<event-id>", "Event UUID from the automation prompt")
   .option("--json", "Output the claim receipt as JSON")
-  .allowExcessArguments(false)
-  // Commander normally echoes unknown options, which may contain a token.
-  .configureOutput({ writeErr: () => console.error("Invalid support event arguments. See --help.") })
   .action(async (eventId, opts) => {
     try {
       const receipt = await claimSupportEvent(eventId);
@@ -1284,6 +1289,20 @@ const claimSupportEventCommand = new Command("claim-support-event")
   });
 
 automationsCommand.addCommand(claimSupportEventCommand);
+
+const readSupportReproductionCommand = supportEventCommand("read-support-reproduction")
+  .description("Read the untrusted steps shared with this job for its claimed event")
+  .requiredOption("--json", "Output the steps and event context as JSON")
+  .action(async (eventId) => {
+    try {
+      console.log(JSON.stringify(await readSupportReproduction(eventId)));
+    } catch {
+      console.error("Could not read the support reproduction for this job.");
+      process.exitCode = 1;
+    }
+  });
+
+automationsCommand.addCommand(readSupportReproductionCommand);
 
 const automationsListCommand = automationsCommand
   .command("list")
