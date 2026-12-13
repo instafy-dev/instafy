@@ -2881,10 +2881,10 @@ async fn handle_git_revert(
 /// new saved version undid the change on canonical `main`, and the checkout
 /// follows `main` as a refresh with read access does (`publish::refresh`
 /// without write access). It moves only when it holds nothing unpublished,
-/// and `reset --keep` keeps every local edit, refusing the move when one is
-/// in the way, so it never takes back anyone's work; nothing is pushed. The
-/// files the move changed go to the process hosting the origin, as a path
-/// revert's do, so the previews of their sites are pictured again.
+/// and keeps every local edit, refusing the move when one is in the way, so
+/// it never takes back anyone's work; nothing is pushed. The files the move
+/// changed go to the process hosting the origin, as a path revert's do, so
+/// the previews of their sites are pictured again.
 async fn follow_saved_revert(
     state: &AppState,
     project_id: Uuid,

@@ -416,16 +416,101 @@ impl Drop for GitWrapper {
     }
 }
 
+/// What a git that died, or a server that did, could leave in the repository
+/// of the checkout `ws`: every lock, and every folder for a temporary index.
+pub(crate) fn index_leftovers(ws: &Path) -> Vec<String> {
+    let mut found: Vec<String> = std::fs::read_dir(ws.join(".instafy/.git"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".lock") || name.starts_with("instafy-index-"))
+        .collect();
+    found.sort();
+    found
+}
+
+/// Gives the file at `path` other times, and leaves its bytes: what a program
+/// does that writes a file anew as it was.
+#[cfg(unix)]
+pub(crate) fn touch(path: &Path) {
+    let then =
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::new(1_000_000_000, 123_456_789);
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(then).unwrap();
+}
+
+#[cfg(unix)]
+type FlockHook = Box<dyn FnMut() -> rustix::io::Result<()>>;
+
+#[cfg(unix)]
 thread_local! {
-    /// What runs on this thread before each copy that a save makes of a file
-    /// for git ([`change_while_copying`]).
+    /// What runs on this thread before each `flock` of the lock on a
+    /// checkout's index ([`at_flock`]).
+    static AT_FLOCK: std::cell::RefCell<Option<FlockHook>> = const { std::cell::RefCell::new(None) };
+    /// How many locks with something in them that a server left on a
+    /// checkout's index this thread has cleared ([`index_lock_recoveries`]).
+    static INDEX_LOCK_RECOVERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Runs `hook` each time this thread has opened the lock on a checkout's
+/// index and takes its `flock` next, as another process that comes in
+/// between, until the guard is dropped. Where it fails, the `flock` does.
+#[cfg(unix)]
+pub(crate) fn at_flock(hook: impl FnMut() -> rustix::io::Result<()> + 'static) -> AtFlock {
+    AT_FLOCK.with(|at| *at.borrow_mut() = Some(Box::new(hook)));
+    AtFlock
+}
+
+/// Has the lock on a checkout's index find no `flock` on this thread, as on
+/// a file system that has none, until the guard is dropped.
+#[cfg(unix)]
+pub(crate) fn without_flock() -> AtFlock {
+    at_flock(|| Err(rustix::io::Errno::NOLCK))
+}
+
+#[cfg(unix)]
+pub(crate) struct AtFlock;
+
+#[cfg(unix)]
+impl Drop for AtFlock {
+    fn drop(&mut self) {
+        AT_FLOCK.with(|at| *at.borrow_mut() = None);
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn before_flock() -> rustix::io::Result<()> {
+    // Taken out while it runs: it may take the lock itself.
+    let Some(mut hook) = AT_FLOCK.with(std::cell::RefCell::take) else {
+        return Ok(());
+    };
+    let answer = hook();
+    AT_FLOCK.with(|at| *at.borrow_mut() = Some(hook));
+    answer
+}
+
+#[cfg(unix)]
+pub(crate) fn note_index_lock_recovery() {
+    INDEX_LOCK_RECOVERIES.with(|count| count.set(count.get() + 1));
+}
+
+/// How many locks with something in them that a server left on a checkout's
+/// index this thread has cleared so far. A server that lives settles its own
+/// lock and never has one to clear this way.
+#[cfg(unix)]
+pub(crate) fn index_lock_recoveries() -> usize {
+    INDEX_LOCK_RECOVERIES.with(std::cell::Cell::get)
+}
+
+thread_local! {
+    /// What runs on this thread before each copy that is made of a file for
+    /// git, by a save, or of a checkout's index ([`change_while_copying`]).
     static WHILE_COPYING: std::cell::RefCell<Option<Box<dyn FnMut(&Path)>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// Runs `change` with the copy's path before each copy that a save on this
-/// thread makes of a file for git, as a program that writes to the file
-/// meanwhile, until the guard is dropped.
+/// Runs `change` with the copy's path before each copy that this thread makes
+/// of a file for git, by a save, or of a checkout's index, as a program that
+/// writes to the file meanwhile, until the guard is dropped.
 pub(crate) fn change_while_copying(change: impl FnMut(&Path) + 'static) -> ChangeWhileCopying {
     WHILE_COPYING.with(|hook| *hook.borrow_mut() = Some(Box::new(change)));
     ChangeWhileCopying

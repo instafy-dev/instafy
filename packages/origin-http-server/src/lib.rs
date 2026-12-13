@@ -14,6 +14,8 @@ pub mod browser_page_capture;
 mod browser_rfb_view;
 pub mod browser_screencast;
 pub mod browser_webrtc;
+#[cfg(unix)]
+mod checkout_index;
 mod checkout_versions;
 pub mod config;
 pub mod error;

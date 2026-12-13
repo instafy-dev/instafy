@@ -490,9 +490,13 @@ impl OriginHttpServer {
             // Fetch namespaces a call that died left behind keep recovery
             // commits reachable for good; remove the stale ones in the
             // background, so a held lock never delays the listener. So with
-            // the copies a save made of files.
+            // the copies a save made of files, and first with the lock that a
+            // server which died left on the index: the agent's git cannot
+            // tell it from one in use.
             let root = self.config.workspace_root.clone();
             tokio::task::spawn_blocking(move || {
+                #[cfg(unix)]
+                crate::checkout_index::recover_checkout(&root);
                 let git = crate::workspace_git::WorkspaceGit::new(&root, None);
                 crate::workspace_git::sweep_stale_copies(&git);
                 let removed = crate::recovery_view::sweep_stale_fetches(&git);
@@ -1501,9 +1505,10 @@ mod presence_tests {
     }
 
     /// A start removes the copies that a save which died left, once no save
-    /// needs them, and keeps those of a save at work.
+    /// needs them, and keeps those of a save at work. On Unix it removes the
+    /// lock that a server which died left on the index, too.
     #[tokio::test]
-    async fn a_start_removes_the_copies_of_a_save_that_died() {
+    async fn a_start_removes_what_a_server_that_died_left() {
         let workspace = tempfile::tempdir().expect("workspace");
         crate::test_support::init_workspace_repo(workspace.path());
         let git_dir = crate::git::instafy_git_dir(workspace.path());
@@ -1517,19 +1522,25 @@ mod presence_tests {
                 .unwrap();
             copies
         });
+        // As `checkout_index.rs` makes it.
+        let lock = git_dir.join("index.lock");
+        std::fs::create_dir(&lock).unwrap();
+        std::fs::write(lock.join("owner"), "").unwrap();
+        let locked = || cfg!(unix) && lock.exists();
         let mut config = presence_config(None);
         config.workspace_root = workspace.path().to_path_buf();
         config.enable_presence_heartbeat = false;
         let mut server = OriginHttpServer::new(config).expect("server");
         server.start().await.expect("start");
         let deadline = time::Instant::now() + Duration::from_secs(10);
-        while died.exists() && time::Instant::now() < deadline {
+        while (died.exists() || locked()) && time::Instant::now() < deadline {
             time::sleep(Duration::from_millis(20)).await;
         }
         assert!(
             !died.exists(),
             "the copies of a save that died are still there"
         );
+        assert!(!locked(), "the lock of a server that died is still there");
         assert!(at_work.exists());
         server.stop().await.expect("stop");
     }
