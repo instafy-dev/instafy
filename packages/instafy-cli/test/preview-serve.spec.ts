@@ -21,6 +21,7 @@ import {
   parseExplicitServeCommand,
   secretInServeCommand,
   resolveWorkspaceRoot,
+  startPreviewSite,
   workspaceRelativeDir,
 } from "../src/preview.js";
 
@@ -381,14 +382,12 @@ describe("instafy preview open --start", () => {
     serveCmd?: (ws: ReturnType<typeof workspace>, sitePort: number) => string;
     sitePort?: number;
     cwd?: (ws: ReturnType<typeof workspace>) => string;
-    startTimeoutMs?: number;
   }) {
     const ws = workspace();
     const projectId = ws.projectId;
     const site = path.join(ws.root, "site");
     fs.writeFileSync(path.join(site, "server.mjs"), SITE_SCRIPT);
     fs.writeFileSync(path.join(site, "exits.mjs"), 'console.log("boom: missing config"); process.exit(3);\n');
-    fs.writeFileSync(path.join(site, "hangs.mjs"), "setInterval(() => {}, 1000);\n");
     const requests: string[] = [];
     const controller = http.createServer((req, res) => {
       let body = "";
@@ -433,7 +432,7 @@ describe("instafy preview open --start", () => {
         serveCmd,
         cwd: params.cwd ? params.cwd(ws) : site,
         start: true,
-        startTimeoutMs: params.startTimeoutMs ?? 15_000,
+        startTimeoutMs: 15_000,
       });
       stopLater(result.startedPid);
       return { result, ws, keysFile, sitePort, requests };
@@ -508,11 +507,28 @@ describe("instafy preview open --start", () => {
   }, 30000);
 
   it("stops the command and fails with exit 2 when the port does not answer in time", async () => {
+    // Keep the port for the whole wait. A concurrent fixture can otherwise
+    // claim it and even an HTTP 404 counts as a listening site.
+    const { root } = workspace();
+    let probes = 0;
+    const port = await listenOn(http.createServer((req) => {
+      probes++;
+      req.socket.destroy();
+    }));
+    // Exercise the start loop directly because previewOpen rejects an occupied port.
     const { message, exitCode } = await failure(
-      openWithStart({ serveCmd: () => `'${process.execPath}' hangs.mjs`, startTimeoutMs: 1200 }),
+      startPreviewSite({
+        root,
+        port,
+        sitePath: "/",
+        serve: { argv: [process.execPath, "-e", "setTimeout(() => {}, 30000)"], cwd: "site" },
+        timeoutMs: 1200,
+      }),
     );
     expect(exitCode).toBe(2);
     expect(message).toMatch(/was stopped after 1 s and did not answer on 127\.0\.0\.1:\d+; log: .*preview-\d+\.log/);
+    expect(probes).toBeGreaterThan(0);
+    expect(message).toContain(`preview-${port}.log`);
   }, 30000);
 
   it("applies the --serve-cmd refusals before starting anything", async () => {
