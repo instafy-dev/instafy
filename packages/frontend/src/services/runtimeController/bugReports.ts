@@ -3,6 +3,7 @@ import {
   resolveControllerRequestContext,
   runtimeControllerEnabled,
 } from "./core";
+import { UUID_PATTERN } from "../../notifications/notificationContract";
 import type { BuildLogEntry } from "../../types";
 
 const MAX_SUPPORT_MESSAGE_LENGTH = 4_000;
@@ -19,6 +20,7 @@ export interface SubmitControllerBugReportParams {
   clientRequestId?: string;
   expectedUserId?: string | null;
   details?: string | null;
+  automationReproduction?: string;
   projectId?: string | null;
   runtimeId?: string | null;
   runId?: string | null;
@@ -225,15 +227,47 @@ async function resolveSupportRequestContext(loginMessage: string) {
   return { requestContext, accessToken: requestContext.accessToken };
 }
 
+// Only offer the extra field on explicit confirmation for this reporter and
+// source space. A failed lookup or older controller must never block Support.
+export async function isControllerSupportAutomationAvailable(
+  expectedUserId: string,
+  projectId: string | null,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (!UUID_PATTERN.test(expectedUserId) || (projectId !== null && !UUID_PATTERN.test(projectId))) {
+    return false;
+  }
+  try {
+    const { requestContext, accessToken } = await resolveSupportRequestContext(
+      "Login required to check support automation.",
+    );
+    if (signal?.aborted) return false;
+    const params = new URLSearchParams({ expectedUserId });
+    if (projectId !== null) params.set("projectId", projectId);
+    const response = await fetch(`${requestContext.baseUrl}/support/automation-availability?${params}`, {
+      headers: { authorization: `Bearer ${accessToken}` },
+      cache: "no-store",
+      redirect: "error",
+      signal,
+    });
+    return response.status === 200 && (await response.json())?.available === true;
+  } catch {
+    return false;
+  }
+}
+
 export async function submitControllerBugReport(
   params: SubmitControllerBugReportParams,
+  signal?: AbortSignal,
 ): Promise<SubmitControllerBugReportResult | null> {
   const { requestContext, accessToken } = await resolveSupportRequestContext(
     "Login required to submit support reports.",
   );
+  signal?.throwIfAborted();
 
   const response = await fetch(`${requestContext.baseUrl}/support/reports`, {
     method: "POST",
+    signal,
     headers: {
       authorization: `Bearer ${accessToken}`,
       "content-type": "application/json",
@@ -244,6 +278,7 @@ export async function submitControllerBugReport(
         params.clientRequestId?.trim() || createControllerBugReportRequestId(),
       expectedUserId: params.expectedUserId ?? null,
       details: params.details ?? null,
+      automationReproduction: params.automationReproduction?.trim() || undefined,
       projectId: params.projectId ?? null,
       runtimeId: params.runtimeId ?? null,
       runId: params.runId ?? null,

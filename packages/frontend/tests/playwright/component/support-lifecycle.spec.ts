@@ -9,6 +9,7 @@ const FIXTURE_PATH = "/__support-lifecycle-fixture__";
 const CONTROLLER_PATH = "/__support-controller-fixture__";
 const USER_ID = "11111111-1111-4111-8111-111111111111";
 const REPORT_ID = "22222222-2222-4222-8222-222222222222";
+const STEPS = "Open Preview, then save.";
 const DESCRIPTION = "The preview stays blank after saving my project.";
 
 /**
@@ -24,6 +25,7 @@ class SupportControllerFixture {
   replies: Record<string, unknown>[] = [];
   acknowledgements: string[] = [];
   requests: string[] = [];
+  automationAvailable = false;
   olderReportCount = 0;
   private clock = Date.parse("2026-09-05T12:00:00Z");
   private timelineGate: Promise<void> | null = null;
@@ -86,6 +88,10 @@ class SupportControllerFixture {
       this.requests.push(`${method} ${pathname}`);
       expect(request.headers().authorization).toBe("Bearer support-browser-fixture");
       const json = (body: unknown, status = 200) => route.fulfill({ status, json: body });
+      if (pathname === "/support/automation-availability" && method === "GET") {
+        expect(Object.fromEntries(url.searchParams)).toEqual({ expectedUserId: USER_ID });
+        return json({ available: this.automationAvailable });
+      }
       if (pathname === "/support/reports" && method === "POST") {
         const body = request.postDataJSON() as Record<string, unknown>;
         expect(body.expectedUserId).toBe(USER_ID);
@@ -180,6 +186,7 @@ async function mountSupport(page: Page): Promise<string[]> {
     import * as support from "/src/services/runtimeController/bugReports.ts";
     export const controllerClient = { bugReports: {
       submit: support.submitControllerBugReport,
+      automationAvailable: support.isControllerSupportAutomationAvailable,
       createRequestId: support.createControllerBugReportRequestId,
       get: support.getControllerBugReport,
       acknowledgeActivity: support.acknowledgeControllerBugReportActivity,
@@ -331,6 +338,7 @@ for (const viewport of [
   test(`plays out the support lifecycle on ${viewport.name}`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport);
     const controller = new SupportControllerFixture();
+    controller.automationAvailable = viewport.name === "narrow-phone";
     await controller.install(page);
     const errors = await mountSupport(page);
     await openSupport(page);
@@ -339,12 +347,30 @@ for (const viewport of [
     await expectReachable(page, page.getByTestId("support-new-report"));
     await page.getByTestId("support-new-report").click();
     await page.getByTestId("bug-report-description").fill(DESCRIPTION);
+    const steps = page.getByRole("textbox", { name: "Steps for private AI automation (optional)" });
+    if (controller.automationAvailable) {
+      await expectReachable(page, steps);
+      await expect(steps).toHaveValue("");
+      const consent = page.getByText("Your reproduction steps will go to the private AI automation.");
+      await expect(consent).toHaveCount(0);
+      await steps.fill(STEPS);
+      await expect(consent).toBeVisible();
+      await capture(page, testInfo, "automation-reproduction");
+    } else {
+      await expect(steps).toHaveCount(0);
+    }
     await page.getByTestId("bug-report-submit").click();
     await expect(page.getByTestId("bug-report-modal")).toBeHidden();
     expect(controller.submissions).toHaveLength(1);
     expect(controller.submissions[0]).toMatchObject({
       message: DESCRIPTION, details: DESCRIPTION, metadata: {}, logs: [], screenshots: [],
     });
+
+    if (controller.automationAvailable) {
+      expect(controller.submissions[0].automationReproduction).toBe(STEPS);
+    } else {
+      expect(controller.submissions[0]).not.toHaveProperty("automationReproduction");
+    }
 
     // A real inbox accumulates reports. Keep the active conversation usable
     // when the list needs to scroll, including on a narrow phone.
@@ -358,6 +384,7 @@ for (const viewport of [
     await expect(page.getByRole("dialog", { name: "Support", exact: true })).toBeVisible();
     await expect(page.getByTestId("support-report-detail-status")).toHaveText("Received");
     await expect(page.getByTestId("support-message-timeline")).toContainText(DESCRIPTION);
+    await expect(page.getByTestId("support-message-timeline")).not.toContainText(STEPS);
     const detailPane = await page.getByTestId("support-reply").evaluate((element) => {
       for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
         if (getComputedStyle(ancestor).overflowY === "auto") {
@@ -433,7 +460,8 @@ for (const viewport of [
     await expect.poll(listReads).toBeGreaterThan(listReadsBefore);
     await expect(unread).toHaveText("0");
     await expect(resolvedToast).toHaveCount(0);
-    expect(controller.requests.filter((request) => !request.includes(" /support/reports"))).toEqual([]);
+    expect(controller.requests.filter((request) => !request.includes(" /support/reports")))
+      .toEqual(["GET /support/automation-availability"]);
     expect(controller.replies).toHaveLength(2);
     expect(controller.replies[0].clientRequestId).not.toBe(controller.replies[1].clientRequestId);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);

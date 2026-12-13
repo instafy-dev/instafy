@@ -12,6 +12,7 @@ vi.mock("../core", () => ({
 import {
   acknowledgeControllerBugReportActivity,
   getControllerBugReport,
+  isControllerSupportAutomationAvailable,
   listControllerBugReportMessagePage,
   listControllerBugReportMessages,
   listControllerBugReportPage,
@@ -88,6 +89,63 @@ describe("customer support report client", () => {
       message: "Something broke",
       clientRequestId: "77777777-7777-4777-8777-777777777777",
     });
+  });
+
+  it("checks enrollment for the signed-in account and exact space only", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ available: true }))
+      .mockResolvedValueOnce(jsonResponse({ available: false }));
+    vi.stubGlobal("fetch", fetchMock);
+    const signal = new AbortController().signal;
+    expect(await isControllerSupportAutomationAvailable(USER_ID, REPORT_ID, signal)).toBe(true);
+    expect(await isControllerSupportAutomationAvailable(USER_ID, null, signal)).toBe(false);
+    const url = `http://controller.test/support/automation-availability?expectedUserId=${USER_ID}`;
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([`${url}&projectId=${REPORT_ID}`, url]);
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({
+      headers: { authorization: "Bearer customer-token" }, cache: "no-store", redirect: "error", signal,
+    });
+  });
+
+  it("requires confirmed availability and treats old controllers and offline as unavailable", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ available: true }, 404))
+      .mockResolvedValueOnce(jsonResponse({ available: "true" }))
+      .mockResolvedValueOnce(new Response("not JSON"))
+      .mockRejectedValueOnce(new Error("offline"));
+    vi.stubGlobal("fetch", fetchMock);
+    for (let i = 0; i < 4; i++) {
+      expect(await isControllerSupportAutomationAvailable(USER_ID, null)).toBe(false);
+    }
+    resolveControllerRequestContextMock.mockResolvedValueOnce({ ...defaultRequestContext, accessToken: null });
+    expect(await isControllerSupportAutomationAvailable(USER_ID, null)).toBe(false);
+    expect(await isControllerSupportAutomationAvailable("", null)).toBe(false);
+    expect(await isControllerSupportAutomationAvailable(USER_ID, "")).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("sends optional automation steps separately from the description and diagnostics", async () => {
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({ id: REPORT_ID }, 201)));
+    vi.stubGlobal("fetch", fetchMock);
+    const report = { message: "The issue", details: "Private details", expectedUserId: USER_ID };
+    await submitControllerBugReport(report);
+    await submitControllerBugReport({ ...report, automationReproduction: "Repeat these steps" });
+    const [regular, shared] = fetchMock.mock.calls.map(([, options]) => JSON.parse(options.body));
+    expect(regular).not.toHaveProperty("automationReproduction");
+    expect(shared).toMatchObject({ ...report, automationReproduction: "Repeat these steps", logs: [], metadata: {} });
+  });
+
+  it("does not send opted-in steps if the source changes while resolving the session", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ id: REPORT_ID }, 201));
+    vi.stubGlobal("fetch", fetchMock);
+    const controller = new AbortController();
+    resolveControllerRequestContextMock.mockImplementationOnce(async () => {
+      controller.abort();
+      return defaultRequestContext;
+    });
+    await expect(submitControllerBugReport({
+      message: "The issue", expectedUserId: USER_ID, automationReproduction: "Repeat these steps",
+    }, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("pins a Studio report-list request to its observed account", async () => {

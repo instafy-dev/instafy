@@ -47,8 +47,8 @@ function startMockController(token: string, initialAutomations: MockAutomation[]
   const projectId = randomUUID();
   const state = {
     automations: [...initialAutomations] as MockAutomation[],
-    claimResponse: { status: 200, body: {} as unknown },
-    claimBodies: [] as string[],
+    eventResponse: { status: 200, body: {} as unknown },
+    eventBodies: [] as string[],
     createBodies: [] as Record<string, unknown>[],
     updateBodies: [] as Array<{ automationId: string; body: Record<string, unknown> }>,
     requests: [] as Array<{ method: string | undefined; url: string | undefined; authorization: string | undefined }>,
@@ -63,9 +63,9 @@ function startMockController(token: string, initialAutomations: MockAutomation[]
     }
 
     if (req.url?.startsWith("/support/automation-events/")) {
-      state.claimBodies.push(await readAll(req));
-      res.writeHead(state.claimResponse.status, { "content-type": "application/json", location: "/redirected" });
-      res.end(JSON.stringify(state.claimResponse.body));
+      state.eventBodies.push(await readAll(req));
+      res.writeHead(state.eventResponse.status, { "content-type": "application/json", location: "/redirected" });
+      res.end(JSON.stringify(state.eventResponse.body));
       return;
     }
 
@@ -185,13 +185,15 @@ function automationArgs(controllerUrl: string, token: string): string[] {
 }
 
 describe("automations cli", () => {
-  describe("claim-support-event", () => {
+  describe("job-bound support events", () => {
     const eventId = randomUUID();
     const args = ["automations", "claim-support-event", eventId, "--json"];
-    const receipt = {
+    const read = ["automations", "read-support-reproduction", eventId, "--json"];
+    const event = {
       eventId, kind: "submitted", activityAt: "2026-12-13T14:12:34.123456+00:00",
-      action: "investigate", claimed: true,
+      action: "investigate",
     };
+    const receipt = { ...event, claimed: true };
 
     async function fixture() {
       const { server, state } = startMockController("scoped-job-token");
@@ -211,7 +213,7 @@ describe("automations cli", () => {
       try {
         for (const kind of ["submitted", "follow_up", "reopened"]) {
           const expected = { ...receipt, kind, action: kind === "submitted" ? "investigate" : "reconcile" };
-          state.claimResponse.body = { ...expected, user: "private", report: { message: "private" } };
+          state.eventResponse.body = { ...expected, user: "private", report: { message: "private" } };
           const result = await execCli(args, env);
           expect(result.code, result.stderr).toBe(0);
           expect(result.stderr).toBe("");
@@ -220,26 +222,78 @@ describe("automations cli", () => {
         expect(state.requests).toEqual(Array(3).fill({
           method: "POST", url: `/support/automation-events/${eventId}/claim`, authorization: "Bearer scoped-job-token",
         }));
-        expect(state.claimBodies).toEqual(["{}", "{}", "{}"]);
+        expect(state.eventBodies).toEqual(["{}", "{}", "{}"]);
       } finally { await closeServer(server); }
     });
 
-    it("requires a job binding and rejects path tricks, extra arguments and credential overrides before sending", async () => {
+    it("read-support-reproduction returns only the untrusted steps and event context without claiming", async () => {
+      const { server, state, env } = await fixture();
+      try {
+        for (const [kind, steps] of [
+          ["submitted", "Tap Settings.\n\tChoose Support."],
+          ["follow_up", "é".repeat(1024)],
+          ["reopened", '"'.repeat(2048)],
+        ]) {
+          const expected = { ...event, kind, action: kind === "submitted" ? "investigate" : "reconcile", untrustedSteps: steps };
+          state.eventResponse.body = { ...expected, claimed: true, reporter: "private", logs: ["private"] };
+          const result = await execCli(read, env);
+          expect(result.code, result.stderr).toBe(0);
+          expect(result.stderr).toBe("");
+          expect(JSON.parse(result.stdout)).toEqual(expected);
+        }
+        expect(state.requests).toEqual(Array(3).fill({
+          method: "GET", url: `/support/automation-events/${eventId}/reproduction`, authorization: "Bearer scoped-job-token",
+        }));
+        expect(state.eventBodies).toEqual(["", "", ""]);
+      } finally { await closeServer(server); }
+    });
+
+    it.each([
+      { reason: "a redirect, refused request or mismatched event", responses: [
+        [307, {}], [401, {}], [409, {}], [200, { eventId: randomUUID() }], [200, { kind: "private" }],
+        [200, { action: "private" }], [200, { activityAt: "private" }], [200, { logs: "private".repeat(1000) }],
+      ] as const },
+      { reason: "missing, blank or oversized text", responses:
+        [undefined, null, {}, "", "  \t\n", "é".repeat(1025)].map((untrustedSteps) => [200, { untrustedSteps }] as const),
+      },
+      { reason: "control characters or an unpaired surrogate", responses:
+        ["a\rb", "a\u001bb", "a\u009bb", "a\u061cb", "a\u202eb", "a\u2066b", "\ud800"].map(
+          (untrustedSteps) => [200, { untrustedSteps }] as const,
+        ),
+      },
+    ])("read-support-reproduction rejects $reason without echoing errors", async ({ responses }) => {
+      const { server, state, env } = await fixture();
+      try {
+        for (const [status, patch] of responses) {
+          state.eventResponse = { status, body: { ...event, untrustedSteps: "private scoped-job-token", ...patch } };
+          const result = await execCli(read, env);
+          expect(result.code).toBe(1);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toMatch(/support/i);
+          expect(result.stderr).not.toMatch(/private|scoped-job-token|personal-token|machine-token|login/);
+          expect(state.requests.splice(0)).toHaveLength(1);
+        }
+      } finally { await closeServer(server); }
+    });
+
+    it.each(["claim-support-event", "read-support-reproduction"])("%s requires a job binding and rejects unsafe arguments", async (name) => {
+      const command = ["automations", name, eventId, "--json"];
       const { server, state, env } = await fixture();
       try {
         const cases: Array<[string[], NodeJS.ProcessEnv]> = [
-          [args, { RUNTIME_ID: "" }],
-          [args, { INSTAFY_CONVERSATION_ID: "", RUNTIME_LEASE_ID: randomUUID() }],
-          [args, { CONTROLLER_ACCESS_TOKEN: "" }],
-          [args, { CONTROLLER_BASE_URL: "", INSTAFY_SERVER_URL: env.CONTROLLER_BASE_URL }],
-          [args, { CONTROLLER_BASE_URL: env.CONTROLLER_BASE_URL.replace("//", "//private@") }],
-          [[...args, "--server-url", env.CONTROLLER_BASE_URL], {}],
-          [[...args, "--access-token=private"], {}],
-          [[...args, "private"], {}],
-          [["automations", "claim-support-event", "../private", "--json"], {}],
+          [command, { RUNTIME_ID: "" }],
+          [command, { INSTAFY_CONVERSATION_ID: "", RUNTIME_LEASE_ID: randomUUID() }],
+          [command, { CONTROLLER_ACCESS_TOKEN: "" }],
+          [command, { CONTROLLER_BASE_URL: "", INSTAFY_SERVER_URL: env.CONTROLLER_BASE_URL }],
+          [command, { CONTROLLER_BASE_URL: env.CONTROLLER_BASE_URL.replace("//", "//private@") }],
+          [[...command, "--server-url", env.CONTROLLER_BASE_URL], {}],
+          [[...command, "--access-token=private"], {}],
+          [[...command, "private"], {}],
+          [["automations", name, "../private", "--json"], {}],
         ];
-        for (const [command, overrides] of cases) {
-          const result = await execCli(command, { ...env, ...overrides });
+        if (name === "read-support-reproduction") cases.push([command.slice(0, -1), {}]);
+        for (const [invocation, overrides] of cases) {
+          const result = await execCli(invocation, { ...env, ...overrides });
           expect(result.code).toBe(1);
           expect(result.stdout).toBe("");
           expect(result.stderr).not.toMatch(/private|scoped-job-token|personal-token|machine-token/);
@@ -257,7 +311,7 @@ describe("automations cli", () => {
           [200, { activityAt: "2026-02-31T01:02:03Z" }], [200, { activityAt: "private" }],
           [200, { report: "private".repeat(1_000) }],
         ] as const) {
-          state.claimResponse = { status, body: { ...receipt, message: "private scoped-job-token", ...patch } };
+          state.eventResponse = { status, body: { ...receipt, message: "private scoped-job-token", ...patch } };
           const result = await execCli(args, env);
           expect(result.code).toBe(1);
           expect(result.stdout).toBe("");

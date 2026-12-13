@@ -4,6 +4,57 @@ use tokio_postgres::Transaction;
 
 type ApiResult<T> = Result<T, (StatusCode, Json<ApiError>)>;
 
+// Availability exposes only a boolean. Recheck the exact destination when
+// saving explicit consent, including a paused route with a pending queue.
+pub(crate) const REPRODUCTION_ROUTE: &str = "select r.id from support_automation_routes r
+       join automations a on a.id=r.automation_id and a.user_id=r.owner_id
+            and a.project_id=r.project_id and a.conversation_id=r.conversation_id
+       join conversations c on c.id=r.conversation_id and c.project_id=r.project_id
+            and c.created_by=r.owner_id and c.visibility='private' and c.thread_kind='automation'
+            and c.parent_conversation_id is null and coalesce(c.root_conversation_id,c.id)=c.id
+      where r.enabled and r.reporter_id=$1 and r.source_project_id is not distinct from $2
+        and a.status in ('active','paused') and a.mode='prompt' and a.result_visibility='private'
+        and (select count(*)=1 and bool_and(p.user_id=r.owner_id and p.role='owner')
+               from conversation_participants p where p.conversation_id=c.id)";
+
+pub(crate) async fn share_reproduction(
+    transaction: &Transaction<'_>,
+    report: Uuid,
+    reporter: Uuid,
+    source: Option<Uuid>,
+    steps: &str,
+) -> ApiResult<()> {
+    let unavailable = || {
+        (
+            StatusCode::CONFLICT,
+            Json(ApiError::new(
+                "private automation unavailable; reopen the report or remove shared steps",
+            )),
+        )
+    };
+    let storage_error = |_| internal_error("failed to save reproduction steps");
+    let route: Uuid = transaction
+        .query_opt(REPRODUCTION_ROUTE, &[&reporter, &source])
+        .await
+        .map_err(storage_error)?
+        .ok_or_else(unavailable)?
+        .get(0);
+    if transaction
+        .execute(
+            "insert into support_automation_reproductions (submission_id, steps)
+         select id, $3 from support_automation_events
+          where route_id=$1 and report_id=$2 and kind='submitted'",
+            &[&route, &report, &steps],
+        )
+        .await
+        .map_err(storage_error)?
+        != 1
+    {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
 pub(crate) async fn enqueue(
     transaction: &Transaction<'_>,
     report_id: Uuid,
@@ -243,7 +294,29 @@ pub(crate) async fn claim_event(
     headers: HeaderMap,
     AxumPath(event_id): AxumPath<Uuid>,
 ) -> ApiResult<Json<JsonValue>> {
-    let context = authenticate_request(&state.config, &headers).await?;
+    access_event(&state, &headers, event_id, EventOperation::Claim).await
+}
+
+pub(crate) async fn read_reproduction(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(event_id): AxumPath<Uuid>,
+) -> ApiResult<Json<JsonValue>> {
+    access_event(&state, &headers, event_id, EventOperation::ReadReproduction).await
+}
+
+enum EventOperation {
+    Claim,
+    ReadReproduction,
+}
+
+async fn access_event(
+    state: &AppState,
+    headers: &HeaderMap,
+    event_id: Uuid,
+    operation: EventOperation,
+) -> ApiResult<Json<JsonValue>> {
+    let context = authenticate_request(&state.config, headers).await?;
     let unavailable = || not_found("support event unavailable");
     let storage_error = |_| internal_error("failed to claim support event");
     let mut connection = state
@@ -254,7 +327,7 @@ pub(crate) async fn claim_event(
     let transaction = connection.transaction().await.map_err(storage_error)?;
     let job = authorize_active_job_if_scoped(
         &transaction,
-        &state,
+        state,
         &context,
         ActiveJobProjectAccess::Write,
     )
@@ -305,7 +378,7 @@ pub(crate) async fn claim_event(
     // A runtime can hand off a lease while a request waits for the locks.
     let current = authorize_active_job_if_scoped(
         &transaction,
-        &state,
+        state,
         &context,
         ActiveJobProjectAccess::Write,
     )
@@ -366,6 +439,9 @@ pub(crate) async fn claim_event(
         }
         previous
     } else {
+        if matches!(operation, EventOperation::ReadReproduction) {
+            return Err(stale_event());
+        }
         let (action, claimed_version) = if worker_id.is_none()
             && assignee.is_none()
             && status == "open"
@@ -407,9 +483,24 @@ pub(crate) async fn claim_event(
         }
         action
     };
+    let mut receipt = json!({
+        "eventId": event_id, "kind": kind, "activityAt": activity, "action": action,
+    });
+    match operation {
+        EventOperation::Claim => receipt["claimed"] = json!(true),
+        EventOperation::ReadReproduction => {
+            // A follow-up never shares the reply. Only the original opt-in
+            // projection on this same route and case may be read.
+            let shared = transaction.query_opt(
+                "select p.steps from support_automation_reproductions p
+                 join support_automation_events s on s.id=p.submission_id and s.kind='submitted'
+                 join support_automation_events e on e.report_id=s.report_id and e.route_id=s.route_id
+                 where e.id=$1",
+                &[&event_id],
+            ).await.map_err(storage_error)?.ok_or_else(unavailable)?;
+            receipt["untrustedSteps"] = json!(shared.get::<_, &str>(0));
+        }
+    }
     transaction.commit().await.map_err(storage_error)?;
-    Ok(Json(json!({
-        "eventId": event_id, "kind": kind, "activityAt": activity,
-        "action": action, "claimed": true
-    })))
+    Ok(Json(receipt))
 }
