@@ -28,7 +28,7 @@ import {
   type BrowserSessionPageTarget,
 } from "./browserSessionPages";
 import { resolvePrivateConversationInvitePrompt } from "./chatPrivateConversationInvitePrompt";
-import type { ComposerArtifact } from "./composerArtifact";
+import { workspaceArtifactMetadata, type ArtifactAwareness, type ComposerArtifact } from "./composerArtifact";
 import { buildChatSubmitPlan, type ChatSubmitOverride } from "./chatSubmitPlanning";
 import { runChatSubmitPreflight } from "./chatSubmitPreflight";
 import { pressedBrowserCardSites } from "./browserRequest";
@@ -189,6 +189,7 @@ export function useChatSubmitFlow({
   clearComposerIfUnchanged,
   clearPendingBrowserLaunchMode,
   composerArtifact,
+  composerAwareness,
   composerBrowserTransport,
   createConversation,
   createOrgInvitation,
@@ -263,6 +264,7 @@ export function useChatSubmitFlow({
   clearPendingBrowserLaunchMode: () => void;
   /** A choice on the current draft. Replays always carry their own context. */
   composerArtifact?: ComposerArtifact | null;
+  composerAwareness?: ArtifactAwareness | null;
   composerBrowserTransport?: "personal" | "shared" | null;
   createConversation: () => { localId: string };
   createOrgInvitation: (input: {
@@ -411,11 +413,17 @@ export function useChatSubmitFlow({
     const review = !override || options?.fromComposer ? reviewDraft : reviewRetry;
     // A queued message, restored stash or site action is independent of the
     // current draft. A saved workspace target also wins over a now-open browser.
-    const artifact = (!override || options?.voiceTranscript) && !automatic && !review && !skillSetupConversation &&
-      !pendingBrowserLaunchMode && !(override?.message ?? inputValue).trimStart().startsWith("/") ? composerArtifact : null;
+    const freshDraft = (!override || options?.voiceTranscript) && !automatic && !review && !skillSetupConversation &&
+      !pendingBrowserLaunchMode && !(override?.message ?? inputValue).trimStart().startsWith("/");
+    const artifact = freshDraft ? composerArtifact : null;
+    // Keep saved views out of participation checks and human-only messages.
+    // The target may have changed since the user stashed a draft.
+    const { artifactContext, artifactAwareness, ...messageMetadata } = override?.metadata ?? options?.metadata ?? {};
+    const savedWorkspace = override && (artifactContext || artifactAwareness)
+      ? { artifactContext, artifactAwareness } : undefined;
     const detachedStash = options?.fromComposer && override && !override.runtimeOverride &&
       !override.browserPageTarget && !override.browserLaunchMode;
-    const skipBrowser = detachedStash || Boolean(override?.metadata?.artifactContext) ||
+    const skipBrowser = detachedStash || Boolean(savedWorkspace) ||
       (artifact != null && artifact.kind !== "browser");
     const transport = artifact?.kind === "browser" && browserSessionOpen ? composerBrowserTransport : null;
     const browserAllowed = !skillSetupConversation && !skipBrowser;
@@ -495,7 +503,7 @@ export function useChatSubmitFlow({
     let baseSubmitMetadata: Record<string, unknown>;
     try {
       baseSubmitMetadata = withPersonInput(
-        withUserMentionMetadata(override?.metadata ?? options?.metadata, submittedEditorState),
+        withUserMentionMetadata(messageMetadata, submittedEditorState),
         automatic,
       );
       if (review) {
@@ -549,10 +557,11 @@ export function useChatSubmitFlow({
       : agentSelection.targetHandles;
     // Keep the user's text intact. This metadata follows the message through
     // direct sends and the queue, including its original file revision.
-    const resolvedBaseSubmitMetadata = messageRequiresAi && !participationRecordOnly &&
-      artifact && artifact.kind !== "browser" && artifact.kind !== "none"
-      ? { ...participationPreflight.metadata, artifactContext: artifact }
-      : participationPreflight.metadata;
+    const workspaceMetadata = messageRequiresAi && !participationRecordOnly &&
+      !personalBrowserActive && !sharedBrowserActive && !terminalRequest && !review && !skillSetupConversation
+      ? (freshDraft ? workspaceArtifactMetadata(artifact, composerAwareness) : savedWorkspace) : null;
+    const resolvedBaseSubmitMetadata = workspaceMetadata
+      ? { ...participationPreflight.metadata, ...workspaceMetadata } : participationPreflight.metadata;
     if (options?.requireAgentTurn && (participationRecordOnly || effectiveTargetAgentHandles.length === 0)) {
       return false;
     }
@@ -678,7 +687,7 @@ export function useChatSubmitFlow({
     // reference or switch an existing job to a different browser page.
     const effectiveIntent = requestedIntent !== "steer" ? requestedIntent
       : participationRecordOnly || effectiveTargetAgentHandles.length === 0 ? "send"
-      : artifact || override?.metadata?.artifactContext ? "queue" : "steer";
+      : artifact?.kind === "browser" || workspaceMetadata ? "queue" : "steer";
 
     if (effectiveIntent === "queue" || effectiveIntent === "steer") {
       if (carriedImages.length > 0) {
@@ -963,7 +972,7 @@ export function useChatSubmitFlow({
       }
       openInvitePrompt({
         ...invitePromptRequest,
-        artifactContext: resolvedBaseSubmitMetadata?.artifactContext,
+        workspaceMetadata: workspaceMetadata ?? undefined,
       });
       consumeBrowserComposerTarget();
       return false;
@@ -1004,6 +1013,7 @@ export function useChatSubmitFlow({
     clearComposerIfUnchanged,
     clearPendingBrowserLaunchMode,
     composerArtifact,
+    composerAwareness,
     composerBrowserTransport,
     createConversation,
     createOrgInvitation,

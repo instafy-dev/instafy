@@ -8,6 +8,20 @@ export type WorkspaceArtifact =
   | { kind: "file" | "model"; path: string; blobOid?: string; startLine?: number; endLine?: number; scalePercent?: number; yaw?: number }
   | { kind: "preview"; previewId: string };
 export type ComposerArtifact = WorkspaceArtifact | { kind: "browser" } | { kind: "none" };
+type OpenArtifact =
+  | { kind: "file" | "model"; path: string }
+  | { kind: "preview"; previewId: string }
+  | { kind: "browser" };
+export type ArtifactAwareness = { mode: "auto" | "picked"; open: OpenArtifact[] };
+
+export function workspaceArtifactMetadata(target?: ComposerArtifact | null, awareness?: ArtifactAwareness | null) {
+  if (target?.kind === "browser" || target?.kind === "none" || (!target && !awareness)) return null;
+  return {
+    ...(target && { artifactContext: target }),
+    ...(awareness && { artifactAwareness: awareness }),
+  };
+}
+
 export type ArtifactChoice = {
   id: string;
   label: string;
@@ -46,6 +60,27 @@ function fileChoice(path: string, label: string, details?: FileArtifactDetails |
   return { id, label, target };
 }
 
+// Only the primary gets a revision, selection or transform. Rebuild every
+// secondary from its identity, never from display strings or viewer state.
+function nearbyArtifacts(choices: ArtifactChoice[], recent: string[], selected?: ArtifactChoice) {
+  const byId = new Map(choices.map(choice => [choice.id, choice.target]));
+  if (selected) byId.delete(selected.id);
+  const open: OpenArtifact[] = [];
+  const encoder = new TextEncoder();
+  for (const id of [...recent, ...byId.keys()]) {
+    const target = byId.get(id);
+    if (!target) continue;
+    byId.delete(id);
+    const { kind } = target;
+    const item: OpenArtifact = kind === "browser" ? { kind } : kind === "preview"
+      ? { kind, previewId: target.previewId } : { kind, path: target.path };
+    if (encoder.encode(JSON.stringify([...open, item])).length > 4096) continue;
+    open.push(item);
+    if (open.length === 10) break;
+  }
+  return open;
+}
+
 export function conversationArtifacts(
   surfaces: ConversationSurfaces,
   browser: { label: string; active: boolean } | null,
@@ -61,8 +96,17 @@ export function conversationArtifacts(
   for (const file of surfaces.files) {
     if (isArtifactPath(file.path)) choices.push(fileChoice(file.path, conversationFileLabel(file, surfaces.files), details));
   }
-  const id = surfaces.artifactId === undefined && browser?.active ? "browser" : surfaces.artifactId;
+  // A page deliberately sent as an attachment goes to the workspace. Its
+  // browser can no longer be the target, but open workspace views still apply.
+  const id = surfaces.artifactId === undefined && browser?.active ? "browser"
+    : surfaces.artifactId === "browser" && !browser ? undefined : surfaces.artifactId;
   const selected = choices.find(choice => choice.id === id);
   const target: ComposerArtifact | null = selected?.target ?? (id !== undefined ? { kind: "none" } : null);
-  return { choices, selected, target };
+  const picked = Boolean(selected && surfaces.artifactPicked && surfaces.artifactId === selected.id);
+  // The browser's own composer has a different tool set. A browser sitting
+  // beside Chat contributes only a presence hint on a workspace turn.
+  const awareness: ArtifactAwareness | null = choices.length && target?.kind !== "browser" && target?.kind !== "none"
+    ? { mode: picked ? "picked" : "auto", open: nearbyArtifacts(choices, surfaces.recentViews ?? [], selected) }
+    : null;
+  return { choices, selected, target, awareness };
 }

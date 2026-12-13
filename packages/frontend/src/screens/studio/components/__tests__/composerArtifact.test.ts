@@ -4,7 +4,7 @@ import {
   closeConversationBrowser, closeConversationFile, closeConversationPreview, openConversationFile,
   openConversationPreview, selectConversationView as view,
 } from "../../../../workspace/conversationSurfaces";
-import { conversationArtifacts as context, isArtifactPath } from "../composerArtifact";
+import { conversationArtifacts as context, isArtifactPath, workspaceArtifactMetadata } from "../composerArtifact";
 
 const browser = { label: "Instafy browser", active: false };
 const notes = { id: "file:docs/notes.md", path: "docs/notes.md" };
@@ -15,6 +15,55 @@ const views = openConversationPreview(files, map);
 const oid = "ab".repeat(20);
 
 describe("conversation artifact context", () => {
+  it("automatically identifies the current view and other open items in focus order without exposing viewer data", () => {
+    const active = view(view(view(views, notes.id), cube.id), "chat");
+    const details = { path: cube.path, blobOid: oid, scalePercent: 140, yaw: 20, note: "private" };
+    const { target, awareness } = context(active, { ...browser, label: "https://private.example/" }, details);
+    expect(workspaceArtifactMetadata(target, awareness)).toEqual({
+      artifactContext: { kind: "model", path: cube.path, blobOid: oid, scalePercent: 140, yaw: 20 },
+      artifactAwareness: { mode: "auto", open: [
+        { kind: "file", path: notes.path }, { kind: "preview", previewId: map.previewId }, { kind: "browser" },
+      ] },
+    });
+    const switched = context(view(active, notes.id), browser, details);
+    expect(switched.awareness?.open[0]).toEqual({ kind: "model", path: cube.path });
+    expect(switched.awareness?.open).toHaveLength(3);
+    expect(context(empty, null).awareness).toBeNull();
+  });
+
+  it("lets a manual choice override automatic focus and pauses all context until resumed", () => {
+    const override = choose(views, notes.id);
+    expect(context(override, browser).awareness?.mode).toBe("picked");
+    expect(context(view(override, "chat"), browser).awareness?.mode).toBe("picked");
+    expect(context(view(override, cube.id), browser).awareness?.mode).toBe("auto");
+    const paused = choose(override, null);
+    expect(context(paused, browser).awareness).toBeNull();
+    const resumed = context(choose(paused, "auto"), browser);
+    expect(resumed.target).toEqual({ kind: "file", path: notes.path });
+    expect(resumed.awareness?.mode).toBe("auto");
+    expect(context(choose(views, "browser"), browser).awareness).toBeNull();
+    expect(context(choose(views, "browser"), null).awareness?.open).toHaveLength(3);
+    expect(context(view(views, "browser"), browser).awareness?.open[0]).toEqual({ kind: "browser" });
+  });
+
+  it("filters hidden and closed files, bounds the list and keeps recently used items first", () => {
+    const many = Array.from({ length: 14 }, (_, i) => ({ id: `file:${i}.md`, path: `${i}.md` }))
+      .reduce(openConversationFile, files);
+    const closed = closeConversationFile(many, "file:12.md", false);
+    const hidden = openConversationFile(closed, { id: "file:.envrc", path: ".envrc" });
+    const open = context(view(hidden, notes.id), null).awareness!.open;
+    expect(open).toHaveLength(10);
+    expect(open.slice(0, 2)).toEqual([{ kind: "file", path: "13.md" }, { kind: "file", path: "11.md" }]);
+    expect(JSON.stringify(open)).not.toContain("12.md");
+    const large = Array.from({ length: 12 }, (_, i) => {
+      const path = "猫".repeat(300) + i + ".md";
+      return { id: "file:" + path, path };
+    }).reduce(openConversationFile, files);
+    const bytes = new TextEncoder().encode(JSON.stringify(context(large, null).awareness!.open)).length;
+    expect(bytes).toBeGreaterThan(3000);
+    expect(bytes).toBeLessThanOrEqual(4096);
+  });
+
   it("keeps the most recent selection through Chat and switches without covering a draft", () => {
     const chat = view(views, "chat");
     expect(context(chat, browser).target).toEqual({ kind: "preview", previewId: map.previewId });
@@ -52,7 +101,10 @@ describe("conversation artifact context", () => {
 
   it("never silently retargets a message on close or removal", () => {
     const closed = closeConversationPreview(views, views.activeId, true);
-    expect(context(closed, browser).target).toEqual({ kind: "none" });
+    expect(context(closed, browser).target).toBeNull();
+    expect(context(closed, browser).awareness?.open).toEqual([
+      { kind: "model", path: cube.path }, { kind: "file", path: notes.path }, { kind: "browser" },
+    ]);
     expect(context(closeConversationFile(files, cube.id, true), browser).selected).toBeUndefined();
     const cleared = choose(views, null);
     expect(context(view(cleared, "chat"), browser).selected).toBeUndefined();

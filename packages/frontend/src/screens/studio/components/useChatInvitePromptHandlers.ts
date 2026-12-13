@@ -16,7 +16,7 @@ export type PendingConversationInvitePrompt = {
   browserPageTarget: BrowserSessionPageTarget | null;
   browserLaunchMode: "new_page" | null;
   expectedLaneIdle: boolean;
-  artifactContext?: unknown;
+  workspaceMetadata?: { artifactContext?: unknown; artifactAwareness?: unknown };
 };
 
 type ShowStatus = (message: string, intent?: StatusIntent, durationMs?: number) => void;
@@ -70,7 +70,7 @@ export function useChatInvitePromptHandlers({
       composerMessage: invitePrompt.message,
       editorState: transformed.editorState,
       imageFiles: invitePrompt.imageFiles,
-      metadata: invitePrompt.artifactContext ? { artifactContext: invitePrompt.artifactContext } : undefined,
+      metadata: invitePrompt.workspaceMetadata ?? undefined,
       expectedLaneIdle: invitePrompt.expectedLaneIdle,
     });
   }, [handleInvitePromptClose, invitePrompt, performSubmit, showStatus]);
@@ -107,7 +107,7 @@ export function useChatInvitePromptHandlers({
         composerMessage: invitePrompt.message,
         editorState: invitePrompt.editorState ?? null,
         imageFiles: invitePrompt.imageFiles ?? [],
-        metadata: invitePrompt.artifactContext ? { artifactContext: invitePrompt.artifactContext } : undefined,
+        metadata: invitePrompt.workspaceMetadata ?? undefined,
         expectedLaneIdle: invitePrompt.expectedLaneIdle,
       });
     } finally {

@@ -1,34 +1,42 @@
-# Follow up on an open artifact
+# Talk about what’s open
 
-Open a file, 3D model or map from an Instafy conversation. The message box shows the current selection. Go back to **Chat** on a phone or keep both panes open on desktop. Type or dictate a follow-up such as “Make this twice as tall.” You can switch which item the draft refers to without losing the text.
+Open a map and a document of addresses in the same conversation. Return to the map and ask “Add the addresses from the document here.” **Auto** follows the current view when you go back to Chat. No selection is required. The number beside the label counts other views included with your message.
 
-- Tap the label to choose another open item. Tap **×** to detach the current selection. **Choose context** opens the same menu.
-- A file or site reference on a sent message opens the current resource. An earlier message does not keep a copy of the file.
-- The selection belongs to this user, space and conversation. Closing the selected resource clears it. Reloading can restore the tabs, but requires you to choose the file or site again.
+## What Instafy can use
 
-| Selection | Example follow-up | What the agent gets |
+| View | Example | Context for the workspace agent |
 | --- | --- | --- |
-| [Map or site](Previews.md) | “Add two cafés near the station.” | The preview ID. The agent should resolve the existing site in the current space, respect ownership and refresh its card after an edit. |
-| [Browser](Shared-Browser.md) | “Compare the options on this page.” | The existing browser session and page targeting rules. To target a browser beside Chat, select it in the menu. Browser access and approvals still apply. |
+| [Map or site](Previews.md) | “Add two cafés near the station.” | The preview ID. The agent can look up the site, check ownership and refresh its card after an edit. |
+| [Browser](Shared-Browser.md) | “Use the colors from the page I shared.” | An open browser contributes a presence hint. Share the page using **Send page to Octo** to work on it alongside files. For direct page interaction use the browser’s composer or choose Browser. Existing page binding and approvals still apply. |
 | Text file | “Shorten these paragraphs.” | The relative file path, saved revision when available and selected editor lines. Save local edits first. **Saved version only** means the selection excludes unsaved text. |
-| [3D model](AR.md) | “Keep this scale and make it red.” | The model path, available revision and current GLB scale and rotation relative to the file. After saving, choose **Use saved copy in chat** to continue from that copy. |
+| [3D model](AR.md) | “Compare this with the earlier cube and keep this scale.” | The model path, available revision and GLB scale and rotation relative to the file. **Use saved copy in chat** continues from a copy. |
 
-## How a selection travels
+- **Active view** gives “this” a default meaning. Your words take priority. A model or map refers to the whole item. Individual parts, pins and physical AR positions aren’t captured.
+- **Other open views** help resolve references such as “the document” or “the other model.” The agent receives up to ten additional references from the same conversation, prioritizing recently visited views.
+- **Unopened items** can be found on demand in this space. The agent can search for files, list previews or inspect saved copies and available project history. If the target is missing, changed or still ambiguous, the agent should ask before editing.
 
-A workspace turn carries one reference in `metadata.artifactContext`. The user’s words stay intact. For a map the reference identifies the site, without a selected pin or camera position. For a model the reference identifies the whole object. Moving it in AR does not save a location. The reference contains no draft text, model bytes, viewer URL, camera data or private note.
+## Override or pause
 
-The standard workspace agent validates the reference and includes it as data in the current turn. A reference grants no access. The agent should check any supplied file revision and ask before editing if the target has changed, disappeared or cannot be identified. Browser turns keep their existing separate transport. The optional local Claude Code engine and standalone MCP tasks do not consume the workspace reference.
+Tap the label to choose a specific view without losing your draft. Pick **Automatic** to follow the current workspace view again. Opening another file or site also resumes automatic focus. Tap **×** to leave out the active and open views. **Choose context** brings the menu back.
 
-Queued workspace messages retain the selection from when they were written. A contextual follow-up needs a new turn because a running job accepts only text for steering. Commands, setup flows, automatic retries and site buttons keep their own routing.
+Closing the active item drops its reference without automatically targeting a neighbor. Reloading restores the workspace layout and follows the restored workspace view unless you paused context. Manual overrides, browser control and visit order are never restored from the tab layout. A file or site link on a sent message reopens the current resource.
+
+## How references travel
+
+The UI scopes views to a user, space and conversation. A standard workspace message can carry a primary reference in `metadata.artifactContext`. The `metadata.artifactAwareness` field records automatic or manual focus and up to 4 KiB of other open identities. The references are recorded with the message. They contain paths, preview IDs or the presence of a browser. They exclude viewer addresses, browser titles, page contents, unsaved text, model bytes, camera data and private notes. Sharing a page deliberately is a separate action.
+
+The router and workspace agent validate the references as untrusted data. A reference grants no access. Browser-only turns, commands, setup flows and site buttons retain their own routing. The optional local Claude Code engine and standalone MCP tasks do not consume workspace references.
+
+Queued requests and saved drafts retain their original references. A contextual follow-up uses a separate turn because steering a running job accepts text only. Removing context restores ordinary steering.
 
 ## Verification
 
 Run the following checks after the [developer setup](../DEV_SETUP.md).
 
 ```sh
-pnpm --filter @instafy/frontend exec vitest run composerArtifact conversationSurfaces ChatMessageContent useChatSubmitFlowBrowserFollowUp FilesPanel.save
+pnpm --filter @instafy/frontend exec vitest run composerArtifact conversationSurfaces ChatMessageContent useChatSubmitFlow useChatInvitePromptHandlers FilesPanel.save
 pnpm --filter @instafy/frontend exec playwright test --project=component composer-artifacts.spec.ts conversation-surfaces.spec.ts ar-workspace.spec.ts
 (cd packages/runtime-agent && cargo test --locked --lib artifact_context)
 ```
 
-The browser tests mount production components with local fixtures. To check a deployed build, open a map, a text file and a GLB in one conversation. Switch targets while typing. Send a change to each and verify that the other resources remain unchanged. Repeat from a second conversation and verify that no target crosses over. Use the existing browser approval flow for live pages.
+The browser tests mount production components with local fixtures. On a deployed build, open a map and a document and try the example above without touching the picker. Compare two GLBs, close one and ask for it by name. Check that the agent asks before changing an ambiguous target. Repeat in a second conversation and verify that open views stay separate.

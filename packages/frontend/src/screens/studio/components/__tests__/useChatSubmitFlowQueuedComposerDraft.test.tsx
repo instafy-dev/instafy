@@ -588,7 +588,12 @@ describe("useChatSubmitFlow and the images in the tray", () => {
       // The message waits for the invite prompt, which sends it afterwards
       // with the images it was given here.
       const mention = queuedMentionComposer();
+      const workspaceMetadata = {
+        artifactContext: { kind: "preview", previewId: "lisbon-1234" },
+        artifactAwareness: { mode: "auto", open: [{ kind: "file", path: "places.md" }] },
+      };
       const options = createOptions({
+        composerArtifact: { kind: "file", path: "unrelated.md" },
         activeConversationEntry: {
           controllerId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
           visibility: "private",
@@ -604,7 +609,7 @@ describe("useChatSubmitFlow and the images in the tray", () => {
       await act(async () => {
         await expect(
           resultRef.current?.submitMessage(
-            { message: mention.message, editorState: mention.editorState, targetAgentHandles: ["octo"] },
+            { message: mention.message, editorState: mention.editorState, targetAgentHandles: ["octo"], metadata: workspaceMetadata },
             sendOptions,
           ),
         ).resolves.toBe(false);
@@ -614,6 +619,7 @@ describe("useChatSubmitFlow and the images in the tray", () => {
       const prompt = vi.mocked(options.openInvitePrompt).mock.calls[0][0];
       expect(prompt.missingUsers.map((user) => user.userId)).toEqual([QUEUED_MENTION_USER_ID]);
       expect(prompt.imageFiles).toEqual(carried);
+      expect(prompt.workspaceMetadata).toEqual(workspaceMetadata);
       expect(options.performSubmit).not.toHaveBeenCalled();
     },
   );

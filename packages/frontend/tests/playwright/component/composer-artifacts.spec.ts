@@ -27,15 +27,15 @@ async function mount(page: Page, mobile: boolean) {
       const [state, update] = useState(selectConversationView(opened, "chat"));
       const details = state.resourceId === "file:notes.md" ? { path: files[0], startLine: 3, endLine: 5 }
         : { path: files[1], scalePercent: 120, yaw: 90 };
-      const {choices, selected, target} = conversationArtifacts(state, { label: "Browser", active: false }, details);
+      const {choices, selected, target, awareness} = conversationArtifacts(state, { label: "Browser", active: false }, details);
       return h("div", { className: "flex flex-col justify-end p-3 bg-white dark:bg-slate-900 dark:text-slate-100",
-          style: { minHeight: "100dvh" }, "data-target": JSON.stringify(target) },
+          style: { minHeight: "100dvh" }, "data-target": JSON.stringify(target), "data-awareness": JSON.stringify(awareness) },
         h(ConversationSurfaceTabs, { presentation: wide ? "header" : "composer", wide, split: wide, ratio: state.ratio,
           activeId: state.activeId, resourceId: state.resourceId, chatPanelId: "chat", onSplitChange: () => {},
           resources: choices.map(({ id, label }) => ({ id, label, panelId: id })),
           onSelect: id => update(current => selectConversationView(current, id)) }),
         h("form", { id:"chat", className:"flex flex-col gap-2 rounded-xl border p-3", style:{ width: wide ? "45%" : "100%" } },
-          h(ComposerArtifactPicker, { choices, selected, onChoose: id => update(current => chooseConversationArtifact(current,id)) }),
+          h(ComposerArtifactPicker, { choices, selected, awareness, onChoose: id => update(current => chooseConversationArtifact(current,id)) }),
           h("input", { "aria-label":"Draft", className:"min-w-0 bg-transparent" })));
     }
     (DOM.default ?? DOM).createRoot(document.querySelector("main")).render(h(App));` }));
@@ -50,6 +50,8 @@ for (const mobile of [true, false]) test.describe(mobile ? "dark phone" : "split
     const draft = page.getByLabel("Draft");
     const trigger = page.getByRole("button", { name: /^(Change context|Choose context)/ });
     const menu = page.getByRole("menu");
+    const snapshot = () => page.locator("[data-awareness]").evaluate(node =>
+      JSON.parse(node.getAttribute("data-awareness")!));
     const check = async (target: object) => {
       await expect.poll(() => page.locator("[data-target]").evaluate(node =>
         JSON.parse(node.getAttribute("data-target")!))).toEqual(target);
@@ -57,21 +59,32 @@ for (const mobile of [true, false]) test.describe(mobile ? "dark phone" : "split
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     };
     await draft.fill("Please make this clearer.");
+    await check({ kind: "model", path: model, scalePercent: 120, yaw: 90 });
+    await expect(trigger).toContainText("Auto");
+    await expect(trigger).toContainText("+3");
+    expect(await snapshot()).toEqual({ mode: "auto", open: [
+      { kind: "file", path: "notes.md" }, { kind: "preview", previewId: "lisbon-1234" }, { kind: "browser" },
+    ] });
+    await page.screenshot({ path: info.outputPath("automatic.png") });
     await press(page.getByRole("tab", { name: "notes.md" }));
     if (mobile) await press(page.getByRole("tab", { name: "Chat", exact: true }));
     await check({ kind: "file", path: "notes.md", startLine: 3, endLine: 5 });
     await expect(trigger).toContainText("Lines 3–5");
+    expect(await snapshot()).toEqual({ mode: "auto", open: [
+      { kind: "model", path: model }, { kind: "preview", previewId: "lisbon-1234" }, { kind: "browser" },
+    ] });
     const choose = async (label: string) => {
       const top = (await trigger.boundingBox())!.y;
       await press(trigger);
       await expect(menu).toBeInViewport({ ratio: 1 });
       const box = (await menu.boundingBox())!;
       expect(box.y + box.height).toBeLessThanOrEqual(top);
-      if (label === "Lisbon map") await page.screenshot({ path: info.outputPath("menu.png") });
+      if (label === "3D model") await page.screenshot({ path: info.outputPath("menu.png") });
       await press(menu.getByRole("menuitem").filter({ hasText: label }));
       await expect(menu).toBeHidden();
     };
     await choose("3D model");
+    expect((await snapshot()).mode).toBe("picked");
     await check({ kind: "model", path: model, scalePercent: 120, yaw: 90 });
     await expect(trigger).toContainText("120% · 90°");
     await page.screenshot({ path: info.outputPath("model.png") });
@@ -79,9 +92,14 @@ for (const mobile of [true, false]) test.describe(mobile ? "dark phone" : "split
     await check({ kind: "preview", previewId: "lisbon-1234" });
     await choose("Browser");
     await check({ kind: "browser" });
+    expect(await snapshot()).toBeNull();
     await press(page.getByRole("button", { name: "Remove context" }));
     await check({ kind: "none" });
+    expect(await snapshot()).toBeNull();
     await expect(trigger).toHaveText("Choose context");
+    await choose("Automatic");
+    expect((await snapshot()).mode).toBe("auto");
+    await expect(trigger).toContainText("4 open");
     await choose("notes.md");
     await check({ kind: "file", path: "notes.md", startLine: 3, endLine: 5 });
   });

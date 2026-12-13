@@ -12213,19 +12213,16 @@ impl JobProcessor {
         let runtime_expectations = runtime_job_expectations(&job.payload);
         // A browser turn's only tools are its browser's: what it is told is what it can use.
         let browser_turn = is_browser_turn(job);
-        let artifact_context = if browser_turn
-            || multi_agent_worker
-            || lead_continuation_checkpoint
-            || job_is_an_automations_run(job)
-        {
-            None
+        let allow_artifacts = artifact_context::applies(job, trimmed_prompt);
+        let artifact_context = if allow_artifacts {
+            artifact_context::section(workspace_dir, job.payload.get("metadata"), false)
         } else {
-            artifact_context::section(workspace_dir, job.payload.get("metadata"))
+            None
         };
         let supplied_contexts = collect_job_context(&job.payload);
         let contexts_to_track = if supplied_contexts.is_empty() && artifact_context.is_none() {
             vec![format!(
-                "The user did not pass a file context. Use the workspace root \"{}\" as your context root unless you find a better starting point.",
+                "Default workspace root \"{}\".",
                 workspace_dir.display()
             )]
         } else {
@@ -12406,8 +12403,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
         );
 
         if !new_contexts.is_empty() {
-            let mut new_contexts_section =
-                String::from("\nNew workspace context provided since the last run:\n");
+            let mut new_contexts_section = String::from("\nNew workspace context:\n");
             for context in &new_contexts {
                 new_contexts_section.push_str("- ");
                 new_contexts_section.push_str(context);
@@ -13398,6 +13394,14 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
             );
         }
 
+        if allow_artifacts {
+            append_prompt_section(
+                &mut prompt,
+                &mut prompt_section_metrics,
+                "artifactDiscovery",
+                artifact_context::DISCOVERY,
+            );
+        }
         if let Some(section) = artifact_context {
             append_prompt_section(
                 &mut prompt,
@@ -20511,8 +20515,16 @@ fn routing_preflight_request(
         browser_routes.as_deref(),
         pages_search_first,
     );
+    // Resolve “this” before choosing a browser or workspace turn. These
+    // per-message hints never enter the shared routing prefix.
+    let views = if pending.is_none() && artifact_context::applies(job, prompt_text) {
+        artifact_context::section(workspace_dir, job.payload.get("metadata"), true)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let (prompt, history_metrics) =
-        agent_routing_primary_prompt(&format!("{shared_start}{pages}{rest}"), &job.payload);
+        agent_routing_primary_prompt(&format!("{shared_start}{pages}{views}{rest}"), &job.payload);
     RoutingPreflightRequest {
         prompt,
         shared_start,
@@ -39919,26 +39931,82 @@ pub(crate) mod tests {
                 )
                 .expect("turn prompt")
         };
-        let selection = json!({"artifactContext": {"kind":"model", "path":"parts/blue.glb"}});
+        let selection = json!({
+            "artifactContext": {"kind":"model", "path":"parts/blue.glb"},
+            "artifactAwareness": {"mode":"auto","open":[
+                {"kind":"preview","previewId":"map-123456"},
+                {"kind":"file","path":"parts/design.md"}
+            ]}
+        });
         for state in [None, Some(&restored)] {
             let (prompt, _, metrics) = build(selection.clone(), state);
             assert!(metrics["promptSections"].get("artifactContext").is_some());
-            assert!(!prompt.contains("did not pass a file context"));
+            assert!(
+                metrics["promptSections"]
+                    .get("newWorkspaceContext")
+                    .is_none()
+            );
             let (before, request) = prompt
                 .split_once("Latest user request:\n")
                 .expect("request");
             assert!(before.contains("Open surface:") && before.contains("parts/blue.glb"));
+            assert!(before.contains("parts/design.md") && before.contains("map-123456"));
+            assert!(before.contains(artifact_context::DISCOVERY));
             assert!(request.starts_with("Make this wider."));
         }
         let mut browser = selection;
         browser["browserTransport"] = json!("shared");
         browser["browserPageId"] = json!("page-one");
         browser["browserConsentVersion"] = json!(1);
-        for metadata in [json!({}), browser] {
+        for (metadata, discover) in [(json!({}), true), (browser, false)] {
             let (prompt, _, metrics) = build(metadata, Some(&restored));
             assert!(metrics["promptSections"].get("artifactContext").is_none());
-            assert!(!prompt.contains("parts/blue.glb"));
+            assert_eq!(prompt.contains(artifact_context::DISCOVERY), discover);
+            assert!(!prompt.contains("parts/blue.glb") && !prompt.contains("parts/design.md"));
         }
+    }
+
+    #[test]
+    fn artifact_context_reaches_only_interactive_workspace_routes_after_the_shared_prefix() {
+        let tmp = tempdir().unwrap();
+        let metadata = json!({
+            "artifactContext":{"kind":"preview","previewId":"map-123456"},
+            "artifactAwareness":{"mode":"auto","open":[{"kind":"file","path":"places.md"}]}
+        });
+        let request = "Use those addresses on this map.";
+        let route = |job: &LeaseJob| {
+            routing_preflight_request(job, tmp.path(), request, None, false, false)
+        };
+        let mut job = test_lease_job(Some("feature"), json!({"metadata":metadata}));
+        let routing = route(&job);
+        let tail = routing.prompt.strip_prefix(&routing.shared_start).unwrap();
+        assert!(!routing.shared_start.contains("places.md"));
+        assert!(
+            tail.contains("places.md") && tail.contains("map-123456") && tail.contains(request)
+        );
+        assert!(!tail.contains(artifact_context::DISCOVERY));
+        for other in [
+            json!({"automation":{}}),
+            json!({"spaceReview":{}}),
+            json!({"siteIntent":{}}),
+            json!({"undoTargetMessageId":"previous"}),
+            json!({"agentReview":{}}),
+            json!({"browserTransport":"shared"}),
+            json!({"controllerDispatch":{"suppressUserMessage":true}}),
+        ] {
+            job.payload["metadata"] = metadata.clone();
+            job.payload["metadata"]
+                .as_object_mut()
+                .unwrap()
+                .extend(other.as_object().unwrap().clone());
+            assert!(!artifact_context::applies(&job, request));
+            assert!(!route(&job).prompt.contains("places.md"));
+        }
+        job.payload["metadata"] = metadata;
+        assert!(!artifact_context::applies(&job, "/skills"));
+        job.grants.push(crate::provider_mcp::tests::leased_grant());
+        assert!(!artifact_context::applies(&job, request));
+        assert!(!route(&job).prompt.contains("places.md"));
     }
 
     #[tokio::test]
