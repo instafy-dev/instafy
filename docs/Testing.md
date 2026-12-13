@@ -521,8 +521,24 @@ outsider changes as a bot PR or add an auto-approve Action to evade review. A ne
 trusted bot identity requires an explicit ownership-policy review; a name ending
 in `[bot]` does not confer trust.
 
-Enable native auto-merge only for a reviewed, authorized PR and verify its
-completion; an enabled auto-merge flag alone does not prove a PR will merge.
+For a trusted bot's own feature or bugfix with merge authorization, finish
+local validation and the existing review while the PR checks run. Mark the
+draft ready as soon as the change is ready to ship. Verify the repository,
+author, base and full reviewed head again. Set `REVIEWED_PR` to the PR number
+and `REVIEWED_HEAD` to that full commit SHA. When required checks are pending
+and no other blocker exists, request ordinary auto-merge on that head.
+
+```bash
+gh pr merge "$REVIEWED_PR" --repo instafy-dev/instafy --auto --squash \
+  --match-head-commit "$REVIEWED_HEAD"
+```
+
+Independent PRs can each do this without waiting for earlier ones to merge.
+Avoid updating a branch just because another PR landed. The queue checks the
+combined result. Handle real conflicts and failed checks on the affected PR.
+Check the PR's auto-merge request, queue entry and eventual merge separately
+before reporting its status. A new head needs fresh validation.
+
 If `gh pr merge` reports a branch-policy block despite passing CI, do not assume
 that the bot lacks its configured exception. The CLI can reject a `BLOCKED`
 merge state before asking GitHub to evaluate the merging account; enabling
@@ -538,8 +554,7 @@ gh pr merge "$REVIEWED_PR" --repo instafy-dev/instafy --squash \
   --match-head-commit "$REVIEWED_HEAD"
 ```
 
-Set `REVIEWED_PR` and `REVIEWED_HEAD` from the reviewed PR, using the full commit
-SHA; do not resolve a moving branch name at merge time. The request lets GitHub
+Use the reviewed SHA directly. The request lets GitHub
 evaluate the existing exception and remaining protections. It does not request
 a blanket `--admin` override. The queue then runs the required checks on the
 merge group and merges it only when they pass; a pull request that fails in the
@@ -649,8 +664,8 @@ coverage and aggregate regressions; these are not live workload qualification.
 five-minute aggregates. The first requires all five compile-check children;
 the second requires all six test children. Each child is independent, uses
 the same exact event commit and recursive submodules, and has a 30-minute
-limit, except `Rust test runtime agent`, which has 45 minutes: its setup,
-code-mode host build and 17 to 21 minute suite take 24 to 30 minutes.
+limit, except `Rust test runtime agent`, which retains the 45-minute limit
+set when its setup, code-mode host build and serial suite took 24 to 30 minutes.
 Missing, skipped, cancelled or failed children fail the corresponding
 aggregate. Aggregates have no repository permissions or checkout and are
 scheduled only after their children finish; they do not hold a worker while
@@ -665,11 +680,18 @@ pull requests and manual runs retain always-run, fail-closed aggregation.
 | Rust check runtime provider | Provider service `cargo check --locked --all-targets` | `public-rust-check-provider` |
 | Rust check tunnel broker | Tunnel workspace `cargo check --locked --all-targets` | `public-rust-check-tunnel` |
 | Rust test runtime contracts | Complete runtime-contracts suite | `public-rust-test-contracts` |
-| Rust test runtime agent | Codex code-mode host build, then agent `--no-run`, `--lib --test controller_client --test provider_mcp --test proxy_retry_budget`, `proxy_retry_budget` again with `INSTAFY_TEST_CODEX_MODEL` set to `own-ai-default` (the own-AI default, `OWN_AI_DEFAULT_MODEL_ID`) and to `gpt-5.5`, plus `proxy_integration` once per filter (a module, or a group of top-level tests), the hermetic local-engine turn targets and `run_instructions`, all but the last with `--test-threads=1` | `public-rust-test-agent` |
+| Rust test runtime agent | Codex code-mode host build, then agent `--no-run`, `--lib --test controller_client --test provider_mcp` alongside three `proxy_retry_budget` runs, then `proxy_integration` once per filter (a module, or a group of top-level tests), the hermetic local-engine turn targets and `run_instructions`, all but the last with `--test-threads=1` | `public-rust-test-agent` |
 | Rust test OpenAI proxy | Complete openai-proxy-server suite | `public-rust-test-proxy` |
 | Rust test origin server | Complete origin-http-server suite | `public-rust-test-origin` |
 | Rust test git service | Complete git-service suite | `public-rust-test-git` |
 | Rust test tunnel broker | Complete tunnel-broker workspace suite, `--locked` | `public-rust-test-broker` |
+
+After `--no-run` compiles all targets, the library and client tests share their
+runner with the isolated retry tests. The retry process runs the default model,
+then `INSTAFY_TEST_CODEX_MODEL=own-ai-default` (`OWN_AI_DEFAULT_MODEL_ID`) and
+`INSTAFY_TEST_CODEX_MODEL=gpt-5.5` in sequence so they never replace each
+other's staged code-mode host. The step waits for both groups and prints the
+retry log together. Either failure stops the step before `proxy_integration`.
 
 Dead code and unused imports fail the Rust lanes. Every lane but runtime-agent's
 sets `RUSTFLAGS="-D dead_code -D unused_imports"`. runtime-agent's check lane
@@ -948,8 +970,10 @@ rather than during one. It covers the two amd64 runtime cells of
 `publish-runtime-agent.yml` (base and webdev on `ubuntu-24.04`), the two arm64
 runtime cells of `publish-runtime-agent-multiarch.yml` (base and webdev on
 `ubuntu-24.04-arm`) and the seven services of
-`publish-production-services.yml` (amd64, two at a time as the publisher
-builds them). Each cell uses the publisher's
+`publish-production-services.yml` (amd64). Both the scan and the publisher
+run up to four services at a time so the longer controller build can overlap
+the other six. Each release still owns the publication lock until all seven
+services finish and its manifest is sealed. Each cell uses the publisher's
 Dockerfile, target, platform and build arguments, the same pinned Trivy binary
 and the same blocking scan: vulnerabilities and secrets, HIGH and CRITICAL,
 fixed versions only, and no ignore file other than the dated
@@ -1790,7 +1814,12 @@ They retain strict field/type checks and the existing finite-value and viewport
 bounds; successful integer-coordinate clicks alone are insufficient coverage.
 
 The first part of the required **Browser UI rendering** check also runs the
-real co-browsing tool fixture before its share of the UI lane. Run it locally with:
+real co-browsing tool fixtures before its share of the UI lane. Two run at
+a time on the same runner. Page reading and step timing start first because
+they deliberately wait on slow sites. Each fixture has its own disposable
+home, browser profile, loopback ports and result files. After a failure the
+runner waits for the other active fixture to finish cleanup and starts no
+more fixtures. Run the same eight fixtures locally with:
 
 ```bash
 node --test scripts/shared-browser-cobrowsing-e2e.test.mjs

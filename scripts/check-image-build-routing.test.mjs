@@ -243,7 +243,8 @@ test("removing only the finite routing, builder, cache, scanner-host and registr
   // The coordinator was re-pinned when the merge queue's passed Build of the
   // exact commit became CI evidence: its header comment and its CI inspection
   // step changed, and nothing else.
-  const pins = ["ff4b45ae48e5f4988f861d49f13da0e333b01bd45f7c8888efcf6c9b33b43c8f",
+  // Only max-parallel changed in the services publisher, from two to four.
+  const pins = ["02b8dc8c0b7abdc663e7af492bc1f88b1b8941bf58a8123c9ebbc0605deb0ebc",
     "80b8f535fe57621f801ef72c188fc131a75ed88506f6a355190ee2e3cf92c81a", "075942936add4e5857b93b4859de3bb9b48729a07241980a1f7e305835662458"];
   for (const [index, file] of files.entries()) assert.equal(createHash("sha256").update(reconstruct(file, read(file))).digest("hex"), pins[index]);
   const enrolled = fs.readFileSync(path.join(root, "scripts/check-public-release-workflows.test.mjs"), "utf8");

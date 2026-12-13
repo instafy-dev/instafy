@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fixtureEnvironment, policyScriptNames } from "./shared-browser-cobrowsing-e2e.mjs";
+import { cobrowsingFixtures, fixtureEnvironment, policyScriptNames, runTwoFixturesAtATime } from "./shared-browser-cobrowsing-e2e.mjs";
 
 test("co-browsing fixture browser and CLI receive only OS settings and disposable home", () => {
   const source = {
@@ -60,7 +60,7 @@ test("co-browsing fixture embeds the same policy scripts, in the same order, as 
 });
 
 // Octo's own tabs: scripts/shared-browser-agent-tabs-e2e.mjs, which the
-// co-browsing fixture's CI step runs after its own proof.
+// co-browsing fixture's CI step also runs.
 
 test("agent-tabs fixture rejects filters and skips rather than producing a partial pass", (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-agent-tabs-args-"));
@@ -171,20 +171,51 @@ test("every fixture embeds the link-only list the runtime agent embeds, ahead of
   assert.ok(order.indexOf("embedded_link_only_sites()") > order.indexOf("BROWSER_PAGE_CAPTURE_SCRIPT"));
 });
 
-test("the co-browsing fixture's CI step also runs the agent-tabs, form-submission, step-time, sign-in, allowed-step, page-reading and scroll fixtures", () => {
-  const runner = fs.readFileSync(path.join(import.meta.dirname, "shared-browser-cobrowsing-e2e.mjs"), "utf8");
-  assert.match(runner, /await import\("\.\/shared-browser-agent-tabs-e2e\.mjs"\)/u);
-  assert.match(runner, /await runSharedBrowserAgentTabsFixture\(\)/u);
-  assert.match(runner, /await import\("\.\/shared-browser-form-submission-e2e\.mjs"\)/u);
-  assert.match(runner, /await runSharedBrowserFormSubmissionFixture\(\)/u);
-  assert.match(runner, /await import\("\.\/shared-browser-step-time-e2e\.mjs"\)/u);
-  assert.match(runner, /await runSharedBrowserStepTimeFixture\(\)/u);
-  assert.match(runner, /await import\("\.\/shared-browser-sign-in-e2e\.mjs"\)/u);
-  assert.match(runner, /await runSharedBrowserSignInFixture\(\)/u);
-  assert.match(runner, /await import\("\.\/shared-browser-allowed-step-e2e\.mjs"\)/u);
-  assert.match(runner, /await runSharedBrowserAllowedStepFixture\(\)/u);
-  assert.match(runner, /await import\("\.\/shared-browser-page-reading-e2e\.mjs"\)/u);
-  assert.match(runner, /await runSharedBrowserPageReadingFixture\(\)/u);
-  assert.match(runner, /await import\("\.\/shared-browser-scroll-e2e\.mjs"\)/u);
-  assert.match(runner, /await runSharedBrowserScrollFixture\(\)/u);
+test("the co-browsing step runs all eight fixtures exactly once, at most two at a time", async (t) => {
+  t.mock.method(console, "log", () => {});
+  t.mock.method(console, "error", () => {});
+  const fixtures = await cobrowsingFixtures();
+  const started = [];
+  let active = 0;
+  let peak = 0;
+  await runTwoFixturesAtATime(fixtures.map((fixture) => async () => {
+    started.push(fixture.name);
+    peak = Math.max(peak, ++active);
+    await new Promise((resolve) => setImmediate(resolve));
+    active--;
+    return { status: "passed" };
+  }));
+  assert.equal(peak, 2);
+  assert.equal(active, 0);
+  assert.deepEqual(started, [
+    "runSharedBrowserPageReadingFixture",
+    "runSharedBrowserStepTimeFixture",
+    "runSharedBrowserFormSubmissionFixture",
+    "runSharedBrowserAgentTabsFixture",
+    "runSharedBrowserCobrowsingFixture",
+    "runSharedBrowserAllowedStepFixture",
+    "runSharedBrowserScrollFixture",
+    "runSharedBrowserSignInFixture",
+  ]);
+});
+
+test("a failed fixture stops new work and waits for its peer to clean up", async (t) => {
+  t.mock.method(console, "log", () => {});
+  t.mock.method(console, "error", () => {});
+  for (const fail of [
+    async () => { throw new Error("failed fixture"); },
+    async () => ({ status: "skipped" }),
+  ]) {
+    const events = [];
+    await assert.rejects(runTwoFixturesAtATime([
+      async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        events.push("cleaned");
+        return { status: "passed" };
+      },
+      fail,
+      async () => events.push("unexpected start"),
+    ]), /failed fixture|skipped/u);
+    assert.deepEqual(events, ["cleaned"]);
+  }
 });

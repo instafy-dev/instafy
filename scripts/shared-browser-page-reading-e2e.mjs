@@ -1688,7 +1688,10 @@ export async function runSharedBrowserPageReadingFixture() {
     const authority = {
       version: 2, ownerId: randomUUID(), runId: randomUUID(),
       initiatorUserId: "00000000-0000-4000-8000-000000000004",
-      browserPageId: targetInfo.targetId, displayName: "Fixture assistant", expiresAtMs: Date.now() + 600_000,
+      browserPageId: targetInfo.targetId, displayName: "Fixture assistant",
+      // The slow-site scenarios alone can push the full fixture past ten
+      // minutes under load. This disposable marker spans the entire fixture.
+      expiresAtMs: Date.now() + 20 * 60_000,
     };
     writeProtectedJson(markerPath, authority);
 

@@ -278,7 +278,7 @@ test("only self-hosted Rust children install the fixed missing native packages w
   for(const item of aggregates)assert.doesNotMatch(job(item.key),/apt-get|Install scoped Rust native prerequisites/u);
 });
 
-test('the full reviewed seven check and thirty test command lines (not lanes) and working directories are hash-bound', () => {
+test('all seven check and thirty-one test commands, their scheduling and working directories are hash-bound', () => {
   // Exact normalized command order + working-directory from build.yml at f20002b,
   // plus the reviewed runtime-agent proxy_retry_budget, provider_mcp and read-reference selectors,
   // the proxy_retry_budget runs for the own-AI default and gpt-5.5, and the runtime
@@ -291,10 +291,11 @@ test('the full reviewed seven check and thirty test command lines (not lanes) an
   // the inert run_instructions target,
   // plus the complete tunnel-broker suite in its own lane,
   // and --all-targets instead of --tests in every check lane, runtime-agent's as its clippy dead-code gate.
-  // Commands are literal steps, not a matrix/shell fragment that can drop a crate.
+  // The three retry-model commands now run alongside the library and client
+  // command. Hash the scheduling logic as well as every literal command.
   for (const [list, stepName, hash, expectedCount] of [
     [checks, 'Check public Rust package', 'ef9a05105379dd87a058da083f0986e022fd73766a1b7b252c2db687c4d05ace', 7],
-    [suites, 'Run database-free Rust test suite', 'f91d9c89d37538be01e0366f8e430f7d2a5827dfd361ea1057613e6513a9c910', 30],
+    [suites, 'Run database-free Rust test suite', '8a69ffc4e67c79d516f80569f60972aec94ffa908835665022e0c185595b8328', 31],
   ]) {
     const inventory = list.flatMap(item => {
       const part = step(item.key, stepName);
@@ -310,15 +311,16 @@ test('the full reviewed seven check and thirty test command lines (not lanes) an
       const workingDirectory = part.match(/^        working-directory: (.*)$/mu)?.[1] ?? null;
       return run.map(command => ({ run: command, workingDirectory }));
     });
-    assert.equal(inventory.length, expectedCount);
+    assert.equal(inventory.filter(({ run }) => /(?:^| )cargo (?:check|clippy|test) /u.test(run)).length, expectedCount);
     assert.equal(createHash('sha256').update(JSON.stringify(inventory)).digest('hex'), hash);
   }
-  assert.equal(children.reduce((sum, item) => sum + (job(item.key).match(/^          cargo (?:check|clippy|test) /gmu) ?? []).length, 0), 35);
+  assert.equal(children.reduce((sum, item) => sum + (job(item.key).match(/^ +cargo (?:check|clippy|test) /gmu) ?? []).length, 0), 36);
   // The whole tunnel-broker workspace (broker and its types crate), locked like its check lane.
   assert.match(step('rust-test-broker', 'Run database-free Rust test suite'),
     /run: \|\n          cargo test --locked --manifest-path packages\/tunnel-broker\/Cargo.toml\n/u);
   const agent = step('rust-test-agent', 'Run database-free Rust test suite');
-  assert.match(agent, /--no-run\n          cargo test .* --lib --test controller_client --test provider_mcp --test proxy_retry_budget -- --test-threads=1/u);
+  assert.match(agent, /--no-run\n          \(\n            set -e\n            cargo test .* --test proxy_retry_budget -- --test-threads=1\n/u);
+  assert.match(agent, /cargo test .* --lib --test controller_client --test provider_mcp -- --test-threads=1 /u);
   assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration codex_read_reference_ -- --test-threads=1\n/u);
   assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration native_compaction:: -- --test-threads=1\n/u);
   assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration native_images:: -- --test-threads=1\n/u);
@@ -437,7 +439,9 @@ test('only the runtime-agent Cargo step defaults self-hosted Linux linking, with
   assert.ok(step('rust-test-agent', 'Install scoped Rust native prerequisites').includes('ld.lld --version'));
 });
 
-test('actual runtime-agent Bash defaults only unset flags on self-hosted Linux and preserves every Cargo invocation and test model', () => {
+test('actual runtime-agent Bash defaults only unset flags on self-hosted Linux and preserves every Cargo invocation and test model', t => {
+  const runnerTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-ci-'));
+  t.after(() => fs.rmSync(runnerTemp, { recursive: true, force: true }));
   const script = step('rust-test-agent', 'Run database-free Rust test suite').split('        run: |\n')[1]
     .trimEnd().split('\n').map(line => line.slice(10)).join('\n');
   const expression = "${{ runner.environment == 'self-hosted' && runner.os == 'Linux' }}";
@@ -446,7 +450,8 @@ test('actual runtime-agent Bash defaults only unset flags on self-hosted Linux a
   // harness default (gpt-6-luna).
   const commands = [
     ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--no-run'],
-    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--lib', '--test', 'controller_client', '--test', 'provider_mcp', '--test', 'proxy_retry_budget', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--lib', '--test', 'controller_client', '--test', 'provider_mcp', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_retry_budget', '--', '--test-threads=1'],
     ['own-ai-default', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_retry_budget', '--', '--test-threads=1'],
     ['gpt-5.5', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_retry_budget', '--', '--test-threads=1'],
     ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_integration', 'codex_read_reference_', '--', '--test-threads=1'],
@@ -475,13 +480,13 @@ test('actual runtime-agent Bash defaults only unset flags on self-hosted Linux a
   for (const environment of ['self-hosted', 'github-hosted', '', 'unknown']) for (const os of ['Linux', 'macOS', 'Windows', '']) {
     const selected = vm.runInNewContext("runner.environment == 'self-hosted' && runner.os == 'Linux'", { runner: { environment, os } });
     for (const flags of [undefined, '', '-C opt-level=1', '  -C target-cpu=native  ', '$(false);\nINERT_CHOICE']) {
-      const env = { PATH: '/usr/bin:/bin', ...(flags === undefined ? {} : { RUSTFLAGS: flags }) };
+      const env = { PATH: '/usr/bin:/bin', RUNNER_TEMP: runnerTemp, ...(flags === undefined ? {} : { RUSTFLAGS: flags }) };
       const result = spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', fixture + script.replace(expression, String(selected))], { env, timeout:5000 });
       assert.equal(result.status,0);assert.equal(result.stderr.toString(),'');
       const expected = flags === undefined && selected ? '-C link-arg=-fuse-ld=lld' : flags;
       const tokens = result.stdout.toString().split('\0');tokens.pop();
       assert.deepEqual(tokens, commands.flatMap(([model, ...args]) => ['CALL', expected === undefined ? '' : 'x', expected ?? '', model, ...args]));
-      assert.deepEqual(env, { PATH: '/usr/bin:/bin', ...(flags === undefined ? {} : { RUSTFLAGS: flags }) });
+      assert.deepEqual(env, { PATH: '/usr/bin:/bin', RUNNER_TEMP: runnerTemp, ...(flags === undefined ? {} : { RUSTFLAGS: flags }) });
     }
   }
   const failed = spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', fixture + script.replace(expression, 'true')], {
@@ -489,6 +494,47 @@ test('actual runtime-agent Bash defaults only unset flags on self-hosted Linux a
   });
   assert.equal(failed.status,7);assert.equal(failed.stderr.toString(),'');
   assert.equal(failed.stdout.toString().split('CALL').length,2);
+});
+
+test('runtime-agent overlaps only compiled suites, waits for both and reports either failure', t => {
+  const script = runBlock(step('rust-test-agent', 'Run database-free Rust test suite'))
+    .replace("${{ runner.environment == 'self-hosted' && runner.os == 'Linux' }}", 'false');
+  // Neither suite can finish until its peer starts. The retry log must also
+  // survive a failure of any model, including one before the final command.
+  const fixture = `
+    cargo() {
+      if [[ "$*" == *--no-run* ]]; then touch compiled; return; fi
+      [[ -f compiled ]] || return 11
+      case "$*" in
+        *--lib*) name=library; peer=default ;;
+        *proxy_retry_budget*) name=\${INSTAFY_TEST_CODEX_MODEL:-default}; peer=library ;;
+        *) [[ -f library.done && -f gpt-5.5.done ]] || return 12
+           echo downstream; return ;;
+      esac
+      touch "$name"
+      for ((i=0; i<100; i++)); do
+        [[ ! -f "$peer" ]] || break
+        sleep 0.02
+      done
+      [[ -f "$peer" ]] || return 13
+      echo "finished $name" >&2
+      touch "$name.done"
+      if [[ "$name" == "$FAIL" ]]; then return 14; fi
+    }
+  `;
+  for (const fail of ['', 'library', 'default', 'own-ai-default', 'gpt-5.5']) {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-join-'));
+    t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+    const result = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', fixture + script], {
+      cwd, env: { PATH: '/usr/bin:/bin', RUNNER_TEMP: cwd, FAIL: fail }, timeout: 5000, encoding: 'utf8',
+    });
+    assert.equal(result.status, fail ? 14 : 0, `${fail}: ${result.stdout} ${result.stderr}`);
+    assert.match(result.stderr, /finished library/u);
+    assert.match(result.stdout, /finished default/u);
+    assert.equal(result.stdout.includes('finished own-ai-default'), fail !== 'default');
+    assert.equal(result.stdout.includes('finished gpt-5.5'), !['default', 'own-ai-default'].includes(fail));
+    assert.equal(result.stdout.includes('downstream'), !fail);
+  }
 });
 
 test('runtime-agent tests get a checksum-verified code-mode host and run proxy_retry_budget for every runtime model', () => {
@@ -648,7 +694,7 @@ test('the restore-only mitigation preserves every other byte of the reviewed Bui
   }
   // Full build.yml at the reviewed combined source 2ef4dde, plus only the reviewed
   // proxy_retry_budget, provider_mcp and read-reference selectors, the code-mode host build, the
-  // per-model proxy_retry_budget runs, the runtime provider core and service unit
+  // per-model proxy_retry_budget runs alongside the library and client tests, the runtime provider core and service unit
   // tests, CLI git wrapper suite, local author pseudonym key test and inert native
   // compaction, granted turn, native subagent, browser hand-back, stopped turn, thread mode, evidence retry, reply draft stream, page card and Codex-never-starts-claude selectors, the pages of their own chats, saved change reload, turn wrap-up, client time zone and proxy stream selectors, the hermetic local-engine turn targets and run_instructions target, CLI preview check, bound-sites binder, web read (with its offline fixtures), preview picture, web search and link, MCP server, login profile and space id path, and account and team, chat and support, agent and diagnostics, preview server and page, bound site check, space setup, research settings and local tunnel suites, and the tunnel
   // broker test lane with its Rust tests aggregate entry, and the dead-code gate (RUSTFLAGS in every
@@ -657,7 +703,7 @@ test('the restore-only mitigation preserves every other byte of the reviewed Bui
   // against a pull request's or merge group's base with its two-deep checkout: retains all
   // functional commands, aggregate guards, routing, permissions and other jobs.
   assert.equal(createHash('sha256').update(normalized).digest('hex'),
-    'e653a626704b9287dc3cba45d96d63f5636bca9ac25ac07723e28aece7075bc0');
+    'edec3273959ec399ae0ca0c34321a93dff56d19e21dfa2aca3f69940263d7b80');
 });
 
 test('actual inline runner qualification rejects wrong native identity, ambient private env and missing compilers', () => {

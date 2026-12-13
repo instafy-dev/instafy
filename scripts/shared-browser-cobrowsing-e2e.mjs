@@ -960,45 +960,59 @@ export async function runSharedBrowserCobrowsingFixture() {
   }
 }
 
+// These modules import the environment and policy list from this file, so
+// load them after initialization. Start the long, deliberately slow pages
+// first. Every fixture owns its profile, loopback ports and result files.
+export async function cobrowsingFixtures() {
+  const { runSharedBrowserPageReadingFixture } = await import("./shared-browser-page-reading-e2e.mjs");
+  const { runSharedBrowserStepTimeFixture } = await import("./shared-browser-step-time-e2e.mjs");
+  const { runSharedBrowserFormSubmissionFixture } = await import("./shared-browser-form-submission-e2e.mjs");
+  const { runSharedBrowserAgentTabsFixture } = await import("./shared-browser-agent-tabs-e2e.mjs");
+  const { runSharedBrowserAllowedStepFixture } = await import("./shared-browser-allowed-step-e2e.mjs");
+  const { runSharedBrowserScrollFixture } = await import("./shared-browser-scroll-e2e.mjs");
+  const { runSharedBrowserSignInFixture } = await import("./shared-browser-sign-in-e2e.mjs");
+  return [
+    runSharedBrowserPageReadingFixture,
+    runSharedBrowserStepTimeFixture,
+    runSharedBrowserFormSubmissionFixture,
+    runSharedBrowserAgentTabsFixture,
+    runSharedBrowserCobrowsingFixture,
+    runSharedBrowserAllowedStepFixture,
+    runSharedBrowserScrollFixture,
+    runSharedBrowserSignInFixture,
+  ];
+}
+
+export async function runTwoFixturesAtATime(fixtures) {
+  const remaining = fixtures.values();
+  const failures = [];
+  async function worker() {
+    for (const fixture of remaining) {
+      const start = performance.now();
+      try {
+        const result = await fixture();
+        assert.equal(result.status, "passed", fixture.name);
+        console.log(JSON.stringify(result, null, 2));
+      } catch (error) {
+        failures.push(error);
+      } finally {
+        console.error(`${fixture.name} took ${Math.round(performance.now() - start)} ms`);
+      }
+      // Let the other active fixture clean up before writing the failure
+      // receipt. In particular it might still be writing result.json.
+      if (failures.length) return;
+    }
+  }
+  await Promise.all([worker(), worker()]);
+  if (failures.length) throw failures[0];
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.argv.length !== 2) throw new Error("Usage: node scripts/shared-browser-cobrowsing-e2e.mjs (no filters or skips)");
-  runSharedBrowserCobrowsingFixture().then(async (result) => {
-    console.log(JSON.stringify(result, null, 2));
-    // The same CI step proves Octo's own tabs against the same kind of
-    // fixture (scripts/shared-browser-agent-tabs-e2e.mjs).
-    const { runSharedBrowserAgentTabsFixture } = await import("./shared-browser-agent-tabs-e2e.mjs");
-    console.log(JSON.stringify(await runSharedBrowserAgentTabsFixture(), null, 2));
-    // And that a form step is judged by the submission the browser makes
-    // (scripts/shared-browser-form-submission-e2e.mjs).
-    const { runSharedBrowserFormSubmissionFixture } = await import("./shared-browser-form-submission-e2e.mjs");
-    console.log(JSON.stringify(await runSharedBrowserFormSubmissionFixture(), null, 2));
-    // And that one step answers within its time, while a prompt waits as long
-    // as the person takes (scripts/shared-browser-step-time-e2e.mjs).
-    const { runSharedBrowserStepTimeFixture } = await import("./shared-browser-step-time-e2e.mjs");
-    console.log(JSON.stringify(await runSharedBrowserStepTimeFixture(), null, 2));
-    // And that a sign-in a task goes on past pauses on its fields, and the
-    // next run goes on after it (scripts/shared-browser-sign-in-e2e.mjs).
-    const { runSharedBrowserSignInFixture } = await import("./shared-browser-sign-in-e2e.mjs");
-    console.log(JSON.stringify(await runSharedBrowserSignInFixture(), null, 2));
-    // And that a step the person allowed runs while the page changes around
-    // its control, and asks again when the control itself changed
-    // (scripts/shared-browser-allowed-step-e2e.mjs).
-    const { runSharedBrowserAllowedStepFixture } = await import("./shared-browser-allowed-step-e2e.mjs");
-    console.log(JSON.stringify(await runSharedBrowserAllowedStepFixture(), null, 2));
-    // And that a page's reading says what it cannot read and what is chosen
-    // or turned off, and reads a long page to its end by scrolling
-    // (scripts/shared-browser-page-reading-e2e.mjs).
-    const { runSharedBrowserPageReadingFixture } = await import("./shared-browser-page-reading-e2e.mjs");
-    console.log(JSON.stringify(await runSharedBrowserPageReadingFixture(), null, 2));
-    // And that a scroll over a part that took the wheel and moved nothing
-    // scrolls the page, and only the page it was made in
-    // (scripts/shared-browser-scroll-e2e.mjs).
-    const { runSharedBrowserScrollFixture } = await import("./shared-browser-scroll-e2e.mjs");
-    console.log(JSON.stringify(await runSharedBrowserScrollFixture(), null, 2));
-  }).catch((error) => {
+  cobrowsingFixtures().then(runTwoFixturesAtATime).catch((error) => {
     fs.mkdirSync(resultDirectory, { recursive: true });
     fs.writeFileSync(path.join(resultDirectory, "result.json"), `${JSON.stringify({ status: "failed", fixtureVersion: 1 })}\n`);
-    console.error(error.message);
+    console.error(error.stack || error.message);
     process.exitCode = 1;
   });
 }
