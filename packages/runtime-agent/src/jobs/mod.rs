@@ -20018,17 +20018,27 @@ fn format_collaboration_skill_snapshot(workspace_dir: &Path, max_chars: usize) -
 
 fn format_collaboration_routing_preflight_snapshot(
     workspace_dir: &Path,
-    max_chars: usize,
+    pending_replies: bool,
 ) -> Option<String> {
     let path = ".agents/skills/instafy-agent-collaboration/SKILL.md";
     let content = read_workspace_file_utf8(workspace_dir, path)?;
     let excerpt = extract_markdown_h2_section(&content, "Routing preflight")
         .or_else(|| extract_markdown_h2_section(&content, "Skill-authored workstreams"))
         .unwrap_or(content);
+    // Ordinary turns have no worker questions. Omit their contract in
+    // full instead of feeding the router a partial first instruction.
+    let (excerpt, max_chars) = if pending_replies {
+        (excerpt.as_str(), 3_200)
+    } else {
+        let ordinary = excerpt
+            .split_once("### Pending worker replies")
+            .map_or(excerpt.as_str(), |(text, _)| text.trim_end());
+        (ordinary, COLLABORATION_SKILL_ROUTING_MAX_CHARS)
+    };
     Some(format_routing_skill_snapshot(
         "collaboration",
         path,
-        &excerpt,
+        excerpt,
         max_chars,
     ))
 }
@@ -20387,7 +20397,7 @@ fn agent_routing_preflight_prompt(
         "A request that needs Instafy's browser to find something before a change has `workspaceFileChangeRequirement: none`: its card hands back to a build.\n"
     };
     let browser_snapshot = browser_routes.unwrap_or_default();
-    let skill_snapshot = format_collaboration_routing_preflight_snapshot(workspace_dir, if pending.is_some() { 3200 } else { COLLABORATION_SKILL_ROUTING_MAX_CHARS })
+    let skill_snapshot = format_collaboration_routing_preflight_snapshot(workspace_dir, pending.is_some())
         .unwrap_or_else(|| {
             "\nFocused collaboration routing skill snapshot unavailable. Prefer `direct`; use `multi_agent_candidate` only for durable Instafy workstreams, not merely generic parallel work.\n".to_string()
         });
@@ -32899,16 +32909,15 @@ pub(crate) mod tests {
             .unwrap()
             .trim_end();
         assert!(ordinary.chars().count() <= COLLABORATION_SKILL_ROUTING_MAX_CHARS);
-        let ordinary_snapshot = format_collaboration_routing_preflight_snapshot(
-            tmp.path(),
-            COLLABORATION_SKILL_ROUTING_MAX_CHARS,
-        )
-        .unwrap();
+        let ordinary_snapshot =
+            format_collaboration_routing_preflight_snapshot(tmp.path(), false).unwrap();
         assert!(ordinary_snapshot.contains(ordinary));
+        assert!(ordinary_snapshot.contains("handoffs to a named agent"));
+        assert!(!ordinary_snapshot.contains("### Pending worker replies"));
         // Adding capability guidance must not truncate the pending-question contract.
         assert!(section.trim_end().chars().count() <= 3200);
         let pending_snapshot =
-            format_collaboration_routing_preflight_snapshot(tmp.path(), 3200).unwrap();
+            format_collaboration_routing_preflight_snapshot(tmp.path(), true).unwrap();
         assert!(pending_snapshot.contains(section.trim_end()));
     }
 

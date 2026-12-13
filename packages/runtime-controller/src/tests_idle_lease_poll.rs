@@ -647,15 +647,38 @@ async fn an_idle_lease_poll_keeps_every_refusal() -> anyhow::Result<()> {
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
         assert_eq!(body["message"], "runtime is not eligible to lease jobs");
 
-        // A token from an earlier generation of a runtime that has moved on.
+        // A previous lease must not overwrite the limits the idle runtime
+        // just reported, even though its token names the same runtime.
         let rotated = add_runtime(&pool, &project_id, Some(5)).await?;
+        let report = |cores: u32| json!({"resources": {"cpuLimitCores": cores}});
+        let (status, body) =
+            lease_with_body(&state, &project_id, &rotated, None, report(2)).await?;
+        assert_eq!((status, body), (StatusCode::OK, json!({"jobs": []})));
         let stale_lease_id = Uuid::new_v4();
-        let (status, body) = lease(&state, &project_id, &rotated, Some(&stale_lease_id)).await?;
+        let (status, body) = lease_with_body(
+            &state,
+            &project_id,
+            &rotated,
+            Some(&stale_lease_id),
+            report(64),
+        )
+        .await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
         assert_eq!(
             body["message"],
             "agent token runtime lease scope is no longer active"
         );
+        let current = state.runtime_resource_usage.get(&rotated).await.unwrap();
+        assert_eq!(current.payload.cpu_limit_cores, Some(2.0));
+
+        // A valid poll taking the transactional path can still update it.
+        let job = queue_job(&pool, &project_id, Some(&rotated), json!({})).await?;
+        let (status, body) =
+            lease_with_body(&state, &project_id, &rotated, None, report(4)).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(leased_job_ids(&body), vec![job.to_string()]);
+        let current = state.runtime_resource_usage.get(&rotated).await.unwrap();
+        assert_eq!(current.payload.cpu_limit_cores, Some(4.0));
         Ok(())
     })
     .await

@@ -22,6 +22,17 @@ pub(crate) enum ActiveJobProjectAccess {
     Write,
 }
 
+/// The specific lease observed during authorization. A job ID survives
+/// interruption and resume, including a resume on a different runtime.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ActiveJobLease {
+    pub(crate) job_id: Uuid,
+    pub(crate) runtime_id: Uuid,
+    pub(crate) attempt: i32,
+    pub(crate) runtime_lease_id: Option<Uuid>,
+    pub(crate) generation: Option<Uuid>,
+}
+
 /// The live job behind a model-facing `CONTROLLER_ACCESS_TOKEN`.
 ///
 /// A prompt token is deliberately not a reusable user session. Routes that
@@ -36,11 +47,25 @@ pub(crate) struct ActiveJobAuthorization {
     pub(crate) root_conversation_id: Uuid,
     pub(crate) plan_group_id: Option<Uuid>,
     pub(crate) current_placement: Option<crate::runtime::agent_capacity::Placement>,
+    runtime_id: Uuid,
+    lease_attempt: i32,
+    runtime_lease_id: Option<Uuid>,
+    runtime_generation: Option<Uuid>,
     conversation_is_private: bool,
     subject_is_service: bool,
 }
 
 impl ActiveJobAuthorization {
+    pub(crate) fn lease(&self) -> ActiveJobLease {
+        ActiveJobLease {
+            job_id: self.job_id,
+            runtime_id: self.runtime_id,
+            attempt: self.lease_attempt,
+            runtime_lease_id: self.runtime_lease_id,
+            generation: self.runtime_generation,
+        }
+    }
+
     pub(crate) fn ensure_project_id(
         &self,
         project_id: &Uuid,
@@ -242,6 +267,7 @@ pub(crate) async fn authorize_active_job(
             "select j.id,
                     j.project_id,
                     j.run_id,
+                    j.lease_attempts,
                     j.conversation_id,
                     j.payload,
                     j.plan_group_id,
@@ -378,6 +404,10 @@ pub(crate) async fn authorize_active_job(
     Ok(ActiveJobAuthorization {
         current_placement,
         job_id: row.get("id"),
+        runtime_id,
+        lease_attempt: row.get("lease_attempts"),
+        runtime_lease_id: active_runtime_lease_id,
+        runtime_generation: token_runtime_generation,
         project_id,
         subject_user_id,
         conversation_id,
@@ -465,6 +495,10 @@ mod tests {
     ) -> ActiveJobAuthorization {
         ActiveJobAuthorization {
             job_id: Uuid::new_v4(),
+            runtime_id: Uuid::new_v4(),
+            lease_attempt: 1,
+            runtime_lease_id: None,
+            runtime_generation: None,
             project_id,
             subject_user_id: Uuid::new_v4(),
             conversation_id,

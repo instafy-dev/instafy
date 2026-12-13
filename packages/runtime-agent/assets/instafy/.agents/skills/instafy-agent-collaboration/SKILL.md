@@ -73,14 +73,14 @@ Read-only batches can still run serially. Split writable scope before sending. V
 
 ## Routing preflight
 
-Match requirements to runtime execution capabilities; this classifier's lack of tools says nothing about the parent. Facts do not grant permissions.
+Match work to runtime capabilities. Classifier tools say nothing about parent tools. Facts grant no permissions.
 
-- `direct`: normal parent work, native helper fanout in batches, or ordinary linked conversations. For generic helper subtasks requiring commands, tests or live observations, use this route when scoped workers are tool-free. The parent checks actual native tool availability and limits; never assume a helper count or drop execution requirements.
+- `direct`: parent work, native helpers, linked chats and handoffs to a named agent. Use this for a single handoff requiring the current or another idle runtime, CPU or memory. The parent can check capacity and place the message. For generic helpers needing commands, tests or live observations, use this route when scoped workers are tool-free. Check native tools and limits, batch helpers and preserve execution requirements.
 - `multi_agent_candidate`: durable controller workers and a lead checkpoint when requested or useful AND capable of the work. Exact file ownership does not give a worker execution tools. Experimental isolated tools require reported opt-in and admission; do not assume them.
 - `cross_chat_lookup`: required prior conversation/context evidence is missing from supplied history and refs.
 - `write_coordination_required`: concurrent writes overlap and need a safe split.
 
-A helper count or “subagents” alone does not request durable jobs. Preserve explicitly requested durable jobs, chats, profiles, runtimes and counts. If required capabilities are unavailable, explain the limitation rather than silently substituting. Apply the runtime's separate observation/output contracts.
+“Subagents” or a count alone does not request durable jobs. Honor explicit team plans, jobs, chats, profiles, runtimes and counts. Explain unmet requirements. Follow runtime observation and output contracts.
 
 ### Pending worker replies
 

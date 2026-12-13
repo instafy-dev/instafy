@@ -734,7 +734,13 @@ async fn instafy_ai_is_refused_on_a_computer_somebody_chose() -> anyhow::Result<
 
         space.select_computer(Some("auto")).await;
         let mut from_an_agents_job = space.turn(Uuid::new_v4(), &["octo"], Some(true));
-        from_an_agents_job.delegating_job_id = Some(Uuid::new_v4());
+        from_an_agents_job.delegating_job = Some(crate::active_job_auth::ActiveJobLease {
+            job_id: Uuid::new_v4(),
+            runtime_id: space.computer(),
+            attempt: 1,
+            runtime_lease_id: None,
+            generation: None,
+        });
         assert_hosted_runtime_refusal(
             space.send(from_an_agents_job).await,
             space.computer(),

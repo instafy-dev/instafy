@@ -1024,12 +1024,6 @@ pub(crate) async fn agent_lease(
         ));
     }
 
-    if let Some(resources) = resources {
-        state
-            .runtime_resource_usage
-            .set(runtime_id, resources)
-            .await;
-    }
     // One checkout serves the whole poll: the preference check below, the
     // idle check and, when there may be work, the leasing transaction.
     let mut connection = state
@@ -1122,6 +1116,16 @@ pub(crate) async fn agent_lease(
     if let Some(armed) = notified.as_mut().as_pin_mut() {
         armed.enable();
     }
+    // Both paths validate the runtime's current binding. Only then may a
+    // poll replace the limits used for placement, even when it finds no work.
+    let record_resources = async {
+        if let Some(resources) = resources {
+            state
+                .runtime_resource_usage
+                .set(runtime_id, resources)
+                .await;
+        }
+    };
     if idle_lease_poll_finds_no_work(
         &state,
         &connection,
@@ -1132,6 +1136,7 @@ pub(crate) async fn agent_lease(
     )
     .await?
     {
+        record_resources.await;
         if let (Some(hold), Some(armed)) = (lease_hold.as_ref(), notified.as_mut().as_pin_mut()) {
             drop(connection);
             let answer = hold_lease_poll(
@@ -1169,6 +1174,7 @@ pub(crate) async fn agent_lease(
         token_runtime_generation,
     )
     .await?;
+    record_resources.await;
     runtime::touch_runtime_last_seen(&transaction, &runtime_id).await?;
 
     let mut jobs = Vec::new();
