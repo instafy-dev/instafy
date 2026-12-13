@@ -1,4 +1,4 @@
-import { routedAgentMentions } from "./assistantMentions";
+import { extractAtMentionHandles, routedAgentMentions } from "./assistantMentions";
 
 // Mirror message_turns::follows_on and dispatch::build_prompt_segments_by_handle.
 // Only an explicit dependency implies success. Writers can take turns for other reasons.
@@ -14,6 +14,11 @@ function withoutLink(text: string): string {
 
 export function agentSteps(input: string, allowedHandles: Iterable<string>) {
   const mentions = routedAgentMentions(input, allowedHandles);
+  // One agent can interpret all the steps in the original message. Match
+  // dispatch's check before filtering out any unrecognized recipients.
+  if (mentions.length > 1 && extractAtMentionHandles(input).length === 1) {
+    mentions.length = 1;
+  }
   const leading = mentions.length > 0 && !input.slice(0, mentions[0]!.index).trim();
   const joined = (words: string) => words.split(/[\s,;:]+/).every((word) => !word || /^(and|&|\+|plus)$/i.test(word));
   const seen = new Set<string>();

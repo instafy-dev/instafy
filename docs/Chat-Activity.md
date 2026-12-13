@@ -20,22 +20,25 @@ owner's session. Dispatch checks again when the message is sent. The receipt sho
   incomplete saves and shortens long replies. Quoted mentions cannot address more agents.
   Only send the quote if it is appropriate for the chat and the next AI. The two agents
   keep separate sessions.
-- An agent runs once per message. For `@build fix, then @review check, then @build summarize`,
-  splitting holds the last assignment as a separate draft. The unsent part uses the same
+- You can give one agent several steps in a single message. For example,
+  `@build fix the total, then @build test the edge cases` goes to that agent as one turn.
+  If another agent needs to work in between, as in
+  `@build fix, then @review check, then @build summarize`, splitting holds the last
+  assignment as a separate draft. The unsent part uses the same
   tab, account, space and chat as the composer draft. Nothing sends it automatically.
 
 ## Reviewing a saved edit
 
 1. After an agent saves files, choose a reviewer by **@handle** above the empty composer.
    For an earlier edit, open the reply menu and choose **Review saved change…**.
-   Add another agent under **Your AI** if you have only one. Two agents can use the same
-   connection. You can also add a separate account and name its agent.
+   You can ask the original agent to review its own work or choose a second agent.
+   To add an agent, open **Your AI**. Agents can share a connection or use separate accounts.
 2. **Draft review** puts an ordinary message in the composer. Edit it to say what
    you want, for example “Review this change and fix any bugs you find.” The agent
    has the usual chat permissions. Nothing runs until you send.
-3. The draft names up to twelve saved paths and includes `instafy git diff BASE HEAD`
-   when the save has both revisions. For larger changes it asks for the whole revision.
-   Older saves may have only the final revision. Resolve partial saves in the file
+3. The draft includes `instafy git diff BASE HEAD` when the save has both revisions.
+   For older saves with only the final revision, the draft names up to twelve saved
+   paths or asks for the whole revision. Resolve partial saves in the file
    card first. Use **Add reply** if you also want to share the original answer.
 4. **Review options** lets you change the recipient and see the provider and account.
    Both options start off and apply only to this request.
@@ -46,9 +49,10 @@ owner's session. Dispatch checks again when the message is sent. The receipt sho
      that made the original change, including any backup. Another account with
      the same provider does not qualify. If the check fails, the draft stays open.
      This option works independently of **Read only**.
-5. For comments, **Draft with feedback** quotes the review for the original agent.
-   You can change the recipient and edit the quote before sending. If the reviewer
-   saved a fix, you can review that new change instead.
+5. After another agent comments, **Draft with feedback** quotes the review for the
+   original agent. This is also a regular editable message. You can ask for an opinion,
+   request a fix or change the recipient. If the reviewer saved a fix, you can review
+   that new change.
 
 Manual retries keep explicit restrictions and the selected reviewer. Older read-only
 drafts stay read-only. If the original inputs are missing, start from the saved edit

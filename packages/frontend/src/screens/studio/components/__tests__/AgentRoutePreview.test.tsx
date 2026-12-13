@@ -69,6 +69,7 @@ describe("agent routing before send", () => {
     act(() => root.render(<AgentRoutePreview {...props} selection={selection("")} draft="" />));
     const select = host.querySelector("select")!;
     expect(select.value).toBe("sky");
+    expect(Array.from(select.options, opt => opt.value)).toContain("honey");
     expect(host.textContent).not.toMatch(/Codex|Claude/);
     select.value = "sage";
     act(() => { select.dispatchEvent(new Event("change", { bubbles: true })); });
@@ -103,12 +104,22 @@ describe("agent routing before send", () => {
     expect(host.querySelector("select")?.value).toBe("honey");
     press("Draft with feedback");
     const [reply, , feedbackDraft] = onDraft.mock.calls.at(-1)!;
-    expect(reply).toContain("@honey Check this feedback");
+    expect(reply).toBe("@honey Follow up on this feedback.\n> private reply");
+    expect(feedbackDraft).toEqual({ mode: "request", sourceMessageId: handoff.id });
     act(() => root.render(<AgentRoutePreview {...props} handoff={feedback} selection={selection(reply)}
       draft={reply} reviewDraft={feedbackDraft} />));
-    expect(host.textContent).not.toMatch(/Review options|No publishing/);
+    expect(host.textContent).toContain("Review options");
+    expect(host.textContent).not.toMatch(/Switch to regular message|No publishing|Apply feedback/);
+    act(() => root.render(<AgentRoutePreview {...props} handoff={feedback} selection={selection(reply)}
+      draft={reply} reviewDraft={{ ...feedbackDraft, mode: "feedback" }} />));
     press("Switch to regular message");
     expect(onReviewChange).toHaveBeenLastCalledWith();
+
+    act(() => root.render(<AgentRoutePreview {...props} routes={new Map([["honey", honey]])} selection={selection("")} draft="" />));
+    expect(host.querySelector("select")).toBeNull();
+    expect(host.textContent).toContain("@honey");
+    press("Draft review");
+    expect(onDraft.mock.calls.at(-1)?.[0]).toBe("@honey Review `totals.js` at a1b2c3d4.");
   });
 
   it("keeps restrictions and warnings visible, with account details inside options", () => {
@@ -190,6 +201,10 @@ describe("agent routing before send", () => {
   });
 
   it("leaves a normal prompt alone and lets a follow-up explicitly override its recipient", () => {
+    render("@build fix it, then @build test it");
+    expect(host.childElementCount).toBe(0);
+    render("@build fix, then @review ask @build about the change");
+    expect(host.textContent).not.toContain("runs once");
     render("what changed?");
     expect(host.childElementCount).toBe(0);
     render("what changed?", undefined, "review");

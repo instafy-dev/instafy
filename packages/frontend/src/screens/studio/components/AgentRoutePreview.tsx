@@ -35,32 +35,30 @@ export function suggestedReviewer(routes: PreviewProps["routes"], handoff: Agent
   const from = routes.get(handoff.handle);
   return candidates.find((r) => r.handle === handoff.feedbackTo)
     ?? candidates.find((r) => !r.blocked && from?.providerKey && r.providerKey && r.providerKey !== from.providerKey)
-    ?? candidates.find((r) => !r.blocked) ?? candidates[0];
+    ?? candidates.find((r) => !r.blocked) ?? from ?? candidates[0];
 }
 
 function ReviewAction({ handoff, routes, onAddAgent, onDraft }: Pick<PreviewProps, "routes" | "onAddAgent" | "onDraft"> & {
   handoff: AgentHandoff;
 }) {
   const [picked, setPicked] = useState("");
-  const candidates = Array.from(routes.values()).filter((route) => route.handle !== handoff.handle);
-  const recipient = candidates.find((r) => r.handle === picked) ?? suggestedReviewer(routes, handoff);
+  const recipient = routes.get(picked) ?? suggestedReviewer(routes, handoff);
   const feedback = !!handoff.feedbackTo;
   if (!recipient) return (
     <Button type="button" size="xs" variant="text" onPress={onAddAgent}>Add an agent for review</Button>
   );
   return (
     <>
-      <label className="flex items-center gap-1">
-        {feedback ? "Apply feedback with" : "Review with"}
-        <select className="max-w-40 cursor-pointer bg-transparent py-1 font-medium pointer-coarse:min-h-11"
-          aria-label={feedback ? "Choose who applies feedback" : "Choose reviewer"}
+      {routes.size > 1 ? (
+        <select className="field-sizing-content min-w-0 max-w-full cursor-pointer text-ellipsis bg-transparent py-1 font-medium pointer-coarse:min-h-11"
+          aria-label={feedback ? "Choose who follows up" : "Choose reviewer"}
           value={recipient.handle} onChange={(event) => setPicked(event.target.value)}>
-          {candidates.map(({ handle }) => <option key={handle} value={handle}>@{handle}</option>)}
+          {Array.from(routes.keys(), handle => <option key={handle} value={handle}>@{handle}</option>)}
         </select>
-      </label>
+      ) : <strong className="break-all">@{recipient.handle}</strong>}
       <Button type="button" variant="text" size="xs" tone="accent" onPress={() => {
         onDraft(reviewRequest(recipient.handle, handoff), undefined, {
-          sourceMessageId: handoff.id, mode: feedback ? "feedback" : "request",
+          sourceMessageId: handoff.id, mode: "request",
         });
       }}>{feedback ? handoff.shortened ? "Draft with excerpt" : "Draft with feedback" : "Draft review"}</Button>
       {handoff.savedLater ? <span>Saved later, possibly with newer edits.</span> : null}
@@ -144,7 +142,7 @@ export function AgentRoutePreview({
   const limited = firstRouteWarning(active, now);
   const warning = routeWarning(active, now);
   const steps = explicitMentionedHandles.length ? agentSteps(draft, explicitMentionedHandles) : [];
-  const repeated = steps.find((step) => step.repeated);
+  const repeated = steps.find((step) => step.repeatedTask);
   const guarded = guardedReview(reviewDraft);
   const split = canEdit && !nextDraft && !guarded ? splitAgentDraft(draft, steps) : null;
   const quote = reviewDraft ? handoff?.reply : handoff?.quoted;
@@ -155,12 +153,11 @@ export function AgentRoutePreview({
   const canRestore = nextDraft && canEdit && !draft.trim();
   const showRoute = !!target && (sticky || !!draft.trim()) && !canRestore;
   const singleReview = !!reviewDraft && !multi;
-  const picker = singleReview && showRoute && canEdit && routes.has(target) && draft.toLowerCase().startsWith(`@${target} `) ? (
+  const picker = singleReview && showRoute && canEdit && routes.size > 1 && routes.has(target) && draft.toLowerCase().startsWith(`@${target} `) ? (
     <Select native size="xs" tone="ghost" fullWidth={false} className="inline-block max-w-full shrink-0 align-middle"
       selectClassName="field-sizing-content pl-0 font-semibold" aria-label="Change recipient"
       value={target} onChange={(event) => onDraft(`@${event.target.value}${draft.slice(target.length + 1)}`, undefined, reviewDraft)}>
-      {Array.from(routes.keys(), (name) => name === handoff?.handle && name !== target
-        ? null : <option key={name} value={name}>@{name}</option>)}
+      {Array.from(routes.keys(), (name) => <option key={name} value={name}>@{name}</option>)}
     </Select>
   ) : null;
   return (

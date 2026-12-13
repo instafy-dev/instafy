@@ -4,8 +4,7 @@ import { RUN_STOP_FIXTURE_STUBS } from "../../fixtures/run-stop-control/dataStub
 const FIXTURE = "/tests/fixtures/run-stop-control/index.html";
 const OCTO_JOB = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const SCRIBE_JOB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
-const REVIEW_PROMPT = "@engineering-reviewer Review `README.md`, `docs/notes.md` using " +
-  "`instafy git diff 4e7a81d2f694 31dd283c4d5c`. Report bugs and missing tests.";
+const REVIEW_PROMPT = "@engineering-reviewer Review this change. `instafy git diff 4e7a81d2f694 31dd283c4d5c`";
 
 async function openFixture(page: Page, scenario = "thinking") {
   const errors: string[] = [];
@@ -14,12 +13,27 @@ async function openFixture(page: Page, scenario = "thinking") {
   for (const [path, body] of Object.entries(RUN_STOP_FIXTURE_STUBS)) {
     await page.route(`**${path}*`, route => route.fulfill({ contentType: "application/javascript", body }));
   }
-  if (scenario === "review") {
-    await page.goto(`${FIXTURE}?navigation=compact&review`);
+  if (scenario === "review" || scenario === "self-review" || scenario === "feedback") {
+    const feedback = scenario === "feedback";
+    await page.goto(`${FIXTURE}?navigation=compact&review${feedback ? "&feedback" : ""}`);
     await expect(page.getByTestId("chat-input")).toBeVisible();
-    await page.getByRole("button", { name: "Draft review" }).click();
-    await expect(page.getByTestId("agent-route-preview")).not.toContainText(
-      /@engineering-reviewer|Codex|European Engineering|Review only|No publishing|Read only|Different provider required/,
+    const picker = page.getByLabel(feedback ? "Choose who follows up" : "Choose reviewer");
+    await expect(picker).toHaveValue(feedback ? "alpha" : "engineering-reviewer");
+    if (scenario === "self-review") await picker.selectOption("alpha");
+    const action = page.getByRole("button", { name: feedback ? "Draft with feedback" : "Draft review" });
+    if (feedback) {
+      // Other agents' long handles shouldn't push the action below @alpha.
+      await expect.poll(async () => {
+        const select = (await picker.boundingBox())!;
+        const button = (await action.boundingBox())!;
+        return Math.abs(select.y + select.height / 2 - button.y - button.height / 2);
+      }).toBeLessThan(2);
+    }
+    await action.click();
+    const preview = page.getByTestId("agent-route-preview");
+    await expect(preview.getByRole("button", { name: "Review options" })).toHaveAttribute("aria-expanded", "false");
+    await expect(preview).not.toContainText(
+      /@engineering-reviewer|Codex|European Engineering|Review only|No publishing|Read only|Different provider required|Switch to regular message/,
     );
     return errors;
   }
@@ -27,6 +41,18 @@ async function openFixture(page: Page, scenario = "thinking") {
   await expect(page.getByRole("heading", { name: "Run Stop playground" }), errors.join("; ")).toBeVisible();
   if (scenario !== "thinking") await page.getByRole("combobox", { name: "Scenario" }).selectOption(scenario);
   return errors;
+}
+
+async function appendLine(page: Page, text: string) {
+  const input = page.getByTestId("chat-input");
+  await input.focus();
+  await input.evaluate(node => {
+    const selection = document.getSelection()!;
+    selection.selectAllChildren(node);
+    selection.collapseToEnd();
+  });
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.type(text);
 }
 
 test("wide review drafts keep their side controls", async ({ page }) => {
@@ -45,6 +71,60 @@ test("wide review drafts keep their side controls", async ({ page }) => {
 
 test.describe("compact review composer", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test("the author can review its own change and be reselected after an edit", async ({ page }) => {
+    const errors = await openFixture(page, "self-review");
+    const draft = REVIEW_PROMPT.replace("@engineering-reviewer", "@alpha");
+    const input = page.getByTestId("chat-input");
+    await expect(input).toHaveText(draft);
+    await expect(page.getByTestId("agent-route-preview")).toHaveText("Review options");
+    const edited = draft + " Check the links.";
+    await input.fill(edited);
+    const options = page.getByRole("button", { name: "Review options" });
+    await options.tap();
+    const recipient = page.getByLabel("Change recipient");
+    await expect(recipient).toHaveValue("alpha");
+    await recipient.selectOption("sage");
+    await expect(input).toHaveText(edited.replace("@alpha", "@sage"));
+    await recipient.selectOption("alpha");
+    await expect(page.getByRole("checkbox", { name: "Read only" })).not.toBeChecked();
+    await options.tap();
+    await expect(input).toHaveText(edited);
+    await page.getByTestId("chat-send-button").tap();
+    await expect(page.getByTestId("sent-messages")).toHaveText(JSON.stringify([edited]));
+    expect(errors).toEqual([]);
+  });
+
+  test("feedback is an editable message with one quote and optional read only", async ({ page }) => {
+    const errors = await openFixture(page, "feedback");
+    await page.setViewportSize({ width: 320, height: 680 });
+    const draft = "@alpha Follow up on this feedback.\n> From sage\n> Check the updated links in README.md.";
+    const input = page.getByTestId("chat-input");
+    await expect(page.getByTestId("composer-draft")).toHaveJSProperty("textContent", draft);
+    const preview = page.getByTestId("agent-route-preview");
+    await expect(preview).toHaveText("Review options");
+    await appendLine(page, "Fix the broken ones.");
+    const edited = draft + "\nFix the broken ones.";
+    const options = page.getByRole("button", { name: "Review options" });
+    const readOnly = page.getByRole("checkbox", { name: "Read only" });
+    await options.tap();
+    await expect(page.getByLabel("Change recipient")).toHaveValue("alpha");
+    await expect(readOnly).not.toBeChecked();
+    await readOnly.check();
+    await options.tap();
+    await expect(preview).toContainText("Read only");
+    await expect(page.getByTestId("composer-draft")).toHaveText(edited);
+    await options.tap();
+    await readOnly.uncheck();
+    await options.tap();
+    await page.setViewportSize({ width: 320, height: 410 });
+    const send = page.getByTestId("chat-send-button");
+    for (const control of [options, input, send]) await expect(control).toBeInViewport({ ratio: 1 });
+    expect(await input.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await send.tap();
+    await expect(page.getByTestId("sent-messages")).toHaveText(JSON.stringify([edited]));
+    expect(errors).toEqual([]);
+  });
 
   test("read only is optional and keeps the selected agent, edits and quote", async ({ page }) => {
     const errors = await openFixture(page, "review");
@@ -111,14 +191,7 @@ test.describe("compact review composer", () => {
     await expect(preview).toContainText("Different provider required");
     await addReply.click();
     await expect(input).toContainText("From alpha");
-    await input.focus();
-    await input.evaluate(node => {
-      const selection = document.getSelection()!;
-      selection.selectAllChildren(node);
-      selection.collapseToEnd();
-    });
-    await page.keyboard.press("Shift+Enter");
-    await page.keyboard.type("Also check the links.");
+    await appendLine(page, "Also check the links.");
     const draft = REVIEW_PROMPT + "\n> From alpha\n> Renamed the project in README.md and wrote docs/notes.md.\nAlso check the links.";
     await expect(page.getByTestId("composer-draft")).toHaveText(draft);
     const send = page.getByTestId("chat-send-button");

@@ -93,16 +93,32 @@ export function readTurnSave(changes: ChatMessage[]) {
   return { paths, revision, ...(baseRevision ? { baseRevision } : {}), partial, savedLater: !!retry };
 }
 
-function feedbackRecipient(messages: readonly ChatMessage[], reply: ChatMessage, profiles: Profiles, viewer?: string | null) {
+function saveForReply(messages: readonly ChatMessage[], reply: ChatMessage) {
+  const runId = extractRunIdFromMetadata(reply.metadata);
+  return readTurnSave(runId ? messages.filter((row) =>
+    row.role === "assistant" && extractRunIdFromMetadata(row.metadata) === runId && !isHiddenByPresentation(row),
+  ) : [reply]);
+}
+
+function sourceOfRequest(messages: readonly ChatMessage[], reply: ChatMessage, viewer?: string | null) {
   const run = extractRunIdFromMetadata(reply.metadata);
   const prompt = messages.find((row) => row.role === "user" && (!viewer || row.authorId === viewer) &&
     (reply.promptId ? row.promptId === reply.promptId : run && extractRunIdFromMetadata(row.metadata) === run));
   const review = readPromptAgentReview(prompt?.metadata);
   if (review?.mode === "feedback") return null;
-  const sourceId = review?.sourceMessageId ?? readReviewSourceId(prompt?.metadata);
+  return review?.sourceMessageId ?? readReviewSourceId(prompt?.metadata);
+}
+
+function feedbackRecipient(messages: readonly ChatMessage[], reply: ChatMessage, profiles: Profiles, viewer?: string | null) {
+  const sourceId = sourceOfRequest(messages, reply, viewer);
   if (!sourceId) return null;
   const original = messages.find((row) => row.id === sourceId);
-  return original ? ownReply(original, profiles)?.handle ?? null : null;
+  const author = original && ownReply(original, profiles);
+  if (!author || author.id === extractAgentIdentityFromMetadata(reply.metadata)?.id) return null;
+  // Only suggest sending a review back to another reviewer if that
+  // reviewer saved an actual fix. Don't bounce comments between agents.
+  if (sourceOfRequest(messages, original, viewer) && !saveForReply(messages, original).revision) return null;
+  return author.handle;
 }
 
 export function latestHandoff(messages: readonly ChatMessage[], ownIds: Profiles, viewer?: string | null, sourceId?: string) {
@@ -116,11 +132,7 @@ export function latestHandoff(messages: readonly ChatMessage[], ownIds: Profiles
     if (!replyKinds.has(type) || message.metadata?.replyDraft || !message.content.trim()) continue;
     const source = ownReply(message, ownIds);
     if (!source) return null;
-    const runId = extractRunIdFromMetadata(message.metadata);
-    const changes = runId ? messages.filter((row) =>
-      row.role === "assistant" && extractRunIdFromMetadata(row.metadata) === runId && !isHiddenByPresentation(row),
-    ) : [message];
-    const saved = readTurnSave(changes);
+    const saved = saveForReply(messages, message);
     const context = saved.revision ? `${saved.paths.slice(0, 12).join(", ")}${saved.paths.length > 12 ? " and more" : ""} at ${saved.revision.slice(0, 12)}` : "";
     const note = saved.partial ? "Some changes were not saved." : saved.savedLater ? "Saved later, possibly with newer edits." : "";
     const text = message.content.trimEnd();
@@ -156,15 +168,15 @@ export function selectedReplyHandoff(
 
 export function reviewRequest(handle: string, handoff: AgentHandoff) {
   if (handoff.feedbackTo) {
-    return `@${handle} Check this feedback, address any issues you confirm and run the relevant tests.\n${handoff.quoted}`;
+    return `@${handle} Follow up on this feedback.\n${handoff.quoted}`;
+  }
+  const { baseRevision, revision } = handoff;
+  if (baseRevision && revision) {
+    const length = baseRevision.slice(0, 12).toLowerCase() === revision.slice(0, 12).toLowerCase() ? revision.length : 12;
+    return `@${handle} Review this change. \`instafy git diff ${baseRevision.slice(0, length)} ${revision.slice(0, length)}\``;
   }
   const files = handoff.paths.length > 12 ? `all ${handoff.paths.length} changed files`
     : handoff.paths.map((path) => "`" + path + "`").join(", ");
-  const { baseRevision, revision } = handoff;
-  let target = revision ? ` at ${revision.slice(0, 12)}` : "";
-  if (baseRevision && revision) {
-    const length = baseRevision.slice(0, 12).toLowerCase() === revision.slice(0, 12).toLowerCase() ? revision.length : 12;
-    target = ` using \`instafy git diff ${baseRevision.slice(0, length)} ${revision.slice(0, length)}\``;
-  }
-  return `@${handle} Review ${files}${target}. Report bugs and missing tests.`;
+  const target = revision ? ` at ${revision.slice(0, 12)}` : "";
+  return `@${handle} Review ${files}${target}.`;
 }

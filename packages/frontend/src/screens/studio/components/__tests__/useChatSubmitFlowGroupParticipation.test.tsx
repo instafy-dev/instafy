@@ -659,6 +659,8 @@ describe("useChatSubmitFlow group participation ordering", () => {
 
   it.each([
     ["@sky Review the patch and fix the bug.", ["sky"], false],
+    ["@sky review it, then @sky fix it if needed.", ["sky"], false],
+    ["@sky Follow up on this feedback.\n> From north\n> Consider @north's suggestion.", ["sky"], false],
     ["@sky fix, then @north check.", ["sky", "north"], false],
     ["@sky Review the patch and fix the bug.", ["sky"], true],
   ] as const)("sends %s through ordinary chat unless a provider check is requested (%j, %s)", async (inputValue, handles, requireDifferentAi) => {

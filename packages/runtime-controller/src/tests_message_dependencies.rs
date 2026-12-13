@@ -71,6 +71,43 @@ async fn assert_skipped(lane: &Lane, job_id: Uuid) -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn a_single_agent_gets_one_job_for_repeated_steps() -> anyhow::Result<()> {
+    with_lane(
+        "ordered-solo",
+        |_, _| {},
+        |lane| async move {
+            for handle in ["helper", CLAUDE] {
+                let chat = lane.chat().await?;
+                let prompt = format!("@{handle} fix, then @{handle} test");
+                let id = lane
+                    .admitted(
+                        chat,
+                        &json!({
+                            "promptText": prompt,
+                            "intent": "feature", "runtimeId": lane.desktop,
+                            "metadata": metadata_for(&[handle], json!({})),
+                        }),
+                    )
+                    .await?;
+                assert_eq!(lane.jobs_in(chat).await?, vec![id]);
+                let job = lane.job(id).await?;
+                assert_eq!(lane.turn_of(job.run_id.unwrap()).await?, (id, None));
+                // Claude Code drops the initial address, preserving both steps.
+                let expected = if handle == CLAUDE {
+                    "fix, then @claude test"
+                } else {
+                    &prompt
+                };
+                assert_eq!(job.payload["prompt_text"], expected);
+                lane.end_job(id).await?;
+            }
+            Ok(())
+        },
+    )
+    .await
+}
+
+#[tokio::test]
 async fn no_job_gets_another_agents_repeated_assignment() -> anyhow::Result<()> {
     with_lane(
         "ordered-repeat",

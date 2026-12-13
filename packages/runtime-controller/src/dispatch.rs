@@ -481,8 +481,9 @@ struct AgentParts {
     follow_on: crate::message_turns::FollowOns,
 }
 
-/// Split only messages starting with a mention. A handle has one job per
-/// message, so a second ordered instruction must become a new send.
+/// Split only messages starting with a mention. A single recipient can
+/// carry out every step in one job. Switching back to an earlier agent
+/// would put its next instruction in someone else's job.
 fn agent_parts(
     prompt: &str,
     explicit_handles: &[String],
@@ -500,7 +501,10 @@ fn agent_parts(
         .iter()
         .filter_map(|s| normalize_agent_handle(s))
         .collect();
+    // Narrow or stale selection metadata must not hide another addressee.
+    let routed_count = occurrences.len();
     occurrences.retain(|(handle, _, _)| allowed.contains(handle));
+    let single_recipient = allowed.len() == 1 && occurrences.len() == routed_count;
     let joined = |left: &(String, usize, usize), right: &(String, usize, usize)| {
         crate::message_turns::joins_mentions(&prompt[left.2..right.1])
     };
@@ -511,6 +515,7 @@ fn agent_parts(
         let start = index;
         index += group.len();
         let repeated_task = personal
+            && !single_recipient
             && start > 0
             && crate::message_turns::repeated_assignment(
                 &prompt[occurrences[start - 1].2..group[0].1],
@@ -9269,12 +9274,39 @@ mod tests {
     }
 
     #[test]
+    fn one_recipient_gets_all_its_steps_in_a_single_turn() {
+        let handles = extract_agent_selection_handles(&serde_json::json!({
+            "agentSelection": {"active": ["alpha", "beta"], "mentions": ["Alpha", "alpha"]}
+        }));
+        assert_eq!(handles, vec!["alpha"]);
+        for prompt in [
+            "@alpha fix, then @alpha test",
+            "@alpha fix, @ALPHA next test",
+            "@alpha fix `@beta`, then @alpha test\n> @beta quoted",
+        ] {
+            let parts = agent_parts(prompt, &handles, true).unwrap();
+            assert_eq!(parts.segments.len(), 1);
+            assert_eq!(parts.segments["alpha"], prompt);
+            assert!(parts.follow_on.is_empty());
+        }
+        // Even when the selection omits beta, the prompt still addresses it.
+        for prompt in [
+            "@alpha fix, then @beta review, then @alpha revise",
+            "@alpha fix, then @alpha and @beta test",
+        ] {
+            assert_eq!(agent_parts(prompt, &handles, true).unwrap_err(), "alpha");
+        }
+    }
+
+    #[test]
     fn an_ordered_repeat_is_a_new_assignment_only_when_it_has_a_task() {
         let handles = vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()];
         for prompt in [
             "@alpha draft, then @beta review, then @alpha revise",
             "@alpha draft, @beta review, @alpha next revise",
             "@alpha draft, then @beta review, then @alpha and @gamma revise",
+            "@alpha draft, then @alpha test, then @beta review",
+            "@alpha draft, then @alpha and @beta test",
         ] {
             assert_eq!(agent_parts(prompt, &handles, true).unwrap_err(), "alpha");
             assert!(agent_parts(prompt, &handles, false).is_ok());
