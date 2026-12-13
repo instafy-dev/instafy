@@ -299,6 +299,8 @@ pub(crate) struct DispatchPromptNormalized {
     /// Optimistic admission fence used by interactive composer sends. Callers
     /// that intentionally allow overlapping work leave this false.
     pub(crate) expected_lane_idle: bool,
+    // Controller-only authority, never populated from request metadata.
+    pub(crate) support_claim: Option<crate::automations::support::Claim>,
     /// Controller-private queue reservation ignored by that entry's own lane
     /// admission check. Browser payloads can never set this field.
     pub(crate) dispatch_queue_entry_id: Option<Uuid>,
@@ -3978,6 +3980,23 @@ pub(crate) async fn process_dispatch_prompt_timed(
         }
     }
 
+    if let Some(claim) = request.support_claim {
+        if agent_runs.len() != 1 || job_ids.len() != 1 {
+            return Err(bad_request("Support dispatch requires exactly one job."));
+        }
+        claim
+            .bind_run(
+                &transaction,
+                project.id,
+                context
+                    .user_id
+                    .ok_or_else(|| crate::forbidden("missing support owner"))?,
+                conversation.id,
+                primary_run_id,
+                job_ids[0],
+            )
+            .await?;
+    }
     crate::conversation_goals::record_dispatch(&transaction, request.goal_wakeup, primary_run_id)
         .await?;
     transaction
@@ -4732,6 +4751,7 @@ pub(crate) fn normalize_dispatch_request(
         runtime_display_name,
         prefer_runtime,
         expected_lane_idle: false,
+        support_claim: None,
         dispatch_queue_entry_id: None,
         goal_wakeup: None,
         goal_parent_job_id: None,

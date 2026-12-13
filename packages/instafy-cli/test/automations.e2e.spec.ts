@@ -47,6 +47,8 @@ function startMockController(token: string, initialAutomations: MockAutomation[]
   const projectId = randomUUID();
   const state = {
     automations: [...initialAutomations] as MockAutomation[],
+    claimResponse: { status: 200, body: {} as unknown },
+    claimBodies: [] as string[],
     createBodies: [] as Record<string, unknown>[],
     updateBodies: [] as Array<{ automationId: string; body: Record<string, unknown> }>,
     requests: [] as Array<{ method: string | undefined; url: string | undefined; authorization: string | undefined }>,
@@ -57,6 +59,13 @@ function startMockController(token: string, initialAutomations: MockAutomation[]
     if (req.headers.authorization !== `Bearer ${token}`) {
       res.writeHead(401, { "content-type": "application/json" });
       res.end(JSON.stringify({ message: "invalid token" }));
+      return;
+    }
+
+    if (req.url?.startsWith("/support/automation-events/")) {
+      state.claimBodies.push(await readAll(req));
+      res.writeHead(state.claimResponse.status, { "content-type": "application/json", location: "/redirected" });
+      res.end(JSON.stringify(state.claimResponse.body));
       return;
     }
 
@@ -176,6 +185,90 @@ function automationArgs(controllerUrl: string, token: string): string[] {
 }
 
 describe("automations cli", () => {
+  describe("claim-support-event", () => {
+    const eventId = randomUUID();
+    const args = ["automations", "claim-support-event", eventId, "--json"];
+    const receipt = {
+      eventId, kind: "submitted", activityAt: "2026-12-13T14:12:34.123456+00:00",
+      action: "investigate", claimed: true,
+    };
+
+    async function fixture() {
+      const { server, state } = startMockController("scoped-job-token");
+      await once(server, "listening");
+      const address = server.address() as { port: number };
+      const env = {
+        RUNTIME_ID: randomUUID(), INSTAFY_CONVERSATION_ID: randomUUID(),
+        CONTROLLER_BASE_URL: `http://127.0.0.1:${address.port}`, CONTROLLER_ACCESS_TOKEN: "scoped-job-token",
+        INSTAFY_ACCESS_TOKEN: "personal-token", RUNTIME_ACCESS_TOKEN: "machine-token",
+        INSTAFY_SERVER_URL: "http://127.0.0.1:1",
+      };
+      return { server, state, env };
+    }
+
+    it("posts only the event ID to the job controller and prints only the receipt", async () => {
+      const { server, state, env } = await fixture();
+      try {
+        for (const kind of ["submitted", "follow_up", "reopened"]) {
+          const expected = { ...receipt, kind, action: kind === "submitted" ? "investigate" : "reconcile" };
+          state.claimResponse.body = { ...expected, user: "private", report: { message: "private" } };
+          const result = await execCli(args, env);
+          expect(result.code, result.stderr).toBe(0);
+          expect(result.stderr).toBe("");
+          expect(JSON.parse(result.stdout)).toEqual(expected);
+        }
+        expect(state.requests).toEqual(Array(3).fill({
+          method: "POST", url: `/support/automation-events/${eventId}/claim`, authorization: "Bearer scoped-job-token",
+        }));
+        expect(state.claimBodies).toEqual(["{}", "{}", "{}"]);
+      } finally { await closeServer(server); }
+    });
+
+    it("requires a job binding and rejects path tricks, extra arguments and credential overrides before sending", async () => {
+      const { server, state, env } = await fixture();
+      try {
+        const cases: Array<[string[], NodeJS.ProcessEnv]> = [
+          [args, { RUNTIME_ID: "" }],
+          [args, { INSTAFY_CONVERSATION_ID: "", RUNTIME_LEASE_ID: randomUUID() }],
+          [args, { CONTROLLER_ACCESS_TOKEN: "" }],
+          [args, { CONTROLLER_BASE_URL: "", INSTAFY_SERVER_URL: env.CONTROLLER_BASE_URL }],
+          [args, { CONTROLLER_BASE_URL: env.CONTROLLER_BASE_URL.replace("//", "//private@") }],
+          [[...args, "--server-url", env.CONTROLLER_BASE_URL], {}],
+          [[...args, "--access-token=private"], {}],
+          [[...args, "private"], {}],
+          [["automations", "claim-support-event", "../private", "--json"], {}],
+        ];
+        for (const [command, overrides] of cases) {
+          const result = await execCli(command, { ...env, ...overrides });
+          expect(result.code).toBe(1);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).not.toMatch(/private|scoped-job-token|personal-token|machine-token/);
+        }
+        expect(state.requests).toEqual([]);
+      } finally { await closeServer(server); }
+    });
+
+    it("does not follow redirects, retry, or echo refused, malformed or mismatched claims", async () => {
+      const { server, state, env } = await fixture();
+      try {
+        for (const [status, patch] of [
+          [307, {}], [401, {}], [409, {}], [200, { claimed: false }],
+          [200, { eventId: randomUUID() }], [200, { kind: "private" }], [200, { action: "private" }],
+          [200, { activityAt: "2026-02-31T01:02:03Z" }], [200, { activityAt: "private" }],
+          [200, { report: "private".repeat(1_000) }],
+        ] as const) {
+          state.claimResponse = { status, body: { ...receipt, message: "private scoped-job-token", ...patch } };
+          const result = await execCli(args, env);
+          expect(result.code).toBe(1);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toMatch(/support event/i);
+          expect(result.stderr).not.toMatch(/private|scoped-job-token|personal-token|machine-token|login/);
+          expect(state.requests.splice(0)).toHaveLength(1);
+        }
+      } finally { await closeServer(server); }
+    });
+  });
+
   it.each([
     { clientTimezone: undefined, flags: [] },
     { clientTimezone: "   ", flags: [] },

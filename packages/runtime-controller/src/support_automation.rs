@@ -1,0 +1,379 @@
+//! Private, opt-in support triggers. Only the opaque event ID crosses into dispatch.
+use super::*;
+use tokio_postgres::Transaction;
+
+type ApiResult<T> = Result<T, (StatusCode, Json<ApiError>)>;
+
+pub(crate) async fn enqueue(
+    transaction: &Transaction<'_>,
+    report_id: Uuid,
+    source_id: Uuid,
+    kind: &str,
+    activity_at: DateTime<Utc>,
+) -> ApiResult<()> {
+    // The caller holds the report row. A new customer message supersedes
+    // pending work on this case, but never changes a committed run receipt.
+    transaction
+        .execute(
+            "with added as (
+           insert into support_automation_events (route_id, report_id, source_id, kind, activity_at)
+           select r.id, b.id, $2, $3, $4
+             from bug_reports b join support_automation_routes r
+               on r.reporter_id=b.user_id and r.source_project_id is not distinct from b.project_id
+            where b.id=$1 and r.enabled
+              and ($3='submitted' or exists (
+                  select 1 from support_automation_events
+                  where route_id=r.id and report_id=b.id and kind='submitted'))
+           on conflict (route_id, source_id) do nothing
+           returning route_id
+         )
+         update support_automation_events e set superseded=true from added
+          where e.route_id=added.route_id and e.report_id=$1 and e.source_id<>$2
+            and e.run_id is null and not e.superseded",
+            &[&report_id, &source_id, &kind, &activity_at],
+        )
+        .await
+        .map_err(|_| internal_error("failed to queue private support event"))?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Claim {
+    automation_id: Uuid,
+    event_id: Uuid,
+    locked_until: DateTime<Utc>,
+    revision: DateTime<Utc>,
+}
+
+pub(super) async fn is_bound(transaction: &Transaction<'_>, id: Uuid) -> ApiResult<bool> {
+    transaction
+        .query_one(
+            "select exists(select 1 from support_automation_routes where automation_id=$1)",
+            &[&id],
+        )
+        .await
+        .map(|row| row.get(0))
+        .map_err(|_| internal_error("failed to check support binding"))
+}
+
+pub(super) async fn claim(
+    state: &AppState,
+    only: Option<Uuid>,
+) -> anyhow::Result<Vec<AutomationRecord>> {
+    // At most one event per destination. Different schedulers can take
+    // different destinations. A crashed scheduler loses its lease as usual.
+    let rows = state.pool.get().await?.query(
+        "with due as (
+           select a.id, pending.id as event_id
+             from support_automation_routes r
+             join automations a on a.id=r.automation_id and a.user_id=r.owner_id
+                  and a.project_id=r.project_id and a.conversation_id=r.conversation_id
+             join lateral (
+                select e.id, e.activity_at from support_automation_events e
+                join bug_reports b on b.id=e.report_id
+                where e.route_id=r.id and e.run_id is null and not e.superseded
+                  and b.user_id=r.reporter_id and b.project_id is not distinct from r.source_project_id
+                  and b.status<>'resolved' and b.customer_last_message_at=e.activity_at
+                order by e.activity_at,e.id limit 1
+             ) pending on true
+            where r.enabled and ($1::uuid is null or a.id=$1)
+              and a.status='active' and a.mode='prompt' and a.result_visibility='private'
+              and (a.locked_until is null or a.locked_until<=now())
+              and exists (select 1 from projects where id=a.project_id and status<>'deleted')
+              and not exists (select 1 from agent_jobs where conversation_id=a.conversation_id
+                              and status in ('queued','leased'))
+            order by pending.activity_at, pending.id limit $2
+            for update of a skip locked
+         )
+         update automations a set locked_until=now()+($3::bigint * interval '1 second')
+          from due where a.id=due.id returning a.*, due.event_id",
+        &[&only, &AUTOMATION_SCHEDULER_BATCH_SIZE, &AUTOMATION_SCHEDULER_LOCK_SECONDS],
+    ).await?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let mut record = row_to_record(row);
+            let event_id: Uuid = row.get("event_id");
+            record.support_claim = Some(Claim {
+                automation_id: record.id,
+                event_id,
+                locked_until: row.get("locked_until"),
+                revision: record.updated_at,
+            });
+            record
+                .prompt_text
+                .push_str(&format!("\n\nPrivate support event reference: {event_id}"));
+            // No client message id, dispatch overrides or multi-agent fanout.
+            // Preserve the controller's origin marker for agent-created prompts.
+            let mut metadata = json!({});
+            if record.metadata[MADE_BY_AN_AGENTS_JOB_KEY] == true {
+                metadata[MADE_BY_AN_AGENTS_JOB_KEY] = json!(true);
+            }
+            record.metadata = metadata;
+            record.silent_when_nothing_to_report = false;
+            record
+        })
+        .collect())
+}
+
+pub(super) async fn require_private_thread(
+    transaction: &Transaction<'_>,
+    project: Uuid,
+    owner: Uuid,
+    conversation: Uuid,
+) -> ApiResult<()> {
+    // Prompt automations can have a NULL root id. Lock the root before
+    // looking at participants, including participants added during startup.
+    let thread = transaction
+        .query_opt(
+            "select id from conversations where id=$1 and project_id=$2 and created_by=$3
+           and visibility='private' and thread_kind='automation'
+           and parent_conversation_id is null and coalesce(root_conversation_id,id)=id
+         for update",
+            &[&conversation, &project, &owner],
+        )
+        .await
+        .map_err(|_| internal_error("failed to lock support thread"))?;
+    let has_owner_only: bool = transaction
+        .query_one(
+            "select count(*)=1 and bool_and(user_id=$2 and role='owner')
+           from conversation_participants where conversation_id=$1",
+            &[&conversation, &owner],
+        )
+        .await
+        .map_err(|_| internal_error("failed to check support thread"))?
+        .get(0);
+    if thread.is_none() || !has_owner_only {
+        return Err(crate::forbidden("private support thread unavailable"));
+    }
+    Ok(())
+}
+
+impl Claim {
+    // Called under the conversation dispatch fence. The job, its receipt
+    // and lease release commit together, even if the response is lost.
+    pub(crate) async fn bind_run(
+        self,
+        transaction: &Transaction<'_>,
+        project: Uuid,
+        owner: Uuid,
+        conversation: Uuid,
+        run: Uuid,
+        job: Uuid,
+    ) -> ApiResult<()> {
+        require_private_thread(transaction, project, owner, conversation).await?;
+        let valid = transaction.query_opt(
+            "select a.id from automations a
+              join support_automation_routes r on r.automation_id=a.id and r.enabled
+                and r.owner_id=a.user_id and r.project_id=a.project_id and r.conversation_id=a.conversation_id
+              join support_automation_events e on e.route_id=r.id and e.id=$2
+              join bug_reports b on b.id=e.report_id and b.user_id=r.reporter_id
+                and b.project_id is not distinct from r.source_project_id
+             where a.id=$1 and a.project_id=$3 and a.user_id=$4 and a.conversation_id=$5
+               and a.locked_until=$6 and a.locked_until>clock_timestamp() and a.updated_at=$7
+               and a.status='active' and a.mode='prompt' and a.result_visibility='private'
+               and b.status<>'resolved' and b.customer_last_message_at=e.activity_at
+               and not exists (select 1 from agent_jobs where conversation_id=$5
+                   and status in ('queued','leased') and run_id is distinct from $8)
+             for update of a,r,b",
+            &[&self.automation_id, &self.event_id, &project, &owner, &conversation,
+              &self.locked_until, &self.revision, &run],
+        ).await.map_err(|_| internal_error("failed to check support dispatch"))?;
+        if valid.is_none()
+            || transaction
+                .execute(
+                    "update support_automation_events e set run_id=$2, job_id=$3
+                     where e.id=$1 and e.run_id is null and not e.superseded
+                       and exists(select 1 from agent_jobs where id=$3 and run_id=$2
+                                  and conversation_id=$4 and status='queued')",
+                    &[&self.event_id, &run, &job, &conversation],
+                )
+                .await
+                .map_err(|_| internal_error("failed to record support dispatch"))?
+                != 1
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(ApiError::new("Support dispatch is no longer current.")),
+            ));
+        }
+        transaction
+            .execute(
+                "update automations set locked_until=null, last_run_at=now(), last_error=null,
+                next_run_at=null, updated_at=now() where id=$1",
+                &[&self.automation_id],
+            )
+            .await
+            .map_err(|_| internal_error("failed to finalize support dispatch"))?;
+        Ok(())
+    }
+
+    pub(super) async fn backoff(self, state: &AppState) -> anyhow::Result<()> {
+        // A committed dispatch has already released this exact lease. A
+        // pre-commit failure keeps the same event pending for a later tick.
+        state
+            .pool
+            .get()
+            .await?
+            .execute(
+                "update automations set locked_until=now()+interval '1 minute',
+                last_error='Private support dispatch deferred'
+              where id=$1 and locked_until=$2",
+                &[&self.automation_id, &self.locked_until],
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+fn stale_event() -> (StatusCode, Json<ApiError>) {
+    (
+        StatusCode::CONFLICT,
+        Json(ApiError::new("This support event is no longer actionable.")),
+    )
+}
+
+/// An event reference is a locator, never a credential. Only the leased job
+/// recorded at dispatch can claim it. No report fields enter the job receipt.
+pub(crate) async fn claim_event(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(event_id): AxumPath<Uuid>,
+) -> ApiResult<Json<JsonValue>> {
+    let context = authenticate_request(&state.config, &headers).await?;
+    let unavailable = || not_found("support event unavailable");
+    let storage_error = |_| internal_error("failed to claim support event");
+    let mut connection = state
+        .pool
+        .get()
+        .await
+        .map_err(|_| internal_error("support storage unavailable"))?;
+    let transaction = connection.transaction().await.map_err(storage_error)?;
+    let job = authorize_active_job_if_scoped(
+        &transaction,
+        &state,
+        &context,
+        ActiveJobProjectAccess::Write,
+    )
+    .await?
+    .ok_or_else(unavailable)?;
+    if job.subject_context().is_service_role {
+        return Err(unavailable());
+    }
+    require_private_thread(
+        &transaction,
+        job.project_id,
+        job.subject_user_id,
+        job.conversation_id,
+    )
+    .await?;
+    // Recheck the live lease after any wait on the conversation lock. Lock
+    // both the job and report so a concurrent retry sees the same receipt.
+    let row = transaction
+        .query_opt(
+            "select e.report_id, e.kind, e.activity_at, e.claim_action, e.claimed_version,
+                b.customer_last_message_at, b.updated_at, b.status, b.assignee, b.labels,
+                b.duplicate_of is null as original, b.github_issue_url is null as unlinked,
+                exists (select 1 from support_automation_events prev where prev.route_id=r.id
+                        and prev.report_id=b.id and prev.claim_action='investigate') as owned
+           from support_automation_events e
+           join support_automation_routes r on r.id=e.route_id and r.enabled
+           join automations a on a.id=r.automation_id and a.user_id=r.owner_id
+                and a.project_id=r.project_id and a.conversation_id=r.conversation_id
+           join bug_reports b on b.id=e.report_id and b.user_id=r.reporter_id
+                and b.project_id is not distinct from r.source_project_id
+           join agent_jobs j on j.id=e.job_id and j.run_id=e.run_id
+                and j.project_id=r.project_id and j.conversation_id=r.conversation_id
+          where e.id=$1 and j.id=$2 and r.project_id=$3 and r.owner_id=$4 and r.conversation_id=$5
+            and j.status='leased' and j.lease_expires_at>clock_timestamp()
+            and a.status='active' and a.result_visibility='private' and a.mode='prompt'
+          for update of j,a,r,b,e",
+            &[
+                &event_id,
+                &job.job_id,
+                &job.project_id,
+                &job.subject_user_id,
+                &job.conversation_id,
+            ],
+        )
+        .await
+        .map_err(storage_error)?
+        .ok_or_else(unavailable)?;
+    // A runtime can hand off a lease while a request waits for the locks.
+    let current = authorize_active_job_if_scoped(
+        &transaction,
+        &state,
+        &context,
+        ActiveJobProjectAccess::Write,
+    )
+    .await?
+    .ok_or_else(unavailable)?;
+    if current.job_id != job.job_id || current.subject_user_id != job.subject_user_id {
+        return Err(unavailable());
+    }
+    let activity: DateTime<Utc> = row.get("activity_at");
+    let version: DateTime<Utc> = row.get("updated_at");
+    let kind: &str = row.get("kind");
+    let status: &str = row.get("status");
+    if row.get::<_, Option<DateTime<Utc>>>("customer_last_message_at") != Some(activity)
+        || status == "resolved"
+        || !row.get::<_, bool>("original")
+    {
+        return Err(stale_event());
+    }
+    let action = if let Some(previous) = row.get::<_, Option<&str>>("claim_action") {
+        if row.get::<_, Option<DateTime<Utc>>>("claimed_version") != Some(version) {
+            return Err(stale_event());
+        }
+        previous
+    } else {
+        let assignee: Option<&str> = row.get("assignee");
+        let labels: JsonValue = row.get("labels");
+        let labels = labels.as_array().ok_or_else(stale_event)?;
+        let (action, claimed_version) = if assignee.is_none()
+            && status == "open"
+            && kind != "reopened"
+            && row.get::<_, bool>("unlinked")
+            && labels.iter().all(|l| {
+                l.as_str()
+                    .is_some_and(|s| !s.trim().starts_with("autofix:"))
+            }) {
+            let report: Uuid = row.get("report_id");
+            let assignment = json!(["autofix:claimed", format!("autofix:worker:{event_id}")]);
+            let written = transaction
+                .query_opt(
+                    "update bug_reports set assignee='autofix', labels=labels || $2::jsonb,
+                        updated_at=greatest(clock_timestamp(),updated_at+interval '1 microsecond')
+                 where id=$1 and updated_at=$3 and customer_last_message_at=$4
+                 returning updated_at",
+                    &[&report, &assignment, &version, &activity],
+                )
+                .await
+                .map_err(storage_error)?
+                .ok_or_else(stale_event)?;
+            ("investigate", written.get::<_, DateTime<Utc>>(0))
+        } else if kind != "submitted" && assignee == Some("autofix") && row.get::<_, bool>("owned")
+        {
+            // A follow-up keeps the first worker, labels and PR. This is
+            // never permission for a second fix or a customer-visible answer.
+            ("reconcile", version)
+        } else {
+            return Err(stale_event());
+        };
+        if transaction.execute(
+            "update support_automation_events e set claim_action=$2, claimed_at=clock_timestamp(),
+                    claimed_version=$3 from agent_jobs j
+             where e.id=$1 and e.claim_action is null and j.id=e.job_id
+               and j.status='leased' and j.lease_expires_at>clock_timestamp()",
+            &[&event_id,&action,&claimed_version],
+        ).await.map_err(storage_error)? != 1 {
+            return Err(stale_event());
+        }
+        action
+    };
+    transaction.commit().await.map_err(storage_error)?;
+    Ok(Json(json!({
+        "eventId": event_id, "kind": kind, "activityAt": activity,
+        "action": action, "claimed": true
+    })))
+}

@@ -455,6 +455,10 @@ struct MarkBugReportMessagesReviewedResponse {
 pub(crate) fn router() -> Router<AppState> {
     let support = Router::new()
         .route(
+            "/support/automation-events/:event_id/claim",
+            post(crate::automations::support::claim_event),
+        )
+        .route(
             "/support/reports",
             post(post_support_report).get(list_support_reports),
         )
@@ -1441,6 +1445,18 @@ async fn create_customer_visible_bug_report_message(
                 .map_err(|error| {
                     internal_error(format!("failed to update support report activity: {error}"))
                 })?;
+            crate::automations::support::enqueue(
+                &transaction,
+                bug_report_id,
+                message_id,
+                if status == "resolved" {
+                    "reopened"
+                } else {
+                    "follow_up"
+                },
+                message_created_at,
+            )
+            .await?;
         }
         CustomerVisibleMessageAuthor::Support(_) => {
             transaction
@@ -1973,6 +1989,17 @@ async fn post_bug_report_with_context(
             .map_err(|error| {
                 internal_error(format!("failed to insert bug report attachment: {error}"))
             })?;
+    }
+
+    if customer_submission {
+        crate::automations::support::enqueue(
+            &transaction,
+            report_id,
+            report_id,
+            "submitted",
+            created_at,
+        )
+        .await?;
     }
 
     transaction.commit().await.map_err(|error| {

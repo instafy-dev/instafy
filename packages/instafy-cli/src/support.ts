@@ -6,6 +6,8 @@ import {
   type CustomerControllerAuthOptions,
 } from "./customer-controller.js";
 import { findProjectManifest } from "./project-manifest.js";
+import { fetchWithControllerAuth } from "./controller-fetch.js";
+import { resolveRuntimeControllerCredential } from "./runtime-controller-binding.js";
 
 const MAX_SUMMARY_CHARS = 500;
 const MAX_DETAILS_BYTES = 20_000;
@@ -388,6 +390,58 @@ function supportAuthorLabel(authorType: SafeSupportMessage["authorType"]): strin
 
 function printJson(value: unknown) {
   console.log(JSON.stringify(value, null, 2));
+}
+
+// An event belongs to the job that received it. Never use customer auth, a
+// saved profile or caller-selected connection options for this request.
+export async function claimSupportEvent(rawEventId: string) {
+  const eventId = requiredCursorUuid(rawEventId, "event-id").toLowerCase();
+  const credential = resolveRuntimeControllerCredential();
+  if (credential?.kind !== "job") {
+    throw new Error("Claiming a support event requires an active job.");
+  }
+  const { response } = await fetchWithControllerAuth({
+    url: new URL(`/support/automation-events/${eventId}/claim`, credential.controllerUrl).href,
+    accessToken: credential.token,
+    tokenSource: "env",
+    init: {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: "{}",
+      redirect: "error",
+    },
+  });
+
+  // The controller returns only a small receipt. Never print its raw body,
+  // including error responses, or treat a different event as confirmation.
+  const invalid = new Error("Unconfirmed support event claim.");
+  if (response.status !== 200 || !response.body ||
+      response.headers.get("content-type")?.split(";")[0].trim() !== "application/json") {
+    await response.body?.cancel();
+    throw invalid;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > 4096) {
+      await reader.cancel();
+      throw invalid;
+    }
+    chunks.push(value);
+  }
+  const receipt: JsonRecord = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  const { kind, activityAt, action } = receipt;
+  if (receipt.eventId !== eventId || receipt.claimed !== true ||
+      (kind !== "submitted" && kind !== "follow_up" && kind !== "reopened") ||
+      typeof activityAt !== "string" || !isRfc3339(activityAt) ||
+      (action !== "investigate" && action !== "reconcile")) {
+    throw invalid;
+  }
+  return { eventId, kind, activityAt, action, claimed: true } as const;
 }
 
 export async function supportReport(options: SupportReportOptions): Promise<void> {

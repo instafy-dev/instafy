@@ -49,6 +49,64 @@ delivery migration and before deploying the matching controller, runtime skill a
 separate transactions release automation locks before altering conversations. Existing prompt
 automations retain their mode and defaults.
 
+## Private support events
+
+A self-hosted controller can reserve a private prompt automation for one
+reporter and one exact source project. No routes are created automatically.
+A null source means only reports filed without a project. The reporter and
+the destination owner must be different users, and the destination must be
+a separate project. The destination conversation must stay private with the
+owner as its sole participant.
+
+Apply `20261213150000_private_support_automation_events.sql` before updating
+the controller. Wait until all old controllers and schedulers have retired
+before adding a route. Older schedulers do not recognize this reservation.
+Provision a dedicated paused prompt automation in an isolated project with
+a compatible runtime. After checking for outstanding jobs and leases, a
+trusted database administrator can bind its exact automation, owner, project
+and conversation IDs to the intended reporter and source in
+`support_automation_routes`. Enable the route explicitly, then resume the
+automation. Neither table is available to browser roles.
+
+- The controller queues new customer reports and their customer replies
+  transactionally. There is no backfill. Support answers and triage edits
+  cannot trigger jobs. Disabling a route stops intake and dispatch.
+- Pause retains pending events. The latest customer message on a case
+  supersedes earlier pending work. A busy thread waits. Scheduled and manual
+  starts are disabled for reserved destinations, even when the route is off.
+- The scheduler appends only an opaque event UUID to the configured prompt.
+  It records the run and job in the dispatch transaction. A failed launch
+  leaves the event pending. A committed job is never dispatched again
+  because an acknowledgement was lost.
+- In the assigned runtime job, run
+  `instafy automations claim-support-event <event-id> --json`.
+  Only the exact active job may claim the current event. Retrying that
+  request returns the same receipt while the case is unchanged. An
+  `investigate` receipt records an assignment. A `reconcile` receipt
+  preserves prior work on a follow-up. Stop on a stale or rejected claim.
+  The command does not return report content, answer or resolve the case,
+  or grant operator access.
+
+To retire a route, disable intake, pause the automation, reconcile open work
+and remove the dedicated automation. Deleting the automation removes its
+route and event receipts. Preserve required private audit evidence first.
+Retire the binding before reverting to a controller without event support.
+
+### Test the job binding locally
+
+From the repository root, use a disposable, migrated PostgreSQL database
+for `TEST_DATABASE_URL`. The first test group uses the controller directly.
+The separate CLI check starts a loopback listener and replays the claim with
+a synthetic job credential. It requires the built CLI and runs explicitly.
+
+```bash
+pnpm --filter @instafy/cli build
+export INSTAFY_SUPPORT_TEST_CLI="$PWD/packages/instafy-cli/bin/instafy.js"
+cd packages/runtime-controller
+cargo test --locked --bin runtime-controller tests::support_automation_tests:: -- --test-threads=1
+cargo test --locked --bin runtime-controller tests::support_automation_tests::built_cli_replays_the_same_support_claim -- --exact --ignored
+```
+
 ## Schedules and threads
 
 The controller supports three schedule kinds:
