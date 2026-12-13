@@ -502,6 +502,7 @@ fn waiting_job_predicate(alias: &str, project: &str) -> String {
         "{alias}.project_id = {project}
          and {alias}.status = 'queued'
          and {alias}.engine is null
+         and not ({alias}.payload ? 'required_runtime_id')
          and (
            {alias}.target_runtime_id is null
            or exists (

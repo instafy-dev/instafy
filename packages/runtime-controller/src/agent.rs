@@ -432,11 +432,30 @@ fn normalized_job_payload_string(payload: &JsonValue, keys: &[&str]) -> Option<S
 }
 
 fn job_declares_read_only_execution(job: &AgentJob) -> bool {
-    if job_has_read_only_write_scope(job) {
+    payload_declares_read_only_execution(&job.payload)
+}
+
+/// Placed peer messages are ordinary, potentially writable jobs. The
+/// authenticated parent must have at least that much workspace access.
+pub(crate) fn can_delegate_placed_message(payload: &JsonValue) -> bool {
+    !payload_declares_read_only_execution(payload)
+        && matches!(
+            extract_write_scope_mode_from_job_payload(payload).as_deref(),
+            None | Some("unscoped")
+        )
+        && normalized_job_payload_string(
+            payload,
+            &["workspaceMode", "workspace_mode", "executionMode"],
+        )
+        .as_deref()
+            != Some("isolated_write")
+}
+
+fn payload_declares_read_only_execution(payload: &JsonValue) -> bool {
+    if extract_write_scope_mode_from_job_payload(payload).as_deref() == Some("read_only") {
         return true;
     }
 
-    let payload = &job.payload;
     let write_intent = job_payload_value(payload, &["writeIntent", "write_intent"])
         .and_then(parse_job_runtime_bool);
     if write_intent == Some(false) {
@@ -1471,6 +1490,19 @@ struct LeasingRuntime {
     accepts_attachment_downloads: bool,
 }
 
+// A target alone is a preference. Stop/requeue or deleting a runtime can
+// clear that FK, and spread can bypass it. Check the controller's original
+// requirement both when choosing a job and when locking it for the lease.
+macro_rules! placement_allows_lease {
+    ($runtime:literal) => {
+        concat!(
+            "(not (aj.payload ? 'required_runtime_id') or (aj.target_runtime_id = ",
+            $runtime,
+            " and aj.payload ->> 'required_runtime_id' = aj.target_runtime_id::text))"
+        )
+    };
+}
+
 /// Whether one read shows that a lease poll can lease nothing and has nothing
 /// to write, so the route answers it without the leasing transaction.
 ///
@@ -1540,6 +1572,9 @@ async fn idle_lease_poll_finds_no_work(
                 "
                         where aj.project_id = r.project_id
                           and aj.status = 'queued'
+                          and ",
+                placement_allows_lease!("r.id"),
+                "
                           and not ",
                 crate::message_turns::waits_for_an_earlier_turn!("aj"),
                 "
@@ -5307,6 +5342,7 @@ pub(crate) async fn lease_next_agent_job(
                 ", crate::claude_code_lane::lane_job_login!(), "
                 where aj.project_id = $1
                   and status = 'queued'
+                  and ", placement_allows_lease!("$2"), "
                   -- A turn that waits for earlier ones goes once they have
                   -- all ended: those of the agents its message names before
                   -- it, and its own agent's when the message found it busy
@@ -5609,6 +5645,7 @@ pub(crate) async fn lease_next_agent_job(
                -- leased, never one a Stop cancelled meanwhile, nor one whose
                -- AI connection was removed meanwhile.
                and aj.status = 'queued'
+               and ", placement_allows_lease!("$2"), "
                and not ", crate::sign_in_room::job_connection_is_gone!("aj"), "
              returning aj.*"),
             &[
@@ -6750,6 +6787,12 @@ pub(crate) fn build_agent_job_payload(
         .and_then(|metadata| metadata.get("bootstrap"))
         .cloned();
     map.insert("version".to_string(), JsonValue::String("1.0".into()));
+    if request.placement.is_some() {
+        let runtime_id = request
+            .runtime_id
+            .ok_or_else(|| internal_error("Cannot queue a placed message without its runtime"))?;
+        map.insert("required_runtime_id".into(), json!(runtime_id));
+    }
     map.insert(
         "project_id".to_string(),
         JsonValue::String(project.id.to_string()),

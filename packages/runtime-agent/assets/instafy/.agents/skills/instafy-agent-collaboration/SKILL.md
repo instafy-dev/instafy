@@ -25,10 +25,11 @@ Goal: let top-level agents work freely in the same project while keeping memory 
 Choose the least coordination that completes the task well:
 
 - Work directly when splitting adds little. Create or reuse one linked conversation through ordinary conversation tools when that lane is wanted; this alone needs no worker plan or lookup of already supplied evidence.
-- Use native helpers for bounded subtasks only when their tools are available directly or through supported tool discovery. They share parent workspace, permissions and proxy identity, without controller write scopes or team job cards. Native limits differ from project team capacity: respect exposed limit semantics, batch requested helpers when slots are reusable, and disclose a hard total limit rather than silently reducing the count. The parent integrates results, waits for needed helpers, and stops unfinished helpers using the available tools before finishing. Helpers are not separate personas or durable threads.
-- Use `multi_agent_plan` for selected durable controller worker jobs and a lead checkpoint when that coordination is useful or requested. This differs from continuing or creating one linked conversation; an explicitly requested one-worker plan is valid.
+- Use native helpers for bounded work when tools are available directly or through discovery. They share the parent's workspace, permissions and proxy identity, without controller write scopes, team cards or durable personas. Respect native limits, batch reusable slots and report hard limits. Integrate their results, wait for needed helpers and stop unfinished ones before finishing.
+- Use `multi_agent_plan` for durable worker jobs and a lead checkpoint when useful or requested, including an explicit one-worker plan.
+- When placement matters, check `instafy agents capacity --json`. Keep stateful tasks together. For a required runtime or compute minimum on one independent task, read **Runtime placement** before sending. Team spread is best effort.
 
-Parallel wording alone does not choose durable workers. Preserve explicit mechanisms, personas, machines, threads and agent counts. If unavailable, explain the limitation instead of silently substituting. Do not claim delegation ran without tool/job evidence. Delegation does not expand permissions or writable scope.
+Parallel wording alone does not choose durable workers. Preserve explicit mechanisms, personas, machines, threads and counts. Explain unmet requirements. Claim delegation only with tool/job evidence. Delegation never expands permissions or writable scope.
 
 ## User-facing results
 
@@ -50,6 +51,15 @@ Write-scope rules for top-level agents:
 - With `writeScope.mode = owned`, edit only `ownedPaths`; treat `readOnlyPaths` as inspect-only. Read-only/Q&A agents need no editable paths.
 - For independent generated files or small disjoint edits on one machine, prefer exact `ownedPaths` over `ownedPathGlobs` only if the worker has the required capabilities. Set `requiresTools: true` per worker for commands, tests or live observations; it survives retries/replies and grants no permissions. Tool-free generation cannot do this work. Use admitted tool-capable execution or explain the unavailable mechanism; never drop requirements or silently replace an explicit choice.
 
+## Runtime placement
+
+Choose placement per task. Ordinary turns need no flags. Check `instafy agents capacity --json` when independent work would benefit from another runtime or has a hard compute floor. Counts are a snapshot. Profiles show recently reported limits. Unknown limits cannot satisfy a minimum. Team slots are a separate policy limit.
+
+- For one independent task in a linked thread, use e.g. `instafy chat --conversation <threadId> "@agent Run the test suite" --runtime separate --min-memory-mib 4096 --no-wait --json`. Set only requirements the task needs. Use `--min-cpu-cores N` for a CPU floor. Floors alone select an idle runtime.
+- `--runtime separate` requires a different idle runtime in the same hosting class. Runtimes can share files and physical hardware. If the task requires a disposable environment, private filesystem or dedicated hardware, stop and explain what is missing. Never infer isolation from a different agent or runtime.
+- Use `--runtime current --no-wait` for a peer that needs runtime-local files or processes. Release your turn so it can start. Reference the thread and verify the result there. A queued send proves acceptance only.
+- These requests use the chosen agent's existing access and runtime settings. They cannot start a personal Claude Code turn. On refusal or an unsupported CLI or controller, explain what was unavailable and how to retry. Never drop a required constraint, switch accounts or send the same task again automatically.
+
 ## Observing concurrency
 
 Do not assume that mentioning multiple top-level agents means same-runtime parallel execution. If only one runtime is available, expect batched but possibly serialized progress for read-only work and queued/serial progress for write-capable work. Use controller `leaseMetrics` (`queuedAt`, `leasedAt`, `queueWaitMs`, `leasedByRuntimeId`, `agentHandle`) plus wall-clock timing when you need to evaluate whether work actually ran in parallel. For write-heavy work, split the writable file/module scope explicitly before sending peer messages.
@@ -67,7 +77,7 @@ Do not assume that mentioning multiple top-level agents means same-runtime paral
 
 Match requirements to runtime execution capabilities; this classifier's lack of tools says nothing about the parent. Facts do not grant permissions.
 
-- `direct`: normal parent work, native helper fanout in batches, or ordinary linked conversations. For generic helper subtasks requiring commands, tests or live observations, use this route when scoped workers are tool-free. The parent checks actual native tool availability and limits; never assume a helper count or drop execution requirements.
+- `direct`: normal parent work, native helper fanout in batches, or linked chats including peers with required placement. For generic helper subtasks requiring commands, tests or live observations, use this route when scoped workers are tool-free. The parent checks actual native tool availability and limits; never assume a helper count or drop execution requirements.
 - `multi_agent_candidate`: durable controller workers and a lead checkpoint when requested or useful AND capable of the work. Exact file ownership does not give a worker execution tools. Experimental isolated tools require reported opt-in and admission; do not assume them.
 - `cross_chat_lookup`: required prior conversation/context evidence is missing from supplied history and refs.
 - `write_coordination_required`: concurrent writes overlap and need a safe split.
@@ -88,7 +98,7 @@ If the person both answers and asks for separate work, preserve that separate re
 
 The product provides generic coordination primitives; this skill decides when to use them. Do not hard-code domain workflows in frontend or controller behavior.
 
-Use a `multi_agent_plan` for durable controller worker jobs and their lead checkpoint when separate job tracking, independent worker context/personas or runtime placement is useful or requested. Creating or continuing one linked conversation uses ordinary conversation tools instead; it does not itself require a worker plan. Broad work can still use native helpers inside the parent turn.
+Use a `multi_agent_plan` for durable controller worker jobs and their lead checkpoint when separate job tracking, independent worker context/personas or best-effort parallelism is useful or requested. Use **Runtime placement** for hard requirements. Creating or continuing one linked conversation uses ordinary conversation tools instead; it does not itself require a worker plan. Broad work can still use native helpers inside the parent turn.
 
 When durable sibling workers are selected, emit `multi_agent_plan` before doing their substantive inspection or edits. Prepare shared inputs when needed, but do not do a sibling's work inline and then summarize it as if that worker had run.
 
@@ -153,7 +163,7 @@ Shared workspace handoff is the default model for prepared inputs:
 Runtime routing is a skill decision, not a domain rule:
 
 - Omit `runtimeRouting` or use `strategy = "reuse"` for normal teams where coordination quality matters more than wall-clock speed. `reuse` means sibling jobs may stay pinned to the same runtime, so do not use it when the plan rationale says separate runtimes are preferred.
-- Use the canonical value `runtimeRouting.strategy = "spread"` when the user explicitly values acceleration, asks for separate/different runtimes, or the task is broad/long-running enough that parallel runtime slots are worth the overhead. Do not invent softer strategy names such as "prefer separate runtimes"; explain preference in `runtimeRouting.rationale` instead.
+- Use the canonical value `runtimeRouting.strategy = "spread"` when the user values acceleration, prefers separate runtimes, or the task is broad/long-running enough that parallel runtime slots are worth the overhead. Do not invent softer strategy names such as "prefer separate runtimes"; explain preference in `runtimeRouting.rationale` instead.
 - Set `timeBudgetMinutes` only when the person waits for the team's answer (a research reply). The controller then ends each turn by it and starts no agent once it is nearly spent, and the lead answers with what is ready. Omit it for long build or coding work.
 - Use spread for read-only investigation or clearly disjoint write-scoped lanes. Do not ask for spread when write scope is unclear, paths overlap, the task needs one shared browser/session/process state, or a single agent would be faster.
 - Set `desiredSlots` to the useful parallelism, usually the sibling count capped to the number of genuinely independent lanes. Do not inflate slots just because more agents are possible.

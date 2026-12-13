@@ -1,4 +1,5 @@
 import { requestControllerApiJson } from "./api.js";
+import { conversationIdFromEnvironment, isUuid } from "./conversations.js";
 import { resolveSpaceId } from "./space-id.js";
 
 type ChatCommonOptions = {
@@ -12,6 +13,9 @@ export type ChatPromptOptions = ChatCommonOptions & {
   prompt: string;
   project?: string;
   conversation?: string;
+  runtime?: "current" | "separate";
+  minCpuCores?: string;
+  minMemoryMiB?: string;
   intent?: string;
   wait?: boolean;
   json?: boolean;
@@ -75,8 +79,7 @@ function extractMentionedAgentHandles(prompt: string): string[] {
   return handles;
 }
 
-function buildPromptMetadata(prompt: string, intent: string): Record<string, unknown> {
-  const mentionedHandles = extractMentionedAgentHandles(prompt);
+function buildPromptMetadata(mentionedHandles: string[], intent: string): Record<string, unknown> {
   // Match Studio's interactive-chat contract: a normal chat may update the
   // workspace, but it does not have to. File-changing prompts still use
   // runtimeExpectations.workspaceFileChanges when a mutation is required.
@@ -114,6 +117,33 @@ function resolveDefaultWait(): boolean {
     return explicit;
   }
   return !isRuntimeJobEnvironment();
+}
+
+function resourceMinimum(flag: string, value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  if (!/^[1-9]\d*$/.test(value) || Number(value) > 4_294_967_295) {
+    throw new Error(`${flag} must be a whole number from 1 to 4294967295.`);
+  }
+  return Number(value);
+}
+
+function messagePlacement(options: ChatPromptOptions, mentionedHandles: string[], intent: string) {
+  const { runtime, minCpuCores, minMemoryMiB } = options;
+  if (runtime === undefined && minCpuCores === undefined && minMemoryMiB === undefined) return undefined;
+  if (intent !== "feature") {
+    throw new Error("Runtime placement is available only for ordinary chat messages (--intent feature).");
+  }
+  if (mentionedHandles.length > 1) {
+    throw new Error("Send to one agent at a time when choosing a runtime.");
+  }
+  if (runtime === "current" && options.wait !== false) {
+    throw new Error("Use --no-wait with --runtime current. Waiting can block the runtime needed to start the next job.");
+  }
+  return {
+    runtime,
+    minCpuCores: resourceMinimum("--min-cpu-cores", minCpuCores),
+    minMemoryMiB: resourceMinimum("--min-memory-mib", minMemoryMiB),
+  };
 }
 
 function normalizeTimeoutMs(timeoutMs: number | undefined): number {
@@ -218,21 +248,33 @@ async function dispatchPrompt(options: ChatPromptOptions): Promise<{
 }> {
   const prompt = normalizePrompt(options.prompt);
   const intent = options.intent?.trim() || "feature";
+  const mentionedHandles = extractMentionedAgentHandles(prompt);
+  const placement = messagePlacement(options, mentionedHandles, intent);
+  const conversationId = options.conversation?.trim() ?? (placement ? conversationIdFromEnvironment() : null);
+  if (placement && (!conversationId || !isUuid(conversationId))) {
+    throw new Error("Runtime placement requires an existing conversation. Pass --conversation <uuid>.");
+  }
   const payload = {
     promptText: prompt,
     intent,
-    metadata: buildPromptMetadata(prompt, intent),
+    metadata: buildPromptMetadata(mentionedHandles, intent),
+    placement,
   };
 
-  if (options.conversation?.trim()) {
-    const conversationId = options.conversation.trim();
+  if (conversationId) {
+    // Older controllers can ignore unrecognized body fields. Only the dedicated
+    // route guarantees the placement is enforced, so never retry as a plain send.
+    const path = `/conversations/${encodeURIComponent(conversationId)}/messages`;
     const response = await requestControllerApiJson<DispatchResponse>({
       method: "POST",
-      path: `/conversations/${encodeURIComponent(conversationId)}/messages`,
+      path: placement ? `${path}/placed` : path,
       controllerUrl: options.controllerUrl,
       accessToken: options.accessToken,
       jsonBody: payload,
     });
+    if (placement && !response.runId?.trim()) {
+      throw new Error("No run was confirmed. Check the conversation before retrying with the same requirements.");
+    }
     return {
       conversationId: response.conversationId?.trim() || conversationId,
       runId: response.runId?.trim() || null,
@@ -249,12 +291,12 @@ async function dispatchPrompt(options: ChatPromptOptions): Promise<{
     accessToken: options.accessToken,
     jsonBody: payload,
   });
-  const conversationId = response.conversationId?.trim();
-  if (!conversationId) {
+  const newConversationId = response.conversationId?.trim();
+  if (!newConversationId) {
     throw new Error("Conversation creation response missing conversationId.");
   }
   return {
-    conversationId,
+    conversationId: newConversationId,
     runId: response.runId?.trim() || null,
     promptId: response.promptId?.trim() || null,
     status: response.status?.trim() || null,

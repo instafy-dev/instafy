@@ -69,6 +69,14 @@ type ControllerAgent = {
   model?: string | null;
 };
 
+type AgentCapacity = {
+  readyRuntimes: number;
+  idleRuntimes: number;
+  separateIdleRuntimes: number | null;
+  teamWorkerSlotsAvailable: number;
+  profiles: { cpuCores: number | null; memoryMiB: number | null; count: number }[];
+};
+
 type ControllerAgentContext = {
   id: string;
   agentId?: string;
@@ -241,6 +249,48 @@ export async function agentsList(options: AgentListOptions): Promise<void> {
       `- ${kleur.cyan(`@${agent.handle}`)} ${displayName(agent)}${details ? ` (${details})` : ""}`,
     );
     console.log(`  id: ${agent.id}`);
+  }
+}
+
+export async function agentCapacity(options: AgentCommonOptions): Promise<void> {
+  const projectId = resolveProjectId(options.project);
+  const capacity = await requestControllerApiJson<AgentCapacity>({
+    method: "GET",
+    path: `/projects/${encodeURIComponent(projectId)}/agent-capacity`,
+    controllerUrl: options.controllerUrl,
+    accessToken: options.accessToken,
+  });
+
+  // Keep the command aggregate-only even if the controller later adds detail.
+  const count = (value: number): number => {
+    if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid runtime capacity response.");
+    return value;
+  };
+  const optionalCount = (value: number | null) => value === null ? null : count(value);
+  if (!Array.isArray(capacity?.profiles)) throw new Error("Invalid runtime capacity response.");
+  const snapshot = {
+    readyRuntimes: count(capacity.readyRuntimes),
+    idleRuntimes: count(capacity.idleRuntimes),
+    separateIdleRuntimes: optionalCount(capacity.separateIdleRuntimes),
+    teamWorkerSlotsAvailable: count(capacity.teamWorkerSlotsAvailable),
+    profiles: capacity.profiles.map(profile => ({
+      cpuCores: optionalCount(profile?.cpuCores),
+      memoryMiB: optionalCount(profile?.memoryMiB),
+      count: count(profile?.count),
+    })),
+  };
+  if (options.json) {
+    console.log(JSON.stringify(snapshot, null, 2));
+    return;
+  }
+
+  const separate = snapshot.separateIdleRuntimes === null ? "" : ` (${snapshot.separateIdleRuntimes} other idle runtimes)`;
+  console.log(`Runtimes · ${snapshot.readyRuntimes} ready, ${snapshot.idleRuntimes} idle${separate}`);
+  console.log(`Team worker slots available · ${snapshot.teamWorkerSlotsAvailable}`);
+  for (const profile of snapshot.profiles) {
+    const cpu = profile.cpuCores === null ? "unknown CPU" : `${profile.cpuCores} CPU cores`;
+    const memory = profile.memoryMiB === null ? "unknown memory" : `${profile.memoryMiB} MiB`;
+    console.log(`- ${profile.count} idle × ${cpu}, ${memory}`);
   }
 }
 

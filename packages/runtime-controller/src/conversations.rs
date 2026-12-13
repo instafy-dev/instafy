@@ -21,6 +21,7 @@ use crate::dispatch::{
     DispatchPromptNormalized, DispatchPromptRequest, DispatchPromptResponse,
 };
 use crate::provider_requests::ProviderRequestRecord;
+use crate::runtime::agent_capacity::Placement;
 use crate::typed_sql::typed;
 use crate::workspace::{endpoint_matches_local, runtime_is_recent, status_is_viable};
 use crate::{
@@ -512,6 +513,10 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/conversations/:conversation_id/messages",
             get(list_conversation_messages).post(post_conversation_message),
+        )
+        .route(
+            "/conversations/:conversation_id/messages/placed",
+            post(post_placed_message),
         )
         .route(
             "/conversations/:conversation_id/interrupt",
@@ -2922,11 +2927,51 @@ fn merge_canceled_run_metadata(existing: Option<&JsonValue>, reason: &str) -> Js
     JsonValue::Object(root)
 }
 
+// A distinct endpoint keeps older controllers from silently ignoring a
+// placement requirement. Both paths use the same access checks and dispatch.
+#[derive(Deserialize)]
+struct PlacedMessage {
+    placement: Placement,
+    #[serde(flatten)]
+    message: ConversationPromptBody,
+}
+
+async fn post_placed_message(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(PlacedMessage { placement, message }): Json<PlacedMessage>,
+) -> Result<(HeaderMap, Json<DispatchPromptResponse>), (StatusCode, Json<ApiError>)> {
+    if message.expected_lane_idle == Some(true)
+        || message.runtime_id.is_some()
+        || message.runtime_type.is_some()
+        || message.runtime_display_name.is_some()
+        || message.prefer_runtime == Some(true)
+        || message.conversation_metadata.is_some()
+        || message.plan_seed.is_some()
+    {
+        return Err(bad_request(
+            "Send one message without a queue, plan or saved runtime preference.",
+        ));
+    }
+    send_conversation_message(state, headers, id, message, Some(placement)).await
+}
+
 pub(crate) async fn post_conversation_message(
     axum::extract::State(state): axum::extract::State<AppState>,
     headers: HeaderMap,
     AxumPath(conversation_id_raw): AxumPath<String>,
-    axum::Json(mut body): axum::Json<ConversationPromptBody>,
+    Json(body): Json<ConversationPromptBody>,
+) -> Result<(HeaderMap, Json<DispatchPromptResponse>), (StatusCode, Json<ApiError>)> {
+    send_conversation_message(state, headers, conversation_id_raw, body, None).await
+}
+
+async fn send_conversation_message(
+    state: AppState,
+    headers: HeaderMap,
+    conversation_id_raw: String,
+    mut body: ConversationPromptBody,
+    placement: Option<Placement>,
 ) -> Result<(HeaderMap, Json<DispatchPromptResponse>), (StatusCode, Json<ApiError>)> {
     let received = std::time::Instant::now();
     let has_auth = headers.contains_key(axum::http::header::AUTHORIZATION);
@@ -3027,6 +3072,7 @@ pub(crate) async fn post_conversation_message(
     }
 
     request.conversation_is_new = false;
+    request.placement = placement;
     request.expected_lane_idle = expected_lane_idle;
     request.delegating_job_id = active_job.as_ref().map(|job| job.job_id);
     // From the caller's own credential, never `access_context`: a job token
@@ -3386,7 +3432,7 @@ pub(crate) async fn ensure_conversation_record(
     if let Some(row) = existing {
         let mut conversation = map_conversation_row(&row);
         ensure_conversation_access(transaction, &conversation, context).await?;
-        if request.runtime_id.is_none() {
+        if request.runtime_id.is_none() && request.placement.is_none() {
             match resolve_conversation_runtime_preference(
                 transaction,
                 &conversation.project_id,
@@ -4435,6 +4481,11 @@ pub(crate) async fn upsert_conversation_runtime_preference(
 
 fn build_conversation_message_metadata(request: &DispatchPromptNormalized) -> JsonValue {
     let mut map = JsonMap::new();
+    if request.placement.is_some() {
+        // A regular Studio resend cannot reconstruct job-relative placement.
+        // This only informs the UI. The lease uses the job's own requirement.
+        map.insert("runtimePlacementRequired".to_string(), json!(true));
+    }
     map.insert(
         "intent".to_string(),
         JsonValue::String(request.intent.clone()),

@@ -70,6 +70,86 @@ async function readAll(stream: NodeJS.ReadableStream) {
 }
 
 describe("agents command", () => {
+  it("shows a space's idle hardware and team slots without disclosing identifiers", async () => {
+    const projectId = randomUUID();
+    const snapshot = {
+      readyRuntimes: 4, idleRuntimes: 3, separateIdleRuntimes: null, teamWorkerSlotsAvailable: 0,
+      profiles: [
+        { cpuCores: 8, memoryMiB: 16384, count: 2 },
+        { cpuCores: null, memoryMiB: null, count: 1 },
+      ],
+    };
+    const { server, captured } = startMockController(() => ({
+      status: 200,
+      body: { ...snapshot, projectId, profiles: snapshot.profiles.map(p => ({ ...p, runtimeId: randomUUID() })) },
+    }));
+    await once(server, "listening");
+    const { port } = server.address() as { port: number };
+    const args = ["agents", "capacity", "--space", projectId, "--server-url", `http://127.0.0.1:${port}`, "--access-token", "user-token"];
+    try {
+      const json = await execCli([...args, "--json"]);
+      expect(json.code, json.stderr).toBe(0);
+      expect(JSON.parse(json.stdout)).toEqual(snapshot);
+      expect(captured).toEqual([{
+        method: "GET", url: `/projects/${projectId}/agent-capacity`, auth: "Bearer user-token", body: null,
+      }]);
+
+      const summary = await execCli(args);
+      expect(summary.code, summary.stderr).toBe(0);
+      expect(summary.stdout).toContain("4 ready, 3 idle");
+      expect(summary.stdout).toContain("Team worker slots available · 0");
+      expect(summary.stdout).toContain("8 CPU cores, 16384 MiB");
+      expect(summary.stdout).toContain("unknown CPU, unknown memory");
+      expect(summary.stdout).not.toContain("other idle runtimes");
+    } finally {
+      server.close();
+    }
+  });
+
+  it("keeps capacity bound to the active job and refuses an overridden controller", async () => {
+    const projectId = randomUUID();
+    const snapshot = {
+      readyRuntimes: 1, idleRuntimes: 0, separateIdleRuntimes: 0, teamWorkerSlotsAvailable: 3, profiles: [],
+    };
+    const { server, captured } = startMockController(() => ({ status: 200, body: snapshot }));
+    await once(server, "listening");
+    const { port } = server.address() as { port: number };
+    const env = {
+      PROJECT_ID: projectId, RUNTIME_ID: randomUUID(), INSTAFY_CONVERSATION_ID: randomUUID(),
+      CONTROLLER_BASE_URL: `http://127.0.0.1:${port}`, CONTROLLER_ACCESS_TOKEN: "job-token",
+      INSTAFY_ACCESS_TOKEN: "user-token", RUNTIME_ACCESS_TOKEN: "machine-token",
+    };
+    try {
+      const result = await execCli(["agents", "capacity", "--json"], { env });
+      expect(result.code, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual(snapshot);
+      const denied = await execCli(["agents", "capacity", "--server-url", "http://127.0.0.1:1"], { env });
+      expect(denied.code).toBe(1);
+      expect(denied.stderr).toContain("CONTROLLER_BASE_URL");
+      expect(captured).toEqual([{
+        method: "GET", url: `/projects/${projectId}/agent-capacity`, auth: "Bearer job-token", body: null,
+      }]);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("does not invent capacity or query other routes when the controller cannot provide it", async () => {
+    const { server, captured } = startMockController(() => ({ status: 404, body: {} }));
+    await once(server, "listening");
+    const { port } = server.address() as { port: number };
+    try {
+      const result = await execCli(["agents", "capacity", "--space", randomUUID(), "--json",
+        "--server-url", `http://127.0.0.1:${port}`, "--access-token", "user-token"]);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("404");
+      expect(result.stdout).toBe("");
+      expect(captured).toHaveLength(1);
+    } finally {
+      server.close();
+    }
+  });
+
   it("reads shared settings and patches only explicitly selected fields", async () => {
     const projectId = randomUUID();
     const settings = {

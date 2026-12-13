@@ -1070,6 +1070,7 @@ fn readonly_observation(argv: &[&str]) -> bool {
                     .chain(args.iter().copied())
                     .collect::<Vec<_>>(),
             ),
+            ["agents", "capacity"] | ["agents", "capacity", "--json"] => true,
             ["agents", "status", id] | ["agents", "status", id, "--json"] => {
                 uuid::Uuid::parse_str(id).is_ok()
             }
@@ -1413,6 +1414,23 @@ mod tests {
             None,
             &[command("ls -la", "completed", Some(0))]
         ))));
+    }
+
+    #[test]
+    fn capacity_observation_requires_the_bound_controller() {
+        assert!(readonly_observation(&[
+            "instafy", "agents", "capacity", "--json"
+        ]));
+        assert!(!readonly_observation(&[
+            "instafy", "agents", "capacity", "--space", "other"
+        ]));
+        assert!(!readonly_observation(&[
+            "instafy",
+            "chat",
+            "task",
+            "--runtime",
+            "separate"
+        ]));
     }
 
     #[test]

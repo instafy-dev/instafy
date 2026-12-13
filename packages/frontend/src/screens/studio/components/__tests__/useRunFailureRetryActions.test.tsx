@@ -796,6 +796,20 @@ describe("useRunFailureRetryActions", () => {
     expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: PROMPT.content }), expect.anything());
   });
 
+  it("blocks one-tap resend and draft restoration when the original send required runtime placement", async () => {
+    const failed = failure("failure-1", "AI busy", 2);
+    failed.promptId = "linked";
+    const prompt = { ...PROMPT, promptId: "linked", metadata: { runtimePlacementRequired: true } };
+    const submit = vi.fn<Submit>();
+    await render({ messages: [prompt, failed], submit });
+    expect(latest?.canRetryPrompt?.(failed)).toBe(false);
+    const recovery = latest?.retryInputOf?.(failed);
+    expect(recovery?.guidance).toContain("runtime requirements");
+    expect(recovery?.draft).toBeUndefined();
+    await act(async () => latest?.requestRetry(failed));
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it.each([
     [{ attachments: [{ path: "picture.png" }] }, "Reattach", true],
     [{ replyContext: { messageId: "reply", selectedText: "here" } }, "Select", true],
