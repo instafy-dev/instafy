@@ -109,8 +109,6 @@ export function RemoteBrowserMobileKeyboard({
   const barRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const composingRef = useRef(false);
-  const compositionCommitPendingRef = useRef(false);
-  const compositionCommitTimerRef = useRef<number | null>(null);
   const suppressedBeforeInputTypesRef = useRef<Set<string>>(new Set());
   const suppressedBeforeInputTimerRef = useRef<number | null>(null);
 
@@ -155,8 +153,19 @@ export function RemoteBrowserMobileKeyboard({
       return;
     }
 
-    const sendText = (value: string | null | undefined) => {
-      if (value) {
+    let pendingCommit: string | null = null;
+    let commitTimer: number | undefined;
+    const clearCommit = () => {
+      pendingCommit = null;
+      window.clearTimeout(commitTimer);
+      commitTimer = undefined;
+    };
+    const sendInsertion = (value: string) => {
+      // Some IMEs echo the commit through cancelable beforeinput, others
+      // through input. Only the matching insertion belongs to that commit.
+      const echoed = value === pendingCommit;
+      clearCommit();
+      if (value && !echoed) {
         onMessage({ type: "text", text: value });
       }
     };
@@ -184,7 +193,7 @@ export function RemoteBrowserMobileKeyboard({
       ) {
         if (event.data && event.cancelable) {
           event.preventDefault();
-          sendText(event.data);
+          sendInsertion(event.data);
           input.value = "";
         }
         return;
@@ -208,37 +217,22 @@ export function RemoteBrowserMobileKeyboard({
       if (composingRef.current) {
         return;
       }
-      if (compositionCommitPendingRef.current) {
-        compositionCommitPendingRef.current = false;
-        if (compositionCommitTimerRef.current !== null) {
-          window.clearTimeout(compositionCommitTimerRef.current);
-          compositionCommitTimerRef.current = null;
-        }
-        input.value = "";
-        return;
-      }
       const value = input.value;
       input.value = "";
-      sendText(value);
+      sendInsertion(value);
     };
     const handleCompositionStart = () => {
-      if (compositionCommitTimerRef.current !== null) {
-        window.clearTimeout(compositionCommitTimerRef.current);
-        compositionCommitTimerRef.current = null;
-      }
-      compositionCommitPendingRef.current = false;
+      clearCommit();
       composingRef.current = true;
     };
     const handleCompositionEnd = (event: CompositionEvent) => {
       composingRef.current = false;
       input.value = "";
-      sendText(event.data);
-      compositionCommitPendingRef.current = Boolean(event.data);
+      clearCommit();
       if (event.data) {
-        compositionCommitTimerRef.current = window.setTimeout(() => {
-          compositionCommitPendingRef.current = false;
-          compositionCommitTimerRef.current = null;
-        }, 0);
+        pendingCommit = event.data;
+        commitTimer = window.setTimeout(clearCommit, 0);
+        onMessage({ type: "text", text: event.data });
       }
     };
 
@@ -252,11 +246,7 @@ export function RemoteBrowserMobileKeyboard({
       input.removeEventListener("compositionstart", handleCompositionStart);
       input.removeEventListener("compositionend", handleCompositionEnd);
       composingRef.current = false;
-      compositionCommitPendingRef.current = false;
-      if (compositionCommitTimerRef.current !== null) {
-        window.clearTimeout(compositionCommitTimerRef.current);
-        compositionCommitTimerRef.current = null;
-      }
+      clearCommit();
       suppressedBeforeInputTypesRef.current.clear();
       if (suppressedBeforeInputTimerRef.current !== null) {
         window.clearTimeout(suppressedBeforeInputTimerRef.current);
