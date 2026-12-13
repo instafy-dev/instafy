@@ -196,21 +196,38 @@ Notes:
 - See [Notifications](Notifications.md) for the durable outbox, account-scoped
   preferences, native notification actions, and provider verification checklist.
 
+## Reporting issues from a phone
+
+Open the profile menu and choose **Support → Report an issue**. You can describe
+the problem, attach screenshots and choose which diagnostics to include. After
+sending, choose **View report** to open that conversation. You can return to
+**Support** later to read replies or add details. If the problem persists after
+resolution, **Reply and reopen** keeps the history together.
+
 ## Shake-to-report diagnostics
 
-Shake to report is opt-in under Studio's **Diagnostics** menu. The iPhone shell uses
-its native motion bridge; web motion events are a fallback. **Simulate shake event**
-exercises the frontend event-to-dialog path, while **Test report dialog** bypasses
-gesture detection. Neither proves that the physical accelerometer is delivering events.
+**Shake to report** is opt-in under Studio's **Diagnostics** menu. When enabled,
+shake the phone back and forth. Instafy recognizes the iPhone system shake gesture
+or three distinct motion peaks within 800 ms, at least 100 ms apart. Each peak
+must follow a return toward rest. The older iPhone bridge's raw accelerometer
+signal can fire on a single bump, so it no longer opens the dialog on its own.
+The app ignores background motion and gives both gesture paths a shared
+eight-second cooldown, including after the dialog closes.
+
+With the setting on, **Simulate shake event** tests the event-to-dialog path.
+**Test report dialog** works even with shake off. Neither changes the setting.
 
 An enabled shake attempts to attach the current screen before opening the report.
 Screenshot preparation has a three-second deadline: if it stalls or fails, the report
 still opens without a screenshot and shows an explanatory status. A late capture cannot
 replace screenshots in a newer report. The existing opt-in choice is unchanged.
 
-When investigating a device, distinguish no detected gesture, no dialog, and a submission
-error. Check the Diagnostics detection status and app logs first; physical shake detection
-still requires verification on a phone, even when the simulated-event test passes.
+For a device check, first put the phone down and pick it up normally. Confirm
+that no report opens. Shake deliberately and check that one draft appears.
+Dismiss it and move the phone immediately, then repeat the gesture after eight
+seconds. Only the later gesture should open a new draft. Cancel both drafts.
+Check the detection status and app logs if the dialog never appears. Simulation
+cannot verify the phone's motion sensors.
 
 ## iOS release boundary
 

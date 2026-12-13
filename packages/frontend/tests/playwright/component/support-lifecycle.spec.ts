@@ -349,7 +349,13 @@ for (const viewport of [
     // A real inbox accumulates reports. Keep the active conversation usable
     // when the list needs to scroll, including on a narrow phone.
     controller.olderReportCount = 20;
-    await openSupport(page);
+    const confirmation = page.getByTestId("status-toast");
+    const viewReport = confirmation.getByRole("button", { name: "View report", exact: true });
+    await expect(confirmation).toContainText("Issue report sent");
+    await expectReachable(page, viewReport);
+    await capture(page, testInfo, "report-sent");
+    await viewReport.click();
+    await expect(page.getByRole("dialog", { name: "Support", exact: true })).toBeVisible();
     await expect(page.getByTestId("support-report-detail-status")).toHaveText("Received");
     await expect(page.getByTestId("support-message-timeline")).toContainText(DESCRIPTION);
     const detailPane = await page.getByTestId("support-reply").evaluate((element) => {

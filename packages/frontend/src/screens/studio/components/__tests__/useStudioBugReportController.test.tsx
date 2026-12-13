@@ -66,14 +66,23 @@ import { useStudioBugReportController } from "../useStudioBugReportController";
 
 function Harness({ currentUserId = "00000000-0000-0000-0000-000000000001" }: { currentUserId?: string }) {
   mocks.hostRender();
-  return useStudioBugReportController({
+  const controller = useStudioBugReportController({
     currentUserId,
     activeProjectId: null,
     activeConversationId: null,
     activeConversationLocalId: null,
     activeRuntimeId: null,
     controllerProjectMissing: false,
-  }).dialogs;
+  });
+  return (
+    <>
+      {controller.dialogs}
+      {controller.onSimulateShakeToReport && (
+        <button data-testid="simulate" onClick={controller.onSimulateShakeToReport}>Simulate</button>
+      )}
+      <button data-testid="manual" onClick={controller.onTestShakeToReport}>Test report</button>
+    </>
+  );
 }
 
 const screenshot: BugReportScreenshotDraft = {
@@ -123,10 +132,21 @@ describe("shake issue report opening", () => {
     await act(async () => root.render(<Harness />));
   }
 
-  async function shake() {
+  async function shake(source = "uikit") {
     await act(async () => {
-      window.dispatchEvent(new CustomEvent(NATIVE_SHAKE_REPORT_EVENT, { detail: { source: "accelerometer" } }));
+      window.dispatchEvent(new CustomEvent(NATIVE_SHAKE_REPORT_EVENT, { detail: { source } }));
     });
+  }
+
+  async function motionGesture() {
+    for (const z of [9.8, 29, 8, 30, 9.8, 29, 8]) {
+      await advance(70);
+      await act(async () => {
+        window.dispatchEvent(Object.assign(new Event("devicemotion"), {
+          accelerationIncludingGravity: { x: 0, y: 0, z },
+        }));
+      });
+    }
   }
 
   async function advance(ms: number) {
@@ -134,7 +154,7 @@ describe("shake issue report opening", () => {
   }
 
   async function closeReport() {
-    await act(async () => container.querySelector<HTMLButtonElement>("button")?.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('[role="dialog"] button')?.click());
   }
 
   it("updates report diagnostics without re-rendering the Studio host that may have logged a warning", async () => {
@@ -158,6 +178,39 @@ describe("shake issue report opening", () => {
     expect(mocks.hostRender).toHaveBeenCalledTimes(openHostRenders);
     expect(mocks.dialogRender).toHaveBeenLastCalledWith(mocks.appLogs);
     expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+
+  it("ignores a single impact reported by an older iPhone shell in both bridge formats", async () => {
+    await mount();
+    await shake("accelerometer");
+    await act(async () => {
+      window.dispatchEvent(Object.assign(new Event(NATIVE_SHAKE_REPORT_EVENT), { source: "accelerometer" }));
+      window.dispatchEvent(new Event(NATIVE_SHAKE_REPORT_EVENT));
+    });
+    await advance(100);
+    expect(mocks.capture).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("shares the cooldown across motion, UIKit and closing the report", async () => {
+    await mount();
+    await motionGesture();
+    await advance(100);
+    expect(mocks.capture).toHaveBeenCalledTimes(1);
+    await closeReport();
+    await shake();
+    await advance(100);
+    expect(mocks.capture).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    await advance(8_000);
+    await act(async () => {
+      window.dispatchEvent(Object.assign(new Event(NATIVE_SHAKE_REPORT_EVENT), { source: "uikit" }));
+    });
+    await advance(100);
+    expect(mocks.capture).toHaveBeenCalledTimes(2);
+    await closeReport();
+    await motionGesture();
+    expect(mocks.capture).toHaveBeenCalledTimes(2);
   });
 
   it("receives a native shake and attaches a completed screenshot", async () => {
@@ -200,6 +253,10 @@ describe("shake issue report opening", () => {
     await closeReport();
     await shake();
     await advance(100);
+    expect(mocks.capture).toHaveBeenCalledTimes(1);
+    await advance(5_000);
+    await shake();
+    await advance(100);
     expect(mocks.capture).toHaveBeenCalledTimes(2);
     expect(container.querySelector('[data-testid="screenshot-count"]')?.textContent).toBe("1");
   });
@@ -226,6 +283,27 @@ describe("shake issue report opening", () => {
     expect(container.querySelector('[data-testid="screenshot-count"]')?.textContent).toBe("0");
   });
 
+  it("ignores motion in the background and starts fresh on return", async () => {
+    await mount();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    await shake();
+    await motionGesture();
+    hidden.mockReturnValue(false);
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await advance(100);
+    expect(mocks.capture).not.toHaveBeenCalled();
+    await motionGesture();
+    expect(mocks.capture).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows explicit simulation with shake enabled", async () => {
+    await mount();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="simulate"]')?.click());
+    await advance(200);
+    expect(mocks.capture).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+
   it("preserves the opt-in setting", async () => {
     window.localStorage.setItem("instafy.shakeReportEnabled", "0");
     await mount();
@@ -233,6 +311,10 @@ describe("shake issue report opening", () => {
     await advance(3100);
     expect(mocks.capture).not.toHaveBeenCalled();
     expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.querySelector('[data-testid="simulate"]')).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="manual"]')?.click());
+    await advance(100);
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
     expect(window.localStorage.getItem("instafy.shakeReportEnabled")).toBe("0");
   });
 

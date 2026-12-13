@@ -16,6 +16,7 @@ import { Textarea } from "../../../components/Textarea";
 import { StudioDialogBody, StudioDialogHeader } from "../../../components/aria/StudioDialogLayout";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { instafyBuildInfo } from "../../../config/buildInfo";
+import { UUID_PATTERN } from "../../../notifications/notificationContract";
 import type { BuildLogEntry } from "../../../types";
 import { controllerClient } from "../../../sdk/instafy";
 import { useStatus } from "../../../status/useStatus";
@@ -42,6 +43,7 @@ const {
 interface BugReportDialogProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
+  onOpenReport: (reportId: string) => void;
   currentUserId: string;
   isUserSessionCurrent: (expectedUserId: string) => boolean;
   initialMessage?: string;
@@ -96,6 +98,7 @@ function buildBugReportSummary(description: string): string {
 export function BugReportDialog({
   isOpen,
   onOpenChange,
+  onOpenReport,
   currentUserId,
   isUserSessionCurrent,
   initialMessage,
@@ -343,12 +346,23 @@ export function BugReportDialog({
         clientRequestId: attempt.requestId,
       });
       if (!mountedRef.current || !isUserSessionCurrent(submissionUserId)) return;
+      const reportId = result?.id;
+      if (!reportId || !UUID_PATTERN.test(reportId)) {
+        throw new Error("Couldn’t confirm the report was sent. Try again.");
+      }
       if (submissionAttemptsRef.current.get(attempt.key)?.requestId === attempt.requestId) {
         submissionAttemptsRef.current.delete(attempt.key);
       }
 
-      const submittedId = result?.id ?? "unknown";
-      showStatus(`Issue report sent (${submittedId.slice(0, 8)}…).`, "success", 4000);
+      showStatus("Issue report sent. Find it in Support.", "success", 10_000, {
+        actionLabel: "View report",
+        actionOnPress: true,
+        onAction: () => {
+          if (mountedRef.current && isUserSessionCurrent(submissionUserId)) {
+            onOpenReport(reportId);
+          }
+        },
+      });
       onOpenChange(false);
     } catch (error) {
       if (!mountedRef.current || !isUserSessionCurrent(submissionUserId)) return;
@@ -370,6 +384,7 @@ export function BugReportDialog({
     currentUserId,
     isUserSessionCurrent,
     onOpenChange,
+    onOpenReport,
     screenshots,
     showStatus,
   ]);

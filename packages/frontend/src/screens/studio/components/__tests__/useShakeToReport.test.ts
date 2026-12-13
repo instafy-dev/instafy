@@ -1,39 +1,39 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  advanceShakeDetector,
-  INITIAL_SHAKE_DETECTOR_STATE,
-  type ShakeDetectorState,
-} from "../useShakeToReport";
+import { advanceShakeDetector, INITIAL_SHAKE_DETECTOR_STATE } from "../useShakeToReport";
+
+function triggers(magnitudes: number[], interval = 60, includesGravity = true) {
+  let state = INITIAL_SHAKE_DETECTOR_STATE;
+  const fired: number[] = [];
+  for (const [index, magnitude] of magnitudes.entries()) {
+    const sample = { magnitude, timestamp: index * interval, includesGravity };
+    const result = advanceShakeDetector(state, sample);
+    state = result.nextState;
+    if (result.triggered) fired.push(index);
+  }
+  return fired;
+}
 
 describe("advanceShakeDetector", () => {
-  it("triggers only after two strong peaks within the shake window", () => {
-    let state = INITIAL_SHAKE_DETECTOR_STATE;
-
-    let result = advanceShakeDetector(state, { magnitude: 9.8, timestamp: 1_000 });
-    state = result.nextState;
-    expect(result.triggered).toBe(false);
-
-    result = advanceShakeDetector(state, { magnitude: 28, timestamp: 1_100 });
-    state = result.nextState;
-    expect(result.triggered).toBe(false);
-
-    result = advanceShakeDetector(state, { magnitude: 8, timestamp: 1_260 });
-    expect(result.triggered).toBe(true);
+  it("does not mistake the rise and fall of a single impact for a shake", () => {
+    expect(triggers([9.8, 28, 8], 130)).toEqual([]);
+    expect(triggers([9.8, 35, 29, 34, 26, 33, 8])).toEqual([]);
+    expect(triggers([9.8, 2, 9.8, 12, 8, 11, 12, 9.8])).toEqual([]);
   });
 
-  it("does not retrigger during the cooldown window", () => {
-    let state: ShakeDetectorState = {
-      ...INITIAL_SHAKE_DETECTOR_STATE,
-      lastMagnitude: 8,
-      lastTriggeredAt: 1_000,
-    };
+  it("requires separate, deliberate peaks within one gesture", () => {
+    const gesture = [9.8, 28, 8, 26, 9, 29, 8];
+    expect(triggers(gesture)).toEqual([5]);
+    expect(triggers(gesture, 20)).toEqual([]);
+    expect(triggers(gesture, 300)).toEqual([]);
+    expect(triggers([9.8, 24, 19, 26, 18, 30, 8])).toEqual([]);
+    expect(triggers([9.8, 30, 9.8, 29, 9.8])).toEqual([]);
+    expect(triggers([9.8, 26, 9.8, Number.NaN, 30, 8, 28])).toEqual([]);
+  });
 
-    let result = advanceShakeDetector(state, { magnitude: 28, timestamp: 1_100 });
-    state = result.nextState;
-    expect(result.triggered).toBe(false);
-
-    result = advanceShakeDetector(state, { magnitude: 8, timestamp: 1_260 });
-    expect(result.triggered).toBe(false);
+  it("supports motion samples without gravity and ignores repeated shakes during cooldown", () => {
+    const gesture = [0, 17, 1, 16, 0, 18, 1];
+    expect(triggers([...gesture, ...gesture], 75, false)).toEqual([5]);
+    expect(triggers([...gesture, ...Array<number>(110).fill(0), ...gesture], 75, false)).toEqual([5, 122]);
   });
 });
