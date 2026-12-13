@@ -155,6 +155,7 @@ import {
   previewControllerOrgInvitation,
   acknowledgeControllerBugReportActivity,
   getControllerBugReport,
+  isControllerSupportAutomationAvailable,
   listControllerBugReportMessagePage,
   listControllerBugReportMessages,
   listControllerBugReportPage,
@@ -444,6 +445,7 @@ export const controllerClient = createControllerClient({
   }),
   bugReports: Object.freeze({
     submit: submitControllerBugReport,
+    automationAvailable: isControllerSupportAutomationAvailable,
     acknowledgeActivity: acknowledgeControllerBugReportActivity,
     list: listControllerBugReports,
     get: getControllerBugReport,

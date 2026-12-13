@@ -58,6 +58,7 @@ import {
   showHardwareBinding,
 } from "./hardware-bindings.js";
 import {
+  agentCapacity,
   agentContextPut,
   agentContextsList,
   agentJobsCancel,
@@ -98,6 +99,8 @@ import {
 } from "./providers.js";
 import { diagnosticsRunResult, diagnosticsRuntimeEvents } from "./diagnostics.js";
 import {
+  claimSupportEvent,
+  readSupportReproduction,
   supportList,
   supportMessages,
   supportReply,
@@ -276,6 +279,9 @@ const chatCommand = program
   .description("Send a prompt to Instafy and optionally wait for the assistant reply")
   .argument("<prompt...>", "Prompt text")
   .option("--conversation <id>", "Conversation UUID to continue")
+  .addOption(new Option("--runtime <where>", "Use the active job's runtime (current requires --no-wait) or another idle runtime").choices(["current", "separate"]))
+  .option("--min-cpu-cores <n>", "Minimum CPU cores for this message in an existing conversation")
+  .option("--min-memory-mib <n>", "Minimum memory in MiB for this message in an existing conversation")
   .option("--intent <intent>", "Prompt intent (default: feature)")
   .option("--wait", "Wait for the assistant reply (default outside active runtime jobs)")
   .option("--no-wait", "Dispatch only; print conversation id (or JSON with ids)")
@@ -295,6 +301,9 @@ chatCommand
         prompt: Array.isArray(promptParts) ? promptParts.join(" ") : String(promptParts ?? ""),
         project: resolveSpaceIdOption(opts),
         conversation: opts.conversation,
+        runtime: opts.runtime,
+        minCpuCores: opts.minCpuCores,
+        minMemoryMiB: opts.minMemoryMib,
         intent: opts.intent,
         wait: opts.wait,
         acceptStatusReply: opts.acceptStatusReply,
@@ -911,9 +920,33 @@ for (const operation of ["current", "dismiss", "remind"] as const) {
 
 const agentsCommand = program
   .command("agents")
-  .description("Inspect agents, shared multi-agent settings, and scoped agent context");
+  .description("Inspect agents, runtime capacity, shared settings, and scoped agent context");
 
 failWithGroupHelp(agentsCommand);
+
+const agentsCapacityCommand = agentsCommand
+  .command("capacity")
+  .description("Show ready and idle runtimes, idle hardware profiles and available team worker slots");
+
+addSpaceOption(agentsCapacityCommand, "Space UUID (defaults to .instafy/space.json or SPACE_ID)");
+addServerUrlOptions(agentsCapacityCommand);
+addAccessTokenOptions(agentsCapacityCommand, "Instafy access token");
+
+agentsCapacityCommand
+  .option("--json", "Output JSON")
+  .action(async (opts) => {
+    try {
+      await agentCapacity({
+        project: resolveSpaceIdOption(opts),
+        controllerUrl: opts.serverUrl,
+        accessToken: opts.accessToken,
+        json: opts.json,
+      });
+    } catch (error) {
+      console.error(kleur.red(String(error)));
+      process.exit(1);
+    }
+  });
 
 const agentsSettingsCommand = agentsCommand
   .command("settings")
@@ -1263,6 +1296,44 @@ const automationsCommand = program
   .description("Manage scheduled automations (run prompts on a schedule)");
 
 failWithGroupHelp(automationsCommand);
+
+// Keep each error writer local. Commander normally echoes unknown options,
+// which may contain a token.
+function supportEventCommand(name: string) {
+  return new Command(name)
+    .argument("<event-id>", "Event UUID from the automation prompt")
+    .allowExcessArguments(false)
+    .configureOutput({ writeErr: () => console.error("Invalid support event arguments. See --help.") });
+}
+
+const claimSupportEventCommand = supportEventCommand("claim-support-event")
+  .description("Claim the support event assigned to this runtime job")
+  .option("--json", "Output the claim receipt as JSON")
+  .action(async (eventId, opts) => {
+    try {
+      const receipt = await claimSupportEvent(eventId);
+      console.log(opts.json ? JSON.stringify(receipt) : `Support event claimed (${receipt.action}).`);
+    } catch {
+      console.error("Could not confirm the support event claim for this job.");
+      process.exitCode = 1;
+    }
+  });
+
+automationsCommand.addCommand(claimSupportEventCommand);
+
+const readSupportReproductionCommand = supportEventCommand("read-support-reproduction")
+  .description("Read the untrusted steps shared with this job for its claimed event")
+  .requiredOption("--json", "Output the steps and event context as JSON")
+  .action(async (eventId) => {
+    try {
+      console.log(JSON.stringify(await readSupportReproduction(eventId)));
+    } catch {
+      console.error("Could not read the support reproduction for this job.");
+      process.exitCode = 1;
+    }
+  });
+
+automationsCommand.addCommand(readSupportReproductionCommand);
 
 const automationsListCommand = automationsCommand
   .command("list")

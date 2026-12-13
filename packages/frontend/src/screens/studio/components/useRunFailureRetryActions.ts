@@ -7,6 +7,7 @@ import {
   buildRunFailureRetryMetadata,
   isRunFailurePromptSharedWithOtherRuns,
   messageAgentHandle,
+  promptMetadataRecords,
   promptTargetAgentHandles,
   retryInputRecovery,
   resolveRunFailurePresentation,
@@ -274,6 +275,10 @@ export function useRunFailureRetryActions({
       let queued = false;
       const { prompt: promptMessage, text: promptText, handle } = plan;
       const sourceId = readReviewSourceId(promptMessage.metadata);
+      // Reuse the original resource, including its file revision or model transform.
+      // The current composer and its open browser belong to a different message.
+      const artifactContext = promptMetadataRecords(promptMessage.metadata)
+        .find(record => record.artifactContext != null)?.artifactContext;
       const submitted = await submit(
         {
           message: promptText,
@@ -283,6 +288,7 @@ export function useRunFailureRetryActions({
             ...buildRunFailureRetryMetadata(failureMessage, { automatic }),
             ...carriedChoiceAnswer(promptMessage?.metadata),
             ...(sourceId ? { reviewOfMessageId: sourceId } : {}),
+            ...(artifactContext != null ? { artifactContext } : {}),
             ...(plan.review ? { agentReview: plan.review } : {}),
           },
         },

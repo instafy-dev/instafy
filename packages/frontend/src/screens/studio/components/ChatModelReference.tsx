@@ -3,6 +3,7 @@ import { CubeScan } from "iconoir-react";
 import type { ModelFormat } from "../../../ar/modelFile";
 import { capabilities, previewFormat } from "../../../ar/nativeAR";
 import { Button } from "../../../components/Button";
+import { useConversationFileOpener } from "../../../workspace/ConversationFileContext";
 import { useRuntime } from "../../../runtime/useRuntime";
 import { controllerClient } from "../../../sdk/instafy";
 import { useWorkspaceVersioningForProject } from "../../../workspace/useActiveWorkspaceVersioning";
@@ -41,6 +42,7 @@ export function ChatModelReference({ format, path, previewProjectId, onOpen }: M
 }
 
 function PreviewAction({ projectId, path, format }: { projectId: string; path: string; format: ModelFormat }) {
+  const openFile = useConversationFileOpener();
   const { effectiveRuntimeId } = useRuntime();
   const versioning = useWorkspaceVersioningForProject({ projectId });
   const versioned = isVersionedFilesMode(versioning);
@@ -72,7 +74,12 @@ function PreviewAction({ projectId, path, format }: { projectId: string; path: s
       const { previewWorkspaceModel } = await import("../../../ar/modelPreview");
       if (controller.signal.aborted) return;
       await previewWorkspaceModel(url, format, controller.signal);
-      if (!controller.signal.aborted) setState("idle");
+      if (!controller.signal.aborted) {
+        setState("idle");
+        // Returning from the native viewer selects its file for a follow-up.
+        // This says nothing about whether placement succeeded.
+        openFile?.({ path, projectId, returnTarget: "assistant" }, "chat");
+      }
     } catch {
       if (!controller.signal.aborted) setState("error");
     } finally {

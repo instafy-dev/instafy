@@ -4,6 +4,7 @@ use axum::Router;
 use crate::AppState;
 
 mod access;
+pub(crate) mod agent_capacity;
 mod db;
 mod deleted_project_stop;
 mod drain;
@@ -132,6 +133,10 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/projects/:project_id/runtime/activity",
             post(status::runtime_activity),
+        )
+        .route(
+            "/projects/:project_id/agent-capacity",
+            get(agent_capacity::read),
         )
         .route(
             "/projects/:project_id/runtime/status",

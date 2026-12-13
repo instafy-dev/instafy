@@ -167,6 +167,8 @@ describe("conversation surface ownership", () => {
     others.forEach(scope => owner.read(scope));
     await act(async () => delayed());
     expect(owner.read(first).resourceId).toBe("file:a.md");
+    expect(owner.read(first).artifactId).toBe("file:a.md");
+    expect(readConversationSurfaces(first).artifactId).toBeUndefined();
     others.forEach(scope => expect(owner.read(scope)).toBe(DEFAULT_CONVERSATION_SURFACES));
     await act(async () => root.unmount());
     expect(readConversationSurfaces(first).files).toEqual([{ id: "file:a.md", path: "a.md" }]);

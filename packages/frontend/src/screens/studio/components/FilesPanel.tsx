@@ -5,7 +5,7 @@ import { MenuTrigger } from "react-aria-components";
 import { StudioMenu, StudioMenuItem } from "../../../components/aria/StudioMenu";
 import { StudioPopover } from "../../../components/aria/StudioPopover";
 import Editor from "@monaco-editor/react";
-import type { Monaco } from "@monaco-editor/react";
+import type { Monaco, OnMount } from "@monaco-editor/react";
 import { HistoryControls } from "../../../components/HistoryControls";
 import { Badge } from "../../../components/Badge";
 import { Button, IconButton } from "../../../components/Button";
@@ -34,6 +34,7 @@ import {
 } from "../../../sdk/instafy";
 import type { CodeFile } from "../../../types";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
+import { useConversationFileOpener } from "../../../workspace/ConversationFileContext";
 import { useWorkspaceAvailability } from "../../../workspace/WorkspaceAvailabilityProvider";
 import { useTouchLikeInput } from "../../../hooks/useTouchLikeInput";
 import { useStudioDesktopLayout } from "../useStudioDesktopLayout";
@@ -96,7 +97,20 @@ const runtimeControllerEnabled = controllerClient.core.enabled;
 
 type FilesPanelRenderMode = "workspace" | "portal";
 
+export interface FileArtifactDetails {
+  path: string;
+  dirty?: boolean;
+  blobOid?: string;
+  startLine?: number;
+  endLine?: number;
+  scalePercent?: number;
+  yaw?: number;
+}
+
+type SelectionEditor = Pick<Parameters<OnMount>[0], "getSelection" | "onDidChangeCursorSelection" | "onDidDispose">;
+
 interface FilesPanelProps {
+  onArtifactDetails?: (details: FileArtifactDetails | null) => void;
   /** A conversation owns selection; suppress global file-tab navigation. */
   embeddedOpenRequest?: OpenWorkspaceFileEventDetail | null;
   initialRootPath?: string;
@@ -451,6 +465,7 @@ function isInstafyManagedPath(path: string): boolean {
 
 export function FilesPanel({
   embeddedOpenRequest,
+  onArtifactDetails,
   initialRootPath,
   tabsSlot = null,
   renderMode = "workspace",
@@ -1006,15 +1021,21 @@ export function FilesPanel({
     }
   }, []);
 
+  const editorPath = onArtifactDetails ? activeFilePath : null;
+  const [selectionEditor, setSelectionEditor] = useState<{ path: string; editor: SelectionEditor } | null>(null);
   const handleEditorDidMount = useCallback(
     (
-      editorInstance: {
+      editorInstance: SelectionEditor & {
         getContainerDomNode?: () => HTMLElement | null;
         addCommand?: (keybinding: number, handler: () => void) => unknown;
         focus?: () => void;
       },
       monaco: Monaco | null
     ) => {
+      if (editorPath) {
+        setSelectionEditor({ path: editorPath, editor: editorInstance });
+        editorInstance.onDidDispose(() => setSelectionEditor(current => current?.editor === editorInstance ? null : current));
+      }
       const container = editorInstance?.getContainerDomNode?.();
       if (container) {
         editorContainerRef.current = container;
@@ -1063,7 +1084,7 @@ export function FilesPanel({
         globalObject.__STUDIO_MONACO__!.set(path, { editor: editorInstance });
       }
     },
-    []
+    [editorPath]
   );
 
   const focusEditorWhenReady = useCallback(() => {
@@ -1733,7 +1754,53 @@ export function FilesPanel({
     });
   }, [openExplorerMenu, resolveCreateEntryParentPath]);
 
-  const arScope = JSON.stringify([activeProjectId, workspaceOwnerKey, filesVersioning.originId]);
+  // Only the conversation's own, loaded file can contribute to its draft.
+  // Editor text, model notes and signed URLs stay out of the conversation.
+  const embeddedPath = activeProjectId && embeddedOpenRequest?.projectId === activeProjectId &&
+    embeddedOpenRequest.path === viewerState.entry?.path ? embeddedOpenRequest.path : null;
+  const textPath = viewerState.mode === "text" && activeFile?.path === embeddedPath &&
+    (!activeFile.originId || activeFile.originId === filesVersioning.originId) ? embeddedPath : null;
+  const modelPath = viewerState.mode === "unsupported" && viewerState.rawUrl &&
+    embeddedPath && modelFormat(embeddedPath) ? embeddedPath : null;
+  const dirty = Boolean(textPath && activeFile && isFileBufferDirty(activeFile));
+  const blobOid = activeFile?.blobOid ?? undefined;
+  const chatEditor = textPath && textPath === selectionEditor?.path &&
+    !(isMarkdownWorkspacePath(textPath) && markdownView === "preview") ? selectionEditor.editor : null;
+  useLayoutEffect(() => () => onArtifactDetails?.(null), [onArtifactDetails]);
+  useLayoutEffect(() => {
+    if (!onArtifactDetails || modelPath) return;
+    if (!textPath || dirty || !chatEditor) {
+      onArtifactDetails(textPath ? { path: textPath, blobOid, dirty } : null);
+      return;
+    }
+    // A selection ending at column one excludes the next line. Ignore movement
+    // within a line range to keep the chat from rendering on every pointer event.
+    let previous: string | null = null;
+    const publish = (selection: ReturnType<SelectionEditor["getSelection"]>) => {
+      const startLine = selection && !selection.isEmpty() ? selection.startLineNumber : undefined;
+      const endLine = selection && startLine ? Math.max(startLine,
+        selection.endLineNumber - (selection.endColumn === 1 ? 1 : 0)) : undefined;
+      const range = `${startLine}-${endLine}`;
+      if (range === previous) return;
+      previous = range;
+      onArtifactDetails({ path: textPath, blobOid, startLine, endLine });
+    };
+    publish(chatEditor.getSelection());
+    const subscription = chatEditor.onDidChangeCursorSelection(event => publish(event.selection));
+    return () => subscription.dispose();
+  }, [blobOid, chatEditor, dirty, modelPath, onArtifactDetails, textPath]);
+
+  const reportTransform = useCallback((transform: { scalePercent: number; yaw: number; blobOid?: string } | null) => {
+    if (!modelPath) return;
+    const edited = transform && (transform.scalePercent !== 100 || transform.yaw !== 0);
+    onArtifactDetails?.(transform ? { path: modelPath, blobOid: transform.blobOid,
+      ...(edited ? { scalePercent: transform.scalePercent, yaw: transform.yaw } : {}) } : null);
+  }, [modelPath, onArtifactDetails]);
+  const openConversationFile = useConversationFileOpener();
+  const handleUseSavedCopy = useCallback((path: string) => {
+    openConversationFile?.({ path, projectId: activeProjectId, returnTarget: "assistant" }, "chat");
+  }, [activeProjectId, openConversationFile]);
+  const arScope = JSON.stringify([previewOwnerId, activeProjectId, effectiveRuntimeId, workspaceOwnerKey, filesVersioning.originId]);
   const [arDialog, setArDialog] = useState<{ scope: string; directory: string } | null>(null);
   const arSave = useCallback((directory: string) => {
     if (!activeProjectId || !writeReady || projectWriteDisabled) return undefined;
@@ -2436,7 +2503,9 @@ export function FilesPanel({
         if (format && viewerState.rawUrl) {
           return (
             <Suspense fallback={<LoadingStatus>Loading 3D tools…</LoadingStatus>}>
-              <ARWorkspace key={JSON.stringify([arScope, path, viewerState.entry?.modified])}
+              <ARWorkspace key={JSON.stringify([arScope, path, viewerState.entry?.modified, viewerState.entry?.blobOid])}
+                onTransform={modelPath && onArtifactDetails ? reportTransform : undefined}
+                onUseSavedCopy={modelPath && openConversationFile && onArtifactDetails ? handleUseSavedCopy : undefined}
                 source={{ format, url: viewerState.rawUrl }} saveCopy={arSave(getParentPath(path) ?? "")} />
             </Suspense>
           );
@@ -2507,7 +2576,8 @@ export function FilesPanel({
           </div>
         );
     }
-  }, [arSave, arScope, focusDirectory, handleSelectEntry, normalizedRootPath, renderTextViewer, viewerState]);
+  }, [arSave, arScope, focusDirectory, handleSelectEntry, modelPath, normalizedRootPath, onArtifactDetails,
+    openConversationFile, renderTextViewer, reportTransform, handleUseSavedCopy, viewerState]);
 
   const viewerModifiedAt = viewerState.entry?.modified ?? activeFile?.modifiedAt ?? null;
   const viewerPanel = useMemo(

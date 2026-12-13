@@ -299,6 +299,8 @@ pub(crate) struct DispatchPromptNormalized {
     /// Optimistic admission fence used by interactive composer sends. Callers
     /// that intentionally allow overlapping work leave this false.
     pub(crate) expected_lane_idle: bool,
+    // Controller-only authority, never populated from request metadata.
+    pub(crate) support_claim: Option<crate::automations::support::Claim>,
     /// Controller-private queue reservation ignored by that entry's own lane
     /// admission check. Browser payloads can never set this field.
     pub(crate) dispatch_queue_entry_id: Option<Uuid>,
@@ -309,6 +311,9 @@ pub(crate) struct DispatchPromptNormalized {
     /// Authenticated job that delegated this send. Kept across routes that use
     /// its human subject for access checks; never accepted from a request body.
     pub(crate) delegating_job_id: Option<Uuid>,
+    /// One send, authorized by the placed-message route. Never inherited
+    /// through conversation preferences, prompt metadata or a team plan.
+    pub(crate) placement: Option<runtime::agent_capacity::Placement>,
     /// Trusted internal opt-in set only by the automation scheduler. This is
     /// deliberately absent from the public dispatch request shape.
     pub(crate) allow_silent_automation_decline: bool,
@@ -848,6 +853,7 @@ async fn resolve_agent_targets(
     handles: Vec<String>,
     default_credential_id: Option<Uuid>,
     ai_turn: bool,
+    require_saved_runtime: bool,
     login_uses: &HashMap<String, crate::sign_in_room::LoginUse>,
 ) -> Result<Vec<AgentTarget>, (StatusCode, Json<ApiError>)> {
     let mut targets = Vec::new();
@@ -876,7 +882,7 @@ async fn resolve_agent_targets(
                     &format!(
                         "select ua.id as agent_id,
                             ua.reasoning_effort, ua.model, ua.provider,
-                            case when {runs_its_agents} then own.id end as runtime_id,
+                            case when $4 or {runs_its_agents} then own.id end as runtime_id,
                             ua.display_name as display_name,
                             ua.description as description,
                             ua.avatar_seed as avatar_seed,
@@ -886,7 +892,7 @@ async fn resolve_agent_targets(
                        on uaps.user_id = ua.user_id
                       and uaps.agent_id = ua.id
                       and uaps.project_id = $3
-                     -- The agent's own runtime, only while that runs its turns.
+                     -- Placement must respect even an unavailable agent pin.
                      left join runtimes own on own.id = uaps.runtime_id
                      left join runtime_leases own_lease on own_lease.id = own.active_lease_id
                      where ua.user_id = $1
@@ -896,7 +902,7 @@ async fn resolve_agent_targets(
                         runs_its_agents = runtime::runtime_runs_its_agents("own", "own_lease"),
                         ai_columns = crate::sign_in_room::agent_ai_columns!("ua"),
                     ),
-                    typed![&user_uuid, &handle, project_id],
+                    typed![&user_uuid, &handle, project_id, &require_saved_runtime],
                 )
                 .await
                 .map_err(|error| {
@@ -1876,6 +1882,10 @@ pub(crate) async fn process_dispatch_prompt_timed(
         })?;
 
     let mut existing_recorded_message = None;
+    if request.placement.is_none() {
+        runtime::agent_capacity::check_retry(&transaction, conversation.id, &request.metadata)
+            .await?;
+    }
     if !should_suppress_dispatch_user_message(&request.metadata) {
         if let Some(client_message_id) =
             conversations::extract_client_message_id_from_metadata(&request.metadata)
@@ -1909,6 +1919,13 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     "user",
                     &request.prompt_text,
                 )?;
+                if request.placement.is_some() {
+                    // The existing message may have been sent without this
+                    // requirement. Never report that run as a new placement.
+                    return Err((StatusCode::CONFLICT, Json(ApiError::new(
+                        "This message was already sent. Check the original run before retrying.",
+                    ))));
+                }
                 if let Some(existing_run_id) = existing.run_id {
                     crate::conversation_goals::record_dispatch(
                         &transaction,
@@ -1956,6 +1973,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
     )
     .await?
     {
+        if request.placement.is_some() {
+            return Err(crate::forbidden("This message cannot start an agent turn."));
+        }
         let user_message = if existing_recorded_message.is_some()
             || should_suppress_dispatch_user_message(&request.metadata)
         {
@@ -2389,6 +2409,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 && participation.decision
                     == crate::group_participation::GroupParticipationDecision::Silent
             {
+                if request.placement.is_some() {
+                    return Err(bad_request("Mention an agent to start a placed turn."));
+                }
                 let (user_message, silenced_existing_message) =
                     match existing_recorded_message.as_ref() {
                         Some(existing) => {
@@ -2607,6 +2630,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
         agent_handles,
         default_credential_id,
         ai_turn,
+        request.placement.is_some(),
         &login_uses,
     )
     .await?;
@@ -2701,7 +2725,6 @@ pub(crate) async fn process_dispatch_prompt_timed(
             login_id: first_login,
         });
     }
-    let strict_runtime_record = strict_browser_runtime_record;
     request.grant_ids = match agent_targets.as_slice() {
         [target] if plain_turn && !target.claude_code => {
             crate::device_grants::grants_for_dispatch(
@@ -2718,7 +2741,52 @@ pub(crate) async fn process_dispatch_prompt_timed(
         _ => Vec::new(),
     };
 
-    let mut runtime_id = request.runtime_id;
+    // Select under the dispatch transaction, after resolving the actual
+    // account, engine and grants. An agent's configured pin is a constraint.
+    // Never call ensure_runtime_record or start a provider for a placed turn.
+    let strict_runtime_record = if let Some(placement) = request.placement.as_ref() {
+        let [target] = agent_targets.as_slice() else {
+            return Err(bad_request("Choose one agent for this runtime request."));
+        };
+        if !plain_turn
+            || request.intent != DEFAULT_PROMPT_INTENT
+            || crate::system_turns::carries_prompt_segments(&request.metadata)
+            || target.claude_code
+            || !request.grant_ids.is_empty()
+            || context.is_service_role
+        {
+            return Err(bad_request(
+                "Runtime placement needs one ordinary chat turn without browser, device or local engine access.",
+            ));
+        }
+        if placement.runtime != Some(runtime::agent_capacity::Affinity::Current)
+            && crate::multi_agent_plan::text_references_runtime_local_source(&request.prompt_text)
+        {
+            return Err(bad_request(
+                "This task references a local path. Use the current runtime or share the files first.",
+            ));
+        }
+        let user_id = context
+            .user_id
+            .ok_or_else(|| unauthorized("Sign in to request a runtime."))?;
+        Some(
+            runtime::agent_capacity::select_runtime(
+                state,
+                &transaction,
+                project.id,
+                user_id,
+                request.delegating_job_id,
+                target.runtime_id,
+                target.credential_id.is_none(),
+                placement,
+            )
+            .await?,
+        )
+    } else {
+        strict_browser_runtime_record
+    };
+    let strict_runtime_id = strict_runtime_record.as_ref().map(|record| record.id);
+    let mut runtime_id = strict_runtime_id.or(request.runtime_id);
     let mut runtime_source = request.runtime_source.clone();
     let mut runtime_updated_at = request.runtime_updated_at;
     let mut runtime_display_name = request.runtime_display_name.clone();
@@ -3080,7 +3148,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
         // space is ensured, started or launched for them.
         None
     } else if let Some(record) = strict_runtime_record {
-        // Exact browser targets were already validated under this
+        // Exact targets were already validated under this
         // transaction. Re-ensuring them with the
         // project's default provider can both mutate the record and
         // misclassify a valid self-hosted Personal runtime as an unavailable
@@ -3160,7 +3228,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
             .and_then(|record| record.display_name.clone())
     });
 
-    if let Some(runtime_value) = runtime_id {
+    if let Some(runtime_value) = runtime_id.filter(|_| request.placement.is_none()) {
         let updated_at_value = runtime_updated_at.unwrap_or_else(Utc::now);
         runtime_updated_at = Some(updated_at_value);
         merge_runtime_preference(
@@ -3217,7 +3285,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
             &transaction,
             &project.id,
             runtime_record.as_ref(),
-            strict_browser_runtime_id,
+            strict_runtime_id,
         )
         .await?
         .then_some(runtime_id),
@@ -3840,7 +3908,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
         // person's own computers in this space with Claude Code ready, and
         // neither the agent's own per-project runtime nor spread metadata can
         // move it (docs/Local-Engine-Turns.md 11.7).
-        let target_runtime_id = if target.claude_code {
+        let target_runtime_id = if request.placement.is_some() {
+            strict_runtime_id
+        } else if target.claude_code {
             None
         } else {
             target_runtime_for_agent_job(&agent_request.metadata, target.runtime_id, runtime_id)
@@ -3983,6 +4053,23 @@ pub(crate) async fn process_dispatch_prompt_timed(
         }
     }
 
+    if let Some(claim) = request.support_claim {
+        if agent_runs.len() != 1 || job_ids.len() != 1 {
+            return Err(bad_request("Support dispatch requires exactly one job."));
+        }
+        claim
+            .bind_run(
+                &transaction,
+                project.id,
+                context
+                    .user_id
+                    .ok_or_else(|| crate::forbidden("missing support owner"))?,
+                conversation.id,
+                primary_run_id,
+                job_ids[0],
+            )
+            .await?;
+    }
     crate::conversation_goals::record_dispatch(&transaction, request.goal_wakeup, primary_run_id)
         .await?;
     transaction
@@ -4178,7 +4265,10 @@ pub(crate) async fn process_dispatch_prompt_timed(
     let mut runtime_alert_reason: Option<&'static str> = None;
     let mut runtime_alert_detail: Option<String> = None;
 
-    if all_claude_code {
+    if request.placement.is_some() {
+        // The idle sweep settles a lost placement with a single retry message.
+        // Do not announce a reconnect or offer a different machine here.
+    } else if all_claude_code {
         // Its jobs need no runtime of the space's: they wait for their
         // person's own computer, which Studio words on each turn's row.
     } else if let Some(record) = runtime_record.as_ref() {
@@ -4223,11 +4313,11 @@ pub(crate) async fn process_dispatch_prompt_timed(
         let mut cleared_runtime_preference = false;
         let mut reconnect_metadata: Option<JsonValue> = None;
         let mut runs_instead: Option<runtime::RunsInstead> = None;
-        // A strict browser job stays on its runtime: it is never unpinned, the
+        // A strict job stays on its runtime: it is never unpinned, the
         // preference is never cleared, and nothing is reconnected or launched
         // for it. A Claude Code agent's job has no pin to move (the update
         // below also leaves out every job with an engine).
-        if should_retarget_unavailable_runtime(reason, strict_browser_runtime_id) {
+        if should_retarget_unavailable_runtime(reason, strict_runtime_id) {
             let is_the_picked_runtime = runtime_id.is_some()
                 && project_runtime_preference
                     .as_ref()
@@ -4737,10 +4827,12 @@ pub(crate) fn normalize_dispatch_request(
         runtime_display_name,
         prefer_runtime,
         expected_lane_idle: false,
+        support_claim: None,
         dispatch_queue_entry_id: None,
         goal_wakeup: None,
         goal_parent_job_id: None,
         delegating_job_id: None,
+        placement: None,
         allow_silent_automation_decline: false,
         allow_internal_review: false,
         trigger: None,
@@ -6352,7 +6444,7 @@ pub(crate) fn build_runtime_alert_conversation_metadata(
 
 /// Whether a runtime's row says that it can run a queued job now, by the rule
 /// of [`runtime_not_dispatch_ready_detail`].
-fn runtime_is_dispatch_ready(
+pub(crate) fn runtime_is_dispatch_ready(
     status: &str,
     last_seen_at: Option<DateTime<Utc>>,
     capabilities: &JsonValue,

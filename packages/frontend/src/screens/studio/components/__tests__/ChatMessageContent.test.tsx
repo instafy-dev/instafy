@@ -1,3 +1,4 @@
+import { ConversationPreviewContext } from "../../../../workspace/ConversationPreviewContext";
 import { ConversationFileContext } from "../../../../workspace/ConversationFileContext";
 // @vitest-environment jsdom
 
@@ -597,6 +598,35 @@ describe("ChatMessageContent", () => {
     expect(requestUrlPush).not.toHaveBeenCalled();
   });
 
+  it("reopens the referenced workspace file or site from history and ignores untrusted destinations", async () => {
+    const open = vi.fn();
+    const openPreview = vi.fn();
+    const render = async (artifactContext: unknown) => {
+      const message: ChatMessage = {
+        id: "follow-up", role: "user", timestamp: 1, content: "Change this.", metadata: { artifactContext },
+      };
+      await act(async () => root.render(
+        <ConversationFileContext.Provider value={open}>
+          <ConversationPreviewContext.Provider value={{ openPreview, visiblePreviewId: null, titleFor: () => "Lisbon" }}>
+            <UserMessageBubble message={message} projectId="current" />
+          </ConversationPreviewContext.Provider>
+        </ConversationFileContext.Provider>,
+      ));
+      const button = container.querySelector<HTMLButtonElement>('button[aria-label^="Open current"]');
+      if (button) await act(async () => button.click());
+      return button;
+    };
+    await render({ kind: "file", path: "plans/notes.md", startLine: 3, endLine: 5 });
+    expect(open).toHaveBeenLastCalledWith({ path: "plans/notes.md", projectId: "current", line: 3, returnTarget: "assistant" });
+    await render({ kind: "model", path: "cube.glb" });
+    expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ path: "cube.glb", projectId: "current" }));
+    await render({ kind: "preview", previewId: "lisbon-1234", title: "untrusted" });
+    expect(openPreview).toHaveBeenCalledExactlyOnceWith({ previewId: "lisbon-1234", title: "Lisbon" });
+    expect(await render({ kind: "file", path: "../outside" })).toBeNull();
+    expect(await render({ kind: "preview", previewId: "https://example.test/secret" })).toBeNull();
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
   describe("assistant model references", () => {
     const message: ChatMessage = {
       id: "model-reply", role: "assistant", content: "Try [the model](models/stand.glb).", timestamp: 1,
@@ -648,7 +678,9 @@ describe("ChatMessageContent", () => {
       expect(modelPreview.previewWorkspaceModel).toHaveBeenCalledExactlyOnceWith(signedUrl, "glb", expect.any(AbortSignal));
       expect(container.innerHTML).not.toContain("private-token");
       expect(readWorkspaceFile).not.toHaveBeenCalled();
-      expect(open).not.toHaveBeenCalled();
+      expect(open).toHaveBeenCalledExactlyOnceWith({
+        path: "models/stand.glb", projectId: "project-1", returnTarget: "assistant",
+      }, "chat");
     });
 
     it("opens only the returned cube, without reactivating a quoted reply or launching twice", async () => {

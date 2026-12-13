@@ -5,6 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodeFile } from "../../../../types";
 import { FilesPanel } from "../FilesPanel";
+import { ConversationFileContext } from "../../../../workspace/ConversationFileContext";
+import type { ARWorkspaceProps } from "../../../../ar/ARWorkspace";
 import { TestCodeProvider, testCodeHandle } from "./filesPanelTestCode";
 import { writeWorkspaceFileStaleNotice } from "../workspaceFileStaleNoticeStore";
 import { gitBlobOid } from "../../../../utils/gitBlobOid";
@@ -19,6 +21,8 @@ const BLOB_A = "a".repeat(40);
 const mocks = vi.hoisted(() => ({
   availability: { issue: null as null | { kind: "connection" }, recoveryVersion: 0, reportFailure: vi.fn() },
   getRawUrl: vi.fn(),
+  selectionChanged: vi.fn(),
+  selectionDisposed: vi.fn(),
   list: vi.fn(),
   listAt: vi.fn(),
   read: vi.fn(),
@@ -52,8 +56,12 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../../../workspace/WorkspaceAvailabilityProvider", () => ({ useWorkspaceAvailability: () => mocks.availability }));
 
 vi.mock("../../../../ar/ARWorkspace", () => ({
-  default: ({ source, saveCopy }: { source?: { format: string }; saveCopy?: unknown }) => (
-    <div data-testid="model-viewer">{source?.format ?? "import"} {saveCopy ? "writable" : "read-only"}</div>
+  default: ({ source, saveCopy, onTransform, onUseSavedCopy }: ARWorkspaceProps) => (
+    <div data-testid="model-viewer">
+      {source?.format ?? "import"} {saveCopy ? "writable" : "read-only"}
+      {onTransform && <button data-testid="transform" onClick={() => onTransform({ scalePercent: 120, yaw: 30, blobOid: BLOB_A })} />}
+      {onUseSavedCopy && <button data-testid="use-copy" onClick={() => onUseSavedCopy("saved.glb")} />}
+    </div>
   ),
 }));
 
@@ -70,6 +78,12 @@ vi.mock("@monaco-editor/react", async () => {
           getContainerDomNode: () => ref.current,
           addCommand: (keybinding: number, handler: () => void) => mocks.editorCommands.push({ keybinding, handler }),
           getValue: () => valueRef.current ?? "",
+          getSelection: () => null,
+          onDidDispose: () => undefined,
+          onDidChangeCursorSelection: (listener: unknown) => {
+            mocks.selectionChanged(listener);
+            return { dispose: mocks.selectionDisposed };
+          },
         },
         { KeyMod: { CtrlCmd: 2048, Shift: 1024 }, KeyCode: { KeyS: 49 } },
       );
@@ -262,6 +276,64 @@ describe("FilesPanel one Save", () => {
     window.removeEventListener("instafy:workspace-file-stale", onStale);
     vi.restoreAllMocks();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it("reports selected saved lines and drops the range on edits or leaving the viewer", async () => {
+    const report = vi.fn();
+    const request = { path: "README.md", projectId: "space-a", markdownView: "edit" as const };
+    const show = async (active: boolean) => {
+      await act(async () => root.render(
+        <TestCodeProvider initial={{ files: [], activeFileId: null }}>
+          <FilesPanel previewOwnerId="chat" embeddedOpenRequest={active ? request : null} onArtifactDetails={report} />
+        </TestCodeProvider>,
+      ));
+      await settle();
+    };
+    mocks.readAt.mockResolvedValue({
+      ok: true, file: { path: "README.md", isText: true, contentText: "private file text", rev: REV_1,
+        blobOid: BLOB_A, originId: "origin-1" },
+    });
+    await show(true);
+    const select = mocks.selectionChanged.mock.lastCall![0];
+    const event = { selection: { startLineNumber: 2, endLineNumber: 6, endColumn: 1, isEmpty: () => false } };
+    await act(async () => select(event));
+    expect(report).toHaveBeenLastCalledWith({ path: "README.md", blobOid: BLOB_A, startLine: 2, endLine: 5 });
+    const calls = report.mock.calls.length;
+    await act(async () => select(event));
+    expect(report).toHaveBeenCalledTimes(calls);
+    await edit("private local change");
+    expect(report).toHaveBeenLastCalledWith({ path: "README.md", blobOid: BLOB_A, dirty: true });
+    expect(mocks.selectionDisposed).toHaveBeenCalled();
+    await show(false);
+    expect(report).toHaveBeenLastCalledWith(null);
+    expect(JSON.stringify(report.mock.calls)).not.toContain("private");
+  });
+
+  it("shares only model transforms and opens the saved copy in the same conversation on request", async () => {
+    const report = vi.fn();
+    const open = vi.fn();
+    const request = { path: "table.glb", projectId: "space-a" };
+    mocks.getRawUrl.mockResolvedValue("https://origin.test/raw/table.glb?private");
+    mocks.listAt.mockResolvedValue({
+      ok: true, entries: [{ path: request.path, name: request.path, kind: "file", blobOid: BLOB_A }],
+      rev: REV_1, originId: "origin-1", originMode: "hosted",
+    });
+    await act(async () => root.render(
+      <TestCodeProvider initial={{ files: [], activeFileId: null }}>
+        <ConversationFileContext.Provider value={open}>
+          <FilesPanel previewOwnerId={null} embeddedOpenRequest={request} onArtifactDetails={report} />
+        </ConversationFileContext.Provider>
+      </TestCodeProvider>,
+    ));
+    await settle();
+    await act(async () => query("transform")!.click());
+    expect(report).toHaveBeenLastCalledWith({ path: request.path, blobOid: BLOB_A, scalePercent: 120, yaw: 30 });
+    expect(JSON.stringify(report.mock.calls)).not.toContain("private");
+    expect(open).not.toHaveBeenCalled();
+    await act(async () => query("use-copy")!.click());
+    expect(open).toHaveBeenCalledExactlyOnceWith({ path: "saved.glb", projectId: "space-a", returnTarget: "assistant" }, "chat");
+    await act(async () => root.render(null));
+    expect(report).toHaveBeenLastCalledWith(null);
   });
 
   it("opens a GLB on the space origin and keeps read-only spaces read-only", async () => {

@@ -5,6 +5,7 @@ export type ConversationPreviewOpener = {
   openPreview: (preview: { previewId: string; title: string }) => void;
   /** The preview whose pane is on screen now, or null. */
   visiblePreviewId: string | null;
+  titleFor?: (previewId: string) => string | undefined;
 };
 
 /** Routes "open this preview" to the conversation's view state, like ConversationFileContext; holds no address. */

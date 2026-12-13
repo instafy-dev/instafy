@@ -220,13 +220,126 @@ describe("chat command", () => {
     expect(captured).toHaveLength(1);
     expect(captured[0]?.method).toBe("POST");
     expect(captured[0]?.url).toBe(`/conversations/${conversationId}/messages`);
-    expect(JSON.parse(captured[0]?.body ?? "{}")).toMatchObject({
+    expect(JSON.parse(captured[0]?.body ?? "{}")).toEqual({
       promptText: "follow up",
       intent: "feature",
       metadata: {
         writeIntent: true,
       },
     });
+  });
+
+  it("posts a single job-relative message with explicit requirements, keeping the original agent metadata", async () => {
+    const conversationId = randomUUID();
+    const requests: CapturedRequest[] = [];
+    const server = startMockController(req => {
+      requests.push(req);
+      return { status: 200, body: { conversationId, runId: randomUUID(), status: "queued" } };
+    });
+    await once(server, "listening");
+    const { port } = server.address() as { port: number };
+    const env = {
+      RUNTIME_ID: randomUUID(), INSTAFY_CONVERSATION_ID: randomUUID(),
+      CONTROLLER_BASE_URL: `http://127.0.0.1:${port}`, CONTROLLER_ACCESS_TOKEN: "job-token",
+      INSTAFY_ACCESS_TOKEN: "user-token",
+    };
+    try {
+      const separate = await execCli([
+        "chat", "@ben Run tests", "--conversation", conversationId, "--runtime", "separate",
+        "--min-cpu-cores", "8", "--min-memory-mib", "16384", "--json",
+      ], { env });
+      expect(separate.code, separate.stderr).toBe(0);
+      expect(JSON.parse(separate.stdout)).toMatchObject({ conversationId, status: "queued" });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        method: "POST", url: `/conversations/${conversationId}/messages/placed`, auth: "Bearer job-token",
+      });
+      expect(JSON.parse(requests[0]!.body)).toEqual({
+        promptText: "@ben Run tests", intent: "feature",
+        metadata: { writeIntent: true, agentSelection: { active: ["ben"], mentions: ["ben"] } },
+        placement: { runtime: "separate", minCpuCores: 8, minMemoryMiB: 16384 },
+      });
+
+      const current = await execCli(["chat", "Summarize", "--runtime", "current", "--no-wait"], { env });
+      expect(current.code, current.stderr).toBe(0);
+      expect(requests).toHaveLength(2);
+      expect(requests[1]!.url).toBe(`/conversations/${env.INSTAFY_CONVERSATION_ID}/messages/placed`);
+      expect(JSON.parse(requests[1]!.body).placement).toEqual({ runtime: "current" });
+    } finally {
+      server.close();
+    }
+  });
+
+  it("supports a minimum alone for a user and never retries a refused placement as an ordinary send", async () => {
+    const requests: CapturedRequest[] = [];
+    const conversationId = randomUUID();
+    const server = startMockController(req => {
+      requests.push(req);
+      return requests.length === 1
+        ? { status: 200, body: { conversationId, runId: randomUUID(), status: "queued" } }
+        : requests.length === 2 ? { status: 404, body: {} }
+        : { status: 200, body: { conversationId, status: "recorded" } };
+    });
+    await once(server, "listening");
+    const { port } = server.address() as { port: number };
+    const args = ["chat", "Check tests", "--conversation", conversationId, "--server-url", `http://127.0.0.1:${port}`,
+      "--access-token", "user-token", "--no-wait", "--json"];
+    try {
+      const result = await execCli([...args, "--min-cpu-cores", "1"]);
+      expect(result.code, result.stderr).toBe(0);
+      expect(JSON.parse(requests[0]!.body).placement).toEqual({ minCpuCores: 1 });
+      const rejected = await execCli([...args, "--min-memory-mib", "4294967295"]);
+      expect(rejected.code).toBe(1);
+      expect(rejected.stderr).toContain("404");
+      expect(rejected.stdout).toBe("");
+      expect(JSON.parse(requests[1]!.body).placement).toEqual({ minMemoryMiB: 4294967295 });
+      const noRun = await execCli([...args, "--min-cpu-cores", "1"]);
+      expect(noRun.code).toBe(1);
+      expect(noRun.stderr).toContain("No run was confirmed");
+      expect(requests).toHaveLength(3);
+      for (const req of requests) {
+        expect(req).toMatchObject({
+          method: "POST", url: `/conversations/${conversationId}/messages/placed`, auth: "Bearer user-token",
+        });
+      }
+    } finally {
+      server.close();
+    }
+  });
+
+  it("checks placement, conversation, intent and waiting before sending anything", async () => {
+    const requests: CapturedRequest[] = [];
+    const server = startMockController(req => {
+      requests.push(req);
+      return { status: 400, body: {} };
+    });
+    await once(server, "listening");
+    const { port } = server.address() as { port: number };
+    const conversation = ["--conversation", randomUUID()];
+    const cases: [string[], string][] = [
+      [["--min-cpu-cores", "1"], "--conversation"],
+      [["--conversation", "../wrong", "--min-cpu-cores", "1"], "--conversation"],
+      [[...conversation, "--runtime", "current"], "--no-wait"],
+      [[...conversation, "--runtime", "current", "--wait"], "--no-wait"],
+      [[...conversation, "--runtime", "another"], "--runtime"],
+      [[...conversation, "--min-cpu-cores", "0"], "--min-cpu-cores"],
+      [[...conversation, "--min-memory-mib", "1.5"], "--min-memory-mib"],
+      [[...conversation, "--min-cpu-cores", "12cores"], "--min-cpu-cores"],
+      [[...conversation, "--min-memory-mib", "4294967296"], "--min-memory-mib"],
+      [[...conversation, "--min-cpu-cores", "1", "--intent", "terminal_command"], "--intent feature"],
+      [["@ben @octo", ...conversation, "--min-cpu-cores", "1"], "one agent"],
+    ];
+    try {
+      for (const [args, expected] of cases) {
+        const result = await execCli(["chat", "Check", ...args, "--server-url", `http://127.0.0.1:${port}`,
+          "--access-token", "test-token"]);
+        expect(result.code, args.join(" ")).toBe(1);
+        expect(result.stderr, args.join(" ")).toContain(expected);
+      }
+      expect(requests).toEqual([]);
+    } finally {
+      server.close();
+    }
   });
 
   it("keeps terminal command dispatches read-only", async () => {

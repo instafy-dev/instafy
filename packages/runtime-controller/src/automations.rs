@@ -24,6 +24,9 @@ use crate::{
     unauthorized, ApiError, AppState,
 };
 
+#[path = "support_automation.rs"]
+pub(crate) mod support;
+
 const MODE_PROMPT: &str = "prompt";
 const MODE_SPACE_REVIEW: &str = "space_review";
 const SPACE_REVIEW_PROMPT: &str = "Use the instafy-space-review skill to quietly review this space. Read bounded accessible source conversations and prior recommendations. Submit at most one genuinely useful, evidence-backed finding with a natural conversational message. Do not execute the suggested work or create conversations yourself. If nothing new is worth bringing up, submit nothing. Finish with exactly NO_RESPONSE; the controller delivers any submitted finding separately.";
@@ -220,6 +223,7 @@ struct AutomationPayload {
 
 #[derive(Debug, Clone)]
 struct AutomationRecord {
+    support_claim: Option<support::Claim>,
     mode: String,
     id: Uuid,
     project_id: Uuid,
@@ -502,6 +506,7 @@ fn compute_next_weekly_run_at(
 
 fn row_to_record(row: &tokio_postgres::Row) -> AutomationRecord {
     AutomationRecord {
+        support_claim: None,
         mode: row.get("mode"),
         id: row.get("id"),
         project_id: row.get("project_id"),
@@ -607,7 +612,21 @@ pub(crate) fn spawn_automation_scheduler(state: AppState) {
 }
 
 pub(crate) async fn automation_scheduler_tick(state: &AppState) -> anyhow::Result<()> {
-    let claimed = claim_due_automations(state).await?;
+    let (scheduled, triggered) = tokio::join!(
+        async { run_claimed(state, claim_due_automations(state).await?).await },
+        run_support_automation_tick(state, None),
+    );
+    scheduled.and(triggered)
+}
+
+pub(crate) async fn run_support_automation_tick(
+    state: &AppState,
+    only: Option<Uuid>,
+) -> anyhow::Result<()> {
+    run_claimed(state, support::claim(state, only).await?).await
+}
+
+async fn run_claimed(state: &AppState, claimed: Vec<AutomationRecord>) -> anyhow::Result<()> {
     if claimed.is_empty() {
         return Ok(());
     }
@@ -650,6 +669,7 @@ async fn claim_due_automations(state: &AppState) -> anyhow::Result<Vec<Automatio
                select id
                from automations
                where status = 'active'
+                 and not exists (select 1 from support_automation_routes r where r.automation_id=automations.id)
                  and next_run_at is not null
                  and next_run_at <= now()
                  and (locked_until is null or locked_until <= now())
@@ -1034,11 +1054,13 @@ async fn execute_automation_once(
         runtime_updated_at: runtime_id.map(|_| now),
         runtime_display_name: None,
         prefer_runtime: runtime_id.is_some(),
-        expected_lane_idle: record.mode == MODE_SPACE_REVIEW,
+        expected_lane_idle: record.mode == MODE_SPACE_REVIEW || record.support_claim.is_some(),
+        support_claim: record.support_claim,
         dispatch_queue_entry_id: None,
         goal_wakeup: None,
         goal_parent_job_id: None,
         delegating_job_id: None,
+        placement: None,
         allow_silent_automation_decline: record.silent_when_nothing_to_report,
         allow_internal_review: record.mode == MODE_SPACE_REVIEW,
         trigger: None,
@@ -1139,7 +1161,17 @@ async fn authorize_automation_execution(
         .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
     let project = load_project_record(&transaction, &record.project_id).await?;
     ensure_project_write_access(&transaction, &project, &context, None).await?;
-    if record.mode == MODE_SPACE_REVIEW {
+    if record.support_claim.is_some() {
+        support::require_private_thread(
+            &transaction,
+            record.project_id,
+            record.user_id,
+            record
+                .conversation_id
+                .ok_or_else(|| crate::forbidden("missing support thread"))?,
+        )
+        .await?;
+    } else if record.mode == MODE_SPACE_REVIEW {
         let id = record
             .conversation_id
             .ok_or_else(|| crate::forbidden("review execution anchor is unavailable"))?;
@@ -1200,6 +1232,13 @@ async fn finalize_automation_attempt(
     status_override: Option<&str>,
     failure: Option<AutomationLaunchFailure>,
 ) -> anyhow::Result<()> {
+    if let Some(claim) = record.support_claim {
+        // Successful dispatch already finalized in the job transaction.
+        if failure.is_some() {
+            claim.backoff(state).await?;
+        }
+        return Ok(());
+    }
     let automation_id = record.id;
     let mut connection = state.pool.get().await?;
     let failure_code = failure.as_ref().and_then(|failure| failure.code.clone());
@@ -2320,6 +2359,18 @@ async fn update_automation(
             return Err(bad_request("automation mode cannot be changed"));
         }
     }
+    let event_triggered = support::is_bound(&transaction, automation_id).await?;
+    if event_triggered
+        && (active_job.is_some()
+            || body
+                .result_visibility
+                .as_deref()
+                .is_some_and(|v| v != RESULT_VISIBILITY_PRIVATE))
+    {
+        return Err(crate::forbidden(
+            "support automations are private and owner-managed",
+        ));
+    }
     if existing_record.mode == MODE_SPACE_REVIEW {
         if body
             .result_visibility
@@ -2485,7 +2536,9 @@ async fn update_automation(
     let status_changed = status != existing_record.status;
 
     let now = Utc::now();
-    let next_run_at = if status == "active"
+    let next_run_at = if event_triggered {
+        None
+    } else if status == "active"
         && (schedule_changed || status_changed || existing_record.next_run_at.is_none())
     {
         match schedule_kind.as_str() {
@@ -2675,6 +2728,10 @@ async fn delete_automation(
     let project = crate::load_project_record(&transaction, &project_id).await?;
     crate::ensure_project_write_access(&transaction, &project, &access_context, None).await?;
 
+    if active_job.is_some() && support::is_bound(&transaction, automation_id).await? {
+        return Err(crate::forbidden("support automations are owner-managed"));
+    }
+
     transaction
         .execute("delete from automations where id = $1", &[&automation_id])
         .await
@@ -2776,6 +2833,14 @@ async fn run_automation_now(
 
     let project = crate::load_project_record(&transaction, &record.project_id).await?;
     crate::ensure_project_write_access(&transaction, &project, &access_context, None).await?;
+    if support::is_bound(&transaction, automation_id).await? {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(ApiError::new(
+                "This automation runs only on private support events.",
+            )),
+        ));
+    }
     if record.mode == MODE_SPACE_REVIEW {
         let pending: bool = transaction.query_one("select exists(select 1 from agent_jobs where conversation_id=$1 and status in ('queued','leased'))", &[&record.conversation_id]).await
             .map_err(|e| internal_error(format!("failed to check pending review: {e}")))?.get(0);
@@ -3077,6 +3142,7 @@ mod tests {
     fn launch_failure_record() -> AutomationRecord {
         let now = Utc::now();
         AutomationRecord {
+            support_claim: None,
             mode: MODE_PROMPT.to_string(),
             id: Uuid::nil(),
             project_id: Uuid::nil(),

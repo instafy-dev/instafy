@@ -1038,6 +1038,11 @@ export function retryInputRecovery(
   browserContinuation = false,
   preservingReview = false,
 ): { guidance: string; restoreText: boolean } | null {
+  // Only the controller stamps placement on the message itself. Studio's text
+  // resend cannot repeat a job-relative placement or its resource minima.
+  if (prompt.metadata?.runtimePlacementRequired === true) {
+    return { guidance: "Ask your agent to retry with the same machine requirements.", restoreText: false };
+  }
   const records = promptMetadataRecords(prompt.metadata);
   if (!preservingReview && records.some((record) => record.agentReview !== undefined)) {
     return { guidance: "Choose the review again to keep its original requirements.", restoreText: false };

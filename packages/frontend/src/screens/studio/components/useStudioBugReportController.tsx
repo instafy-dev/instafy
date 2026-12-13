@@ -323,12 +323,7 @@ export function useStudioBugReportController({
     if (typeof window === "undefined") {
       return;
     }
-    setShakeReportEnabled(true);
-    setStoredShakeReportEnabled(true);
     logAppInfo("Simulated shake issue report triggered from Diagnostics.");
-    const timestamp = Date.now();
-    setLastShakeDetectedAt(timestamp);
-    setLastShakeSource("simulated");
     const dispatch = () => {
       window.dispatchEvent(
         new CustomEvent(NATIVE_SHAKE_REPORT_EVENT, {
@@ -459,6 +454,7 @@ export function useStudioBugReportController({
         isOpen={bugReportOpen}
         currentUserId={currentUserId ?? ""}
         isUserSessionCurrent={isUserSessionCurrent}
+        onOpenReport={handleOpenBugReportInbox}
         onOpenChange={(open) => {
           setBugReportOpenForUserId(open ? currentUserId : null);
           if (!open) {
@@ -499,7 +495,7 @@ export function useStudioBugReportController({
     dialogs,
     shakeToReportEnabled: shakeReportEnabled,
     onToggleShakeToReport: handleToggleShakeReport,
-    onSimulateShakeToReport: handleSimulateShakeReport,
+    onSimulateShakeToReport: shakeReportEnabled ? handleSimulateShakeReport : undefined,
     onTestShakeToReport: handleTestShakeReport,
     shakeToReportStatus,
     shakeToReportDetail,

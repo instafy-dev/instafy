@@ -44,6 +44,7 @@ describe("instafy sdk controller client", () => {
     expect(typeof controllerClient.browserSessions.fetchPages).toBe("function");
     expect(typeof controllerClient.browserSessions.fetchPendingApproval).toBe("function");
     expect(typeof controllerClient.browserSessions.decideApproval).toBe("function");
+    expect(typeof controllerClient.bugReports.automationAvailable).toBe("function");
     expect(typeof controllerClient.bugReports.listPage).toBe("function");
     expect(typeof controllerClient.bugReports.acknowledgeActivity).toBe("function");
     expect(typeof controllerClient.bugReports.listMessages).toBe("function");

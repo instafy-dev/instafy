@@ -248,6 +248,14 @@ test("npm artifact installs and runs without workspace dependencies", () => {
     assert.match(installedHelp, /support/);
     assert.match(installedHelp, /recommendations/);
     assert.match(
+      run(process.execPath, [installedCli, "agents", "capacity", "--help"], installDirectory),
+      /--json/,
+    );
+    const chatHelp = run(process.execPath, [installedCli, "chat", "--help"], installDirectory);
+    assert.match(chatHelp, /--runtime <where>/);
+    assert.match(chatHelp, /--min-cpu-cores <n>/);
+    assert.match(chatHelp, /--min-memory-mib <n>/);
+    assert.match(
       run(process.execPath, [installedCli, "agents", "settings", "--help"], installDirectory),
       /--max-native-subagents <n>/,
     );
@@ -263,6 +271,12 @@ test("npm artifact installs and runs without workspace dependencies", () => {
       run(process.execPath, [installedCli, "support", "--help"], installDirectory),
       /report/,
     );
+    for (const command of ["claim-support-event", "read-support-reproduction"]) {
+      const eventHelp = run(process.execPath, [installedCli, "automations", command, "--help"], installDirectory);
+      assert.match(eventHelp, /<event-id>/);
+      assert.match(eventHelp, /--json/);
+      assert.doesNotMatch(eventHelp, /--access-token|--server-url|--profile/);
+    }
     const transcriptHelp = run(process.execPath, [installedCli, "conversation", "show", "--help"], installDirectory);
     assert.match(transcriptHelp, /--transcript/);
     assert.match(transcriptHelp, /--cursor <messageId>/);

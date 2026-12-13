@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CubeScan } from "iconoir-react";
 import { Button } from "../components/Button";
 import { Input } from "../components/Input";
+import { gitBlobOid } from "../utils/gitBlobOid";
 import { LoadingStatus } from "../components/LoadingStatus";
 import { initialEdit, type Edit } from "./glb";
 import { checkSize, modelFormat, readModel, type ModelFile, type ModelFormat } from "./modelFile";
@@ -11,6 +12,9 @@ import { capabilities, measure, NO_AR, previewFormat, scan } from "./nativeAR";
 
 export interface ARWorkspaceProps {
   source?: { format: ModelFormat; url: string };
+  /** The conversation may reference the viewed transform, never notes or model bytes. */
+  onTransform?: (transform: { scalePercent: number; yaw: number; blobOid?: string } | null) => void;
+  onUseSavedCopy?: (path: string) => void;
   saveCopy?: (format: ModelFormat | "json", bytes: Uint8Array) => Promise<string>;
 }
 
@@ -86,13 +90,13 @@ function download(file: ModelFile) {
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-export default function ARWorkspace({ source, saveCopy }: ARWorkspaceProps) {
+export default function ARWorkspace({ source, saveCopy, onTransform, onUseSavedCopy }: ARWorkspaceProps) {
   const [status, setStatus] = useState(NO_AR);
   const [asset, setAsset] = useState<Asset>();
   const [distance, setDistance] = useState<number>();
   const [edit, setEdit] = useState(initialEdit);
   const [busy, setBusy] = useState(Boolean(source));
-  const [message, setMessage] = useState("");
+  const [savedPath, setSavedPath] = useState("");
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const format = source?.format;
@@ -120,10 +124,25 @@ export default function ARWorkspace({ source, saveCopy }: ARWorkspaceProps) {
   }, [url, format]);
   useEffect(() => () => { if (asset?.scene) disposeModel(asset.scene.model); }, [asset]);
 
+  // Hash exactly what was opened. A later directory listing can name a different
+  // revision, and adjustments to the preview do not change the source bytes.
+  const [hash, setHash] = useState<{ asset: Asset; oid: string | null }>();
+  const trackSource = Boolean(onTransform);
+  useEffect(() => {
+    if (!asset || !trackSource) return;
+    let active = true;
+    void gitBlobOid(asset.file.bytes).then(oid => { if (active) setHash({ asset, oid }); });
+    return () => { active = false; };
+  }, [asset, trackSource]);
+  const { percent, yaw } = edit;
+  useLayoutEffect(() => {
+    onTransform?.(asset && hash?.asset === asset
+      ? { scalePercent: percent, yaw, blobOid: hash.oid ?? undefined } : null);
+  }, [asset, hash, onTransform, percent, yaw]);
+
   async function run(task: () => Promise<void>, failure: string) {
     if (busy) return;
     setError("");
-    setMessage("");
     setBusy(true);
     try {
       await task();
@@ -141,11 +160,16 @@ export default function ARWorkspace({ source, saveCopy }: ARWorkspaceProps) {
       return;
     }
     setAsset(next);
+    setSavedPath("");
     setEdit(initialEdit);
   }
 
   async function save(file: { format: ModelFormat | "json"; bytes: Uint8Array }) {
-    if (saveCopy) setMessage(`Saved ${await saveCopy(file.format, file.bytes)}`);
+    if (!saveCopy) return;
+    setSavedPath("");
+    const signal = lifetime.current?.signal;
+    const path = await saveCopy(file.format, file.bytes);
+    if (!signal?.aborted) setSavedPath(path);
   }
 
   const saveError = "Could not save this copy. Check space access and available storage.";
@@ -193,7 +217,7 @@ export default function ARWorkspace({ source, saveCopy }: ARWorkspaceProps) {
         <p>Scans and measurements stay on your device until you save them to this space.</p>
       </>}
       {asset && <>
-        {asset.scene ? <ModelEditor scene={asset.scene} edit={edit} onEdit={setEdit} busy={busy} /> :
+        {asset.scene ? <ModelEditor scene={asset.scene} edit={edit} onEdit={next => { setSavedPath(""); setEdit(next); }} busy={busy} /> :
           <p>USDZ model · {(asset.file.bytes.length / 1048576).toFixed(2)} MiB. Preview it in the iOS app.</p>}
         <div className="flex flex-wrap gap-2">
           {canPreview && <Button size="sm" isDisabled={busy} onPress={() => void run(async () => {
@@ -206,7 +230,7 @@ export default function ARWorkspace({ source, saveCopy }: ARWorkspaceProps) {
           }, "Could not export this model.")}>Download {asset.file.format.toUpperCase()}</Button>
           {!source && <Button size="sm" variant="ghost" isDisabled={busy} onPress={() => {
             setAsset(undefined);
-            setMessage("");
+            setSavedPath("");
             setError("");
           }}>Discard</Button>}
         </div>
@@ -214,7 +238,11 @@ export default function ARWorkspace({ source, saveCopy }: ARWorkspaceProps) {
       </>}
       {!status.preview && <p>AR placement requires a supported phone running the Instafy app.</p>}
       {busy && <LoadingStatus>Working…</LoadingStatus>}
-      {message && <p className="break-all" role="status">{message}</p>}
+      {savedPath && <p className="break-all" role="status">Saved {savedPath}</p>}
+      {savedPath && onUseSavedCopy && modelFormat(savedPath) &&
+        <Button size="sm" variant="primary" isDisabled={busy} onPress={() => onUseSavedCopy(savedPath)}>
+          Use saved copy in chat
+        </Button>}
       {error && <p role="alert" className="text-rose-700 dark:text-rose-300">{error}</p>}
       {source && !asset && error && (
         <a href={source.url} target="_blank" rel="noreferrer" className="underline">Open original in new tab</a>

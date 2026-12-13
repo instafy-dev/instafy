@@ -1677,6 +1677,9 @@ pub(crate) const AI_CONNECTION_REMOVED_CODE: &str = "ai_connection_removed";
 /// What such a job says. Shown as [`START_BY_PASSED_MESSAGE`] is.
 pub(crate) const AI_CONNECTION_REMOVED_MESSAGE: &str = "The AI connection this turn was sent with was removed, so the turn stopped. Connect an AI again, or choose another one for the agent, then send your message again.";
 
+const PLACEMENT_LOST_MESSAGE: &str =
+    "The requested runtime disconnected. Check available runtimes and retry this task.";
+
 /// Fails the queued jobs that the lease will never hand out:
 /// - those sent on their person's own AI connection that is gone since
 ///   (`sign_in_room::job_connection_is_gone!`), as `ai_connection_removed`;
@@ -1708,6 +1711,7 @@ async fn fail_jobs_that_can_no_longer_start(
                  error_message = case when ",
                 crate::sign_in_room::job_connection_is_gone!("agent_jobs"),
                 " then $4
+                                      when payload ? 'required_runtime_id' then $5
                                       when lease_attempts > 0 then $1 else $2 end,
                  completed_at = now(),
                  active_input_ready_runtime_id = null,
@@ -1718,7 +1722,16 @@ async fn fail_jobs_that_can_no_longer_start(
                 crate::device_grants::run_once_job_cannot_start!("$3"),
                 " or ",
                 crate::sign_in_room::job_connection_is_gone!("agent_jobs"),
-                ")
+                " or (payload ? 'required_runtime_id' and (
+                    target_runtime_id::text is distinct from payload ->> 'required_runtime_id'
+                    or not exists (
+                        select 1 from runtimes r
+                         where r.id = agent_jobs.target_runtime_id
+                           and r.project_id = agent_jobs.project_id
+                           and r.status in ('ready', 'running')
+                           and r.last_seen_at >= now() - interval '90 seconds'
+                    )
+                )))
              returning id, project_id, run_id, conversation_id, session_id, prompt_id,
                        payload, error_message, lease_attempts, grant_ids, engine,
                        claude_code_login_id"
@@ -1728,6 +1741,7 @@ async fn fail_jobs_that_can_no_longer_start(
                 &START_BY_PASSED_MESSAGE,
                 &crate::device_grants::GRANTED_TURN_START_WITHIN_SECONDS,
                 &AI_CONNECTION_REMOVED_MESSAGE,
+                &PLACEMENT_LOST_MESSAGE,
             ],
         )
         .await
@@ -1742,6 +1756,9 @@ async fn fail_jobs_that_can_no_longer_start(
     let (connection_removed, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| {
         row.get::<_, Option<&str>>("error_message") == Some(AI_CONNECTION_REMOVED_MESSAGE)
     });
+    let (placement_lost, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| {
+        row.get::<_, Option<&str>>("error_message") == Some(PLACEMENT_LOST_MESSAGE)
+    });
     let (interrupted, late): (Vec<_>, Vec<_>) = rows
         .into_iter()
         .partition(|row| row.get::<_, i32>("lease_attempts") > 0);
@@ -1751,6 +1768,11 @@ async fn fail_jobs_that_can_no_longer_start(
             connection_removed,
             AI_CONNECTION_REMOVED_CODE,
             AI_CONNECTION_REMOVED_MESSAGE,
+        ),
+        (
+            placement_lost,
+            "agent_placement_lost",
+            PLACEMENT_LOST_MESSAGE,
         ),
         (
             interrupted,
@@ -2633,7 +2655,7 @@ async fn auto_stop_idle_hosted_runtimes(
                     // A queued job slipped in between the idle SELECT and the
                     // stop: the runtime wasn't actually idle — resume the work
                     // immediately instead of leaving it to the expiry sweep.
-                    if !outcome.requeued_jobs.is_empty() {
+                    if should_request_runtime_recovery(outcome.recovery_job_count) {
                         if let Err((status, Json(api_error))) =
                             ensure_runtime_for_requeued_jobs(state, &runtime, "idle_stop_recovery")
                                 .await
@@ -3103,7 +3125,7 @@ async fn auto_stop_stale_runtimes(
                     // An OOM-killed runtime must not be auto-recovered into the
                     // same wall; the frontend offers Boost / your-own-machine.
                     if stop_reason != "oom_killed"
-                        && should_request_runtime_recovery(outcome.requeued_jobs.len())
+                        && should_request_runtime_recovery(outcome.recovery_job_count)
                     {
                         match ensure_runtime_for_requeued_jobs(
                             state,
@@ -3167,6 +3189,7 @@ async fn auto_recover_stuck_queued_runtimes(
                         and j.status = 'queued'
                         and j.lease_attempts = 0
                         and j.target_runtime_id = r.id
+                        and not (j.payload ? 'required_runtime_id')
                         and j.created_at < now() - ($1::bigint * interval '1 second')
                     ) as stale_queued_jobs,
                     (
@@ -3247,7 +3270,7 @@ async fn auto_recover_stuck_queued_runtimes(
                             "failed to auto-revoke tunnels during queued stall recovery"
                         );
                     }
-                    if should_request_runtime_recovery(outcome.requeued_jobs.len()) {
+                    if should_request_runtime_recovery(outcome.recovery_job_count) {
                         match ensure_runtime_for_requeued_jobs(
                             state,
                             &runtime,
@@ -4189,6 +4212,76 @@ mod tests {
     #[test]
     fn runtime_recovery_not_requested_without_requeued_jobs() {
         assert!(!should_request_runtime_recovery(0));
+    }
+
+    #[tokio::test]
+    async fn placed_turn_never_requests_runtime_recovery_for_itself() -> anyhow::Result<()> {
+        use crate::runtime::{fetch_runtime_for_update, perform_runtime_stop, StopOptions};
+
+        let Some(pool) = crate::tests::setup_origin_test_pool().await? else {
+            eprintln!("skipping placement recovery test: TEST_DATABASE_URL not set");
+            return Ok(());
+        };
+        let mut connection = pool.get().await?;
+        for with_ordinary_turn in [false, true] {
+            let tx = connection.transaction().await?;
+            let project = Uuid::new_v4();
+            let runtime = Uuid::new_v4();
+            tx.execute(
+                "insert into projects (id, project_type, status) values ($1, 'customer', 'active')",
+                &[&project],
+            )
+            .await?;
+            tx.execute(
+                "insert into runtimes (id, project_id, provider, status, last_seen_at)
+                 values ($1, $2, 'instafy-cloud', 'ready', now())",
+                &[&runtime, &project],
+            )
+            .await?;
+            tx.execute(
+                "insert into agent_jobs (project_id, target_runtime_id, payload)
+                 values ($1, $2, jsonb_build_object('required_runtime_id', $2::uuid))",
+                &[&project, &runtime],
+            )
+            .await?;
+            if with_ordinary_turn {
+                // Caller metadata cannot turn a normal job into a placed job.
+                tx.execute(
+                    "insert into agent_jobs (project_id, target_runtime_id, payload)
+                     values ($1, $2, jsonb_build_object('metadata',
+                        jsonb_build_object('required_runtime_id', $2::uuid)))",
+                    &[&project, &runtime],
+                )
+                .await?;
+            }
+            let details = fetch_runtime_for_update(&tx, &runtime)
+                .await
+                .map_err(|(_, e)| anyhow::anyhow!("{}", e.message))?;
+            let outcome = perform_runtime_stop(
+                &tx,
+                &details,
+                StopOptions {
+                    source: "heartbeat_timeout",
+                    reason: None,
+                    skip_if_active_jobs: false,
+                    require_idle_timeout: false,
+                    allow_cleanup_pending_release: false,
+                    expected_identity: None,
+                },
+            )
+            .await
+            .map_err(|(_, e)| anyhow::anyhow!("{}", e.message))?;
+            assert_eq!(
+                outcome.requeued_jobs.len(),
+                if with_ordinary_turn { 2 } else { 1 }
+            );
+            assert_eq!(
+                should_request_runtime_recovery(outcome.recovery_job_count),
+                with_ordinary_turn
+            );
+            tx.rollback().await?;
+        }
+        Ok(())
     }
 
     /// The send queue shows this reason word for word, so it says machine, as

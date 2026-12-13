@@ -101,6 +101,7 @@ const SPACE_COMMANDS: Array<{ args: string[]; code: number }> = [
   { args: ["chat", "hello", "--no-wait"], code: 1 },
   { args: ["history", "conversations"], code: 1 },
   { args: ["automations", "list"], code: 1 },
+  { args: ["agents", "capacity", "--json"], code: 1 },
   { args: ["agents", "settings", "--json"], code: 1 },
   { args: ["agents", "context", "list"], code: 1 },
   { args: ["diagnostics", "runtime-events"], code: 1 },

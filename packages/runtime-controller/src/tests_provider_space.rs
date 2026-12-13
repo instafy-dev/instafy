@@ -743,6 +743,7 @@ where
     let state = build_test_state(pool.clone(), config(label, &space, grants));
     let app = Router::new()
         .merge(crate::dispatch::router())
+        .merge(crate::runtime::router())
         .merge(crate::conversations::router())
         .merge(crate::send_queue::router())
         .merge(crate::send_intents::router())

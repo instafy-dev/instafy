@@ -425,7 +425,10 @@ import { ConversationMessageContext, openConversationMessageReference, type Conv
 import { useConversationMessageMetadata } from "../../../conversations/ConversationMessageMetadata";
 import { ConversationPreviewContext, type ConversationPreviewOpener } from "../../../workspace/ConversationPreviewContext";
 import { browserViewTabDetails } from "../../../workspace/browserViewTab";
-import { conversationSurfaceScope, closeConversationBrowser, closeConversationFile, closeConversationPreview, conversationFileLabel, conversationResourceId, openConversationFile, openConversationPreview, selectConversationView, visibleSitePreviewId } from "../../../workspace/conversationSurfaces";
+import { ComposerArtifactPicker } from "./ComposerArtifactPicker";
+import { conversationArtifacts } from "./composerArtifact";
+import type { FileArtifactDetails } from "./FilesPanel";
+import { chooseConversationArtifact, conversationSurfaceScope, closeConversationBrowser, closeConversationFile, closeConversationPreview, conversationFileLabel, conversationResourceId, openConversationFile, openConversationPreview, selectConversationView, visibleSitePreviewId } from "../../../workspace/conversationSurfaces";
 import { SitePreviewPanel } from "./SitePreviewPanel";
 import { askOutcomesFromRuns, composerAskSender, siteAskAccess } from "./previewHost/siteAsks";
 import type { SiteAskHost } from "./previewHost/useSiteAsks";
@@ -807,19 +810,26 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const splitSurfaces = !(conversationWorkspace && jobThread) && wideSurfaces && surfaces.split && hasResources;
   const browserVisible = hasBrowserView && resourceId === "browser" && (splitSurfaces || activeSurfaceId === "browser");
   const chatVisible = splitSurfaces || activeSurfaceId === "chat" || !hasResources;
-  const [fileOpenRequest, setFileOpenRequest] = useState<OpenWorkspaceFileEventDetail | null>(null);
-  const openSurfaceFile = useCallback((detail: OpenWorkspaceFileEventDetail) => {
+  const [fileOpenRequest, setFileOpenRequest] = useState<{ scope: string | null; request: OpenWorkspaceFileEventDetail } | null>(null);
+  const openSurfaceFile = useCallback((detail: OpenWorkspaceFileEventDetail, focus?: "chat") => {
     if (detail.projectId && detail.projectId !== activeProjectId) return;
     const path = detail.path.trim();
     if (!path) return;
-    updateSurfaces(surfaceScope, state => openConversationFile(state, {
-      id: `file:${path}`, path,
-      line: detail.line ?? undefined, markdownView: detail.markdownView,
-    }));
-    setFileOpenRequest({ ...detail, path, projectId: activeProjectId });
+    updateSurfaces(surfaceScope, state => {
+      const next = openConversationFile(state, {
+        id: `file:${path}`, path,
+        line: detail.line ?? undefined, markdownView: detail.markdownView,
+      });
+      return focus === "chat" ? selectConversationView(next, "chat") : next;
+    });
+    setFileOpenRequest({ scope: surfaceScope, request: { ...detail, path, projectId: activeProjectId } });
     // Run threads share the task's files; selecting one leaves the transcript view.
     if (conversationWorkspace && jobThread && activeConversationId) openSurfaceConversation(activeConversationId);
   }, [activeProjectId, activeConversationId, conversationWorkspace, jobThread, openSurfaceConversation, surfaceScope, updateSurfaces]);
+  const [fileDetails, setFileDetails] = useState<{ scope: string | null; details: FileArtifactDetails } | null>(null);
+  const onArtifactDetails = useCallback((details: FileArtifactDetails | null) => {
+    setFileDetails(details ? { scope: surfaceScope, details } : null);
+  }, [surfaceScope]);
   const selectedFile = surfaces.files.find(file => file.id === resourceId);
   const selectedPreview = surfaces.previews.find(preview => preview.id === resourceId);
   const visiblePreviewId = visibleSitePreviewId(surfaces, { resourceId, activeId: activeSurfaceId, split: splitSurfaces });
@@ -828,12 +838,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // As with files: a run thread shares the task's views, so opening one leaves the transcript.
     if (conversationWorkspace && jobThread && activeConversationId) openSurfaceConversation(activeConversationId);
   }, [activeConversationId, conversationWorkspace, jobThread, openSurfaceConversation, surfaceScope, updateSurfaces]);
-  const previewOpener = useMemo<ConversationPreviewOpener>(() => ({ openPreview: openSurfacePreview, visiblePreviewId }), [openSurfacePreview, visiblePreviewId]);
+  const previewOpener = useMemo<ConversationPreviewOpener>(() => ({
+    openPreview: openSurfacePreview,
+    visiblePreviewId,
+    titleFor: id => surfaces.previews.find(item => item.previewId === id)?.title,
+  }), [openSurfacePreview, visiblePreviewId, surfaces.previews]);
   const fileRequest = useMemo(() => selectedFile ? (
-    fileOpenRequest?.path === selectedFile.path ? fileOpenRequest : {
+    fileOpenRequest?.scope === surfaceScope && fileOpenRequest.request.path === selectedFile.path ? fileOpenRequest.request : {
       path: selectedFile.path, projectId: activeProjectId, line: selectedFile.line, markdownView: selectedFile.markdownView,
     }
-  ) : null, [activeProjectId, fileOpenRequest, selectedFile]);
+  ) : null, [activeProjectId, fileOpenRequest, selectedFile, surfaceScope]);
   useEffect(() => { if (messageTargetActive) selectSurface("chat"); }, [messageTargetActive, location.key, selectSurface]);
   // Whether this chat's Browser view shows a prompt, kept with the chat the
   // view said it for: a chat the person goes to never reads the prompt of
@@ -2166,7 +2180,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const sentPageStaged = imageAttachments.some((attachment) => Boolean(attachment.page));
   // The split-view composer belongs to Chat. A visible resource must not
   // silently restrict every workspace task to browser tools.
-  const browserComposerActive = composerTargetsBrowser({
+  const browserComposerShown = composerTargetsBrowser({
     browserModeActive,
     splitSurfaces,
     skillSetupConversation,
@@ -3305,6 +3319,28 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     useSticky: Boolean(stickyRecipient),
   }), [inputValue, resolvePromptAgentTargets, stickyRecipient]);
   const composerTargetAgentHandles = composerSelection.targetHandles;
+  // The page a message goes to, this chat's own tab, as the pane's own tab
+  // picker names it.
+  const browserActivePageTitle = preferredBrowserPage
+    ? preferredBrowserPage.title?.trim() || preferredBrowserPage.label.trim() || preferredBrowserPage.host
+    : null;
+  // Follow the resource the person chose, including when they return to Chat
+  // on a phone. An idle split browser keeps its existing opt-in behavior.
+  const artifacts = useMemo(() => conversationArtifacts(
+    surfaces,
+    browserSessionOpen ? { label: browserActivePageTitle || "Browser", active: browserComposerShown } : null,
+    fileDetails?.scope === surfaceScope ? fileDetails.details : null,
+  ), [surfaces, browserSessionOpen, browserActivePageTitle, browserComposerShown, fileDetails, surfaceScope]);
+  const showArtifactPicker = Boolean(surfaceScope && artifacts.choices.length && !normalizedJobThread &&
+    !skillSetupConversation && !sentPageStaged && !pendingBrowserLaunchMode && !projectWriteDisabled &&
+    !editingQueuedItem && !restoredMessageStash && !workerQuestionReply.active && !guardedReview(activeConversation?.reviewDraft) &&
+    !inputValue.trimStart().startsWith("/"));
+  const composerArtifact = showArtifactPicker && surfaces.artifactId !== undefined ? artifacts.target : null;
+  const browserComposerActive = composerArtifact ? composerArtifact.kind === "browser" : browserComposerShown;
+  const chooseArtifact = useCallback((id: string | null) => {
+    updateSurfaces(surfaceScope, state => chooseConversationArtifact(state, id));
+  }, [surfaceScope, updateSurfaces]);
+
   const candidateComposerPrimaryActionMode = resolveComposerPrimaryActionMode({
     // Queue-dispatched and cross-device runs can become active without going
     // through this tab's optimistic typing state. The reconciled controller
@@ -3339,10 +3375,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // True steering is an exact-job CAS. If older run metadata cannot identify
   // that job unambiguously, fall back to ordinary Send/Queue behavior rather
   // than risk steering a replacement run on the same agent lane.
-  const composerPrimaryActionMode = workerQuestionReply.active || guardedReview(activeConversation?.reviewDraft) ? "send" : requireExpectedJobForSteer(
-    candidateComposerPrimaryActionMode,
-    expectedActiveJobId,
-  );
+  // Steering only delivers text. Send a new turn for review restrictions or an attached resource.
+  const composerPrimaryActionMode =
+    workerQuestionReply.active || guardedReview(activeConversation?.reviewDraft) || composerArtifact
+      ? "send"
+      : requireExpectedJobForSteer(candidateComposerPrimaryActionMode, expectedActiveJobId);
   composerPrimaryActionRef.current = {
     mode: composerPrimaryActionMode,
     expectedActiveJobId,
@@ -3467,11 +3504,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       (run.status === "in_progress" || run.status === "queued"));
   const browserAgentName =
     sharedBrowserControlOwner.kind === "agent" ? sharedBrowserControlOwner.displayName : BROWSER_AGENT_DEFAULT_NAME;
-  // The page a message goes to, this chat's own tab, as the pane's own tab
-  // picker names it.
-  const browserActivePageTitle = preferredBrowserPage
-    ? preferredBrowserPage.title?.trim() || preferredBrowserPage.label.trim() || preferredBrowserPage.host
-    : null;
   // The prompts of this conversation's running Instafy's browser job, for the
   // person who started it, whatever the browser view is doing.
   const chatBrowserApproval = useChatSharedBrowserApproval({
@@ -4216,7 +4248,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             browserTransport === "shared" && browserComposerActive,
           pendingNewBrowser: pendingBrowserLaunchMode === "new_page",
           sharedBrowserPageTargetAvailable:
-            !skillSetupConversation &&
+            !skillSetupConversation && (!composerArtifact || composerArtifact.kind === "browser") &&
             browserTransport === "shared" &&
             (browserSessionOpen || hasHiddenBrowserSession) &&
             Boolean(preferredBrowserPage),
@@ -4231,6 +4263,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       activeConversationEntry?.threadKind,
       assistantEnabled,
       browserComposerActive,
+      composerArtifact,
       browserSessionOpen,
       browserTransport,
       conversationHumanPeerContext.hasHumanPeer,
@@ -4901,6 +4934,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [currentRuntime?.isLikelyLocal, ensureDesktopRuntime, ensureHostedRuntime]);
 
   const { submissionPending, submitMessage } = useChatSubmitFlow({
+    composerArtifact,
+    composerBrowserTransport: composerArtifact?.kind === "browser" ? browserTransport : null,
     reviewDraft: activeConversation?.reviewDraft,
     supportsReview,
     activeConversationEntry,
@@ -4945,7 +4980,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     performSubmit,
     personalBrowserActive:
       browserTransport === "personal" &&
-      browserComposerActive,
+      browserComposerShown,
     personalBrowserAgentControlEnabled: personalBrowser.status?.agentControlEnabled ?? false,
     personalBrowserAgentError: personalBrowser.agentError,
     personalBrowserAgentPhase: personalBrowser.agentPhase,
@@ -4963,7 +4998,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     scrollToBottom,
     sendingAttachment,
     sharedBrowserActive:
-      browserTransport === "shared" && browserComposerActive,
+      browserTransport === "shared" && browserComposerShown,
     sharedBrowserBindingPage,
     resolveSharedBrowserTab: resolveChatBrowserTab,
     sharedBrowserRuntimeId: resolvedBrowserRuntimeId,
@@ -5455,19 +5490,21 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       ? normalizeChatMessageStashEnvelope(restoredMessageStash.composerEnvelope)
       : null;
     const pendingReplyContext = pendingReplyContextRef.current;
-    const metadata = restoredEnvelope?.metadata ??
-      (shouldAttachPendingReplyContext(pendingReplyContext, text)
-        ? { replyContext: pendingReplyContext }
-        : null);
+    const reply = shouldAttachPendingReplyContext(pendingReplyContext, text) ? { replyContext: pendingReplyContext } : null;
+    const workspaceTarget = composerArtifact && composerArtifact.kind !== "browser" && composerArtifact.kind !== "none"
+      ? composerArtifact : null;
+    const metadata = restoredEnvelope ? restoredEnvelope.metadata
+      : workspaceTarget ? { ...reply, artifactContext: workspaceTarget } : reply;
     const targetAgentHandles = restoredEnvelope?.targetAgentHandles ??
       resolvePromptAgentTargets(text, {
         useSticky: true,
         updateSticky: false,
       }).targetHandles;
-    const browserPageTarget = restoredEnvelope?.browserPageTarget ??
-      (preferredBrowserPage ? toBrowserSessionPageTarget(preferredBrowserPage) : null);
-    const browserLaunchMode = restoredEnvelope?.browserLaunchMode ?? pendingBrowserLaunchMode;
-    const runtimeOverride = restoredEnvelope?.runtimeOverride ??
+    const browserPageTarget = restoredEnvelope ? restoredEnvelope.browserPageTarget
+      : preferredBrowserPage && !workspaceTarget && composerArtifact?.kind !== "none"
+        ? toBrowserSessionPageTarget(preferredBrowserPage) : null;
+    const browserLaunchMode = restoredEnvelope ? restoredEnvelope.browserLaunchMode : pendingBrowserLaunchMode;
+    const runtimeOverride = restoredEnvelope ? restoredEnvelope.runtimeOverride :
       (browserComposerActive && browserTransport === "personal" && personalBrowser.runtimeOverride?.runtimeId
         ? personalBrowser.runtimeOverride
         : browserTransport === "shared" && browserComposerActive && resolvedBrowserRuntimeId
@@ -5514,6 +5551,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     activeConversationId,
     activeConversation?.reviewDraft,
     browserComposerActive,
+    composerArtifact,
     browserTransport,
     clearInputEditor,
     createServerMessageStash,
@@ -7146,7 +7184,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       ) : null}
     {surfaces.files.length > 0 ? (
       <div id={conversationWorkspace ? "conversation-workspace-file" : `${chatPanelId}-file`} role="tabpanel" aria-label={selectedFile?.path ?? "File"} hidden={!selectedFile} className={selectedFile ? "h-full min-h-0" : "hidden"} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}>
-        <FilesPanel previewOwnerId={`conversation:${surfaceScope}`} showExplorer={false} mobileView="viewer" embeddedOpenRequest={fileRequest} />
+        <FilesPanel key={surfaceScope} onArtifactDetails={onArtifactDetails} previewOwnerId={`conversation:${surfaceScope}`} showExplorer={false} mobileView="viewer" embeddedOpenRequest={fileRequest} />
       </div>
     ) : null}
     {surfaces.previews.length > 0 && activeProjectId ? (
@@ -7293,6 +7331,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             }}
           />
         </>}
+        artifactControl={showArtifactPicker
+          ? <ComposerArtifactPicker key={surfaceScope} choices={artifacts.choices} selected={artifacts.selected} onChoose={chooseArtifact} />
+          : null}
         viewNavigation={hasComposerViewNavigation ? conversationWorkspace ? <ConversationWorkspaceViews placement="composer" /> : <ConversationSurfaceTabs
           presentation="composer" chatPanelId={chatPanelId} resources={resourceTabs}
           activeId={activeSurfaceId} resourceId={resourceId} split={false} wide={false} ratio={surfaces.ratio}

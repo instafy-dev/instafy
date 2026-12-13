@@ -1,5 +1,13 @@
 # @instafy/cli
 
+## 0.5.20
+
+### Patch Changes
+
+- 94836c4: Check available runtimes and team worker slots with `instafy agents capacity`. Request minimum CPU or memory for a single chat message, or let an active job choose its own runtime or a separate idle one.
+- a7c5d10: Add `instafy automations claim-support-event` so a runtime job can claim its assigned support event without exposing report content or using a saved login.
+- 877728c: Add `instafy automations read-support-reproduction <event-id> --json` so a job can read the reproduction steps shared for its claimed event.
+
 ## 0.5.19
 
 ### Patch Changes

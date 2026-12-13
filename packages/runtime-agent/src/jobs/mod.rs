@@ -44,6 +44,7 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 pub(crate) mod activity_labels;
+mod artifact_context;
 pub(crate) mod browser_hand_back;
 pub(crate) mod browser_request;
 #[cfg(test)]
@@ -6260,6 +6261,7 @@ fn routing_pre_observation_direct_command_is_safe(command: &str) -> bool {
         ("instafy", ["automations", subcommand, rest @ ..]) => {
             routing_pre_observation_instafy_automations_subcommand_is_safe(subcommand, rest)
         }
+        ("instafy", ["agents", "capacity"] | ["agents", "capacity", "--json"]) => true,
         // Read-only live status of a multi-agent plan group; this is how a
         // lead answers "which lanes are still running?" with real evidence.
         ("instafy", ["agents", "status", group_id]) => Uuid::parse_str(group_id.trim()).is_ok(),
@@ -12203,8 +12205,25 @@ impl JobProcessor {
         if trimmed_prompt.is_empty() {
             return Err(anyhow!("job payload missing prompt_text"));
         }
+        let multi_agent_lead_continuation_checkpoint = is_multi_agent_lead_continuation_job(job);
+        let lead_continuation_checkpoint = multi_agent_lead_continuation_checkpoint;
+        let multi_agent_worker = is_multi_agent_worker_job(job);
+        let explicit_team_planning_job = is_explicit_team_planning_job(job);
+        let multi_agent_planning_turn = explicit_team_planning_job;
+        let runtime_expectations = runtime_job_expectations(&job.payload);
+        // A browser turn's only tools are its browser's: what it is told is what it can use.
+        let browser_turn = is_browser_turn(job);
+        let artifact_context = if browser_turn
+            || multi_agent_worker
+            || lead_continuation_checkpoint
+            || job_is_an_automations_run(job)
+        {
+            None
+        } else {
+            artifact_context::section(workspace_dir, job.payload.get("metadata"))
+        };
         let supplied_contexts = collect_job_context(&job.payload);
-        let contexts_to_track = if supplied_contexts.is_empty() {
+        let contexts_to_track = if supplied_contexts.is_empty() && artifact_context.is_none() {
             vec![format!(
                 "The user did not pass a file context. Use the workspace root \"{}\" as your context root unless you find a better starting point.",
                 workspace_dir.display()
@@ -12224,14 +12243,6 @@ impl JobProcessor {
             recorded_contexts
         };
 
-        let multi_agent_lead_continuation_checkpoint = is_multi_agent_lead_continuation_job(job);
-        let lead_continuation_checkpoint = multi_agent_lead_continuation_checkpoint;
-        let multi_agent_worker = is_multi_agent_worker_job(job);
-        let explicit_team_planning_job = is_explicit_team_planning_job(job);
-        let multi_agent_planning_turn = explicit_team_planning_job;
-        let runtime_expectations = runtime_job_expectations(&job.payload);
-        // A browser turn's only tools are its browser's: what it is told is what it can use.
-        let browser_turn = is_browser_turn(job);
         // Whose page a turn that may write files changes: the rule, then the space's pages, each
         // made in this chat or in another. A browser turn or a read-only one never reads the
         // space's record of its pages. An automation's run reads neither
@@ -13114,7 +13125,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
               - Block a newly requested goal only when required evidence, permissions, runtime access, or user input cannot be obtained with the available safe tools. The `summary` must name that blocker and `actions` must include `goal_update` with status `blocked`.\n\
               - Sibling lanes must be self-contained at start. Do not create a preparation sibling plus dependent review siblings in the same plan; prepare shared inputs first with normal runtime tools, then emit the plan with exact paths.\n\
               - In `multi_agent_plan.lead`, describe the lead continuation checkpoint you want after sibling jobs finish. The controller only persists/leases jobs and reports statuses; the lead agent decides whether to answer, synthesize, spawn follow-ups, or ask the user.\n\
-              - Use `runtimeRouting.strategy = 'spread'` when the request explicitly values wall-clock acceleration or asks for separate/different runtimes, and sibling lanes are read-only or have clear disjoint write scope. `reuse` means sibling jobs may stay pinned to the same runtime, so never pair `strategy: 'reuse'` with a rationale that says separate runtimes are preferred.\n\
+              - Use `runtimeRouting.strategy = 'spread'` for preferred parallel runtimes on read-only or disjoint work. Spread may reuse a runtime. For required placement, follow the collaboration skill's Runtime placement section.\n\
               - Preserve exact source locators. If the user supplied URLs, commit SHAs, PR/issue links, or repo names, copy the exact locator into every worker prompt that needs it.\n\
               - For external repo, documentation, or artifact reviews, prepare needed sources under the shared workspace before planning when concrete paths/content are unknown. For small generated handoff files with known content, return normal `files` entries, declare them in `multi_agent_plan.handoffPaths`, pass exact prepared paths/globs to workers, and use `spread` only for paths all runtimes can read.\n\
               - If the user asks for a fresh/new/current marker path, create or update a visible path for this turn first. Treat older `handoff/**`, `sources/**`, and `review-inputs/**` roots as cache inputs, not the active handoff.\n\
@@ -13383,6 +13394,15 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                 &mut prompt,
                 &mut prompt_section_metrics,
                 "undoTargetContext",
+                &section,
+            );
+        }
+
+        if let Some(section) = artifact_context {
+            append_prompt_section(
+                &mut prompt,
+                &mut prompt_section_metrics,
+                "artifactContext",
                 &section,
             );
         }
@@ -32276,6 +32296,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn capacity_observation_is_read_only_and_bound_to_the_space() {
+        for command in ["instafy agents capacity", "instafy agents capacity --json"] {
+            assert!(normalize_routing_pre_observation_command(command).is_some());
+        }
+        for command in [
+            "instafy agents capacity --space other",
+            "instafy agents capacity --controller-url http://example.invalid",
+            "instafy chat task --runtime separate",
+        ] {
+            assert!(normalize_routing_pre_observation_command(command).is_none());
+        }
+    }
+
+    #[test]
     fn routing_pre_observation_allows_agents_status_for_valid_group() {
         assert!(
             normalize_routing_pre_observation_command(
@@ -32832,6 +32866,12 @@ pub(crate) mod tests {
         learn::ensure_project_memory_scaffold(tmp.path());
         let content = read_workspace_file_utf8(tmp.path(), COLLABORATION_SKILL_PATH).unwrap();
         let section = extract_markdown_h2_section(&content, "Routing preflight").unwrap();
+        // A turn omits preflight *after* reading the first file budget. If that cuts
+        // this section short, less room returns to the skills loaded after it.
+        assert!(
+            content.find(&section).unwrap() + section.len() <= PROJECT_MEMORY_MAX_FILE_BYTES,
+            "keep the full collaboration preflight inside the memory snapshot's file budget"
+        );
         let ordinary = section
             .split("### Pending worker replies")
             .next()
@@ -39849,6 +39889,56 @@ pub(crate) mod tests {
         assert!(section.contains("- created: BUILD_PLAN.md"));
         assert!(section.contains("- changed: README.md"));
         assert!(!section.contains("could not be resolved"));
+    }
+
+    #[test]
+    fn artifact_context_follows_the_current_message_even_on_a_restored_thread() {
+        let tmp = tempdir().expect("temp dir");
+        let processor = test_job_processor(tmp.path());
+        let project_id = Uuid::new_v4();
+        let rollout = tmp.path().join("building.jsonl");
+        fs::write(&rollout, "").expect("write rollout");
+        let restored = json!({
+            "defaultThreadId": Uuid::new_v4().to_string(),
+            "defaultRolloutPath": rollout.display().to_string(),
+            "historyReplayRequired": false,
+        });
+        let build = |metadata: JsonValue, state: Option<&JsonValue>| {
+            let job = test_lease_job(Some("feature"), json!({ "metadata": metadata }));
+            processor
+                .build_prompt_with_text(
+                    &project_id,
+                    &job,
+                    tmp.path(),
+                    "Make this wider.",
+                    true,
+                    state,
+                    &[],
+                    None,
+                    None,
+                )
+                .expect("turn prompt")
+        };
+        let selection = json!({"artifactContext": {"kind":"model", "path":"parts/blue.glb"}});
+        for state in [None, Some(&restored)] {
+            let (prompt, _, metrics) = build(selection.clone(), state);
+            assert!(metrics["promptSections"].get("artifactContext").is_some());
+            assert!(!prompt.contains("did not pass a file context"));
+            let (before, request) = prompt
+                .split_once("Latest user request:\n")
+                .expect("request");
+            assert!(before.contains("Open surface:") && before.contains("parts/blue.glb"));
+            assert!(request.starts_with("Make this wider."));
+        }
+        let mut browser = selection;
+        browser["browserTransport"] = json!("shared");
+        browser["browserPageId"] = json!("page-one");
+        browser["browserConsentVersion"] = json!(1);
+        for metadata in [json!({}), browser] {
+            let (prompt, _, metrics) = build(metadata, Some(&restored));
+            assert!(metrics["promptSections"].get("artifactContext").is_none());
+            assert!(!prompt.contains("parts/blue.glb"));
+        }
     }
 
     #[tokio::test]

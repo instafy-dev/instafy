@@ -117,6 +117,8 @@ const STOPS_THAT_YIELD_TO_A_RETURNING_USER: [&str; 3] = [
 pub(crate) struct StopOutcome {
     pub(crate) status_changed: bool,
     pub(crate) requeued_jobs: Vec<Uuid>,
+    /// Only jobs that may run after this stop can request a replacement machine.
+    pub(super) recovery_job_count: usize,
     pub(crate) failed_personal_browser_jobs: Vec<Uuid>,
     #[allow(dead_code)] // Only tests read it; the stop event lists the disposition's copy.
     pub(crate) failed_shared_browser_jobs: Vec<Uuid>,
@@ -139,6 +141,7 @@ impl StopOutcome {
         Self {
             status_changed: false,
             requeued_jobs: Vec::new(),
+            recovery_job_count: 0,
             failed_personal_browser_jobs: Vec::new(),
             failed_shared_browser_jobs: Vec::new(),
             job_input_state_updates: Vec::new(),
@@ -369,6 +372,7 @@ pub(super) fn stopped_browser_turn_predicate() -> String {
 #[derive(Debug, Default)]
 pub(super) struct UnavailableRuntimeJobDisposition {
     pub(super) requeued_jobs: Vec<Uuid>,
+    recovery_job_count: usize,
     pub(super) failed_personal_browser_jobs: Vec<Uuid>,
     pub(super) failed_shared_browser_jobs: Vec<Uuid>,
     pub(super) job_input_state_updates: Vec<crate::send_intents::JobInputStateUpdate>,
@@ -3116,7 +3120,7 @@ pub(super) async fn resolve_jobs_for_unavailable_runtime(
                    )
                    and {BROWSER_TRANSPORT_SQL} not in ('desktop-personal', 'shared')
                    and engine is null
-                 returning id",
+                 returning id, not (payload ? 'required_runtime_id') as can_recover",
                 waits_for_an_earlier_turn =
                     crate::message_turns::waits_for_an_earlier_turn!("agent_jobs"),
             ),
@@ -3128,6 +3132,13 @@ pub(super) async fn resolve_jobs_for_unavailable_runtime(
                 "failed to requeue jobs for unavailable runtime: {error}"
             ))
         })?;
+    // Keep every job in the stop event, input rejection and interruption
+    // bookkeeping. A lost placement waits only for failure settlement, so it
+    // must never cause a machine to start.
+    let recovery_job_count = requeued_rows
+        .iter()
+        .filter(|row| row.get::<_, bool>("can_recover"))
+        .count();
     let requeued_jobs = requeued_rows
         .into_iter()
         .map(|row| row.get::<_, Uuid>("id"))
@@ -3188,6 +3199,7 @@ pub(super) async fn resolve_jobs_for_unavailable_runtime(
 
     Ok(UnavailableRuntimeJobDisposition {
         requeued_jobs,
+        recovery_job_count,
         failed_personal_browser_jobs,
         failed_shared_browser_jobs,
         job_input_state_updates,
@@ -3237,6 +3249,7 @@ pub(crate) async fn perform_runtime_stop(
     let job_disposition =
         resolve_jobs_for_unavailable_runtime(transaction, runtime, requeue_reason).await?;
     let requeued_jobs = job_disposition.requeued_jobs;
+    let recovery_job_count = job_disposition.recovery_job_count;
     let failed_personal_browser_jobs = job_disposition.failed_personal_browser_jobs;
     let failed_shared_browser_jobs = job_disposition.failed_shared_browser_jobs;
     let job_input_state_updates = job_disposition.job_input_state_updates;
@@ -3256,6 +3269,7 @@ pub(crate) async fn perform_runtime_stop(
         return Ok(StopOutcome {
             status_changed,
             requeued_jobs,
+            recovery_job_count,
             failed_personal_browser_jobs,
             failed_shared_browser_jobs,
             job_input_state_updates,
@@ -3396,6 +3410,7 @@ pub(crate) async fn perform_runtime_stop(
     Ok(StopOutcome {
         status_changed: true,
         requeued_jobs,
+        recovery_job_count,
         failed_personal_browser_jobs,
         failed_shared_browser_jobs,
         job_input_state_updates,
@@ -3846,6 +3861,7 @@ mod tests {
         let skipped = StopOutcome {
             status_changed: false,
             requeued_jobs: Vec::new(),
+            recovery_job_count: 0,
             failed_personal_browser_jobs: Vec::new(),
             failed_shared_browser_jobs: Vec::new(),
             job_input_state_updates: Vec::new(),
@@ -3923,6 +3939,7 @@ mod tests {
         StopOutcome {
             status_changed: true,
             requeued_jobs: Vec::new(),
+            recovery_job_count: 0,
             failed_personal_browser_jobs: Vec::new(),
             failed_shared_browser_jobs: Vec::new(),
             job_input_state_updates: Vec::new(),

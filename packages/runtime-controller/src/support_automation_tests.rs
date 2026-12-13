@@ -1,0 +1,1196 @@
+//! The reporter has no membership in the automation's private workspace.
+use super::*;
+use serde_json::Value;
+
+const SCREEN: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+struct SupportAutomation {
+    pool: PgPool,
+    app: axum::Router,
+    state: AppState,
+    automation_id: Uuid,
+    conversation_id: Uuid,
+    owner_token: String,
+    org_id: Uuid,
+    project_id: Uuid,
+    reporter_id: Uuid,
+    owner_id: Uuid,
+    operator_id: Uuid,
+    operator_token: String,
+    reporter_token: String,
+    route_id: Uuid,
+}
+
+impl SupportAutomation {
+    async fn create(label: &str) -> anyhow::Result<Self> {
+        let pool = require_origin_test_pool(label).await?;
+        let (org_id, project_id) = (Uuid::new_v4(), Uuid::new_v4());
+        let (reporter_id, owner_id, operator_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        for user in [reporter_id, owner_id, operator_id] {
+            ensure_test_user(&pool, &user).await?;
+        }
+        seed_group_participation_project(
+            &pool,
+            &org_id,
+            &project_id,
+            &owner_id,
+            &operator_id,
+            label,
+        )
+        .await?;
+        let mut config =
+            build_app_config(test_origin_private_key(), test_origin_public_key(), label);
+        config.bug_reports_operator_user_ids = vec![operator_id];
+        let token = |user| {
+            crate::auth::issue_controller_token(&config, &user)
+                .map(|issued| issued.token)
+                .map_err(|error| controller_error("issue support fixture token", error))
+        };
+        let reporter_token = token(reporter_id)?;
+        let owner_token = token(owner_id)?;
+        let operator_token = token(operator_id)?;
+        let state = build_test_state(pool.clone(), config);
+        let app = crate::bug_reports::router()
+            .merge(automations::router())
+            .with_state(state.clone());
+        let (status, automation) = automation_json_request(
+            &app,
+            "POST",
+            &format!("/projects/{project_id}/automations"),
+            &owner_token,
+            json!({
+                "name": "Private support fixture",
+                "promptText": "Check for a new support event.",
+                "mode": "prompt",
+                "scheduleKind": "hourly",
+                "intervalHours": 24,
+                "resultVisibility": "private",
+                "runtimeMode": "existing"
+            }),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{automation}");
+        let automation_id =
+            Uuid::parse_str(automation["id"].as_str().context("missing automation")?)?;
+        let conversation_id = Uuid::parse_str(
+            automation["conversationId"]
+                .as_str()
+                .context("missing thread")?,
+        )?;
+        let private: bool = sql_one(
+            &pool,
+            "select c.visibility='private' and c.created_by=$2 and count(*)=1
+                    and bool_and(p.user_id=$2 and p.role='owner')
+             from conversations c join conversation_participants p on p.conversation_id=c.id
+             where c.id=$1 group by c.id",
+            &[&conversation_id, &owner_id],
+        )
+        .await?;
+        assert!(private);
+        let route_id = sql_one(
+            &pool,
+            "insert into support_automation_routes (
+                 reporter_id, source_project_id, automation_id,
+                 owner_id, project_id, conversation_id, enabled
+             ) values ($1, null, $2, $3, $4, $5, true) returning id",
+            &[
+                &reporter_id,
+                &automation_id,
+                &owner_id,
+                &project_id,
+                &conversation_id,
+            ],
+        )
+        .await?;
+        Ok(Self {
+            pool,
+            app,
+            state,
+            automation_id,
+            conversation_id,
+            owner_token,
+            org_id,
+            project_id,
+            reporter_id,
+            owner_id,
+            operator_id,
+            reporter_token,
+            operator_token,
+            route_id,
+        })
+    }
+
+    async fn submit(
+        &self,
+        user: Uuid,
+        token: &str,
+        request_id: Uuid,
+    ) -> anyhow::Result<(StatusCode, Value)> {
+        automation_json_request(
+            &self.app,
+            "POST",
+            "/support/reports",
+            token,
+            json!({
+                "expectedUserId": user,
+                "clientRequestId": request_id,
+                "message": "PRIVATE-SUPPORT-SUMMARY",
+                "details": "PRIVATE-SUPPORT-DETAILS",
+                "metadata": {"source": "PRIVATE-SUPPORT-METADATA"},
+                "logs": [{"message": "PRIVATE-SUPPORT-LOG"}],
+                "screenshots": [{
+                    "fileName": "PRIVATE-SUPPORT-SCREEN.png", "mediaType": "image/png",
+                    "dataBase64": SCREEN, "byteLength": 68
+                }]
+            }),
+        )
+        .await
+    }
+
+    async fn report(&self) -> anyhow::Result<Uuid> {
+        let (status, body) = self
+            .submit(self.reporter_id, &self.reporter_token, Uuid::new_v4())
+            .await?;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        Ok(Uuid::parse_str(
+            body["id"].as_str().context("missing report")?,
+        )?)
+    }
+
+    async fn follow_up(&self, report: Uuid, request: Uuid) -> anyhow::Result<(StatusCode, Value)> {
+        automation_json_request(
+            &self.app,
+            "POST",
+            &format!("/support/reports/{report}/messages"),
+            &self.reporter_token,
+            json!({"body": "PRIVATE-SUPPORT-REPLY", "clientRequestId": request}),
+        )
+        .await
+    }
+
+    async fn event_count(&self) -> anyhow::Result<i64> {
+        sql_one(
+            &self.pool,
+            "select count(*) from support_automation_events where route_id=$1",
+            &[&self.route_id],
+        )
+        .await
+    }
+
+    async fn prepare_dispatch(&self) -> anyhow::Result<()> {
+        // The same inert credential as the ordinary scheduled prompt fixture.
+        // No worker leases the resulting job or calls a provider.
+        sql(
+            &self.pool,
+            "insert into user_credentials (
+                 id, user_id, kind, label, nonce_b64, ciphertext_b64, metadata, is_default
+             ) values ($1,$2,'openai_api_key','Support fixture',
+                       'test-nonce','test-ciphertext','{}'::jsonb,true)",
+            &[&Uuid::new_v4(), &self.owner_id],
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn tick(&self) -> anyhow::Result<()> {
+        crate::automations::run_support_automation_tick(&self.state, Some(self.automation_id))
+            .await?;
+        Ok(())
+    }
+
+    async fn jobs(&self) -> anyhow::Result<i64> {
+        sql_one(
+            &self.pool,
+            "select count(*) from agent_jobs where conversation_id=$1",
+            &[&self.conversation_id],
+        )
+        .await
+    }
+
+    async fn set_status(&self, status: &str) -> anyhow::Result<()> {
+        let (response, body) = automation_json_request(
+            &self.app,
+            "PATCH",
+            &format!("/automations/{}", self.automation_id),
+            &self.owner_token,
+            json!({"status": status}),
+        )
+        .await?;
+        assert_eq!(response, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], status);
+        Ok(())
+    }
+
+    async fn cleanup(self) -> anyhow::Result<()> {
+        sql(
+            &self.pool,
+            "delete from support_automation_routes where id=$1",
+            &[&self.route_id],
+        )
+        .await?;
+        sql(
+            &self.pool,
+            "delete from notification_events where resource_type='support_report'
+             and resource_id in (select id from bug_reports where user_id in ($1,$2))",
+            &[&self.reporter_id, &self.operator_id],
+        )
+        .await?;
+        sql(
+            &self.pool,
+            "delete from bug_reports where user_id in ($1,$2)",
+            &[&self.reporter_id, &self.operator_id],
+        )
+        .await?;
+        cleanup_origin_project(&self.pool, &self.project_id).await?;
+        cleanup_org(&self.pool, &self.org_id).await?;
+        for user in [self.reporter_id, self.owner_id, self.operator_id] {
+            cleanup_test_user(&self.pool, &user).await?;
+        }
+        Ok(())
+    }
+}
+
+async fn with_fixture(
+    label: &str,
+    run: impl AsyncFnOnce(&SupportAutomation) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let case = SupportAutomation::create(label).await?;
+    let result =
+        futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(run(&case))).await;
+    let cleanup = case.cleanup().await;
+    match result {
+        Ok(result) => result.and(cleanup),
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+#[tokio::test]
+async fn support_submission_replay_enqueues_once() -> anyhow::Result<()> {
+    with_fixture("support-submit", async |case| {
+        let request_id = Uuid::new_v4();
+        let (a, b) = tokio::try_join!(
+            case.submit(case.reporter_id, &case.reporter_token, request_id),
+            case.submit(case.reporter_id, &case.reporter_token, request_id)
+        )?;
+        let mut statuses = [a.0.as_u16(), b.0.as_u16()];
+        statuses.sort_unstable();
+        assert_eq!(statuses, [200, 201]);
+        assert_eq!(a.1, b.1);
+        let report_id = Uuid::parse_str(a.1["id"].as_str().context("missing report")?)?;
+        let count: i64 = sql_one(
+            &case.pool,
+            "select count(*) from support_automation_events e
+             join bug_reports r on r.id=e.report_id
+             where e.route_id=$1 and e.report_id=$2 and e.source_id=r.id and e.kind='submitted'
+               and e.activity_at=r.customer_last_message_at and e.run_id is null",
+            &[&case.route_id, &report_id],
+        )
+        .await?;
+        let shared: i64 = sql_one(
+            &case.pool,
+            "select count(*) from support_automation_reproductions p
+              join support_automation_events e on e.id=p.submission_id where e.report_id=$1",
+            &[&report_id],
+        )
+        .await?;
+        assert_eq!(shared, 0);
+        assert_eq!(count, 1);
+        assert_eq!(case.event_count().await?, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn only_customer_messages_enqueue_follow_up_and_reopen_once() -> anyhow::Result<()> {
+    with_fixture("support-reopen", async |case| {
+        let report = case.report().await?;
+        let path = format!("/bug-reports/{report}");
+        let operator = async |method: &str, path: &str, body| {
+            automation_json_request(&case.app, method, path, &case.operator_token, body).await
+        };
+        let (status, reply) = operator(
+            "POST",
+            &format!("{path}/replies"),
+            json!({"body": "Support is investigating."}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::CREATED, "{reply}");
+        assert_eq!(case.event_count().await?, 1);
+        for kind in ["follow_up", "reopened"] {
+            if kind == "reopened" {
+                let (status, detail) = operator("GET", &path, Value::Null).await?;
+                assert_eq!(status, StatusCode::OK);
+                let (status, resolved) = operator(
+                    "PATCH",
+                    &format!("{path}/triage"),
+                    json!({
+                        "status": "resolved", "expectedUpdatedAt": detail["updatedAt"],
+                        "expectedCustomerLastMessageAt": detail["customerLastMessageAt"]
+                    }),
+                )
+                .await?;
+                assert_eq!(status, StatusCode::OK, "{resolved}");
+                assert_eq!(case.event_count().await?, 2);
+            }
+            let request = Uuid::new_v4();
+            let (status, posted) = case.follow_up(report, request).await?;
+            assert_eq!(status, StatusCode::CREATED, "{posted}");
+            let replay = case.follow_up(report, request).await?;
+            assert_eq!(replay.0, StatusCode::OK);
+            assert_eq!(posted, replay.1);
+            let message = Uuid::parse_str(
+                posted["message"]["id"]
+                    .as_str()
+                    .context("missing message")?,
+            )?;
+            let event: String = sql_one(
+                &case.pool,
+                "select e.kind from support_automation_events e
+                 join bug_report_messages m on m.id=e.source_id
+                 where e.route_id=$1 and e.report_id=$2 and m.id=$3 and m.author_type='customer'
+                   and e.activity_at=m.created_at and e.run_id is null",
+                &[&case.route_id, &report, &message],
+            )
+            .await?;
+            assert_eq!(event, kind);
+        }
+        assert_eq!(case.event_count().await?, 3);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn support_enrollment_requires_the_exact_reporter_and_source() -> anyhow::Result<()> {
+    with_fixture("support-excluded", async |case| {
+        // Even a member of the destination project cannot activate the route.
+        let (status, _) = case
+            .submit(case.operator_id, &case.operator_token, Uuid::new_v4())
+            .await?;
+        assert_eq!(status, StatusCode::CREATED);
+        sql(
+            &case.pool,
+            "update support_automation_routes set enabled=false where id=$1",
+            &[&case.route_id],
+        )
+        .await?;
+        let report = case.report().await?;
+        let (status, _) = case.follow_up(report, Uuid::new_v4()).await?;
+        assert_eq!(status, StatusCode::CREATED);
+        // A report without a space must not match a route bound to a space.
+        sql(
+            &case.pool,
+            "update support_automation_routes set enabled=true, source_project_id=$2 where id=$1",
+            &[&case.route_id, &Uuid::new_v4()],
+        )
+        .await?;
+        let (status, _) = case.follow_up(report, Uuid::new_v4()).await?;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(case.event_count().await?, 0);
+        Ok(())
+    })
+    .await
+}
+
+// Only our disposable route can fail. The trigger is committed before the
+// request starts and removed even when an assertion fails.
+async fn refuse_event_writes(
+    case: &SupportAutomation,
+    run: impl AsyncFnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let refusal = format!("refuse_support_{}", case.route_id.simple());
+    let route = case.route_id;
+    case.pool
+        .get()
+        .await?
+        .batch_execute(&format!(
+            "create function {refusal}() returns trigger language plpgsql as $$
+         begin
+             raise exception 'support event refused (injected)' using errcode = '23514';
+         end $$;
+         create trigger {refusal} before insert or update of run_id on support_automation_events
+           for each row when (new.route_id = '{route}') execute function {refusal}();"
+        ))
+        .await?;
+    let result = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(run())).await;
+    case.pool
+        .get()
+        .await?
+        .batch_execute(&format!(
+            "drop trigger {refusal} on support_automation_events;
+         drop function {refusal}();"
+        ))
+        .await?;
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+#[tokio::test]
+async fn failed_event_insertion_rolls_back_customer_submission() -> anyhow::Result<()> {
+    with_fixture("support-rollback", async |case| {
+        let request_id = Uuid::new_v4();
+        refuse_event_writes(case, async || {
+            let (status, _) = case
+                .submit(case.reporter_id, &case.reporter_token, request_id)
+                .await?;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            Ok(())
+        })
+        .await?;
+        assert_eq!(case.event_count().await?, 0);
+        let persisted: bool = sql_one(
+            &case.pool,
+            "select exists(select 1 from bug_reports where user_id=$1 and client_request_id=$2)",
+            &[&case.reporter_id, &request_id],
+        )
+        .await?;
+        assert!(!persisted);
+        let (status, _) = case
+            .submit(case.reporter_id, &case.reporter_token, request_id)
+            .await?;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(case.event_count().await?, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn paused_support_keeps_events_and_concurrent_ticks_dispatch_once() -> anyhow::Result<()> {
+    with_fixture("support-dispatch", async |case| {
+        case.prepare_dispatch().await?;
+        case.set_status("paused").await?;
+        let request_id = Uuid::new_v4();
+        let (status, body) = case
+            .submit(case.reporter_id, &case.reporter_token, request_id)
+            .await?;
+        assert_eq!(status, StatusCode::CREATED);
+        let report = Uuid::parse_str(body["id"].as_str().context("missing report")?)?;
+        case.tick().await?;
+        assert_eq!(case.jobs().await?, 0);
+        assert_eq!(case.event_count().await?, 1);
+
+        // A follow-up overtakes the original submission before the worker resumes.
+        let (status, _) = case.follow_up(report, Uuid::new_v4()).await?;
+        assert_eq!(status, StatusCode::CREATED);
+        let event_id: Uuid = sql_one(
+            &case.pool,
+            "select id from support_automation_events where route_id=$1 and kind='follow_up'",
+            &[&case.route_id],
+        )
+        .await?;
+        case.set_status("active").await?;
+        // Simulate another scheduler already working on this automation.
+        sql(
+            &case.pool,
+            "update automations set locked_until=now()+interval '10 minutes' where id=$1",
+            &[&case.automation_id],
+        )
+        .await?;
+        case.tick().await?;
+        assert_eq!(case.jobs().await?, 0);
+        sql(
+            &case.pool,
+            "update automations set locked_until=null where id=$1",
+            &[&case.automation_id],
+        )
+        .await?;
+        tokio::try_join!(case.tick(), case.tick())?;
+        case.tick().await?;
+        assert_eq!(case.jobs().await?, 1);
+        let job: Value = sql_one(
+            &case.pool,
+            "select j.payload
+               from agent_jobs j join support_automation_events e on e.run_id=j.run_id
+              where j.conversation_id=$1 and j.project_id=$2 and j.status='queued'
+                and e.route_id=$3 and e.report_id=$4 and e.id=$5",
+            &[
+                &case.conversation_id,
+                &case.project_id,
+                &case.route_id,
+                &report,
+                &event_id,
+            ],
+        )
+        .await?;
+        assert!(job["prompt_text"]
+            .as_str()
+            .context("missing prompt")?
+            .contains(&event_id.to_string()));
+        let serialized = job.to_string();
+        assert!(!serialized.contains("PRIVATE-SUPPORT-"));
+        assert!(!serialized.contains(SCREEN));
+        assert!(!serialized.contains(&case.reporter_id.to_string()));
+        assert!(!serialized.contains(&request_id.to_string()));
+
+        // A subsequent event stays pending while the first job owns the lane.
+        let (status, _) = case.follow_up(report, Uuid::new_v4()).await?;
+        assert_eq!(status, StatusCode::CREATED);
+        case.tick().await?;
+        assert_eq!(case.jobs().await?, 1);
+        let pending: bool = sql_one(
+            &case.pool,
+            "select run_id is null from support_automation_events
+             where route_id=$1 and kind='follow_up' and id<>$2",
+            &[&case.route_id, &event_id],
+        )
+        .await?;
+        assert!(pending);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn refusing_the_run_binding_rolls_back_the_job_and_retains_the_event() -> anyhow::Result<()> {
+    with_fixture("support-retry", async |case| {
+        case.prepare_dispatch().await?;
+        let first = case.report().await?;
+        refuse_event_writes(case, async || case.tick().await).await?;
+        assert_eq!(case.jobs().await?, 0);
+        let retained: bool = sql_one(
+            &case.pool,
+            "select e.run_id is null and a.last_error is not null and a.locked_until > now()
+                and not exists(select 1 from runs where conversation_id=$2)
+             from support_automation_events e
+             join support_automation_routes r on r.id=e.route_id
+             join automations a on a.id=r.automation_id
+             where e.route_id=$1",
+            &[&case.route_id, &case.conversation_id],
+        )
+        .await?;
+        assert!(retained);
+        // No tight retry. Let the backoff expire without a wall-clock delay.
+        case.tick().await?;
+        assert_eq!(case.jobs().await?, 0);
+        sql(
+            &case.pool,
+            "update automations set locked_until=null where id=$1",
+            &[&case.automation_id],
+        )
+        .await?;
+        case.tick().await?;
+        assert_eq!(case.jobs().await?, 1);
+
+        // The caller lost the successful response. A second case queues
+        // independently and must survive the first job finishing.
+        sql(
+            &case.pool,
+            "update bug_reports set created_at=created_at-interval '1 minute' where id=$1",
+            &[&first],
+        )
+        .await?;
+        let second = case.report().await?;
+        case.tick().await?;
+        assert_eq!(case.jobs().await?, 1);
+        sql(
+            &case.pool,
+            "update agent_jobs set status='completed' where conversation_id=$1",
+            &[&case.conversation_id],
+        )
+        .await?;
+        case.tick().await?;
+        case.tick().await?;
+        assert_eq!(case.jobs().await?, 2);
+        let delivered: i64 = sql_one(
+            &case.pool,
+            "select count(distinct e.report_id) from support_automation_events e
+             join agent_jobs j on e.run_id=j.run_id and e.job_id=j.id
+             where e.route_id=$1 and e.report_id in ($2,$3)",
+            &[&case.route_id, &first, &second],
+        )
+        .await?;
+        assert_eq!(delivered, 2);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn support_route_refuses_manual_runs_sharing_and_new_participants() -> anyhow::Result<()> {
+    with_fixture("support-private", async |case| {
+        case.prepare_dispatch().await?;
+        let path = format!("/automations/{}", case.automation_id);
+        let (manual, _) = automation_json_request(
+            &case.app, "POST", &format!("{path}/run"), &case.owner_token, json!({}),
+        ).await?;
+        assert_eq!(manual, StatusCode::CONFLICT);
+        let (share, _) = automation_json_request(
+            &case.app, "PATCH", &path, &case.owner_token, json!({"resultVisibility": "team"}),
+        ).await?;
+        assert_eq!(share, StatusCode::FORBIDDEN);
+
+        // A private thread can still gain another participant between
+        // enrollment and dispatch. Its visibility flag alone is insufficient.
+        let report = case.report().await?;
+        sql(
+            &case.pool,
+            "insert into conversation_participants (conversation_id, user_id, role, added_by)
+             values ($1,$2,'member',$3)",
+            &[&case.conversation_id, &case.operator_id, &case.owner_id],
+        ).await?;
+        case.tick().await?;
+        assert_eq!(case.jobs().await?, 0);
+        let unbound: bool = sql_one(
+            &case.pool,
+            "select e.run_id is null and c.visibility='private' and a.result_visibility='private'
+             from support_automation_events e join support_automation_routes r on r.id=e.route_id
+             join conversations c on c.id=r.conversation_id join automations a on a.id=r.automation_id
+             where e.route_id=$1 and e.report_id=$2",
+            &[&case.route_id, &report],
+        ).await?;
+        assert!(unbound);
+        Ok(())
+    }).await
+}
+
+const SHARED_STEPS: &str = "Open the draft.\nDismiss it, then repeat.";
+
+#[tokio::test]
+async fn reproduction_sharing_requires_the_exact_enrollment_and_consent() -> anyhow::Result<()> {
+    with_fixture("support-reproduction", async |case| {
+        let path = format!(
+            "/support/automation-availability?expectedUserId={}",
+            case.reporter_id
+        );
+        for (query, expected) in [
+            (path.clone(), true),
+            (format!("{path}&projectId={}", case.project_id), false),
+        ] {
+            let (status, body) = automation_json_request(
+                &case.app,
+                "GET",
+                &query,
+                &case.reporter_token,
+                Value::Null,
+            )
+            .await?;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, json!({"available": expected}));
+        }
+        let wrong =
+            automation_json_request(&case.app, "GET", &path, &case.owner_token, Value::Null)
+                .await?;
+        assert_eq!(wrong.0, StatusCode::CONFLICT);
+        let id = Uuid::new_v4();
+        let submit = async |steps: &str| {
+            automation_json_request(
+                &case.app,
+                "POST",
+                "/support/reports",
+                &case.reporter_token,
+                json!({
+                    "expectedUserId": case.reporter_id,
+                    "clientRequestId": id,
+                    "message": "Private notes",
+                    "automationReproduction": steps,
+                }),
+            )
+            .await
+        };
+        let enabled = async |value: bool| {
+            sql(
+                &case.pool,
+                "update support_automation_routes set enabled=$2 where id=$1",
+                &[&case.route_id, &value],
+            )
+            .await
+        };
+        enabled(false).await?;
+        assert_eq!(submit(SHARED_STEPS).await?.0, StatusCode::CONFLICT);
+        assert_eq!(case.event_count().await?, 0);
+        enabled(true).await?;
+        case.set_status("paused").await?;
+        let original = submit(SHARED_STEPS).await?;
+        assert_eq!(original.0, StatusCode::CREATED);
+        let retry = submit(SHARED_STEPS).await?;
+        assert_eq!(retry.0, StatusCode::OK);
+        assert_eq!(retry.1, original.1);
+        assert_eq!(submit("Changed").await?.0, StatusCode::CONFLICT);
+        assert_eq!(case.event_count().await?, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn reproduction_text_validation_precedes_storage() -> anyhow::Result<()> {
+    // Keep each reporter below the normal five-attempt submission limit.
+    for (name, invalid) in [
+        ("support-controls", ["\u{202e}unsafe", "one\rtwo", "   "]),
+        (
+            "support-sensitive",
+            [
+                "token=example",
+                "contact@example.invalid",
+                &"é".repeat(1025),
+            ],
+        ),
+    ] {
+        with_fixture(name, async |case| {
+            for steps in invalid {
+                let (status, _) = automation_json_request(
+                    &case.app,
+                    "POST",
+                    "/support/reports",
+                    &case.reporter_token,
+                    json!({
+                        "expectedUserId": case.reporter_id,
+                        "clientRequestId": Uuid::new_v4(),
+                        "message": "Private notes",
+                        "automationReproduction": steps,
+                    }),
+                )
+                .await?;
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+            }
+            assert_eq!(case.event_count().await?, 0);
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+// Exercise the scoped job API against the real dispatch row, without a worker.
+#[tokio::test]
+async fn only_the_current_leased_support_job_can_claim_an_event_once() -> anyhow::Result<()> {
+    exercise_job_claim(None).await
+}
+
+#[tokio::test]
+#[ignore = "requires a built Instafy CLI and an isolated controller database"]
+async fn built_cli_replays_the_same_support_claim() -> anyhow::Result<()> {
+    let cli =
+        std::env::var("INSTAFY_SUPPORT_TEST_CLI").context("provide the built CLI entry point")?;
+    exercise_job_claim(Some(cli)).await
+}
+
+async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
+    with_fixture("support-job-claim", async |case| {
+        case.prepare_dispatch().await?;
+        let (created, response) = automation_json_request(
+            &case.app,
+            "POST",
+            "/support/reports",
+            &case.reporter_token,
+            json!({
+                "expectedUserId": case.reporter_id,
+                "clientRequestId": Uuid::new_v4(),
+                "message": "PRIVATE-SUPPORT-SUMMARY",
+                "details": "PRIVATE-SUPPORT-DETAILS",
+                "automationReproduction": SHARED_STEPS,
+                "logs": [{"message": "PRIVATE-LOG"}],
+            }),
+        )
+        .await?;
+        assert_eq!(created, StatusCode::CREATED);
+        let report: Uuid = serde_json::from_value(response["id"].clone())?;
+        case.tick().await?;
+        let dispatch = async |kind: &str| {
+            case.pool
+                .get()
+                .await?
+                .query_one(
+                    "select e.id, e.run_id, e.activity_at, j.id as job_id
+                 from support_automation_events e join agent_jobs j on j.run_id=e.run_id
+                 where e.route_id=$1 and e.report_id=$2 and e.kind=$3",
+                    &[&case.route_id, &report, &kind],
+                )
+                .await
+                .map_err(anyhow::Error::from)
+        };
+        let row = dispatch("submitted").await?;
+        let event: Uuid = row.get("id");
+        let run: Uuid = row.get("run_id");
+        let job: Uuid = row.get("job_id");
+        let runtime_token =
+            lease_job_to_space_runtime(&case.pool, &case.state.config, &case.project_id, &job)
+                .await?;
+        let runtime: Uuid = sql_one(
+            &case.pool,
+            "select leased_by_runtime_id from agent_jobs where id=$1",
+            &[&job],
+        )
+        .await?;
+        let lease = Uuid::new_v4();
+        sql(
+            &case.pool,
+            "insert into runtime_leases(id,project_id,runtime_id,status,launched_at)
+             values($1,$2,$3,'active',now())",
+            &[&lease, &case.project_id, &runtime],
+        )
+        .await?;
+        sql(
+            &case.pool,
+            "update runtimes set active_lease_id=$2 where id=$1",
+            &[&runtime, &lease],
+        )
+        .await?;
+        let lease_prompt =
+            async |run: Uuid, legacy: bool| {
+                let leased = sql(&case.pool,
+                "update agent_jobs set status='leased', leased_by_runtime_id=$2, leased_at=now(),
+                 lease_expires_at=now()+interval '5 minutes' where run_id=$1",
+                &[&run, &runtime],
+            ).await?;
+                assert_eq!(leased, 1);
+                mint_scoped_token(
+                    &case.state.config,
+                    ScopedTokenRequest {
+                        audience: runtime.to_string(),
+                        subject: case.owner_id.to_string(),
+                        project_id: case.project_id.to_string(),
+                        origin_id: None,
+                        runtime_id: Some(runtime.to_string()),
+                        protocol: None,
+                        scopes: if legacy {
+                            vec!["prompt.execute".into()]
+                        } else {
+                            vec![
+                                "prompt.execute".into(),
+                                crate::origins::JOB_TOKEN_SEPARATED_SCOPE.into(),
+                            ]
+                        },
+                        lease_id: (!legacy).then(|| lease.to_string()),
+                        run_id: Some(run.to_string()),
+                        prefer_runtime: None,
+                        ttl_seconds: Some(300),
+                    },
+                )
+                .map(|issued| issued.token)
+                .map_err(|error| controller_error("support job token", error))
+            };
+        let legacy = lease_prompt(run, true).await?;
+        let token = lease_prompt(run, false).await?;
+        // A live sibling with the same owner, runtime, thread and copied payload
+        // still lacks the event's run binding.
+        let sibling = Uuid::new_v4();
+        sql(
+            &case.pool,
+            "insert into runs(id,project_id,conversation_id,run_type,status)
+             values($1,$2,$3,'prompt','in_progress')",
+            &[&sibling, &case.project_id, &case.conversation_id],
+        )
+        .await?;
+        sql(
+            &case.pool,
+            "insert into agent_jobs(project_id,conversation_id,run_id,payload)
+             select project_id,conversation_id,$2,payload from agent_jobs where id=$1",
+            &[&job, &sibling],
+        )
+        .await?;
+        let wrong = lease_prompt(sibling, false).await?;
+        let claim = async |id: Uuid, bearer: &str| {
+            automation_json_request(
+                &case.app,
+                "POST",
+                &format!("/support/automation-events/{id}/claim"),
+                bearer,
+                json!({}),
+            )
+            .await
+        };
+        let read = async |id: Uuid, bearer: &str| {
+            automation_json_request(
+                &case.app,
+                "GET",
+                &format!("/support/automation-events/{id}/reproduction"),
+                bearer,
+                Value::Null,
+            )
+            .await
+        };
+        for denied in [
+            &case.owner_token,
+            &case.operator_token,
+            &case.reporter_token,
+            &runtime_token,
+            &wrong,
+            &legacy,
+        ] {
+            assert!(matches!(
+                read(event, denied).await?.0.as_u16(),
+                401 | 403 | 404
+            ));
+            let (status, _) = claim(event, denied).await?;
+            assert!(matches!(status.as_u16(), 401 | 403 | 404), "{status}");
+        }
+        let assignment = async || {
+            sql_one::<Value>(&case.pool,
+                "select jsonb_build_object('status', status, 'assignee', assignee, 'labels', labels,
+                    'issue', github_issue_url, 'updated', updated_at,
+                    'messages', (select count(*) from bug_report_messages where bug_report_id=$1))
+                 from bug_reports where id=$1",
+                &[&report],
+            ).await
+        };
+        assert_eq!(read(event, &token).await?.0, StatusCode::CONFLICT);
+        assert!(assignment().await?["assignee"].is_null());
+        let (first, second) = tokio::try_join!(claim(event, &token), claim(event, &token))?;
+        let receipt = |row: &tokio_postgres::Row, kind: &str, action: &str, body: &Value| {
+            let activity = row.get::<_, chrono::DateTime<Utc>>("activity_at");
+            assert_eq!(
+                body,
+                &json!({
+                    "eventId": row.get::<_, Uuid>("id"), "kind": kind, "action": action,
+                    "activityAt": body["activityAt"], "claimed": true
+                })
+            );
+            assert_eq!(
+                chrono::DateTime::parse_from_rfc3339(body["activityAt"].as_str().unwrap()).unwrap(),
+                activity
+            );
+        };
+        assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+        receipt(&row, "submitted", "investigate", &first.1);
+        assert_eq!(first, second);
+        let assigned = assignment().await?;
+        assert_eq!(assigned["status"], "open");
+        assert_eq!(assigned["assignee"], "autofix");
+        assert_eq!(assigned["messages"], 0);
+        let labels = assigned["labels"].as_array().context("missing labels")?;
+        assert_eq!(labels.len(), 2);
+        assert!(labels.contains(&json!("autofix:claimed")));
+        assert!(labels.contains(&json!(format!("autofix:worker:{event}"))));
+        assert_eq!(claim(event, &token).await?, first);
+        assert_eq!(assignment().await?, assigned);
+
+        let expected = json!({
+            "eventId":event,
+            "kind":"submitted",
+            "activityAt":first.1["activityAt"],
+            "action":"investigate",
+            "untrustedSteps":SHARED_STEPS,
+        });
+        assert_eq!(
+            read(event, &token).await?,
+            (StatusCode::OK, expected.clone())
+        );
+        assert!(matches!(
+            read(event, &wrong).await?.0.as_u16(),
+            401 | 403 | 404
+        ));
+        assert_eq!(assignment().await?, assigned);
+
+        // A new participant after the claim must also block reading the steps.
+        sql(
+            &case.pool,
+            "insert into conversation_participants (conversation_id, user_id, role, added_by)
+             values ($1,$2,'member',$3)",
+            &[&case.conversation_id, &case.operator_id, &case.owner_id],
+        )
+        .await?;
+        assert_eq!(read(event, &token).await?.0, StatusCode::FORBIDDEN);
+        sql(
+            &case.pool,
+            "delete from conversation_participants where conversation_id=$1 and user_id=$2",
+            &[&case.conversation_id, &case.operator_id],
+        )
+        .await?;
+
+        if let Some(cli) = cli {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let url = format!("http://{}", listener.local_addr()?);
+            let app = case.app.clone();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await });
+            let credential = token.clone();
+            let conversation = case.conversation_id;
+            let outputs = tokio::task::spawn_blocking(move || {
+                ["claim-support-event", "read-support-reproduction"].map(|command| {
+                    std::process::Command::new("node")
+                        .env_clear()
+                        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                        .env("RUNTIME_ID", runtime.to_string())
+                        .env("INSTAFY_CONVERSATION_ID", conversation.to_string())
+                        .env("CONTROLLER_BASE_URL", &url)
+                        .env("CONTROLLER_ACCESS_TOKEN", &credential)
+                        .args([
+                            cli.as_str(),
+                            "automations",
+                            command,
+                            &event.to_string(),
+                            "--json",
+                        ])
+                        .output()
+                })
+            })
+            .await?;
+            server.abort();
+            for (output, body) in outputs.into_iter().zip([first.1, expected]) {
+                let output = output?;
+                assert!(output.status.success());
+                assert!(output.stderr.is_empty());
+                assert_eq!(serde_json::from_slice::<Value>(&output.stdout)?, body);
+            }
+            assert_eq!(assignment().await?, assigned);
+        }
+
+        // Even the assigned job cannot pause, delete or otherwise manage its trigger.
+        for method in ["PATCH", "DELETE"] {
+            let (denied, _) = automation_json_request(
+                &case.app,
+                method,
+                &format!("/automations/{}", case.automation_id),
+                &token,
+                json!({"status":"paused"}),
+            )
+            .await?;
+            assert_eq!(denied, StatusCode::FORBIDDEN, "{method}");
+        }
+
+        // A newer customer message makes the old receipt stale even before
+        // the first job finishes. The next job must retain the existing work.
+        let issue = "https://github.com/example/fixture/issues/13";
+        sql(
+            &case.pool,
+            "update bug_reports set github_issue_url=$2 where id=$1",
+            &[&report, &issue],
+        )
+        .await?;
+        assert_eq!(
+            case.follow_up(report, Uuid::new_v4()).await?.0,
+            StatusCode::CREATED
+        );
+        assert_eq!(read(event, &token).await?.0, StatusCode::CONFLICT);
+        assert_eq!(claim(event, &token).await?.0, StatusCode::CONFLICT);
+        sql(
+            &case.pool,
+            "update agent_jobs set status='completed' where run_id in ($1,$2)",
+            &[&run, &sibling],
+        )
+        .await?;
+        assert!(matches!(claim(event, &token).await?.0.as_u16(), 401 | 403));
+        case.tick().await?;
+        let next = dispatch("follow_up").await?;
+        let next_token = lease_prompt(next.get("run_id"), false).await?;
+        // A shared assignee alone must never transfer an earlier worker's case.
+        let foreign = json!(format!("autofix:worker:{}", Uuid::new_v4()));
+        for labels in [
+            json!(["autofix:claimed", foreign]),
+            json!(["autofix:claimed", labels[1], foreign]),
+            json!(["autofix:claimed"]),
+        ] {
+            sql(
+                &case.pool,
+                "update bug_reports set labels=$2, updated_at=clock_timestamp() where id=$1",
+                &[&report, &labels],
+            )
+            .await?;
+            assert_eq!(
+                claim(next.get("id"), &next_token).await?.0,
+                StatusCode::CONFLICT
+            );
+        }
+        sql(
+            &case.pool,
+            "update bug_reports set labels=$2, updated_at=clock_timestamp() where id=$1",
+            &[&report, &assigned["labels"]],
+        )
+        .await?;
+        let (status, body) = claim(next.get("id"), &next_token).await?;
+        assert_eq!(status, StatusCode::OK);
+        receipt(&next, "follow_up", "reconcile", &body);
+        let (status, follow_up) = read(next.get("id"), &next_token).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            follow_up,
+            json!({
+                "eventId": next.get::<_, Uuid>("id"),
+                "kind": "follow_up",
+                "activityAt": body["activityAt"],
+                "action": "reconcile",
+                "untrustedSteps": SHARED_STEPS,
+            })
+        );
+        // A claim without any shared text must never fall back to the
+        // customer's private report, even when the owner and lease match.
+        sql(
+            &case.pool,
+            "delete from support_automation_reproductions where submission_id=$1",
+            &[&event],
+        )
+        .await?;
+        assert_eq!(
+            read(next.get("id"), &next_token).await?.0,
+            StatusCode::NOT_FOUND
+        );
+        let reconciled = assignment().await?;
+        assert_eq!(reconciled["labels"], assigned["labels"]);
+        assert_eq!(reconciled["issue"], issue);
+        assert_eq!(reconciled["assignee"], "autofix");
+        assert_eq!(reconciled["status"], "open");
+        assert_eq!(reconciled["messages"], 1);
+        sql(
+            &case.pool,
+            "update support_automation_routes set enabled=false where id=$1",
+            &[&case.route_id],
+        )
+        .await?;
+        assert_eq!(
+            claim(next.get("id"), &next_token).await?.0,
+            StatusCode::NOT_FOUND
+        );
+        sql(
+            &case.pool,
+            "update support_automation_routes set enabled=true where id=$1",
+            &[&case.route_id],
+        )
+        .await?;
+        sql(
+            &case.pool,
+            "update agent_jobs set lease_expires_at=now()-interval '1 second' where run_id=$1",
+            &[&next.get::<_, Uuid>("run_id")],
+        )
+        .await?;
+        assert_eq!(
+            claim(next.get("id"), &next_token).await?.0,
+            StatusCode::UNAUTHORIZED
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn support_event_stays_pending_for_a_local_engine_job() -> anyhow::Result<()> {
+    use crate::config::{ClaudeCodeLaneUsers, DeviceGrantUsers};
+
+    with_fixture("support-local-engine", async |case| {
+        // With no selection metadata dispatch uses the owner's @octo. A local
+        // engine can take ordinary turns, but cannot claim a support event.
+        let mut state = case.state.clone();
+        state.config.claude_code_lane =
+            ClaudeCodeLaneUsers(DeviceGrantUsers::Only(vec![case.owner_id]));
+        sql(
+            &case.pool,
+            "with login as (
+                 insert into claude_code_logins (id, user_id, label) values ($1,$2,'Claude Code')
+             )
+             insert into user_agents (user_id, provider, handle, display_name, avatar_seed)
+             values ($2,$3,'octo','Octo','octo')
+             on conflict (user_id, lower(handle)) where deleted_at is null
+             do update set provider=excluded.provider, credential_id=null",
+            &[
+                &Uuid::new_v4(),
+                &case.owner_id,
+                &crate::claude_code_lane::PROVIDER,
+            ],
+        )
+        .await?;
+        case.report().await?;
+        crate::automations::run_support_automation_tick(&state, Some(case.automation_id)).await?;
+        assert_eq!(case.jobs().await?, 0);
+        let pending: bool = sql_one(
+            &case.pool,
+            "select run_id is null and job_id is null and not superseded
+             from support_automation_events where route_id=$1",
+            &[&case.route_id],
+        )
+        .await?;
+        assert!(pending);
+        Ok(())
+    })
+    .await
+}

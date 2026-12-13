@@ -6,8 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BuildLogEntry } from "../../../../types";
 
 const mocks = vi.hoisted(() => ({
+  automationAvailable: vi.fn(),
   collectReleaseMetadata: vi.fn(),
   createRequestId: vi.fn(),
+  getReport: vi.fn(),
+  openReport: vi.fn(),
   showStatus: vi.fn(),
   submitReport: vi.fn(),
 }));
@@ -15,8 +18,12 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../../../sdk/instafy", () => ({
   controllerClient: {
     bugReports: {
+      automationAvailable: mocks.automationAvailable,
       submit: mocks.submitReport,
       createRequestId: mocks.createRequestId,
+      get: mocks.getReport,
+      listPage: () => new Promise(() => {}),
+      listMessagePage: async () => ({ messages: [], hasMore: false, nextCursor: null }),
     },
   },
 }));
@@ -25,11 +32,17 @@ vi.mock("../../../../status/useStatus", () => ({
   useStatus: () => ({ showStatus: mocks.showStatus }),
 }));
 
+vi.mock("../../../../debug/useAppLogs", () => ({
+  useAppLogs: () => ({ logs: [] }),
+}));
+
 vi.mock("../../../../updates/releaseMetadata", () => ({
   collectAppReleaseMetadata: mocks.collectReleaseMetadata,
 }));
 
 import { BugReportDialog } from "../BugReportDialog";
+import { dispatchOpenBugReport } from "../bugReportEvents";
+import { useStudioBugReportController } from "../useStudioBugReportController";
 
 describe("BugReportDialog diagnostic consent", () => {
   let container: HTMLDivElement;
@@ -41,9 +54,12 @@ describe("BugReportDialog diagnostic consent", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
+    mocks.automationAvailable.mockReset().mockResolvedValue(false);
     mocks.collectReleaseMetadata.mockReset();
     mocks.collectReleaseMetadata.mockResolvedValue({ version: "1.2.3" });
     mocks.showStatus.mockReset();
+    mocks.getReport.mockReset();
+    mocks.openReport.mockReset();
     mocks.createRequestId.mockReset();
     mocks.createRequestId
       .mockReturnValueOnce("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
@@ -70,6 +86,7 @@ describe("BugReportDialog diagnostic consent", () => {
       currentUserId: string;
       isUserSessionCurrent: (expectedUserId: string) => boolean;
       strictMode?: boolean;
+      projectId?: string;
     } = {
       currentUserId: "user-a",
       isUserSessionCurrent: () => true,
@@ -80,10 +97,11 @@ describe("BugReportDialog diagnostic consent", () => {
         <BugReportDialog
           isOpen
           onOpenChange={vi.fn()}
+          onOpenReport={mocks.openReport}
           currentUserId={session.currentUserId}
           isUserSessionCurrent={session.isUserSessionCurrent}
           initialDetails="Publishing stays stuck."
-          activeProjectId="project-1"
+          activeProjectId={session.projectId ?? "project-1"}
           activeConversationId="conversation-1"
           activeConversationLocalId="local-conversation-1"
           activeRuntimeId="runtime-1"
@@ -104,10 +122,8 @@ describe("BugReportDialog diagnostic consent", () => {
     });
   }
 
-  async function setDescription(value: string) {
-    const textarea = document.querySelector<HTMLTextAreaElement>(
-      '[data-testid="bug-report-description"]',
-    );
+  async function setReportText(value: string, field = "bug-report-description") {
+    const textarea = document.querySelector<HTMLTextAreaElement>(`[data-testid="${field}"]`);
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
     await act(async () => {
       if (textarea) {
@@ -116,6 +132,102 @@ describe("BugReportDialog diagnostic consent", () => {
       }
     });
   }
+
+  const stepsField = "bug-report-automation-reproduction";
+  const getSteps = () => document.querySelector<HTMLTextAreaElement>(`[data-testid="${stepsField}"]`);
+
+  it("keeps the existing form when an automation is unavailable", async () => {
+    await renderDialog();
+    expect(mocks.automationAvailable).toHaveBeenCalledWith("user-a", "project-1", expect.any(AbortSignal));
+    expect(getSteps()).toBeNull();
+    await submit();
+    expect(mocks.submitReport.mock.calls[0][0]).not.toHaveProperty("automationReproduction");
+  });
+
+  it("never copies the seeded report or opted-in diagnostics into automation steps", async () => {
+    mocks.automationAvailable.mockResolvedValue(true);
+    await renderDialog();
+    expect(getSteps()?.value).toBe("");
+    expect(getSteps()?.labels?.[0]?.textContent).toMatch(/optional/i);
+    await act(async () => document.querySelector<HTMLInputElement>(
+      '[data-testid="bug-report-include-diagnostics"]',
+    )?.click());
+    await setReportText("Support-only details");
+    expect(getSteps()?.value).toBe("");
+    await setReportText("   ", stepsField);
+    await submit();
+    expect(mocks.submitReport.mock.calls[0][0]).not.toHaveProperty("automationReproduction");
+  });
+
+  it("reuses the exact trimmed steps for a retry and changes request ID on editing them", async () => {
+    mocks.automationAvailable.mockResolvedValue(true);
+    mocks.submitReport.mockRejectedValue(new Error("uncertain"));
+    await renderDialog();
+    await setReportText("  Open preview.\n\tSave.  ", stepsField);
+    await submit();
+    await submit();
+    await setReportText("New steps", stepsField);
+    await submit();
+    const [first, retry, edit] = mocks.submitReport.mock.calls.map(([payload]) => payload);
+    expect(first).toMatchObject({
+      message: "Publishing stays stuck.", details: "Publishing stays stuck.",
+      automationReproduction: "Open preview.\n\tSave.", logs: [], metadata: {},
+    });
+    expect(mocks.submitReport.mock.calls[0][1]).toBe(mocks.automationAvailable.mock.calls[0][2]);
+    expect(retry).toEqual(first);
+    expect(edit.automationReproduction).toBe("New steps");
+    expect(edit.clientRequestId).not.toBe(first.clientRequestId);
+  });
+
+  it("blocks control characters and counts UTF-8 bytes before sharing", async () => {
+    mocks.automationAvailable.mockResolvedValue(true);
+    await renderDialog();
+    for (const invalid of ["one\u0007two", "one\u202etwo", "🙂".repeat(513)]) {
+      await setReportText(invalid, stepsField);
+      expect(getSteps()?.getAttribute("aria-invalid")).toBe("true");
+      await submit();
+      expect(mocks.submitReport).not.toHaveBeenCalled();
+    }
+    await setReportText("🙂".repeat(512), stepsField);
+    await submit();
+    expect(mocks.submitReport.mock.calls[0][0].automationReproduction).toBe("🙂".repeat(512));
+  });
+
+  it("discards late enrollment checks and clears drafts on changing space or account", async () => {
+    let finish!: (available: boolean) => void;
+    mocks.automationAvailable.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
+    await renderDialog();
+    expect(getSteps()).toBeNull();
+    const session = { currentUserId: "user-a", isUserSessionCurrent: () => true };
+    await renderDialog([], { ...session, projectId: "project-2" });
+    await act(async () => finish(true));
+    expect(getSteps()).toBeNull();
+    mocks.automationAvailable.mockResolvedValue(true);
+    await renderDialog();
+    await setReportText("First space", stepsField);
+    await renderDialog([], { ...session, projectId: "project-2" });
+    expect(getSteps()?.value).toBe("");
+    await setReportText("Second space", stepsField);
+    await renderDialog([], { ...session, currentUserId: "user-b", projectId: "project-2" });
+    expect(getSteps()?.value).toBe("");
+    await submit();
+    expect(mocks.submitReport.mock.calls[0][0]).not.toHaveProperty("automationReproduction");
+  });
+
+  it("stops an opted-in upload if the source space changes during diagnostic capture", async () => {
+    let finish!: (metadata: null) => void;
+    mocks.automationAvailable.mockResolvedValue(true);
+    mocks.collectReleaseMetadata.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    await renderDialog();
+    await setReportText("First space", stepsField);
+    await act(async () => document.querySelector<HTMLInputElement>(
+      '[data-testid="bug-report-include-diagnostics"]',
+    )?.click());
+    await submit();
+    await renderDialog([], { currentUserId: "user-a", projectId: "project-2", isUserSessionCurrent: () => true });
+    await act(async () => finish(null));
+    expect(mocks.submitReport).not.toHaveBeenCalled();
+  });
 
   it("keeps logs and diagnostic metadata off by default", async () => {
     await renderDialog();
@@ -192,7 +304,7 @@ describe("BugReportDialog diagnostic consent", () => {
     );
     expect(mocks.createRequestId).toHaveBeenCalledTimes(1);
 
-    await setDescription("Publishing now fails with a different error.");
+    await setReportText("Publishing now fails with a different error.");
     await submit();
 
     expect(mocks.submitReport.mock.calls[2]?.[0]).toMatchObject({
@@ -238,6 +350,62 @@ describe("BugReportDialog diagnostic consent", () => {
     expect(mocks.createRequestId).toHaveBeenCalledTimes(1);
   });
 
+  it("opens the submitted report directly while the Support list is still loading", async () => {
+    function StudioReports() {
+      return useStudioBugReportController({
+        currentUserId: "user-a",
+        activeProjectId: null,
+        activeConversationId: null,
+        activeConversationLocalId: null,
+        activeRuntimeId: null,
+        controllerProjectMissing: false,
+      }).dialogs;
+    }
+    const id = "11111111-1111-4111-8111-111111111111";
+    mocks.getReport.mockResolvedValue({
+      id, message: "Publishing is stuck", status: "open", screenshots: [],
+    });
+    await act(async () => root.render(<StudioReports />));
+    await act(async () => dispatchOpenBugReport({ message: "Publishing is stuck" }));
+    await submit();
+    expect(mocks.getReport).not.toHaveBeenCalled();
+    const action = mocks.showStatus.mock.lastCall?.[3];
+    expect(action).toMatchObject({ actionLabel: "View report", actionOnPress: true });
+    await act(async () => action.onAction());
+    expect(mocks.getReport).toHaveBeenCalledWith(id);
+    expect(document.body.textContent).toContain("Loading support reports");
+    expect(document.querySelector('[data-testid="support-message-timeline"]')?.textContent)
+      .toContain("Publishing is stuck");
+  });
+
+  it("ignores a queued View report action after an account switch", async () => {
+    let activeUserId = "user-a";
+    await renderDialog(undefined, {
+      currentUserId: activeUserId,
+      isUserSessionCurrent: (expectedUserId) => activeUserId === expectedUserId,
+    });
+    await submit();
+    const action = mocks.showStatus.mock.lastCall?.[3];
+    activeUserId = "user-b";
+    action.onAction();
+    expect(mocks.openReport).not.toHaveBeenCalled();
+  });
+
+  it.each([null, { id: "invalid" }])(
+    "offers no action for an unconfirmed response (%j) and retries with the same request id",
+    async (response) => {
+      mocks.submitReport.mockResolvedValueOnce(response);
+      await renderDialog();
+      await submit();
+      expect(mocks.showStatus.mock.lastCall?.[1]).toBe("error");
+      expect(mocks.showStatus.mock.lastCall?.[3]?.onAction).toBeUndefined();
+      await submit();
+      expect(mocks.createRequestId).toHaveBeenCalledTimes(1);
+      mocks.showStatus.mock.lastCall?.[3].onAction();
+      expect(mocks.openReport).toHaveBeenCalledWith("11111111-1111-4111-8111-111111111111");
+    },
+  );
+
   it("does not submit an old account draft after the signed-in identity changes", async () => {
     let activeUserId = "user-a";
     let resolveReleaseMetadata: ((value: { version: string }) => void) | undefined;
@@ -270,11 +438,7 @@ describe("BugReportDialog diagnostic consent", () => {
     });
 
     expect(mocks.submitReport).not.toHaveBeenCalled();
-    expect(mocks.showStatus).not.toHaveBeenCalledWith(
-      expect.stringContaining("Issue report sent"),
-      expect.anything(),
-      expect.anything(),
-    );
+    expect(mocks.showStatus).not.toHaveBeenCalled();
   });
 
   it("submits and completes normally inside the app's StrictMode boundary", async () => {
@@ -293,9 +457,10 @@ describe("BugReportDialog diagnostic consent", () => {
     expect(mocks.submitReport).toHaveBeenCalledTimes(1);
     expect(mocks.submitReport.mock.calls[0]?.[0]).toMatchObject({ expectedUserId: "user-a" });
     expect(mocks.showStatus).toHaveBeenCalledWith(
-      expect.stringContaining("Issue report sent"),
+      "Issue report sent. Find it in Support.",
       "success",
-      4000,
+      10_000,
+      expect.objectContaining({ actionLabel: "View report", onAction: expect.any(Function) }),
     );
   });
 });

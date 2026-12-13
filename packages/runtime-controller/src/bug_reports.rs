@@ -83,6 +83,7 @@ pub(crate) struct SystemBugReportInput {
 #[serde(rename_all = "camelCase")]
 struct CreateBugReportRequest {
     message: String,
+    automation_reproduction: Option<String>,
     details: Option<String>,
     client_request_id: Option<String>,
     expected_user_id: Option<String>,
@@ -455,6 +456,18 @@ struct MarkBugReportMessagesReviewedResponse {
 pub(crate) fn router() -> Router<AppState> {
     let support = Router::new()
         .route(
+            "/support/automation-availability",
+            get(support_automation_availability),
+        )
+        .route(
+            "/support/automation-events/:event_id/reproduction",
+            get(crate::automations::support::read_reproduction),
+        )
+        .route(
+            "/support/automation-events/:event_id/claim",
+            post(crate::automations::support::claim_event),
+        )
+        .route(
             "/support/reports",
             post(post_support_report).get(list_support_reports),
         )
@@ -508,6 +521,42 @@ async fn add_bug_report_no_store_header(
         axum::http::HeaderValue::from_static("no-store"),
     );
     response
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SupportAutomationQuery {
+    expected_user_id: Uuid,
+    project_id: Option<Uuid>,
+}
+
+async fn support_automation_availability(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<SupportAutomationQuery>,
+) -> Result<Json<JsonValue>, (StatusCode, Json<ApiError>)> {
+    let context = authenticate_request(&state.config, &headers).await?;
+    let reporter = require_user_session(&context)?;
+    if reporter != query.expected_user_id {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(ApiError::new("support session changed")),
+        ));
+    }
+    let connection = state
+        .pool
+        .get()
+        .await
+        .map_err(|_| internal_error("support storage unavailable"))?;
+    let available = connection
+        .query_opt(
+            crate::automations::support::REPRODUCTION_ROUTE,
+            &[&reporter, &query.project_id],
+        )
+        .await
+        .map_err(|_| internal_error("support storage unavailable"))?
+        .is_some();
+    Ok(Json(json!({"available": available})))
 }
 
 async fn post_support_report(
@@ -1441,6 +1490,18 @@ async fn create_customer_visible_bug_report_message(
                 .map_err(|error| {
                     internal_error(format!("failed to update support report activity: {error}"))
                 })?;
+            crate::automations::support::enqueue(
+                &transaction,
+                bug_report_id,
+                message_id,
+                if status == "resolved" {
+                    "reopened"
+                } else {
+                    "follow_up"
+                },
+                message_created_at,
+            )
+            .await?;
         }
         CustomerVisibleMessageAuthor::Support(_) => {
             transaction
@@ -1737,6 +1798,27 @@ async fn post_bug_report_with_context(
     let runtime_id = parse_uuid_optional(body.runtime_id.as_deref(), "runtimeId")?;
     let run_id = parse_uuid_optional(body.run_id.as_deref(), "runId")?;
     let conversation_id = parse_uuid_optional(body.conversation_id.as_deref(), "conversationId")?;
+    let reproduction = body.automation_reproduction.as_deref();
+    if let Some(steps) = reproduction {
+        if !customer_submission
+            || client_request_id.is_none()
+            || parse_uuid_optional(body.expected_user_id.as_deref(), "expectedUserId")?.is_none()
+        {
+            return Err(bad_request(
+                "sharing steps requires a customer session and a request ID",
+            ));
+        }
+        if steps.len() > 2048
+            || steps.trim().is_empty()
+            || steps.contains(['\r', '@'])
+            || steps.chars().any(is_disallowed_support_message_character)
+            || redact_diagnostic_string_at_depth(steps, 0) != steps
+        {
+            return Err(bad_request(
+                "use short, plain reproduction steps without contact details or credentials",
+            ));
+        }
+    }
     let metadata = redact_bug_report_diagnostics(body.metadata.unwrap_or_else(|| json!({})));
     let logs = redact_bug_report_diagnostics(normalize_logs(
         body.logs.unwrap_or_else(|| JsonValue::Array(Vec::new())),
@@ -1752,6 +1834,7 @@ async fn post_bug_report_with_context(
     let client_request_fingerprint = if customer_submission && client_request_id.is_some() {
         Some(customer_bug_report_request_fingerprint(
             &message,
+            reproduction,
             details.as_deref(),
             project_id,
             runtime_id,
@@ -1973,6 +2056,27 @@ async fn post_bug_report_with_context(
             .map_err(|error| {
                 internal_error(format!("failed to insert bug report attachment: {error}"))
             })?;
+    }
+
+    if customer_submission {
+        crate::automations::support::enqueue(
+            &transaction,
+            report_id,
+            report_id,
+            "submitted",
+            created_at,
+        )
+        .await?;
+        if let Some(steps) = reproduction {
+            crate::automations::support::share_reproduction(
+                &transaction,
+                report_id,
+                require_user_session(&context)?,
+                project_id,
+                steps,
+            )
+            .await?;
+        }
     }
 
     transaction.commit().await.map_err(|error| {
@@ -3223,6 +3327,7 @@ struct DecodedScreenshot {
 #[allow(clippy::too_many_arguments)]
 fn customer_bug_report_request_fingerprint(
     message: &str,
+    reproduction: Option<&str>,
     details: Option<&str>,
     project_id: Option<Uuid>,
     runtime_id: Option<Uuid>,
@@ -3243,7 +3348,7 @@ fn customer_bug_report_request_fingerprint(
             })
         })
         .collect::<Vec<_>>();
-    let canonical = json!({
+    let mut canonical = json!({
         "version": 1,
         "message": message,
         "details": details,
@@ -3255,6 +3360,10 @@ fn customer_bug_report_request_fingerprint(
         "logs": logs,
         "screenshots": attachments,
     });
+    // Preserve the v1 fingerprint for retries from older clients.
+    if let Some(steps) = reproduction {
+        canonical["automationReproduction"] = json!(steps);
+    }
     let encoded =
         serde_json::to_vec(&canonicalize_json_for_fingerprint(&canonical)).map_err(|error| {
             internal_error(format!("failed to fingerprint support report: {error}"))
@@ -4763,6 +4872,7 @@ mod tests {
             details: None,
             client_request_id: None,
             expected_user_id: None,
+            automation_reproduction: None,
             project_id: None,
             runtime_id: None,
             run_id: None,
@@ -4785,6 +4895,7 @@ mod tests {
                 details: details.map(str::to_string),
                 client_request_id: None,
                 expected_user_id: None,
+                automation_reproduction: None,
                 project_id: None,
                 runtime_id: None,
                 run_id: None,
@@ -4803,6 +4914,7 @@ mod tests {
             details: Some("details\r\nwith another line".to_string()),
             client_request_id: None,
             expected_user_id: None,
+            automation_reproduction: None,
             project_id: None,
             runtime_id: None,
             run_id: None,

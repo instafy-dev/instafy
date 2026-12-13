@@ -31,6 +31,23 @@ describe("useChatInvitePromptHandlers", () => {
     return null;
   }
 
+  it("keeps the original artifact reference when confirming a teammate invitation", async () => {
+    const performSubmit = vi.fn().mockResolvedValue(true);
+    const artifactContext = { kind: "model", path: "cube.glb" };
+    await act(async () => root.render(
+      <Harness addConversationParticipant={vi.fn().mockResolvedValue([])} performSubmit={performSubmit} showStatus={vi.fn()} />,
+    ));
+    await act(async () => {
+      handlers!.openInvitePrompt({
+        conversationId: "local-1", controllerId: "conversation-1", editorState: null, message: "Show this to @sam",
+        missingUsers: [{ userId: "user-2", handle: "sam", displayName: "Sam" }], imageFiles: [], browserPageTarget: null,
+        browserLaunchMode: null, expectedLaneIdle: false, artifactContext,
+      });
+    });
+    await act(async () => { await handlers!.handleInvitePromptInviteAndSend(); });
+    expect(performSubmit).toHaveBeenCalledWith(expect.objectContaining({ metadata: { artifactContext } }));
+  });
+
   it("sends a message aimed at a browser page in the person's own words", async () => {
     const performSubmit = vi.fn().mockResolvedValue(true);
     await act(async () => {

@@ -684,10 +684,35 @@ describe("useChatSubmitFlow group participation ordering", () => {
     }
   });
 
-  it("keeps an editable retry separate from a read-only draft with the same wording", async () => {
+  it.each(["request", "review"] as const)("uses the selected file only for a normal editable draft (%s)", async mode => {
+    const artifact = { kind: "file", path: "plan.txt", startLine: 3, endLine: 5 } as const;
+    const reviewDraft = { mode, sourceMessageId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      targetAgentId: "22222222-bbbb-4ccc-8ddd-eeeeeeeeeeee" };
+    const options = createOptions({
+      inputValue: "@sky Check these lines.", reviewDraft, composerArtifact: artifact,
+      credentialsReady: true, runtimeReady: true, isAssistantTyping: false, outOfCredits: false,
+      resolvePromptAgentTargets: () => ({ ...OCTO_SELECTION, explicitMentionedHandles: ["sky"],
+        mentionedHandles: ["sky"], targetHandles: ["sky"] }),
+      resolveGroupParticipationBeforeSubmit: vi.fn(async ({ metadata }) => ({ mode: "dispatch" as const, metadata })),
+    });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    await act(async () => { expect(await resultRef.current!.submitMessage()).toBe(true); });
+    const { metadata } = vi.mocked(options.performSubmit).mock.calls[0][0];
+    if (mode === "request") {
+      expect(metadata).toMatchObject({ artifactContext: artifact, reviewOfMessageId: reviewDraft.sourceMessageId });
+      expect(metadata).not.toHaveProperty("agentReview");
+    } else {
+      expect(metadata).toMatchObject({ agentReview: reviewDraft, writeScope: { mode: "read_only" } });
+      expect(metadata).not.toHaveProperty("artifactContext");
+    }
+  });
+
+  it("keeps an editable retry separate from a read-only draft and a newly opened browser", async () => {
     const source = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     const options = createOptions({
       inputValue: "@sky Review the patch.", reviewDraft: { mode: "review", sourceMessageId: source },
+      sharedBrowserActive: true, pendingBrowserLaunchMode: "new_page",
       credentialsReady: true, runtimeReady: true, isAssistantTyping: false, outOfCredits: false,
       resolvePromptAgentTargets: () => ({ ...OCTO_SELECTION, explicitMentionedHandles: ["sky"],
         mentionedHandles: ["sky"], targetHandles: ["sky"] }),
@@ -698,7 +723,9 @@ describe("useChatSubmitFlow group participation ordering", () => {
     const retry = { message: options.inputValue, editorState: null, metadata: { reviewOfMessageId: source } };
     await act(async () => { expect(await resultRef.current!.submitMessage(retry)).toBe(true); });
     const submitted = vi.mocked(options.performSubmit).mock.calls[0][0];
-    expect(submitted).toMatchObject({ preserveComposer: true, metadata: retry.metadata });
+    expect(submitted).toMatchObject({ message: retry.message, runtimeOverride: null, preserveComposer: true, metadata: retry.metadata });
+    expect(submitted.metadata).not.toHaveProperty("browserTransport");
+    expect(options.clearPendingBrowserLaunchMode).not.toHaveBeenCalled();
     expect(submitted.metadata).not.toHaveProperty("agentReview");
     expect(submitted.metadata).not.toHaveProperty("writeScope");
   });

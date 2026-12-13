@@ -25,6 +25,7 @@ import { downloadChatAttachment, isChatAttachmentStoragePath } from "../../../li
 import { controllerClient } from "../../../sdk/instafy";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import type { ChatMessage } from "../types";
+import { MessageArtifactReference } from "./MessageArtifactReference";
 import { ActionRequestOrPreviewEntry } from "./ActionRequestOrPreviewEntry";
 import { isBrowserNoticePrompt, isUnsentBrowserNoticePrompt } from "./browserHandBack";
 import { CHAT_BUBBLE_MAX_WIDTH } from "./chatBubbleWidth";
@@ -553,6 +554,8 @@ function PersonMessageBubble({
           : "text-slate-800 dark:text-slate-200"
       }
     >
+      {message.metadata?.artifactContext != null &&
+        <MessageArtifactReference value={message.metadata.artifactContext} projectId={projectId} />}
       {attachments.length > 0 ? (
         <div className="mb-2 mt-0.5 flex flex-wrap gap-2">
           {attachments.map((attachment, index) => {
