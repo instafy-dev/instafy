@@ -716,34 +716,41 @@ async fn reproduction_sharing_requires_the_exact_enrollment_and_consent() -> any
 
 #[tokio::test]
 async fn reproduction_text_validation_precedes_storage() -> anyhow::Result<()> {
-    with_fixture("support-validation", async |case| {
-        for steps in [
-            "\u{202e}unsafe",
-            "token=example",
-            &"é".repeat(1025),
-            "contact@example.invalid",
-            "   ",
-            "one\rtwo",
-        ] {
-            let (status, _) = automation_json_request(
-                &case.app,
-                "POST",
-                "/support/reports",
-                &case.reporter_token,
-                json!({
-                    "expectedUserId": case.reporter_id,
-                    "clientRequestId": Uuid::new_v4(),
-                    "message": "Private notes",
-                    "automationReproduction": steps,
-                }),
-            )
-            .await?;
-            assert_eq!(status, StatusCode::BAD_REQUEST);
-        }
-        assert_eq!(case.event_count().await?, 0);
-        Ok(())
-    })
-    .await
+    // Keep each reporter below the normal five-attempt submission limit.
+    for (name, invalid) in [
+        ("support-controls", ["\u{202e}unsafe", "one\rtwo", "   "]),
+        (
+            "support-sensitive",
+            [
+                "token=example",
+                "contact@example.invalid",
+                &"é".repeat(1025),
+            ],
+        ),
+    ] {
+        with_fixture(name, async |case| {
+            for steps in invalid {
+                let (status, _) = automation_json_request(
+                    &case.app,
+                    "POST",
+                    "/support/reports",
+                    &case.reporter_token,
+                    json!({
+                        "expectedUserId": case.reporter_id,
+                        "clientRequestId": Uuid::new_v4(),
+                        "message": "Private notes",
+                        "automationReproduction": steps,
+                    }),
+                )
+                .await?;
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+            }
+            assert_eq!(case.event_count().await?, 0);
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 // Exercise the scoped job API against the real dispatch row, without a worker.
