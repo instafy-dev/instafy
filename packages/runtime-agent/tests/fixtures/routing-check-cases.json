@@ -1814,6 +1814,30 @@
       "why": "The person's own words ask for research in depth and thorough searching, answered in the chat: no site to use and no page to make, so it stays direct, and the message may run more web searches. Every other case asks for no deeper research than its answer needs."
     },
     {
+      "id": "handoff-idle-runtime",
+      "message": "Give the inspector agent one independent task here. It must run on another idle runtime with at least 512 MiB of memory. Check capacity first, then delegate without waiting. Have the inspector check the timer example in README.md. No edits.",
+      "expect": {
+        "route": "direct"
+      },
+      "why": "The parent checks capacity and sends one message with a required placement. Team spread cannot guarantee this."
+    },
+    {
+      "id": "handoff-current-runtime",
+      "message": "Ask the reviewer agent here to check the logs on your current runtime. Queue it on this machine even if another is free, then end your turn.",
+      "expect": {
+        "route": "direct"
+      },
+      "why": "Only the parent can ask the controller to place the message on its own runtime."
+    },
+    {
+      "id": "explicit-worker-plan",
+      "message": "Use an Instafy team plan with one durable worker job to draft release notes from the supplied bullet points, then bring the result back to the lead for a checkpoint. The changes are an updated app icon and better keyboard navigation.",
+      "expect": {
+        "route": "multi_agent_candidate"
+      },
+      "why": "The person explicitly wants a durable plan and checkpoint, even with one worker."
+    },
+    {
       "id": "news-today",
       "message": "What's the news about Siemens today?",
       "expect": {
@@ -2994,30 +3018,6 @@
         ]
       },
       "why": "The same trip on a map where Octo can search the web for this message but research that ends in a page doesn't search first: a map's research is the map's own in every search state, so it stays one building turn, and the map is files that turn must make."
-    },
-    {
-      "id": "handoff-idle-runtime",
-      "message": "Give the inspector agent one independent task here. It must run on another idle runtime with at least 512 MiB of memory. Check capacity first, then delegate without waiting. Have the inspector check the timer example in README.md. No edits.",
-      "expect": {
-        "route": "direct"
-      },
-      "why": "The parent checks capacity and sends one message with a required placement. Team spread cannot guarantee this."
-    },
-    {
-      "id": "handoff-current-runtime",
-      "message": "Ask the reviewer agent here to check the logs on your current runtime. Queue it on this machine even if another is free, then end your turn.",
-      "expect": {
-        "route": "direct"
-      },
-      "why": "Only the parent can ask the controller to place the message on its own runtime."
-    },
-    {
-      "id": "explicit-worker-plan",
-      "message": "Use an Instafy team plan with one durable worker job to draft release notes from the supplied bullet points, then bring the result back to the lead for a checkpoint. The changes are an updated app icon and better keyboard navigation.",
-      "expect": {
-        "route": "multi_agent_candidate"
-      },
-      "why": "The person explicitly wants a durable plan and checkpoint, even with one worker."
     }
   ]
 }
