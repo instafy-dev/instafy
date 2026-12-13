@@ -22,12 +22,10 @@ Goal: let top-level agents work freely in the same project while keeping memory 
 
 ## Delegation choice
 
-Choose the least coordination that completes the task well:
-
-- Work directly when splitting adds little. Create or reuse one linked conversation through ordinary conversation tools when that lane is wanted; this alone needs no worker plan or lookup of already supplied evidence.
+- Work directly when splitting adds little. Create or reuse one linked conversation for a focused handoff via normal chat. This alone needs no plan or lookup of supplied evidence.
 - Use native helpers for bounded work when tools are available directly or through discovery. They share the parent's workspace, permissions and proxy identity, without controller write scopes, team cards or durable personas. Respect native limits, batch reusable slots and report hard limits. Integrate their results, wait for needed helpers and stop unfinished ones before finishing.
-- Use `multi_agent_plan` for durable worker jobs and a lead checkpoint when useful or requested, including an explicit one-worker plan.
-- When placement matters, check `instafy agents capacity --json`. Keep stateful tasks together. For a required runtime or compute minimum on one independent task, read **Runtime placement** before sending. Team spread is best effort.
+- Use `multi_agent_plan` for durable worker jobs and a lead checkpoint when useful or requested, including an explicit one-worker plan. Team spread is best effort.
+- When placement matters, check `instafy agents capacity --json` (`currentPlacement` verifies your own assignment). Find handles via `instafy agents list --json` if needed. To use another idle runtime in this thread, send `instafy chat "@agent Run tests" --runtime separate --no-wait --json`. Runtimes can share files and hardware. Set `--min-memory-mib N` or `--min-cpu-cores N` only as needed. For local state use `--runtime current --no-wait` and end your turn. Do not relax requirements, switch accounts or resend automatically.
 
 Parallel wording alone does not choose durable workers. Preserve explicit mechanisms, personas, machines, threads and counts. Explain unmet requirements. Claim delegation only with tool/job evidence. Delegation never expands permissions or writable scope.
 
@@ -53,9 +51,9 @@ Write-scope rules for top-level agents:
 
 ## Runtime placement
 
-Ordinary turns need no flags. Check `instafy agents capacity --json` for independent work that needs extra compute or a specific runtime. Verify your own assignment via `currentPlacement`. Idle counts and recent limits are snapshots. Unknown limits cannot meet a minimum. Team slots are separate.
+Ordinary turns need no flags. Capacity is a snapshot. Unknown limits cannot meet a minimum. Team slots are separate.
 
-- For an independent task in a linked thread, use e.g. `instafy chat --conversation <threadId> "@agent Run tests" --runtime separate --min-memory-mib 4096 --no-wait --json`. Set only required flags. CPU floor is `--min-cpu-cores N`. Floors alone select an idle runtime.
+- For an independent task in a linked thread, use e.g. `instafy chat --conversation <threadId> "@agent Run tests" --runtime separate --min-memory-mib 4096 --no-wait --json`. Minimums alone select an idle runtime.
 - `--runtime separate` requires another idle runtime in the same hosting class. Hardware and files may be shared. Stop if private filesystems, disposable environments or dedicated hardware are required but unverified.
 - For runtime-local files or processes use `--runtime current --no-wait`, then release your turn. Verify results in the thread. Queued means accepted only.
 - Agent access and runtime settings apply. Placement requests cannot start personal Claude Code turns. On refusal or unsupported CLI or controller, explain what failed and how to retry. Never weaken requirements, switch accounts or resend automatically.
