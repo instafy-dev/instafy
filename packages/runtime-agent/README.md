@@ -50,6 +50,11 @@ The canonical `docker/runtime/Dockerfile` defines multiple runtime image targets
 - `runtime` (default / base): minimal Debian image with `runtime-agent` + `rathole`.
 - `runtime-webdev`: Playwright image + `runtime-agent` + `rathole` + Node tooling (includes `npm/npx`, enables `corepack` for `pnpm`, and installs `@instafy/cli`).
 
+Both images record the global Node modules directory at build time so startup
+can locate Playwright without launching npm. The entrypoint still calls
+`npm root -g` if the record is missing, Playwright has moved or the runtime
+sets `npm_config_prefix` or `NPM_CONFIG_PREFIX`.
+
 Build locally:
 - Base: `pnpm build:image:agent`
 - Webdev: `pnpm build:image:agent:webdev`

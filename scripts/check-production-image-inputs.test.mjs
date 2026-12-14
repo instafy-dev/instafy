@@ -1114,6 +1114,63 @@ test("the layer cache export repeats the scanned build exactly and can only warn
   }
 });
 
+test("both runtime images record the global Playwright directory for startup", () => {
+  const source = read("docker/runtime/Dockerfile");
+  for (const stage of ["runtime", "runtime-webdev"]) {
+    assertOrdered(dockerfileStage(source, stage), stage,
+      'npm install -g "playwright@${PLAYWRIGHT_VERSION}"',
+      'global_root="$(npm root -g)"',
+      'test -f "${global_root}/playwright/package.json"',
+      "> /usr/local/share/instafy-global-node-modules");
+  }
+});
+
+test("runtime startup uses the image's Playwright root and falls back to npm for other layouts", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-runtime-modules-"));
+  try {
+    const root = path.join(dir, "node_modules");
+    const record = path.join(dir, "root");
+    const called = path.join(dir, "called");
+    fs.mkdirSync(path.join(root, "playwright"), { recursive: true });
+    fs.writeFileSync(path.join(root, "playwright/package.json"), "{}");
+    fs.writeFileSync(path.join(dir, "npm"),
+      '#!/bin/sh\n[ "$*" = "root -g" ] || exit 1\ntouch "$WORKSPACE_DIR/called"\necho /custom/node_modules\n',
+      { mode: 0o755 });
+    const entrypoint = read("docker/runtime/entrypoint.sh");
+    const end = entrypoint.indexOf("export INSTAFY_PLAYWRIGHT_PROFILE_DIR=");
+    assert.ok(end > 0);
+    const script = entrypoint.slice(0, end)
+      .replace("/usr/local/share/instafy-global-node-modules", record)
+      + 'printf "%s\\n" "$NODE_PATH" "${INSTAFY_SHARED_BROWSER_TRUSTED_NODE_MODULES_ROOT:-}" "${INSTAFY_SHARED_BROWSER_PLAYWRIGHT_PATH:-}"';
+    const run = (expected, probe, extra = {}, command = "") => {
+      fs.rmSync(called, { force: true });
+      const result = spawnSync("bash", ["-c", script, "entrypoint", command], {
+        encoding: "utf8",
+        env: {
+          PATH: `${dir}:${process.env.PATH}`, WORKSPACE_DIR: dir, NODE_PATH: "/existing",
+          INSTAFY_SHARED_BROWSER_TRUSTED_NODE_MODULES_ROOT: "/unexpected",
+          INSTAFY_SHARED_BROWSER_PLAYWRIGHT_PATH: "/unexpected",
+          ...extra,
+        },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(fs.existsSync(called), probe);
+      assert.equal(result.stdout, expected
+        ? `/existing:${expected}\n${expected}\n${expected}/playwright\n`
+        : "/existing\n\n\n");
+    };
+    run("/custom/node_modules", true);
+    fs.writeFileSync(record, `${root}\n`);
+    run(root, false);
+    run("", false, {}, "start-browser-host");
+    run("/custom/node_modules", true, { npm_config_prefix: "/custom" });
+    fs.rmSync(path.join(root, "playwright/package.json"));
+    run("/custom/node_modules", true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the runtime entrypoint finds Playwright's Chromium in either build layout", async () => {
   // Production Shared Browser runtimes started no Chromium: the pinned
   // Playwright 1.61 base unpacks it to chrome-linux64/, which the entrypoint
