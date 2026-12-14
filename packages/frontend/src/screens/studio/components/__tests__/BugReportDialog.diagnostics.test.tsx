@@ -93,6 +93,7 @@ describe("BugReportDialog diagnostic consent", () => {
     },
   ) {
     await act(async () => {
+      const hasSpace = session.projectId !== "";
       const dialog = (
         <BugReportDialog
           isOpen
@@ -102,9 +103,9 @@ describe("BugReportDialog diagnostic consent", () => {
           isUserSessionCurrent={session.isUserSessionCurrent}
           initialDetails="Publishing stays stuck."
           activeProjectId={session.projectId ?? "project-1"}
-          activeConversationId="conversation-1"
-          activeConversationLocalId="local-conversation-1"
-          activeRuntimeId="runtime-1"
+          activeConversationId={hasSpace ? "conversation-1" : null}
+          activeConversationLocalId={hasSpace ? "local-conversation-1" : null}
+          activeRuntimeId={hasSpace ? "runtime-1" : null}
           controllerProjectMissing={false}
           appLogs={appLogs}
         />
@@ -142,6 +143,24 @@ describe("BugReportDialog diagnostic consent", () => {
     expect(getSteps()).toBeNull();
     await submit();
     expect(mocks.submitReport.mock.calls[0][0]).not.toHaveProperty("automationReproduction");
+  });
+
+  it("uses the same null project for enrollment and submission when Studio has no space open", async () => {
+    mocks.automationAvailable.mockResolvedValue(true);
+    await renderDialog([], { currentUserId: "user-a", projectId: "", isUserSessionCurrent: () => true });
+    expect(mocks.automationAvailable).toHaveBeenCalledWith("user-a", null, expect.any(AbortSignal));
+    await setReportText("Open the home screen.", stepsField);
+    await submit();
+    expect(mocks.submitReport.mock.calls[0][0]).toMatchObject({
+      projectId: null,
+      automationReproduction: "Open the home screen.",
+    });
+  });
+
+  it("keeps a nonempty invalid space ID distinct from no space in the eligibility check", async () => {
+    await renderDialog([], { currentUserId: "user-a", projectId: " ", isUserSessionCurrent: () => true });
+    expect(mocks.automationAvailable).toHaveBeenCalledWith("user-a", " ", expect.any(AbortSignal));
+    expect(getSteps()).toBeNull();
   });
 
   it("never copies the seeded report or opted-in diagnostics into automation steps", async () => {

@@ -53,15 +53,23 @@ automations retain their mode and defaults.
 
 All signed-in users can file a report and reply to their own cases. The
 allowlist controls which reports can start AI work. Use the reporter's
-authenticated account ID and the exact source project. Never grant operator
+authenticated account ID. Never grant operator
 access through `BUG_REPORTS_OPERATOR_USER_IDS` to enroll a reporter.
 
-A self-hosted controller can reserve a private prompt automation for one
-reporter and one exact source project. No routes are created automatically.
-A null source means only reports filed without a project. The reporter and
-the destination owner must be different users, and the destination must be
-a separate project. The destination conversation must stay private with the
-owner as its sole participant.
+A controller can reserve a private prompt automation for one reporter.
+No routes are created automatically. Choose the scope on that reporter's
+`support_automation_routes` row.
+
+| Eligible reports from this account | `all_source_projects` | `source_project_id` |
+| --- | --- | --- |
+| One specific space | `false` (default) | That space's UUID |
+| Only reports filed without an active space | `false` (default) | `NULL` |
+| All current and future spaces, including reports filed without an active space | `true` | `NULL` |
+
+The worker's own space is always excluded. Other users in a matching space
+stay outside this route. The reporter and destination owner must be different
+users. The destination conversation must stay private with the owner as its
+sole participant. Enrollment grants the worker no access to the source spaces.
 
 Apply the following migrations in order, in separate transactions before
 updating the controller.
@@ -69,9 +77,10 @@ updating the controller.
 1. `20261213145958_private_support_automation_routes.sql`
 2. `20261213150000_private_support_automation_events.sql`
 3. `20261213163000_support_automation_reproductions.sql`
+4. `20261214091412_support_automation_account_scope.sql`
 
-Wait until all old controllers and schedulers have retired before adding a
-route. Older schedulers do not recognize this reservation.
+Wait until all old controllers and schedulers have retired before adding or
+broadening a route. Existing routes retain their exact source scope on upgrade.
 
 Provision a dedicated paused prompt automation in an isolated project with
 a compatible runtime. After checking for outstanding jobs and leases, a
