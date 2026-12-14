@@ -83,6 +83,10 @@ The hook checks every pushed ref:
   or delete a working slot, and refuses every other ref update (`a rolling save may not change
   '<ref>'`): no branch, `main`, tag or other ref, and no delete of any other recovery ref, whatever
   old value the request names. This check also runs before `GIT_POLICY_DISABLED`.
+  Before the origin has confirmed a save, the runtime goes straight to the
+  usual grant request and locked save. It skips the preliminary scan because
+  there is no previous fingerprint to compare. Subsequent saves check for
+  changes as before. Stop checks still read the working folder.
 - **Recovery refs** are named after the work they hold, so a push may create or delete one but
   never move it (`is a recovery ref; it may be created or deleted, not moved`). The one exception
   is a working folder's rolling save, `refs/instafy/recovery/<working-set id>/working`, which

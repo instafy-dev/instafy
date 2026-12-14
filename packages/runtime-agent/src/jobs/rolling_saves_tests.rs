@@ -520,6 +520,45 @@ fn saved_in_full(reads: Arc<AtomicUsize>) -> WorkingStateProbe {
     })
 }
 
+#[tokio::test]
+async fn only_a_confirmed_save_can_avoid_the_next_save() {
+    let seen = Seen::default();
+    let origin_id = Uuid::new_v4();
+    let controller = controller(&seen, origin_id, None).await;
+    let endpoint = origin(&seen, (200, durable())).await;
+    let reads = Arc::new(AtomicUsize::new(0));
+    let confirmed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let history = confirmed.clone();
+    let probe =
+        saved_in_full(reads.clone()).with_save_history(move || history.load(Ordering::SeqCst));
+    let saves = RollingSaves::from_gate(gate(
+        &controller,
+        local_origin(origin_id, &endpoint, Some(probe.clone())),
+    ))
+    .unwrap();
+
+    // A clean checkout can look durable even before its first confirmed
+    // save. Neither a tick nor a turn end can skip that save.
+    assert!(matches!(saves.tick().await, SaveOutcome::Saved(_)));
+    assert!(saves.save_at_turn_end().await.is_none());
+    assert_eq!(seen.saves(), vec!["tick", "turn_end"]);
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+
+    confirmed.store(true, Ordering::SeqCst);
+    assert_eq!(saves.tick().await, SaveOutcome::Unchanged);
+    assert!(saves.save_at_turn_end().await.is_none());
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert_eq!(seen.grants.load(Ordering::SeqCst), 2);
+
+    // Loss of confirmation must make the next save mandatory again.
+    confirmed.store(false, Ordering::SeqCst);
+    assert!(saves.save_at_turn_end().await.is_none());
+    assert_eq!(seen.saves(), vec!["tick", "turn_end", "turn_end"]);
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert!(probe.state().await.unwrap().durable);
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+}
+
 /// A job's end asks the controller for nothing when the folder's last
 /// confirmed save holds all of it and nothing changed since. It saves when
 /// that save left something out (a tick defers large files), as when

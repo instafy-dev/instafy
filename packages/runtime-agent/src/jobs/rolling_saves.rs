@@ -205,10 +205,15 @@ impl RollingSaves {
         self.save(Reason::Tick).await
     }
 
-    /// The change check, in process. `None` when it could not be read:
-    /// saving reads the folder again, so that is no reason to skip a save.
+    /// Only read the folder if the result could avoid a save. Before the
+    /// first confirmation (or after forgetting it), the origin always
+    /// reports a change. The authorized save still reads under its locks.
     async fn check(&self) -> Option<WorkingState> {
-        match self.origin.working_state.as_ref()?.state().await {
+        let probe = self.origin.working_state.as_ref()?;
+        if !probe.may_be_unchanged() {
+            return None;
+        }
+        match probe.state().await {
             Ok(state) => Some(state),
             Err(error) => {
                 debug!(%error, "the working state could not be read");
