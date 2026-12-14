@@ -5,6 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodeFile } from "../../../../types";
 import { FilesPanel } from "../FilesPanel";
+import * as fileHistory from "../fileVersionHistory";
+import * as modelHistory from "../modelVersionHistory";
 import { ConversationFileContext } from "../../../../workspace/ConversationFileContext";
 import type { ARWorkspaceProps } from "../../../../ar/ARWorkspace";
 import { TestCodeProvider, testCodeHandle } from "./filesPanelTestCode";
@@ -55,12 +57,22 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../../../workspace/WorkspaceAvailabilityProvider", () => ({ useWorkspaceAvailability: () => mocks.availability }));
 
+vi.mock("../../../../ar/ModelVersionPreview", async () => {
+  const { useEffect } = await import("react");
+  return { default: function ModelPreview({ onReady }: { onReady: (radius: number) => void }) {
+    useEffect(() => { onReady(1); }, [onReady]);
+    return null;
+  } };
+});
+
 vi.mock("../../../../ar/ARWorkspace", () => ({
-  default: ({ source, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange, onPickPart, selectedPart }: ARWorkspaceProps) => (
+  default: ({ source, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange, refresh,
+    onPickPart, selectedPart, selectedPartBlobOid }: ARWorkspaceProps) => (
     <div data-testid="model-viewer">
       {source?.format ?? "import"} {saveCopy ? "writable" : "read-only"}
+      {refresh && <button data-testid="model-update" data-blob={refresh.blobOid} onClick={() => void refresh.getUrl()} />}
       {onTransform && <button data-testid="transform" onClick={() => onTransform({ scalePercent: 120, yaw: 30, blobOid: BLOB_A })} />}
-      {onPickPart && <button data-testid="model-part" onClick={() => onPickPart({ label: "Foot", nodeIndex: 2 }, BLOB_A)}>
+      {onPickPart && <button data-testid="model-part" data-blob={selectedPartBlobOid} onClick={() => onPickPart({ label: "Foot", nodeIndex: 2 }, BLOB_A)}>
         {selectedPart?.label}
       </button>}
       {onUseSavedCopy && <button data-testid="use-copy" onClick={() => onUseSavedCopy("saved.glb")} />}
@@ -71,6 +83,7 @@ vi.mock("../../../../ar/ARWorkspace", () => ({
       {onEditorState && <>
         <button data-testid="model-dirty" onClick={() => onEditorState({ blobOid: BLOB_A, dirty: true, busy: false })} />
         <button data-testid="model-clean" onClick={() => onEditorState({ blobOid: BLOB_A, dirty: false, busy: false })} />
+        <button data-testid="model-replaced" onClick={() => onEditorState({ blobOid: "b".repeat(40), dirty: false, busy: false })} />
       </>}
     </div>
   ),
@@ -446,7 +459,7 @@ describe("FilesPanel one Save", () => {
     expect(JSON.stringify(report.mock.calls)).not.toContain("private");
   });
 
-  it("uses only the active clean GLB for a pick and drops the highlight on a local adjustment", async () => {
+  it.each(["model-dirty", "model-replaced"])("uses only the active clean GLB and clears the highlight on %s", async event => {
     const change = vi.fn();
     const request = { path: "table.glb", projectId: "space-a" };
     const pick = { path: request.path, originId: "origin-1", blobOid: BLOB_A, part: { label: "Foot", nodeIndex: 2 } };
@@ -470,7 +483,8 @@ describe("FilesPanel one Save", () => {
     expect(change).toHaveBeenLastCalledWith(request.path, pick);
     await render(request.path, true);
     expect(query("model-part")?.textContent).toBe("Foot");
-    await act(async () => query("model-dirty")!.click());
+    expect(query("model-part")?.getAttribute("data-blob")).toBe(BLOB_A);
+    await act(async () => query(event)!.click());
     expect(query("model-part")?.textContent).toBe("");
     expect(change).toHaveBeenLastCalledWith(request.path, "invalidate");
     await act(async () => query("model-part")!.click());
@@ -530,6 +544,24 @@ describe("FilesPanel one Save", () => {
     expect(mocks.saveChanges).not.toHaveBeenCalled();
   });
 
+  it("opens a model from the desktop explorer in the visible workspace instead of its hidden portal", async () => {
+    mocks.listAt.mockResolvedValue({
+      ok: true, entries: [{ path: "chair.glb", name: "chair.glb", kind: "file", blobOid: BLOB_A }],
+      rev: REV_1, originId: "origin-1", originMode: "hosted",
+    });
+    await act(async () => root.render(
+      <TestCodeProvider initial={{ files: [], activeFileId: null }}>
+        <FilesPanel previewOwnerId="chat" renderMode="portal" showExplorer explorerPortalTarget={container} />
+      </TestCodeProvider>,
+    ));
+    await settle();
+    await act(async () => query("files-entry-chair-glb")!.click());
+    expect(mocks.tabs.openFileTab).toHaveBeenCalledExactlyOnceWith({
+      id: "chair.glb", path: "chair.glb", label: "chair.glb",
+    });
+    expect(mocks.getRawUrl).not.toHaveBeenCalled();
+  });
+
   it("checks a restored nested model's own directory on a workspace commit", async () => {
     const request = { path: "models/chair.glb", projectId: "space-a" };
     mocks.getRawUrl.mockResolvedValue("https://origin.test/raw/models/chair.glb");
@@ -555,10 +587,14 @@ describe("FilesPanel one Save", () => {
     });
     await settle();
     expect(mocks.listAt).toHaveBeenCalledWith(expect.objectContaining({ path: "models", rev: REV_2 }));
-    expect(mocks.getRawUrl).toHaveBeenCalledOnce();
+    expect(mocks.getRawUrl).not.toHaveBeenCalled();
+    await act(async () => query("model-update")!.click());
+    expect(mocks.getRawUrl).toHaveBeenCalledExactlyOnceWith({
+      projectId: "space-a", originId: "origin-1", path: request.path, routing: "default", rev: REV_2,
+    });
   });
 
-  it("keeps local model adjustments and skips unrelated commits, then refreshes a clean changed model", async () => {
+  it("queues changed model bytes for the same editor and drops the queue on a revert", async () => {
     mocks.getRawUrl.mockResolvedValue("https://origin.test/raw/table.glb");
     const listing = (rev: string, blobOid: string) => ({
       ok: true, entries: [{ path: "table.glb", name: "table.glb", kind: "file", blobOid }],
@@ -578,14 +614,74 @@ describe("FilesPanel one Save", () => {
     await settle();
     await act(async () => query("model-dirty")!.click());
     expect(query("file-version-history")).not.toBeNull();
+    const viewer = query("model-viewer");
     mocks.getRawUrl.mockClear();
     await commit(REV_2, "b".repeat(40));
     expect(mocks.getRawUrl).not.toHaveBeenCalled();
+    expect(query("model-update")?.getAttribute("data-blob")).toBe("b".repeat(40));
     await act(async () => query("model-clean")!.click());
+    expect(query("model-update")).not.toBeNull();
     await commit(REV_3, BLOB_A);
+    expect(query("model-update")).toBeNull();
     expect(mocks.getRawUrl).not.toHaveBeenCalled();
     await commit("4".repeat(40), "c".repeat(40));
-    expect(mocks.getRawUrl).toHaveBeenCalledOnce();
+    expect(query("model-viewer")).toBe(viewer);
+    expect(query("model-update")?.getAttribute("data-blob")).toBe("c".repeat(40));
+    await act(async () => query("model-update")!.click());
+    expect(mocks.getRawUrl).toHaveBeenCalledExactlyOnceWith({
+      projectId: "space-a", originId: "origin-1", path: "table.glb", routing: "default", rev: "4".repeat(40),
+    });
+  });
+
+  it("shows a newer peer edit when its event arrives before the restore response", async () => {
+    const path = "table.glb";
+    const bytes = Uint8Array.of(1, 2, 3);
+    const previous = "0".repeat(40);
+    const restored = (await gitBlobOid(bytes))!;
+    const latest = "c".repeat(40);
+    const listing = (rev: string, blobOid: string) => ({
+      ok: true, entries: [{ path, name: path, kind: "file", blobOid, size: bytes.length }],
+      rev, originId: "origin-1", originMode: "hosted",
+    });
+    vi.spyOn(fileHistory, "listFileVersions").mockResolvedValue({
+      versions: [REV_1, previous].map(commit => ({
+        commit, shortCommit: commit.slice(0, 7), subject: "Save model", committedAt: "2026-01-03T08:13:00Z",
+      })), nextSkip: null,
+    });
+    vi.spyOn(modelHistory, "readModelVersion").mockImplementation(async (_, rev) => ({
+      rev, bytes, blobOid: rev === previous ? restored : BLOB_A,
+    }));
+    mocks.getRawUrl.mockResolvedValue("https://origin.test/raw/table.glb");
+    mocks.listAt.mockResolvedValue(listing(REV_1, BLOB_A));
+    const save = deferred<unknown>();
+    mocks.saveChanges.mockReturnValueOnce(save.promise);
+    await render([]);
+    await settle();
+    await act(async () => query("files-entry-table-glb")!.click());
+    await settle();
+    await act(async () => query("model-clean")!.click());
+    await act(async () => query("file-version-history")!.click());
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const restore = () => document.querySelector<HTMLButtonElement>('[data-testid="file-version-restore"]')!.click();
+    await act(async () => restore());
+    await act(async () => restore());
+    await settle();
+    expect(mocks.saveChanges).toHaveBeenCalledOnce();
+
+    // The server accepted our restore and then a peer edit. The event precedes
+    // our save response, but its directory listing is still in flight.
+    const peer = deferred<unknown>();
+    mocks.listAt.mockReturnValueOnce(peer.promise).mockResolvedValue(listing(REV_3, latest));
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("instafy:workspace-commit", { detail: { projectId: "space-a", data: { rev: REV_3 } } }));
+    });
+    expect(mocks.listAt).toHaveBeenLastCalledWith(expect.objectContaining({ rev: REV_3 }));
+    await act(async () => save.resolve({ ...saved(REV_2), saved: [path] }));
+    await act(async () => peer.resolve(listing(REV_3, latest)));
+    await settle();
+    expect(query("model-update")?.getAttribute("data-blob")).toBe(latest);
+    await act(async () => query("model-update")!.click());
+    expect(mocks.getRawUrl).toHaveBeenLastCalledWith(expect.objectContaining({ path, rev: REV_3 }));
   });
 
   it("opens the 3D import tool from Files without starting a write", async () => {
@@ -1339,6 +1435,18 @@ describe("FilesPanel one Save", () => {
       }
     }
 
+    it("leaves a single document read to the viewer when the explorer portal is open", async () => {
+      await act(async () => root.render(
+        <TestCodeProvider initial={{ files: [buffer({ modified: "saved" })], activeFileId: "README.md" }}>
+          <FilesPanel previewOwnerId={null} renderMode="portal" />
+          <FilesPanel previewOwnerId={null} />
+        </TestCodeProvider>,
+      ));
+      await unbatchedCommitEvent(REV_9);
+      expect(mocks.readAt).toHaveBeenCalledTimes(1);
+      expect(file()).toMatchObject({ generated: "theirs", modified: "theirs" });
+    });
+
     it("reads a clean open file again when the commit changed it", async () => {
       await render([buffer({ modified: "saved" })]);
       await unbatchedCommitEvent(REV_9);
@@ -1351,6 +1459,86 @@ describe("FilesPanel one Save", () => {
       await unbatchedCommitEvent(REV_9);
       expect(staleEvents).toEqual([expect.objectContaining({ path: "README.md", localText: "edited" })]);
       expect(mocks.readAt).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a live document refresh", () => {
+    const theirs = "b".repeat(40);
+    const response = { ok: true, file: { path: "README.md", isText: true,
+      contentText: "incoming", rev: REV_2, blobOid: theirs, originId: "origin-1" } };
+    async function startRefresh() {
+      await render([buffer({ modified: "saved" })]);
+      await settle();
+      const editor = query("monaco-mock");
+      expect(editor).not.toBeNull();
+      const pending = deferred<typeof response | null>();
+      mocks.listAt.mockResolvedValue({
+        ok: true, rev: REV_2, originId: "origin-1", originMode: "hosted",
+        entries: [{ path: "README.md", name: "README.md", kind: "file", blobOid: theirs }],
+      });
+      mocks.readAt.mockReturnValueOnce(pending.promise);
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent("instafy:workspace-commit", {
+          detail: { projectId: "space-a", data: { rev: REV_2 } },
+        }));
+      });
+      await settle();
+      expect(mocks.readAt).toHaveBeenCalledWith(expect.objectContaining({ path: "README.md", rev: REV_2 }));
+      return { editor, finish: async (value: typeof response | null = response) => {
+        await act(async () => pending.resolve(value));
+        await settle();
+      } };
+    }
+
+    it("keeps the editor mounted while applying new text to a clean buffer", async () => {
+      const { editor, finish } = await startRefresh();
+      expect(query("monaco-mock")).toBe(editor);
+      await finish();
+      expect(query("monaco-mock")).toBe(editor);
+      expect(file()).toMatchObject({ generated: "incoming", modified: "incoming", baseRev: REV_2, blobOid: theirs });
+    });
+
+    it("keeps an edit made during the read and reports a conflict with its original base", async () => {
+      const { editor, finish } = await startRefresh();
+      await edit("typed while waiting");
+      await finish();
+      expect(file()).toMatchObject({ generated: "saved", modified: "typed while waiting", baseRev: REV_1, blobOid: BLOB_A });
+      expect(staleEvents).toEqual([expect.objectContaining({ baseText: "saved", localText: "typed while waiting" })]);
+      expect(query("monaco-mock")).toBe(editor);
+    });
+
+    it("discards a late read when the next commit reverted the file to its open version", async () => {
+      const { finish } = await startRefresh();
+      mocks.listAt.mockResolvedValue({
+        ok: true, rev: REV_3, originId: "origin-1", originMode: "hosted",
+        entries: [{ path: "README.md", name: "README.md", kind: "file", blobOid: BLOB_A }],
+      });
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent("instafy:workspace-commit", {
+          detail: { projectId: "space-a", data: { rev: REV_3 } },
+        }));
+      });
+      await settle();
+      await finish();
+      expect(file()).toMatchObject({ generated: "saved", modified: "saved", blobOid: BLOB_A });
+      expect(staleEvents).toHaveLength(0);
+    });
+
+    it("ignores an older response after another save has advanced the buffer", async () => {
+      const { finish } = await startRefresh();
+      await act(async () => testCodeHandle.current!.updateWorkspace(current => ({
+        ...current, files: [buffer({ generated: "newer", modified: "newer", baseRev: REV_3, blobOid: "c".repeat(40) })],
+      })));
+      await finish();
+      expect(file()).toMatchObject({ generated: "newer", modified: "newer", baseRev: REV_3 });
+      expect(staleEvents).toHaveLength(0);
+    });
+
+    it("leaves a readable editor on screen when the update cannot be fetched", async () => {
+      const { editor, finish } = await startRefresh();
+      await finish(null);
+      expect(query("monaco-mock")).toBe(editor);
+      expect(file()).toMatchObject({ generated: "saved", modified: "saved", baseRev: REV_1 });
     });
   });
 

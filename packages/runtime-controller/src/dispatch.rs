@@ -1881,6 +1881,17 @@ pub(crate) async fn process_dispatch_prompt_timed(
             ))
         })?;
 
+    let subscription = request.support_claim.and_then(|claim| claim.subscription);
+    if request.support_claim.is_some() || conversation.thread_kind.as_deref() == Some("automation")
+    {
+        crate::automations::subscription::authorize_dispatch(
+            &transaction,
+            conversation.id,
+            context.user_id,
+            subscription,
+        )
+        .await?;
+    }
     let mut existing_recorded_message = None;
     if request.placement.is_none() {
         runtime::agent_capacity::check_retry(&transaction, conversation.id, &request.metadata)
@@ -2499,6 +2510,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
 
     let default_credential_id =
         credentials::load_default_credential_id(&transaction, context.user_id).await?;
+    if subscription.is_some() && default_credential_id != subscription {
+        return Err(crate::forbidden("Private Support subscription unavailable"));
+    }
     let agent_handles = extract_agent_selection_handles(&request.metadata);
     if request.intent == "multi_agent_plan"
         || request
@@ -2628,7 +2642,13 @@ pub(crate) async fn process_dispatch_prompt_timed(
         &transaction,
         &project.id,
         context.user_id,
-        agent_handles,
+        // A pinned event uses the built-in Octo target, without profile
+        // credentials, backup logins or a local-engine preference.
+        if subscription.is_some() {
+            Vec::new()
+        } else {
+            agent_handles
+        },
         default_credential_id,
         ai_turn,
         request.placement.is_some(),

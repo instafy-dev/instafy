@@ -78,6 +78,16 @@ impl ControllerIntegration {
             .await
     }
 
+    pub(crate) async fn support_subscription_lease(
+        &self,
+        credential_id: &str,
+        purpose: CredentialLeasePurpose,
+    ) -> Result<LeasedCredentials> {
+        self.credential_source
+            .support_subscription_lease(credential_id, purpose)
+            .await
+    }
+
     pub async fn renew_credential_lease_after_rejection(
         &self,
         credential_id: &str,

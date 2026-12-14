@@ -31,27 +31,26 @@ owner's session. Dispatch checks again when the message is sent. The receipt sho
   assignment as a separate draft. The unsent part uses the same
   tab, account, space and chat as the composer draft. Nothing sends it automatically.
 
-## Reviewing a saved edit
+## Asking for feedback
 
 The row under the reply shows which files changed. A document or 3D model keeps its
 filename even in a chat with a map. Changes confined to one page under `sites/<name>/`
 use its preview title when known, or “a page” otherwise. A change that spans pages or
 includes separate files shows a file count. Expand the row to review individual files.
 
-1. After an agent saves files, choose a reviewer by **@handle** above the empty composer.
-   For an earlier edit, open the reply menu and choose **Review saved change…**.
-   You can ask the original agent to review its own work or choose a second agent.
-   To add an agent, open **Your AI**. Agents can share a connection or use separate accounts.
-2. **Draft review** puts an ordinary message in the composer. Edit it to say what
-   you want, for example “Review this change and fix any bugs you find.” The agent
-   has the usual chat permissions. Nothing runs until you send.
-3. The draft includes `instafy git diff BASE HEAD` when the save has both revisions.
-   For older saves with only the final revision, the draft names up to twelve saved
-   paths or asks for the whole revision. Resolve partial saves in the file
-   card first. Use **Add reply** if you also want to share the original answer.
-4. Select the recipient’s **@tag** to change the reviewer, inspect the account or
-   set either restriction below. Both start off and apply only to this request.
-   The tag shows a dot when a restriction is on.
+1. After a save, choose an agent by the empty composer. **Add agent** opens the
+   usual agent editor. You can use the same account or another one. If you have
+   only one agent, **Ask @handle…** lets you ask that agent about its own work.
+2. **Ask for feedback…** starts an editable message. Try “Does this invitation
+   make it clear where to meet?” or “How could I make this map easier to read?”
+   Nothing runs until you send. The agent has its usual chat permissions.
+3. For an earlier version, open the reply menu and choose **Ask @handle for feedback…**
+   or **Ask @handle…**. The draft identifies the saved versions to compare. For
+   older saves with only the final version, it names up to twelve files or asks about
+   all the changed files. Resolve partial saves in the file card first.
+4. Select the **@tag** in your draft to change or add an agent, include the original
+   reply, check the account or set either option below. Both options start off and
+   apply only to this message. The tag shows a dot when an option is on.
    - **Read only** asks the controller for a read-only workspace and prevents Instafy
      from saving edits from the turn. Local tools can still affect files on the machine.
      Editing the text does not change this setting. Turn it off to allow fixes.
@@ -59,16 +58,16 @@ includes separate files shows a file count. Expand the row to review individual 
      that made the original change, including any backup. Another account with
      the same provider does not qualify. If the check fails, the draft stays open.
      This option works independently of **Read only**.
-5. After another agent comments, **Draft with feedback** quotes the review for the
+5. After another agent comments, **Draft with feedback** quotes the reply for the
    original agent. This is also a regular editable message. You can ask for an opinion,
-   request a fix or change the recipient. If the reviewer saved a fix, you can review
-   that new change.
+   request a fix or change the recipient. If the agent saved another edit, you can ask
+   for feedback on that version.
 
-Manual retries keep explicit restrictions and the selected reviewer. Older read-only
+Manual retries keep explicit restrictions and the selected agent. Older read-only
 drafts stay read-only. If the original inputs are missing, start from the saved edit
 and reattach them.
 
-If the reviewer’s login fails, the sender can use **Choose another login** to open
+If the agent’s login fails, the sender can use **Choose another login** to open
 that agent in **Your AI**, or **Manage logins** to add one. Save the choice and retry
 the original message. Instafy never switches accounts automatically for this failure.
 
@@ -77,7 +76,7 @@ look for the note below the files and run the relevant tests locally. “Changes
 only confirms the save. It says nothing about whether the tests passed.
 
 Keep the instructions for a sequence at the start of the message, beginning with a handle.
-In `@north fix, then @east and @west check`, both reviewers need North to succeed.
+In `@north fix, then @east and @west check`, both agents need North to succeed.
 With a preamble, all recipients get the whole message and no success dependency.
 Block quotes and names in backticks are text. They do not select extra recipients.
 

@@ -108,6 +108,8 @@ interface UseFilesPanelViewerStateParams {
   /** Only the file selected by this conversation can own its viewer. */
   embedded?: boolean;
   activeFile: CodeFile | null;
+  getActiveEditorValue?: () => string | null;
+  beforeTextRefresh?: (path: string, nextText: string) => void;
   activeProjectId: string | null;
   workspaceOwnerKey?: string | null;
   directoryEntriesRef: RefObject<DirectoryEntries>;
@@ -151,6 +153,8 @@ interface UseFilesPanelViewerStateParams {
 
 export interface OpenTextFileOptions {
   forceFetch?: boolean;
+  /** Reconcile an already open editor without navigating to it again. */
+  refreshSignal?: AbortSignal;
   preserveDraft?: boolean;
   /** Read at this commit (a commit event's rev); retried unpinned if unknown. */
   rev?: string | null;
@@ -183,10 +187,24 @@ export function findEntryByPath(
   return entries.find((entry) => normalizePath(entry.path) === normalized) ?? null;
 }
 
+function sameReadBase(
+  before: CodeFile | undefined,
+  current: CodeFile | null | undefined,
+): current is CodeFile {
+  return !!before && !!current && !current.isNew
+    && before.id === current.id
+    && before.generated === current.generated
+    && before.baseRev === current.baseRev
+    && before.blobOid === current.blobOid
+    && before.originId === current.originId;
+}
+
 export function useFilesPanelViewerState({
   acceptExternalOpenEvents,
   embedded = false,
   activeFile,
+  getActiveEditorValue,
+  beforeTextRefresh,
   activeProjectId,
   workspaceOwnerKey,
   directoryEntriesRef,
@@ -241,6 +259,8 @@ export function useFilesPanelViewerState({
       : IDLE_VIEWER_STATE;
   const viewerStateRef = useRef<ViewerState>(viewerStateState);
   viewerStateRef.current = viewerStateState;
+  const activeFileRef = useRef(activeFile);
+  activeFileRef.current = activeFile;
   const pendingEditorRevealRef = useRef<PendingEditorRevealRequest | null>(null);
   const [pendingEditorRevealEpoch, setPendingEditorRevealEpoch] = useState(0);
 
@@ -519,17 +539,24 @@ export function useFilesPanelViewerState({
       request?: FileOpenRequest;
       onMissingFile?: (path: string) => void;
     }) => {
-      const request = options?.request ?? beginOpenRequest();
+      const refresh = !!options?.refreshSignal;
+      const existing = workspaceFilesRef.current.find((file) => file.id === entry.path);
+      const isOpen = () => viewerStateRef.current.mode === "text"
+        && viewerStateRef.current.entry?.path === entry.path
+        && activeFileRef.current?.id === entry.path;
+      if (refresh && (!isOpen() || !existing || isFileBufferDirty(existing))) return;
+      const request = options?.request ?? beginOpenRequest(options?.refreshSignal);
       if (!activeProjectId || !request.isCurrent()) {
         return;
       }
-      forgetBinaryPreviewRequest(previewScopeKey);
-      setViewerState({ mode: "loading", entry, error: null });
-      if (!isLargeScreen) {
-        setMobileView("viewer");
+      if (!refresh) {
+        forgetBinaryPreviewRequest(previewScopeKey);
+        setViewerState({ mode: "loading", entry, error: null });
+        if (!isLargeScreen) {
+          setMobileView("viewer");
+        }
       }
 
-      const existing = workspaceFilesRef.current.find((file) => file.id === entry.path);
       const existingGenerated = existing?.generated ?? null;
       const existingModified = existing?.modified ?? null;
       const expectedSize = entry.size ?? existing?.size ?? null;
@@ -610,7 +637,7 @@ export function useFilesPanelViewerState({
             if (!request.isCurrent()) return;
           }
           if (read && !read.ok && read.error.code === "too_large") {
-            setViewerState({ mode: "error", entry, error: SAVE_COPY.readTooLarge });
+            if (!refresh) setViewerState({ mode: "error", entry, error: SAVE_COPY.readTooLarge });
             showStatus(SAVE_COPY.readTooLarge, "error");
             return;
           }
@@ -655,6 +682,22 @@ export function useFilesPanelViewerState({
         if (embedded && result && (result.path !== entry.path ||
           (pinnedOriginId && result.originId !== pinnedOriginId))) result = null;
         const draft = workspaceFilesRef.current.find(file => file.id === entry.path);
+        if (refresh) {
+          if (!isOpen()) return;
+          if (!result?.isText || result.path !== entry.path ||
+            (pinnedOriginId && result.originId !== pinnedOriginId)) {
+            showStatus("Couldn't refresh this file. Your open copy is unchanged.", "warning");
+            return;
+          }
+          const current = activeFileRef.current;
+          if (!sameReadBase(existing, current)) return;
+          const draft = getActiveEditorValue?.() ?? current.modified;
+          if (isFileBufferDirty(current) || draft !== current.generated) {
+            raiseStaleBuffer({ ...current, modified: draft }, entry);
+            return;
+          }
+          beforeTextRefresh?.(entry.path, result.contentText ?? "");
+        }
         if (!result && draft && options?.preserveDraft === true && isFileBufferDirty(draft)) {
           shouldForceFetch = false;
         }
@@ -733,6 +776,16 @@ export function useFilesPanelViewerState({
                 ...(readIds ?? {}),
               };
               const draft = current.files.find(file => file.id === entry.path);
+              if (refresh) {
+                // A save, edit or navigation can finish between the response
+                // and this state update. Only replace the same clean base.
+                if (current.activeFileId !== entry.path || !sameReadBase(existing, draft)
+                  || isFileBufferDirty(draft)) return current;
+                return {
+                  ...current,
+                  files: current.files.map((file) => file.id === entry.path ? { ...file, ...nextFile } : file),
+                };
+              }
               if (keepDraft && draft && draft.modified !== draft.generated) {
                 nextFile.generated = draft.generated;
                 nextFile.modified = draft.modified;
@@ -756,6 +809,7 @@ export function useFilesPanelViewerState({
         reuseBuffer();
       }
 
+      if (refresh) return;
       setActiveFile(entry.path);
       requestUrlPush();
       openFileTab({
@@ -767,9 +821,11 @@ export function useFilesPanelViewerState({
     },
     [
       activeProjectId,
+      beforeTextRefresh,
       beginOpenRequest,
       effectiveRuntimeId,
       embedded,
+      getActiveEditorValue,
       getParentPath,
       isLargeScreen,
       openFileTab,

@@ -64,6 +64,7 @@ import { AgentProfileModal, type AgentProfileModalMode } from "./AgentProfileMod
 import {
   clearPendingAgentProfileTarget,
   readPendingAgentProfileTarget,
+  subscribeAgentProfileTarget,
 } from "./agentProfileDeepLink";
 import { emitAiConfigChanged } from "./aiConfigEvents";
 import { SettingsAddButton } from "./SettingsAddButton";
@@ -984,7 +985,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   const editingAgent = agents.find(agent => agent.id === agentProfileModal?.agentId);
   const proposedHandle = normalizeAgentHandle(agentHandleDraft);
   const handleError = agentProfileModal?.mode === "octo" || !agentHandleDraft.trim() ? undefined
-    : isReservedBuiltInAgentHandle(agentHandleDraft) ? "This handle is reserved. Choose another, like @reviewer."
+    : isReservedBuiltInAgentHandle(agentHandleDraft) ? "This handle is reserved. Choose another, like @nova."
     : !proposedHandle ? "Start with a letter or number. Use up to 20 letters, numbers, hyphens or underscores."
     : agents.some((agent) => agent.id !== editingAgent?.id && agent.handle.toLowerCase() === proposedHandle)
       ? `You already use @${proposedHandle}. Choose another handle.`
@@ -1109,12 +1110,24 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     });
   }, [credentialsById, defaultCredentialId]);
 
-  useEffect(() => {
+  const handleCreateBotFromManager = useCallback(() => {
+    openCreateBotModal(defaultCredentialId);
+  }, [defaultCredentialId, openCreateBotModal]);
+
+  const openPendingProfile = useCallback(() => {
     if (agentProfileModal) {
       return;
     }
     const pending = readPendingAgentProfileTarget();
     if (!pending) {
+      return;
+    }
+    if ("create" in pending) {
+      // Wait for the same default connection the New agent button would use.
+      if (!credentialRequirements || loading || agentActionPendingId || !canManageAiConnections) return;
+      clearPendingAgentProfileTarget();
+      handleCreateBotFromManager();
+      onOpenAgentProfile?.();
       return;
     }
     const agent = pending.handle === "octo" ? octoAgent
@@ -1127,7 +1140,13 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     if (pending.handle === "octo") openOctoProfileModal(agent, !!pending.agentId);
     else openEditBotModal(agent, !!pending.agentId);
     onOpenAgentProfile?.();
-  }, [agentProfileModal, botAgents, octoAgent, onOpenAgentProfile, openEditBotModal, openOctoProfileModal]);
+  }, [agentProfileModal, botAgents, octoAgent, onOpenAgentProfile, openEditBotModal, openOctoProfileModal,
+    credentialRequirements, loading, agentActionPendingId, canManageAiConnections, handleCreateBotFromManager]);
+
+  useEffect(() => {
+    openPendingProfile();
+    return subscribeAgentProfileTarget(openPendingProfile);
+  }, [openPendingProfile]);
 
   // Resolve the primary sign-in as it will be saved. A default connection
   // displayed in the picker and an agent's backups never count as a pin.
@@ -1203,7 +1222,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         return;
       }
       if (!credentialId && !handleNormalized) {
-        showStatus("Choose a handle for this agent, such as @reviewer.", "error", 4500);
+        showStatus("Choose a handle for this agent, such as @nova.", "error", 4500);
         return;
       }
       const handleForRequest = handleNormalized ?? undefined;
@@ -1678,10 +1697,6 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
       }
     : null;
 
-  const handleCreateBotFromManager = useCallback(() => {
-    openCreateBotModal(defaultCredentialId);
-  }, [defaultCredentialId, openCreateBotModal]);
-
   // A connected account already gets an agent. Make it easy to give that
   // agent a new handle, or create a separate role on the very same account.
   const accountAgents = (label: string, linked: ControllerAgentProfile[], create: () => void) => {
@@ -1803,7 +1818,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         handleRequired={agentProfileModalMode === "edit" ||
           (agentProfileModalMode === "create" && (!agentCredentialDraft || chosenAgentAiEngine !== null))}
         handlePlaceholder={
-          agentProfileModalMode === "create" && agentCredentialDraft && !chosenAgentAiEngine ? "@bot (optional)" : "@reviewer"
+          agentProfileModalMode === "create" && agentCredentialDraft && !chosenAgentAiEngine ? "@nova (optional)" : "@nova"
         }
         handleHelpText={
           agentProfileModalMode === "create"

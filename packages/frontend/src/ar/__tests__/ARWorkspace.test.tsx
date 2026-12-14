@@ -15,6 +15,7 @@ vi.mock("../modelScene", async importOriginal => ({
   ...await importOriginal<typeof import("../modelScene")>(),
   mountView: vi.fn(() => ({
     update: () => "2000 × 1000 × 0", setPartPicker: vi.fn(), selectPart: vi.fn(), dispose: vi.fn(), reset: vi.fn(),
+    captureCamera: () => null,
   })),
 }));
 vi.mock("../../utils/gitBlobOid", () => ({ gitBlobOid: vi.fn(async () => null) }));

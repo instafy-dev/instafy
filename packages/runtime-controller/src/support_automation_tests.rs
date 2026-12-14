@@ -42,6 +42,9 @@ impl SupportAutomation {
         let mut config =
             build_app_config(test_origin_private_key(), test_origin_public_key(), label);
         config.bug_reports_operator_user_ids = vec![operator_id];
+        config.credential_keys =
+            Some(crate::config::CredentialEncryptionKey::for_test("support").into());
+        config.proxy_signing_secret = Some("fixture-signing".into());
         let token = |user| {
             crate::auth::issue_controller_token(&config, &user)
                 .map(|issued| issued.token)
@@ -53,6 +56,8 @@ impl SupportAutomation {
         let state = build_test_state(pool.clone(), config);
         let app = crate::bug_reports::router()
             .merge(automations::router())
+            .merge(crate::secrets::router())
+            .merge(crate::agent::router())
             .with_state(state.clone());
         let (status, automation) = automation_json_request(
             &app,
@@ -590,6 +595,252 @@ async fn failed_event_insertion_rolls_back_customer_submission() -> anyhow::Resu
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn support_subscription_blocks_missing_swapped_and_revoked_logins() -> anyhow::Result<()> {
+    with_fixture("support-subscription", check_subscription_worker).await
+}
+
+async fn check_subscription_worker(case: &SupportAutomation) -> anyhow::Result<()> {
+    let selected = Uuid::new_v4();
+    let url = format!("/automations/{}", case.automation_id);
+    let patch = |body| automation_json_request(&case.app, "PATCH", &url, &case.owner_token, body);
+    let pin = json!({"supportSubscription":selected});
+    assert_eq!(
+        patch(json!({"metadata":pin})).await?.0,
+        StatusCode::BAD_REQUEST
+    );
+    // Only a private operator writes the pin. A client cannot erase or replace it.
+    sql(
+        &case.pool,
+        "update automations set metadata=$2 where id=$1",
+        &[&case.automation_id, &pin],
+    )
+    .await?;
+    assert_eq!(
+        patch(json!({"metadata":{"supportSubscription": Uuid::new_v4()}}))
+            .await?
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, updated) =
+        patch(json!({"status":"active","metadata":{"agentSelection":{"active":["other"]}}}))
+            .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(updated["metadata"].get("supportSubscription").is_none());
+    let (status, _) = automation_json_request(
+        &case.app,
+        "POST",
+        "/support/reports",
+        &case.reporter_token,
+        json!({
+            "expectedUserId": case.reporter_id,
+            "clientRequestId": Uuid::new_v4(),
+            "message": "Private summary",
+            "automationReproduction": SHARED_STEPS,
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    case.tick().await?;
+    assert_eq!(case.jobs().await?, 0);
+    case.prepare_dispatch().await?;
+    case.tick().await?;
+    assert_eq!(case.jobs().await?, 0);
+    // Even a second subscription on the same account cannot take the job.
+    sql(
+        &case.pool,
+        "update user_credentials set kind='codex_auth_json' where user_id=$1",
+        &[&case.owner_id],
+    )
+    .await?;
+    case.tick().await?;
+    assert_eq!(case.jobs().await?, 0);
+    sql(
+        &case.pool,
+        "update user_credentials set is_default=false where user_id=$1",
+        &[&case.owner_id],
+    )
+    .await?;
+    sql(
+        &case.pool,
+        "insert into user_credentials (id,user_id,kind,nonce_b64,ciphertext_b64,metadata,is_default)
+             values ($1,$2,'openai_api_key','inert','fixture','{}',true)",
+        &[&selected, &case.owner_id],
+    )
+    .await?;
+    case.tick().await?;
+    assert_eq!(case.jobs().await?, 0);
+    sql(
+        &case.pool,
+        "update user_credentials set kind='codex_auth_json',revoked_at=now() where id=$1",
+        &[&selected],
+    )
+    .await?;
+    case.tick().await?;
+    assert_eq!(case.jobs().await?, 0);
+    sql(
+        &case.pool,
+        "update user_credentials set revoked_at=null, limit_resets_at=now()+interval '1 hour' where id=$1",
+        &[&selected],
+    )
+    .await?;
+    // Simulate an exhausted plan after the scheduler selected a login,
+    // and a manual continuation that lacks the scheduler's trusted claim.
+    let mut connection = case.pool.get().await?;
+    let transaction = connection.transaction().await?;
+    for subscription in [Some(selected), None] {
+        let denied = crate::automations::subscription::authorize_dispatch(
+            &transaction,
+            case.conversation_id,
+            Some(case.owner_id),
+            subscription,
+        )
+        .await;
+        assert!(matches!(denied, Err((StatusCode::FORBIDDEN, _))));
+    }
+    transaction.rollback().await?;
+    drop(connection);
+    sql(
+        &case.pool,
+        "update user_credentials set limit_resets_at=null where id=$1",
+        &[&selected],
+    )
+    .await?;
+    tokio::try_join!(case.tick(), case.tick())?;
+    assert_eq!(case.jobs().await?, 1);
+    let job: Uuid = sql_one(
+        &case.pool,
+        "select j.id from agent_jobs j join runs r on r.id=j.run_id
+            where j.conversation_id=$1 and j.credential_id=$2 and j.engine is null
+              and j.payload->'support_subscription_only'='true'::jsonb
+              and r.metadata->>'aiAccessMode'='byoc' and r.metadata->>'managedAiUsed'='false'",
+        &[&case.conversation_id, &selected],
+    )
+    .await?;
+    let runtime = Uuid::new_v4();
+    sql(
+        &case.pool,
+        "insert into runtimes (id, project_id, provider, status, task_ref, idle_ttl_seconds,
+             last_seen_at, capabilities) values ($1,$2,'instafy-cloud','ready','support-runtime',600,now(),
+             '{\"agent\":true,\"origin\":true}'::jsonb)",
+        &[&runtime, &case.project_id],
+    )
+    .await?;
+    let active_lease = Uuid::new_v4();
+    sql(
+        &case.pool,
+        "insert into runtime_leases(id,project_id,runtime_id,status,launched_at)
+         values($1,$2,$3,'active',now())",
+        &[&active_lease, &case.project_id, &runtime],
+    )
+    .await?;
+    sql(
+        &case.pool,
+        "update runtimes set active_lease_id=$2 where id=$1",
+        &[&runtime, &active_lease],
+    )
+    .await?;
+    let machine = crate::auth::issue_agent_token(
+        &case.state.config,
+        &case.project_id,
+        &runtime,
+        Some(&active_lease),
+        None,
+    )
+    .map_err(|e| controller_error("support runtime", e))?
+    .token;
+    let agent_call = async |path: &str, body| {
+        automation_json_request(&case.app, "POST", path, &machine, body).await
+    };
+    let (status, lease) = agent_call(
+        "/agent/lease",
+        json!({"max":1, "supports_workspace_token":true}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{lease}");
+    assert_eq!(lease["jobs"][0]["id"], json!(job));
+    let check_grant = |token: &Value| -> anyhow::Result<()> {
+        let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+        validation.set_audience(&["proxy-support-subscription"]);
+        let signed = jsonwebtoken::decode::<Value>(
+            token.as_str().context("missing grant")?,
+            &jsonwebtoken::DecodingKey::from_secret(b"fixture-signing"),
+            &validation,
+        )?
+        .claims;
+        assert_eq!(signed["credential_id"], json!(selected));
+        assert_eq!(signed["job_id"], json!(job));
+        assert_eq!(signed["native_web_search"], false);
+        Ok(())
+    };
+    check_grant(&lease["jobs"][0]["proxy"]["token"])?;
+    assert_eq!(
+        lease["jobs"][0]["controller_token_scopes"],
+        json!(["support.event", crate::origins::JOB_TOKEN_SEPARATED_SCOPE])
+    );
+    assert!(lease["jobs"][0]["workspace_token"].is_string());
+    let event: Uuid = sql_one(
+        &case.pool,
+        "select id from support_automation_events where job_id=$1",
+        &[&job],
+    )
+    .await?;
+    let token = lease["jobs"][0]["controller_token"]
+        .as_str()
+        .context("missing event token")?;
+    let claim = format!("/support/automation-events/{event}/claim");
+    let (status, receipt) =
+        automation_json_request(&case.app, "POST", &claim, token, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    assert_eq!(receipt["claimed"], true);
+    let reproduction = format!("/support/automation-events/{event}/reproduction");
+    let (status, shared) =
+        automation_json_request(&case.app, "GET", &reproduction, token, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{shared}");
+    assert_eq!(shared["untrustedSteps"], SHARED_STEPS);
+    let renew = format!("/agent/jobs/{job}/proxy-token");
+    let (status, envelope) = agent_call(&renew, json!({"lease_attempt":1})).await?;
+    assert_eq!(status, StatusCode::OK, "{envelope}");
+    check_grant(&envelope["token"])?;
+    let (status, result) = agent_call("/agent/secrets", json!({"jobId":job})).await?;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["inventory"], json!([]));
+    assert_eq!(
+        result["env"],
+        json!({
+            "CODEX_SUPPORT_SUBSCRIPTION_ONLY":"1","CODEX_MODEL":"gpt-6.3-astra",
+            "CODEX_MODEL_PROVIDER":"openai","CODEX_AGENT_REASONING_EFFORT":"ultra"
+        })
+    );
+    sql(
+        &case.pool,
+        "update user_credentials set revoked_at=now() where id=$1",
+        &[&selected],
+    )
+    .await?;
+    assert_eq!(
+        automation_json_request(&case.app, "POST", &claim, token, json!({}))
+            .await?
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        automation_json_request(&case.app, "GET", &reproduction, token, Value::Null)
+            .await?
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        agent_call(&renew, json!({"lease_attempt":1})).await?.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        agent_call("/agent/secrets", json!({"jobId":job})).await?.0,
+        StatusCode::FORBIDDEN
+    );
+    Ok(())
 }
 
 #[tokio::test]

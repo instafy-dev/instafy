@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { Box3, GridHelper, Vector3, type PerspectiveCamera, type Scene } from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { initialEdit } from "../glb";
 import { disposeModel, loadScene, mountView } from "../modelScene";
 import { triangle } from "./triangle";
@@ -17,7 +18,10 @@ vi.mock("three", async importOriginal => ({
   },
 }));
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 it("gives a taller and shorter version the same camera distance and grid spacing after reset", async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
@@ -53,5 +57,76 @@ it("gives a taller and shorter version the same camera distance and grid spacing
       pane.view.dispose();
       disposeModel(pane.scene.model);
     }
+  }
+});
+
+it("keeps orbit, pan and relative zoom across taller saved bytes, hidden layout and resize until Reset", async () => {
+  let resize!: () => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { resize = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  // Drive the same controls as the canvas, without simulating pointer capture in jsdom.
+  const updates = vi.spyOn(OrbitControls.prototype, "update");
+  const controls = () => updates.mock.contexts.at(-1) as OrbitControls;
+  const first = await loadScene(triangle());
+  const taller = await loadScene(triangle({ nodes: [{ mesh: 0, scale: [1, 4, 1] }] }));
+  let width = 480;
+  let height = 320;
+  const canvas = document.createElement("canvas");
+  Object.defineProperties(canvas, { clientWidth: { get: () => width }, clientHeight: { get: () => height } });
+  const original = mountView(canvas, first);
+  let replacement: ReturnType<typeof mountView> | undefined;
+  try {
+    original.update(initialEdit);
+    const orbit = controls();
+    const camera = draw.mock.lastCall![1];
+    orbit.rotateLeft(0.7);
+    orbit.rotateUp(0.3);
+    orbit.dollyIn(1.25);
+    camera.updateMatrixWorld();
+    orbit.pan(28, -12);
+    const target = orbit.target.clone();
+    const offset = camera.position.clone().sub(target);
+    expect(target.length()).toBeGreaterThan(0);
+    expect(offset.length()).not.toBeCloseTo(3.6 * first.radius);
+    const saved = original.captureCamera();
+    expect(saved).not.toBeNull();
+    original.dispose();
+
+    width = height = 0;
+    replacement = mountView(canvas, taller, saved);
+    expect(replacement.update(initialEdit)).toBe("2000 × 4000 × 0");
+    expect(replacement.captureCamera()).toEqual(saved);
+    width = 160;
+    height = 320;
+    resize();
+    resize(); // A second observer notification must not restore the default camera.
+    const next = controls();
+    const nextCamera = draw.mock.lastCall![1];
+    const ratio = taller.radius / first.radius;
+    const expectedTarget = target.multiplyScalar(ratio);
+    const distanceFrom = (scale: number) =>
+      nextCamera.position.distanceTo(offset.clone().multiplyScalar(scale).add(expectedTarget));
+    expect(next.target.distanceTo(expectedTarget)).toBeCloseTo(0, 9);
+    expect(distanceFrom(2 * ratio)).toBeCloseTo(0, 9);
+    width = 0;
+    resize();
+    width = 480;
+    resize();
+    expect(next.target.distanceTo(expectedTarget)).toBeCloseTo(0, 9);
+    expect(distanceFrom(ratio)).toBeCloseTo(0, 9);
+
+    replacement.reset();
+    resize();
+    expect(next.target.length()).toBe(0);
+    const home = new Vector3(1, 0.72, 1.6).normalize().multiplyScalar(3.6 * taller.radius);
+    expect(nextCamera.position.distanceTo(home)).toBeCloseTo(0, 9);
+  } finally {
+    if (!replacement) original.dispose();
+    replacement?.dispose();
+    disposeModel(first.model);
+    disposeModel(taller.model);
   }
 });

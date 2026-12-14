@@ -32,7 +32,7 @@ use crate::client::{
 };
 use crate::context_controls::{AffinityCodec, ResponseContext, TURN_STATE_HEADER};
 use crate::controller_integration::ControllerIntegration;
-use crate::credential_lease::LeasedCredentials;
+use crate::credential_lease::{CredentialLeasePurpose, LeasedCredentials};
 use crate::incomplete_response;
 use crate::login_renewal::{Renewal, RenewalFailure, RenewalFailureLog};
 use crate::model_transport::ModelTransportConfig;
@@ -49,6 +49,8 @@ mod native_search;
 const MAX_PROXY_REQUEST_BYTES: usize = 25 * 1024 * 1024;
 const PUBLIC_PROXY_LANE_HEADER: &str = "x-instafy-proxy-lane";
 const PUBLIC_PERSONAL_BROWSER_LANE: &str = "public-personal-browser";
+const SUPPORT_MODEL: &str = "gpt-6.3-astra";
+const SUPPORT_EFFORT: &str = "xhigh";
 
 /// Fixed credential id a `RemoteDynamic` proxy leases for a managed-lane
 /// turn (a controller-signed token with no `credential_id`). The controller
@@ -257,7 +259,17 @@ impl FromRequestParts<ProxyState> for AuthenticatedProxyClaims {
         parts: &mut Parts,
         state: &ProxyState,
     ) -> Result<Self, Self::Rejection> {
-        Ok(Self(state.authenticate(&parts.headers)?))
+        let claims = state.authenticate(&parts.headers)?;
+        if claims
+            .as_ref()
+            .is_some_and(ProxyClaims::is_support_subscription)
+            && parts.uri.path() != "/v1/responses"
+        {
+            return Err(AppError::unauthorized(anyhow!(
+                "Support requires Responses"
+            )));
+        }
+        Ok(Self(claims))
     }
 }
 
@@ -951,7 +963,7 @@ fn classify_upstream_lane(claims: Option<&ProxyClaims>) -> Result<UpstreamLane<'
 
 /// Whether `credential_id` is [`MANAGED_AI_CREDENTIAL_ID`] in any spelling
 /// the controller would parse as that id.
-fn is_reserved_credential_id(credential_id: &str) -> bool {
+pub(crate) fn is_reserved_credential_id(credential_id: &str) -> bool {
     let reserved = Uuid::parse_str(MANAGED_AI_CREDENTIAL_ID).ok();
     reserved.is_some() && Uuid::parse_str(credential_id.trim()).ok() == reserved
 }
@@ -1766,11 +1778,26 @@ fn build_remote_completion_client<'i>(
 ) -> Result<(CodexClient, String, String, Cow<'i, [Value]>)> {
     let endpoint_for_error = format_endpoint_for_error(leased.credentials.endpoint());
     let upstream_model = resolve_model_for_lease(options.requested_model, &leased);
+    let support = options
+        .claims
+        .is_some_and(ProxyClaims::is_support_subscription);
+    if support
+        && (upstream_model != SUPPORT_MODEL
+            || options
+                .response_controls
+                .as_ref()
+                .and_then(|controls| controls.reasoning_effort)
+                != Some(SUPPORT_EFFORT))
+    {
+        return Err(anyhow!("Support subscription model or effort changed"));
+    }
     if let Some(persistent) = &options.persistent {
         persistent.validate(&leased, &upstream_model)?;
     }
     let requested_model = options.requested_model.trim();
-    let pinned = leased.pinned_model().is_some();
+    // A Support grant also restricts all tool-bearing input and default
+    // tools to client execution. No hosted tools may start another model.
+    let pinned = leased.pinned_model().is_some() || support;
     let native_web_search = native_web_search_allowed(&leased, options.claims);
     if log_lease_policy
         && pinned
@@ -1957,6 +1984,11 @@ async fn respond_with_optional_controller_refresh(
     pass_through: bool,
 ) -> Result<(CodexReply, String)> {
     let first_lease_pinned = leased.pinned_model().is_some();
+    let support = options
+        .claims
+        .is_some_and(ProxyClaims::is_support_subscription);
+    let support_account =
+        support.then(|| leased.credentials.chatgpt_account_id().map(str::to_owned));
     let (client, upstream_model, endpoint_for_error, first_input) = build_remote_completion_client(
         leased,
         options,
@@ -1980,13 +2012,28 @@ async fn respond_with_optional_controller_refresh(
                 )));
             };
 
-            let refreshed = controller
-                .renew_credential_lease_after_rejection(credential_id)
-                .await
-                .and_then(|lease| lease.into_material())
-                .context(UpstreamFailure::CredentialRefresh(
-                    Renewal::of_leased_login(rejected, credential_id),
-                ))?;
+            let refreshed = if let Some(account) = support_account {
+                controller
+                    .support_subscription_lease(
+                        credential_id,
+                        CredentialLeasePurpose::AfterUpstreamRejection,
+                    )
+                    .await
+                    .and_then(|lease| {
+                        if lease.credentials.chatgpt_account_id() != account.as_deref() {
+                            return Err(anyhow!("Support subscription account changed"));
+                        }
+                        Ok(lease)
+                    })
+            } else {
+                controller
+                    .renew_credential_lease_after_rejection(credential_id)
+                    .await
+                    .and_then(|lease| lease.into_material())
+            }
+            .context(UpstreamFailure::CredentialRefresh(
+                Renewal::of_leased_login(rejected, credential_id),
+            ))?;
             // The renewed lease carries the controller's pin again; the first
             // attempt already logged it unless that lease had none.
             let required_tool_call_attempt = if client.required_tool_call_refused() {
@@ -2073,6 +2120,19 @@ async fn create_response(
     Json(payload): Json<Value>,
 ) -> Result<impl IntoResponse, AppError> {
     let lane = classify_upstream_lane(claims.as_ref())?;
+    let support = claims
+        .as_ref()
+        .is_some_and(ProxyClaims::is_support_subscription);
+    if support
+        && (payload["model"] != SUPPORT_MODEL
+            || payload["reasoning"]["effort"] != SUPPORT_EFFORT
+            || payload.get("reasoning_effort").is_some())
+    {
+        return Err(AppError::bad_request_with_code(
+            "support_subscription_required",
+            anyhow!("Support requires gpt-6.3-astra with Ultra reasoning"),
+        ));
+    }
     let context_controls =
         ResponseContext::parse(&payload, &headers).map_err(AppError::bad_request)?;
     context_controls
@@ -2155,7 +2215,24 @@ async fn create_response(
         leased,
         controller_credential_id,
         source: credential_source,
-    } = state.lease_for_lane(lane).await?;
+    } = if support {
+        let UpstreamLane::Byo { credential_id } = lane else {
+            return Err(AppError::unauthorized(anyhow!(
+                "Support requires a subscription"
+            )));
+        };
+        LaneLease {
+            leased: state
+                .require_controller()?
+                .support_subscription_lease(credential_id, CredentialLeasePurpose::InitialRequest)
+                .await
+                .map_err(|_| AppError::unauthorized(anyhow!("Support subscription unavailable")))?,
+            controller_credential_id: Some(credential_id),
+            source: "claim",
+        }
+    } else {
+        state.lease_for_lane(lane).await?
+    };
     context_controls
         .validate_upstream(
             sends_tool_controls(&leased.credentials),

@@ -87,9 +87,15 @@ export async function exportUsdz(scene: ModelScene, edit: Edit) {
   return bytes;
 }
 
+/** Pan in model radii, and the orbit vector in multiples of the fitted distance. */
+export type ModelCameraView = {
+  target: readonly [number, number, number];
+  offset: readonly [number, number, number];
+};
+
 // Render on input and resize only. Keep the studio grid and camera outside
 // the export hierarchy so they never become part of a saved or placed model.
-export function mountView(canvas: HTMLCanvasElement, { model, radius, parts }: ModelScene) {
+export function mountView(canvas: HTMLCanvasElement, { model, radius, parts }: ModelScene, initialCamera?: ModelCameraView | null) {
   const renderer = new WebGLRenderer({ canvas, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   const scene = new Scene();
@@ -105,29 +111,57 @@ export function mountView(canvas: HTMLCanvasElement, { model, radius, parts }: M
   pivot.add(model);
   scene.add(pivot, grid, light, new HemisphereLight(0xffffff, 0xdbeafe, 2.2));
   let picker: ReturnType<typeof mountPartPicker> | undefined;
-  const render = () => renderer.render(scene, camera);
+  let sized = false;
+  let pendingCamera = initialCamera ?? null;
+  const render = () => { if (sized) renderer.render(scene, camera); };
   controls.addEventListener("change", render);
   let framing = 1;
   let framingRadius = radius;
-  const reset = () => {
-    controls.target.set(0, 0, 0);
-    camera.position.set(1, 0.72, 1.6).normalize().multiplyScalar(3.6 * framing * framingRadius / Math.min(1, camera.aspect));
+  const fittedDistance = () => 3.6 * framing * framingRadius / Math.min(1, camera.aspect);
+  const captureCamera = (): ModelCameraView | null => {
+    // A hidden tab can receive several revisions before its first layout.
+    if (!sized) return pendingCamera;
+    const target = controls.target.clone().divideScalar(radius);
+    const offset = camera.position.clone().sub(controls.target).divideScalar(fittedDistance());
+    return { target: [target.x, target.y, target.z], offset: [offset.x, offset.y, offset.z] };
+  };
+  const setCamera = (view: ModelCameraView | null) => {
+    if (!sized) {
+      pendingCamera = view;
+      return;
+    }
+    if (view) {
+      controls.target.fromArray(view.target).multiplyScalar(radius);
+      camera.position.fromArray(view.offset).multiplyScalar(fittedDistance()).add(controls.target);
+    } else {
+      controls.target.set(0, 0, 0);
+      camera.position.set(1, 0.72, 1.6).normalize().multiplyScalar(fittedDistance());
+    }
     controls.update();
     render();
   };
+  const reset = () => setCamera(null);
   const resize = () => {
     const { clientWidth: width, clientHeight: height } = canvas;
     if (!width || !height) return;
+    renderer.setSize(width, height, false);
+    if (sized && camera.aspect === width / height) {
+      render();
+      return;
+    }
+    const previous = captureCamera();
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
-    renderer.setSize(width, height, false);
-    reset();
+    sized = true;
+    pendingCamera = null;
+    setCamera(previous);
   };
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
   resize();
   return {
     reset,
+    captureCamera,
     setPartPicker(onPick?: (part: PartPick) => void) {
       if (!picker && !onPick) return;
       picker?.dispose();

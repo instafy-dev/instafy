@@ -24,6 +24,8 @@ use crate::{
     unauthorized, ApiError, AppState,
 };
 
+#[path = "support_subscription.rs"]
+pub(crate) mod subscription;
 #[path = "support_automation.rs"]
 pub(crate) mod support;
 
@@ -321,6 +323,11 @@ const MADE_BY_AN_AGENTS_JOB_KEY: &str = "madeByAnAgentsJob";
 fn normalize_metadata(raw: Option<JsonValue>) -> Result<JsonValue, (StatusCode, Json<ApiError>)> {
     match raw {
         Some(JsonValue::Object(mut map)) => {
+            if map.contains_key(subscription::PIN) {
+                return Err(bad_request(
+                    "Support subscription settings are operator-managed",
+                ));
+            }
             map.remove(MADE_BY_AN_AGENTS_JOB_KEY);
             Ok(JsonValue::Object(map))
         }
@@ -536,7 +543,10 @@ fn row_to_record(row: &tokio_postgres::Row) -> AutomationRecord {
     }
 }
 
-fn record_to_payload(record: AutomationRecord) -> AutomationPayload {
+fn record_to_payload(mut record: AutomationRecord) -> AutomationPayload {
+    if let Some(map) = record.metadata.as_object_mut() {
+        map.remove(subscription::PIN);
+    }
     AutomationPayload {
         mode: record.mode,
         id: record.id.to_string(),
@@ -669,6 +679,7 @@ async fn claim_due_automations(state: &AppState) -> anyhow::Result<Vec<Automatio
                select id
                from automations
                where status = 'active'
+                 and not (metadata ? 'supportSubscription')
                  and not exists (select 1 from support_automation_routes r where r.automation_id=automations.id)
                  and next_run_at is not null
                  and next_run_at <= now()
@@ -2359,7 +2370,8 @@ async fn update_automation(
             return Err(bad_request("automation mode cannot be changed"));
         }
     }
-    let event_triggered = support::is_bound(&transaction, automation_id).await?;
+    let event_triggered = existing_record.metadata.get(subscription::PIN).is_some()
+        || support::is_bound(&transaction, automation_id).await?;
     if event_triggered
         && (active_job.is_some()
             || body
@@ -2406,6 +2418,10 @@ async fn update_automation(
         Some(value) => normalize_metadata(Some(value))?,
         None => existing_record.metadata.clone(),
     };
+    // Saving a form replaces the user's metadata, never the operator's pin.
+    if let Some(pin) = existing_record.metadata.get(subscription::PIN) {
+        metadata[subscription::PIN] = pin.clone();
+    }
     // Its owner saving it themselves makes an agent's words theirs: the mark
     // that keeps an automation an agent's job made off Claude Code goes, on
     // any save of theirs, as Studio's editor makes it (crate::claude_code_lane).
@@ -2833,7 +2849,9 @@ async fn run_automation_now(
 
     let project = crate::load_project_record(&transaction, &record.project_id).await?;
     crate::ensure_project_write_access(&transaction, &project, &access_context, None).await?;
-    if support::is_bound(&transaction, automation_id).await? {
+    if record.metadata.get(subscription::PIN).is_some()
+        || support::is_bound(&transaction, automation_id).await?
+    {
         return Err((
             StatusCode::CONFLICT,
             Json(ApiError::new(

@@ -77,19 +77,10 @@ impl ControllerCredentialSource {
             }
         }
 
-        let response = match purpose {
-            CredentialLeasePurpose::InitialRequest => self.client.fetch_credential(id).await,
-            CredentialLeasePurpose::AfterUpstreamRejection => {
-                self.client.renew_credential_after_rejection(id).await
-            }
-        }
-        .map_err(lease_failure)?;
-        let lease_ttl = validate_controller_lease(&response, self.maximum_cache_ttl)?;
-
-        let credentials = map_controller_lease(response)?;
-        let expires_at = Instant::now()
-            .checked_add(lease_ttl)
-            .ok_or_else(|| anyhow!("controller returned an invalid credential lease duration"))?;
+        let CachedCredential {
+            credentials,
+            expires_at,
+        } = self.request_lease(id, purpose).await?;
         let mut cache = self.cache.lock().await;
         cache.insert(
             id.to_string(),
@@ -100,6 +91,57 @@ impl ControllerCredentialSource {
         );
 
         Ok(CredentialLease::new(credentials, expires_at))
+    }
+
+    /// Ask the controller on every Support request, including after a
+    /// rejection. Never satisfy this grant from (or put it in) the BYO cache.
+    pub(crate) async fn support_subscription_lease(
+        &self,
+        id: &str,
+        purpose: CredentialLeasePurpose,
+    ) -> Result<LeasedCredentials> {
+        let lease_lock = self.lock_for(id).await;
+        let _guard = lease_lock.lock().await;
+        if purpose == CredentialLeasePurpose::AfterUpstreamRejection {
+            self.cache.lock().await.remove(id);
+        }
+        let CachedCredential {
+            credentials,
+            expires_at,
+        } = self.request_lease(id, purpose).await?;
+        let signed_id = Uuid::parse_str(id)?;
+        if !credentials.credentials.is_chatgpt()
+            || credentials.openai_credential_id != Some(signed_id)
+            || credentials.pinned_model.is_some()
+        {
+            return Err(anyhow!(
+                "Support requires the assigned ChatGPT subscription"
+            ));
+        }
+        CredentialLease::new(credentials, expires_at).into_material()
+    }
+
+    async fn request_lease(
+        &self,
+        id: &str,
+        purpose: CredentialLeasePurpose,
+    ) -> Result<CachedCredential> {
+        let response = match purpose {
+            CredentialLeasePurpose::InitialRequest => self.client.fetch_credential(id).await,
+            CredentialLeasePurpose::AfterUpstreamRejection => {
+                self.client.renew_credential_after_rejection(id).await
+            }
+        }
+        .map_err(lease_failure)?;
+        let lease_ttl = validate_controller_lease(&response, self.maximum_cache_ttl)?;
+        let credentials = map_controller_lease(response)?;
+        let expires_at = Instant::now()
+            .checked_add(lease_ttl)
+            .ok_or_else(|| anyhow!("controller returned an invalid credential lease duration"))?;
+        Ok(CachedCredential {
+            credentials,
+            expires_at,
+        })
     }
 }
 

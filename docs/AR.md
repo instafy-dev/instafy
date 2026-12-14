@@ -68,6 +68,16 @@ the local note before restoring. A copy has its own file path and history. Studi
 checks the open model against the stored file before saving. A newer edit stops
 the restore. Read-only members can compare without saving.
 
+## Follow changes to an open GLB
+
+When Studio receives a save for the same file in a versioned space, the viewer
+keeps your camera angle and relative zoom as the model changes. Camera movement
+stays on this device. While you compare versions, Studio keeps both selections
+in place. Close History to see the latest save. If you have local adjustments,
+use **Save copy** to keep them, then **Reset view** and clear your note to catch
+up. If a new model fails to load, the last good view stays open. Choose
+**Try again** to request the file again.
+
 ## Availability and data
 
 | Feature | Web and desktop | Native iOS | Native Android |

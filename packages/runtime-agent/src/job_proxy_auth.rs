@@ -119,6 +119,29 @@ pub(crate) fn bind_provider(
 // A proxy that predates the shared request allowance rejects the new audience
 // before any request, including the routing step, can reach a provider.
 const PERSISTENT_AUDIENCE: &str = "proxy-persistent";
+const SUPPORT_AUDIENCE: &str = "proxy-support-subscription";
+pub(crate) const SUPPORT_MARKER: &str = "support_subscription_only";
+// Reserved by runtime-controller and openai-proxy-server for hosted AI.
+const MANAGED_AI_CREDENTIAL: Uuid = Uuid::from_u128(0x4d414e41_4745_4441_8949_4e5354414659);
+
+/// A subscription-only lease and its signed audience must occur together. Never
+/// infer this from user metadata, the environment or a credential name.
+fn audience_matches(job: &LeaseJob, scope: &GrantScope) -> bool {
+    let Some(marker) = job.payload.get(SUPPORT_MARKER) else {
+        return matches!(scope.aud.as_str(), "proxy" | PERSISTENT_AUDIENCE);
+    };
+    marker.as_bool() == Some(true)
+        && scope.aud == SUPPORT_AUDIENCE
+        && !scope.native_web_search
+        && scope
+            .credential_id
+            .is_some_and(|id| !id.is_nil() && id != MANAGED_AI_CREDENTIAL)
+        && scope.run_id.is_some_and(|id| !id.is_nil())
+        && !scope.job_id.is_nil()
+        && !scope.project_id.is_nil()
+        && !scope.runtime_id.is_nil()
+        && crate::jobs::is_support_subscription_turn(job)
+}
 
 // Decoding here checks consistency, not authenticity. Only the controller may
 // mint a grant and only the proxy verifies its signature. Never log these fields.
@@ -240,6 +263,10 @@ impl JobProxyAuth {
             && self.scope.run_id.is_some()
     }
 
+    pub(crate) fn support_subscription_job(&self) -> Option<Uuid> {
+        (self.scope.aud == SUPPORT_AUDIENCE).then_some(self.job_id)
+    }
+
     pub fn new(
         client: Arc<ControllerClient>,
         registration: &Registration,
@@ -261,7 +288,7 @@ impl JobProxyAuth {
             .as_ref()
             .ok_or_else(|| invalid_grant("job is missing its scoped proxy grant"))?;
         let (url, claims, cached) = parse_grant(envelope)?;
-        if !matches!(claims.scope.aud.as_str(), "proxy" | PERSISTENT_AUDIENCE)
+        if !audience_matches(job, &claims.scope)
             || claims.scope.iss != "runtime-controller"
             || claims.scope.sub
                 != format!(
@@ -395,7 +422,9 @@ impl JobProxyAuth {
                     // A rolling controller upgrade may first advertise search on renewal: the
                     // job keeps its initial tool policy (off).
                     let withdrawn = self.scope.native_web_search && !claims.scope.native_web_search;
-                    claims.scope.native_web_search = self.scope.native_web_search;
+                    if self.scope.aud != SUPPORT_AUDIENCE {
+                        claims.scope.native_web_search = self.scope.native_web_search;
+                    }
                     if url != self.url || claims.scope != self.scope {
                         return Err(invalid_grant(
                             "renewed job proxy grant changed its boundary",
@@ -720,6 +749,10 @@ mod tests {
                 registration.runtime_id,
                 now + chrono::Duration::seconds(1800),
             );
+            if audience == "proxy-support-subscription" {
+                job.intent = Some("feature".to_owned());
+                job.payload = json!({"support_subscription_only":true});
+            }
             change_claim(&mut initial, "aud", json!(audience));
             if let Some(enabled) = native_search {
                 change_claim(&mut initial, "native_web_search", json!(enabled));
@@ -1136,6 +1169,34 @@ mod tests {
                 fixture.auth.resolve().await.is_err(),
                 "accepted changed {key}"
             );
+            assert!(fixture.signal.is_canceled());
+        }
+    }
+
+    #[tokio::test]
+    async fn support_subscription_renewal_refuses_a_downgrade_or_search() {
+        let valid = Fixture::with_settings(Some(false), "proxy-support-subscription").await;
+        valid.advance(1740);
+        let mut renewal = valid.replacement();
+        change_claim(&mut renewal, "aud", json!("proxy-support-subscription"));
+        valid.reply(renewal);
+        assert!(valid.auth.resolve().await.is_ok());
+        assert!(!valid.auth.allows_native_web_search());
+        assert!(!valid.auth.allows_persistent(valid.job.id));
+        assert_eq!(valid.auth.support_subscription_job(), Some(valid.job.id));
+
+        for (field, value) in [
+            ("aud", json!("proxy")),
+            ("aud", json!("proxy-persistent")),
+            ("native_web_search", json!(true)),
+        ] {
+            let fixture = Fixture::with_settings(None, "proxy-support-subscription").await;
+            fixture.advance(1740);
+            let mut renewal = fixture.replacement();
+            change_claim(&mut renewal, "aud", json!("proxy-support-subscription"));
+            change_claim(&mut renewal, field, value);
+            fixture.reply(renewal);
+            assert!(fixture.auth.resolve().await.is_err());
             assert!(fixture.signal.is_canceled());
         }
     }

@@ -165,7 +165,7 @@ describe("a send refused because a turn it would start runs on a turn engine", (
       );
     }
     expect((await send({ ...TO_AGENT, agentReview: { ...review, requireDifferentAi: true } })).errorMessage).toBe(
-      "Couldn’t confirm a different provider. Select the @tag to change reviewer or turn off the check.",
+      "Couldn’t confirm a different provider. Select the @tag to choose another agent or turn off the check.",
     );
     expect(appendedRows()).toHaveLength(0);
   });

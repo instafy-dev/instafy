@@ -43,13 +43,13 @@ export type ExplorerMenuState = {
   deleteEntry: ExplorerDeleteEntry | null;
 } | null;
 
-type ViewerActionHandlers = {
+export type ViewerActionHandlers = {
   openImageFile: (entry: ControllerWorkspaceEntry) => Promise<void>;
   openTextFile: (
     entry: ControllerWorkspaceEntry,
     options?: OpenTextFileOptions,
   ) => Promise<void>;
-  openUnsupportedFile: (entry: ControllerWorkspaceEntry) => Promise<void>;
+  openUnsupportedFile: (entry: ControllerWorkspaceEntry, signal: AbortSignal, rev?: string | null) => Promise<void>;
 };
 
 /** Versioned-mode wiring; absent in legacy mode. */
@@ -108,6 +108,8 @@ export type LoadDirectoryOptions = {
   force?: boolean;
   /** A conversation must not infer that a path is missing from a cached listing. */
   requireFresh?: boolean;
+  /** A missing pinned revision can fall back to a different, current revision. */
+  onListingRev?: (rev: string | null) => void;
   syncMode?: "background" | "blocking";
   signal?: AbortSignal;
   /** Versioned modes: list at this commit (retried unpinned when unknown). */
@@ -204,6 +206,7 @@ export function useFilesPanelWorkspaceTree({
   const pendingWorkspaceRefreshTimerRef = useRef<number | null>(null);
   const pendingWorkspaceRefreshProjectRef = useRef<string | null>(null);
   const pendingWorkspaceRefreshForceSyncRef = useRef(false);
+  const viewerRefreshRef = useRef<AbortController | null>(null);
   const lastWorkspaceFileStaleNoticeRef = useRef<{ path: string; at: number } | null>(null);
   const [explorerMenu, setExplorerMenu] = useState<ExplorerMenuState>(null);
   const explorerMenuRef = useRef<HTMLDivElement | null>(null);
@@ -246,7 +249,10 @@ export function useFilesPanelWorkspaceTree({
       expandedDirectoriesRef.current = new Set();
       setExpandedDirectories((previous) => (previous.size > 0 ? new Set() : previous));
     }
-    return () => { lifetime.active = false; };
+    return () => {
+      lifetime.active = false;
+      viewerRefreshRef.current?.abort();
+    };
   }, [requestScope]);
 
   // A commit this tab made from any Files panel (this one included) is shown
@@ -391,6 +397,7 @@ export function useFilesPanelWorkspaceTree({
           if (listing?.ok && (!options?.requireFresh || !pinnedOriginId || listing.originId === pinnedOriginId)) {
             entries = listing.entries;
             listingRev = listing.rev;
+            options?.onListingRev?.(listingRev);
           }
         } else {
           entries = await controllerClient.workspace.files.list({
@@ -493,9 +500,13 @@ export function useFilesPanelWorkspaceTree({
       // The listings this reload read. React shows them on its next render,
       // so the explorer's state still holds the previous ones here.
       const reloaded: DirectoryEntries = {};
+      const listingRevs = new Map<string, string | null>();
       if (versioned) {
         const reload = (path: string, rev: string | null) =>
-          loadDirectory(path, { force: true, ...(rev ? { rev } : {}) })
+          loadDirectory(path, {
+            force: true, ...(rev ? { rev } : {}),
+            onListingRev: served => listingRevs.set(normalizePath(path), served),
+          })
             .then((entries) => {
               if (entries) {
                 reloaded[normalizePath(path)] = entries;
@@ -528,7 +539,7 @@ export function useFilesPanelWorkspaceTree({
           ),
         );
       }
-      return { reloaded, rev: servedRev };
+      return { reloaded, rev: servedRev, listingRevs };
     },
     [loadDirectory, normalizePath, normalizedRootPath, versioned],
   );
@@ -698,7 +709,7 @@ export function useFilesPanelWorkspaceTree({
   );
 
   const refreshViewerEntryFromWorkspace = useCallback(
-    async (entry: ControllerWorkspaceEntry, rev?: string | null) => {
+    async (entry: ControllerWorkspaceEntry, refreshSignal: AbortSignal, rev?: string | null) => {
       const viewerActions = viewerActionsRef.current;
       if (!viewerActions || !activeProjectId) {
         return;
@@ -710,7 +721,7 @@ export function useFilesPanelWorkspaceTree({
       }
 
       if (!isLikelyTextEntry(entry)) {
-        await viewerActions.openUnsupportedFile(entry);
+        await viewerActions.openUnsupportedFile(entry, refreshSignal, rev);
         return;
       }
 
@@ -737,10 +748,10 @@ export function useFilesPanelWorkspaceTree({
             // holds the text the edits started from, so nothing changed.
             return;
           }
-          notifyStaleViewerEntry(entry, buffer?.originId ?? null);
+          if (!refreshSignal.aborted) notifyStaleViewerEntry(entry, buffer?.originId ?? null);
           return;
         }
-        await viewerActions.openTextFile(entry, { forceFetch: true, rev: rev ?? null });
+        await viewerActions.openTextFile(entry, { forceFetch: true, refreshSignal, rev: rev ?? null });
         return;
       }
 
@@ -749,7 +760,7 @@ export function useFilesPanelWorkspaceTree({
         return;
       }
 
-      await viewerActions.openTextFile(entry, { forceFetch: true });
+      await viewerActions.openTextFile(entry, { forceFetch: true, refreshSignal });
     },
     [
       activeProjectId,
@@ -774,29 +785,41 @@ export function useFilesPanelWorkspaceTree({
         return;
       }
 
+      // Supersede any prior read even if the new listing shows the original
+      // blob again, in which case there will be no replacement read.
+      viewerRefreshRef.current?.abort();
+      const refresh = new AbortController();
+      viewerRefreshRef.current = refresh;
+      const { signal } = refresh;
+      const viewed = viewerStateRef.current;
       // Every listing is read at one commit: the event's, or (for a manual
       // refresh) whatever the root listing was served from.
-      const { reloaded, rev: viewerRev } = await reloadTree({
+      const { reloaded, rev: viewerRev, listingRevs } = await reloadTree({
         rev: options?.rev,
         syncMode: options?.forceSync ? "blocking" : undefined,
       });
 
+      if (signal.aborted) return;
       const currentViewer = viewerStateRef.current;
-      if (!currentViewer?.entry) {
+      if (!currentViewer?.entry || currentViewer.mode === "loading" ||
+        (currentViewer !== viewed && (currentViewer.mode === "unsupported" || currentViewer.entry.path !== viewed?.entry?.path))) {
         return;
       }
 
+      const binary = versioned && currentViewer.mode === "unsupported";
+      const parent = getParentPath(normalizePath(currentViewer.entry.path)) ?? "";
       const latestEntry =
         findEntryByPath(
-          versioned ? { ...directoryEntriesRef.current, ...reloaded } : directoryEntriesRef.current,
+          binary ? reloaded : versioned ? { ...directoryEntriesRef.current, ...reloaded } : directoryEntriesRef.current,
           currentViewer.entry.path,
           getParentPath,
           normalizePath,
-        ) ?? currentViewer.entry;
+        ) ?? (binary ? { ...currentViewer.entry, blobOid: null } : currentViewer.entry);
 
       if (latestEntry.kind === "file") {
         try {
-          await refreshViewerEntryFromWorkspace(latestEntry, viewerRev);
+          const rev = binary && listingRevs.has(parent) ? listingRevs.get(parent) : viewerRev;
+          await refreshViewerEntryFromWorkspace(latestEntry, signal, rev);
         } catch (error) {
           console.warn("[files-panel] failed to refresh viewer after commit", error);
         }
@@ -846,20 +869,17 @@ export function useFilesPanelWorkspaceTree({
     };
 
     const commitHandler = (event: Event) => {
-      const custom = event as CustomEvent<{ projectId?: string | null; data?: unknown }>;
+      const custom = event as CustomEvent<{ projectId?: string | null; data?: { rev?: unknown; originId?: unknown } }>;
       const projectIdFromEvent =
         custom.detail && typeof custom.detail.projectId === "string"
           ? custom.detail.projectId
           : null;
       const commitData = custom.detail?.data;
-      const commitRev =
-        commitData &&
-        typeof commitData === "object" &&
-        typeof (commitData as { rev?: unknown }).rev === "string"
-          ? (commitData as { rev: string }).rev.trim()
-          : null;
+      const commitRev = typeof commitData?.rev === "string" ? commitData.rev.trim() : null;
 
       if (versioned) {
+        const originId = typeof commitData?.originId === "string" ? commitData.originId.trim() : null;
+        if (pinnedOriginId && originId && originId !== pinnedOriginId) return;
         // This tab's own saves are already on screen; anything else is read
         // at the event's commit.
         if (commitRev && versionedOptionsRef.current?.ownRevisions.has(commitRev)) {
@@ -907,7 +927,7 @@ export function useFilesPanelWorkspaceTree({
       window.removeEventListener("instafy:workspace-commit", commitHandler as EventListener);
       window.removeEventListener("instafy:workspace-change", workspaceChangeHandler as EventListener);
     };
-  }, [lastLocalCommitRef, refreshFromWorkspaceCommit, versioned]);
+  }, [lastLocalCommitRef, pinnedOriginId, refreshFromWorkspaceCommit, versioned]);
 
   const openExplorerMenu = useCallback(
     (params: {

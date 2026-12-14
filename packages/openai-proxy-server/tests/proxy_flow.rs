@@ -4850,3 +4850,6 @@ mod managed_search_tests;
 
 #[path = "proxy_flow/persistent_tests.rs"]
 mod persistent_tests;
+
+#[path = "proxy_flow/support_subscription_tests.rs"]
+mod support_subscription_tests;

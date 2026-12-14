@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CubeScan } from "iconoir-react";
 import { Button } from "../components/Button";
 import { Input } from "../components/Input";
@@ -8,16 +8,21 @@ import { LoadingStatus } from "../components/LoadingStatus";
 import { initialEdit, type Edit } from "./glb";
 import { checkSize, modelFormat, readModel, type ModelFile, type ModelFormat } from "./modelFile";
 import type { ModelPart, PartPick } from "./modelParts";
-import { disposeModel, mountView, type ModelScene } from "./modelScene";
+import { disposeModel, mountView, type ModelCameraView, type ModelScene } from "./modelScene";
+import { useModelRefresh, type ModelRefresh } from "./useModelRefresh";
 import { modelCopy, prepare, previewAsset, type Asset } from "./modelPreview";
 import { capabilities, measure, NO_AR, previewFormat, scan } from "./nativeAR";
 
+export type ModelEditorState = { blobOid: string; byteLength?: number; dirty: boolean; busy: boolean };
+export type { ModelRefresh };
 export type { ModelPart } from "./modelParts";
-export type ModelEditorState = { blobOid: string; dirty: boolean; busy: boolean };
 
 export interface ARWorkspaceProps {
   source?: { format: ModelFormat; url: string };
+  refresh?: ModelRefresh;
+  comparing?: boolean;
   selectedPart?: ModelPart | null;
+  selectedPartBlobOid?: string;
   /** Labels are local. Only the original GLB node index and loaded blob identify the part. */
   onPickPart?: (part: PartPick, blobOid: string | null) => void;
   /** Local save guard. Never publish notes or editor state to the chat. */
@@ -29,25 +34,29 @@ export interface ARWorkspaceProps {
   saveCopy?: (format: ModelFormat | "json", bytes: Uint8Array) => Promise<string>;
 }
 
-function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick }: {
+function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateStatus }: {
   scene: ModelScene;
   edit: Edit;
   onEdit: (value: Edit) => void;
   busy: boolean;
   selectedPart?: ModelPart | null;
   onPick?: (part: PartPick) => void;
+  updateStatus: ReactNode;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const view = useRef<ReturnType<typeof mountView> | null>(null);
+  const camera = useRef<ModelCameraView | null>(null);
   const [dimensions, setDimensions] = useState("");
   const [failed, setFailed] = useState(false);
   const pickable = !!onPick && scene.parts.choices.length > 0;
-  const pick = useRef(onPick);
-  useLayoutEffect(() => { pick.current = busy ? undefined : onPick; }, [busy, onPick]);
+  const pick = useRef({ scene, onPick });
+  useLayoutEffect(() => { pick.current = { scene, onPick: busy ? undefined : onPick }; }, [scene, busy, onPick]);
   useEffect(() => {
     try {
-      view.current = mountView(canvas.current!, scene);
+      view.current = mountView(canvas.current!, scene, camera.current);
+      setFailed(false);
       return () => {
+        camera.current = view.current?.captureCamera() ?? null;
         view.current?.dispose();
         view.current = null;
       };
@@ -56,7 +65,9 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick }: {
     }
   }, [scene]);
   useEffect(() => {
-    view.current?.setPartPicker(pickable ? part => pick.current?.(part) : undefined);
+    view.current?.setPartPicker(pickable ? part => {
+      if (pick.current.scene === scene) pick.current.onPick?.(part);
+    } : undefined);
   }, [scene, pickable]);
   const partIndex = selectedPart?.nodeIndex ?? null;
   useEffect(() => {
@@ -77,7 +88,7 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick }: {
         </span>}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-      <span>{pickable && !failed && "Tap a part to select it. "}Drag to orbit. Pinch or scroll to zoom.</span>
+      {updateStatus || <span>{pickable && !failed && "Tap a part to select it. "}Drag to orbit. Pinch or scroll to zoom.</span>}
       <Button size="sm" variant="ghost" isDisabled={busy} onPress={() => {
         view.current?.reset();
         onEdit({ ...initialEdit, note: edit.note });
@@ -126,7 +137,8 @@ function download(file: ModelFile) {
 }
 
 export default function ARWorkspace({
-  source, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange, selectedPart, onPickPart,
+  source, refresh, comparing, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange,
+  selectedPart, selectedPartBlobOid, onPickPart,
 }: ARWorkspaceProps) {
   const [status, setStatus] = useState(NO_AR);
   const [asset, setAsset] = useState<Asset>();
@@ -165,24 +177,37 @@ export default function ARWorkspace({
   // revision, and adjustments to the preview do not change the source bytes.
   const [hash, setHash] = useState<{ asset: Asset; oid: string | null }>();
   const canPick = format === "glb" && !!url && !!onPickPart;
-  const trackSource = Boolean(onTransform || onEditorState || canPick);
+  const trackSource = Boolean(onTransform || onEditorState || refresh || canPick);
+  const loadedOid = asset && hash?.asset === asset ? hash.oid : null;
+  // A refresh replaces the scene before the parent sees the new editor hash.
+  // Never apply the old index to a different model during that render.
+  const visiblePart = selectedPartBlobOid === undefined || selectedPartBlobOid === loadedOid ? selectedPart : null;
   useEffect(() => {
-    if (!asset || !trackSource) return;
+    if (!asset || !trackSource || hash?.asset === asset) return;
     let active = true;
     void gitBlobOid(asset.file.bytes).then(oid => { if (active) setHash({ asset, oid }); });
     return () => { active = false; };
-  }, [asset, trackSource]);
+  }, [asset, hash, trackSource]);
   const { percent, yaw } = edit;
   const dirty = percent !== initialEdit.percent || yaw !== initialEdit.yaw || edit.note !== initialEdit.note;
   // Notes and adjustments live here, even before a hash is available or if
   // this device has no WebCrypto. Loading the initial source is safe to leave.
   const protectedView = !!asset && (dirty || busy);
+  const applyRefresh = useCallback((next: Asset, oid: string | null) => {
+    setAsset(next);
+    setHash({ asset: next, oid });
+    setSavedPath("");
+    setError("");
+  }, []);
+  const update = useModelRefresh(format === "glb" ? refresh : undefined,
+    busy || dirty || !!comparing || (!!asset && hash?.asset !== asset), hash?.oid, applyRefresh);
   useLayoutEffect(() => () => onViewProtectionChange?.(false), [onViewProtectionChange]);
   useLayoutEffect(() => {
     onViewProtectionChange?.(protectedView);
   }, [onViewProtectionChange, protectedView]);
   useLayoutEffect(() => {
-    onEditorState?.(asset && hash?.asset === asset && hash.oid ? { blobOid: hash.oid, dirty, busy } : null);
+    onEditorState?.(asset && hash?.asset === asset && hash.oid
+      ? { blobOid: hash.oid, byteLength: asset.file.bytes.byteLength, dirty, busy } : null);
     return () => onEditorState?.(null);
   }, [asset, busy, dirty, hash, onEditorState]);
   useLayoutEffect(() => {
@@ -224,6 +249,17 @@ export default function ARWorkspace({
 
   const saveError = "Could not save this copy. Check space access and available storage.";
   const canPreview = asset && status.preview && (asset.scene || asset.file.format === previewFormat());
+  const updateStatus = update.waiting && !comparing && !busy && (
+    dirty ? <p role="status" className="min-w-[12rem] flex-1 rounded-lg bg-amber-500/10 px-2 py-1">
+      {refresh?.blobOid ? <>
+        A newer version is available.{saveCopy ? " Save a copy to keep your adjustments." : ""}
+        {" "}Reset the view and clear the note to load it.
+      </> : "Studio will check for updates after you finish editing."}
+    </p> : update.failed ? <div role="alert" className="flex items-center gap-2">
+      <span>Couldn’t update the model.{asset && " Your view is unchanged."}</span>
+      <Button size="sm" variant="outline" onPress={update.retry}>Try again</Button>
+    </div> : <LoadingStatus>Updating model…</LoadingStatus>
+  );
   return <div className="h-full overflow-y-auto overscroll-contain text-sm text-slate-700 dark:text-slate-200">
     <div className="mx-auto flex max-w-3xl flex-col gap-3 p-4">
       {!source && !asset && <>
@@ -266,10 +302,11 @@ export default function ARWorkspace({
         </div>}
         <p>Scans and measurements stay on your device until you save them to this space.</p>
       </>}
+      {!asset && updateStatus}
       {asset && <>
         {asset.scene ? <ModelEditor scene={asset.scene} edit={edit} onEdit={next => { setSavedPath(""); setEdit(next); }}
-          busy={busy} selectedPart={selectedPart}
-          onPick={canPick ? part => onPickPart(part, hash?.asset === asset ? hash.oid : null) : undefined} /> :
+          busy={busy} updateStatus={updateStatus} selectedPart={visiblePart}
+          onPick={canPick ? part => onPickPart(part, loadedOid) : undefined} /> :
           <p>USDZ model · {(asset.file.bytes.length / 1048576).toFixed(2)} MiB. Preview it in the iOS app.</p>}
         <div className="flex flex-wrap gap-2">
           {canPreview && <Button size="sm" isDisabled={busy} onPress={() => void run(async () => {

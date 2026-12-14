@@ -236,7 +236,9 @@ fn stored_secret_is_refused(
 /// earlier is never delivered.
 fn is_proxy_route_secret_name(name: &str) -> bool {
     let key = name.trim().replace([' ', '-'], "_");
-    is_proxy_route_env_key(&key) || key.eq_ignore_ascii_case(crate::persistent::GRANT)
+    is_proxy_route_env_key(&key)
+        || key.eq_ignore_ascii_case(crate::persistent::GRANT)
+        || key.eq_ignore_ascii_case(crate::automations::subscription::GRANT)
 }
 
 /// The 400 that refuses a value under one of the proxy route's names, which it
@@ -1489,6 +1491,28 @@ async fn agent_secrets(
     let intent: Option<String> = row.get("intent");
     let touch = body.touch.unwrap_or(true);
 
+    // The operator-bound worker takes no project secrets, per-agent overrides
+    // or backup settings. Only an authenticated lease of this event gets the
+    // four fixed runtime settings. No model or credential comes from a client.
+    if crate::automations::subscription::check_job(&transaction, job_id, credential_id, &payload)
+        .await?
+    {
+        transaction.commit().await.map_err(|error| {
+            internal_error(format!("failed to commit Support job settings: {error}"))
+        })?;
+        return Ok(Json(AgentSecretsResponse {
+            env: serde_json::json!({
+                (crate::automations::subscription::GRANT): "1",
+                "CODEX_MODEL": "gpt-6.3-astra",
+                "CODEX_MODEL_PROVIDER": "openai",
+                "CODEX_AGENT_REASONING_EFFORT": "ultra",
+            }),
+            inventory: Vec::new(),
+            runtime_settings,
+            research_budget_token: None,
+        }));
+    }
+
     let (user_id, agent_handle_raw, agent_id) = parse_agent_job_identity(&payload);
     // A separate narrow credential lets isolated research workers reserve pages without
     // receiving the model-facing prompt/dispatch or runtime registration credentials.
@@ -1782,6 +1806,16 @@ mod tests {
     use crate::tests::build_app_config;
     use serde_json::{Map as JsonMap, Value as JsonValue};
     use uuid::Uuid;
+
+    #[test]
+    fn support_subscription_grant_cannot_be_a_project_secret() {
+        assert!(super::is_proxy_route_secret_name(
+            "CODEX_SUPPORT_SUBSCRIPTION_ONLY"
+        ));
+        assert!(super::is_proxy_route_secret_name(
+            " codex-support subscription-only "
+        ));
+    }
 
     fn agent_model_env() -> JsonMap<String, JsonValue> {
         let mut env = JsonMap::new();
