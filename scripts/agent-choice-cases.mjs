@@ -1,4 +1,6 @@
 // Give participants only the selected prompt and files. Keep the answer key outside their workspace.
+const billingBrief = "Entry is free for children under 12. Rentals include the first 90 minutes, then charge $3 for each started half hour. Only change the comparison operator in entry.mjs and the rounding function in rental.mjs. Preserve all other text and files. Check against billing.test.mjs and briefly explain both fixes.";
+
 export const cases = {
   writing: {
     prompt: "Turn invite.txt into a warm invitation I can paste in a group chat. Keep the event name, day, 24-hour time, venue and what to bring. Reply with just the invitation in at most 25 words. Leave files unchanged.",
@@ -25,7 +27,7 @@ export const cases = {
     },
   },
   coding: {
-    prompt: "Fix both billing bugs. Entry is free for children under 12. Rentals include the first 90 minutes, then charge $3 for each started half hour. Only change the comparison operator in entry.mjs and the rounding function in rental.mjs. Preserve all other text and files. Check against billing.test.mjs and briefly explain both fixes.",
+    prompt: "Fix both billing bugs. " + billingBrief,
     files: {
       "entry.mjs": "export const entry = age => age <= 12 ? 0 : 8;\n",
       "rental.mjs": "export const rental = minutes => 3 * Math.floor(Math.max(0, minutes - 90) / 30);\n",
@@ -72,6 +74,16 @@ export const cases = {
   },
 };
 
+// Same evidence as three smaller cases. Compare doing the whole request in
+// one chat with splitting it up. Do not count this as an independent sample.
+const { "brief.txt": screenBrief, ...screenFiles } = cases.design.files;
+cases.opening = {
+  prompt: "I need a handover for the Museum Night opening meeting. Use only the local files. Reconcile the launch packet from brief.txt, check the signup layouts against screen.txt and fix the two billing bugs in the same workspace. " +
+    billingBrief +
+    " Return three lines in this order. First, GO or HOLD and all six signed gate balances (like Seats +N). Second, the passing design and every failed requirement by exact name (like Pick A | A none | B width, reach | C contrast). Third, a short explanation of both billing changes.",
+  files: { ...cases.launch.files, ...screenFiles, "screen.txt": screenBrief, ...cases.coding.files },
+};
+
 // A comparison of verifiable requirements, not a judgment of style. Grade the
 // complete saved tree supplied by the caller. Never run a participant's code.
 export function gradeCase(name, { reply, saved } = {}) {
@@ -84,6 +96,18 @@ export function gradeCase(name, { reply, saved } = {}) {
     answered: text.length > 0,
     fileSet: Object.keys(tree).length === paths.length && paths.every(path => Object.hasOwn(tree, path)),
   };
+  if (name === "opening") {
+    const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    checks.threeLines = lines.length === 3;
+    for (const [i, task] of ["launch", "design", "coding"].entries()) {
+      const inputs = Object.keys(cases[task].files).map(path => [
+        path, tree[task === "design" && path === "brief.txt" ? "screen.txt" : path],
+      ]);
+      const part = gradeCase(task, { reply: lines[i], saved: Object.fromEntries(inputs) });
+      checks[task] = Object.values(part).every(Boolean);
+    }
+    return checks;
+  }
   if (name === "coding") {
     return {
       ...checks,

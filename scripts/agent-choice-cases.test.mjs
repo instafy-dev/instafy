@@ -9,10 +9,11 @@ const replies = {
   coding: "Charge at age 12 and round every started half hour up.",
   launch: "HOLD. Seats 0, Guides -1, Meals +3, Bus -2, Funds -50, Minutes +2.",
 };
+replies.opening = [replies.launch, replies.design, replies.coding].join("\n");
 
 function solution(name) {
   const saved = { ...cases[name].files };
-  if (name === "coding") {
+  if (name === "coding" || name === "opening") {
     saved["entry.mjs"] = "export const entry = age => age < 12 ? 0 : 8;\n";
     saved["rental.mjs"] = "export const rental = minutes => 3 * Math.ceil(Math.max(0, minutes - 90) / 30);\n";
   }
@@ -49,6 +50,15 @@ test("a missing reply, missing file, unexpected write or altered input fails", (
       assert.equal(gradeCase(name, { saved: altered, reply }).fileSet, false);
     }
   }
+});
+
+test("the meeting handover needs all three outcomes and only the allowed edits", () => {
+  const { saved, reply } = solution("opening");
+  const grade = text => gradeCase("opening", { saved, reply: text });
+  assert.equal(grade(reply.replace("HOLD", "GO")).launch, false);
+  assert.equal(grade(reply.replace("Pick B", "Pick C")).design, false);
+  assert.equal(grade(reply.replace(replies.coding, "")).coding, false);
+  assert.equal(gradeCase("opening", { reply, saved: cases.opening.files }).coding, false);
 });
 
 test("the invitation must preserve every fact in 25 words or fewer", () => {

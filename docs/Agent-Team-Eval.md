@@ -19,7 +19,10 @@ and an unavailable login. Report simulated steps separately from a live account 
 Start with the unmodified request. The [case set](../scripts/agent-choice-cases.mjs)
 includes an invitation, a trip with a service change, a mobile layout comparison,
 a small billing fix and an event launch decision with ten source files. Every
-case works offline. The checks measure facts, constraints and saved work.
+case works offline. The optional `opening` request combines the launch,
+design and billing work in a single meeting handover with 17 input files.
+It reuses the same evidence, so report it separately from the five cases.
+The checks measure facts, constraints and saved work.
 They cannot rate writing style or the quality of a design beyond the supplied brief.
 
 ```sh
