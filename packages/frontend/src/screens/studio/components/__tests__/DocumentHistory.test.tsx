@@ -1,0 +1,134 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CodeFile } from "../../../../types";
+import { DocumentHistory } from "../DocumentHistory";
+
+const api = vi.hoisted(() => ({ list: vi.fn(), read: vi.fn(), restore: vi.fn(), status: vi.fn() }));
+vi.mock("../fileVersionHistory", () => ({ listFileVersions: api.list, readFileVersion: api.read }));
+vi.mock("../../../../status/useStatus", () => ({ useStatus: () => ({ showStatus: api.status }) }));
+vi.mock("../../../../components/aria/StudioModal", () => ({
+  StudioDialogModal: ({ children }: { children: ReactNode }) => <div role="dialog">{children}</div>,
+}));
+
+const newest = "3".repeat(40);
+const previous = "2".repeat(40);
+const original = "1".repeat(40);
+const file: CodeFile = {
+  id: "file", path: "walk.md", label: "walk.md", directory: "", kind: "file", originId: "origin",
+  generated: "market", modified: "market", baseRev: newest, blobOid: "blob-" + newest,
+};
+const version = (commit: string) => ({
+  commit, shortCommit: commit.slice(0, 7), subject: "Save walk", committedAt: "2026-01-03T08:13:00Z",
+});
+const content = (rev: string) => ({
+  rev, blobOid: "blob-" + rev, text: rev === newest ? "market" : rev === previous ? "lighthouse" : "harbor",
+});
+
+describe("Document history", () => {
+  let root: Root;
+  let container: HTMLDivElement;
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.resetAllMocks();
+    api.list.mockResolvedValue({ versions: [newest, previous, original].map(version), nextSkip: null });
+    api.read.mockImplementation(async (_, rev) => content(rev));
+    api.restore.mockResolvedValue(null);
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  async function render(current = file, readOnly = false) {
+    await act(async () => root.render(
+      <DocumentHistory projectId="space" originId="origin" file={current} compact={false} readOnly={readOnly}
+        saving={false} restore={api.restore} />,
+    ));
+  }
+  const action = () => container.querySelector<HTMLButtonElement>('[data-testid="file-version-restore"]');
+  const previews = () => Array.from(container.querySelectorAll("pre"), element => element.textContent);
+  async function click(label: string) {
+    const button = Array.from(container.querySelectorAll("button")).find(item => item.textContent === label);
+    expect(button).toBeDefined();
+    await act(async () => button!.click());
+  }
+  async function choose(label: string, commit: string) {
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="' + label + '"]')!;
+    await act(async () => {
+      select.value = commit;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+
+  it("compares the two latest saves and confirms only the selected revision", async () => {
+    await render();
+    expect(api.list).not.toHaveBeenCalled();
+    await click("History");
+    expect(previews()).toEqual(["lighthouse", "market"]);
+    await click("Restore selected version");
+    await click("Cancel");
+    expect(api.restore).not.toHaveBeenCalled();
+    await click("Restore selected version");
+    await choose("Selected version", original);
+    expect(previews()).toEqual(["harbor", "market"]);
+    expect(action()?.textContent).toBe("Restore selected version");
+    await choose("Compare with", previous);
+    expect(previews()).toEqual(["harbor", "lighthouse"]);
+    await click("Restore selected version");
+    await click("Confirm restore");
+    expect(api.restore).toHaveBeenCalledExactlyOnceWith({ projectId: "space", file, ...content(original) });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("keeps comparison available for drafts, read-only access and changed buffers without a write", async () => {
+    await render();
+    await click("History");
+    await render({ ...file, modified: "private draft" });
+    expect(previews()).toEqual(["lighthouse", "market"]);
+    expect(container.textContent).not.toContain("private draft");
+    expect(action()?.disabled).toBe(true);
+    await render(file, true);
+    expect(action()).toBeNull();
+    await render({ ...file, baseRev: "changed" });
+    expect(action()?.disabled).toBe(true);
+    expect(api.restore).not.toHaveBeenCalled();
+  });
+
+  it("discards late reads and swaps the two sides without offering to restore identical bytes", async () => {
+    await render();
+    await click("History");
+    let finish!: () => void;
+    api.read.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(content(original)); }));
+    await choose("Selected version", original);
+    expect(action()).toBeNull();
+    expect(previews()).toEqual([]);
+    await choose("Selected version", newest);
+    await act(async () => finish());
+    expect(previews()).toEqual(["market", "harbor"]);
+    expect(action()?.disabled).toBe(true);
+  });
+
+  it("paginates across unrelated commits, deduplicates results and keeps the dialog on failure", async () => {
+    api.list.mockResolvedValueOnce({ versions: [], nextSkip: 8 })
+      .mockResolvedValueOnce({ versions: [version(newest)], nextSkip: 16 });
+    await render();
+    await click("History");
+    await click("Load older versions");
+    expect(previews()).toEqual(["market"]);
+    await click("Load older versions");
+    expect(api.list.mock.calls.map(call => call[1])).toEqual([0, 8, 16]);
+    expect(container.querySelectorAll("select:first-of-type option")).toHaveLength(6);
+    api.restore.mockResolvedValue("The document changed.");
+    await click("Restore selected version");
+    await click("Confirm restore");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("The document changed.");
+    expect(previews()).toEqual(["lighthouse", "market"]);
+    expect(api.status).not.toHaveBeenCalled();
+  });
+});

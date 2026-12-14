@@ -71,6 +71,7 @@ import {
 import { resolveViewerStateWithoutActiveFile } from "./filesPanelViewerSync";
 import { describeFileViewerFacts } from "./filesViewerFooter";
 import { FileDetailsFooter } from "./FileDetailsFooter";
+import { DocumentHistory } from "./DocumentHistory";
 import { FilesExplorerTree } from "./FilesExplorerTree";
 import {
   type DirectoryEntries,
@@ -688,10 +689,11 @@ export function FilesPanel({
 
   const getActiveEditorValue = useCallback((): string | null => {
     const container = editorContainerRef.current;
+    // Switching to Markdown preview detaches Monaco. Its disposed instance
+    // can still return an empty string, even when the saved file isn't empty.
+    if (!container?.isConnected) return null;
     const instance =
-      container && (container as unknown as { __studioEditorInstance?: unknown }).__studioEditorInstance
-        ? (container as unknown as { __studioEditorInstance?: unknown }).__studioEditorInstance
-        : null;
+      (container as unknown as { __studioEditorInstance?: unknown }).__studioEditorInstance;
 
     if (!instance || typeof instance !== "object") {
       return null;
@@ -1621,7 +1623,7 @@ export function FilesPanel({
     writeActiveFileToWorkspace
   ]);
 
-  const { save: handleSave, saving: versionedSaving } = useFilesPanelSave({
+  const { save: handleSave, saving: versionedSaving, restore: restoreVersion } = useFilesPanelSave({
     enabled: versioned,
     versioning: filesVersioning,
     activeProjectId,
@@ -2282,6 +2284,16 @@ export function FilesPanel({
           actions={viewerState.mode === "text" && activeFile ? (
             <>
               {!projectWriteDisabled && !previewingMarkdown && isLargeScreen ? <HistoryControls /> : null}
+              {versioned && activeProjectId && filesVersioning.originId && !activeFile.isNew &&
+                (embeddedOpenRequest === undefined || textPath === rawPath) &&
+                activeFile.path === rawPath && activeFile.originId === filesVersioning.originId ? (
+                <DocumentHistory
+                  key={JSON.stringify([activeProjectId, filesVersioning.originId, activeFile.id, rawPath])}
+                  projectId={activeProjectId} originId={filesVersioning.originId} file={activeFile}
+                  compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady}
+                  saving={versionedSaving} restore={restoreVersion}
+                />
+              ) : null}
               {isMarkdownWorkspacePath(activeFile.path) ? (
                 <ToolbarAction
                   onPress={() => setMarkdownView((current) => (current === "preview" ? "edit" : "preview"))}
@@ -2378,6 +2390,11 @@ export function FilesPanel({
     [
       activeFile,
       activePath,
+      activeProjectId,
+      filesVersioning.originId,
+      restoreVersion,
+      textPath,
+      writeReady,
       undo,
       redo,
       historyLength,
