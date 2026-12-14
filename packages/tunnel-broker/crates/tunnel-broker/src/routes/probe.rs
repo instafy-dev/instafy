@@ -298,11 +298,20 @@ mod tests {
             assert_eq!(probe_as_broker(&state, silent).await, ProbeResponse::DOWN);
             assert_eq!(probe_as_broker(&state, revoked).await, ProbeResponse::DOWN);
 
-            // A later round finds it still answering; it was already active.
+            // Neither binding is promoted next round. Both must still get
+            // fresh observations, including the site that never answered.
+            sqlx::query("update tunnels set listening_checked_at = null where id in ($1, $2)")
+                .bind(answering)
+                .bind(silent)
+                .execute(state.pool())
+                .await
+                .unwrap();
             let again = probe_and_record(state.pool(), "127.0.0.1", ingress.id, &bindings)
                 .await
                 .unwrap();
             assert!(again.is_empty());
+            assert!(probe_as_broker(&state, answering).await.listening);
+            assert!(row(&state, silent).await.listening_checked_at.is_some());
 
             // A revoked row, a row on another ingress and a row whose port moved since the
             // probe are left alone.
