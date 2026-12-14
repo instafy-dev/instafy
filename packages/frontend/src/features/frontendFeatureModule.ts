@@ -393,6 +393,22 @@ export interface FrontendTurnEngineContribution {
   YourAiRow?: ComponentType<FrontendTurnEngineYourAiRowProps>;
 }
 
+/** The viewer controls access to the saved model and checks for changes. */
+export interface SavedModelActionProps {
+  projectId: string;
+  originId: string;
+  path: string;
+  blobOid: string;
+  blockedReason: string | null;
+  readSaved: (signal: AbortSignal) => Promise<{ bytes: Uint8Array<ArrayBuffer>; revision: string }>;
+  verifySaved: (signal: AbortSignal) => Promise<string>;
+}
+
+export interface FrontendModelActionContribution {
+  id: string;
+  Action: ComponentType<SavedModelActionProps>;
+}
+
 export interface FrontendFeatureContributions {
   assistantProviders?: readonly AssistantProviderDefinition[];
   capabilityAssistantProviders?: readonly AssistantProviderDefinition[];
@@ -407,6 +423,7 @@ export interface FrontendFeatureContributions {
   localCapabilityArtifactRegistrations?: readonly LocalCapabilityArtifactRegistration[];
   visionClassifierRegistrations?: readonly VisionClassifierRegistration[];
   turnEngines?: readonly FrontendTurnEngineContribution[];
+  modelActions?: readonly FrontendModelActionContribution[];
 }
 
 export type FrontendFeatureModule = InstafyFeatureModule<FrontendFeatureContributions>;
@@ -426,6 +443,7 @@ export interface FrontendFeatureComposition {
   localCapabilityArtifactRegistrations: readonly LocalCapabilityArtifactRegistration[];
   visionClassifierRegistrations: readonly VisionClassifierRegistration[];
   turnEngines: readonly FrontendTurnEngineContribution[];
+  modelActions: readonly FrontendModelActionContribution[];
 }
 
 function assertUniqueContributionIds<TContribution>(
@@ -531,6 +549,7 @@ export function createFrontendFeatureComposition(
     validatedModules,
     "turnEngines",
   );
+  const modelActions = collectInstafyFeatureModuleContributions(validatedModules, "modelActions");
 
   assertUniqueContributionIds("assistant provider", assistantProviders, (provider) => provider.id);
   assertUniqueContributionIds(
@@ -578,6 +597,7 @@ export function createFrontendFeatureComposition(
   );
   assertUniqueContributionIds("turn engine", turnEngines, (engine) => engine.id);
   assertTurnEngineSignInKeys(turnEngines);
+  assertUniqueContributionIds("model action", modelActions, (action) => action.id);
 
   const seenPaths = new Set<string>();
   for (const route of routes) {
@@ -612,5 +632,6 @@ export function createFrontendFeatureComposition(
     localCapabilityArtifactRegistrations,
     visionClassifierRegistrations,
     turnEngines,
+    modelActions,
   });
 }

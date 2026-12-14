@@ -8,6 +8,7 @@ import {
 import { PUBLIC_CORE_FRONTEND_FEATURE_MODULE } from "../publicCoreFrontendFeatureModule";
 import { APPLICATION_FRONTEND_FEATURE_MODULES } from "../publicFrontendFeatureManifest";
 import { CLAUDE_CODE_FRONTEND_FEATURE_MODULE } from "../claudeCode/claudeCodeFeatureModule";
+import { HOLOPRINT_FRONTEND_FEATURE_MODULE } from "../holoprint/holoprintFeatureModule";
 
 describe("the turnEngines slot", () => {
   it("is empty for public core alone", () => {
@@ -40,6 +41,7 @@ describe("the turnEngines slot", () => {
     expect(APPLICATION_FRONTEND_FEATURE_MODULES).toEqual([
       PUBLIC_CORE_FRONTEND_FEATURE_MODULE,
       CLAUDE_CODE_FRONTEND_FEATURE_MODULE,
+      HOLOPRINT_FRONTEND_FEATURE_MODULE,
     ]);
     const composition = createFrontendFeatureComposition(APPLICATION_FRONTEND_FEATURE_MODULES);
     expect(composition.turnEngines.map((engine) => engine.id)).toEqual(["claude-code"]);
