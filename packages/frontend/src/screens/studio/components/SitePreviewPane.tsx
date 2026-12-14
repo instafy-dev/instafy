@@ -25,6 +25,7 @@ import type { MapCheckpoint } from "./LiveMapUpdate";
 import { previewDisplayTitle, withHostQuery } from "./previewHost/hostMessages";
 import { useSiteHost, type SiteMessageEvent, type SiteRecord } from "./previewHost/useSiteHost";
 import { useMapViewSession } from "./previewHost/useMapViewSession";
+import type { MapFeatureChange } from "./useMapFeatureFocus";
 import { setLocationStopped } from "./previewHost/locationSites";
 import { LocationBarControl } from "./previewHost/PreviewLocation";
 import { followLabels } from "./previewHost/followMode";
@@ -133,7 +134,8 @@ const PILL_DETAIL: Partial<Record<SitePreviewPaneState, string>> = { opening: "O
  * heartbeat each mint one new session; a second loss in a row ends it, so a
  * removed member never loops. Showing the pane again allows one more.
  */
-export function SitePreviewPane({ projectId, previewId, title, visible, savedScope = null, spaceName = null, asks = null, onPageTitleChange, onUseVersion }: {
+export function SitePreviewPane({ projectId, previewId, title, visible, savedScope = null, spaceName = null, asks = null, onPageTitleChange, onUseVersion, onMapFeature }: {
+  onMapFeature?: MapFeatureChange;
   savedScope?: string | null;
   projectId: string;
   previewId: string;
@@ -393,11 +395,13 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
     frame, viewerUrl: frameShown ? viewerUrl : null, frameKey, projectId, previewId, frameOnScreen, record, title, spaceName, asks,
     onError: message => { if (mounted.current) setFeedback(message); },
   });
-  const [verifiedPage, setVerifiedPage] = useState<typeof page>(null);
-  const onMapVerified = useCallback((verified: boolean) => setVerifiedPage(verified ? page : null), [page]);
+  const [verified, setVerified] = useState<{ page: typeof page; originId: string } | null>(null);
+  const onMapVerified = useCallback((originId: string | null) => setVerified(originId ? { page, originId } : null), [page]);
+  const originId = frameOnScreen && shown === "live" && page === verified?.page ? verified.originId : null;
   const mapSession = useMapViewSession({
     chat: savedScope, previewId, frameKey, post: host.postToFrame,
-    folder: frameOnScreen && shown === "live" && page === verifiedPage ? pageFolder : null,
+    folder: originId ? pageFolder : null,
+    feature: onMapFeature && { originId, visible: frameOnScreen, change: onMapFeature, userGesture: host.userGesture },
     revoked: shown === "missing" || shown === "no_access",
     solo: host.follow.state.role === "none" && !host.follow.state.rejoin,
     hasPositions: host.location.hasPositions,

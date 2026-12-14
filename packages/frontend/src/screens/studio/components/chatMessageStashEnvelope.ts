@@ -1,6 +1,7 @@
 import type { SubmitConversationRuntimeOverride } from "../../../conversations/useConversation";
 import type { BrowserSessionPageTarget } from "./browserSessionPages";
 import { isRecord } from "../../../utils/isRecord";
+import type { MapFeatureDetails } from "./mapFeatureSelection";
 
 export type ChatMessageStashEnvelope = {
   targetAgentHandles: string[];
@@ -12,6 +13,24 @@ export type ChatMessageStashEnvelope = {
 
 function readNullableRecord(value: unknown): Record<string, unknown> | null {
   return isRecord(value) ? value : null;
+}
+
+// A draft may remember the map, never a live selection. Restore and send
+// both use the same placeholder until a new pick on that map is verified.
+export function draftMapContext(
+  metadata: ChatMessageStashEnvelope["metadata"],
+  active?: { previewId: string; details: MapFeatureDetails },
+) {
+  const target = metadata?.artifactContext;
+  if (!isRecord(target) || target.kind !== "preview" || !("mapSelection" in target)) return { metadata };
+  const { previewId } = target;
+  const current = active?.previewId === previewId ? active?.details : undefined;
+  return {
+    metadata: { ...metadata, artifactContext: {
+      kind: "preview", previewId, mapSelection: current?.selection ?? { state: "reselect" },
+    } },
+    label: current?.label || "Select the place again",
+  };
 }
 
 export function normalizeChatMessageStashEnvelope(

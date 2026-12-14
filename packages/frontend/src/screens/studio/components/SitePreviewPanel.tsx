@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { ArtifactVersion, ConversationSitePreviewView } from "../../../workspace/conversationSurfaces";
 import type { SiteAskHost } from "./previewHost/useSiteAsks";
+import type { MapFeatureChange } from "./useMapFeatureFocus";
 import { NO_MOUNTED_SITE_PREVIEWS, SitePreviewPane, nextMountedSitePreviews, type MountedSitePreviews } from "./SitePreviewPane";
 
 /**
@@ -12,7 +13,7 @@ import { NO_MOUNTED_SITE_PREVIEWS, SitePreviewPane, nextMountedSitePreviews, typ
  * polls. Closing the tab, or moving to another conversation (`scope`), unmounts
  * the pane, which revokes its viewer session.
  */
-export function SitePreviewPanel({ id, label, projectId, scope, savedScope, previews, visiblePreviewId, style, spaceName = null, asks = null, onPageTitleChange, onUseVersion }: {
+export function SitePreviewPanel({ id, label, projectId, scope, savedScope, previews, visiblePreviewId, style, spaceName = null, asks = null, onPageTitleChange, onUseVersion, onMapFeature }: {
   /** The id the preview tabs name in `aria-controls`. */
   id: string;
   label: string;
@@ -20,6 +21,7 @@ export function SitePreviewPanel({ id, label, projectId, scope, savedScope, prev
   scope: string | null;
   /** Available only after the signed-in person's chat history resolves. */
   savedScope?: string | null;
+  onMapFeature?: MapFeatureChange;
   previews: readonly ConversationSitePreviewView[];
   visiblePreviewId: string | null;
   onPageTitleChange?: (previewId: string, pageTitle: string | null) => void;
@@ -45,7 +47,7 @@ export function SitePreviewPanel({ id, label, projectId, scope, savedScope, prev
         return (
           <div key={`${scope}:${preview.previewId}`} className={shown ? "h-full min-h-0" : "hidden"} hidden={!shown} data-testid="site-preview-slot">
             <SitePreviewPane projectId={projectId} previewId={preview.previewId} title={preview.title} visible={shown} spaceName={spaceName} asks={asks}
-              savedScope={savedScope}
+              savedScope={savedScope} onMapFeature={onMapFeature}
               onPageTitleChange={onPageTitleChange} onUseVersion={shown ? onUseVersion : undefined} />
           </div>
         );

@@ -282,6 +282,7 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
   return {
     onFrameLoad,
     postToFrame,
+    userGesture,
     handleSiteMessage,
     pageTitle,
     /**

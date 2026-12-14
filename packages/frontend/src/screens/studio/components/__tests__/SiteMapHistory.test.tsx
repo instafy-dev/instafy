@@ -85,10 +85,10 @@ describe("Site map history", () => {
     expect(mocks.verified).not.toHaveBeenCalled();
     mocks.availability.recoveryVersion++;
     await render();
-    expect(mocks.verified.mock.calls).toEqual([[true]]);
+    expect(mocks.verified.mock.calls).toEqual([["origin"]]);
     mocks.availability.issue = { kind: "access" };
     await render();
-    expect(mocks.verified.mock.calls).toEqual([[true], [false]]);
+    expect(mocks.verified.mock.calls).toEqual([["origin"], [null]]);
   });
 
   const a = "a".repeat(40);

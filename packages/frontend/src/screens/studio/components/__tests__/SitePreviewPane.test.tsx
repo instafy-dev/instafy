@@ -40,11 +40,11 @@ vi.mock("../../../../services/runtimeController/previews", async (importOriginal
 vi.mock("../../../../utils/openExternalUrl", () => ({ reserveExternalWindow: mocks.reserveExternalWindow }));
 vi.mock("../SiteMapHistory", () => ({
   SiteMapHistory: ({ projectId, pageFolder, runtimeId, onUseVersion, onMapVerified }: {
-    onMapVerified?: (verified: boolean) => void;
+    onMapVerified?: (originId: string | null) => void;
     projectId: string; pageFolder: string; runtimeId?: string; onUseVersion?: UseFileVersion;
   }) => (
     <button data-testid="map-history" data-project={projectId} data-page={pageFolder} data-machine={runtimeId}
-      onFocus={() => onMapVerified?.(true)}
+      onFocus={() => onMapVerified?.("origin")}
       onClick={() => onUseVersion?.(pageFolder + "/map.config.json", { revision: "a".repeat(40), blobOid: "b".repeat(40) })}>
       History
     </button>

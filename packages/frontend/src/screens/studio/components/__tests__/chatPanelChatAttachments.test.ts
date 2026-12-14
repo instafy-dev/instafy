@@ -74,10 +74,20 @@ describe("ChatPanel chat attachments", () => {
     );
   });
 
-  it("shows a restored revision independently of the current context picker", () => {
-    expect(chatPanel).toContain("normalizeChatMessageStashEnvelope(restoredMessageStash.composerEnvelope).metadata?.artifactContext");
+  it("shows and sends a restored revision or place independently of the current context picker", () => {
+    expect(chatPanel).toContain("normalizeChatMessageStashEnvelope(restoredMessageStash.composerEnvelope).metadata");
+    expect(chatPanel).toContain("metadata: restoredContext.metadata,");
+    expect(chatPanel).toContain("!editingQueuedItem && restoredContext.metadata?.artifactContext");
+    expect(chatPanel).toMatch(/isArtifactVersion\(restoredArtifact\) \? artifactVersionLabel\(restoredArtifact\)\s*: !editingQueuedItem && restoredContext.label/);
     const toolbar = jsxProps(chatPanel, "ChatComposerSurface");
-    expect(toolbar).toMatch(/artifactControl=\{showArtifactPicker[\s\S]*?: isArtifactVersion\(restoredArtifact\)[\s\S]*?\{artifactVersionLabel\(restoredArtifact\)\} · Restored draft/);
+    expect(toolbar).toMatch(/artifactControl=\{showArtifactPicker[\s\S]*?: restoredLabel \? [\s\S]*?\{restoredLabel\} · Restored draft/);
+  });
+
+  it("focuses a restored draft only after the editor has applied its text", () => {
+    const start = chatPanel.indexOf("setRestoredMessageStash(stash);");
+    const restore = chatPanel.slice(start, chatPanel.indexOf('showStatus("Draft restored.', start));
+    expect(restore).toContain("chatInputRef.current?.focusAfterValueSync()");
+    expect(restore).not.toContain("focusInput(");
   });
 
   it("drops the local restore on a person's clear, retaining it during the send's own temporary clear", () => {

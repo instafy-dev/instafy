@@ -1,0 +1,114 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { filesOwnRevisions } from "../filesVersioning";
+import { useMapFeatureFocus } from "../useMapFeatureFocus";
+import type { MapFeatureDetails } from "../mapFeatureSelection";
+
+const verify = vi.hoisted(() => vi.fn());
+vi.mock("../mapFeatureSelection", () => ({ verifyMapFeature: verify }));
+
+const pick = { originId: "origin", path: "sites/port/map.config.json", proof: {
+  layerId: "stops", featureId: "pin", configBlobOid: "c".repeat(40), layerBlobOid: "a".repeat(40),
+} };
+const details: MapFeatureDetails = {
+  selection: { state: "verified", mapConfigPath: pick.path, revision: "d".repeat(40), ...pick.proof },
+  label: "Pier", layerPath: "sites/port/data/stops.geojson",
+};
+const stale = { selection: { state: "reselect" }, label: "Select again" };
+
+describe("a map feature in chat", () => {
+  let root: Root;
+  let focus: ReturnType<typeof useMapFeatureFocus>;
+  function Harness({ chat, previewId, dirty }: { chat: string; previewId: string | null; dirty: string[] }) {
+    focus = useMapFeatureFocus("project", chat, previewId, new Set(dirty));
+    return null;
+  }
+  const render = (chat = "chat", previewId: string | null = "preview-1", dirty: string[] = []) =>
+    act(async () => root.render(<Harness chat={chat} previewId={previewId} dirty={dirty} />));
+  const select = () => act(async () => focus.change("preview-1", pick));
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    root = createRoot(document.createElement("div"));
+    verify.mockReset().mockResolvedValue(details);
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps the active resource but clears on override, pause, resource switch and chat switch", async () => {
+    await render();
+    await select();
+    await render();
+    expect(focus.details).toEqual(details);
+    await act(async () => focus.clear());
+    expect(focus.details).toBeUndefined();
+    for (const [chat, id] of [["chat", null], ["chat", "preview-2"], ["another", "preview-1"]] as const) {
+      await select();
+      await render(chat, id);
+      await render();
+      expect(focus.details).toBeUndefined();
+    }
+  });
+
+  it("ignores another preview, a late check and checks resolving after clear", async () => {
+    await render();
+    const deferred = () => {
+      let resolve!: (value: MapFeatureDetails) => void;
+      verify.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+      return () => act(async () => resolve(details));
+    };
+    const finish = deferred();
+    await select();
+    expect(focus.details?.selection).toEqual({ state: "reselect" });
+    await act(async () => focus.change("preview-2", null));
+    expect(focus.details?.label).toBe("Checking place…");
+    await act(async () => focus.change("preview-1", "reselect"));
+    await finish();
+    expect(focus.details).toEqual(stale);
+    const late = deferred();
+    await select();
+    await act(async () => focus.change("preview-1", null));
+    await late();
+    expect(focus.details).toBeUndefined();
+  });
+
+  it.each([pick.path, details.layerPath!])("protects the draft at %s until the person reselects", async path => {
+    await render();
+    await select();
+    await render("chat", "preview-1", ["notes.md"]);
+    expect(focus.details).toEqual(details);
+    await render("chat", "preview-1", [path]);
+    expect(focus.details).toEqual(stale);
+    await render();
+    expect(focus.details).toEqual(stale);
+  });
+
+  it("rechecks peer and own commits only for this project and origin, and never revives a stale pick", async () => {
+    await render();
+    await select();
+    const peer = (originId: string) => act(async () => {
+      window.dispatchEvent(new CustomEvent("instafy:workspace-commit", {
+        detail: { projectId: "project", kind: "workspace.commit", data: { originId, rev: "e".repeat(40) } },
+      }));
+    });
+    await peer("elsewhere");
+    expect(verify).toHaveBeenCalledTimes(1);
+    await peer("origin");
+    expect(verify).toHaveBeenCalledTimes(2);
+    expect(focus.details).toEqual(details);
+    verify.mockRejectedValueOnce(new Error("changed"));
+    await act(async () => filesOwnRevisions().recordCommit({
+      projectId: "project", originId: "origin", rev: "f".repeat(40), parentRev: null, deletes: [], writes: [],
+    }));
+    expect(focus.details).toEqual(stale);
+    await peer("origin");
+    expect(focus.details).toEqual(stale);
+    await select();
+    expect(focus.details).toEqual(details);
+    await act(async () => focus.change("preview-1", "invalidate"));
+    expect(focus.details).toEqual(stale);
+  });
+});

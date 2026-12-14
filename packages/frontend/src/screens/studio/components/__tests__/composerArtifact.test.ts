@@ -17,6 +17,29 @@ const version = { revision: "cd".repeat(20), blobOid: "ef".repeat(20) };
 const mapVersion = { ...version, mapConfigPath: "sites/Lisbon-1_walk/map.config.json" };
 
 describe("conversation artifact context", () => {
+  it("uses only the active live map's verified feature, including back in Chat on a phone", () => {
+    const id = views.previews[0].id;
+    const selection = { state: "verified" as const, mapConfigPath: mapVersion.mapConfigPath, revision: version.revision,
+      layerId: "stops", featureId: "pin", layerBlobOid: oid, configBlobOid: version.blobOid };
+    const feature = { previewId: map.previewId, details: { selection, label: "Pier", layerPath: "sites/walk/data/stop.geojson" } };
+    const preview = { kind: "preview", previewId: map.previewId };
+    for (const state of [views, view(views, "chat"), choose(views, id)]) {
+      const { target, awareness, selected, choices } = context(state, null, null, feature);
+      expect(target).toEqual({ ...preview, mapSelection: selection });
+      expect(selected?.detail).toBe("Pier");
+      expect(choices.find(item => item.id === id)?.target).toEqual(preview);
+      expect(JSON.stringify(workspaceArtifactMetadata(target, awareness))).not.toMatch(/Pier|stop\.geojson/);
+    }
+    expect(context(views, null, null, { ...feature, previewId: "elsewhere" }).target).toEqual(preview);
+    expect(context(pin(views, id, mapVersion), null, null, feature).target).toEqual({ ...preview, ...mapVersion });
+    expect(context(choose(views, null), null, null, feature).target).toEqual({ kind: "none" });
+    const other = context(view(views, cube.id), null, null, feature);
+    expect(other.awareness?.open).toContainEqual(preview);
+    expect(JSON.stringify(other)).not.toContain("mapSelection");
+    const stale = context(views, null, null, { previewId: map.previewId, details: { selection: { state: "reselect" } } });
+    expect(stale.target).toEqual({ ...preview, mapSelection: { state: "reselect" } });
+  });
+
   it("uses only the chosen revision and blob for the primary, without changing editor details", () => {
     for (const [file, kind] of [[cube, "model"], [notes, "file"]] as const) {
       const current = { path: file.path, blobOid: oid, startLine: 3, endLine: 8, scalePercent: 140, yaw: 20 };
