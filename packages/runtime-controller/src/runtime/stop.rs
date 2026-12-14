@@ -931,6 +931,34 @@ pub(super) async fn stop_runtime_safely_with(
     options: StopOptions,
     policy: FlushPolicy,
 ) -> Result<SafeRuntimeStop, (StatusCode, Json<ApiError>)> {
+    stop_runtime_safely_inner(state, runtime_id, options, policy, None).await
+}
+
+/// A reclaim checks activity again under the runtime lock, from the database
+/// timestamp of the idle check, even if the space had no origin to flush.
+pub(super) async fn stop_runtime_safely_since(
+    state: &AppState,
+    runtime_id: &Uuid,
+    options: StopOptions,
+    checked_at: DateTime<Utc>,
+) -> Result<SafeRuntimeStop, (StatusCode, Json<ApiError>)> {
+    stop_runtime_safely_inner(
+        state,
+        runtime_id,
+        options,
+        FlushPolicy::CONTROLLER,
+        Some(checked_at),
+    )
+    .await
+}
+
+async fn stop_runtime_safely_inner(
+    state: &AppState,
+    runtime_id: &Uuid,
+    options: StopOptions,
+    policy: FlushPolicy,
+    checked_at: Option<DateTime<Utc>>,
+) -> Result<SafeRuntimeStop, (StatusCode, Json<ApiError>)> {
     // A controller fenced for pool retirement acts only for the drain: its
     // own sweeps would act through this node's provider on runtimes that may
     // now live on another node.
@@ -962,9 +990,9 @@ pub(super) async fn stop_runtime_safely_with(
     // path the space owner's save-only permission covers a stop nobody holds
     // a workspace lease for.
     let flushed = flush_workspace_before_stop(state, runtime_id, &options, None, policy).await;
-    // An idle stop gives way to someone who came back while it flushed.
-    let reopened_since = flushed
-        .called_origin_since
+    // A reclaim's idle check precedes the flush and its planning.
+    let reopened_since = checked_at
+        .or(flushed.called_origin_since)
         .filter(|_| STOPS_THAT_YIELD_TO_A_RETURNING_USER.contains(&options.source));
     let mut fenced = false;
     let stopped = stop_after_flush(state, runtime_id, options, reopened_since, &mut fenced).await;
@@ -1031,7 +1059,15 @@ async fn stop_after_flush(
     };
 
     if let Some((lease_id, already_quarantined)) = provider_release_lease {
-        if !already_quarantined {
+        let skipped = if already_quarantined {
+            // A retry can bypass the idle and job checks after quarantine,
+            // but a stale stop must never release a different generation.
+            options
+                .expected_identity
+                .as_ref()
+                .and_then(|expected| expected_identity_skip_reason(&runtime, expected))
+                .map(StopOutcome::skipped)
+        } else {
             let mut skipped = preflight_runtime_stop(&transaction, &runtime, &options).await?;
             if skipped.is_none() {
                 if let Some(since) = reopened_since {
@@ -1040,18 +1076,19 @@ async fn stop_after_flush(
                             runtime_id = %runtime.id,
                             project_id = %runtime.project_id,
                             source = options.source,
-                            "someone opened the space while its idle stop flushed; keeping the runtime"
+                            "someone opened the space before its idle stop; keeping the runtime"
                         );
                         skipped = Some(StopOutcome::skipped("workspace_reopened"));
                     }
                 }
             }
-            if let Some(outcome) = skipped {
-                transaction.rollback().await.map_err(|error| {
-                    internal_error(format!("failed to rollback skipped stop: {error}"))
-                })?;
-                return Ok((runtime_snapshot, outcome));
-            }
+            skipped
+        };
+        if let Some(outcome) = skipped {
+            transaction.rollback().await.map_err(|error| {
+                internal_error(format!("failed to rollback skipped stop: {error}"))
+            })?;
+            return Ok((runtime_snapshot, outcome));
         }
 
         let stop_reason = options

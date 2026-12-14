@@ -45,6 +45,21 @@ impl ReclaimFixture {
         .await
     }
 
+    async fn idle_blocker(&self) -> anyhow::Result<ActiveHostedRuntimeBlocker> {
+        let mut connection = self.pool.get().await?;
+        let transaction = connection.transaction().await?;
+        let blocker = load_reclaimable_hosted_runtime_blocker(
+            &transaction,
+            &self.org_id,
+            &self.waiting_project_id,
+            self.state.config.runtime_limit_reclaim_idle_seconds,
+        )
+        .await
+        .ok_or_else(|| anyhow::anyhow!("no idle blocking runtime"))?;
+        transaction.rollback().await?;
+        Ok(blocker)
+    }
+
     async fn blocker_status(&self) -> anyhow::Result<String> {
         let connection = self.pool.get().await?;
         let row = connection
@@ -284,6 +299,212 @@ async fn idle_hosted_blocker_is_reclaimed_for_a_waiting_space() -> anyhow::Resul
 
     fixture.cleanup().await?;
     result
+}
+
+/// A busy runtime last updated by the provider is useful in a refusal,
+/// but must not hide a second slot that really is idle.
+#[tokio::test]
+async fn a_recently_used_slot_does_not_hide_an_idle_slot() -> anyhow::Result<()> {
+    let fixture =
+        require_setup_at_hosted_runtime_limit("hosted-reclaim-multiple", 120, 3_600).await?;
+    let busy_project = Uuid::new_v4();
+    let busy_runtime = Uuid::new_v4();
+    let cleanup = crate::tests::SharedDbFixture {
+        organizations: vec![fixture.org_id],
+        projects: vec![
+            fixture.waiting_project_id,
+            fixture.blocker_project_id,
+            busy_project,
+        ],
+    };
+    crate::tests::with_shared_db_fixture(cleanup, async {
+        let mut connection = fixture.pool.get().await?;
+        connection.execute(
+            "insert into org_resource_limits (org_id, max_active_hosted_runtimes) values ($1, 2)",
+            &[&fixture.org_id],
+        ).await?;
+        connection.execute(
+            "insert into projects (id, org_id, project_type, status) values ($1, $2, 'customer', 'active')",
+            &[&busy_project, &fixture.org_id],
+        ).await?;
+        connection.execute(
+            "insert into runtimes (id, project_id, provider, status, idle_ttl_seconds, last_seen_at, endpoint_url)
+             values ($1, $2, $3, 'ready', 600, now(), 'http://runtime.test')",
+            &[&busy_runtime, &busy_project, &fixture.provider_id],
+        ).await?;
+        let lease = Uuid::new_v4();
+        connection.execute(
+            "insert into runtime_leases (id, project_id, runtime_id, status, requested_at, launched_at)
+             values ($1, $2, $3, 'active', now() - interval '1 hour', now() - interval '1 hour')",
+            &[&lease, &busy_project, &busy_runtime],
+        ).await?;
+        // The update trigger makes this the most recently touched slot.
+        connection.execute(
+            "update runtimes set active_lease_id = $2 where id = $1",
+            &[&busy_runtime, &lease],
+        ).await?;
+        // Both are old enough at boot. Prefer the least recently updated
+        // runtime, but keep looking if only a job heartbeat protects it.
+        let transaction = connection.transaction().await?;
+        let oldest = load_reclaimable_hosted_runtime_blocker(
+            &transaction, &fixture.org_id, &fixture.waiting_project_id, 120,
+        ).await.expect("an idle runtime");
+        assert_eq!(oldest.runtime_id, fixture.blocker_runtime_id);
+        // The newest completed job is exactly at the cutoff. The probe
+        // must still consider the slot and then check the older jobs.
+        transaction.execute(
+            "insert into agent_jobs (project_id, status, created_at, updated_at)
+             values ($1, 'completed', now() - interval '1 hour', now() - interval '120 seconds')",
+            &[&fixture.blocker_project_id],
+        ).await?;
+        let boundary = load_reclaimable_hosted_runtime_blocker(
+            &transaction, &fixture.org_id, &fixture.waiting_project_id, 120,
+        ).await.expect("an idle runtime at the cutoff");
+        assert_eq!(boundary.runtime_id, oldest.runtime_id);
+        assert_eq!(boundary.active_lease_id, oldest.active_lease_id);
+        transaction.execute(
+            "insert into agent_jobs (project_id, status, created_at, updated_at, heartbeat_at)
+             values ($1, 'completed', now() - interval '2 hours', now() - interval '1 hour', now())",
+            &[&fixture.blocker_project_id],
+        ).await?;
+        let next = load_reclaimable_hosted_runtime_blocker(
+            &transaction, &fixture.org_id, &fixture.waiting_project_id, 120,
+        ).await.expect("a later idle runtime");
+        assert_eq!(next.runtime_id, busy_runtime);
+        assert_eq!(next.active_lease_id, lease);
+        // The first completed job examined can itself prove activity.
+        transaction.execute(
+            "insert into agent_jobs (project_id, status, updated_at, leased_at)
+             values ($1, 'completed', now() - interval '1 hour', now())",
+            &[&busy_project],
+        ).await?;
+        assert!(load_reclaimable_hosted_runtime_blocker(
+            &transaction, &fixture.org_id, &fixture.waiting_project_id, 120,
+        ).await.is_none());
+        transaction.rollback().await?;
+        connection.execute(
+            "insert into project_user_activity (project_id, last_active_at) values ($1, now())
+             on conflict (project_id) do update set last_active_at = excluded.last_active_at",
+            &[&busy_project],
+        ).await?;
+        drop(connection);
+
+        let launched = fixture.ensure_for_waiting_space().await.map_err(|(status, body)| {
+            anyhow::anyhow!("idle slot was overlooked ({status}): {}", body.0.message)
+        })?;
+        assert_eq!(launched.provider, fixture.provider_id);
+        assert_eq!(fixture.blocker_status().await?, "stopped");
+        let row = fixture.pool.get().await?.query_one(
+            "select active_lease_id, status from runtimes where id = $1", &[&busy_runtime],
+        ).await?;
+        assert_eq!(row.get::<_, Uuid>("active_lease_id"), lease);
+        assert_eq!(row.get::<_, String>("status"), "ready");
+        assert_eq!(fixture.provider_events.lock().await.iter().filter(|&&e| e == "release").count(), 1);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+async fn reclaim_never_releases_a_replacement_lease() -> anyhow::Result<()> {
+    let fixture =
+        require_setup_at_hosted_runtime_limit("hosted-reclaim-relaunch", 120, 3_600).await?;
+    let cleanup = crate::tests::SharedDbFixture {
+        organizations: vec![fixture.org_id],
+        projects: vec![fixture.waiting_project_id, fixture.blocker_project_id],
+    };
+
+    crate::tests::with_shared_db_fixture(cleanup, async {
+        let blocker = fixture.idle_blocker().await?;
+        // Another controller relaunches the same machine after the idle
+        // check but before the stop takes the runtime row lock.
+        let replacement = Uuid::new_v4();
+        fixture
+            .pool
+            .get()
+            .await?
+            .execute(
+                "with released as (
+                     update runtime_leases set status = 'released', released_at = now()
+                     where id = $1 returning project_id, runtime_id
+                 ), launched as (
+                     insert into runtime_leases (id, project_id, runtime_id, status, launched_at)
+                     select $2, project_id, runtime_id, 'active', now() from released
+                     returning id, runtime_id
+                 )
+                 update runtimes r set active_lease_id = l.id
+                 from launched l where r.id = l.runtime_id",
+                &[&blocker.active_lease_id, &replacement],
+            )
+            .await?;
+
+        assert!(!reclaim_idle_hosted_runtime_blocker(&fixture.state, &blocker).await);
+        assert!(fixture.provider_events.lock().await.is_empty());
+        let row = fixture
+            .pool
+            .get()
+            .await?
+            .query_one(
+                "select active_lease_id, status from runtimes where id = $1",
+                &[&fixture.blocker_runtime_id],
+            )
+            .await?;
+        assert_eq!(row.get::<_, Uuid>("active_lease_id"), replacement);
+        assert_eq!(row.get::<_, String>("status"), "ready");
+
+        // The replacement's own stop may already have quarantined it.
+        // Retrying that release would still target the wrong generation.
+        let quarantined = fixture
+            .pool
+            .get()
+            .await?
+            .execute(
+                "with pending as (
+                     update runtime_leases set status = 'cleanup_pending'
+                     where id = $1 returning id
+                 )
+                 update runtimes set status = 'requested', endpoint_url = null, last_seen_at = null
+                 where active_lease_id in (select id from pending)",
+                &[&replacement],
+            )
+            .await?;
+        assert_eq!(quarantined, 1);
+        assert!(!reclaim_idle_hosted_runtime_blocker(&fixture.state, &blocker).await);
+        assert!(fixture.provider_events.lock().await.is_empty());
+        anyhow::Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn studio_activity_after_idle_selection_prevents_reclaim_without_an_origin(
+) -> anyhow::Result<()> {
+    let fixture =
+        require_setup_at_hosted_runtime_limit("hosted-reclaim-returned", 120, 3_600).await?;
+    let cleanup = crate::tests::SharedDbFixture {
+        organizations: vec![fixture.org_id],
+        projects: vec![fixture.waiting_project_id, fixture.blocker_project_id],
+    };
+
+    crate::tests::with_shared_db_fixture(cleanup, async {
+        let blocker = fixture.idle_blocker().await?;
+        // The user types after selection. The fixture has no origin, so the
+        // stop cannot rely on the timestamp of an origin flush.
+        let updated = fixture
+            .pool
+            .get()
+            .await?
+            .execute(
+                "update project_user_activity set last_active_at = now() where project_id = $1",
+                &[&fixture.blocker_project_id],
+            )
+            .await?;
+        assert_eq!(updated, 1);
+        assert!(!reclaim_idle_hosted_runtime_blocker(&fixture.state, &blocker).await);
+        assert_eq!(fixture.blocker_status().await?, "ready");
+        assert!(fixture.provider_events.lock().await.is_empty());
+        anyhow::Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
@@ -554,6 +775,7 @@ async fn reclaim_that_requeues_work_leaves_the_reclaimed_space_waiting() -> anyh
     };
 
     crate::tests::with_shared_db_fixture(cleanup, async {
+        let blocker = fixture.idle_blocker().await?;
         let job_id = Uuid::new_v4();
         fixture
             .pool
@@ -575,16 +797,7 @@ async fn reclaim_that_requeues_work_leaves_the_reclaimed_space_waiting() -> anyh
             .watch_project(fixture.blocker_project_id);
         let mut events = fixture.state.events.subscribe();
 
-        let reclaimed = reclaim_idle_hosted_runtime_blocker(
-            &fixture.state,
-            &ActiveHostedRuntimeBlocker {
-                runtime_id: fixture.blocker_runtime_id,
-                project_id: fixture.blocker_project_id,
-                project_name: None,
-                display_name: None,
-            },
-        )
-        .await;
+        let reclaimed = reclaim_idle_hosted_runtime_blocker(&fixture.state, &blocker).await;
         assert!(reclaimed, "the idle blocker should have been stopped");
         assert_eq!(fixture.blocker_status().await?, "stopped");
 
@@ -815,4 +1028,49 @@ async fn the_platform_cap_still_counts_a_deleted_space() -> anyhow::Result<()> {
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn demand_reclaim_leaves_shared_machines_and_their_tenants_running() -> anyhow::Result<()> {
+    let fixture =
+        require_setup_at_hosted_runtime_limit("hosted-reclaim-shared", 120, 3_600).await?;
+    let tenant = Uuid::new_v4();
+    let cleanup = crate::tests::SharedDbFixture {
+        organizations: vec![fixture.org_id],
+        projects: vec![
+            fixture.waiting_project_id,
+            fixture.blocker_project_id,
+            tenant,
+        ],
+    };
+
+    crate::tests::with_shared_db_fixture(cleanup, async {
+        let connection = fixture.pool.get().await?;
+        connection.execute(
+            "insert into projects (id, org_id, project_type, status) values ($1, $2, 'customer', 'active')",
+            &[&tenant, &fixture.org_id],
+        ).await?;
+        let child = Uuid::new_v4();
+        connection.execute(
+            "with parent as (
+                 update runtime_leases set scope = 'shared' where runtime_id = $1
+                 returning id
+             )
+             insert into runtime_leases (id, project_id, runtime_id, scope, status, parent_lease_id)
+             select $2, $3, $1, 'tenant', 'active', id from parent",
+            &[&fixture.blocker_runtime_id, &child, &tenant],
+        ).await?;
+        drop(connection);
+
+        let refusal = fixture.ensure_for_waiting_space().await.err()
+            .ok_or_else(|| anyhow::anyhow!("the shared slot must remain occupied"))?;
+        assert_eq!(limit_refusal_code(&refusal).as_deref(), Some("runtime_limit_reached"));
+        assert!(fixture.provider_events.lock().await.is_empty());
+        assert_eq!(fixture.blocker_status().await?, "ready");
+        let row = fixture.pool.get().await?.query_one(
+            "select status from runtime_leases where id = $1", &[&child],
+        ).await?;
+        assert_eq!(row.get::<_, String>("status"), "active");
+        Ok(())
+    }).await
 }

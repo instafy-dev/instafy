@@ -1592,3 +1592,88 @@ async fn studio_ensure_during_a_dispatch_launches_the_dispatch_machine() -> anyh
     })
     .await
 }
+
+#[tokio::test]
+async fn immediate_admission_requires_a_free_slot_and_current_authorization() -> anyhow::Result<()>
+{
+    static CAPACITY: Semaphore = Semaphore::const_new(1);
+    let pool = crate::tests::require_origin_test_pool("immediate launch admission").await?;
+    let mut config = crate::tests::build_app_config(
+        crate::tests::test_origin_private_key(),
+        crate::tests::test_origin_public_key(),
+        "immediate-launch-admission",
+    );
+    let provider = crate::config::RuntimeProviderConfig {
+        id: "immediate_launch".to_string(),
+        display_name: "Launch".to_string(),
+        kind: "test".to_string(),
+        owner_org_id: None,
+        allowed_org_ids: vec![],
+        endpoint: Some("http://localhost:1".to_string()),
+        auth_token: None,
+        metadata: None,
+    };
+    config.runtime_providers = vec![provider.clone()];
+    let state = crate::tests::build_test_state(pool.clone(), config);
+    let mut conn = pool.get().await?;
+    let tx = conn.transaction().await?;
+    let project_id = Uuid::new_v4();
+    let org_id = Uuid::new_v4();
+    tx.execute(
+        "insert into organizations (id, slug, name) values ($1, $2, 'Admission')",
+        &[&org_id, &format!("admission-{org_id}")],
+    )
+    .await?;
+    tx.execute(
+        "insert into projects (id, org_id, project_type, status) values ($1, $2, 'customer', 'active')",
+        &[&project_id, &org_id],
+    )
+    .await?;
+    let project = load_project_record(&tx, &project_id).await.unwrap();
+    let mut runtime =
+        ensure_runtime_record(&tx, &project_id, None, &provider.id, 600, None, None, true)
+            .await
+            .unwrap();
+    macro_rules! admit {
+        ($project:expr, $provider:expr) => {
+            try_admit_probed_launch(&CAPACITY, &tx, &state, $project, &runtime, Some($provider))
+        };
+    }
+    let permit = admit!(&project, &provider)
+        .await
+        .unwrap()
+        .expect("keep the probe");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), admit!(&project, &provider))
+            .await?
+            .unwrap()
+            .is_none()
+    );
+    drop(permit);
+
+    let mut stale_provider = provider.clone();
+    stale_provider.allowed_org_ids.push(Uuid::new_v4());
+    assert!(admit!(&project, &stale_provider).await.unwrap().is_none());
+    let mut stale_project = project.clone();
+    stale_project.org_id = Some(Uuid::new_v4());
+    assert!(admit!(&stale_project, &provider).await.unwrap().is_none());
+    stale_project.org_id = None;
+    assert!(admit!(&stale_project, &provider).await.unwrap().is_none());
+    runtime.status = "stopped".into();
+    assert!(admit!(&project, &provider).await.unwrap().is_none());
+    runtime.status = "requested".into();
+    runtime.active_lease_id = Some(Uuid::new_v4());
+    assert!(admit!(&project, &provider).await.unwrap().is_none());
+    runtime.active_lease_id = None;
+    assert!(
+        admit!(&project, &provider).await.unwrap().is_some(),
+        "retries leave the slot free"
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        admit!(&project, &provider).await.unwrap().is_none(),
+        "discard old probe timestamps"
+    );
+    tx.rollback().await?;
+    Ok(())
+}

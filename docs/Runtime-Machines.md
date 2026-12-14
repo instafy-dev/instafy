@@ -15,6 +15,17 @@ Two user-facing concepts, deliberately no size matrix:
 - **Your machine** — the desktop runtime agent; free, unlimited, offered at
   every ceiling (RAM, credits, capacity, repo size).
 
+## Provider launch admission
+
+One launch per controller process may hold the database fence across a
+provider call. Reusing an existing lease skips this queue. A requested machine
+without a lease can keep its allocation transaction when the slot is
+immediately available, the provider and existing organization are
+unchanged and the probe took less than one second. This bound keeps
+long lock waits out of the new lease's age. A request
+that needs to wait first rolls back and returns the connection to the
+pool. It repeats authorization and allocation after admission.
+
 ## Sizes
 
 Catalog in `runtime/sizes.rs` (server-validated; clients pick an id, never raw
@@ -138,9 +149,12 @@ nothing and is not billed; the runtime's own project keeps paying for it.
 `RUNTIME_IDLE_STOP_SECONDS` (default 1800, 0 disables). A hosted runtime stops
 with reason `idle` when ALL durable signals agree, for the whole window: no
 leased agent job, no agent_jobs activity for the project, no genuine user
-activity in `project_user_activity` (written by the activity endpoint; clients
-re-ping every 5 min while active), and the active lease is older than the
-window. The in-memory tracker is deliberately NOT consulted (it is refreshed
+activity in `project_user_activity` (written by the activity endpoint), and
+the active lease is older than the window. Studio reports new input once a
+minute during continuous editing so it stays inside the default two-minute
+[slot reclaim window](#waiting-on-the-runtime-limit). During a run the job
+itself protects the space, so Studio keeps the five-minute reporting interval.
+The in-memory tracker is deliberately NOT consulted (it is refreshed
 by sweep bookkeeping and dies on restart). If `project_user_activity` is not
 migrated yet the sweep skips entirely — fail safe, never stop blind.
 
@@ -586,10 +600,15 @@ above. The pin stays, so the machine gets the agent's turns again once it is bac
 When every hosted runtime an organization may run is in use, an ensure for
 another runtime is refused with 402 `runtime_limit_reached`. The runtime
 holding the slot can be in another space or in the same one: a space's
-standard runtime can hold the slot its Webdev runtime needs. If the machine
-holding the slot is in another space and has been idle for
-`RUNTIME_LIMIT_RECLAIM_IDLE_SECONDS` (default 120, 0 disables), the ensure
-stops it and launches the waiting space instead (reason
+standard runtime can hold the slot its Webdev runtime needs. When the
+organization is at its limit, the controller checks its other spaces for a
+settled machine on an exclusive lease with no queued or active work and no
+user or job activity within `RUNTIME_LIMIT_RECLAIM_IDLE_SECONDS` (default
+120, 0 disables). Shared machines stay up because another tenant can be
+working even when the owner is idle. Among eligible machines the controller
+tries the least recently updated one. It stops at most one machine per
+request and checks the same lease is still active before stopping it.
+If that frees a slot, allocation retries for the waiting space (stop reason
 `runtime_limit_reclaim`). That reclaim only runs inside an
 ensure, and clients ask again only when someone writes in the chat, sends or
 presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
@@ -634,6 +653,10 @@ presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
   replicas launching for two spaces at once cannot both take the last slot.
   The lock lasts only for that database transaction; it is released before a
   reclaim stops another machine and is never held across a provider call.
+  The stop checks the lease that was idle and looks for user activity or a
+  new workspace lease since that check, even when there is no origin to
+  flush. If someone returned or another controller relaunched the machine,
+  it keeps running and the waiting space stays in the queue.
 - A launch refused for a reason waiting cannot fix (credits, access, a deleted
   space, a provider this controller no longer offers) ends the wait and fails
   the waiting work at once, through the same path as the give-up below

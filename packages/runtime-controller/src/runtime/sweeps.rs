@@ -2519,6 +2519,43 @@ async fn count_recent_oom_events(state: &AppState, project_id: &Uuid) -> Option<
     Some(row.get::<_, i64>("oom_count"))
 }
 
+// Reject the two canonical self-hosted spellings early. Keep the full
+// provider check in Rust for aliases, case, separators and custom providers.
+// Materialize only potential candidates so a recent editor or a leased job
+// can rule out a runtime before probing its project's completed job history.
+const IDLE_STOP_CANDIDATES: &str = r#"
+    with candidates as materialized (
+        select r.id, r.project_id, r.provider from runtimes r
+        left join runtime_leases rl on rl.id = r.active_lease_id
+        where r.status not in ('stopped', 'offline', 'removed')
+          and r.provider collate "C" not in ('self-hosted', 'self_hosted')
+          and coalesce(rl.launched_at, rl.requested_at, r.created_at)
+              < now() - interval '1 second' * $1
+          and not exists (
+            select 1 from projects p
+            where p.id = r.project_id and p.status = 'deleted'
+          )
+          and not exists (
+            select 1 from agent_jobs j
+            where j.leased_by_runtime_id = r.id and j.status = 'leased'
+          )
+          and not exists (
+            select 1 from project_user_activity a
+            where a.project_id = r.project_id
+              and a.last_active_at > now() - interval '1 second' * $1
+          )
+    )
+    select r.id, r.project_id, r.provider from candidates r
+    where not exists (
+        select 1 from agent_jobs j
+        where j.project_id = r.project_id
+          and greatest(
+            coalesce(j.updated_at, to_timestamp(0)),
+            coalesce(j.heartbeat_at, to_timestamp(0)),
+            coalesce(j.leased_at, to_timestamp(0))
+          ) > now() - interval '1 second' * $1
+    )"#;
+
 /// Stops healthy hosted runtimes that nobody is using: no leased job and no
 /// job/user activity for `runtime_idle_stop_seconds`. Without this sweep an
 /// abandoned runtime bills 13 credits per 8 minutes until the org runs dry —
@@ -2545,36 +2582,7 @@ async fn auto_stop_idle_hosted_runtimes(
     // comes from the active lease, not runtimes.created_at (rows are reused
     // across wake cycles).
     let rows = connection
-        .query(
-            "select r.id, r.project_id, r.provider from runtimes r
-             left join runtime_leases rl on rl.id = r.active_lease_id
-             where r.status not in ('stopped', 'offline', 'removed')
-               and coalesce(rl.launched_at, rl.requested_at, r.created_at)
-                   < now() - interval '1 second' * $1
-               and not exists (
-                 select 1 from projects p
-                 where p.id = r.project_id and p.status = 'deleted'
-               )
-               and not exists (
-                 select 1 from agent_jobs j
-                 where j.leased_by_runtime_id = r.id and j.status = 'leased'
-               )
-               and not exists (
-                 select 1 from agent_jobs j
-                 where j.project_id = r.project_id
-                   and greatest(
-                     coalesce(j.updated_at, to_timestamp(0)),
-                     coalesce(j.heartbeat_at, to_timestamp(0)),
-                     coalesce(j.leased_at, to_timestamp(0))
-                   ) > now() - interval '1 second' * $1
-               )
-               and not exists (
-                 select 1 from project_user_activity a
-                 where a.project_id = r.project_id
-                   and a.last_active_at > now() - interval '1 second' * $1
-               )",
-            &[&(idle_stop_seconds as f64)],
-        )
+        .query(IDLE_STOP_CANDIDATES, &[&(idle_stop_seconds as f64)])
         .await;
     let rows = match rows {
         Ok(rows) => rows,
@@ -4024,6 +4032,96 @@ mod tests {
     use chrono::Duration as ChronoDuration;
     use chrono::Utc;
     use uuid::Uuid;
+
+    /// The idle sweep may skip common private machines before checking
+    /// history, but must preserve hosted aliases and both activity guards.
+    #[tokio::test]
+    async fn idle_stop_candidates_keep_hosted_aliases_and_protect_active_work() -> anyhow::Result<()>
+    {
+        let pool = crate::tests::require_origin_test_pool("idle stop candidates").await?;
+        let mut connection = pool.get().await?;
+        let tx = connection.transaction().await?;
+        let project = Uuid::new_v4();
+        tx.execute(
+            "insert into projects(id, project_type, status) values ($1, 'customer', 'active')",
+            &[&project],
+        )
+        .await?;
+        let alias = " Instafy__Cloud Dev ";
+        let providers = vec![
+            "instafy_cloud",
+            "instafy-cloud-large",
+            alias,
+            "self_hosted",
+            "self-hosted",
+            "instafy-clouded",
+        ];
+        tx.execute(
+            "insert into runtimes(project_id, provider, status, created_at)
+             select $1, provider, 'ready', now() - interval '2 hours'
+             from unnest($2::text[]) as t(provider)",
+            &[&project, &providers],
+        )
+        .await?;
+        let query = format!(
+            "select provider from ({}) c where project_id = $2",
+            super::IDLE_STOP_CANDIDATES
+        );
+        let candidates = || async {
+            let rows = tx.query(&query, &[&1800.0_f64, &project]).await?;
+            let mut hosted = Vec::new();
+            for row in rows {
+                let provider: String = row.get(0);
+                assert!(!matches!(provider.as_str(), "self_hosted" | "self-hosted"));
+                if crate::provider_identifiers::is_instafy_cloud_provider_id(&provider) {
+                    hosted.push(provider);
+                }
+            }
+            hosted.sort();
+            Ok::<_, anyhow::Error>(hosted)
+        };
+        assert_eq!(
+            candidates().await?,
+            [alias, "instafy-cloud-large", "instafy_cloud"]
+        );
+
+        // An older leased job protects its own runtime. Project activity at
+        // exactly the cutoff must not mask this test of the strict boundary.
+        tx.execute(
+            "insert into agent_jobs(project_id, status, leased_by_runtime_id, updated_at)
+             select project_id, 'leased', id, now() - interval '2 hours'
+             from runtimes where project_id = $1 and provider = 'instafy_cloud'",
+            &[&project],
+        )
+        .await?;
+        tx.execute(
+            "insert into project_user_activity(project_id, last_active_at)
+             values ($1, now() - interval '30 minutes')",
+            &[&project],
+        )
+        .await?;
+        assert_eq!(candidates().await?, [alias, "instafy-cloud-large"]);
+        tx.execute(
+            "update project_user_activity set last_active_at = now() where project_id = $1",
+            &[&project],
+        )
+        .await?;
+        assert!(candidates().await?.is_empty());
+        tx.execute(
+            "delete from project_user_activity where project_id = $1",
+            &[&project],
+        )
+        .await?;
+        tx.execute(
+            "insert into agent_jobs(project_id, status, updated_at, heartbeat_at)
+             values ($1, 'completed', now() - interval '2 hours', now())",
+            &[&project],
+        )
+        .await?;
+        assert!(candidates().await?.is_empty());
+        tx.rollback().await?;
+        Ok(())
+    }
 
     /// The repair of stopped browser turns repeats its index's predicate
     /// (`stop::stopped_browser_turn_predicate`, which a test holds the
