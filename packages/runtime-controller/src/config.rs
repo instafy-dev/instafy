@@ -977,7 +977,7 @@ pub struct AppConfig {
     pub apns_use_sandbox: bool,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeProviderConfig {
     pub id: String,

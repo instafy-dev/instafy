@@ -373,20 +373,6 @@ fn provider_owned_runtime_env_key(key: &str) -> bool {
     )
 }
 
-pub(super) fn select_provider_config(
-    state: &AppState,
-    provider: &str,
-) -> Option<crate::config::RuntimeProviderConfig> {
-    state
-        .provider_registry
-        .provider_config(provider)
-        .or_else(|| {
-            state
-                .provider_registry
-                .provider_config(&state.provider_registry.default_provider_id())
-        })
-}
-
 /// Hold a mutable provider route stable for the current transaction and load
 /// its authoritative database row. Database-backed provider updates take the
 /// matching exclusive advisory lock. Environment-only providers have no row,

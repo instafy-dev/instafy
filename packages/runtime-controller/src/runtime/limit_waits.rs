@@ -56,6 +56,8 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::background_loops::TickConnection;
+use crate::device_grants::GRANTED_TURN_START_WITHIN_SECONDS;
+use crate::typed_sql::typed;
 use crate::{ApiError, AppState};
 
 use super::lease::RuntimeLeaseScope;
@@ -165,6 +167,9 @@ impl LimitWaitSource {
 #[serde(rename_all = "camelCase")]
 pub(super) struct LimitWaitEnsureRequest {
     pub(super) provider: String,
+    /// Set only by the controller's planner, outside request metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) worker_group_id: Option<Uuid>,
     #[serde(default)]
     pub(super) runtime_id: Option<Uuid>,
     pub(super) idle_ttl_seconds: u32,
@@ -203,7 +208,9 @@ impl LimitWaitEnsureRequest {
         if value.to_string().len() <= MAX_RECORDED_REQUEST_BYTES {
             return value;
         }
-        stored.metadata = None;
+        stored.metadata = stored
+            .worker_group_id
+            .map(|_| json!({"source": super::managed::MULTI_AGENT_WORKER_LEASE_SOURCE}));
         serde_json::to_value(&stored).unwrap_or_else(|_| json!({}))
     }
 }
@@ -543,6 +550,43 @@ fn unserved_job_predicate(alias: &str, project: &str) -> String {
     )
 }
 
+/// The idle sweep settles these permanent failures independently of the
+/// wait loop. Until then they cannot justify a launch or inherit another
+/// job's refusal. Use the same statement clock and rules as the lease.
+macro_rules! can_still_start {
+    ($seconds:literal) => {
+        format!(
+            "not {} and not {} and not (
+               coalesce(aj.agent_role, aj.payload #>> '{{metadata,multiAgentPlan,role}}', '') = 'worker'
+               and {}
+             )",
+            crate::device_grants::run_once_job_cannot_start!($seconds),
+            crate::sign_in_room::job_connection_is_gone!("aj"),
+            crate::multi_agent_plan::team_clock::out_of_time_sql("aj"),
+        )
+    };
+}
+pub(super) use can_still_start;
+
+/// A necessary targeting condition from lease_next_agent_job. Even a turn
+/// allowing spread stays on its exact browser. Keep the broader project
+/// predicate for expiry and discovery before we know the machine.
+pub(super) fn targets_machine(runtime: &str, group: &str) -> String {
+    // An unpinned spread worker still needs its parent or its own group's
+    // slot. Return false on a missing parent or group so rotation works too.
+    format!(
+        "(aj.target_runtime_id is not distinct from {runtime}
+          or ({} not in ('desktop-personal', 'shared')
+              and case when {} then
+                    nullif(aj.payload #>> '{{metadata,multiAgentPlan,groupId}}', '') is null
+                    or coalesce(aj.payload #>> '{{metadata,multiAgentPlan,parentRuntimeId}}' = {runtime}::text
+                        or aj.payload #>> '{{metadata,multiAgentPlan,groupId}}' = {group}, false)
+                  else aj.target_runtime_id is null end))",
+        super::stop::BROWSER_TRANSPORT_SQL,
+        crate::agent::job_allows_spread!(),
+    )
+}
+
 /// Whether the wait of the space `project` (an SQL expression) is over: the
 /// space has a live hosted runtime (the user's own ensure, a freed slot), or
 /// each waiting job has a live machine for it that stays up. A person's own
@@ -607,8 +651,8 @@ pub(super) async fn wait_again_after_a_start_that_never_came_up(
         )
         .await
         {
-            Ok(0) => {}
-            Ok(failed) => info!(
+            Ok(FailureBatch { jobs: 0, .. }) => {}
+            Ok(FailureBatch { jobs: failed, .. }) => info!(
                 %project_id,
                 failed,
                 interrupted,
@@ -670,8 +714,8 @@ pub(super) async fn count_waiting_jobs_on(
 }
 
 #[derive(Debug)]
-struct ClaimedWait {
-    project_id: Uuid,
+pub(super) struct ClaimedWait {
+    pub(super) project_id: Uuid,
     org_id: Option<Uuid>,
     ensure_request: JsonValue,
     attempts: i32,
@@ -680,6 +724,201 @@ struct ClaimedWait {
     /// The claim lease's expiry, which is also the claim's token: release,
     /// finish and backoff only touch the row while it still carries it.
     claim_token: DateTime<Utc>,
+    /// A replay by name may find a different machine on each allocation pass.
+    pub(super) resolved_runtime: Option<Uuid>,
+    pub(super) resolved_group: Option<String>,
+}
+
+// Internal to the wait replay. A stale claim must neither fail work nor
+// advance the replacement request's backoff.
+const WAIT_CHANGED: &str = "runtime_limit_wait_changed";
+
+impl ClaimedWait {
+    /// Admission or a provider release can outlive the demand that triggered
+    /// this retry. Check again on each allocation pass before reclaiming a
+    /// slot or starting a machine. Lock the project with the wait and one
+    /// eligible job so we never wait on project deletion holding a job row.
+    /// A busy row can wait for another sweep. No locks span a provider call.
+    pub(super) async fn check_before_launch(
+        &self,
+        transaction: &tokio_postgres::Transaction<'_>,
+        original_org_id: Option<Uuid>,
+        launch_org_id: Option<Uuid>,
+        runtime_id: Uuid,
+    ) -> Result<(), (StatusCode, Json<ApiError>)> {
+        let row = transaction
+            .query_typed_opt(
+                &format!(
+                    "select 1 from hosted_runtime_limit_waits w
+                     join projects p on p.id = w.project_id
+                     where w.project_id = $1 and w.claimed_until = $2
+                       and w.claimed_until > statement_timestamp()
+                       and w.ensure_request = $3
+                       and p.org_id is not distinct from $4
+                       and lower(p.status) is distinct from 'deleted'
+                       and exists (
+                         select 1 from agent_jobs aj where {unserved} and {target}
+                           and {can_start}
+                         for no key update of aj skip locked
+                       )
+                     for share of p skip locked
+                     for no key update of w skip locked",
+                    unserved = unserved_job_predicate("aj", "w.project_id"),
+                    target = targets_machine("$5", "$7"),
+                    can_start = can_still_start!("$6"),
+                ),
+                crate::typed_sql::typed![
+                    &self.project_id,
+                    &self.claim_token,
+                    &self.ensure_request,
+                    &launch_org_id,
+                    &runtime_id,
+                    &GRANTED_TURN_START_WITHIN_SECONDS,
+                    &self.resolved_group
+                ],
+            )
+            .await
+            .map_err(|error| {
+                crate::internal_error(format!("failed to check a claimed limit wait: {error}"))
+            })?;
+        // A project with no organization can acquire one in this transaction.
+        // Match the claim to the original project and the locked row to the
+        // organization actually used for admission.
+        if self.org_id != original_org_id || row.is_none() {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(ApiError::with_details(
+                    "The hosted runtime wait changed during admission.",
+                    WAIT_CHANGED,
+                    json!({}),
+                )),
+            ));
+        }
+        Ok(())
+    }
+
+    /// If only other machines have work, rotate behind earlier waits.
+    /// A granted turn has just one minute to start, so keep it due after
+    /// rotation. A locked match still counts and keeps its place. With
+    /// no rows or a match the subquery returns NULL, which GREATEST ignores.
+    async fn release_after_change(
+        &self,
+        db: &impl tokio_postgres::GenericClient,
+        policy: &LimitWaitPolicy,
+    ) -> AnyResult<()> {
+        db.execute_typed(
+            &format!(
+                "update hosted_runtime_limit_waits w
+                 set claimed_until = null, updated_at = now(),
+                     next_attempt_at = case
+                       when w.ensure_request = $3 and w.claimed_until > statement_timestamp()
+                         and $4 is not null
+                         and exists (select 1 from projects p where p.id = w.project_id
+                                     and p.org_id is not distinct from $6)
+                       then greatest(w.next_attempt_at, (
+                         select case when bool_or(aj.grant_ids is not null) then now()
+                                     else now() + $5 * interval '1 second' end
+                         from agent_jobs aj where {unserved}
+                         having not bool_or({target})
+                       ))
+                       else w.next_attempt_at end
+                 where w.project_id = $1 and w.claimed_until = $2",
+                target = targets_machine("$4", "$7"),
+                unserved = unserved_job_predicate("aj", "w.project_id"),
+            ),
+            typed![
+                &self.project_id,
+                &self.claim_token,
+                &self.ensure_request,
+                &self.resolved_runtime,
+                &policy.retry_delay(0).as_secs_f64(),
+                &self.org_id,
+                &self.resolved_group
+            ],
+        )
+        .await
+        .context("failed to release a changed runtime wait")?;
+        Ok(())
+    }
+
+    /// If this returns false, commit the claim release without failing jobs.
+    async fn lock_for_refusal(
+        &self,
+        transaction: &tokio_postgres::Transaction<'_>,
+        policy: &LimitWaitPolicy,
+    ) -> AnyResult<bool> {
+        // Provider cleanup and publishing a plan checkpoint both run outside
+        // this transaction. Recheck on each pass and keep the wait locked
+        // through settlement, never through publishing or a provider call.
+        let current = transaction
+            .query_typed_opt(
+                "select 1 from hosted_runtime_limit_waits w
+                 join projects p on p.id = w.project_id
+                 where w.project_id = $1 and w.claimed_until = $2
+                   and w.claimed_until > statement_timestamp() and w.ensure_request = $3
+                   and p.org_id is not distinct from $4
+                 for share of p skip locked
+                 for update of w skip locked",
+                typed![
+                    &self.project_id,
+                    &self.claim_token,
+                    &self.ensure_request,
+                    &self.org_id
+                ],
+            )
+            .await
+            .context("failed to check ownership of a refused runtime wait")?;
+        if current.is_none() {
+            // Release our own claim only. A replacement keeps the space's
+            // existing backoff and at least its normal first retry delay.
+            transaction
+                .execute_typed(
+                    "update hosted_runtime_limit_waits
+                     set claimed_until = null, updated_at = now(),
+                         next_attempt_at = case when ensure_request = $3 then next_attempt_at
+                           else greatest(next_attempt_at,
+                             last_refused_at + $4::double precision * interval '1 second') end
+                     where project_id = $1 and claimed_until = $2",
+                    typed![
+                        &self.project_id,
+                        &self.claim_token,
+                        &self.ensure_request,
+                        &policy.retry_delay(0).as_secs_f64()
+                    ],
+                )
+                .await
+                .context("failed to release a superseded runtime refusal")?;
+        }
+        Ok(current.is_some())
+    }
+
+    /// The caller holds this wait through the last job update and settlement.
+    async fn finish_refusal(
+        &self,
+        transaction: &tokio_postgres::Transaction<'_>,
+        policy: &LimitWaitPolicy,
+    ) -> AnyResult<bool> {
+        // An owner's desktop can sleep before it takes its work. Keep
+        // that wait, and any newly queued work, for the ordinary sweep.
+        let finished = transaction
+            .execute_typed(
+                &format!(
+                    "delete from hosted_runtime_limit_waits where project_id = $1
+                     and not exists (select 1 from agent_jobs j where {} and not {})",
+                    waiting_job_predicate("j", "$1"),
+                    job_has_lasting_runner("j"),
+                ),
+                typed![&self.project_id],
+            )
+            .await
+            .context("failed to finish a refused runtime wait")?
+            == 1;
+        if !finished {
+            self.release_after_change(transaction, policy).await?;
+        }
+
+        Ok(finished)
+    }
 }
 
 /// What one sweep tick did, for logs and tests.
@@ -795,7 +1034,7 @@ async fn prune_finished_waits(
         .await?;
     let waiting = waiting_job_predicate("j", "w.project_id");
     let deleted = client
-        .execute(
+        .execute_typed(
             &format!(
                 "delete from hosted_runtime_limit_waits w
                  where (w.claimed_until is null or w.claimed_until < now())
@@ -809,11 +1048,11 @@ async fn prune_finished_waits(
                 over = wait_is_over("w.project_id"),
                 quiet = wait_is_quiet("$1"),
             ),
-            &[&policy.give_up_after.as_secs_f64()],
+            typed![&policy.give_up_after.as_secs_f64()],
         )
         .await?;
     client
-        .execute(
+        .execute_typed(
             &format!(
                 "update hosted_runtime_limit_waits w
                  set first_refused_at = now(),
@@ -829,7 +1068,7 @@ async fn prune_finished_waits(
                    and not exists (select 1 from agent_jobs j where {unserved})",
                 unserved = unserved_job_predicate("j", "w.project_id"),
             ),
-            &[],
+            typed![],
         )
         .await?;
     Ok(deleted as usize)
@@ -853,31 +1092,35 @@ async fn claim_due_waits(
     exclude: &[Uuid],
     handled_orgs: &[Uuid],
 ) -> AnyResult<Vec<ClaimedWait>> {
+    // No job can have waited longer than its space. Most waits are
+    // young, so skip the per-job deadline scan until it could matter.
+    let unserved = unserved_job_predicate("aj", "w.project_id");
+    let overdue = format!(
+        "(w.first_refused_at < now() - $2::double precision * interval '1 second'
+          and exists (
+            select 1 from agent_jobs aj where {unserved}
+              and {since} < now() - $2::double precision * interval '1 second'
+          ))",
+        since = waiting_on_limit_since("aj", "w.first_refused_at"),
+    );
     let rows = tick
         .client("failed to acquire connection for hosted runtime limit waits")
         .await?
-        .query(
+        .query_typed(
             &format!(
                 "with candidates as (
                    select w.project_id,
                           p.org_id,
-                          exists (
-                            select 1 from agent_jobs j
-                            where {unserved}
-                              and {since} < now() - $2::double precision * interval '1 second'
-                          ) as give_up_due
+                          {overdue} as give_up_due
                    from hosted_runtime_limit_waits w
                    left join projects p on p.id = w.project_id
                    where (w.claimed_until is null or w.claimed_until < now())
                      and w.project_id <> all($4::uuid[])
-                     and exists (select 1 from agent_jobs j where {unserved})
                      and (
-                       w.next_attempt_at <= now()
-                       or exists (
-                         select 1 from agent_jobs j
-                         where {unserved}
-                           and {since} < now() - $2::double precision * interval '1 second'
-                       )
+                       (w.next_attempt_at <= now() and exists (
+                         select 1 from agent_jobs aj where {unserved} and {can_start}
+                       ))
+                       or {overdue}
                      )
                    order by give_up_due desc,
                             coalesce(p.org_id = any($5::uuid[]), false) asc,
@@ -894,15 +1137,15 @@ async fn claim_due_waits(
                  returning w.project_id, c.org_id, w.ensure_request, w.attempts,
                            w.next_attempt_at <= now() as retry_due, w.last_error_code,
                            w.claimed_until",
-                unserved = unserved_job_predicate("j", "w.project_id"),
-                since = waiting_on_limit_since("j", "w.first_refused_at"),
+                can_start = can_still_start!("$6"),
             ),
-            &[
+            typed![
                 &limit.max(0),
                 &policy.give_up_after.as_secs_f64(),
                 &policy.claim_ttl.as_secs_f64(),
                 &exclude,
                 &handled_orgs,
+                &GRANTED_TURN_START_WITHIN_SECONDS,
             ],
         )
         .await
@@ -917,6 +1160,8 @@ async fn claim_due_waits(
             retry_due: row.get("retry_due"),
             last_error_code: row.get("last_error_code"),
             claim_token: row.get("claimed_until"),
+            resolved_runtime: None,
+            resolved_group: None,
         })
         .collect())
 }
@@ -924,7 +1169,7 @@ async fn claim_due_waits(
 async fn process_claimed_wait(
     state: &AppState,
     policy: &LimitWaitPolicy,
-    claim: ClaimedWait,
+    mut claim: ClaimedWait,
     report: &mut LimitWaitSweepReport,
 ) -> AnyResult<()> {
     let project_id = claim.project_id;
@@ -935,7 +1180,8 @@ async fn process_claimed_wait(
         claim.last_error_code.as_deref(),
         WaitingJobsFailure::GaveUp,
     )
-    .await?;
+    .await?
+    .jobs;
 
     let (over, unserved_jobs) = {
         let connection = state
@@ -979,7 +1225,7 @@ async fn process_claimed_wait(
         Err(error) => {
             // Nothing can replay it, so nothing will start this work: say so
             // in the conversation rather than leave it queued forever.
-            warn!(%project_id, %error, "unreadable hosted runtime limit wait; failing its work");
+            warn!(%project_id, %error, "unreadable hosted runtime limit wait");
             refuse_waiting_jobs(
                 state,
                 policy,
@@ -993,7 +1239,7 @@ async fn process_claimed_wait(
     };
 
     report.attempted += 1;
-    match super::ensure::ensure_runtime_for_limit_wait(state, project_id, &request).await {
+    match super::ensure::ensure_runtime_for_limit_wait(state, &mut claim, &request).await {
         Ok(response) => {
             info!(
                 %project_id,
@@ -1013,6 +1259,10 @@ async fn process_claimed_wait(
                 "runtime_limit_wait",
             );
         }
+        Err((StatusCode::CONFLICT, Json(error))) if error.code.as_deref() == Some(WAIT_CHANGED) => {
+            let db = state.pool.get().await?;
+            claim.release_after_change(&*db, policy).await?;
+        }
         Err(error) => {
             let (status, Json(api_error)) = &error;
             let limit = is_runtime_limit_refusal(&error);
@@ -1027,7 +1277,7 @@ async fn process_claimed_wait(
                     %project_id,
                     attempts = claim.attempts + 1,
                     error = %api_error.message,
-                    "hosted runtime wait ended: the provider kept failing to start the runtime"
+                    "the provider kept failing to start the requested runtime"
                 );
                 refuse_waiting_jobs(
                     state,
@@ -1051,7 +1301,7 @@ async fn process_claimed_wait(
                     status = status.as_u16(),
                     code = ?api_error.code,
                     error = %api_error.message,
-                    "hosted runtime limit wait ended: the launch was refused for another reason"
+                    "hosted runtime retry was refused for another reason"
                 );
                 let message = refusal_message(api_error);
                 refuse_waiting_jobs(state, policy, &claim, &message, report).await?;
@@ -1173,13 +1423,10 @@ async fn finish_wait(
     Ok(())
 }
 
-/// End a wait whose launch was refused for a reason waiting cannot fix, or
-/// that cannot be replayed at all: fail every job still waiting with
-/// `message`, then drop the wait. Failing a plan's last waiting worker runs
-/// its lead checkpoint (`sweeps::publish_failed_queued_jobs`), which queues
-/// the lead in this space. With the wait gone nothing would start that lead
-/// or give up on it, so a second pass fails it with the same reason. A lead
-/// is no plan's worker, so failing it queues nothing more.
+/// Fail unserved work only while the refused request is current. Failing a
+/// plan's last worker can queue a lead when the first pass publishes. Check
+/// the claim again before failing that lead. End the wait with the last
+/// decision unless other queued work still needs it.
 async fn refuse_waiting_jobs(
     state: &AppState,
     policy: &LimitWaitPolicy,
@@ -1187,17 +1434,26 @@ async fn refuse_waiting_jobs(
     message: &str,
     report: &mut LimitWaitSweepReport,
 ) -> AnyResult<()> {
-    let refused = WaitingJobsFailure::Refused { message };
-    let last_error_code = claim.last_error_code.as_deref();
-    let failed =
-        fail_waiting_jobs(state, policy, claim.project_id, last_error_code, refused).await?;
-    report.refused_jobs += failed;
-    if failed > 0 {
-        report.refused_jobs +=
-            fail_waiting_jobs(state, policy, claim.project_id, last_error_code, refused).await?;
+    for final_pass in [false, true] {
+        let refusal = WaitingJobsFailure::Refused {
+            message,
+            claim,
+            final_pass,
+        };
+        let batch = fail_waiting_jobs(
+            state,
+            policy,
+            claim.project_id,
+            claim.last_error_code.as_deref(),
+            refusal,
+        )
+        .await?;
+        report.refused_jobs += batch.jobs;
+        report.finished_waits += usize::from(batch.finished_wait);
+        if batch.jobs == 0 {
+            break;
+        }
     }
-    finish_wait(state, claim.project_id, claim.claim_token).await?;
-    report.finished_waits += 1;
     Ok(())
 }
 
@@ -1209,12 +1465,22 @@ enum WaitingJobsFailure<'a> {
     /// Every job still waiting, because the replayed launch was refused for a
     /// reason waiting cannot fix (or could not be replayed); `message` is the
     /// reason [`refusal_message`] picked.
-    Refused { message: &'a str },
+    Refused {
+        message: &'a str,
+        claim: &'a ClaimedWait,
+        final_pass: bool,
+    },
     /// The jobs that waited the whole give-up window when a start that was
     /// accepted never came up ([`wait_again_after_a_start_that_never_came_up`]).
     /// `interrupted` takes those a machine had taken before, which fail as
     /// interrupted; the others never started.
     NeverStarted { interrupted: bool },
+}
+
+#[derive(Default)]
+struct FailureBatch {
+    jobs: usize,
+    finished_wait: bool,
 }
 
 /// Fail waiting jobs no live runtime could run, with a reason the person can
@@ -1223,14 +1489,14 @@ enum WaitingJobsFailure<'a> {
 /// fail, an unused managed-AI reserve is refunded, the conversation gets a
 /// failure message with a "Try again", and open studios hear about it. A job
 /// a live machine would run (one that appeared while this space was claimed)
-/// is left alone.
+/// is left alone. Only a current refusal may end the wait.
 async fn fail_waiting_jobs(
     state: &AppState,
     policy: &LimitWaitPolicy,
     project_id: Uuid,
     last_error_code: Option<&str>,
     failure: WaitingJobsFailure<'_>,
-) -> AnyResult<usize> {
+) -> AnyResult<FailureBatch> {
     let (message, kind, outcome, overdue_after): (&str, &str, &str, Option<f64>) = match failure {
         WaitingJobsFailure::GaveUp => (
             match last_error_code {
@@ -1241,7 +1507,7 @@ async fn fail_waiting_jobs(
             "expired",
             Some(policy.give_up_after.as_secs_f64()),
         ),
-        WaitingJobsFailure::Refused { message } => {
+        WaitingJobsFailure::Refused { message, .. } => {
             (message, "runtime_limit_wait_refused", "failed", None)
         }
         WaitingJobsFailure::NeverStarted { interrupted: false } => (
@@ -1263,22 +1529,22 @@ async fn fail_waiting_jobs(
         // and so would begin the window again each time.
         WaitingJobsFailure::NeverStarted { interrupted } => (
             "greatest(
-               j.created_at,
-               case when j.payload ->> 'requeuedReason' <> 'launch_timeout'
-                 then (j.payload ->> 'requeuedAt')::timestamptz end
+               aj.created_at,
+               case when aj.payload ->> 'requeuedReason' <> 'launch_timeout'
+                 then (aj.payload ->> 'requeuedAt')::timestamptz end
              )"
             .to_string(),
             if interrupted {
-                "and j.lease_attempts > 0"
+                "and aj.lease_attempts > 0"
             } else {
-                "and j.lease_attempts = 0"
+                "and aj.lease_attempts = 0"
             },
         ),
         // This controller holds the wait's claim, so the row is there; were
         // it gone, nothing would count as overdue.
         _ => (
             waiting_on_limit_since(
-                "j",
+                "aj",
                 "coalesce((select w.first_refused_at from hosted_runtime_limit_waits w
                            where w.project_id = $1), now())",
             ),
@@ -1286,6 +1552,14 @@ async fn fail_waiting_jobs(
         ),
     };
 
+    // A refusal of one machine leaves jobs pinned only to a peer queued.
+    // The usual give-up deadline still applies to every waiting job.
+    let (refused_machine, refused_group) = match failure {
+        WaitingJobsFailure::Refused { claim, .. } => {
+            (claim.resolved_runtime, claim.resolved_group.as_deref())
+        }
+        _ => (None, None),
+    };
     let mut connection = state
         .pool
         .get()
@@ -1295,10 +1569,16 @@ async fn fail_waiting_jobs(
         .transaction()
         .await
         .context("failed to start failing jobs behind the runtime limit")?;
+    if let WaitingJobsFailure::Refused { claim, .. } = failure {
+        if !claim.lock_for_refusal(&transaction, policy).await? {
+            transaction.commit().await?;
+            return Ok(FailureBatch::default());
+        }
+    }
     let rows = transaction
-        .query(
+        .query_typed(
             &format!(
-                "update agent_jobs j
+                "update agent_jobs aj
                  set status = 'failed',
                      outcome = $4,
                      error_message = $3,
@@ -1309,25 +1589,48 @@ async fn fail_waiting_jobs(
                      updated_at = now()
                  where {}
                    {}
-                   and ($2::double precision is null
-                        or {} < now() - $2::double precision * interval '1 second')
-                 returning j.id, j.project_id, j.run_id, j.conversation_id, j.session_id,
-                           j.prompt_id, j.payload, j.error_message, j.lease_attempts,
-                           j.grant_ids",
-                unserved_job_predicate("j", "$1"),
+                   and ($5 is null or {})
+                   and case when $2::double precision is null then {can_start}
+                            else {} < now() - $2::double precision * interval '1 second' end
+                 returning aj.id, aj.project_id, aj.run_id, aj.conversation_id, aj.session_id,
+                           aj.prompt_id, aj.payload, aj.error_message, aj.lease_attempts,
+                           aj.grant_ids",
+                unserved_job_predicate("aj", "$1"),
                 which_jobs,
+                targets_machine("$5", "$7"),
                 waiting_since,
+                can_start = can_still_start!("$6"),
             ),
-            &[&project_id, &overdue_after, &message, &outcome],
+            typed![
+                &project_id,
+                &overdue_after,
+                &message,
+                &outcome,
+                &refused_machine,
+                &GRANTED_TURN_START_WITHIN_SECONDS,
+                &refused_group
+            ],
         )
         .await
         .context("failed to fail jobs waiting on the runtime limit")?;
+    let mut batch = FailureBatch {
+        jobs: rows.len(),
+        finished_wait: false,
+    };
+    if let WaitingJobsFailure::Refused {
+        claim, final_pass, ..
+    } = failure
+    {
+        if final_pass || rows.is_empty() {
+            batch.finished_wait = claim.finish_refusal(&transaction, policy).await?;
+        }
+    }
     if rows.is_empty() {
         transaction
-            .rollback()
+            .commit()
             .await
             .context("failed to close an empty runtime limit wait failure")?;
-        return Ok(0);
+        return Ok(batch);
     }
 
     let failed = super::sweeps::settle_failed_queued_jobs_with_message(
@@ -1356,7 +1659,7 @@ async fn fail_waiting_jobs(
         );
     }
     super::sweeps::publish_failed_queued_jobs(state, failed).await;
-    Ok(rows.len())
+    Ok(batch)
 }
 
 #[cfg(test)]
@@ -1477,6 +1780,7 @@ mod policy_tests {
     #[test]
     fn stored_request_drops_oversized_metadata() {
         let request = LimitWaitEnsureRequest {
+            worker_group_id: None,
             provider: "instafy_cloud_limit_wait_test".to_string(),
             runtime_id: None,
             idle_ttl_seconds: 600,

@@ -53,7 +53,7 @@ Recommended defaults (Starter = 200 credits/day):
 ### Credits-only Instafy Cloud runtimes
 Instafy Cloud runtimes (provider `instafy-cloud`) can burn credits while a runtime has an active lease:
 - Set `HOSTED_RUNTIME_CREDIT_BURN_AMOUNT` and `HOSTED_RUNTIME_CREDIT_BURN_INTERVAL_SECONDS`
-- When a burn fails due to insufficient credits, the controller stops the runtime and releases it via the provider.
+- When a burn fails due to insufficient credits, the controller stops and releases only the lease it tried to charge. A replacement lease on the same machine is billed separately.
 
 Note: the controller defaults `HOSTED_RUNTIME_CREDIT_BURN_AMOUNT=0`, so hosted runtime metering is disabled until you configure these env vars. Until then the Credits panel leaves hosted machines out of Usage and out of its line on what spends credits, which names only what the policy meters (`isMeteredRate`: enabled and above 0 credits a minute).
 

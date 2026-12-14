@@ -54,6 +54,8 @@ struct DuringFlush {
     activity: bool,
     /// A job leased to the runtime.
     lease_job: bool,
+    /// Another persisted heartbeat that is itself past the idle cutoff.
+    heartbeat: bool,
 }
 
 #[derive(Clone)]
@@ -174,7 +176,7 @@ async fn handle_flush(
         None => None,
     };
     let during = *stub.during.lock().unwrap();
-    if during.activity || during.lease_job {
+    if during.activity || during.lease_job || during.heartbeat {
         let connection = stub.pool.get().await.expect("stub connection");
         if during.activity {
             connection
@@ -186,6 +188,16 @@ async fn handle_flush(
                 )
                 .await
                 .expect("activity ping");
+        }
+        if during.heartbeat {
+            connection
+                .execute(
+                    "update runtimes set last_seen_at = now() - interval '20 minutes'
+                     where id = $1",
+                    &[&stub.runtime_id],
+                )
+                .await
+                .expect("later heartbeat");
         }
         if during.lease_job {
             connection
@@ -2106,12 +2118,12 @@ async fn an_idle_stop_gives_way_to_someone_who_opens_the_space_during_its_flush(
 }
 
 /// A stop that its own checks skip after the flush ran (a job was leased
-/// meanwhile) leaves the runtime running, so the origin is told to take
+/// or another heartbeat arrived) leaves the runtime running, so the origin is told to take
 /// saves again: on the controller's own path and on `/runtime/stop`.
 #[tokio::test]
 async fn a_stop_skipped_after_its_flush_lifts_the_origins_save_fence() -> anyhow::Result<()> {
     let pool = crate::tests::require_origin_test_pool("pre-stop flush resume test").await?;
-    for case in ["safe_stop", "runtime_stop"] {
+    for case in ["safe_stop", "runtime_stop", "heartbeat"] {
         let project_id = Uuid::new_v4();
         let owner_user_id = Uuid::new_v4();
         let fixture = SharedDbFixture {
@@ -2127,49 +2139,80 @@ async fn a_stop_skipped_after_its_flush_lifts_the_origins_save_fence() -> anyhow
             )
             .await?;
             fx.hold_owner_lease().await?;
-            fx.during.lock().unwrap().lease_job = true;
-            let (skip_reason, flush) = if case == "safe_stop" {
-                let stopped = super::super::stop::stop_runtime_safely(
-                    &fx.state,
-                    &fx.runtime_id,
-                    idle_reaper_stop(),
-                )
-                .await
-                .map_err(|(status, body)| anyhow::anyhow!("{status}: {}", body.0.message))?;
-                assert!(!stopped.outcome.status_changed);
-                (stopped.outcome.skip_reason, stopped.flush)
+            fx.during.lock().unwrap().lease_job = case != "heartbeat";
+            let (skip_reason, flush) =
+                if case == "heartbeat" {
+                    fx.during.lock().unwrap().heartbeat = true;
+                    let row = pool.get().await?.query_one(
+                    "update runtimes set last_seen_at = now() - interval '1 hour' where id = $1
+                     returning provider, status, last_seen_at, idle_ttl_seconds",
+                    &[&fx.runtime_id],
+                ).await?;
+                    let observed = super::super::stop::StaleHeartbeat {
+                        project_id,
+                        provider: row.get("provider"),
+                        status: row.get("status"),
+                        lease_id: Some(fx.runtime_lease_id),
+                        last_seen_at: row.get("last_seen_at"),
+                        idle_ttl_seconds: row.get("idle_ttl_seconds"),
+                    };
+                    let stopped = super::super::stop::stop_after_heartbeat_timeout(
+                        &fx.state,
+                        &fx.runtime_id,
+                        observed,
+                        "oom_killed",
+                    )
+                    .await
+                    .map_err(|(status, body)| anyhow::anyhow!("{status}: {}", body.0.message))?;
+                    assert!(!stopped.outcome.status_changed);
+                    (stopped.outcome.skip_reason, stopped.flush)
+                } else if case == "safe_stop" {
+                    let stopped = super::super::stop::stop_runtime_safely(
+                        &fx.state,
+                        &fx.runtime_id,
+                        idle_reaper_stop(),
+                    )
+                    .await
+                    .map_err(|(status, body)| anyhow::anyhow!("{status}: {}", body.0.message))?;
+                    assert!(!stopped.outcome.status_changed);
+                    (stopped.outcome.skip_reason, stopped.flush)
+                } else {
+                    let user_token =
+                        crate::auth::issue_controller_token(&fx.state.config, &fx.owner_user_id)
+                            .map_err(|(_, body)| {
+                                anyhow::anyhow!("issue user token: {}", body.0.message)
+                            })?
+                            .token;
+                    let mut headers = HeaderMap::new();
+                    headers.insert(
+                        axum::http::header::AUTHORIZATION,
+                        HeaderValue::from_str(&format!("Bearer {user_token}"))?,
+                    );
+                    let payload: super::super::stop::RuntimeStopPayload =
+                        serde_json::from_value(json!({
+                            "runtime_id": fx.runtime_id,
+                            "reason": "user_stop",
+                            "skip_if_active_jobs": true,
+                        }))?;
+                    let (_, Json(response)) = super::super::stop::runtime_stop(
+                        State(fx.state.clone()),
+                        headers,
+                        axum::Json(payload),
+                    )
+                    .await
+                    .map_err(|(status, body)| anyhow::anyhow!("{status}: {}", body.0.message))?;
+                    assert!(!response.status_changed);
+                    (
+                        response.skip_reason,
+                        response.flush.expect("the stop reports its flush"),
+                    )
+                };
+            let expected = if case == "heartbeat" {
+                "heartbeat_changed"
             } else {
-                let user_token =
-                    crate::auth::issue_controller_token(&fx.state.config, &fx.owner_user_id)
-                        .map_err(|(_, body)| {
-                            anyhow::anyhow!("issue user token: {}", body.0.message)
-                        })?
-                        .token;
-                let mut headers = HeaderMap::new();
-                headers.insert(
-                    axum::http::header::AUTHORIZATION,
-                    HeaderValue::from_str(&format!("Bearer {user_token}"))?,
-                );
-                let payload: super::super::stop::RuntimeStopPayload =
-                    serde_json::from_value(json!({
-                        "runtime_id": fx.runtime_id,
-                        "reason": "user_stop",
-                        "skip_if_active_jobs": true,
-                    }))?;
-                let (_, Json(response)) = super::super::stop::runtime_stop(
-                    State(fx.state.clone()),
-                    headers,
-                    axum::Json(payload),
-                )
-                .await
-                .map_err(|(status, body)| anyhow::anyhow!("{status}: {}", body.0.message))?;
-                assert!(!response.status_changed);
-                (
-                    response.skip_reason,
-                    response.flush.expect("the stop reports its flush"),
-                )
+                "active_jobs"
             };
-            assert_eq!(skip_reason.as_deref(), Some("active_jobs"), "{case}");
+            assert_eq!(skip_reason.as_deref(), Some(expected), "{case}");
             assert_eq!(flush.status, "flushed", "{case}");
             assert_eq!(fx.order(), vec!["flush", "resume"], "{case}");
             let calls = fx.flush_calls();

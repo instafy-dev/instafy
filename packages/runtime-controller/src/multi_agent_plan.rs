@@ -2424,6 +2424,55 @@ fn apply_plan_capacity(
     Ok(())
 }
 
+/// Queue one remaining worker and use the planner's actual extra-slot path.
+#[cfg(test)]
+pub(crate) async fn request_test_worker_slot(
+    state: &AppState,
+    project: Uuid,
+    parent: Uuid,
+    group: Uuid,
+    slots: usize,
+    budget_seconds: Option<u64>,
+) -> anyhow::Result<Uuid> {
+    let agents: Vec<_> = ["alpha", "beta", "gamma"]
+        .into_iter()
+        .take(slots)
+        .map(|handle| json!({"handle":handle,"prompt":"Review API."}))
+        .collect();
+    let mut plan = parse_skill_multi_agent_plan(&json!({
+        "agents":agents,
+        "runtimeRouting":{"strategy":"spread","desiredSlots":slots}
+    }))
+    .expect("spread plan");
+    apply_plan_capacity(&mut plan, Default::default()).expect("plan capacity");
+    let job = Uuid::new_v4();
+    let mut metadata = build_worker_dispatch_metadata(&plan, group, job, None, Some(parent));
+    let clock = budget_seconds.map(|seconds| team_clock::TeamClock {
+        started_at: chrono::Utc::now(),
+        budget: std::time::Duration::from_secs(seconds),
+    });
+    team_clock::stamp(&mut metadata, clock.as_ref());
+    let worker = Uuid::new_v4();
+    state
+        .pool
+        .get()
+        .await?
+        .execute(
+            "insert into agent_jobs(id,project_id,status,agent_role,plan_group_id,payload)
+             values ($1,$2,'queued','worker',$3,$4)",
+            &[
+                &worker,
+                &project,
+                &group,
+                &PgJson(json!({"metadata":metadata})),
+            ],
+        )
+        .await?;
+    let provider = load_parent_runtime_provider(state, project, Some(parent)).await;
+    maybe_ensure_parallel_runtime_slots(state, project, group, job, &plan, provider).await;
+    Ok(worker)
+}
+
 fn runtime_routing_metadata(plan: &SkillMultiAgentPlan) -> Option<JsonValue> {
     let routing = plan.runtime_routing.as_ref()?;
     let mut value = json!({
@@ -2487,18 +2536,19 @@ async fn maybe_ensure_parallel_runtime_slots(
             "desiredSlots": desired_slots,
             "reason": routing.rationale,
         });
-        match crate::runtime::ensure_runtime_for_automation(
+        match crate::runtime::ensure_runtime_for_plan_worker(
             state,
             project_id,
-            Some(provider.clone()),
-            Some(runtime_id),
-            None,
-            Some(format!("Team worker {}", index + 2)),
-            Some(metadata),
+            provider.trim().to_owned(),
+            runtime_id,
+            group_id,
+            format!("Team worker {}", index + 2),
+            metadata,
         )
         .await
         {
-            Ok(response) => {
+            Ok(None) => break,
+            Ok(Some(response)) => {
                 info!(
                     group_id = %group_id,
                     runtime_id = %response.runtime_id,
