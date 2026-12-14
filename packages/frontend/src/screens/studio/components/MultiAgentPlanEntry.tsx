@@ -1263,7 +1263,7 @@ export function MultiAgentPlanEntry({
       {canFold ? (
         <Button
           type="button" variant="ghost" tone="muted" size="xs" radius="lg"
-          className={`min-w-0 !gap-1.5 pl-0.5 pr-1.5 focus-visible:!outline-hidden focus-visible:!ring-primary-500 dark:focus-visible:!ring-offset-[var(--color-studio-dark-panel)] ${PLAN_ROW_TOUCH_TARGET_CLASS}`}
+          className={`min-w-0 !gap-1 pl-0.5 pr-1.5 focus-visible:!outline-hidden focus-visible:!ring-primary-500 dark:focus-visible:!ring-offset-[var(--color-studio-dark-panel)] ${PLAN_ROW_TOUCH_TARGET_CLASS}`}
           aria-label={`${progress.label}, agent activity`}
           aria-expanded={showTasks}
           title={teamStatusSummary}
@@ -1552,11 +1552,11 @@ export function MultiAgentPlanEntry({
           className={`min-w-0 pl-1 pr-1.5 text-slate-600 data-[hovered]:!text-rose-700 dark:data-[hovered]:!text-rose-300 focus-visible:!outline-hidden focus-visible:!ring-primary-500 dark:focus-visible:!ring-offset-[var(--color-studio-dark-panel)] ${PLAN_ROW_TOUCH_TARGET_CLASS}`}
           onPress={handleCancelGroup}
           isDisabled={cancelGroupPending}
-          title="Cancel remaining workstream jobs in this group"
+          title="Cancel the remaining tasks in this group"
           aria-label="Cancel group"
           data-testid="multi-agent-cancel-group"
         >
-          Cancel group
+          {showTasks ? "Cancel group" : "Cancel"}
         </Button>
       ) : null}
       {plan.agents.map((agent) => {

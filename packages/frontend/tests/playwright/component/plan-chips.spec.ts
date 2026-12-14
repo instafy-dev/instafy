@@ -290,6 +290,28 @@ async function mountDetails(page: Page, scenario: Scenario = {}) {
 test.describe("touch", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
+  test("a wider system font leaves both the status and cancel action on one line", async ({ page }) => {
+    const errors = await mountFixture(page);
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.addStyleTag({ content: '[data-testid="multi-agent-inline-status"] button { font-family: monospace !important }' });
+    const cancel = page.getByTestId("multi-agent-cancel-group");
+    for (const [lanes, label] of [
+      [["help_text", "notes", "meeting_note", "reading_list"], "2 active · 1 queued"],
+      [["survey", "release_note", "notes", "pia"], "1 failed · 2 waiting"],
+      [["survey", "notes"], "1 awaiting approval"],
+      [["meeting_note", "old_draft"], "1 queued · 1 canceled"],
+    ] as const) {
+      await mount(page, { lanes: [...lanes] });
+      await expect(page.getByTestId("multi-agent-progress")).toHaveText(label);
+      await expect(cancel).toHaveText("Cancel");
+      await expect(cancel).toHaveAccessibleName("Cancel group");
+      expect((await box(page.getByTestId("multi-agent-inline-status"))).height, label).toBeCloseTo(24, 0);
+      expect(await stolenTaps(page)).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    }
+    expect(errors).toEqual([]);
+  });
+
   test("one narrow row opens the actual tasks and leaves failure and cancellation reachable", async ({ page }) => {
     const errors = await mountFixture(page);
     await page.setViewportSize({ width: 320, height: 640 });
@@ -314,6 +336,8 @@ test.describe("touch", () => {
     expect(await recorded(page, "__cancels")).toEqual([]);
     await mount(page, { lanes: ["survey", "release_note", "notes", "pia"] });
     await expect(progress).toHaveText("1 failed · 2 waiting");
+    expect((await box(page.getByTestId("multi-agent-inline-status"))).height).toBeCloseTo(24, 0);
+    expect(await stolenTaps(page)).toEqual([]);
     await progress.tap();
     await expect(tasks.nth(0)).toHaveAccessibleName(/waiting for approval/);
     await expect(tasks.nth(1)).toHaveAccessibleName(/failed/);

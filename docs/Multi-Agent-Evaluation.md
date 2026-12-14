@@ -314,8 +314,9 @@ start open. Counts use the current job for each assignment. A queued task, a
 mention in chat or an engine's private helper does not count as a working agent.
 A queued lead job remains pending after workers finish. A plan with no lead job
 can report its completed tasks. Failures, pending questions and approval requests
-remain visible with the task list closed, as do continuation notices and the
-**Cancel group** action while the group is active.
+remain visible with the task list closed, as do continuation notices. While the
+group is active, **Cancel** stops its remaining tasks. The expanded list labels
+this action **Cancel group**.
 
 Open progress to see task names, the lead and, when lease data exists, the machines
 used. Each task retains the agent handle as its identity and uses it as a fallback
