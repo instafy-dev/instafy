@@ -26,6 +26,31 @@ missing, the runtime's origin has no remote: files are written only to the node'
 after a turn is recorded as failed ("git remote is not configured for this project"), and the
 files are lost when the node is replaced. See [Hosted Runtime Machines](Runtime-Machines.md#workspace-durability).
 
+## Creating the first commit
+
+With `GIT_AUTO_INIT` enabled, a shard builds a new repository in a private directory and
+publishes it only after the initial commit, branch and HEAD succeed. An overlapping first
+request for that repository can wait up to two seconds. Retry a failed request. The shard
+never replaces an existing repository, including an intentionally empty one. Deletion while
+another writer owns the creation lock returns an error without a deletion acknowledgement.
+The lock coordinates creation and deletion only. It does not drain requests or fence Git
+processes that already started.
+
+By default the shard uses `GIT_REPO_ROOT/.instafy-seed-work` for temporary directories and
+locks. If backups require a strict list of entries, set `GIT_SEED_ROOT` **before startup**
+to an absolute sibling directory on the same filesystem, outside `GIT_REPO_ROOT`. Its parent
+must already exist. The shard creates the final directory if absent. Use a real directory
+owned by the shard user with mode `0700` on Unix. Keep both roots under trusted control.
+The filesystem must support advisory file locks and atomic directory moves that refuse to
+replace existing entries. Unsupported publication fails the request.
+
+All shard processes for a volume must share the same lock directory. Stop writers before
+upgrading, changing the directory or rolling back. Check for any earlier in-root staging
+directory before relying on a strict backup. Changing the setting leaves old files in place.
+Budget one empty lock file per repository name, including deleted projects. A crash can also
+leave unpublished scratch directories. Inspect them only with writers stopped and never
+promote them to repositories. Monitor free space and inodes.
+
 ## What code a “git node” runs
 We implement git transport as **Git Smart HTTP** by wrapping git’s own backend (see `packages/git-service`):
 
