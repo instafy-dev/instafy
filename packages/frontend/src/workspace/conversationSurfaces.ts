@@ -313,6 +313,7 @@ export function closeConversationFile(state: ConversationSurfaces, id: string, h
     ...state, files,
     activeId: state.activeId === id ? nextId : state.activeId,
     resourceId: state.resourceId === id ? nextId : state.resourceId,
+    artifactPicked: state.artifactId === id ? false : state.artifactPicked,
     artifactId: state.artifactId === id ? undefined : state.artifactId,
   };
 }
@@ -340,6 +341,7 @@ export function closeConversationPreview(state: ConversationSurfaces, id: string
     ...state, previews,
     activeId: state.activeId === id ? nextId : state.activeId,
     resourceId: state.resourceId === id ? nextId : state.resourceId,
+    artifactPicked: state.artifactId === id ? false : state.artifactPicked,
     artifactId: state.artifactId === id ? undefined : state.artifactId,
   };
 }
@@ -355,8 +357,9 @@ export function closeConversationBrowser(state: ConversationSurfaces): Conversat
   const resourceId = state.resourceId === "browser"
     ? state.files[0]?.id ?? state.previews[0]?.id ?? "browser" : state.resourceId;
   const artifactId = state.artifactId === "browser" ? undefined : state.artifactId;
+  const artifactPicked = state.artifactId === "browser" ? false : state.artifactPicked;
   return activeId === state.activeId && resourceId === state.resourceId && artifactId === state.artifactId
-    ? state : { ...state, activeId, resourceId, artifactId };
+    ? state : { ...state, activeId, resourceId, artifactId, artifactPicked };
 }
 
 /**

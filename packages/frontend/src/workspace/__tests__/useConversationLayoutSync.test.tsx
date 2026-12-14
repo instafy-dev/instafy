@@ -2,15 +2,21 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ControllerApiError } from "../../services/runtimeController/core";
+import { getSitePreview } from "../../services/runtimeController/previews";
 import { requestConversationLayout as request, type ConversationLayoutResult } from "../../services/runtimeController/conversationLayouts";
 import {
-  DEFAULT_CONVERSATION_SURFACES as empty, openConversationFile, chooseConversationArtifact,
+  DEFAULT_CONVERSATION_SURFACES as empty, openConversationFile, openConversationPreview, chooseConversationArtifact,
   conversationSurfaceScope, useConversationSurfacesOwner, type ConversationSurfaces,
 } from "../conversationSurfaces";
 import { toConversationLayoutWire } from "../conversationLayoutWire";
 import { useConversationLayoutSync } from "../useConversationLayoutSync";
 
 vi.mock("../../services/runtimeController/conversationLayouts", () => ({ requestConversationLayout: vi.fn() }));
+vi.mock("../../services/runtimeController/previews", async importOriginal => ({
+  ...await importOriginal<typeof import("../../services/runtimeController/previews")>(),
+  getSitePreview: vi.fn(),
+}));
 
 const projectId = "02ea7df7-624d-4622-8118-de6daa296d71";
 const userId = "viewer";
@@ -84,12 +90,45 @@ describe("personal chat views on another device", () => {
   });
 
   it("respects a clear even after a local reload", async () => {
-    await render({ enabled: false });
-    await change(model);
+    queue(ok("a", model));
+    await render();
+    expect(read().files).toEqual(model.files);
+    act(() => root.unmount());
+    root = createRoot(document.createElement("div"));
     queue(ok("clear"));
     await render();
     expect(read().files).toEqual([]);
-    expect(api).toHaveBeenCalledTimes(1);
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+
+  it("protects a local switch made while sync is gated, even against a remote clear", async () => {
+    queue(ok("a", doc), ok("clear"));
+    await render();
+    await render({ enabled: false });
+    await change(model);
+    await render();
+    expect(read()).toEqual(model);
+    expect(notice?.kind).toBe("choose");
+    expect(api.mock.calls.map(([r]) => r.method)).toEqual(["GET", "GET"]);
+  });
+
+  it("rechecks a cached preview and forgets denied access without echoing or nagging on refresh", async () => {
+    const previewId = "22222222-1234-4222-8222-222222222222";
+    const map = openConversationPreview(doc, { previewId, title: "Harbor" });
+    queue(ok(null), ok("a", map), ok("a", map), ok("a", map));
+    await render();
+    await change(map);
+    await render({ protect: true });
+    vi.mocked(getSitePreview).mockRejectedValueOnce(new ControllerApiError({
+      status: 403, code: null, details: null, message: "Denied",
+    }));
+    await reconnect();
+    expect(read()).toMatchObject({ files: doc.files, previews: [], activeId: "chat", split: false });
+    expect(read().artifactId).toBeUndefined();
+    await render();
+    await reconnect();
+    expect(notice).toBeNull();
+    expect(api.mock.calls.map(([r]) => r.method)).toEqual(["GET", "PUT", "GET", "GET"]);
   });
 
   it("serializes writes and sends the latest focus, ignoring local-only changes", async () => {

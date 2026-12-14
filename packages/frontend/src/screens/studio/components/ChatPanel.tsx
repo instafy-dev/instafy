@@ -838,6 +838,15 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     setFileDetails(details ? { scope: surfaceScope, details } : null);
   }, [surfaceScope]);
   const selectedFile = surfaces.files.find(file => file.id === resourceId);
+  const onMissingFile = useCallback((path: string) => {
+    if (!selectedFile || selectedFile.path !== path || dirtyFiles.has(path)) return;
+    updateSurfaces(surfaceScope, state => {
+      if (conversationResourceId(state, hasBrowserView) !== selectedFile.id ||
+          !state.files.includes(selectedFile)) return state;
+      const next = closeConversationFile(state, selectedFile.id, hasBrowserView);
+      return { ...next, activeId: "chat", split: false };
+    });
+  }, [selectedFile, dirtyFiles, hasBrowserView, surfaceScope, updateSurfaces]);
   const selectedPreview = surfaces.previews.find(preview => preview.id === resourceId);
   const visiblePreviewId = visibleSitePreviewId(surfaces, { resourceId, activeId: activeSurfaceId, split: splitSurfaces });
   const openSurfacePreview = useCallback((preview: { previewId: string; title: string }) => {
@@ -7219,6 +7228,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     {surfaces.files.length > 0 ? (
       <div id={conversationWorkspace ? "conversation-workspace-file" : `${chatPanelId}-file`} role="tabpanel" aria-label={selectedFile?.path ?? "File"} hidden={!selectedFile} className={selectedFile ? "h-full min-h-0" : "hidden"} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}>
         <FilesPanel key={surfaceScope} onArtifactDetails={onArtifactDetails} onViewProtectionChange={setProtectedViewer}
+          onMissingFile={onMissingFile}
           previewOwnerId={`conversation:${surfaceScope}`} showExplorer={false} mobileView="viewer" embeddedOpenRequest={fileRequest} />
       </div>
     ) : null}

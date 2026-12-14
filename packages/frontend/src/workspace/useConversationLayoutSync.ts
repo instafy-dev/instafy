@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { requestConversationLayout } from "../services/runtimeController/conversationLayouts";
-import { conversationSurfaceScope, type useConversationSurfacesOwner } from "./conversationSurfaces";
+import {
+  closeConversationPreview, conversationSurfaceScope, type useConversationSurfacesOwner,
+} from "./conversationSurfaces";
 import { toConversationLayoutWire, type ConversationLayoutWire } from "./conversationLayoutWire";
 import { resolveConversationLayout } from "./resolveConversationLayout";
 import { pendingConversationLayoutKey } from "./workspaceTabPersistence";
@@ -32,11 +34,26 @@ function stamp(value: ConversationLayoutWire | null) {
 export function useConversationLayoutSync(inputs: Inputs) {
   const { owner, scope, userId, projectId, conversationId, enabled } = inputs;
   const remote = conversationSurfaceScope(userId, projectId, conversationId);
-  const key = enabled && remote && owner.savedScope?.(scope) === "controller:" + remote ? "controller:" + remote : null;
+  const bound = remote && owner.savedScope?.(scope) === "controller:" + remote ? "controller:" + remote : null;
+  const key = enabled ? bound : null;
+  const waiting = useRef<{ key: string; initial: string | null; changed: boolean } | null>(null);
   const latest = useRef(inputs);
   const commands = useRef<Commands | null>(null);
   const [notice, setNotice] = useState<{ key: string; kind: Notice } | null>(null);
   useLayoutEffect(() => { latest.current = inputs; });
+
+  // A chat can still be usable during a history refresh. Don't mistake a
+  // tab opened while sync was gated for a stale snapshot on the next GET.
+  useLayoutEffect(() => {
+    if (!bound || enabled) return;
+    const here = stamp(toConversationLayoutWire(owner.read(scope)));
+    if (waiting.current?.key !== bound) {
+      waiting.current = { key: bound, initial: here, changed: false };
+    } else if (waiting.current.initial !== here && !waiting.current.changed) {
+      waiting.current.changed = true;
+      try { sessionStorage.setItem(pendingConversationLayoutKey(bound), "1"); } catch { /* Memory only. */ }
+    }
+  }, [bound, enabled, owner, scope]);
 
   useLayoutEffect(() => {
     if (!key || !scope || !userId || !projectId || !conversationId) return;
@@ -50,8 +67,9 @@ export function useConversationLayoutSync(inputs: Inputs) {
     const local = () => toConversationLayoutWire(read());
     const blocked = () => latest.current.protectedView || read().artifactPicked;
     const pendingKey = pendingConversationLayoutKey(key);
-    let dirty = false;
-    try { dirty = sessionStorage.getItem(pendingKey) === "1"; } catch { /* Memory only. */ }
+    let dirty = waiting.current?.key === key && waiting.current.changed;
+    waiting.current = null;
+    try { dirty ||= sessionStorage.getItem(pendingKey) === "1"; } catch { /* Memory only. */ }
     const mark = (value: boolean) => {
       dirty = value;
       try {
@@ -60,6 +78,7 @@ export function useConversationLayoutSync(inputs: Inputs) {
       } catch { /* The in-memory flag still guards this visit. */ }
     };
     let observed = stamp(local());
+    let filtered: { revision: string | null; stamp: string | null } | undefined;
     let revision: string | null | undefined;
     let running = false;
     let pending: Notice | null = null;
@@ -102,7 +121,33 @@ export function useConversationLayoutSync(inputs: Inputs) {
         revision = result.revision;
         const saved = stamp(result.layout);
         const here = stamp(local());
-        if (saved === here) {
+        if (saved === here || (!writing && filtered?.revision === revision && filtered.stamp === here)) {
+          // A cached layout can still point at a preview whose access changed.
+          // Recheck even if the server revision is unchanged. Drop only the
+          // unavailable views, retaining live buffers and local selections.
+          const cached = local();
+          if (!writing && cached?.previewIds.length) {
+            const checked = await resolveConversationLayout(target.projectId, cached, signal);
+            if (!current()) return;
+            if (stamp(local()) !== here) {
+              show("choose");
+              return;
+            }
+            const prior = read();
+            let next = prior;
+            for (const preview of prior.previews) {
+              if (!cached.previewIds.includes(preview.previewId) || checked.previews.some(view => view.id === preview.id)) continue;
+              next = closeConversationPreview(next, preview.id, false);
+              if (prior.resourceId === preview.id) {
+                next = { ...next, activeId: "chat", resourceId: checked.resourceId, split: false };
+              }
+            }
+            if (next !== prior) {
+              observed = stamp(toConversationLayoutWire(next));
+              filtered = { revision, stamp: observed };
+              latest.current.owner.update(scope, () => next);
+            }
+          }
           mark(false);
           show(null);
           return;
@@ -129,6 +174,7 @@ export function useConversationLayoutSync(inputs: Inputs) {
           const prior = read();
           const next = { ...restored, ratio: prior.ratio, split: restored.split && prior.split };
           observed = stamp(toConversationLayoutWire(next));
+          filtered = observed !== saved ? { revision, stamp: observed } : undefined;
           mark(false);
           show(null);
           latest.current.owner.update(scope, () => next);

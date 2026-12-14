@@ -117,6 +117,8 @@ type SelectionEditor = Pick<Parameters<OnMount>[0], "getSelection" | "onDidChang
 interface FilesPanelProps {
   /** Local guard against replacing a viewer during cross-device resume. */
   onViewProtectionChange?: (protectedView: boolean) => void;
+  /** The selected conversation file is gone or has become a directory. */
+  onMissingFile?: (path: string) => void;
   onArtifactDetails?: (details: FileArtifactDetails | null) => void;
   /** A conversation owns selection; suppress global file-tab navigation. */
   embeddedOpenRequest?: OpenWorkspaceFileEventDetail | null;
@@ -472,6 +474,7 @@ function isInstafyManagedPath(path: string): boolean {
 
 export function FilesPanel({
   onViewProtectionChange,
+  onMissingFile,
   embeddedOpenRequest,
   onArtifactDetails,
   initialRootPath,
@@ -672,8 +675,9 @@ export function FilesPanel({
     if (!workspace.activeFileId) {
       return null;
     }
+    if (embeddedOpenRequest !== undefined && workspace.activeFileId !== embeddedOpenRequest?.path) return null;
     return workspace.files.find((file) => file.id === workspace.activeFileId) ?? null;
-  }, [workspace.activeFileId, workspace.files]);
+  }, [embeddedOpenRequest, workspace.activeFileId, workspace.files]);
 
   const {
     markdownView,
@@ -1144,6 +1148,7 @@ export function FilesPanel({
     openFileFromEvent,
   } = useFilesPanelViewerState({
     workspaceOwnerKey,
+    embedded: embeddedOpenRequest !== undefined,
     acceptExternalOpenEvents: embeddedOpenRequest === undefined && renderMode !== "portal",
     activeFile,
     activeProjectId,
@@ -1178,14 +1183,31 @@ export function FilesPanel({
     ownRevisions: versioned ? ownRevisions : null,
   });
 
-  const embeddedOpenRef = useRef(openFileFromEvent);
-  embeddedOpenRef.current = openFileFromEvent;
+  const originReady = versioningState.resolved || (!versioningState.originPending && !filesVersioning.originId);
+  const embeddedOpenRef = useRef({ openFileFromEvent, onMissingFile });
+  embeddedOpenRef.current = { openFileFromEvent, onMissingFile: originReady ? onMissingFile : undefined };
+  const retryEmbedded = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!embeddedOpenRequest) return;
     const abort = new AbortController();
-    void embeddedOpenRef.current({ ...embeddedOpenRequest, preserveDraft: true, signal: abort.signal });
-    return () => abort.abort();
+    const open = () => {
+      const current = embeddedOpenRef.current;
+      void current.openFileFromEvent({ ...embeddedOpenRequest, preserveDraft: true, signal: abort.signal },
+        current.onMissingFile);
+    };
+    retryEmbedded.current = open;
+    open();
+    return () => { abort.abort(); retryEmbedded.current = null; };
   }, [embeddedOpenRequest, effectiveRuntimeId, workspaceOwnerKey]);
+  // A probe can switch the listing route mid-open. Retry an inconclusive
+  // lookup, without remounting an already loaded editor and losing edits.
+  const wasOriginReady = useRef(originReady);
+  useEffect(() => {
+    const justResolved = originReady && !wasOriginReady.current;
+    wasOriginReady.current = originReady;
+    const { mode } = viewerStateRef.current;
+    if (justResolved && (mode === "loading" || mode === "error")) retryEmbedded.current?.();
+  }, [originReady, viewerStateRef]);
 
   useEffect(() => {
     viewerStateBridgeRef.current = viewerState;
@@ -2648,7 +2670,10 @@ export function FilesPanel({
         return (
           <div className="p-4">
             <InlineNotice tone="danger" role="alert" title="Couldn't open this file" actions={viewerState.entry ? (
-              <Button variant="outline" elevation="none" onPress={() => { if (viewerState.entry) void handleSelectEntry(viewerState.entry); }}>Retry</Button>
+              <Button variant="outline" elevation="none" onPress={() => {
+                if (embeddedOpenRequest !== undefined) retryEmbedded.current?.();
+                else if (viewerState.entry) void handleSelectEntry(viewerState.entry);
+              }}>Retry</Button>
             ) : undefined}>
               {viewerState.error ?? "Something went wrong while opening this file."}
             </InlineNotice>
@@ -2661,7 +2686,7 @@ export function FilesPanel({
           </div>
         );
     }
-  }, [arSave, arScope, focusDirectory, handleSelectEntry, historyModelPath, modelPath, normalizedRootPath, onArtifactDetails,
+  }, [arSave, arScope, embeddedOpenRequest, focusDirectory, handleSelectEntry, historyModelPath, modelPath, normalizedRootPath, onArtifactDetails,
     openConversationFile, renderTextViewer, reportModelProtection, reportTransform, handleUseSavedCopy, viewerState]);
 
   const viewerModifiedAt = viewerState.entry?.modified ?? activeFile?.modifiedAt ?? null;
@@ -2691,6 +2716,10 @@ export function FilesPanel({
 
   useEffect(() => {
     setViewerState((current) => {
+      // The workspace can also have another panel's file active. Only an
+      // explicit conversation open can promote its cached buffer to a viewer.
+      if (embeddedOpenRequest !== undefined && (current.mode !== "text" ||
+          current.entry?.path !== embeddedOpenRequest?.path)) return current;
       if (!activeFile) {
         return resolveViewerStateWithoutActiveFile(current);
       }
@@ -2718,7 +2747,7 @@ export function FilesPanel({
         error: null
       };
     });
-  }, [activeFile, directoryEntries, directoryEntriesRef, setViewerState]);
+  }, [activeFile, directoryEntries, directoryEntriesRef, embeddedOpenRequest, setViewerState]);
 
   if (!runtimeControllerEnabled) {
     const message = (

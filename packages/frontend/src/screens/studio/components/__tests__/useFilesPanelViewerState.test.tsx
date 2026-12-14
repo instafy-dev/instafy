@@ -103,6 +103,26 @@ describe("useFilesPanelViewerState request ownership", () => {
     expect(current.viewerState.mode).toBe("text");
   });
 
+  it("keeps the explorer's case-insensitive lookup for standalone file links", async () => {
+    await render({ directoryEntriesRef: { current: { "": [entry("README.md")] } } });
+    await act(async () => current.openFileFromEvent({ path: "readme.md" }));
+    expect(controllerClient.workspace.files.read).toHaveBeenCalledWith(expect.objectContaining({ path: "README.md" }));
+  });
+
+  it("ignores an older missing result after another conversation file has opened", async () => {
+    const listing = deferred<ControllerWorkspaceEntry[]>();
+    const missing = vi.fn();
+    vi.mocked(options.loadDirectory).mockReturnValueOnce(listing.promise).mockResolvedValue([entry("new.glb")]);
+    await render({ embedded: true, acceptExternalOpenEvents: false });
+    let first!: Promise<void>;
+    await act(async () => { first = current.openFileFromEvent({ path: "old.glb" }, missing); });
+    await act(async () => current.openFileFromEvent({ path: "new.glb" }, missing));
+    await act(async () => { listing.resolve([]); await first; });
+    expect(missing).not.toHaveBeenCalled();
+    expect(current.viewerState.entry?.path).toBe("new.glb");
+    expect(controllerClient.workspace.files.getRawUrl).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["text", "image", "unsupported"])("shows mobile %s loading and failure in the viewer", async (kind) => {
     const read = deferred<null>();
     vi.mocked(controllerClient.workspace.files.read).mockReturnValue(read.promise);

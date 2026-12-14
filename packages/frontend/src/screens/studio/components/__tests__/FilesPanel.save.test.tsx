@@ -287,6 +287,91 @@ describe("FilesPanel one Save", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
+  it.each([
+    ["deleted", []],
+    ["renamed", [{ path: "readme.md", name: "readme.md", kind: "file" }]],
+    ["a directory", [{ path: "README.md", name: "README.md", kind: "directory" }]],
+  ] as const)("reports only the original conversation path when it is %s", async (_, entries) => {
+    const missing = vi.fn();
+    const details = vi.fn();
+    const files = [buffer({ modified: "saved" }), buffer({ id: "readme.md", path: "readme.md" })];
+    mocks.listAt.mockResolvedValue({ ok: true, entries, originId: "origin-1" });
+    await act(async () => root.render(
+      <TestCodeProvider initial={{ files, activeFileId: "readme.md" }}>
+        <FilesPanel previewOwnerId="chat" embeddedOpenRequest={{ path: "README.md", projectId: "space-a" }}
+          onMissingFile={missing} onArtifactDetails={details} />
+      </TestCodeProvider>,
+    ));
+    await settle();
+    expect(missing).toHaveBeenCalledExactlyOnceWith("README.md");
+    expect(details.mock.calls.every(([value]) => value === null)).toBe(true);
+    expect(query("monaco-mock")).toBeNull();
+    expect(mocks.readAt).not.toHaveBeenCalled();
+    expect(mocks.getRawUrl).not.toHaveBeenCalled();
+    expect(testCodeHandle.current!.workspace.activeFileId).toBe("readme.md");
+    expect(testCodeHandle.current!.workspace.files).toEqual(files);
+  });
+
+  it("keeps a local draft started while the missing path was being checked", async () => {
+    const missing = vi.fn();
+    const details = vi.fn();
+    const listing = deferred<unknown>();
+    mocks.listAt.mockReturnValue(listing.promise);
+    await act(async () => root.render(
+      <TestCodeProvider initial={{ files: [buffer({ modified: "saved" })], activeFileId: "README.md" }}>
+        <FilesPanel previewOwnerId="chat" embeddedOpenRequest={{ path: "README.md", projectId: "space-a" }}
+          onMissingFile={missing} onArtifactDetails={details} />
+      </TestCodeProvider>,
+    ));
+    await edit("still editing");
+    await act(async () => listing.resolve({ ok: true, entries: [], originId: "origin-1" }));
+    await settle();
+    expect(missing).not.toHaveBeenCalled();
+    expect(mocks.readAt).not.toHaveBeenCalled();
+    expect(file().modified).toBe("still editing");
+    expect(details).toHaveBeenLastCalledWith(expect.objectContaining({ path: "README.md", dirty: true }));
+  });
+
+  it("keeps the conversation on a failed listing and rechecks the exact model path on Retry", async () => {
+    const missing = vi.fn();
+    mocks.listAt.mockResolvedValue(null);
+    await act(async () => root.render(
+      <TestCodeProvider initial={{ files: [], activeFileId: null }}>
+        <FilesPanel previewOwnerId="chat" embeddedOpenRequest={{ path: "model.glb", projectId: "space-a" }}
+          onMissingFile={missing} />
+      </TestCodeProvider>,
+    ));
+    await settle();
+    expect(missing).not.toHaveBeenCalled();
+    expect(mocks.getRawUrl).not.toHaveBeenCalled();
+    mocks.listAt.mockResolvedValue({ ok: true, originId: "origin-1",
+      entries: [{ path: "MODEL.glb", name: "MODEL.glb", kind: "file" }] });
+    const retry = Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Retry");
+    await act(async () => retry!.click());
+    await settle();
+    expect(missing).toHaveBeenCalledExactlyOnceWith("model.glb");
+    expect(mocks.getRawUrl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["legacy", true, "origin-1", true], ["stateless", true, "origin-1", true],
+    ["stateless", true, "another-origin", false], ["stateless", false, "origin-1", false],
+  ] as const)("checks the read belongs to the selected file (%s, missing %s, %s)", async (mode, notFound, originId, close) => {
+    const missing = vi.fn();
+    mocks.versioning.mode = mode;
+    mocks.list.mockResolvedValue([{ path: "README.md", name: "README.md", kind: "file" }]);
+    mocks.readAt.mockResolvedValue({ ok: false, error: { status: notFound ? 404 : 503 }, notFound, originId });
+    await act(async () => root.render(
+      <TestCodeProvider initial={{ files: [buffer({ modified: "saved" })], activeFileId: "README.md" }}>
+        <FilesPanel previewOwnerId="chat" embeddedOpenRequest={{ path: "README.md", projectId: "space-a" }}
+          onMissingFile={missing} />
+      </TestCodeProvider>,
+    ));
+    await settle();
+    expect(missing.mock.calls).toEqual(close ? [["README.md"]] : []);
+    expect(query("monaco-mock")).toBeNull();
+  });
+
   it("protects only this chat's draft or open comparison during a device handoff", async () => {
     const report = vi.fn();
     const request = { path: "README.md", projectId: "space-a", markdownView: "edit" as const };

@@ -106,6 +106,8 @@ type UseFilesPanelWorkspaceTreeParams = {
 
 export type LoadDirectoryOptions = {
   force?: boolean;
+  /** A conversation must not infer that a path is missing from a cached listing. */
+  requireFresh?: boolean;
   syncMode?: "background" | "blocking";
   signal?: AbortSignal;
   /** Versioned modes: list at this commit (retried unpinned when unknown). */
@@ -339,13 +341,13 @@ export function useFilesPanelWorkspaceTree({
       const normalizedPath = normalizePath(path);
       const existing = directoryEntriesRef.current[normalizedPath];
       const status = directoryStatusRef.current[normalizedPath];
-      if (workspaceIssueRef.current) return existing ?? null;
+      if (workspaceIssueRef.current) return options?.requireFresh ? null : existing ?? null;
 
-      if (!options?.force && (existing || status === "loading")) {
+      if (!options?.force && !options?.requireFresh && (existing || status === "loading")) {
         return existing ?? null;
       }
 
-      if (!workspaceBrowseReady && !options?.force) {
+      if (!workspaceBrowseReady && !options?.force && !options?.requireFresh) {
         return existing ?? null;
       }
 
@@ -386,7 +388,7 @@ export function useFilesPanelWorkspaceTree({
           if (pinned && listing && !listing.ok && listing.error.code === "rev_not_found" && isCurrent()) {
             listing = await listAt(null);
           }
-          if (listing?.ok) {
+          if (listing?.ok && (!options?.requireFresh || !pinnedOriginId || listing.originId === pinnedOriginId)) {
             entries = listing.entries;
             listingRev = listing.rev;
           }

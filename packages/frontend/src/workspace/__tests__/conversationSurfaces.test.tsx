@@ -2,7 +2,11 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_CONVERSATION_SURFACES, closeConversationBrowser, closeConversationFile, closeConversationPreview, conversationFileLabel, conversationResourceId, openConversationFile, openConversationPreview, readConversationSurfaces, selectConversationView, useConversationSurfacesOwner, visibleSitePreviewId } from "../conversationSurfaces";
+import {
+  DEFAULT_CONVERSATION_SURFACES, chooseConversationArtifact, closeConversationBrowser, closeConversationFile,
+  closeConversationPreview, conversationFileLabel, conversationResourceId, openConversationFile,
+  openConversationPreview, readConversationSurfaces, selectConversationView, useConversationSurfacesOwner, visibleSitePreviewId,
+} from "../conversationSurfaces";
 
 describe("conversation surface ownership", () => {
   beforeEach(() => { sessionStorage.clear(); });
@@ -28,6 +32,30 @@ describe("conversation surface ownership", () => {
     expect(closeConversationFile(last, files[0].id, true).activeId).toBe("browser");
     expect(closeConversationFile(last, files[0].id, false).activeId).toBe("chat");
     expect(closeConversationFile(selectConversationView(state, "chat"), files[0].id, true).activeId).toBe("chat");
+  });
+
+  it("releases a manual pick only when its own view closes, even from Chat", () => {
+    const file = { id: "file:walk.md", path: "walk.md" };
+    const preview = { previewId: "11111111-1111-4111-8111-111111111111", title: "Walk" };
+    const map = `preview:${preview.previewId}`;
+    const all = selectConversationView(openConversationPreview(
+      openConversationFile(DEFAULT_CONVERSATION_SURFACES, file), preview), "chat");
+    const pickedFile = chooseConversationArtifact(all, file.id);
+    const pickedMap = chooseConversationArtifact(all, map);
+    const pickedBrowser = chooseConversationArtifact(all, "browser");
+    expect(closeConversationPreview(pickedFile, map, false)).toMatchObject({ artifactId: file.id, artifactPicked: true });
+    expect(closeConversationFile(pickedMap, file.id, false)).toMatchObject({ artifactId: map, artifactPicked: true });
+    expect(closeConversationBrowser(pickedFile)).toBe(pickedFile);
+    for (const closed of [
+      closeConversationFile(closeConversationPreview(pickedFile, map, false), file.id, false),
+      closeConversationPreview(pickedMap, map, false),
+      closeConversationBrowser(pickedBrowser),
+    ]) {
+      expect(closed.activeId).toBe("chat");
+      expect(closed.artifactId).toBeUndefined();
+      expect(closed.artifactPicked).toBe(false);
+    }
+    expect(closeConversationFile(chooseConversationArtifact(all, null), file.id, false).artifactId).toBeNull();
   });
 
   it("distinguishes duplicate filenames without changing their identities", () => {
