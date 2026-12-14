@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ConversationState } from "../conversations/conversationState";
 import { isArtifactPath } from "./artifactPath";
-import { loadConversationLayout, saveConversationLayout } from "./workspaceTabPersistence";
+import { conversationLayoutKey, loadConversationLayout, saveConversationLayout } from "./workspaceTabPersistence";
 
 export type ConversationFileView = {
   id: string;
@@ -54,7 +54,10 @@ export function conversationSurfaceScope(userId: string | null, projectId: strin
   return userId && projectId && conversationId ? JSON.stringify([userId, projectId, conversationId]) : null;
 }
 
-const storageKey = (scope: string) => `instafy:conversation-views:${scope}`;
+const storageKey = (scope: string) => {
+  const key = scope.startsWith("controller:") || scope.startsWith("draft:") ? conversationLayoutKey(scope) : scope;
+  return `instafy:conversation-views:${key}`;
+};
 
 // Both reads and writes go through the same allowlist. The title on a
 // preview card is distinct from any text the current page sent to Studio.

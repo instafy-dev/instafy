@@ -1,3 +1,6 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+
 const WORKSPACE_TABS_STORAGE_KEY = "instafy.workspace.tabs";
 const WORKSPACE_GIT_REVIEW_STORAGE_KEY = "instafy.workspace.git-review-tabs";
 
@@ -214,7 +217,13 @@ export function persistWorkspaceGitReviewState(
 const CONVERSATION_LAYOUTS = "instafy.workspace.conversation-layouts.v1";
 const MAX_LAYOUTS = 50;
 const MAX_LAYOUT_CHARS = 512_000;
-type LayoutEntry = { scope: string; projectId: string; layout: string };
+type LayoutEntry = { key: string; projectId: string; layout: string };
+
+// Use a synchronous digest so the first render can resolve focus without
+// persisting the signed-in account identifier. The layout itself is not secret.
+export function conversationLayoutKey(scope: string): string {
+  return bytesToHex(sha256(new TextEncoder().encode(scope)));
+}
 
 function savedLayouts(): LayoutEntry[] {
   try {
@@ -222,7 +231,8 @@ function savedLayouts(): LayoutEntry[] {
     if (!raw || raw.length > MAX_LAYOUT_CHARS) return [];
     const items: unknown = JSON.parse(raw);
     return Array.isArray(items) ? items.slice(0, MAX_LAYOUTS).filter(item =>
-      typeof item?.scope === "string" && typeof item.projectId === "string" && typeof item.layout === "string") : [];
+      typeof item?.key === "string" && /^[a-f0-9]{64}$/.test(item.key) &&
+      typeof item.projectId === "string" && typeof item.layout === "string") : [];
   } catch { return []; }
 }
 
@@ -240,12 +250,14 @@ function writeLayouts(items: LayoutEntry[]) {
 }
 
 export function loadConversationLayout(scope: string): string | null {
-  return savedLayouts().find(item => item.scope === scope)?.layout ?? null;
+  const key = conversationLayoutKey(scope);
+  return savedLayouts().find(item => item.key === key)?.layout ?? null;
 }
 
 export function saveConversationLayout(scope: string, projectId: string, layout: string | null) {
   if (loadDeletedSpaceIds().includes(projectId)) return;
-  const items = savedLayouts().filter(item => item.scope !== scope);
-  if (layout) items.unshift({ scope, projectId, layout });
+  const key = conversationLayoutKey(scope);
+  const items = savedLayouts().filter(item => item.key !== key);
+  if (layout) items.unshift({ key, projectId, layout });
   writeLayouts(items);
 }

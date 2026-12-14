@@ -50,6 +50,10 @@ describe("returning to a saved conversation", () => {
   it("recovers the open tabs, pane and automatic target under a new local chat id", () => {
     render();
     act(() => owner.update(scope, () => ({ ...chooseConversationArtifact(views, model.id), split: false, ratio: 0.63 })));
+    for (const storage of [sessionStorage, localStorage]) {
+      expect(JSON.stringify(storage)).not.toMatch(/user|saved|controller:/);
+      expect(JSON.stringify(storage)).toContain("marker.glb");
+    }
     newWindow({ ...account, conversations: [{ ...chat, localId: "rebuilt" }] });
     const restored = owner.read(conversationSurfaceScope("user", "space", "rebuilt"));
     expect(restored).toEqual({ activeId: model.id, resourceId: model.id, artifactId: model.id,
