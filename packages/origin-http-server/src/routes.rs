@@ -3134,7 +3134,6 @@ async fn handle_git_sync(
         let report = tokio::task::spawn_blocking(move || {
             let _apply_guard = apply_guard;
             let _workspace_apply_guard = workspace_apply_guard;
-            ensure_checkout_for_publish(&config_clone, token.as_deref())?;
             let ctx = PublishContext {
                 config: &config_clone,
                 workspace_root: canonical_root.as_path(),
@@ -3142,8 +3141,9 @@ async fn handle_git_sync(
                 can_write: token.is_some() || config_clone.skip_auth,
             };
             let report = if refresh {
-                publish::refresh(&ctx)
+                publish::refresh_workspace(&ctx)
             } else {
+                ensure_checkout_for_publish(&config_clone, token.as_deref())?;
                 publish::publish(
                     &ctx,
                     PublishRequest {
@@ -3489,24 +3489,7 @@ fn ensure_checkout_for_publish(
     config: &ServerConfig,
     token: Option<&str>,
 ) -> Result<(), OriginError> {
-    match git::ensure_git_checkout(config, token) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            let has_checkout =
-                std::fs::symlink_metadata(config.workspace_root.join(".instafy").join(".git"))
-                    .map(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
-                    .unwrap_or(false);
-            if has_checkout {
-                warn!(
-                    ?error,
-                    "git checkout refresh failed; publishing from the existing checkout"
-                );
-                Ok(())
-            } else {
-                Err(error)
-            }
-        }
-    }
+    git::allow_existing_checkout(config, git::ensure_git_checkout(config, token))
 }
 
 /// Turn a publish report into the HTTP response ([`publish_answer`]), and
@@ -4024,8 +4007,7 @@ pub(crate) async fn refresh_checkout_read_only(
         let _apply_guard = apply_guard;
         let _workspace_apply_guard = try_acquire_workspace_apply_lock(&workspace_root)?
             .ok_or_else(|| OriginError::conflict("workspace is already mutating"))?;
-        ensure_checkout_for_publish(&config, token.as_deref())?;
-        publish::refresh(&PublishContext {
+        publish::refresh_workspace(&PublishContext {
             config: &config,
             workspace_root: workspace_root.as_path(),
             token: token.as_deref(),

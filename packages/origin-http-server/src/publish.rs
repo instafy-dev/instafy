@@ -30,7 +30,9 @@ use tracing::{info, warn};
 use crate::apply::normalize_relative_path;
 use crate::config::ServerConfig;
 use crate::error::OriginError;
-use crate::git::{folders_above, looks_like_transient_http_error, EmbeddedGitDirGuard};
+use crate::git::{
+    folders_above, looks_like_transient_http_error, EmbeddedGitDirGuard, RefreshFetch,
+};
 use crate::publish_policy::{
     deletion_allowed, is_unsafe_path, unpublishable_reason, RejectReason, MAX_PUBLISH_BLOB_BYTES,
 };
@@ -221,7 +223,9 @@ pub fn publish(
     request: PublishRequest,
 ) -> Result<PublishReport, OriginError> {
     let mut publisher = Publisher::new(ctx, request.budget);
-    publisher.run(request).map_err(internal)?;
+    publisher
+        .run(request, RefreshFetch::Pending)
+        .map_err(internal)?;
     Ok(publisher.report)
 }
 
@@ -229,14 +233,33 @@ pub fn publish(
 /// left on the local branch, and move the checkout to `main`. With a read-only
 /// token the checkout only moves when it holds nothing unpublished.
 pub fn refresh(ctx: &PublishContext<'_>) -> Result<PublishReport, OriginError> {
+    refresh_after_fetch(ctx, RefreshFetch::Pending)
+}
+
+/// Before a turn, under both workspace locks, fetch heads and recovery refs
+/// together after checkout has set the configured remote. Never carry a
+/// fetch result across requests or consume it before selecting the branch.
+pub(crate) fn refresh_workspace(ctx: &PublishContext<'_>) -> Result<PublishReport, OriginError> {
+    let initial = crate::git::checkout_for_refresh(ctx.config, ctx.token)?;
+    refresh_after_fetch(ctx, initial)
+}
+
+fn refresh_after_fetch(
+    ctx: &PublishContext<'_>,
+    initial: RefreshFetch,
+) -> Result<PublishReport, OriginError> {
+    // Checkout time does not consume the publish retry budget.
     let mut publisher = Publisher::new(ctx, DEFAULT_PUBLISH_BUDGET);
     publisher
-        .run(PublishRequest {
-            selection: Selection::None,
-            message: String::new(),
-            author: None,
-            budget: DEFAULT_PUBLISH_BUDGET,
-        })
+        .run(
+            PublishRequest {
+                selection: Selection::None,
+                message: String::new(),
+                author: None,
+                budget: DEFAULT_PUBLISH_BUDGET,
+            },
+            initial,
+        )
         .map_err(internal)?;
     Ok(publisher.report)
 }
@@ -528,12 +551,18 @@ impl<'a> Publisher<'a> {
     // Entry points
     // ------------------------------------------------------------------
 
-    fn run(&mut self, request: PublishRequest) -> Result<()> {
-        self.prepare()?;
+    fn run(&mut self, request: PublishRequest, initial: RefreshFetch) -> Result<()> {
+        self.prepare(initial)?;
         let head = self.git.commit_id("HEAD")?;
         let tree = self.stage(&request.selection, head.as_deref())?;
-        let local =
-            self.commit_selection(head.as_deref(), &tree, request.author, &request.message)?;
+        // A refresh selects nothing. Stage already resolved the tree of
+        // this exact commit (or the empty tree). Keep that validation, but
+        // don't ask Git to resolve the same tree a second time.
+        let local = if matches!(request.selection, Selection::None) {
+            head
+        } else {
+            self.commit_selection(head.as_deref(), &tree, request.author, &request.message)?
+        };
         self.report.local_rev = local.clone();
         self.publish_local(local)?;
         self.finish()
@@ -541,9 +570,15 @@ impl<'a> Publisher<'a> {
 
     /// Fetch, retire dismissed work, and push parked work. The fetch comes
     /// first: what was dismissed decides what may be pushed.
-    fn prepare(&mut self) -> Result<()> {
+    fn prepare(&mut self, initial: RefreshFetch) -> Result<()> {
+        let checkout_refreshed = matches!(initial, RefreshFetch::Complete);
         let mut dismissal = Ok(false);
-        match self.fetch(true) {
+        let canonical = match initial {
+            RefreshFetch::Pending => self.fetch(true),
+            RefreshFetch::Complete => self.tracked_main(),
+            RefreshFetch::Failed(error) => Err(error),
+        };
+        match canonical {
             Ok(_) => {
                 self.fetched = true;
                 dismissal = self.retire_dismissed();
@@ -566,7 +601,18 @@ impl<'a> Publisher<'a> {
         // Parked work goes out even when a dismissal could not be applied:
         // whatever builds on dismissed work is separated from it first.
         if self.can_write {
-            self.push_pending();
+            // Only a completed pre-turn checkout can skip the empty push
+            // pass. Both workspace locks are held. A ref that appears after
+            // this listing still counts in finish() and goes through the
+            // normal dismissal checks next time. Stops keep their last push.
+            let check_empty = checkout_refreshed && self.fetched && dismissal.is_ok();
+            match check_empty.then(|| recovery::pending(&self.git)) {
+                Some(Ok(pending)) if pending.is_empty() => {}
+                Some(Err(error)) => {
+                    warn!(error = %format!("{error:#}"), "could not list parked work; pushing nothing");
+                }
+                _ => self.push_pending(),
+            }
         }
         if let Err(error) = dismissal {
             warn!(error = %format!("{error:#}"), "could not apply dismissed recovery work; nothing is published");
@@ -758,11 +804,7 @@ impl<'a> Publisher<'a> {
     /// Fetch canonical `main` (and, with `recovery`, mirror this project's
     /// recovery refs). Returns the fetched tip, `None` when `main` is missing.
     fn fetch(&self, recovery: bool) -> Result<Option<String>> {
-        let heads = format!("+refs/heads/*:refs/remotes/{}/*", self.remote);
-        let recovery_spec = format!(
-            "+{root}/*:{root}/*",
-            root = git_service::policy::RECOVERY_REF_ROOT
-        );
+        let [heads, recovery_spec] = crate::git::fetch_refspecs(&self.remote);
         let mut args = vec!["fetch", "--no-tags", "--prune", "--no-write-fetch-head"];
         args.push(&self.remote);
         args.push(&heads);
@@ -1516,7 +1558,9 @@ impl<'a> Publisher<'a> {
             return Ok(());
         };
 
-        if self.is_published(&local, main.as_deref())? {
+        // Both tips are resolved commit IDs. An unchanged checkout is
+        // already published without walking its own ancestry.
+        if main.as_ref() == Some(&local) || self.is_published(&local, main.as_deref())? {
             let main = main.unwrap_or_else(|| local.clone());
             self.report.rev = Some(main.clone());
             self.report.checkout_moved = self.move_checkout(&local, &main)?;
@@ -2969,7 +3013,7 @@ impl<'a> Publisher<'a> {
             },
         };
 
-        self.prepare().map_err(internal)?;
+        self.prepare(RefreshFetch::Pending).map_err(internal)?;
         let head = self
             .git
             .commit_id("HEAD")
@@ -3104,7 +3148,7 @@ impl Publisher<'_> {
             keep.insert(normalized);
         }
 
-        self.prepare().map_err(internal)?;
+        self.prepare(RefreshFetch::Pending).map_err(internal)?;
         if !self.fetched {
             return Err(OriginError::with_report(
                 axum::http::StatusCode::BAD_GATEWAY,

@@ -818,57 +818,51 @@ fn n02_restored_file_stays_after_a_stuck_publish_deleted_it() {
 fn n03_three_hundred_local_commits_publish_with_one_merge() {
     let sc = Scenario::new(Options::default());
     let base = sc.head();
-    let mut parent = base.clone();
+    // Build the same linear history in one Git process. Only the first
+    // commit needs an explicit parent. Each later one extends the last.
+    let mut history = String::new();
     for index in 0..300 {
-        let blob = git_output(
-            &sc.ws,
-            &["--git-dir", ".instafy/.git", "hash-object", "-w", "--stdin"],
-            Some(format!("{index}\n").as_bytes()),
-        );
-        let blob = String::from_utf8_lossy(&blob.stdout).trim().to_string();
-        let index_file = sc.ws.join(".instafy/.git/n03-index");
-        let env_index = index_file.to_string_lossy().to_string();
-        let run = |args: &[&str], stdin: Option<&[u8]>| {
-            let mut command = crate::test_support::plain_git();
-            command
-                .current_dir(&sc.ws)
-                .env("GIT_INDEX_FILE", &env_index)
-                .env("GIT_AUTHOR_NAME", "Ada Agent")
-                .env("GIT_AUTHOR_EMAIL", "ada@example.com")
-                .env("GIT_COMMITTER_NAME", "Ada Agent")
-                .env("GIT_COMMITTER_EMAIL", "ada@example.com")
-                .args(["--git-dir", ".instafy/.git"])
-                .args(args)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped());
-            let mut child = command.spawn().unwrap();
-            if let Some(input) = stdin {
-                use std::io::Write as _;
-                child.stdin.take().unwrap().write_all(input).unwrap();
-            } else {
-                drop(child.stdin.take());
-            }
-            let output = child.wait_with_output().unwrap();
-            assert!(output.status.success());
-            String::from_utf8_lossy(&output.stdout).trim().to_string()
-        };
-        run(&["read-tree", &parent], None);
-        run(
-            &[
-                "update-index",
-                "--add",
-                "--cacheinfo",
-                &format!("100644,{blob},gen/{index}.txt"),
-            ],
-            None,
-        );
-        let tree = run(&["write-tree"], None);
-        parent = run(
-            &["commit-tree", &tree, "-p", &parent],
-            Some(format!("agent step {index}\n").as_bytes()),
-        );
+        let message = format!("agent step {index}\n");
+        let body = format!("{index}\n");
+        history.push_str(&format!(
+            "commit refs/heads/main\ncommitter Ada Agent <ada@example.com> now\ndata {}\n{message}",
+            message.len()
+        ));
+        if index == 0 {
+            history.push_str(&format!("from {base}\n"));
+        }
+        history.push_str(&format!(
+            "M 100644 inline gen/{index}.txt\ndata {}\n{body}\n",
+            body.len()
+        ));
     }
-    ig(&sc.ws, &["update-ref", "HEAD", &parent]);
+    history.push_str("done\n");
+    let imported = git_output(
+        &sc.ws,
+        &[
+            "--git-dir",
+            ".instafy/.git",
+            "fast-import",
+            "--quiet",
+            "--date-format=now",
+            "--done",
+        ],
+        Some(history.as_bytes()),
+    );
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let parent = sc.head();
+    assert_eq!(
+        ig(
+            &sc.ws,
+            &["rev-list", "--count", &format!("{base}..{parent}")]
+        ),
+        "300"
+    );
+    assert_eq!(ig(&sc.ws, &["show", "HEAD:gen/0.txt"]), "0");
     ig(&sc.ws, &["reset", "-q", "--", "."]);
     ig(&sc.ws, &["checkout", "-q", "--", "."]);
     sc.push_other(&[("notes/plan.md", Some(b"plan\n"))], "remote moved");
@@ -7249,6 +7243,324 @@ async fn flush_route_gets_git_write_only_through_the_callers_token() {
     }
     server.abort();
     controller.server.abort();
+}
+
+/// The two pre-turn routes share the refresh. Each turn still fetches,
+/// even on a reused checkout with no local edits.
+#[test]
+fn turn_refresh_fetches_heads_and_recovery_once_per_turn() {
+    let sc = Scenario::new(Options::default());
+    let log = sc.root.join("turn-fetches.log");
+    let _wrapper = GitWrapper::install(
+        &sc.root,
+        &format!(
+            "case \" $* \" in *' fetch '*) printf '%s\\n' \"$*\" >> '{}';; esac",
+            log.display()
+        ),
+    );
+    // A persisted checkout may point at an earlier, now missing endpoint.
+    ig(
+        &sc.ws,
+        &["remote", "set-url", "origin", "file:///missing/old-origin"],
+    );
+    ig(&sc.ws, &["checkout", "-q", "-b", "other"]);
+    for can_write in [false, true] {
+        let text = if can_write { "writer\n" } else { "reader\n" };
+        sc.push_other(&[("notes.md", Some(text.as_bytes()))], "remote moved");
+        let tag = if can_write { "second" } else { "first" };
+        git_in(&sc.remote, &["tag", tag, "main"]);
+        let report = crate::publish::refresh_workspace(&sc.ctx(can_write)).unwrap();
+        assert_eq!(
+            report.rev.as_deref(),
+            Some(sc.main().as_str()),
+            "{report:?}"
+        );
+        assert_eq!(sc.head(), sc.main());
+        assert_eq!(ig(&sc.ws, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+        assert_eq!(ig(&sc.ws, &["rev-parse", "--verify", tag]), sc.main());
+        let fetched = fs::read_to_string(sc.ws.join(".instafy/.git/FETCH_HEAD")).unwrap();
+        assert!(fetched.lines().any(|line| line.starts_with(&sc.main())));
+        assert_eq!(sc.disk("notes.md").as_deref(), Some(text));
+        let calls = fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().count(), 1, "{calls}");
+        assert!(calls.contains("+refs/heads/*:refs/remotes/origin/*"));
+        assert!(calls.contains("+refs/instafy/recovery/*:refs/instafy/recovery/*"));
+        fs::write(&log, "").unwrap();
+    }
+}
+
+#[test]
+fn turn_refresh_checks_ancestry_only_when_commit_ids_differ() {
+    let sc = Scenario::new(Options::default());
+    let tip = sc.head();
+    let _wrapper = GitWrapper::install(
+        &sc.root,
+        "case \" $* \" in *' merge-base --is-ancestor '*) echo 'ancestry failed' >&2; exit 128;; esac",
+    );
+    for can_write in [false, true] {
+        let report = crate::publish::refresh_workspace(&sc.ctx(can_write)).unwrap();
+        assert_eq!(report.rev.as_ref(), Some(&tip));
+        assert!(report.checkout_moved);
+    }
+    sc.write("local.rs", b"fn local() {}\n");
+    let ahead = sc.agent_commit(&["local.rs"], "local work");
+    let error = crate::publish::refresh_workspace(&sc.ctx(true)).unwrap_err();
+    assert!(error.to_string().contains("ancestry failed"), "{error}");
+    assert_eq!(sc.head(), ahead);
+    assert_eq!(sc.main(), tip);
+}
+
+#[test]
+fn turn_refresh_reads_pushed_markers_and_mirrors_together() {
+    let mut sc = Scenario::new(Options::default());
+    let (local, reference) = parked_and_pushed(&sc);
+    // A replacement origin must look under the previous origin's ID.
+    let old = sc.config.origin_id;
+    sc.config.origin_id = Uuid::new_v4();
+    let log = sc.root.join("marker-probes");
+    let _wrapper = GitWrapper::install(
+        &sc.root,
+        &format!(
+            r#"case " $* " in
+                *' for-each-ref '*' refs/instafy/recovery '*|*' for-each-ref '*' {LOCAL_RECOVERY_PUSHED_ROOT} '*)
+                    echo probe >> '{}' ;;
+            esac"#,
+            log.display()
+        ),
+    );
+    crate::publish::refresh_workspace(&sc.ctx(false)).unwrap();
+    assert_eq!(fs::read_to_string(&log).unwrap(), "probe\n");
+    assert_eq!(sc.head(), local);
+    assert_eq!(sc.local_refs(LOCAL_RECOVERY_PUSHED_ROOT).len(), 1);
+    // A same-named ref under the new origin does not keep the old one alive.
+    let other = reference.replace(&old.to_string(), &sc.config.origin_id.to_string());
+    let rev = git_in(&sc.remote, &["rev-parse", &reference]);
+    git_in(&sc.remote, &["update-ref", &other, &rev]);
+    git_in(&sc.remote, &["update-ref", "-d", &reference]);
+    crate::publish::refresh_workspace(&sc.ctx(false)).unwrap();
+    assert_eq!(sc.head(), sc.main());
+    assert!(sc.local_refs(LOCAL_RECOVERY_PUSHED_ROOT).is_empty());
+    assert_eq!(sc.local_refs(LOCAL_RECOVERY_DISMISSED_ROOT).len(), 1);
+}
+
+#[test]
+fn turn_refresh_marker_read_failure_blocks_publication_until_retry() {
+    let sc = Scenario::new(Options::default());
+    let (local, reference) = parked_and_pushed(&sc);
+    git_in(&sc.remote, &["update-ref", "-d", &reference]);
+    {
+        let _wrapper = GitWrapper::install(
+            &sc.root,
+            "case \" $* \" in *' for-each-ref '*' refs/instafy/recovery '*) exit 128;; esac",
+        );
+        let error = crate::publish::refresh_workspace(&sc.ctx(true)).unwrap_err();
+        assert!(
+            matches!(error, crate::error::OriginError::WithReport { code, .. }
+            if code == crate::publish::DISMISSAL_NOT_APPLIED_CODE)
+        );
+    }
+    assert_eq!(sc.head(), local);
+    assert_eq!(sc.local_refs(LOCAL_RECOVERY_PUSHED_ROOT).len(), 1);
+    assert!(!on_main(&sc, &local));
+    crate::publish::refresh_workspace(&sc.ctx(true)).unwrap();
+    assert_eq!(sc.head(), sc.main());
+    assert!(sc.local_refs(LOCAL_RECOVERY_PUSHED_ROOT).is_empty());
+    assert!(!on_main(&sc, &local));
+}
+
+#[test]
+fn turn_refresh_resolves_the_existing_tree_once() {
+    let sc = Scenario::new(Options::default());
+    let tip = sc.head();
+    let log = sc.root.join("trees.log");
+    let _wrapper = GitWrapper::install(
+        &sc.root,
+        &format!(
+            "case \" $* \" in *' rev-parse --verify --end-of-options {tip}^{{tree}} '*) echo tree >> '{}';; esac",
+            log.display()
+        ),
+    );
+    for can_write in [false, true] {
+        let report = crate::publish::refresh_workspace(&sc.ctx(can_write)).unwrap();
+        assert_eq!(report.rev.as_ref(), Some(&tip));
+        assert_eq!(report.local_rev.as_ref(), Some(&tip));
+        assert_eq!(fs::read_to_string(&log).unwrap(), "tree\n");
+        fs::write(&log, "").unwrap();
+    }
+}
+
+// The first pending list returns empty. Simulate an outside writer
+// parking a real unsaved edit immediately after Git reads that list.
+fn park_after_empty_listing(sc: &Scenario) -> (GitWrapper, String, String, String) {
+    sc.write("doc.md", b"save this edit\n");
+    let parked = flush(&sc.ctx(false), false).unwrap();
+    assert_eq!(parked.unpushed_refs, 1);
+    let (reference, rev) = sc.local_refs(LOCAL_RECOVERY_ROOT).pop().unwrap();
+    ig(&sc.ws, &["update-ref", "-d", &reference, &rev]);
+    ig(&sc.ws, &["checkout", "--", "doc.md"]);
+    let log = sc.root.join("late-ref");
+    let wrapper = GitWrapper::install(
+        &sc.root,
+        &format!(
+            r#"case " $* " in
+                *' for-each-ref '*' {LOCAL_RECOVERY_ROOT} '*)
+                    if test ! -f '{log}'; then
+                        git "$@" || exit 1
+                        git --git-dir .instafy/.git update-ref '{reference}' '{rev}' || exit 1
+                        touch '{log}'
+                        exit 0
+                    fi ;;
+            esac"#,
+            log = log.display()
+        ),
+    );
+    let canonical = format!(
+        "refs/instafy/recovery/{}/{}",
+        sc.config.origin_id, parked.recovery_refs[0].name
+    );
+    (wrapper, reference, rev, canonical)
+}
+
+#[test]
+fn turn_refresh_counts_parked_work_that_arrives_after_an_empty_listing() {
+    let sc = Scenario::new(Options::default());
+    let (wrapper, reference, rev, canonical) = park_after_empty_listing(&sc);
+    let report = crate::publish::refresh_workspace(&sc.ctx(true)).unwrap();
+    drop(wrapper);
+    assert_eq!(report.unpushed_refs, 1);
+    assert!(sc.remote_refs("refs/instafy/").is_empty());
+    assert_eq!(sc.local_refs(LOCAL_RECOVERY_ROOT), vec![(reference, rev)]);
+
+    let next = crate::publish::refresh_workspace(&sc.ctx(true)).unwrap();
+    assert_eq!(next.unpushed_refs, 0);
+    assert_eq!(
+        sc.recovery_file(&canonical, "doc.md").as_deref(),
+        Some("save this edit\n")
+    );
+}
+
+#[test]
+fn turn_refresh_empty_push_shortcut_does_not_apply_to_a_stop() {
+    let sc = Scenario::new(Options::default());
+    let (wrapper, _, _, canonical) = park_after_empty_listing(&sc);
+    let report = flush(&sc.ctx(true), false).unwrap();
+    drop(wrapper);
+    assert_eq!(report.unpushed_refs, 0);
+    assert_eq!(
+        sc.recovery_file(&canonical, "doc.md").as_deref(),
+        Some("save this edit\n")
+    );
+}
+
+#[test]
+fn turn_refresh_fetches_again_after_a_fresh_or_incomplete_checkout() {
+    let sc = Scenario::new(Options::default());
+    let log = sc.root.join("turn-fetches.log");
+    let _wrapper = GitWrapper::install(
+        &sc.root,
+        &format!(
+            "case \" $* \" in *' fetch '*) echo fetch >> '{}';; *' checkout main '*) exit 1;; esac",
+            log.display()
+        ),
+    );
+    let mut config = sc.config.clone();
+    config.workspace_root = sc.root.join("fresh");
+    fs::create_dir_all(&config.workspace_root).unwrap();
+    let ctx = PublishContext {
+        config: &config,
+        workspace_root: &config.workspace_root,
+        token: None,
+        can_write: false,
+    };
+    // The fresh checkout uses checkout -B. The next one fails after its
+    // combined fetch, so the publisher must obtain a fresh snapshot itself.
+    for _ in 0..2 {
+        let report = crate::publish::refresh_workspace(&ctx).unwrap();
+        assert_eq!(report.rev.as_deref(), Some(sc.main().as_str()));
+        assert_eq!(fs::read_to_string(&log).unwrap(), "fetch\nfetch\n");
+        fs::write(&log, "").unwrap();
+    }
+}
+
+#[test]
+fn turn_refresh_keeps_a_conflicting_edit_and_retires_dismissed_work() {
+    let sc = Scenario::new(Options::default());
+    let (dismissed, reference) = parked_and_pushed(&sc);
+    git_in(&sc.remote, &["update-ref", "-d", &reference]);
+    crate::publish::refresh_workspace(&sc.ctx(true)).unwrap();
+    assert!(!on_main(&sc, &dismissed));
+    assert!(sc.remote_file("x.rs").is_none());
+    assert!(sc.disk("x.rs").is_none());
+
+    sc.write("README.md", b"unsaved\n");
+    sc.push_other(&[("README.md", Some(b"remote\n"))], "competing update");
+    let report = crate::publish::refresh_workspace(&sc.ctx(false)).unwrap();
+    assert_eq!(sc.disk("README.md").as_deref(), Some("unsaved\n"));
+    assert_eq!(sc.remote_file("README.md").as_deref(), Some("remote\n"));
+    assert_eq!(report.rev.as_deref(), Some(sc.main().as_str()));
+    assert!(!report.checkout_moved);
+}
+
+#[test]
+fn turn_refresh_checks_dismissals_after_recovery_and_checkout_errors() {
+    let sc = Scenario::new(Options::default());
+    let (dismissed, reference) = parked_and_pushed(&sc);
+    git_in(&sc.remote, &["update-ref", "-d", &reference]);
+    let first = sc.root.join("first-attempt");
+    let _wrapper = GitWrapper::install(
+        &sc.root,
+        &format!(
+            r#"case " $* " in
+                *' fetch '*'refs/instafy/recovery/'*) if [ ! -f '{0}' ]; then : > '{0}'; exit 1; fi;;
+                *' checkout main '*) exit 1;;
+            esac"#,
+            first.display()
+        ),
+    );
+    crate::publish::refresh_workspace(&sc.ctx(true)).unwrap();
+    assert!(first.exists());
+    assert!(!on_main(&sc, &dismissed));
+    assert!(sc.disk("x.rs").is_none());
+}
+
+#[test]
+fn turn_refresh_retries_plain_checkout_and_keeps_offline_work() {
+    let sc = Scenario::new(Options::default());
+    sc.push_other(&[("new.md", Some(b"appended\n"))], "remote moved");
+    {
+        let _wrapper = GitWrapper::install(
+            &sc.root,
+            "case \" $* \" in *' fetch '*'refs/instafy/recovery/'*) exit 1;; esac",
+        );
+        let report = crate::publish::refresh_workspace(&sc.ctx(false)).unwrap();
+        assert_eq!(report.rev.as_deref(), Some(sc.main().as_str()));
+        assert_eq!(sc.disk("new.md").as_deref(), Some("appended\n"));
+    }
+    sc.write("local.rs", b"fn saved() {}\n");
+    let local = sc.agent_commit(&["local.rs"], "offline");
+    let log = sc.root.join("offline-fetches.log");
+    let offline = without_remote(&sc, || {
+        let _wrapper = GitWrapper::install(
+            &sc.root,
+            &format!(
+                "case \" $* \" in *' fetch '*) echo fetch >> '{}';; esac",
+                log.display()
+            ),
+        );
+        crate::publish::refresh_workspace(&sc.ctx(true)).unwrap()
+    });
+    // A total outage still costs at most the original three attempts.
+    assert_eq!(fs::read_to_string(log).unwrap().lines().count(), 3);
+    assert_eq!(
+        offline.git_sync_status,
+        SyncStatus::Unpublished,
+        "{offline:?}"
+    );
+    assert!(offline.retryable);
+    assert!(offline.unpushed_refs > 0);
+    assert!(!on_main(&sc, &local));
+    crate::publish::refresh_workspace(&sc.ctx(true)).unwrap();
+    assert!(on_main(&sc, &local));
 }
 
 /// The read-only refresh a runtime runs before a turn it could not lease:
