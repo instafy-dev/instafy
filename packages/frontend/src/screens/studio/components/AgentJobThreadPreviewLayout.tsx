@@ -248,10 +248,9 @@ function AgentThreadBranchRowEntry({
   );
 }
 
-export type MessageContentProps = {
-  content: string;
-  projectId?: string | null;
-};
+export type MessageContentProps = Pick<
+  import("./ChatMessageContent").MessageContentProps, "content" | "projectId" | "isAssistantReply"
+>;
 
 /** A failed try that was tried again, as the retry's Details list it. */
 export type EarlierAttemptDetails = {
