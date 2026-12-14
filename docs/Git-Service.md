@@ -518,6 +518,27 @@ when the comparison opened. Desktop also checks the folder for unpublished edits
 Read-only members can compare versions. A draft stays in the editor and never appears
 in the comparison. A whole-commit revert remains a separate action in the drawer.
 
+Open **Map history** in a [workspace map](Previews.md) or its
+`sites/<slug>/map.config.json` toolbar. The separate **History** action on the
+JSON file compares just that document. Map history also finds edits to referenced
+local GeoJSON layers, even if the configuration stayed the same. Each side
+reads the configuration and its data at one commit. Both sides share a scale
+and show saved points, lines, areas and notes. No historical site code runs
+and no background tiles or other remote data are requested.
+
+Studio supports version 1 and 2 maps with embedded feature collections or
+local `.geojson` and `.json` files under the map's `data/` folder. There are limits
+of 1 MiB per file, 4 MiB per map, 24 layers, 1,000 features or parts, 25,000
+coordinates and 100 notes. Missing data can prevent a version from opening.
+Warnings about an incomplete comparison prevent restoring that version.
+
+On a stateless gateway, the confirmation lists the changed paths. Restoring
+creates one commit for the title, notes and data, checking every dependency
+against the latest map in the dialog. A draft or a conflicting change blocks
+the restore. Changes to layer sources, scripts or other map settings are
+comparison only. Desktop supports map comparison. The live page can lag the
+saved map. Reopen **Map history** to undo a restore with another save.
+
 - **History**: saved versions read from the default origin, 20 per page with Show more where
   the origin pages history. Each version can be reviewed or reverted; Revert saves a new version
   that undoes it (`POST /git/revert-commit {commit, base}`) and never rewrites history.

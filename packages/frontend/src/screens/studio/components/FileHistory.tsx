@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Clock } from "iconoir-react";
+import { Clock, Map as MapIcon } from "iconoir-react";
 import { Button, IconButton } from "../../../components/Button";
 import { InlineNotice } from "../../../components/InlineNotice";
 import { LoadingStatus } from "../../../components/LoadingStatus";
@@ -13,11 +13,14 @@ import { isFileBufferDirty, sameSavedBufferIds, savedBufferIds } from "./filesVe
 import type { ModelEditorState } from "../../../ar/ARWorkspace";
 import type { RestoreFileRequest, RestoreModelRequest } from "./useFilesPanelSave";
 import { readModelVersion, type FileVersionModel } from "./modelVersionHistory";
+import { readMapVersion, type FileVersionMap } from "./mapVersionHistory";
+import { mapRestoreProblem, restoreMap } from "./mapRestore";
 import {
   listFileVersions, readFileVersion, type FileHistoryScope, type FileVersion, type FileVersionText,
 } from "./fileVersionHistory";
 
 const ModelVersionPreview = lazy(() => import("../../../ar/ModelVersionPreview"));
+const MapVersionPreview = lazy(() => import("./MapVersionPreview"));
 
 type FileHistoryProps = {
   projectId: string;
@@ -35,17 +38,26 @@ type FileHistoryProps = {
   onViewing?: (open: boolean) => void;
   restore: (request: RestoreModelRequest) => Promise<string | null>;
   reload: (version: FileVersionModel) => void;
+} | {
+  kind: "map";
+  file: { path: string; blobOid?: never };
+  atomic: boolean;
+  buffers: readonly CodeFile[];
+  onRestored: (base: FileVersionMap, selected: FileVersionMap, rev: string) => void;
 });
 
 export function FileHistory(props: FileHistoryProps) {
   const [open, setOpen] = useState(false);
   const Action = props.compact ? IconButton : Button;
+  const map = props.kind === "map";
+  const label = map ? "Map history" : "Version history";
+  const Icon = map ? MapIcon : Clock;
   return (
     <>
-      <Action variant="ghost" size="sm" onPress={() => setOpen(true)} aria-label="Version history"
-        title="Version history" data-testid="file-version-history">
-        <Clock className="h-4 w-4" aria-hidden="true" />
-        {!props.compact && "History"}
+      <Action variant="ghost" size="sm" onPress={() => setOpen(true)} aria-label={label}
+        title={label} data-testid={map ? "map-version-history" : "file-version-history"}>
+        <Icon className="h-4 w-4" aria-hidden="true" />
+        {!props.compact && (map ? label : "History")}
       </Action>
       {open && <FileHistoryDialog {...props} close={() => setOpen(false)} />}
     </>
@@ -82,10 +94,10 @@ function useFileVersions(scope: FileHistoryScope) {
   return { versions, loading, error, next, load: () => setPage({ skip: error ? page.skip : next ?? 0 }) };
 }
 
-type SavedVersion = FileVersionText | FileVersionModel;
-type Comparison = { source: SavedVersion; other: SavedVersion | null };
+type SavedVersion = FileVersionText | FileVersionModel | FileVersionMap;
+type Comparison = { source: SavedVersion; other: SavedVersion | null; mapBase?: FileVersionMap };
 
-function useComparison(scope: FileHistoryScope, kind: FileHistoryProps["kind"], source?: string, other?: string) {
+function useComparison(scope: FileHistoryScope, kind: FileHistoryProps["kind"], source?: string, other?: string, latest?: string) {
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -93,21 +105,33 @@ function useComparison(scope: FileHistoryScope, kind: FileHistoryProps["kind"], 
     if (!source) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const get = (commit: string) => kind === "model"
-      ? readModelVersion(scope, commit, signal) : readFileVersion(scope, commit);
+    const get = (commit: string) => {
+      if (kind === "map") return readMapVersion(scope, commit, signal);
+      if (kind === "model") return readModelVersion(scope, commit, signal);
+      return readFileVersion(scope, commit);
+    };
     setComparison(null);
     setFailure(null);
     async function read(commit: string) {
       const first = await get(commit);
       if (signal.aborted) return;
       const second = other ? await get(other) : null;
-      if (!signal.aborted) setComparison({ source: first, other: second });
+      if (signal.aborted) return;
+      // Pin the latest map in this dialog, even when comparing two older
+      // versions. Never substitute a newer, unseen base at confirmation.
+      let mapBase: FileVersionMap | undefined;
+      if (kind === "map" && latest) {
+        if ("features" in first && first.rev === latest) mapBase = first;
+        else if (second && "features" in second && second.rev === latest) mapBase = second;
+        else mapBase = await readMapVersion(scope, latest, signal).catch(() => undefined);
+      }
+      if (!signal.aborted) setComparison({ source: first, other: second, mapBase });
     }
     void read(source).catch(error => {
       if (!signal.aborted) setFailure(error instanceof Error ? error.message : "Couldn’t open this version.");
     });
     return () => controller.abort();
-  }, [scope, kind, source, other, attempt]);
+  }, [scope, kind, source, other, latest, attempt]);
   // Never show or restore the previous response under a newly selected label.
   const current = comparison?.source.rev === source && comparison?.other?.rev === other ? comparison : null;
   return { current, failure, retry: () => setAttempt(n => n + 1) };
@@ -157,13 +181,17 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
       onViewing?.(false);
     };
   }, [onViewing]);
-  const scope = useMemo(() => ({ projectId, originId, path: snapshot.path }), [projectId, originId, snapshot]);
+  const map = props.kind === "map";
+  const title = map ? "Map history" : "Version history";
+  const scope = useMemo<FileHistoryScope>(() => ({
+    projectId, originId, path: snapshot.path, ...(map ? { kind: "map" as const } : {}),
+  }), [projectId, originId, snapshot, map]);
   const { showStatus } = useStatus();
   const { versions, loading, error, next, load } = useFileVersions(scope);
   const [selection, setSelection] = useState<{ source: string; other: string } | null>(null);
   const source = selection?.source ?? versions[1]?.commit ?? versions[0]?.commit;
   const other = selection?.other ?? (versions.length > 1 ? versions[0].commit : undefined);
-  const { current, failure, retry } = useComparison(scope, props.kind, source, other);
+  const { current, failure, retry } = useComparison(scope, props.kind, source, other, versions[0]?.commit);
   const [sourceRadius, setSourceRadius] = useState<number | null>(null);
   const [otherRadius, setOtherRadius] = useState<number | null>(null);
   const framingRadius = Math.max(sourceRadius ?? 0, otherRadius ?? 0);
@@ -173,7 +201,12 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const documentChanged = props.kind === "document" && "generated" in snapshot &&
     !sameSavedBufferIds(savedBufferIds(snapshot), savedBufferIds(props.file));
+  const mapBase = current?.mapBase;
+  const selectedMap = current && "features" in current.source ? current.source : null;
   const blocked = readOnly ? "This file is read-only." :
+    props.kind === "map" ? !props.atomic ? "You can compare maps here. Restoring requires a space that saves all map files together." :
+      mapBase && selectedMap ? mapRestoreProblem(scope, mapBase, selectedMap, props.buffers) :
+        "Couldn’t verify the latest map. Reopen history to try again." :
     props.kind === "document" && isFileBufferDirty(props.file) ?
       "Save your edits before restoring. This comparison shows saved versions only." :
     props.kind === "model" && props.file.dirty ?
@@ -196,7 +229,9 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
     try {
       const chosen = current.source;
       let message: string | null;
-      if (props.kind === "model" && "bytes" in chosen && snapshot.blobOid) {
+      if (props.kind === "map" && props.atomic && mapBase && selectedMap) {
+        message = await restoreMap(scope, mapBase, selectedMap, props.buffers, props.onRestored);
+      } else if (props.kind === "model" && "bytes" in chosen && snapshot.blobOid) {
         const isCurrent = () => mounted.current && ready.current;
         message = await props.restore({ ...scope, ...chosen, expectedBlobOid: snapshot.blobOid, isCurrent });
         if (!message && isCurrent()) props.reload(chosen);
@@ -211,7 +246,8 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
         return;
       }
       close();
-      showStatus("Version restored. Your previous version is in History.", "success", 4500);
+      showStatus(map ? "Map restored. Check Map history for the saved version." :
+        "Version restored. Your previous version is in History.", "success", 4500);
     } catch {
       setRestoreError("Couldn’t confirm the restore. Check History before trying again.");
     } finally {
@@ -244,7 +280,12 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
             <option key={item.commit} value={item.commit}>{index === 0 ? "Latest · " : ""}{versionLabel(item)}</option>
           ))}
         </Select>
-        {value && ("bytes" in value ? (
+        {value && ("features" in value ? (
+          <Suspense fallback={<LoadingStatus>Opening map…</LoadingStatus>}>
+            <MapVersionPreview key={version} version={value} label={label}
+              opposite={opposite && "features" in opposite ? opposite : null} />
+          </Suspense>
+        ) : "bytes" in value ? (
           <Suspense fallback={<LoadingStatus>Opening model…</LoadingStatus>}>
             <ModelVersionPreview key={version} bytes={value.bytes} label={label} framingRadius={framingRadius}
               onReady={isSource ? setSourceRadius : setOtherRadius} />
@@ -262,10 +303,11 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
   return (
     <StudioDialogModal isOpen size="media" layout="editor" isDismissable={!restoring}
       isKeyboardDismissDisabled={restoring} onOpenChange={open => { if (!open && !restoring) close(); }}
-      dialogAriaLabel="Version history">
-      <StudioDialogHeader title="Version history" description={snapshot.path} descriptionClassName="truncate"
+      dialogAriaLabel={title}>
+      <StudioDialogHeader title={title} description={snapshot.path} descriptionClassName="truncate"
         onClose={close} closeButtonDisabled={restoring} />
       <StudioDialogBody scrollable className="space-y-4">
+        {map && <Text variant="bodyCompact" tone="muted">Saved places, routes and notes at the same scale. Site scripts and background tiles are off.</Text>}
         {source && (
           <div className={other ? "grid gap-4 sm:grid-cols-2" : ""}>
             {pane(true)}
@@ -296,12 +338,12 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
       </StudioDialogBody>
       {current && (
         <StudioDialogFooter divider padding="default" className="flex flex-wrap items-center justify-between gap-3">
-          <Text variant="bodyCompact" tone="muted" className="min-w-0 flex-1 basis-52 [overflow-wrap:anywhere]" role="status">
-            {blocked ?? (confirming
+          <Text variant="bodyCompact" tone="muted" className="max-h-[18dvh] min-w-0 flex-1 basis-52 overflow-y-auto [overflow-wrap:anywhere]" role="status">
+            {blocked ?? (selectedMap && mapBase ? mapRestoreCopy(mapBase, selectedMap, confirming) : confirming
               ? "Save " + current.source.rev.slice(0, 8) + " as the newest version of " + snapshot.path + "? All earlier versions will stay in History."
               : "Restoring creates a new version of this file only.")}
           </Text>
-          {!readOnly && (
+          {!readOnly && (props.kind !== "map" || props.atomic) && (
             <div className="ml-auto flex gap-2">
               {confirming && <Button variant="ghost" onPress={() => setPendingRevision(null)} isDisabled={restoring}>Cancel</Button>}
               <Button variant="primary" data-testid="file-version-restore" isDisabled={!!blocked || saving || !!failure}
@@ -318,4 +360,10 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
       )}
     </StudioDialogModal>
   );
+}
+
+function mapRestoreCopy(base: FileVersionMap, selected: FileVersionMap, confirming: boolean) {
+  const paths = selected.files.filter((file, i) => file.blobOid !== base.files[i].blobOid).map(file => file.path);
+  if (!confirming) return "Restoring saves " + paths.length + (paths.length === 1 ? " file" : " files") + " as a new map version.";
+  return "Restore " + paths.join(", ") + " from " + selected.rev.slice(0, 8) + "? This includes all properties, even those hidden here. Earlier versions stay in History.";
 }

@@ -446,9 +446,8 @@ fn preview_card_is_the_contract_shape_without_any_url() {
     assert!(!text.contains("actions") && !text.contains("event"));
 }
 
-#[test]
-fn a_preview_says_who_may_open_it_only_as_recorded() {
-    let grant = |metadata: Value| PreviewGrant {
+fn preview_with_metadata(metadata: Value) -> PreviewGrant {
+    PreviewGrant {
         record: RuntimeTunnelGrantRecord {
             id: Uuid::new_v4(),
             project_id: Uuid::new_v4(),
@@ -463,14 +462,79 @@ fn a_preview_says_who_may_open_it_only_as_recorded() {
             metadata: Some(metadata),
         },
         created_at: Utc::now(),
-    };
-    let private = grant(json!({ (PREVIEW_TUNNEL_METADATA_KEY): { "visibility": "private" } }));
+    }
+}
+
+#[test]
+fn a_preview_says_who_may_open_it_only_as_recorded() {
+    let private = preview_with_metadata(
+        json!({ (PREVIEW_TUNNEL_METADATA_KEY): { "visibility": "private" } }),
+    );
     let body = serde_json::to_value(private.response(None)).unwrap();
     assert_eq!(body["visibility"], "private");
     // No recorded visibility, no claim: the field is absent.
-    let unrecorded = grant(json!({ (PREVIEW_TUNNEL_METADATA_KEY): {} }));
+    let unrecorded = preview_with_metadata(json!({ (PREVIEW_TUNNEL_METADATA_KEY): {} }));
     let body = serde_json::to_value(unrecorded.response(None)).unwrap();
     assert!(body.get("visibility").is_none());
+}
+
+#[test]
+fn only_a_person_reading_one_preview_gets_its_workspace_page_folder() {
+    let grant = |cwd: &str| {
+        preview_with_metadata(json!({
+            (PREVIEW_TUNNEL_METADATA_KEY): {
+                "visibility": "private",
+                "title": "sites/title",
+                "pageFolder": "new",
+                "serve": { "argv": ["uw", "host", "."], "cwd": cwd },
+            }
+        }))
+    };
+    let context = RequestContext {
+        user_id: Some(Uuid::new_v4()),
+        is_service_role: false,
+        scoped_claims: None,
+    };
+    let person = PreviewReader::Context(context.clone());
+    let page = grant("./sites/Lisbon_2-day/");
+    let list_record = serde_json::to_value(page.response(None)).unwrap();
+    assert!(list_record.get("pageFolder").is_none());
+    let view = serde_json::to_value(page.response(Some((&person, None)))).unwrap();
+    assert_eq!(view["pageFolder"], "sites/Lisbon_2-day");
+    assert!(!view.to_string().contains("argv"));
+
+    for reader in [
+        PreviewReader::Job(context.clone()),
+        PreviewReader::Machine {
+            runtime_id: page.record.runtime_id.unwrap(),
+        },
+        PreviewReader::Context(RequestContext {
+            is_service_role: true,
+            ..context.clone()
+        }),
+        PreviewReader::Context(RequestContext {
+            user_id: None,
+            ..context
+        }),
+    ] {
+        let detail = serde_json::to_value(page.response(Some((&reader, None)))).unwrap();
+        assert!(detail.get("pageFolder").is_none());
+    }
+    for cwd in [
+        ".",
+        "map",
+        "sites",
+        "sites/.hidden",
+        "sites/map/nested",
+        "sites/../map",
+        "sites/map%2Fnested",
+        "sites/map ",
+        "/sites/map",
+        "sites/a\\b",
+        &format!("sites/{}", "a".repeat(129)),
+    ] {
+        assert_eq!(person.page_folder(&grant(cwd)), None, "{cwd}");
+    }
 }
 
 /// The site a live preview shows is its title and, when both opens record

@@ -200,6 +200,16 @@ A member can **Present** a site whose page says it can share its view, and the o
   `version: null`. It carries no picture and no description; the latest card for the preview asks `GET` again and
   every card reads the answer.
 
+## Map history
+
+When a signed-in person reads a single preview, the controller can return
+`pageFolder` for a recorded working directory of the form `sites/<slug>`.
+Lists, jobs, machines and service roles omit it. Studio checks the current
+project, the pinned workspace origin and the exact `map.config.json` entry
+before showing [Map history](Git-Service.md#history-in-studio). A frame title,
+URL or message cannot nominate a folder. The workspace path stays out of
+the frame and the chat's preview reference.
+
 ## Which chat made a page
 
 A page made for a person (a comparison, a map, a page to share) belongs to the chat that made it: another chat's turn
