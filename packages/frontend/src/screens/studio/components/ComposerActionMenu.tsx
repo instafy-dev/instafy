@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState, type ReactNode } from "react";
 import {
   Bookmark,
   Cpu,
+  CubeScan,
   Expand,
   Github,
   Group,
@@ -99,6 +100,7 @@ export function ComposerActionMenu({
   queueDisabled = false,
   stashDisabled = false,
   onUploadImage,
+  onScanPhotos,
   uploadImageDisabled = false,
   uploadImageUnavailableReason = null,
   onInsertSuggestion,
@@ -144,6 +146,7 @@ export function ComposerActionMenu({
   // (Tab also accepts the inline ghost suggestion from the keyboard). The
   // composer passes each handler only while it applies.
   onUploadImage?: () => void;
+  onScanPhotos?: () => void;
   uploadImageDisabled?: boolean;
   /** Shown under "Upload image", which is then off, when this server can't store attachments. */
   uploadImageUnavailableReason?: string | null;
@@ -313,6 +316,11 @@ export function ComposerActionMenu({
                 testId="composer-action-menu-upload-image"
               />
             ) : null}
+            {!mutationDisabled && onScanPhotos && <ActionRow
+              icon={<CubeScan className="h-4 w-4" aria-hidden="true" />}
+              title="Scan from photos"
+              onPress={() => { closeMenu(); onScanPhotos(); }}
+              testId="composer-action-menu-scan-photos" />}
             {!mutationDisabled && onStartVoiceInput ? (
               <ActionRow
                 icon={<Microphone className="h-4 w-4" aria-hidden="true" />}
@@ -341,7 +349,7 @@ export function ComposerActionMenu({
                 testId="composer-action-menu-voice-replies"
               />
             ) : null}
-            {(onExpandDraft || onInsertSuggestion || (!mutationDisabled && (onUploadImage || onStartVoiceInput || onToggleVoiceReplies))) &&
+            {(onExpandDraft || onInsertSuggestion || (!mutationDisabled && (onUploadImage || onScanPhotos || onStartVoiceInput || onToggleVoiceReplies))) &&
             (!mutationDisabled || showInviteAction) ? (
               <StudioMenuSeparator />
             ) : null}

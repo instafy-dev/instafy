@@ -6,7 +6,7 @@ interface Node {
   children?: number[];
   scale?: number[];
   rotation?: number[];
-  extras?: { note?: string };
+  extras?: { note?: string; silhouetteViews?: number };
 }
 
 interface Document {
