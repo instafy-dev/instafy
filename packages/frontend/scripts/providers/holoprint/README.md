@@ -1,6 +1,6 @@
 # Holoprint dry-run provider
 
-This opt-in Linux station checks a saved GLB, creates a temporary slice and asks an operator to review one exact job. It has no printer driver, dispatch tool or G-code download. The standard provider host and Studio viewer are unchanged.
+This opt-in Linux station checks a saved GLB, creates a temporary slice and asks an operator to review one exact job. It has no printer driver, dispatch tool or G-code download. The standard provider host stays unchanged.
 
 ## Try a complete review
 
@@ -36,6 +36,22 @@ await call("finish", { jobId, digest, request: input })
 ```
 
 Expect `completed` and `dryRun: true`. Repeating the last line must fail. To test invalidation, prepare and approve a fresh job, then change the scale before finishing. To cancel from a client, call `await call("cancel", { jobId })`.
+
+## Review a saved model in Studio
+
+Use the public Studio build on the same computer as the station. Pass your space ID as `--project`, a name for the simulated printer as `--printer` and the exact local Studio origin as `--origin`. For example, from `packages/frontend` with the local stack running and `SPACE_ID` set to the space you want to test, run the following in a terminal.
+
+```sh
+node scripts/holoprint-station.mjs --project "$SPACE_ID" --printer bench-01 --origin http://127.0.0.1:5173
+```
+
+1. Sign in at that origin and open a saved GLB in a writable versioned space. Choose **Print review** beside **History**. For an earlier revision, open **History**, choose the version on the left and select **Print review** there. Save and open a copy first if you want to include viewer adjustments.
+2. On first use, **Connect Holoprint** attaches the extension to this space. If it was previously detached, check **Extensions**. Discovery and connection do not send a model.
+3. Check the revision and the orientation of the whole model. The bed grid has 10 mm spacing. Drag to orbit and zoom to check placement. **Fit bed** restores the camera. Changing print scale affects only this review.
+4. **Prepare dry run** transfers the saved bytes to the local station and supersedes its previous review. Check the dimensions, mass and time. Open **Job details** for the full hashes. Only the operator terminal accepts the approval or rejection described above.
+5. After approval, **Finish dry run** rechecks the file and consumes that one decision. Changing settings, closing an active review or losing access requests cancellation. A disconnected browser may be unable to cancel. Check the terminal or wait for expiry before trying again.
+
+The action depends on discovery of the matching local station, Web Crypto and WebGL 2. A remote phone cannot reach a desktop station via loopback. The hosted app uses a separate build manifest.
 
 ## Connecting an authorized client
 

@@ -74,6 +74,7 @@ import { resolveViewerStateWithoutActiveFile } from "./filesPanelViewerSync";
 import { describeFileViewerFacts } from "./filesViewerFooter";
 import { FileDetailsFooter } from "./FileDetailsFooter";
 import { FileHistory, type UseFileVersion } from "./FileHistory";
+import { SavedModelActions } from "./SavedModelActions";
 import { MapHistory } from "./MapHistory";
 import { isMapConfigPath } from "./mapVersionPaths";
 import { FileHistoryOpenContext } from "./fileHistoryOpen";
@@ -2320,6 +2321,7 @@ export function FilesPanel({
       const modeLabel = previewingMarkdown ? (projectWriteDisabled ? "View source" : "Edit") : "Preview markdown";
       const ModeIcon = previewingMarkdown ? (projectWriteDisabled ? Code : EditPencil) : Eye;
       const ToolbarAction = isLargeScreen ? Button : IconButton;
+      const modelChanged = !!modelRefresh?.blobOid && !modelRefresh.signal.aborted && modelRefresh.blobOid !== modelEditor?.blobOid;
       const draftDisabled = projectWriteDisabled || workspaceWritesBlocked || !activeFile || activeFile.modified === activeFile.generated;
       // Unknown version status still permits saving, but only known changes
       // earn primary emphasis. Keep that emphasis stable through the save.
@@ -2382,23 +2384,28 @@ export function FilesPanel({
                 </Badge>
               ) : null}
           actions={historyModelPath && modelEditor && activeProjectId && filesVersioning.originId ? (
-            <FileHistory
-              key={JSON.stringify([arScope, historyModelPath])} kind="model"
-              projectId={activeProjectId} originId={filesVersioning.originId}
-              file={{ path: historyModelPath, ...modelEditor }}
-              compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady}
-              saving={versionedSaving} restore={restoreModel} onViewing={setComparingModel}
-              changed={!!modelRefresh?.blobOid && !modelRefresh.signal.aborted && modelRefresh.blobOid !== modelEditor.blobOid}
-              onUseVersion={onUseVersion}
-              reload={() => {
-                const entry = viewerStateRef.current.entry;
-                if (entry?.path === historyModelPath) {
-                  // A peer may have saved again before our restore response
-                  // arrived. Read the current file instead of the old commit.
-                  void refreshFromWorkspaceCommit(activeProjectId);
-                }
-              }}
-            />
+            <>
+              <SavedModelActions key={arScope} projectId={activeProjectId} originId={filesVersioning.originId}
+                path={historyModelPath} editor={modelEditor} unavailable={projectWriteDisabled || !writeReady || versionedSaving}
+                changed={modelChanged} />
+              <FileHistory
+                key={JSON.stringify([arScope, historyModelPath])} kind="model"
+                projectId={activeProjectId} originId={filesVersioning.originId}
+                file={{ path: historyModelPath, ...modelEditor }}
+                compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady}
+                saving={versionedSaving} restore={restoreModel} onViewing={setComparingModel}
+                changed={modelChanged}
+                onUseVersion={onUseVersion}
+                reload={() => {
+                  const entry = viewerStateRef.current.entry;
+                  if (entry?.path === historyModelPath) {
+                    // A peer may have saved again before our restore response
+                    // arrived. Read the current file instead of the old commit.
+                    void refreshFromWorkspaceCommit(activeProjectId);
+                  }
+                }}
+              />
+            </>
           ) : viewerState.mode === "text" && activeFile ? (
             <>
               {!projectWriteDisabled && !previewingMarkdown && isLargeScreen ? <HistoryControls /> : null}

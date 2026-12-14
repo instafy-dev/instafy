@@ -1,6 +1,7 @@
 import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Clock, Map as MapIcon } from "iconoir-react";
 import { FileHistoryOpenContext } from "./fileHistoryOpen";
+import { SavedModelActions } from "./SavedModelActions";
 import { Button, IconButton } from "../../../components/Button";
 import { InlineNotice } from "../../../components/InlineNotice";
 import { LoadingStatus } from "../../../components/LoadingStatus";
@@ -361,6 +362,11 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
           </Text>
           {(props.onUseVersion || showRestore) && (
             <div className="ml-auto flex max-w-full flex-wrap justify-end gap-2">
+              {props.kind === "model" && "bytes" in current.source && !confirming && sourceRadius && (
+                <SavedModelActions projectId={projectId} originId={originId} path={snapshot.path}
+                  editor={props.file} selected={current.source} unavailable={readOnly || saving || restoring}
+                  changed={!!props.changed || snapshot.blobOid !== props.file.blobOid} />
+              )}
               {props.onUseVersion && !(confirming && showRestore) && (
                 <Button variant="outline" data-testid="file-version-use-in-chat" isDisabled={!canReference}
                   title="Use the selected saved version in chat" onPress={() => {
