@@ -1078,7 +1078,9 @@ export function useFilesPanelViewerState({
       }
 
       onOpenWorkspaceFileEvent?.(detail);
-      if (!embedded && !await ensureEntryVisible(entry, request)) return;
+      // The tree tracks which directories to refresh on a commit, even
+      // when a conversation hides the explorer. An offline draft needs no listing.
+      if (!localBuffer && !await ensureEntryVisible(entry, request)) return;
 
       try {
         if (!localBuffer && isImageEntry(entry)) {

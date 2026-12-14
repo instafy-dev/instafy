@@ -496,6 +496,34 @@ describe("FilesPanel one Save", () => {
     expect(mocks.saveChanges).not.toHaveBeenCalled();
   });
 
+  it("checks a restored nested model's own directory on a workspace commit", async () => {
+    const request = { path: "models/chair.glb", projectId: "space-a" };
+    mocks.getRawUrl.mockResolvedValue("https://origin.test/raw/models/chair.glb");
+    mocks.listAt.mockImplementation(async ({ path, rev }: { path?: string; rev?: string }) => ({
+      ok: true, rev: rev ?? REV_1, originId: "origin-1", originMode: "hosted",
+      entries: path === "models"
+        ? [{ path: request.path, name: "chair.glb", kind: "file", blobOid: rev === REV_2 ? "b".repeat(40) : BLOB_A }]
+        : [{ path: "models", name: "models", kind: "directory" }],
+    }));
+    await act(async () => root.render(
+      <TestCodeProvider initial={{ files: [], activeFileId: null }}>
+        <FilesPanel previewOwnerId="chat" showExplorer={false} embeddedOpenRequest={request} />
+      </TestCodeProvider>,
+    ));
+    await settle();
+    expect(query("model-viewer")).not.toBeNull();
+    mocks.getRawUrl.mockClear();
+    mocks.listAt.mockClear();
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("instafy:workspace-commit", {
+        detail: { projectId: "space-a", data: { rev: REV_2 } },
+      }));
+    });
+    await settle();
+    expect(mocks.listAt).toHaveBeenCalledWith(expect.objectContaining({ path: "models", rev: REV_2 }));
+    expect(mocks.getRawUrl).toHaveBeenCalledOnce();
+  });
+
   it("keeps local model adjustments and skips unrelated commits, then refreshes a clean changed model", async () => {
     mocks.getRawUrl.mockResolvedValue("https://origin.test/raw/table.glb");
     const listing = (rev: string, blobOid: string) => ({
