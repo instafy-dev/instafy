@@ -15,7 +15,14 @@ unset INSTAFY_SHARED_BROWSER_TRUSTED_NODE_MODULES_ROOT
 # The on-demand browser host (`start-browser-host`) uses neither, so it skips
 # the probe and does not add two Node start-ups to every start.
 if [ "${1:-}" != "start-browser-host" ] && command -v npm >/dev/null 2>&1; then
-  global_node_modules="$(npm root -g 2>/dev/null || true)"
+  # Both runtime images record npm's root at build time. Keep the probe for
+  # older images, a changed installation or an explicit npm prefix.
+  modules_file=/usr/local/share/instafy-global-node-modules
+  if [[ -n "${npm_config_prefix:-}${NPM_CONFIG_PREFIX:-}" || ! -f "$modules_file" ]] ||
+     ! IFS= read -r global_node_modules < "$modules_file" ||
+     [[ "$global_node_modules" != /* || ! -f "$global_node_modules/playwright/package.json" ]]; then
+    global_node_modules="$(npm root -g 2>/dev/null || true)"
+  fi
   if [ -n "${global_node_modules}" ]; then
     if [ -n "${NODE_PATH:-}" ]; then
       export NODE_PATH="${NODE_PATH}:${global_node_modules}"

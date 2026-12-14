@@ -17,10 +17,16 @@ COPY packages/git-service/ packages/git-service/
 COPY packages/runtime-agent/assets/ packages/runtime-agent/assets/
 COPY packages/runtime-contracts/ packages/runtime-contracts/
 COPY proto/ proto/
+# Keep this step identical in both images so a local full build compiles once.
+ARG GIT_SERVICE_BUILD=git-shard
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,target=/src/target,sharing=locked \
-    cargo build --profile ${BUILD_PROFILE} --manifest-path packages/git-service/Cargo.toml --bin git-shard --locked
+    case "$GIT_SERVICE_BUILD" in \
+      both) set -- --bin git-edge --bin git-shard ;; \
+      git-edge|git-shard) set -- --bin "$GIT_SERVICE_BUILD" ;; \
+      *) echo "Invalid Git service build selection" >&2; exit 2 ;; \
+    esac && \
+    cargo build --profile ${BUILD_PROFILE} --manifest-path packages/git-service/Cargo.toml --locked "$@"
 
 FROM ${RUNTIME_BASE} AS runtime
 # Refresh inherited security packages even when no new dependency requests them.

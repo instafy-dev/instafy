@@ -184,9 +184,14 @@ export function withoutDockerHubMirror(file, source) {
   return source;
 }
 
-// The reviewed baseline: undo the Docker Hub mirror and the registry cache
-// first, then the routing.
+// Undo only the service checkout input before reconstructing the reviewed
+// mirror, cache and routing baselines. Runtime checkouts stay recursive.
 export function withoutImageBuildDeltas(file, source) {
+  if (file === "publish-production-services.yml") {
+    const checkout = "          submodules: ${{ matrix.key == 'proxy' && 'recursive' || 'false' }}\n";
+    assert.equal(source.split(checkout).length, 2);
+    source = source.replace(checkout, "          submodules: recursive\n");
+  }
   return withoutImageBuildRouting(file, withoutRegistryLayerCache(file, withoutDockerHubMirror(file, source)));
 }
 

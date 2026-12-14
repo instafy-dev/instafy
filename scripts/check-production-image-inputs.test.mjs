@@ -680,6 +680,51 @@ test("cargo-chef installation is version-locked", () => {
   }
 });
 
+test("full Git image builds share compilation and keep separate final stages", () => {
+  const { scripts } = JSON.parse(read("package.json"));
+  const builders = ["git-edge", "git-shard"].map((binary) => {
+    const source = read(`docker/${binary}/Dockerfile`);
+    const builder = dockerfileStage(source, "builder");
+    const runtime = dockerfileStage(source, "runtime");
+    assert.equal(argumentDefaults(builder).get("GIT_SERVICE_BUILD"), binary);
+    assert.deepEqual(runtime.match(/^COPY --from=builder .*$/gmu), [
+      `COPY --from=builder /src/packages/git-service/target/\${BUILD_ARTIFACT_DIR}/${binary} /usr/local/bin/${binary}`,
+    ]);
+    assert.ok(runtime.includes(`ENTRYPOINT ["/usr/local/bin/${binary}"]`));
+    for (const suffix of ["", ":push"]) {
+      const command = `build:image:${binary}${suffix}`;
+      const all = scripts[`build:images${suffix}`].split(" && ");
+      assert.deepEqual(all.filter((step) => step.startsWith(`pnpm run ${command} `)), [
+        `pnpm run ${command} --build-arg GIT_SERVICE_BUILD=both`,
+      ]);
+      assert.ok(scripts[command].includes(`-f docker/${binary}/Dockerfile`));
+      assert.ok(!scripts[command].includes("GIT_SERVICE_BUILD"));
+    }
+    // With the aggregate override, the complete builder inputs must match.
+    return source.slice(0, source.indexOf(runtime)).replace(`ARG GIT_SERVICE_BUILD=${binary}\n`, "ARG GIT_SERVICE_BUILD=both\n");
+  });
+  assert.equal(builders[0], builders[1]);
+
+  const command = builders[0].slice(builders[0].indexOf('case "$GIT_SERVICE_BUILD"'));
+  for (const mode of ["git-edge", "git-shard", "both", "other"]) {
+    const run = spawnSync("sh", ["-ec", `cargo() { printf '%s\\n' "$@"; }\n${command}`], {
+      encoding: "utf8",
+      env: { BUILD_PROFILE: "release", GIT_SERVICE_BUILD: mode },
+    });
+    if (mode === "other") {
+      assert.equal(run.status, 2);
+      assert.equal(run.stdout, "");
+      continue;
+    }
+    assert.equal(run.status, 0, run.stderr);
+    const targets = mode === "both" ? ["git-edge", "git-shard"] : [mode];
+    assert.deepEqual(run.stdout.trimEnd().split("\n"), [
+      "build", "--profile", "release", "--manifest-path", "packages/git-service/Cargo.toml",
+      "--locked", ...targets.flatMap((name) => ["--bin", name]),
+    ]);
+  }
+});
+
 test("runtime Rust builds share one persistent target mount and release cooks also fill a layer", () => {
   const source = read("docker/runtime/Dockerfile");
   const instructions = (stage) =>
@@ -1111,6 +1156,63 @@ test("the layer cache export repeats the scanned build exactly and can only warn
     } finally {
       fs.rmSync(bin, { recursive: true, force: true });
     }
+  }
+});
+
+test("both runtime images record the global Playwright directory for startup", () => {
+  const source = read("docker/runtime/Dockerfile");
+  for (const stage of ["runtime", "runtime-webdev"]) {
+    assertOrdered(dockerfileStage(source, stage), stage,
+      'npm install -g "playwright@${PLAYWRIGHT_VERSION}"',
+      'global_root="$(npm root -g)"',
+      'test -f "${global_root}/playwright/package.json"',
+      "> /usr/local/share/instafy-global-node-modules");
+  }
+});
+
+test("runtime startup uses the image's Playwright root and falls back to npm for other layouts", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-runtime-modules-"));
+  try {
+    const root = path.join(dir, "node_modules");
+    const record = path.join(dir, "root");
+    const called = path.join(dir, "called");
+    fs.mkdirSync(path.join(root, "playwright"), { recursive: true });
+    fs.writeFileSync(path.join(root, "playwright/package.json"), "{}");
+    fs.writeFileSync(path.join(dir, "npm"),
+      '#!/bin/sh\n[ "$*" = "root -g" ] || exit 1\ntouch "$WORKSPACE_DIR/called"\necho /custom/node_modules\n',
+      { mode: 0o755 });
+    const entrypoint = read("docker/runtime/entrypoint.sh");
+    const end = entrypoint.indexOf("export INSTAFY_PLAYWRIGHT_PROFILE_DIR=");
+    assert.ok(end > 0);
+    const script = entrypoint.slice(0, end)
+      .replace("/usr/local/share/instafy-global-node-modules", record)
+      + 'printf "%s\\n" "$NODE_PATH" "${INSTAFY_SHARED_BROWSER_TRUSTED_NODE_MODULES_ROOT:-}" "${INSTAFY_SHARED_BROWSER_PLAYWRIGHT_PATH:-}"';
+    const run = (expected, probe, extra = {}, command = "") => {
+      fs.rmSync(called, { force: true });
+      const result = spawnSync("bash", ["-c", script, "entrypoint", command], {
+        encoding: "utf8",
+        env: {
+          PATH: `${dir}:${process.env.PATH}`, WORKSPACE_DIR: dir, NODE_PATH: "/existing",
+          INSTAFY_SHARED_BROWSER_TRUSTED_NODE_MODULES_ROOT: "/unexpected",
+          INSTAFY_SHARED_BROWSER_PLAYWRIGHT_PATH: "/unexpected",
+          ...extra,
+        },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(fs.existsSync(called), probe);
+      assert.equal(result.stdout, expected
+        ? `/existing:${expected}\n${expected}\n${expected}/playwright\n`
+        : "/existing\n\n\n");
+    };
+    run("/custom/node_modules", true);
+    fs.writeFileSync(record, `${root}\n`);
+    run(root, false);
+    run("", false, {}, "start-browser-host");
+    run("/custom/node_modules", true, { npm_config_prefix: "/custom" });
+    fs.rmSync(path.join(root, "playwright/package.json"));
+    run("/custom/node_modules", true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

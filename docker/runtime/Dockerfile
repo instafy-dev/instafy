@@ -531,7 +531,10 @@ RUN set -eu; \
 
 COPY docker/runtime/entrypoint.sh /usr/local/bin/runtime-entrypoint
 
-RUN chmod +x /usr/local/bin/runtime-entrypoint
+RUN chmod +x /usr/local/bin/runtime-entrypoint \
+    && global_root="$(npm root -g)" \
+    && test -f "${global_root}/playwright/package.json" \
+    && printf '%s\n' "${global_root}" > /usr/local/share/instafy-global-node-modules
 
 # codex-linux-sandbox is a wrapper that hands apply-patch to runtime-agent and
 # runs the real sandbox (copied in below as codex-linux-sandbox.real) otherwise.
@@ -754,7 +757,10 @@ RUN set -eu; \
 
 COPY docker/runtime/entrypoint.sh /usr/local/bin/runtime-entrypoint
 
-RUN chmod +x /usr/local/bin/runtime-entrypoint
+RUN chmod +x /usr/local/bin/runtime-entrypoint \
+    && global_root="$(npm root -g)" \
+    && test -f "${global_root}/playwright/package.json" \
+    && printf '%s\n' "${global_root}" > /usr/local/share/instafy-global-node-modules
 
 # codex-linux-sandbox is a wrapper that hands apply-patch to runtime-agent and
 # runs the real sandbox (copied in below as codex-linux-sandbox.real) otherwise.
