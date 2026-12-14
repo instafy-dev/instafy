@@ -12,6 +12,11 @@ Rust binary that runs inside the hosted runtime container. Responsibilities:
   fail forever. A person's own computer can still register with its last runtime
   token for 30 days
   ([how](../../docs/Self-Hosted-Runtime-Security.md#immutable-private-ownership)).
+- If a tunnel needs renewal or exits unexpectedly while a job runs, remember the refresh
+  request until the lease loop can re-register. In-flight work finishes first.
+- After an ordinary batch, allow at least 500 ms between the lease request that returned
+  the batch and the next request. The batch's own time counts, so a long turn can pick up
+  queued work immediately. Empty polls and lease errors keep their separate backoffs.
 - Execute Codex workflows (headless) for each leased job.
 - Collect Codex event logs and return artifacts via `/agent/complete`.
 - Heartbeat each running job every second: a Stop cancels the job on the controller, and the turn
@@ -22,6 +27,11 @@ Rust binary that runs inside the hosted runtime container. Responsibilities:
   a Stop reached it while it saved (see [Chat activity](../../docs/Chat-Activity.md#a-stopped-turns-changes)).
 - Stop per-job heartbeat and secret-refresh requests when cleanup begins, including requests
   awaiting an HTTP response, so completed jobs cannot block the next lease poll.
+- Report resource use with each lease request and job heartbeat. When the runtime can
+  read a cgroup CPU counter it records a baseline before registration, so the first
+  poll reports usage during startup. Without that counter it refreshes system CPU use
+  from the previous reading. Closely spaced requests can report the same value until
+  the operating system sampler's next update.
 
 ## Current state
 

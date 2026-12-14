@@ -1226,6 +1226,8 @@ impl RuntimeAgent {
             }
             let lease_started = std::time::Instant::now();
             let jobs = tokio::select! {
+                // Honor a pending tunnel refresh before sending another lease request.
+                biased;
                 _ = shutdown.cancelled() => {
                     info!("shutdown requested; exiting lease loop");
                     leave!(Ok(true));
@@ -1362,9 +1364,10 @@ impl RuntimeAgent {
             )
             .await?;
 
-            // Sleep briefly before requesting next job batch to avoid hot-looping.
+            // Count this request and the work it returned toward the rate limit.
+            // Check for pending signals even when no delay remains.
             match Self::sleep_or_signal(
-                Duration::from_millis(500),
+                post_batch_delay(lease_started.elapsed()),
                 shutdown.clone(),
                 refresh.clone(),
                 Some(&mut *renewal),
@@ -2454,6 +2457,8 @@ impl RuntimeAgent {
         renewal: Option<&mut watch::Receiver<Option<Registered>>>,
     ) -> LoopSignal {
         tokio::select! {
+            // A timer that is already due must not win over a pending signal.
+            biased;
             _ = shutdown.cancelled() => LoopSignal::Shutdown,
             _ = Self::wait_for_refresh(refresh) => LoopSignal::Refresh,
             _ = Self::wait_for_renewal(renewal) => LoopSignal::Renew,
@@ -2488,6 +2493,13 @@ impl RuntimeAgent {
         }
         pending::<()>().await;
     }
+}
+
+/// Ordinary batches may start a lease request at most twice a second.
+/// This also bounds the loop if the controller keeps returning work that
+/// the agent must immediately refuse.
+fn post_batch_delay(elapsed: Duration) -> Duration {
+    Duration::from_millis(500).saturating_sub(elapsed)
 }
 
 /// Whether to poll again at once after an empty lease answer instead of
@@ -2864,6 +2876,53 @@ fn push_unique_case_insensitive(values: &mut Vec<String>, candidate: &str) {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn a_batch_only_waits_out_the_rest_of_its_minimum_interval() {
+        for (elapsed, delay) in [(0, 500), (190, 310), (499, 1), (500, 0), (12_000, 0)] {
+            assert_eq!(
+                post_batch_delay(Duration::from_millis(elapsed)),
+                Duration::from_millis(delay)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_long_batch_still_observes_shutdown_and_renewal_before_another_lease() {
+        let delay = post_batch_delay(Duration::from_secs(5));
+        assert!(delay.is_zero());
+        let shutdown = ShutdownSignal::new();
+        shutdown.cancel();
+        assert!(matches!(
+            RuntimeAgent::sleep_or_signal(delay, shutdown, None, None).await,
+            LoopSignal::Shutdown
+        ));
+        let (sender, mut receiver) = watch::channel::<Option<Registered>>(None);
+        sender.send_replace(Some(test_registered()));
+        assert!(matches!(
+            RuntimeAgent::sleep_or_signal(delay, ShutdownSignal::new(), None, Some(&mut receiver))
+                .await,
+            LoopSignal::Renew
+        ));
+        assert!(matches!(
+            RuntimeAgent::sleep_or_signal(delay, ShutdownSignal::new(), None, None).await,
+            LoopSignal::Completed
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tunnel_refresh_interrupts_the_remaining_batch_delay() {
+        let refresh = Arc::new(Notify::new());
+        let waiting = RuntimeAgent::sleep_or_signal(
+            post_batch_delay(Duration::from_millis(100)),
+            ShutdownSignal::new(),
+            Some(refresh.clone()),
+            None,
+        );
+        // Tunnel expiry notifies current waiters, so start waiting first.
+        let (signal, ()) = tokio::join!(biased; waiting, async { refresh.notify_waiters() });
+        assert!(matches!(signal, LoopSignal::Refresh));
+    }
 
     #[test]
     fn a_held_lease_poll_is_followed_at_once_and_a_quick_one_only_once() {
