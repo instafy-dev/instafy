@@ -606,6 +606,8 @@ pub(crate) struct ProxyJobBinding {
     pub(crate) lease_attempt: i32,
     pub(crate) native_web_search: bool,
     pub(crate) persistent: bool,
+    /// Validated against a private Support event and its owner's exact login.
+    pub(crate) support_subscription_only: bool,
     /// Whether the job calls a model
     /// (`dispatch::dispatch_requires_ai_access`). The token of one that does
     /// not, a terminal command, has expired when it is minted.
@@ -729,15 +731,30 @@ pub(crate) fn issue_proxy_envelope(
     let persistent = credential_id.is_some()
         && run_id.is_some()
         && job_binding.is_some_and(|b| b.persistent && b.calls_models && b.lease_attempt > 0);
+    let subscription = job_binding.is_some_and(|b| b.support_subscription_only);
+    if subscription
+        && (project_id.is_nil()
+            || runtime_id.is_nil()
+            || credential_id.is_none_or(Uuid::is_nil)
+            || run_id.is_none_or(Uuid::is_nil)
+            || job_binding.is_none_or(|b| {
+                b.job_id.is_nil() || b.lease_attempt < 1 || !b.calls_models || b.persistent
+            }))
+    {
+        return None;
+    }
     let claims = ProxyTokenClaims {
         // Only a job-bound token may carry search, and only on a lane the
         // proxy can tell apart: a person's own credential, or the managed
         // lane, which the proxy knows by its run id and no credential. The
         // binding's own value comes from
         // `credentials::job_allows_native_web_search`.
-        native_web_search: (credential_id.is_some() || run_id.is_some())
+        native_web_search: !subscription
+            && (credential_id.is_some() || run_id.is_some())
             && job_binding.is_some_and(|binding| binding.native_web_search),
-        aud: if persistent {
+        aud: if subscription {
+            "proxy-support-subscription"
+        } else if persistent {
             "proxy-persistent"
         } else {
             "proxy"
@@ -866,7 +883,7 @@ fn decode_proxy_job_token(
 
     let secret = proxy_signing_secret(config).ok_or(Invalid)?;
     let mut validation = Validation::new(Algorithm::HS256);
-    validation.set_audience(&["proxy", "proxy-persistent"]);
+    validation.set_audience(&["proxy", "proxy-persistent", "proxy-support-subscription"]);
     validation.set_issuer(&["runtime-controller"]);
     // `jsonwebtoken` validates `exp`, `aud` and `iss` only when a token
     // carries them and by default requires only `exp`, so a token without an
@@ -1296,6 +1313,7 @@ mod tests {
                 job_id,
                 lease_attempt: 3,
                 persistent: false,
+                support_subscription_only: false,
                 native_web_search: false,
                 calls_models: true,
             })),
@@ -1311,6 +1329,71 @@ mod tests {
         assert!(unbound.get("job_id").is_none(), "{unbound}");
         assert!(unbound.get("lease_attempt").is_none(), "{unbound}");
         assert_eq!(unbound["run_id"], json!(run_id.to_string()));
+    }
+
+    #[test]
+    fn support_subscription_requires_a_complete_exclusive_job_binding() {
+        let mut config = base_app_config();
+        config.proxy_signing_secret = Some("fixture-signing".into());
+        let credential = Uuid::new_v4();
+        let run = Uuid::new_v4();
+        let binding = ProxyJobBinding {
+            job_id: Uuid::new_v4(),
+            lease_attempt: 1,
+            persistent: false,
+            support_subscription_only: true,
+            native_web_search: true,
+            calls_models: true,
+        };
+        let issue = |run, credential, binding| {
+            issue_proxy_envelope(
+                &config,
+                &Uuid::new_v4(),
+                &Uuid::new_v4(),
+                run,
+                credential,
+                Some(binding),
+                None,
+                None,
+                None,
+            )
+        };
+        let valid = issue(Some(&run), Some(&credential), binding).expect("bound grant");
+        let mut validation = Validation::new(Algorithm::HS256);
+        validation.set_audience(&["proxy-support-subscription"]);
+        let signed = decode::<serde_json::Value>(
+            &valid.token,
+            &DecodingKey::from_secret(b"fixture-signing"),
+            &validation,
+        )
+        .expect("strict Support grant")
+        .claims;
+        assert_eq!(signed["credential_id"], json!(credential));
+        assert_eq!(signed["native_web_search"], false);
+        assert!(issue(None, Some(&credential), binding).is_none());
+        assert!(issue(Some(&run), None, binding).is_none());
+        let nil = Uuid::nil();
+        assert!(issue(Some(&run), Some(&nil), binding).is_none());
+        for invalid in [
+            ProxyJobBinding {
+                job_id: nil,
+                ..binding
+            },
+            ProxyJobBinding {
+                lease_attempt: 0,
+                ..binding
+            },
+            ProxyJobBinding {
+                persistent: true,
+                ..binding
+            },
+            ProxyJobBinding {
+                calls_models: false,
+                ..binding
+            },
+        ] {
+            assert!(issue(Some(&run), Some(&credential), invalid).is_none());
+        }
     }
 
     /// A runtime refuses an envelope whose token and `expires_at` disagree, so
@@ -1331,6 +1414,7 @@ mod tests {
                     job_id,
                     lease_attempt: 1,
                     persistent: false,
+                    support_subscription_only: false,
                     native_web_search: false,
                     calls_models,
                 }),
@@ -1361,6 +1445,7 @@ mod tests {
             job_id: Uuid::new_v4(),
             lease_attempt: 1,
             persistent: false,
+            support_subscription_only: false,
             native_web_search: true,
             calls_models: true,
         };

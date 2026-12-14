@@ -10,7 +10,7 @@ pub(super) struct Reservations {
     claims: Vec<Value>,
     decisions: VecDeque<(StatusCode, Value)>,
     proxy_endpoint: bool,
-    lease_overrides: VecDeque<Value>,
+    pub(super) lease_overrides: VecDeque<Value>,
 }
 
 impl Reservations {

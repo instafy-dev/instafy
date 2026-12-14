@@ -160,6 +160,7 @@ async fn periodic_task_shutdown_before_first_poll_is_sticky() {
         Uuid::new_v4(),
         5,
         Arc::new(Mutex::new(HashSet::new())),
+        None,
     );
     tokio::time::timeout(Duration::from_secs(1), secrets.shutdown())
         .await
@@ -199,6 +200,7 @@ async fn periodic_task_shutdown_cancels_in_flight_secrets_without_applying_late_
         Uuid::new_v4(),
         5,
         managed_keys.clone(),
+        None,
     );
     controller.next_request("/agent/secrets").await;
     tokio::time::timeout(Duration::from_secs(1), task.shutdown())
@@ -209,6 +211,27 @@ async fn periodic_task_shutdown_cancels_in_flight_secrets_without_applying_late_
     assert!(managed_keys.lock().is_empty());
     assert!(std::env::var_os(&controller.secret_key).is_none());
     assert!(controller.requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn support_subscription_stops_before_a_changed_refresh_installs_secrets() {
+    let mut controller = TestController::new().await;
+    let revoked = JobCancelSignal::new();
+    let task = SecretsRefreshTask::spawn(
+        controller.client.clone(),
+        controller.registration.clone(),
+        Uuid::new_v4(),
+        5,
+        Arc::new(Mutex::new(HashSet::new())),
+        Some(revoked.clone()),
+    );
+    controller.next_request("/agent/secrets").await;
+    controller.release_response.cancel();
+    tokio::time::timeout(Duration::from_secs(2), revoked.cancelled())
+        .await
+        .unwrap();
+    task.shutdown().await;
+    assert!(std::env::var_os(&controller.secret_key).is_none());
 }
 
 /// A Stop cancels the job on the controller, and its turn learns of that only

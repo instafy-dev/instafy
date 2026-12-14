@@ -99,6 +99,9 @@ pub(super) async fn renew(
         ));
     }
     let (handle, name, description) = extract_agent_prompt_identity_from_job_payload(&payload);
+    let support_subscription_only =
+        crate::automations::subscription::check_job(&transaction, job_id, credential_id, &payload)
+            .await?;
     let proxy = issue_proxy_envelope(
         &state.config,
         &project_id,
@@ -111,16 +114,18 @@ pub(super) async fn renew(
             persistent: row
                 .get::<_, Option<i32>>("persistent_model_requests")
                 .is_some(),
-            native_web_search: crate::credentials::job_allows_native_web_search(
-                &transaction,
-                &state.config,
-                crate::credentials::NativeSearchJob {
-                    credential_id: credential_id.as_ref(),
-                    run_id: run_id.as_ref(),
-                    intent: intent.as_deref(),
-                },
-            )
-            .await?,
+            support_subscription_only,
+            native_web_search: !support_subscription_only
+                && crate::credentials::job_allows_native_web_search(
+                    &transaction,
+                    &state.config,
+                    crate::credentials::NativeSearchJob {
+                        credential_id: credential_id.as_ref(),
+                        run_id: run_id.as_ref(),
+                        intent: intent.as_deref(),
+                    },
+                )
+                .await?,
             calls_models: true,
         }),
         handle.as_deref(),

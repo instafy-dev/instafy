@@ -179,6 +179,28 @@ turn is reported as an error.
 
 See `TODO.md` for upcoming work: streaming progress, implementing plan/approval, and tying into credit accounting.
 
+## Subscription-only Support jobs
+
+A reserved Support automation can require a particular ChatGPT subscription.
+Update the controller, proxy and runtime together before enabling the route.
+The controller binds the job to its own credential, signs a
+`proxy-support-subscription` grant, and sends a separate `support.event`
+token for claiming the event and reading its shared steps. The model receives
+no prompt execution or Git token minting scope. Internal workspace access
+stays separate.
+
+The runtime checks the top-level job marker and the controller's four settings
+for GPT-6.3 Astra Ultra. Missing or conflicting settings stop the job. The
+turn uses the bundled Codex configuration and no granted project secrets.
+It skips browser and team routing. Retries and native helpers share the
+same proxy grant. Codex maps Ultra to `xhigh` in Responses requests.
+Helpers cannot choose another model or service tier. Renewals must keep
+the same subscription, job, lease and permissions.
+Ordinary prompts and managed AI keep their own model and reasoning settings.
+
+Run `cargo test --offline --locked --lib support_subscription_ -- --test-threads=1`
+to check the grant, controller scopes and bundled Codex catalog offline.
+
 ## Persistent mode
 
 Persistent is an opt-in agent setting for GPT-6.3 Astra (`gpt-6.3-astra`) on a person's own AI.
