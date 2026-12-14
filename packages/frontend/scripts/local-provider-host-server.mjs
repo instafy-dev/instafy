@@ -68,11 +68,36 @@ function applyApprovedCorsHeaders(request, response, allowedOrigins) {
   return true;
 }
 
-function parseRequestBody(request) {
+class RequestBodyTooLarge extends Error {}
+
+function sendRequestError(response, error) {
+  sendJson(response, error instanceof RequestBodyTooLarge ? 413 : 400, {
+    ok: false,
+    error: error instanceof Error ? error.message : String(error),
+  });
+}
+
+function parseRequestBody(request, maxRequestBytes = Infinity) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    request.on("data", (chunk) => chunks.push(chunk));
+    let bytes = 0;
+    function tooLarge() {
+      chunks.length = 0;
+      request.off("data", onChunk);
+      // Discard the remainder without closing the socket before the 413.
+      request.resume();
+      reject(new RequestBodyTooLarge("request body too large"));
+    }
+    function onChunk(chunk) {
+      bytes += chunk.length;
+      if (bytes > maxRequestBytes) return tooLarge();
+      chunks.push(chunk);
+    }
+    request.on("error", reject);
+    if (Number(request.headers["content-length"]) > maxRequestBytes) return tooLarge();
+    request.on("data", onChunk);
     request.on("end", () => {
+      if (bytes > maxRequestBytes) return;
       try {
         const raw = Buffer.concat(chunks).toString("utf8").trim();
         resolve(raw ? JSON.parse(raw) : {});
@@ -80,7 +105,6 @@ function parseRequestBody(request) {
         reject(error);
       }
     });
-    request.on("error", reject);
   });
 }
 
@@ -147,8 +171,12 @@ export function startLocalProviderHost({
   port,
   serviceName = "local-provider-host",
   getHealthDetails,
+  maxRequestBytes,
   allowedOrigins = DEFAULT_LOCAL_PROVIDER_ALLOWED_ORIGINS,
 }) {
+  if (maxRequestBytes !== undefined && (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes < 1)) {
+    throw new TypeError("maxRequestBytes must be a positive safe integer");
+  }
   const approvedOrigins = normalizeAllowedOrigins(allowedOrigins);
   const server = http.createServer(async (request, response) => {
     if (!request.url) {
@@ -223,7 +251,7 @@ export function startLocalProviderHost({
         providerScopedPath.segments[1] === "read"
       ) {
         try {
-          const body = await parseRequestBody(request);
+          const body = await parseRequestBody(request, maxRequestBytes);
           if (typeof body.uri !== "string" || body.uri.trim().length === 0) {
             sendJson(response, 400, { ok: false, error: "uri is required" });
             return;
@@ -234,10 +262,7 @@ export function startLocalProviderHost({
           });
           sendJson(response, result.ok === false ? result.statusCode ?? 502 : result.statusCode ?? 200, withProviderId(provider.id, result));
         } catch (error) {
-          sendJson(response, 400, {
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          });
+          sendRequestError(response, error);
         }
         return;
       }
@@ -249,7 +274,7 @@ export function startLocalProviderHost({
         providerScopedPath.segments[1] === "call"
       ) {
         try {
-          const body = await parseRequestBody(request);
+          const body = await parseRequestBody(request, maxRequestBytes);
           if (typeof body.name !== "string" || body.name.trim().length === 0) {
             sendJson(response, 400, { ok: false, error: "name is required" });
             return;
@@ -264,10 +289,7 @@ export function startLocalProviderHost({
           );
           sendJson(response, result.ok === false ? result.statusCode ?? 502 : result.statusCode ?? 200, withProviderId(provider.id, result));
         } catch (error) {
-          sendJson(response, 400, {
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          });
+          sendRequestError(response, error);
         }
         return;
       }
@@ -287,14 +309,11 @@ export function startLocalProviderHost({
         }
 
         try {
-          const body = await parseRequestBody(request);
+          const body = await parseRequestBody(request, maxRequestBytes);
           const result = await provider.transportProbe(body);
           sendJson(response, result.ok === false ? result.statusCode ?? 502 : result.statusCode ?? 200, withProviderId(provider.id, result));
         } catch (error) {
-          sendJson(response, 400, {
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          });
+          sendRequestError(response, error);
         }
         return;
       }
@@ -313,7 +332,7 @@ export function startLocalProviderHost({
 
       if (request.method === "POST" && url.pathname === "/provider/resources/read") {
         try {
-          const body = await parseRequestBody(request);
+          const body = await parseRequestBody(request, maxRequestBytes);
           if (typeof body.uri !== "string" || body.uri.trim().length === 0) {
             sendJson(response, 400, { ok: false, error: "uri is required" });
             return;
@@ -324,17 +343,14 @@ export function startLocalProviderHost({
           });
           sendJson(response, result.ok === false ? result.statusCode ?? 502 : result.statusCode ?? 200, withProviderId(defaultProvider.id, result));
         } catch (error) {
-          sendJson(response, 400, {
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          });
+          sendRequestError(response, error);
         }
         return;
       }
 
       if (request.method === "POST" && url.pathname === "/provider/tools/call") {
         try {
-          const body = await parseRequestBody(request);
+          const body = await parseRequestBody(request, maxRequestBytes);
           if (typeof body.name !== "string" || body.name.trim().length === 0) {
             sendJson(response, 400, { ok: false, error: "name is required" });
             return;
@@ -349,10 +365,7 @@ export function startLocalProviderHost({
           );
           sendJson(response, result.ok === false ? result.statusCode ?? 502 : result.statusCode ?? 200, withProviderId(defaultProvider.id, result));
         } catch (error) {
-          sendJson(response, 400, {
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          });
+          sendRequestError(response, error);
         }
         return;
       }
