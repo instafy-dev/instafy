@@ -355,6 +355,9 @@ jobs:
             scripts/lib/localTunnelBroker.test.mjs \
             scripts/lib/devStackProcesses.test.mjs \
             scripts/octo-turn-grade.test.mjs \
+            scripts/agent-choice-cases.test.mjs \
+            scripts/agent-choice-eval.test.mjs \
+            scripts/agent-team-eval.test.mjs \
             scripts/generate-octo-hatchlings.test.mjs \
             scripts/fake-rate-limit-upstream.test.mjs \
             scripts/octo-turn-release.test.mjs \

@@ -2424,6 +2424,10 @@ describe("AgentJobThreadPreviewLayout", () => {
     expect(container.querySelector('[data-testid="multi-agent-inline-status"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="multi-agent-plan-card"]')).toBeNull();
     expect(container.textContent).toContain("I'm splitting this into workstreams.");
+    const progress = container.querySelector<HTMLButtonElement>('[data-testid="multi-agent-progress"]')!;
+    expect(progress.textContent).toBe("2 agents queued");
+    expect(container.textContent).not.toContain("Frontend");
+    await act(async () => progress.click());
     expect(container.textContent).toContain("Frontend");
     expect(container.querySelector('[data-agent-handle="@front"]')?.getAttribute("aria-label"))
       .toBe("Show details for Frontend (@front); status queued");

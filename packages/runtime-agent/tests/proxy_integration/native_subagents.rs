@@ -8,6 +8,9 @@ use axum::http::Method;
 use axum::routing::any;
 use std::sync::Mutex as StdMutex;
 
+#[path = "native_subagents/benchmark.rs"]
+mod benchmark;
+
 const CHILD: &str = "INSTAFY_NATIVE_SUBAGENTS_FIXTURE_CHILD";
 const PARENT: &str = "NATIVE_PARENT_FIXTURE_716";
 const CHILDREN: [&str; 2] = ["NATIVE_CHILD_ALPHA_716", "NATIVE_CHILD_BETA_716"];
@@ -16,6 +19,7 @@ const TOKENS: u64 = 80;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
+    Benchmark(benchmark::Sample),
     Complete,
     Cancel,
     ReturnEarly,
@@ -30,6 +34,7 @@ enum Case {
 impl Case {
     fn name(self) -> &'static str {
         match self {
+            Self::Benchmark(_) => benchmark::TEST_NAME,
             Self::Complete => {
                 "native_subagents::native_children_overlap_under_one_scoped_job_and_honor_capacity"
             }
@@ -293,6 +298,11 @@ async fn provider_request(
     if index > 15 {
         return reject(&state, "native fixture exceeded bounded request count");
     };
+    if let Case::Benchmark(sample) = state.case
+        && (lane != 0 || !sample.uses_helper())
+    {
+        return sample.work(&state, &body, lane, index);
+    }
     if lane > 0 {
         let n = lane - 1;
         if index == 0 {
@@ -376,6 +386,9 @@ async fn provider_request(
         };
         agent_call(surface, "spawn_agent", &format!("spawn_{n}"), args)
     };
+    if let Case::Benchmark(sample) = state.case {
+        return sample.coordinate(&state, &body, index, surface, spawn(0));
+    }
     if output(&body, "spawn_0").is_none() && output(&body, "spawn_1").is_none() {
         return response(&state, vec![spawn(0), spawn(1)]);
     }
@@ -426,24 +439,34 @@ async fn provider_request(
     if finished {
         return response(&state, vec![final_item("native children completed")]);
     }
+    wait_for_children(&state, &body, index, surface, 2)
+}
+
+fn wait_for_children(
+    state: &Provider,
+    body: &Value,
+    index: usize,
+    surface: Surface,
+    count: usize,
+) -> axum::response::Response {
     let args = match surface {
         Surface::V1 => {
-            let ids = (0..2)
+            let ids = (0..count)
                 .filter_map(|n| {
-                    output(&body, &format!("spawn_{n}"))
+                    output(body, &format!("spawn_{n}"))
                         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
                         .and_then(|v| v["agent_id"].as_str().map(str::to_owned))
                 })
                 .collect::<Vec<_>>();
-            if ids.len() != 2 {
-                return reject(&state, "native spawn IDs absent");
+            if ids.len() != count {
+                return reject(state, "native spawn IDs absent");
             };
             json!({"targets":ids,"timeout_ms":10000})
         }
         Surface::V2 => json!({"timeout_ms":10000}),
     };
     response(
-        &state,
+        state,
         vec![agent_call(
             surface,
             "wait_agent",
@@ -534,6 +557,30 @@ async fn ingress_request(
         .header("content-type", content_type)
         .body(Body::from(bytes))
         .unwrap()
+}
+
+fn verify_proxy(state: &Provider, ingress: &Ingress, ctl: &ControllerStub) -> Result<()> {
+    anyhow::ensure!(
+        ingress.bad_auth.load(Ordering::SeqCst) == 0,
+        "native child changed the scoped parent envelope"
+    );
+    let requests = ctl.requests.lock().unwrap();
+    anyhow::ensure!(
+        requests
+            .iter()
+            .all(|p| p == "GET /healthz" || p.starts_with("GET /internal/credentials/")),
+        "native delegation attempted controller job operations: {requests:?}"
+    );
+    let calls = state.calls.lock().unwrap();
+    anyhow::ensure!(
+        ingress.calls.lock().unwrap().len() == calls.iter().map(Vec::len).sum::<usize>(),
+        "every native root/child provider request must traverse the scoped Instafy proxy"
+    );
+    anyhow::ensure!(
+        state.errors.lock().unwrap().is_empty(),
+        "provider rejected fixture requests"
+    );
+    Ok(())
 }
 
 async fn exercise(case: Case) -> Result<()> {
@@ -666,6 +713,11 @@ async fn exercise(case: Case) -> Result<()> {
         runtime_access_token: None,
         parent_dispositions_runtime_on_shutdown: false,
     });
+    let action = if matches!(case, Case::Benchmark(_)) {
+        "complete"
+    } else {
+        "delegate"
+    };
     let job = LeaseJob {
         id: job_id,
         intent: Some("feature".into()),
@@ -674,7 +726,7 @@ async fn exercise(case: Case) -> Result<()> {
         conversation_id: Some(Uuid::new_v4()),
         session_id: None,
         credential_id: Some(credential_id),
-        payload: json!({"prompt_text":format!("{PARENT}: delegate two independent local tasks and report their results."),"metadata":{"execution_mode":"apply","agentRoutingPreflight":{},"runtimeExpectations":{"workspaceFileChanges":false,"commandExecution":false,"genericMcpToolExecution":false}}}),
+        payload: json!({"prompt_text":format!("{PARENT}: {action} two independent local tasks and report their results."),"metadata":{"execution_mode":"apply","agentRoutingPreflight":{},"runtimeExpectations":{"workspaceFileChanges":false,"commandExecution":false,"genericMcpToolExecution":false}}}),
         proxy: Some(runtime_contracts::ProxyEnvelopePayload {
             url: format!("http://{ingress_address}"),
             token,
@@ -694,6 +746,7 @@ async fn exercise(case: Case) -> Result<()> {
     };
     let cancel = JobCancelSignal::new();
     let cancel_run = cancel.clone();
+    let started = Instant::now();
     let mut task = tokio::spawn(async move {
         JobProcessor::new(config)
             .run_apply_job(
@@ -707,6 +760,13 @@ async fn exercise(case: Case) -> Result<()> {
             .await
     });
     let result = async {
+        if let Case::Benchmark(sample) = case {
+            let output = tokio::time::timeout(Duration::from_secs(30), &mut task).await??;
+            let elapsed = started.elapsed();
+            output.map_err(|e| anyhow::anyhow!("benchmark job failed: {e:#}"))?;
+            verify_proxy(&state, &ingress, &ctl)?;
+            return sample.report(&state, elapsed);
+        }
         tokio::time::timeout(Duration::from_secs(35), async {
             loop {
                 let both_started = (0..2)
@@ -764,15 +824,7 @@ async fn exercise(case: Case) -> Result<()> {
                 "native child {n}'s shell descendant survived its parent job"
             );
         }
-        anyhow::ensure!(
-            ingress.bad_auth.load(Ordering::SeqCst) == 0,
-            "native child changed the scoped parent envelope"
-        );
-        let requests = ctl.requests.lock().unwrap();
-        anyhow::ensure!(
-            requests.iter().all(|p| p == "GET /healthz" || p.starts_with("GET /internal/credentials/")),
-            "native delegation attempted controller job operations: {requests:?}"
-        );
+        verify_proxy(&state, &ingress, &ctl)?;
         let calls = state.calls.lock().unwrap();
         anyhow::ensure!(
             !calls[1].is_empty() && !calls[2].is_empty(),
@@ -787,11 +839,6 @@ async fn exercise(case: Case) -> Result<()> {
                 "a native child's first request must carry its parent run's instructions once: {blocks:?}"
             );
         }
-        anyhow::ensure!(
-            ingress.calls.lock().unwrap().len() == calls.iter().map(Vec::len).sum::<usize>(),
-            "every native root/child provider request must traverse the scoped Instafy proxy"
-        );
-        anyhow::ensure!(state.errors.lock().unwrap().is_empty(), "provider rejected fixture requests");
         if case.completes() {
             anyhow::ensure!(
                 state.child_finals.iter().all(|done| done.load(Ordering::SeqCst)),
@@ -834,7 +881,9 @@ async fn exercise(case: Case) -> Result<()> {
     }
     // If a lifecycle regression leaves tools behind, release lets them exit
     // before the failing fixture process is reaped; their writes fail above.
-    sleep(Duration::from_millis(400)).await;
+    if !matches!(case, Case::Benchmark(_)) {
+        sleep(Duration::from_millis(400)).await;
+    }
     drop(proxy_guard);
     proxy_task.await??;
     ingress_task.abort();
