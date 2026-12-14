@@ -84,7 +84,8 @@ test("real jobs, placement and retries count, with elapsed time counted once and
   assert.equal(worker.peers, 0);
   parent.summary = "";
   assert.equal(score(attempt([parent, second])).passed, false);
-  const resumed = { ...job(), createdAt: at(20), leasedAt: at(21), completedAt: at(27), id: "continued", parentJobId: "sky" };
+  const resumed = { ...job(), createdAt: at(20), leasedAt: at(21), completedAt: at(27),
+    id: "continued", agentRole: "lead_continuation", parentJobId: "sky" };
   assert.equal(score(attempt([parent, second, resumed])).passed, true);
   second.status = "failed";
   assert.equal(score(attempt([parent, second, resumed])).passed, false);
@@ -114,4 +115,63 @@ test("incomplete call receipts don't turn partial usage into a total", () => {
   assert.equal(result.usage.reported.input, 45);
   primary.artifacts[1].calls.shift();
   assert.equal(score(attempt([primary])).usage.total, null);
+});
+
+test("only the user-visible reply counts, excluding trailing suggestion chips", () => {
+  const summary = "Out 10:10 | Class 12:10 | Back 14:10 | Total $58";
+  const chips = '\n```suggestions\n["Get tickets"]\n```';
+  const grade = text => score({ task: "planning", condition: "auto", saved: cases.planning.files,
+    jobs: [{ ...job(), summary: text }] });
+  assert.equal(grade(summary + chips).passed, true);
+  assert.equal(grade(summary + chips + "\nBut actually spend $80.").passed, false);
+  assert.equal(grade(chips).checks.answered, false);
+});
+
+test("only linked lead checkpoints supersede the opening reply, even when the handle changes", () => {
+  const lead = { ...job(), summary: "Planning." };
+  const worker = { ...job("sun"), agentRole: "worker", parentJobId: lead.id };
+  const report = { ...job("octo"), agentRole: "lead_continuation", parentJobId: lead.id,
+    createdAt: at(15), leasedAt: at(16), completedAt: at(20) };
+  const result = score(attempt([lead, worker, report]));
+  assert.ok(result.passed && result.peers === 0 && result.workers === 1);
+  assert.deepEqual(result.attempts.map(a => a.agent), [1, 2, 3]);
+  const peer = { ...job(), id: "another", parentJobId: lead.id, createdAt: at(21), leasedAt: at(22), completedAt: at(30) };
+  for (const other of [peer, { ...peer, parentJobId: "elsewhere", agentRole: "lead_continuation" }]) {
+    assert.equal(score(attempt([lead, worker, other])).correct, false);
+    assert.equal(score(attempt([lead, worker, report, { ...other, summary: "Wrong." }])).passed, true);
+  }
+  const pending = score(attempt([{ ...lead, summary: reply }, worker, { ...report, checkpointKind: "early_failure" }]));
+  assert.equal(pending.correct, false);
+  assert.equal(pending.completed, false);
+  const next = { ...peer, parentJobId: report.id, agentRole: "synthesis", summary: "Wrong." };
+  assert.equal(score(attempt([lead, worker, report, next])).correct, false);
+});
+
+test("a worker continuation and its retry count once, retaining costs, failures and elapsed time", () => {
+  const lead = job();
+  const failed = { ...job("sun"), agentRole: "worker", parentJobId: lead.id, planGroupId: "group", status: "failed" };
+  const continued = { ...failed, id: "second", planContinuation: { of: failed.id },
+    createdAt: at(15), leasedAt: at(16), completedAt: at(22) };
+  const retry = { ...continued, id: "third", status: "completed", planRateLimitRetry: { of: continued.id },
+    createdAt: at(23), leasedAt: at(25), completedAt: at(31) };
+  const report = { ...job("octo"), agentRole: "lead_continuation", parentJobId: lead.id,
+    createdAt: at(32), leasedAt: at(34), completedAt: at(42) };
+  const grade = last => score(attempt([lead, failed, continued, last, report]));
+  const recovered = grade(retry);
+  assert.ok(recovered.passed && recovered.completed && recovered.unresolvedFailures === 0);
+  assert.equal(recovered.workers, 1);
+  assert.equal(recovered.jobs, 5);
+  assert.equal(recovered.elapsedMs, 42000);
+  assert.equal(recovered.usage.total, 250);
+  assert.deepEqual(recovered.attempts.slice(1, 4), [
+    { agent: 2, role: "worker", status: "failed", superseded: true },
+    { agent: 2, role: "worker", status: "failed", superseded: true },
+    { agent: 2, role: "worker", status: "completed", superseded: false },
+  ]);
+  for (const change of [{ status: "failed" }, { outcome: "failed" }, { agentHandle: "someone-else" },
+    { planGroupId: "other" }, { parentJobId: "other" }, { planRateLimitRetry: { of: "missing" } }]) {
+    const unresolved = grade({ ...retry, ...change });
+    assert.equal(unresolved.unresolvedFailures, 1);
+    assert.equal(unresolved.passed, false);
+  }
 });

@@ -115,11 +115,13 @@ export function gradeCase(name, { reply, saved } = {}) {
     const report = text.toLowerCase().replace(/[*`]/g, "").replace(/[−–]/g, "-")
       .replace(/±(?=0\b)/g, "+").replace(/\s+/g, " ");
     checks.decision = /\bhold\b/.test(report) && !/\bgo\b/.test(report);
-    // Accept tables, bullets or prose. Repeating a correct number alongside
-    // a conflicting balance for the same gate does not satisfy that check.
+    // Balances are signed, except zero. An unsigned inventory in the
+    // explanation ("Seats: 115 minus 8 ...") is not another balance.
     for (const [gate, balance] of Object.entries(expected)) {
       const pattern = new RegExp(String.raw`\b${gate}\b *(?:[|:=] *)?\$?([+-]?) *\$?(\d+(?:\.\d+)?)\b(?![.,]\d)`, "g");
-      const values = Array.from(report.matchAll(pattern), m => Number(m[1] + m[2]));
+      const values = Array.from(report.matchAll(pattern))
+        .filter(m => m[1] || m[2] === "0")
+        .map(m => Number(m[1] + m[2]));
       checks[gate] = values.length > 0 && values.every(value => value === balance);
     }
     return checks;

@@ -46,7 +46,14 @@ ahead of time. Stop on an account error and record that attempt.
 
 Use the capture format below for `jobs`, plus `id`, `agentRole` and `parentJobId`
 from the job records. Include all related jobs through the final answer in
-creation order. Use `leadJobId` when more than one job has no parent. In `attempt.json` supply `task`, `condition`, `jobs` and a
+creation order. Use `leadJobId` when more than one job has no parent.
+For teams keep `planGroupId`, `planContinuation`, `planRateLimitRetry`,
+`planUserInputContinuation` and `checkpointKind` when present. The grader
+checks the final linked lead response, even if a different handle takes over.
+It retains failed attempts, including their time and usage, while counting
+a resumed worker assignment only once.
+
+In `attempt.json` supply `task`, `condition`, `jobs` and a
 complete `saved` map of final file contents, including unexpected files.
 Check file modes, the starting tree and account separately. For each job,
 set `nativeHelpers` from observed child-thread or tool records. Use an empty

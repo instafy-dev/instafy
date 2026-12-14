@@ -114,6 +114,9 @@ test("the launch decision credits signed gate balances independently of order an
   assert.equal(grade(replies.launch.replace("HOLD", "GO")).decision, false);
   assert.equal(grade(replies.launch.replace("HOLD", "GO or HOLD")).decision, false);
   assert.equal(grade(replies.launch + " Funds +50").funds, false);
+  assert.ok(passed(grade(replies.launch + "\nSeats: 115 minus 8. Meals: 113 kitchen dinners plus 16.")));
+  assert.equal(grade(replies.launch.replace("Meals +3", "Meals 3")).meals, false);
+  assert.equal(grade(replies.launch + "\nSeats: +8").seats, false);
   assert.equal(grade(replies.launch.replace("-50", "-50.50")).funds, false);
   assert.equal(grade(replies.launch.replace("Bus -2, ", "")).bus, false);
 });

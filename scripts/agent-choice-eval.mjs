@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { cases, gradeCase } from "./agent-choice-cases.mjs";
 import { jobUsage } from "./agent-team-eval.mjs";
-import { artifactsOf, preflightOf } from "./octo-turn-grade.mjs";
+import { artifactsOf, preflightOf, stripSuggestionsBlock } from "./octo-turn-grade.mjs";
 
 const conditions = {
   auto: "",
@@ -53,18 +53,59 @@ function checkIds(records) {
   }
 }
 
+const checkpoint = job => job.agentRole === "lead_continuation" || job.agentRole === "synthesis";
+
+function trialJobs(ordered, lead) {
+  // A lead checkpoint may use a different handle. Follow its plan parent,
+  // never a peer with a matching handle or an unrelated plan's checkpoint.
+  const leads = new Set([lead.id]);
+  let final = lead;
+  const seen = new Map();
+  const replaced = new Set();
+  for (const job of ordered) {
+    if (checkpoint(job) && leads.has(job.parentJobId)) {
+      leads.add(job.id);
+      if (job.checkpointKind !== "early_failure") final = job;
+    }
+    // A rate-limit retry of a continuation carries BOTH links. Only the
+    // immediate predecessor in this worker's assignment is superseded.
+    const prior = seen.get(job.planRateLimitRetry?.of ?? job.planContinuation?.of ?? job.planUserInputContinuation?.of);
+    if (job.agentRole === "worker" && prior?.agentRole === "worker" &&
+        job.agentHandle && job.agentHandle === prior.agentHandle &&
+        job.parentJobId && job.parentJobId === prior.parentJobId && job.planGroupId === prior.planGroupId) {
+      replaced.add(prior.id);
+    }
+    seen.set(job.id, job);
+  }
+  // Keep attempts in time and usage, but count each assignment once. Labels
+  // are per-trial aliases so the report exposes no account or handle names.
+  const agents = new Map();
+  const attempts = ordered.map(job => {
+    if (job.agentHandle && !agents.has(job.agentHandle)) agents.set(job.agentHandle, agents.size + 1);
+    return {
+      agent: agents.get(job.agentHandle) ?? null,
+      role: job === lead ? "lead" : leads.has(job.id) ? "lead_continuation" : job.agentRole === "worker" ? "worker" : "peer",
+      status: job.status === "failed" || job.outcome === "failed" ? "failed"
+        : job.status === "completed" ? "completed" : "incomplete",
+      superseded: replaced.has(job.id),
+    };
+  });
+  // The job that launched the next group is still a plan, even when its
+  // summary looks like an answer. Wait for the linked final checkpoint.
+  if (ordered.some(j => j.agentRole === "worker" && j.parentJobId === final.id)) final = null;
+  return { final, attempts };
+}
+
 export function score({ task, condition, jobs, saved, leadJobId }) {
   plan(task, condition);
   if (!Array.isArray(jobs) || !jobs.length) throw new Error("Provide every job in one attempt.");
   const ordered = [...jobs].sort((a, b) => timestamp(a.createdAt) - timestamp(b.createdAt));
   checkIds(ordered);
-  const roots = ordered.filter(j => !j.parentJobId && j.agentRole !== "worker");
+  const roots = ordered.filter(j => !j.parentJobId && j.agentRole !== "worker" && !checkpoint(j));
   const lead = leadJobId ? roots.find(j => j.id === leadJobId) : roots.length === 1 ? roots[0] : null;
   if (!lead || !lead.agentHandle) throw new Error("Identify the lead job and its handle.");
 
-  // A peer can finish last without its response ever reaching the lead.
-  const final = ordered.findLast(j => j.agentRole !== "worker" && j.agentHandle === lead.agentHandle
-    && (j.planContinuation || j.parentJobId || j.id === lead.id));
+  const { final, attempts } = trialJobs(ordered, lead);
   const helpers = ordered.flatMap(j => Array.isArray(j.nativeHelpers) ? j.nativeHelpers : []);
   checkIds(helpers);
   const observed = ordered.every(j => Array.isArray(j.nativeHelpers));
@@ -74,14 +115,15 @@ export function score({ task, condition, jobs, saved, leadJobId }) {
     && timestamp(j.leasedAt) <= timestamp(j.completedAt)) ? ended - started : null;
   const routes = ["direct", "multi_agent_candidate", "write_coordination_required", "cross_chat_lookup", "browser", "browser_then_build"];
   const route = preflightOf(lead)?.route;
-  const workers = ordered.filter(j => j.agentRole === "worker").length;
-  const peers = ordered.filter(j => j !== lead && j.agentRole !== "worker"
-    && (j.agentHandle !== lead.agentHandle || (!j.planContinuation && !j.parentJobId))).length;
+  const workers = attempts.filter(a => a.role === "worker" && !a.superseded).length;
+  const peers = attempts.filter(a => a.role === "peer").length;
   const assisted = !!(helpers.length || workers || peers);
   const mode = assisted ? "assisted" : observed ? "solo" : "unknown";
-  const checks = gradeCase(task, { reply: final?.summary, saved });
+  const reply = typeof final?.summary === "string" ? stripSuggestionsBlock(final.summary) : "";
+  const checks = gradeCase(task, { reply, saved });
   const correct = Object.values(checks).every(Boolean);
-  const completed = ordered.every(j => j.status === "completed");
+  const unresolvedFailures = attempts.filter(a => a.status === "failed" && !a.superseded).length;
+  const completed = !!final && !unresolvedFailures && attempts.every(a => a.status !== "incomplete");
   const followed = condition === "auto" || (condition === "solo" ? mode === "solo"
     : observed && helpers.length === 1 && !workers && !peers);
   const runtimes = ordered.map(j => j.runtimeId);
@@ -89,7 +131,7 @@ export function score({ task, condition, jobs, saved, leadJobId }) {
     task, condition, mode, route: routes.includes(route) ? route : null,
     checks, correct, completed, followed, elapsedMs,
     passed: completed && correct && followed && mode !== "unknown" && elapsedMs !== null,
-    jobs: ordered.length, workers, peers, nativeHelpers: observed ? helpers.length : null,
+    jobs: ordered.length, attempts, unresolvedFailures, workers, peers, nativeHelpers: observed ? helpers.length : null,
     runtimeCount: runtimes.every(Boolean) ? new Set(runtimes).size : null,
     leaseRetries: ordered.every(j => count(j.leaseAttempts)) ?
       ordered.reduce((sum, j) => sum + Math.max(0, j.leaseAttempts - 1), 0) : null,
