@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Clock } from "iconoir-react";
 import { Button, IconButton } from "../../../components/Button";
 import { InlineNotice } from "../../../components/InlineNotice";
@@ -143,11 +143,20 @@ function highlightedText(text: string, other: string | undefined, source: boolea
     : "bg-emerald-100 text-inherit dark:bg-emerald-500/20"}>{text.slice(start, end)}</mark>{text.slice(end)}</>;
 }
 
+// A viewer can host different History actions. A comparison belongs to the
+// viewer that opened it, even when the dialog is rendered through a portal.
+export const FileHistoryOpenContext = createContext<((open: boolean) => void) | undefined>(undefined);
+
 function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
   const { projectId, originId, file, readOnly, saving, close } = props;
   // The keyed toolbar unmounts the entire comparison on a file or space switch.
   const [snapshot] = useState(file);
   const onViewing = props.kind === "model" ? props.onViewing : undefined;
+  const reportHistory = useContext(FileHistoryOpenContext);
+  useLayoutEffect(() => {
+    reportHistory?.(true);
+    return () => reportHistory?.(false);
+  }, [reportHistory]);
   const mounted = useRef(true);
   useLayoutEffect(() => {
     mounted.current = true;

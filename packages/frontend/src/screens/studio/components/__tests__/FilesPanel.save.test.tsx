@@ -56,11 +56,15 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../../../workspace/WorkspaceAvailabilityProvider", () => ({ useWorkspaceAvailability: () => mocks.availability }));
 
 vi.mock("../../../../ar/ARWorkspace", () => ({
-  default: ({ source, saveCopy, onTransform, onUseSavedCopy, onEditorState }: ARWorkspaceProps) => (
+  default: ({ source, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange }: ARWorkspaceProps) => (
     <div data-testid="model-viewer">
       {source?.format ?? "import"} {saveCopy ? "writable" : "read-only"}
       {onTransform && <button data-testid="transform" onClick={() => onTransform({ scalePercent: 120, yaw: 30, blobOid: BLOB_A })} />}
       {onUseSavedCopy && <button data-testid="use-copy" onClick={() => onUseSavedCopy("saved.glb")} />}
+      {onViewProtectionChange && <>
+        <button data-testid="adjust" onClick={() => onViewProtectionChange(true)} />
+        <button data-testid="reset" onClick={() => onViewProtectionChange(false)} />
+      </>}
       {onEditorState && <>
         <button data-testid="model-dirty" onClick={() => onEditorState({ blobOid: BLOB_A, dirty: true, busy: false })} />
         <button data-testid="model-clean" onClick={() => onEditorState({ blobOid: BLOB_A, dirty: false, busy: false })} />
@@ -105,7 +109,8 @@ vi.mock("../../../../sdk/instafy", () => ({
         list: mocks.list, listAt: mocks.listAt, read: mocks.read, readAt: mocks.readAt, write: mocks.write,
         delete: vi.fn(), getRawUrl: mocks.getRawUrl,
       },
-      git: { fetchStatus: mocks.fetchStatus, syncToRemote: mocks.syncToRemote },
+      git: { fetchStatus: mocks.fetchStatus, syncToRemote: mocks.syncToRemote,
+        fetchHistory: async () => ({ supported: true, entries: [], hasMore: false }) },
       save: { changes: mocks.saveChanges },
       versioning: { noteSignal: mocks.noteSignal },
     },
@@ -282,6 +287,46 @@ describe("FilesPanel one Save", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
+  it("protects only this chat's draft or open comparison during a device handoff", async () => {
+    const report = vi.fn();
+    const request = { path: "README.md", projectId: "space-a", markdownView: "edit" as const };
+    const files = [buffer({ modified: "saved" }), buffer({ id: "other.md", path: "other.md", modified: "other draft" })];
+    mocks.readAt.mockResolvedValue({
+      ok: true, file: { path: "README.md", isText: true, contentText: "saved", rev: REV_1,
+        blobOid: BLOB_A, originId: "origin-1" },
+    });
+    await act(async () => root.render(
+      <TestCodeProvider initial={{ files, activeFileId: "other.md" }}>
+        <FilesPanel previewOwnerId="chat" embeddedOpenRequest={request} onViewProtectionChange={report} />
+      </TestCodeProvider>,
+    ));
+    await settle();
+    expect(report.mock.calls).toEqual([[false]]);
+    await act(async () => query("file-version-history")!.click());
+    expect(report).toHaveBeenLastCalledWith(true);
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Close dialog"]')!.click());
+    expect(report).toHaveBeenLastCalledWith(false);
+    await edit("private draft");
+    expect(report).toHaveBeenLastCalledWith(true);
+    await edit("saved");
+    expect(report).toHaveBeenLastCalledWith(false);
+    await edit("another draft");
+    await act(async () => root.render(null));
+    expect(report.mock.calls).toEqual([[false], [true], [false], [true], [false], [true], [false]]);
+  });
+
+  it("protects a never-saved empty buffer even before its viewer finishes opening", async () => {
+    const report = vi.fn();
+    const file = buffer({ generated: "", modified: "", isNew: true, baseRev: null, blobOid: null });
+    await act(async () => root.render(
+      <TestCodeProvider initial={{ files: [file], activeFileId: null }}>
+        <FilesPanel previewOwnerId="chat" embeddedOpenRequest={{ path: file.path, projectId: "space-a" }}
+          onViewProtectionChange={report} />
+      </TestCodeProvider>,
+    ));
+    expect(report.mock.calls).toEqual([[true]]);
+  });
+
   it("reports selected saved lines and drops the range on edits or leaving the viewer", async () => {
     const report = vi.fn();
     const request = { path: "README.md", projectId: "space-a", markdownView: "edit" as const };
@@ -315,6 +360,7 @@ describe("FilesPanel one Save", () => {
 
   it("shares only model transforms and opens the saved copy in the same conversation on request", async () => {
     const report = vi.fn();
+    const protect = vi.fn();
     const open = vi.fn();
     const request = { path: "table.glb", projectId: "space-a" };
     mocks.getRawUrl.mockResolvedValue("https://origin.test/raw/table.glb?private");
@@ -325,11 +371,17 @@ describe("FilesPanel one Save", () => {
     await act(async () => root.render(
       <TestCodeProvider initial={{ files: [], activeFileId: null }}>
         <ConversationFileContext.Provider value={open}>
-          <FilesPanel previewOwnerId={null} embeddedOpenRequest={request} onArtifactDetails={report} />
+          <FilesPanel previewOwnerId={null} embeddedOpenRequest={request} onArtifactDetails={report}
+            onViewProtectionChange={protect} />
         </ConversationFileContext.Provider>
       </TestCodeProvider>,
     ));
     await settle();
+    expect(protect.mock.calls).toEqual([[false]]);
+    await act(async () => query("adjust")!.click());
+    expect(protect).toHaveBeenLastCalledWith(true);
+    await act(async () => query("reset")!.click());
+    expect(protect).toHaveBeenLastCalledWith(false);
     await act(async () => query("transform")!.click());
     expect(report).toHaveBeenLastCalledWith({ path: request.path, blobOid: BLOB_A, scalePercent: 120, yaw: 30 });
     expect(JSON.stringify(report.mock.calls)).not.toContain("private");
@@ -338,6 +390,7 @@ describe("FilesPanel one Save", () => {
     expect(open).toHaveBeenCalledExactlyOnceWith({ path: "saved.glb", projectId: "space-a", returnTarget: "assistant" }, "chat");
     await act(async () => root.render(null));
     expect(report).toHaveBeenLastCalledWith(null);
+    expect(protect).toHaveBeenLastCalledWith(false);
   });
 
   it("opens a GLB on the space origin and keeps read-only spaces read-only", async () => {

@@ -292,7 +292,8 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   const conversationWorkspaceScope = conversationTabsReady
     ? conversationSurfaceScope(conversationWorkspaceUserId, workspaceProjectId, activeConversationId) : null;
   const conversationSurfaces = useConversationSurfacesOwner(conversationTabsReady && conversationWorkspaceUserId && workspaceProjectId
-    ? { userId: conversationWorkspaceUserId, projectId: workspaceProjectId, conversations }
+    ? { userId: conversationWorkspaceUserId, projectId: workspaceProjectId, conversations,
+      historyResolved: remoteConversationHistoryResolved }
     : null);
   const conversationBrowser = useMemo(() => (conversationWorkspaceScope && browsers[conversationWorkspaceScope]) || NO_CONVERSATION_BROWSER, [conversationWorkspaceScope, browsers]);
   const savedConversationIds = workspaceProjectId

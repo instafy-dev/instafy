@@ -72,7 +72,7 @@ import {
 import { resolveViewerStateWithoutActiveFile } from "./filesPanelViewerSync";
 import { describeFileViewerFacts } from "./filesViewerFooter";
 import { FileDetailsFooter } from "./FileDetailsFooter";
-import { FileHistory } from "./FileHistory";
+import { FileHistory, FileHistoryOpenContext } from "./FileHistory";
 import { FilesExplorerTree } from "./FilesExplorerTree";
 import {
   type DirectoryEntries,
@@ -112,6 +112,8 @@ export interface FileArtifactDetails {
 type SelectionEditor = Pick<Parameters<OnMount>[0], "getSelection" | "onDidChangeCursorSelection" | "onDidDispose">;
 
 interface FilesPanelProps {
+  /** Local guard against replacing a viewer during cross-device resume. */
+  onViewProtectionChange?: (protectedView: boolean) => void;
   onArtifactDetails?: (details: FileArtifactDetails | null) => void;
   /** A conversation owns selection; suppress global file-tab navigation. */
   embeddedOpenRequest?: OpenWorkspaceFileEventDetail | null;
@@ -466,6 +468,7 @@ function isInstafyManagedPath(path: string): boolean {
 }
 
 export function FilesPanel({
+  onViewProtectionChange,
   embeddedOpenRequest,
   onArtifactDetails,
   initialRootPath,
@@ -1802,6 +1805,21 @@ export function FilesPanel({
     activePath && modelFormat(activePath) === "glb" && (embeddedOpenRequest === undefined || modelPath === activePath)
     ? activePath : null;
   const [modelEditor, setModelEditor] = useState<ModelEditorState | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [modelProtected, setModelProtected] = useState(false);
+  const reportHistory = onViewProtectionChange ? setHistoryOpen : undefined;
+  const reportModelProtection = onViewProtectionChange ? setModelProtected : undefined;
+  // The text store is shared across panels. Protect this conversation's
+  // requested buffer during the open as well as after it has loaded.
+  const requestedBuffer = embeddedOpenRequest === undefined ? activeFile :
+    onViewProtectionChange && embeddedOpenRequest && embeddedOpenRequest.projectId === activeProjectId
+      ? workspace.files.find(file => file.path === embeddedOpenRequest.path) : null;
+  const protectedView = Boolean(historyOpen || modelProtected || versionedSaving || saveMode ||
+    (requestedBuffer && isFileBufferDirty(requestedBuffer)));
+  useLayoutEffect(() => () => onViewProtectionChange?.(false), [onViewProtectionChange]);
+  useLayoutEffect(() => {
+    onViewProtectionChange?.(protectedView);
+  }, [onViewProtectionChange, protectedView]);
   const comparingModel = useRef(false);
   const onViewingModelHistory = useCallback((open: boolean) => { comparingModel.current = open; }, []);
   useLayoutEffect(() => {
@@ -2560,6 +2578,7 @@ export function FilesPanel({
           return (
             <Suspense fallback={<LoadingStatus>Loading 3D tools…</LoadingStatus>}>
               <ARWorkspace key={JSON.stringify([arScope, path, viewerState.entry?.modified, viewerState.entry?.blobOid])}
+                onViewProtectionChange={reportModelProtection}
                 onEditorState={historyModelPath ? setModelEditor : undefined}
                 onTransform={modelPath && onArtifactDetails ? reportTransform : undefined}
                 onUseSavedCopy={modelPath && openConversationFile && onArtifactDetails ? handleUseSavedCopy : undefined}
@@ -2634,13 +2653,13 @@ export function FilesPanel({
         );
     }
   }, [arSave, arScope, focusDirectory, handleSelectEntry, historyModelPath, modelPath, normalizedRootPath, onArtifactDetails,
-    openConversationFile, renderTextViewer, reportTransform, handleUseSavedCopy, viewerState]);
+    openConversationFile, renderTextViewer, reportModelProtection, reportTransform, handleUseSavedCopy, viewerState]);
 
   const viewerModifiedAt = viewerState.entry?.modified ?? activeFile?.modifiedAt ?? null;
   const viewerPanel = useMemo(
     () => (
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
-        {viewerHeader}
+        <FileHistoryOpenContext.Provider value={reportHistory}>{viewerHeader}</FileHistoryOpenContext.Provider>
         <div className={`flex-1 min-h-0 overflow-hidden bg-white ${DARK_PANEL_BG_CLASS}`}>{viewerBody}</div>
         {viewerState.entry && viewerState.entry.kind === "file" ? (
           <FileDetailsFooter
@@ -2658,7 +2677,7 @@ export function FilesPanel({
         ) : null}
       </div>
     ),
-    [activeFile, viewerBody, viewerHeader, viewerModifiedAt, viewerState.entry, viewerState.mode, projectWriteDisabled, versionedSaving, saveMode, versioned, activeFileHasVersionChanges]
+    [activeFile, viewerBody, viewerHeader, viewerModifiedAt, viewerState.entry, viewerState.mode, projectWriteDisabled, reportHistory, versionedSaving, saveMode, versioned, activeFileHasVersionChanges]
   );
 
   useEffect(() => {
