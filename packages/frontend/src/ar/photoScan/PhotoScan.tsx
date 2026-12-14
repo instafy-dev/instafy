@@ -29,10 +29,11 @@ function millimetres(value: string) {
   return /^\d+(?:[.,]\d+)?$/.test(value.trim()) ? Number(value.replace(",", ".")) : NaN;
 }
 
-export function PhotoScan({ onOpen, onCancel, onHasViews }: {
+export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan }: {
   onOpen: (bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal) => Promise<void>;
   onCancel: () => void;
   onHasViews: (hasViews: boolean) => void;
+  onDepthScan?: (signal: AbortSignal) => Promise<void>;
 }) {
   const [photos, setPhotos] = useState<ScanPhoto[]>([]);
   const [active, setActive] = useState(0);
@@ -117,8 +118,17 @@ export function PhotoScan({ onOpen, onCancel, onHasViews }: {
   }
 
   return <div className="flex flex-col gap-3" data-testid="photo-scan">
+    {onDepthScan && !photos.length && <div className="flex flex-col items-start gap-2 rounded-xl bg-slate-100 p-3 dark:bg-white/5">
+      <h3 className="font-semibold">Guided object capture</h3>
+      <p>Keep the object still and walk around it. The camera and depth sensor build an editable shape on this device.
+        Only the model is shared when you save.</p>
+      <Button size="sm" isDisabled={busy} onPress={() => void run(async signal => {
+        setProgress("Scanning on this device…");
+        await onDepthScan(signal);
+      })}>Scan with depth</Button>
+    </div>}
     <div className="flex items-center justify-between gap-2">
-      <h3 className="font-semibold">{complete ? "Check the outlines" : "Capture every side"}</h3>
+      <h3 className="font-semibold">{complete ? "Check the outlines" : onDepthScan ? "Use eight photos" : "Capture every side"}</h3>
       <span className="text-xs tabular-nums" role="status">{photos.length} of {VIEW_COUNT} views</span>
     </div>
     {complete ? <p>Check that all eight outlines match the object in order. Select a view to move or replace it.</p> :

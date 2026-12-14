@@ -12,7 +12,7 @@ vi.mock("@capacitor/core", () => ({
   },
   registerPlugin: () => mocks,
 }));
-import { capabilities, NO_AR, previewModel, scan, measure } from "../nativeAR";
+import { capabilities, NO_AR, previewModel, scan, measure, objectScanError } from "../nativeAR";
 
 import { previewWorkspaceModel } from "../modelPreview";
 import { triangle } from "./triangle";
@@ -47,6 +47,31 @@ describe("native AR bridge", () => {
     mocks.platform.mockReturnValue("android");
     await expect(previewModel(room!)).rejects.toThrow();
     expect(mocks.preview).toHaveBeenCalledTimes(1);
+  });
+
+  it("requests GLB only for an explicitly editable object and accepts the original fallback", async () => {
+    const bytes = triangle({ nodes: [{ mesh: 0, extras: { objectCapture: true } }] });
+    const editable = { format: "glb", dataBase64: btoa(String.fromCharCode(...bytes)) };
+    mocks.scanObject.mockResolvedValue(editable);
+    expect(await scan("editableObject")).toEqual({ format: "glb", bytes });
+    expect(mocks.scanObject).toHaveBeenCalledExactlyOnceWith({ format: "glb" });
+    await expect(scan("scanObject")).rejects.toThrow();
+    expect(mocks.scanObject).toHaveBeenLastCalledWith();
+    mocks.scanRoom.mockResolvedValue(editable);
+    await expect(scan("scanRoom")).rejects.toThrow();
+    mocks.scanObject.mockResolvedValueOnce({ format: "usdz", dataBase64: "UEsDBA==" })
+      .mockResolvedValueOnce({ cancelled: true })
+      .mockResolvedValueOnce({ ...editable, dataBase64: "" });
+    expect((await scan("editableObject"))?.format).toBe("usdz");
+    expect(await scan("editableObject")).toBeNull();
+    await expect(scan("editableObject")).rejects.toThrow();
+  });
+
+  it("describes known capture failures without displaying file URLs or raw platform errors", () => {
+    expect(objectScanError({ code: "CAMERA_DENIED" })).toContain("Settings");
+    expect(objectScanError({ code: "MODEL_TOO_LARGE" })).toContain("12 MiB");
+    expect(objectScanError({ code: "INCOMPLETE_OBJECT" })).toContain("every side");
+    expect(objectScanError(new Error("file:///private/model.usdz"))).not.toContain("private");
   });
 
   it("reports cancellation without creating an artifact and validates measurement units", async () => {

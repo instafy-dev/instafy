@@ -11,7 +11,7 @@ import type { ModelPart, PartPick } from "./modelParts";
 import { disposeModel, mountView, type ModelCameraView, type ModelScene } from "./modelScene";
 import { useModelRefresh, type ModelRefresh } from "./useModelRefresh";
 import { modelCopy, prepare, previewAsset, type Asset } from "./modelPreview";
-import { capabilities, measure, NO_AR, previewFormat, scan } from "./nativeAR";
+import { capabilities, measure, NO_AR, objectScanError, previewFormat, scan } from "./nativeAR";
 import { PhotoScan } from "./photoScan/PhotoScan";
 
 export type ModelEditorState = { blobOid: string; byteLength?: number; dirty: boolean; busy: boolean };
@@ -37,7 +37,38 @@ export interface ARWorkspaceProps {
   saveCopy?: (format: ModelFormat | "json", bytes: Uint8Array) => Promise<string | { localPath: string }>;
 }
 
-function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateStatus }: {
+function ScanScale({ heightMm, percent, busy, onScale }: {
+  heightMm: number;
+  percent: number;
+  busy: boolean;
+  onScale: (percent: number) => void;
+}) {
+  const [height, setHeight] = useState("");
+  const mm = /^\d+(?:[.,]\d+)?$/.test(height.trim()) ? Number(height.replace(",", ".")) : NaN;
+  const scale = mm * 100 / heightMm;
+  const valid = scale >= 10 && scale <= 300;
+  const display = (value: number) => Math.round(heightMm * value / 10) / 10;
+  const matched = Math.abs(scale - percent) < 0.000001;
+  return <details className="rounded-xl bg-slate-100 p-3 dark:bg-white/5">
+    <summary className="cursor-pointer">Check scale · estimated height {display(percent)} mm</summary>
+    <p className="my-2 text-xs">Measure the real object from base to top. Applying its height scales the width
+      and depth in proportion. Check another dimension before relying on the fit.</p>
+    <div className="flex flex-wrap items-end gap-2">
+      <label className="min-w-32 flex-1">Measured height (mm)
+        <Input size="sm" inputMode="decimal" value={height} disabled={busy}
+          aria-invalid={Boolean(height) && !valid} onChange={event => setHeight(event.target.value)} />
+      </label>
+      <Button size="sm" variant="outline" isDisabled={busy || !valid || matched}
+        onPress={() => onScale(scale)}>Apply scale</Button>
+    </div>
+    {height && (valid ? <p className="mt-2 text-xs" role="status">
+      {matched ? "Applied height" : "Proposed height"} {display(scale)} mm at {Math.round(scale * 100) / 100}%.
+    </p> : <p className="mt-2 text-xs" role="alert">Enter a height between {display(10)} and {display(300)} mm.
+      Check the units or try another scan.</p>)}
+  </details>;
+}
+
+function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateStatus, calibrate }: {
   scene: ModelScene;
   edit: Edit;
   onEdit: (value: Edit) => void;
@@ -45,6 +76,7 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateSt
   selectedPart?: ModelPart | null;
   onPick?: (part: PartPick) => void;
   updateStatus: ReactNode;
+  calibrate: boolean;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const view = useRef<ReturnType<typeof mountView> | null>(null);
@@ -78,8 +110,8 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateSt
   }, [partIndex, scene, pickable]);
   const { percent, yaw } = edit;
   useEffect(() => {
-    if (view.current) setDimensions(view.current.update({ percent, yaw, note: "" }));
-  }, [percent, yaw, scene]);
+    if (view.current) setDimensions(view.current.update({ percent, yaw, note: "" }, calibrate));
+  }, [percent, yaw, scene, calibrate]);
 
   return <>
     <div className="relative overflow-hidden rounded-xl bg-slate-100">
@@ -116,10 +148,14 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateSt
         <input className="min-w-0 flex-1 accent-primary-600" type="range" min={scale ? 10 : -180}
           max={scale ? 300 : 180} value={edit[key]} disabled={busy} aria-label={scale ? "Scale" : "Rotation"}
           onChange={event => onEdit({ ...edit, [key]: event.target.valueAsNumber })} />
-        <span className="w-12 text-right">{edit[key]}{scale ? "%" : "°"}</span>
+        <span className="min-w-12 text-right">{Math.round(edit[key] * 100) / 100}{scale ? "%" : "°"}</span>
       </label>;
     })}
     {scene.fromPhotos && <p className="text-xs">Estimated from eight outlines. Check hidden surfaces and scale before use.</p>}
+    {scene.fromObjectCapture && !calibrate &&
+      <p className="text-xs">Object Capture estimate. Check the dimensions against the real object.</p>}
+    {calibrate && scene.heightMm > 0 && <ScanScale key={scene.model.uuid}
+      heightMm={scene.heightMm} percent={edit.percent} busy={busy} onScale={percent => onEdit({ ...edit, percent })} />}
     {scene.notes.length > 0 && <div className="rounded-xl bg-slate-100 p-3 dark:bg-white/5">
       <p className="mb-1 text-xs font-medium">Saved notes · Dimensions in notes may be outdated</p>
       {scene.notes.map((note, i) => <p key={i} className="break-words">{note}</p>)}
@@ -262,6 +298,8 @@ export default function ARWorkspace({
 
   const saveError = "Could not save this copy. Check space access and available storage.";
   const canPreview = asset && status.preview && (asset.scene || asset.file.format === previewFormat());
+  const depthAvailable = status.scanObject && status.editableObject;
+  const originalOnly = photos && asset?.file.format === "usdz";
   const updateStatus = update.waiting && !comparing && !busy && (
     dirty ? <p role="status" className="min-w-[12rem] flex-1 rounded-lg bg-amber-500/10 px-2 py-1">
       {refresh?.blobOid ? <>
@@ -276,6 +314,17 @@ export default function ARWorkspace({
   return <div className="h-full overflow-y-auto overscroll-contain text-sm text-slate-700 dark:text-slate-200">
     <div className="mx-auto flex max-w-3xl flex-col gap-3 p-4">
       {!source && !asset && photos && <PhotoScan onHasViews={setHasViews}
+        onDepthScan={depthAvailable ? async signal => {
+          setHasViews(true);
+          try {
+            const file = await scan("editableObject");
+            if (file && !signal.aborted) await open(file, signal);
+          } catch (error) {
+            throw new Error(objectScanError(error));
+          } finally {
+            if (!signal.aborted) setHasViews(false);
+          }
+        } : undefined}
         onOpen={async (bytes, signal) => {
           await open({ format: "glb", bytes }, signal);
           if (!signal.aborted) setHasViews(false);
@@ -317,7 +366,7 @@ export default function ARWorkspace({
                 setNativeScan(true);
               }
             }, "Scan failed. Check camera access and try a smaller scan (up to 12 MiB).")}>
-              {method === "scanObject" ? "Scan object" : "Scan room"}
+              {method === "scanObject" ? (depthAvailable ? "Scan as USDZ" : "Scan object") : "Scan room"}
             </Button>
           ))}
           {status.measure && <Button size="sm" variant="outline" isDisabled={busy} onPress={() => void run(async () => {
@@ -329,6 +378,7 @@ export default function ARWorkspace({
             }
           }, "Measurement failed. Check camera access and tracking.")}>Measure</Button>}
         </div>
+        {depthAvailable && <p className="text-xs">For an editable model, choose Scan from photos → Scan with depth.</p>}
         {distance !== undefined && <div className="flex flex-wrap items-center gap-2">
           <span>Approx. {(distance * 1000).toFixed(1)} mm</span>
           {saveCopy && <Button size="sm" variant="outline" isDisabled={busy || !!saved} onPress={() => void run(() =>
@@ -339,8 +389,11 @@ export default function ARWorkspace({
       </>}
       {!asset && updateStatus}
       {asset && <>
+        {originalOnly && <p role="alert">Couldn’t create an editable shape. You can preview or save the original
+          USDZ, which may include photo textures. Try eight photos for an editable model.</p>}
         {asset.scene ? <ModelEditor scene={asset.scene} edit={edit} onEdit={next => { setSaved(""); setEdit(next); }}
           busy={busy} updateStatus={updateStatus} selectedPart={visiblePart}
+          calibrate={photos && !source && asset.scene.fromObjectCapture}
           onPick={canPick ? part => onPickPart(part, loadedOid) : undefined} /> :
           <p>USDZ model · {(asset.file.bytes.length / 1048576).toFixed(2)} MiB. Preview it in the iOS app.</p>}
         <div className="flex flex-wrap gap-2">
@@ -348,7 +401,7 @@ export default function ARWorkspace({
             if (lifetime.current) await previewAsset(asset, edit, lifetime.current.signal);
           }, "Could not open AR. Check camera access and use a simpler model up to 12 MiB.")}>View in AR</Button>}
           {saveCopy && <Button size="sm" variant={canPreview ? "outline" : "primary"} isDisabled={busy || typeof saved !== "string"}
-            onPress={() => void run(() => save(modelCopy(asset, edit)), saveError)}>Save copy</Button>}
+            onPress={() => void run(() => save(modelCopy(asset, edit)), saveError)}>{originalOnly ? "Save USDZ copy" : "Save copy"}</Button>}
           <Button size="sm" variant="outline" isDisabled={busy} onPress={() => void run(async () => {
             download(modelCopy(asset, edit));
           }, "Could not export this model.")}>Download {asset.file.format.toUpperCase()}</Button>
@@ -368,7 +421,7 @@ export default function ARWorkspace({
       {typeof saved !== "string" && <p className="break-all" role="alert">
         Saved {saved.localPath} on the desktop. Sync failed. Check Files before making another copy.
       </p>}
-      {savedPath && onUseSavedCopy && modelFormat(savedPath) &&
+      {savedPath && onUseSavedCopy && !originalOnly && modelFormat(savedPath) &&
         <Button size="sm" variant="primary" isDisabled={busy} onPress={() => onUseSavedCopy(savedPath)}>
           Use saved copy in chat
         </Button>}
