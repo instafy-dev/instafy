@@ -1,0 +1,133 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import ARWorkspace, { type ModelRefresh } from "../ARWorkspace";
+import { mountView } from "../modelScene";
+import { readModel } from "../modelFile";
+import { triangle } from "./triangle";
+
+const camera = { target: [0.2, 0, 0], offset: [1, 0, 2] };
+vi.mock("../modelScene", async original => ({
+  ...await original<typeof import("../modelScene")>(),
+  mountView: vi.fn(() => ({
+    update: () => "1 × 1 × 1", dispose: vi.fn(), reset: vi.fn(), captureCamera: () => camera,
+  })),
+}));
+vi.mock("../modelFile", async original => ({
+  ...await original<typeof import("../modelFile")>(), readModel: vi.fn(),
+}));
+const first = triangle();
+const second = triangle({ nodes: [{ mesh: 0, extras: { note: "Taller" } }] });
+const third = triangle({ nodes: [{ mesh: 0, extras: { note: "Wider" } }] });
+vi.mock("../../utils/gitBlobOid", () => ({
+  gitBlobOid: vi.fn(async (bytes: Uint8Array) => bytes === first ? "a" : bytes === second ? "b" : "c"),
+}));
+
+let host: HTMLDivElement;
+let root: Root;
+const onEditorState = vi.fn();
+const onTransform = vi.fn();
+const refresh = (id: string, signal = new AbortController().signal): ModelRefresh => ({
+  signal, blobOid: id, getUrl: vi.fn(async () => id),
+});
+async function render(update?: ModelRefresh, comparing = false) {
+  await act(async () => root.render(<ARWorkspace source={{ format: "glb", url: "a" }} refresh={update}
+    comparing={comparing} onEditorState={onEditorState} onTransform={onTransform} />));
+}
+async function note(value: string) {
+  const input = host.querySelector<HTMLInputElement>('input[aria-label="Model note"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+beforeEach(async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.clearAllMocks();
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  vi.mocked(readModel).mockReset().mockImplementation(async url => url === "a" ? first : url === "b" ? second : third);
+  await render();
+  expect(onEditorState).toHaveBeenLastCalledWith({ blobOid: "a", byteLength: first.byteLength, dirty: false, busy: false });
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  vi.unstubAllGlobals();
+});
+
+it("keeps the mounted canvas and passes the camera to the new scene", async () => {
+  const canvas = host.querySelector("canvas");
+  await render(refresh("b"));
+  expect(host.querySelector("canvas")).toBe(canvas);
+  expect(host.textContent).toContain("Taller");
+  expect(mountView).toHaveBeenLastCalledWith(canvas, expect.anything(), camera);
+  expect(onTransform).toHaveBeenLastCalledWith({ blobOid: "b", scalePercent: 100, yaw: 0 });
+  expect(onEditorState).toHaveBeenLastCalledWith({ blobOid: "b", byteLength: second.byteLength, dirty: false, busy: false });
+});
+
+it("waits for comparison to close and uses only the latest of two changes", async () => {
+  const b = refresh("b"), c = refresh("c");
+  await render(b, true);
+  await render(c, true);
+  expect(b.getUrl).not.toHaveBeenCalled();
+  expect(c.getUrl).not.toHaveBeenCalled();
+  await render(c);
+  expect(host.textContent).toContain("Wider");
+  expect(readModel).toHaveBeenCalledTimes(2);
+});
+
+it("protects a new local note while reading and catches up after it is cleared", async () => {
+  let finish!: (bytes: Uint8Array<ArrayBuffer>) => void;
+  vi.mocked(readModel).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await render(refresh("b"));
+  expect(host.textContent).toContain("Updating model");
+  await note("Keep this note");
+  await act(async () => finish(second));
+  expect(onEditorState).toHaveBeenLastCalledWith({ blobOid: "a", byteLength: first.byteLength, dirty: true, busy: false });
+  expect(host.textContent).toContain("newer version");
+  expect(host.textContent).not.toContain("Taller");
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="Model note"]')?.value).toBe("Keep this note");
+  await note("");
+  expect(host.textContent).toContain("Taller");
+});
+
+it("does not claim the model changed when the listing is inconclusive", async () => {
+  const check = { ...refresh("a"), blobOid: null };
+  await note("Still editing");
+  await render(check);
+  expect(host.textContent).not.toContain("newer version");
+  expect(host.textContent).toContain("check for updates");
+  expect(check.getUrl).not.toHaveBeenCalled();
+  await note("");
+  expect(check.getUrl).toHaveBeenCalledOnce();
+  expect(mountView).toHaveBeenCalledOnce();
+  expect(host.textContent).not.toContain("Updating model");
+});
+
+it("ignores an aborted revision even when the file reader resolves later", async () => {
+  const controller = new AbortController();
+  let finish!: (bytes: Uint8Array<ArrayBuffer>) => void;
+  vi.mocked(readModel).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await render(refresh("b", controller.signal));
+  await act(async () => { controller.abort(); finish(second); });
+  expect(mountView).toHaveBeenCalledOnce();
+  expect(host.textContent).not.toContain("Updating model");
+  expect(host.textContent).not.toContain("Taller");
+});
+
+it.each(["other bytes", "unreadable file", "invalid model"])("keeps the last good view and retries after %s", async reason => {
+  const b = refresh("b");
+  if (reason === "other bytes") vi.mocked(readModel).mockResolvedValueOnce(third);
+  if (reason === "unreadable file") vi.mocked(readModel).mockRejectedValueOnce(new Error("unavailable"));
+  if (reason === "invalid model") vi.mocked(readModel).mockResolvedValueOnce(new Uint8Array(24));
+  await render(b);
+  expect(mountView).toHaveBeenCalledOnce();
+  expect(host.textContent).toContain("Couldn’t update");
+  const retry = [...host.querySelectorAll("button")].find(button => button.textContent === "Try again")!;
+  await act(async () => retry.click());
+  expect(host.textContent).toContain("Taller");
+  expect(b.getUrl).toHaveBeenCalledTimes(2);
+});

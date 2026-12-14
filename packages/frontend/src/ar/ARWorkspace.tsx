@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CubeScan } from "iconoir-react";
 import { Button } from "../components/Button";
 import { Input } from "../components/Input";
@@ -6,14 +6,18 @@ import { gitBlobOid } from "../utils/gitBlobOid";
 import { LoadingStatus } from "../components/LoadingStatus";
 import { initialEdit, type Edit } from "./glb";
 import { checkSize, modelFormat, readModel, type ModelFile, type ModelFormat } from "./modelFile";
-import { disposeModel, mountView, type ModelScene } from "./modelScene";
+import { disposeModel, mountView, type ModelCameraView, type ModelScene } from "./modelScene";
+import { useModelRefresh, type ModelRefresh } from "./useModelRefresh";
 import { modelCopy, prepare, previewAsset, type Asset } from "./modelPreview";
 import { capabilities, measure, NO_AR, previewFormat, scan } from "./nativeAR";
 
-export type ModelEditorState = { blobOid: string; dirty: boolean; busy: boolean };
+export type ModelEditorState = { blobOid: string; byteLength?: number; dirty: boolean; busy: boolean };
+export type { ModelRefresh };
 
 export interface ARWorkspaceProps {
   source?: { format: ModelFormat; url: string };
+  refresh?: ModelRefresh;
+  comparing?: boolean;
   /** Local save guard. Never publish notes or editor state to the chat. */
   onEditorState?: (state: ModelEditorState | null) => void;
   onViewProtectionChange?: (protectedView: boolean) => void;
@@ -23,20 +27,24 @@ export interface ARWorkspaceProps {
   saveCopy?: (format: ModelFormat | "json", bytes: Uint8Array) => Promise<string>;
 }
 
-function ModelEditor({ scene, edit, onEdit, busy }: {
+function ModelEditor({ scene, edit, onEdit, busy, updateStatus }: {
   scene: ModelScene;
   edit: Edit;
   onEdit: (value: Edit) => void;
   busy: boolean;
+  updateStatus: ReactNode;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const view = useRef<ReturnType<typeof mountView> | null>(null);
+  const camera = useRef<ModelCameraView | null>(null);
   const [dimensions, setDimensions] = useState("");
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     try {
-      view.current = mountView(canvas.current!, scene);
+      view.current = mountView(canvas.current!, scene, camera.current);
+      setFailed(false);
       return () => {
+        camera.current = view.current?.captureCamera() ?? null;
         view.current?.dispose();
         view.current = null;
       };
@@ -59,7 +67,7 @@ function ModelEditor({ scene, edit, onEdit, busy }: {
         </span>}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-      <span>Drag to orbit. Pinch or scroll to zoom.</span>
+      {updateStatus || <span>Drag to orbit. Pinch or scroll to zoom.</span>}
       <Button size="sm" variant="ghost" isDisabled={busy} onPress={() => {
         view.current?.reset();
         onEdit({ ...initialEdit, note: edit.note });
@@ -95,7 +103,7 @@ function download(file: ModelFile) {
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-export default function ARWorkspace({ source, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange }: ARWorkspaceProps) {
+export default function ARWorkspace({ source, refresh, comparing, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange }: ARWorkspaceProps) {
   const [status, setStatus] = useState(NO_AR);
   const [asset, setAsset] = useState<Asset>();
   const [distance, setDistance] = useState<number>();
@@ -132,24 +140,33 @@ export default function ARWorkspace({ source, saveCopy, onTransform, onUseSavedC
   // Hash exactly what was opened. A later directory listing can name a different
   // revision, and adjustments to the preview do not change the source bytes.
   const [hash, setHash] = useState<{ asset: Asset; oid: string | null }>();
-  const trackSource = Boolean(onTransform || onEditorState);
+  const trackSource = Boolean(onTransform || onEditorState || refresh);
   useEffect(() => {
-    if (!asset || !trackSource) return;
+    if (!asset || !trackSource || hash?.asset === asset) return;
     let active = true;
     void gitBlobOid(asset.file.bytes).then(oid => { if (active) setHash({ asset, oid }); });
     return () => { active = false; };
-  }, [asset, trackSource]);
+  }, [asset, hash, trackSource]);
   const { percent, yaw } = edit;
   const dirty = percent !== initialEdit.percent || yaw !== initialEdit.yaw || edit.note !== initialEdit.note;
   // Notes and adjustments live here, even before a hash is available or if
   // this device has no WebCrypto. Loading the initial source is safe to leave.
   const protectedView = !!asset && (dirty || busy);
+  const applyRefresh = useCallback((next: Asset, oid: string | null) => {
+    setAsset(next);
+    setHash({ asset: next, oid });
+    setSavedPath("");
+    setError("");
+  }, []);
+  const update = useModelRefresh(format === "glb" ? refresh : undefined,
+    busy || dirty || !!comparing || (!!asset && hash?.asset !== asset), hash?.oid, applyRefresh);
   useLayoutEffect(() => () => onViewProtectionChange?.(false), [onViewProtectionChange]);
   useLayoutEffect(() => {
     onViewProtectionChange?.(protectedView);
   }, [onViewProtectionChange, protectedView]);
   useLayoutEffect(() => {
-    onEditorState?.(asset && hash?.asset === asset && hash.oid ? { blobOid: hash.oid, dirty, busy } : null);
+    onEditorState?.(asset && hash?.asset === asset && hash.oid
+      ? { blobOid: hash.oid, byteLength: asset.file.bytes.byteLength, dirty, busy } : null);
     return () => onEditorState?.(null);
   }, [asset, busy, dirty, hash, onEditorState]);
   useLayoutEffect(() => {
@@ -191,6 +208,17 @@ export default function ARWorkspace({ source, saveCopy, onTransform, onUseSavedC
 
   const saveError = "Could not save this copy. Check space access and available storage.";
   const canPreview = asset && status.preview && (asset.scene || asset.file.format === previewFormat());
+  const updateStatus = update.waiting && !comparing && !busy && (
+    dirty ? <p role="status" className="min-w-[12rem] flex-1 rounded-lg bg-amber-500/10 px-2 py-1">
+      {refresh?.blobOid ? <>
+        A newer version is available.{saveCopy ? " Save a copy to keep your adjustments." : ""}
+        {" "}Reset the view and clear the note to load it.
+      </> : "Studio will check for updates after you finish editing."}
+    </p> : update.failed ? <div role="alert" className="flex items-center gap-2">
+      <span>Couldn’t update the model.{asset && " Your view is unchanged."}</span>
+      <Button size="sm" variant="outline" onPress={update.retry}>Try again</Button>
+    </div> : <LoadingStatus>Updating model…</LoadingStatus>
+  );
   return <div className="h-full overflow-y-auto overscroll-contain text-sm text-slate-700 dark:text-slate-200">
     <div className="mx-auto flex max-w-3xl flex-col gap-3 p-4">
       {!source && !asset && <>
@@ -233,8 +261,10 @@ export default function ARWorkspace({ source, saveCopy, onTransform, onUseSavedC
         </div>}
         <p>Scans and measurements stay on your device until you save them to this space.</p>
       </>}
+      {!asset && updateStatus}
       {asset && <>
-        {asset.scene ? <ModelEditor scene={asset.scene} edit={edit} onEdit={next => { setSavedPath(""); setEdit(next); }} busy={busy} /> :
+        {asset.scene ? <ModelEditor scene={asset.scene} edit={edit} onEdit={next => { setSavedPath(""); setEdit(next); }}
+          busy={busy} updateStatus={updateStatus} /> :
           <p>USDZ model · {(asset.file.bytes.length / 1048576).toFixed(2)} MiB. Preview it in the iOS app.</p>}
         <div className="flex flex-wrap gap-2">
           {canPreview && <Button size="sm" isDisabled={busy} onPress={() => void run(async () => {

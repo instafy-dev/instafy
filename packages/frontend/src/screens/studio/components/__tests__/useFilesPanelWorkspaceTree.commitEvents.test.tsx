@@ -133,6 +133,50 @@ describe("Files tree in the versioned modes", () => {
     expect(staleEvents).toHaveLength(0);
   });
 
+  describe("a live model listing", () => {
+    const model = file("chair.glb", BLOB_A);
+    async function openModel() {
+      await render({ isLikelyTextEntry: () => false,
+        viewerStateRef: { current: { mode: "unsupported", entry: model, rawUrl: "current" } } });
+      return options.viewerActionsRef.current!.openUnsupportedFile;
+    }
+
+    it.each(["reopen", "restore"])("drops a late listing after a %s", async action => {
+      const receive = await openModel();
+      let finish!: () => void;
+      listAt.mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve(listing([file("chair.glb", BLOB_B)], REV_2));
+      }));
+      await commitEvent(REV_2);
+      if (action === "reopen") {
+        options.viewerStateRef.current = { mode: "unsupported", entry: model, rawUrl: "newer" };
+      } else {
+        listAt.mockResolvedValueOnce(listing([model], REV_1));
+        await act(async () => current.refreshFromWorkspaceCommit("space-a"));
+        expect(receive).toHaveBeenCalledWith(model, expect.any(AbortSignal), REV_1);
+        vi.mocked(receive).mockClear();
+      }
+      await act(async () => finish());
+      expect(receive).not.toHaveBeenCalled();
+    });
+
+    it("reads at the revision actually served after a missing event revision", async () => {
+      const receive = await openModel();
+      listAt.mockResolvedValueOnce({ ok: false, error: { code: "rev_not_found" } })
+        .mockResolvedValueOnce(listing([file("chair.glb", BLOB_B)], REV_1));
+      await commitEvent(REV_2);
+      expect(receive).toHaveBeenCalledWith(file("chair.glb", BLOB_B), expect.any(AbortSignal), REV_1);
+    });
+
+    it("does not mistake the cached blob for a fresh listing of a removed model", async () => {
+      const receive = await openModel();
+      listAt.mockResolvedValueOnce(listing([], REV_2));
+      await commitEvent(REV_2);
+      expect(receive).toHaveBeenCalledWith(expect.objectContaining({ path: model.path, blobOid: null }),
+        expect.any(AbortSignal), REV_2);
+    });
+  });
+
   it("ignores a hosted revision from another origin in the same project", async () => {
     await render({ versioning: { mode: "desktop", originId: "desk-1" } });
     listAt.mockClear();

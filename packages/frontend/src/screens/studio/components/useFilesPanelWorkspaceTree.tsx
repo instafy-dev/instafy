@@ -43,13 +43,13 @@ export type ExplorerMenuState = {
   deleteEntry: ExplorerDeleteEntry | null;
 } | null;
 
-type ViewerActionHandlers = {
+export type ViewerActionHandlers = {
   openImageFile: (entry: ControllerWorkspaceEntry) => Promise<void>;
   openTextFile: (
     entry: ControllerWorkspaceEntry,
     options?: OpenTextFileOptions,
   ) => Promise<void>;
-  openUnsupportedFile: (entry: ControllerWorkspaceEntry) => Promise<void>;
+  openUnsupportedFile: (entry: ControllerWorkspaceEntry, signal: AbortSignal, rev?: string | null) => Promise<void>;
 };
 
 /** Versioned-mode wiring; absent in legacy mode. */
@@ -108,6 +108,8 @@ export type LoadDirectoryOptions = {
   force?: boolean;
   /** A conversation must not infer that a path is missing from a cached listing. */
   requireFresh?: boolean;
+  /** A missing pinned revision can fall back to a different, current revision. */
+  onListingRev?: (rev: string | null) => void;
   syncMode?: "background" | "blocking";
   signal?: AbortSignal;
   /** Versioned modes: list at this commit (retried unpinned when unknown). */
@@ -395,6 +397,7 @@ export function useFilesPanelWorkspaceTree({
           if (listing?.ok && (!options?.requireFresh || !pinnedOriginId || listing.originId === pinnedOriginId)) {
             entries = listing.entries;
             listingRev = listing.rev;
+            options?.onListingRev?.(listingRev);
           }
         } else {
           entries = await controllerClient.workspace.files.list({
@@ -497,9 +500,13 @@ export function useFilesPanelWorkspaceTree({
       // The listings this reload read. React shows them on its next render,
       // so the explorer's state still holds the previous ones here.
       const reloaded: DirectoryEntries = {};
+      const listingRevs = new Map<string, string | null>();
       if (versioned) {
         const reload = (path: string, rev: string | null) =>
-          loadDirectory(path, { force: true, ...(rev ? { rev } : {}) })
+          loadDirectory(path, {
+            force: true, ...(rev ? { rev } : {}),
+            onListingRev: served => listingRevs.set(normalizePath(path), served),
+          })
             .then((entries) => {
               if (entries) {
                 reloaded[normalizePath(path)] = entries;
@@ -532,7 +539,7 @@ export function useFilesPanelWorkspaceTree({
           ),
         );
       }
-      return { reloaded, rev: servedRev };
+      return { reloaded, rev: servedRev, listingRevs };
     },
     [loadDirectory, normalizePath, normalizedRootPath, versioned],
   );
@@ -714,7 +721,7 @@ export function useFilesPanelWorkspaceTree({
       }
 
       if (!isLikelyTextEntry(entry)) {
-        await viewerActions.openUnsupportedFile(entry);
+        await viewerActions.openUnsupportedFile(entry, refreshSignal, rev);
         return;
       }
 
@@ -783,30 +790,36 @@ export function useFilesPanelWorkspaceTree({
       viewerRefreshRef.current?.abort();
       const refresh = new AbortController();
       viewerRefreshRef.current = refresh;
+      const { signal } = refresh;
+      const viewed = viewerStateRef.current;
       // Every listing is read at one commit: the event's, or (for a manual
       // refresh) whatever the root listing was served from.
-      const { reloaded, rev: viewerRev } = await reloadTree({
+      const { reloaded, rev: viewerRev, listingRevs } = await reloadTree({
         rev: options?.rev,
         syncMode: options?.forceSync ? "blocking" : undefined,
       });
 
-      if (refresh.signal.aborted) return;
+      if (signal.aborted) return;
       const currentViewer = viewerStateRef.current;
-      if (!currentViewer?.entry) {
+      if (!currentViewer?.entry || currentViewer.mode === "loading" ||
+        (currentViewer !== viewed && (currentViewer.mode === "unsupported" || currentViewer.entry.path !== viewed?.entry?.path))) {
         return;
       }
 
+      const binary = versioned && currentViewer.mode === "unsupported";
+      const parent = getParentPath(normalizePath(currentViewer.entry.path)) ?? "";
       const latestEntry =
         findEntryByPath(
-          versioned ? { ...directoryEntriesRef.current, ...reloaded } : directoryEntriesRef.current,
+          binary ? reloaded : versioned ? { ...directoryEntriesRef.current, ...reloaded } : directoryEntriesRef.current,
           currentViewer.entry.path,
           getParentPath,
           normalizePath,
-        ) ?? currentViewer.entry;
+        ) ?? (binary ? { ...currentViewer.entry, blobOid: null } : currentViewer.entry);
 
       if (latestEntry.kind === "file") {
         try {
-          await refreshViewerEntryFromWorkspace(latestEntry, refresh.signal, viewerRev);
+          const rev = binary && listingRevs.has(parent) ? listingRevs.get(parent) : viewerRev;
+          await refreshViewerEntryFromWorkspace(latestEntry, signal, rev);
         } catch (error) {
           console.warn("[files-panel] failed to refresh viewer after commit", error);
         }

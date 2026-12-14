@@ -17,7 +17,7 @@ describe("Model version preview", () => {
   let container: HTMLDivElement;
   const onReady = vi.fn();
   const radius = Math.sqrt(5) / 2;
-  const view = { update: vi.fn(), reset: vi.fn(), dispose: vi.fn(), setFramingRadius: vi.fn() };
+  const view = { update: vi.fn(), reset: vi.fn(), dispose: vi.fn(), setFramingRadius: vi.fn(), captureCamera: () => null };
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     vi.clearAllMocks();
