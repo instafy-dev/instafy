@@ -1596,6 +1596,32 @@ async fn members_never_see_the_start_command_and_a_revoke_cannot_move_the_port_a
 }
 
 #[tokio::test]
+async fn idle_restart_polls_check_the_lease_on_one_connection() -> anyhow::Result<()> {
+    run(|f| {
+        Box::pin(async move {
+            let job = f.job(None).await?;
+            let wrong_lease = f.agent_token(job.runtime_id, Uuid::new_v4())?;
+            assert_eq!(f.claim(&wrong_lease).await?.0, StatusCode::UNAUTHORIZED);
+
+            let agent = f.agent_token(job.runtime_id, job.lease_id)?;
+            let before = crate::tests::pool_gets(&f.state.pool);
+            let (status, body) = f.claim(&agent).await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["restarts"], json!([]));
+            assert_eq!(crate::tests::pool_gets(&f.state.pool) - before, 1);
+
+            let missing = Uuid::new_v4().to_string();
+            let before = crate::tests::pool_gets(&f.state.pool);
+            let (status, _) = f.report(&agent, &missing, json!({ "ok": false })).await?;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(crate::tests::pool_gets(&f.state.pool) - before, 1);
+            Ok(())
+        })
+    })
+    .await
+}
+
+#[tokio::test]
 async fn the_restart_channel_is_not_offered_where_previews_are_off() -> anyhow::Result<()> {
     run(|f| {
         Box::pin(async move {

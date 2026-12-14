@@ -30048,6 +30048,37 @@ async fn agent_context_cards_round_trip_scoped_by_agent_and_conversation() -> an
         "The user said their uncle is named Tom."
     );
 
+    // The agent asks for context without an agent filter before it starts a
+    // turn. It should not need a separate prepare round trip for this read.
+    {
+        use crate::tests_round_trips::{counting_hop, pool_through, test_database_address, Tally};
+        let tally = std::sync::Arc::new(Tally::default());
+        let hop = counting_hop(test_database_address().await?, tally.clone()).await?;
+        let through = build_test_state(pool_through(hop).await?, config.clone());
+        let lookup = crate::agent_contexts::router().with_state(through);
+        tally.reset();
+        let response = lookup
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/projects/{project_id}/agent-contexts?scopeKind=conversation&scopeId={conversation_id}&limit=12"
+                    ))
+                    .header(
+                        axum::http::header::AUTHORIZATION,
+                        format!("Bearer {}", token.token),
+                    )
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await?;
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body)?,
+            listed_json
+        );
+        assert_eq!(tally.named_parses(), 0, "prompt lookup prepared separately");
+    }
+
     let multi_term_listed = app
         .oneshot(
             Request::builder()

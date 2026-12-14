@@ -19,6 +19,7 @@ use crate::active_job_auth::{
 use crate::auth::authenticate_request;
 use crate::conversations::{ensure_conversation_access, load_conversation_record};
 use crate::projects::{ensure_project_access, ensure_project_write_access, load_project_record};
+use crate::typed_sql::typed;
 use crate::{
     ai_agents, bad_request, forbidden, internal_error, not_found, unauthorized, ApiError, AppState,
 };
@@ -203,8 +204,10 @@ async fn list_agent_contexts(
         return Ok(Json(Vec::new()));
     }
 
+    // Bound the text-ID join to this project before comparing legacy scope
+    // strings. Keep the visibility and active-job checks below as well.
     let rows = transaction
-        .query(
+        .query_typed(
             "select acc.id,
                     acc.agent_id,
                     ua.handle,
@@ -220,6 +223,7 @@ async fn list_agent_contexts(
              join user_agents ua on ua.id = acc.agent_id
              left join conversations scoped_conversation
                on acc.scope_kind = 'conversation'
+              and scoped_conversation.project_id = $1
               and lower(acc.scope_id) = scoped_conversation.id::text
              where acc.project_id = $1
                and acc.user_id = $2
@@ -271,7 +275,7 @@ async fn list_agent_contexts(
                )
              order by acc.updated_at desc, acc.id asc
              limit $9",
-            &[
+            typed![
                 &project_id,
                 &user_id,
                 &agent_filter.agent_id,
