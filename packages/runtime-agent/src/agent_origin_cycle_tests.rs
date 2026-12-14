@@ -48,10 +48,14 @@ impl StandIn {
 async fn stand_in_controller(
     State(stand_in): State<StandIn>,
     uri: Uri,
+    headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> (StatusCode, String) {
     let path = uri.path().trim_start_matches('/').to_string();
     if path.ends_with("origin/register") {
+        if headers.contains_key("x-fixture-pool") {
+            stand_in.push("shared pool".into());
+        }
         stand_in.push("register".into());
         tokio::time::sleep(REGISTER_DELAY).await;
         stand_in.push("registered".into());
@@ -252,6 +256,27 @@ async fn the_origin_beats_only_after_its_registration_lands() {
         registered.is_some() && first_beat > registered,
         "a beat reached the controller before the origin was registered: {events:?}"
     );
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn origin_registration_uses_the_supplied_pool_but_its_own_deadline() {
+    let fixture = Fixture::new().await;
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert("x-fixture-pool", "yes".parse().unwrap());
+    // The stand-in holds registration for 300 ms, beyond this client's default.
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_millis(10))
+        .default_headers(headers)
+        .build()
+        .unwrap();
+    let mut service = OriginService::try_start_with_http(fixture.config.clone(), None, Some(&http))
+        .await
+        .expect("registration has its own deadline")
+        .expect("origin configured");
+    let events = fixture.stand_in.events();
+    assert!(events.iter().any(|e| e == "shared pool"));
+    assert!(events.iter().any(|e| e == "registered"));
     service.shutdown().await;
 }
 

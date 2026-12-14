@@ -174,6 +174,14 @@ impl OriginService {
         config: Arc<Config>,
         overrides: Option<OriginLaunchOverrides>,
     ) -> Result<Option<Self>> {
+        Self::try_start_with_http(config, overrides, None).await
+    }
+
+    pub(crate) async fn try_start_with_http(
+        config: Arc<Config>,
+        overrides: Option<OriginLaunchOverrides>,
+        registration_http: Option<&reqwest::Client>,
+    ) -> Result<Option<Self>> {
         let mut settings = match &config.origin {
             Some(settings) => settings.clone(),
             None => return Ok(None),
@@ -384,6 +392,7 @@ impl OriginService {
             .unwrap_or_else(|| controller_token.clone());
 
         if let Err(error) = Self::register_with_controller(
+            registration_http,
             &config.controller_base_url,
             &register_token,
             RegisterOriginPayload {
@@ -506,14 +515,17 @@ impl OriginService {
     }
 
     async fn register_with_controller(
+        registration_http: Option<&reqwest::Client>,
         base_url: &Url,
         internal_token: &str,
         payload: RegisterOriginPayload,
     ) -> Result<()> {
-        let client = reqwest::Client::builder()
-            .timeout(StdDuration::from_secs(60))
-            .build()
-            .context("failed to build origin register client")?;
+        let client = match registration_http {
+            Some(client) => client.clone(),
+            None => reqwest::Client::builder()
+                .build()
+                .context("failed to build origin register client")?,
+        };
         let mut url = base_url.clone();
         url.path_segments_mut()
             .map_err(|_| anyhow!("controller base URL is not valid for registration"))?
@@ -521,6 +533,7 @@ impl OriginService {
 
         let response = client
             .post(url)
+            .timeout(StdDuration::from_secs(60))
             .bearer_auth(internal_token)
             .json(&payload)
             .send()

@@ -1774,9 +1774,19 @@ async fn save_turn_folder_with_lease(
     Ok(outcome)
 }
 
+/// The pre-turn refresh and rolling saves use the same request budget.
+/// Build within the job so the transport never outlives that job's environment.
+pub(super) fn workspace_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(PRE_TURN_REFRESH_TIMEOUT)
+        .build()
+}
+
 /// Where the refresh before a turn goes and with what credential.
 #[derive(Clone)]
 pub(crate) struct PreTurnRefresh<'a> {
+    /// This job's rolling-save pool, if available. Authorization is per request.
+    pub(crate) refresh_client: Option<&'a reqwest::Client>,
     pub(crate) controller_base_url: &'a Url,
     /// The job's verified workspace token. Without it (or without a lease)
     /// only the read-only refresh can run.
@@ -1902,9 +1912,10 @@ pub(crate) async fn refresh_before_turn(params: PreTurnRefresh<'_>) -> PreTurnRe
     let lease_error = match params.workspace_token {
         None => Some("missing workspace token".to_string()),
         Some(token) => {
-            let client = match reqwest::Client::builder()
-                .timeout(PRE_TURN_REFRESH_TIMEOUT)
-                .build()
+            let client = match params
+                .refresh_client
+                .cloned()
+                .map_or_else(workspace_client, Ok)
             {
                 Ok(client) => client,
                 Err(error) => {
@@ -3517,6 +3528,7 @@ mod tests {
         local_origin: Option<LocalOriginSync>,
     ) -> PreTurnRefresh<'a> {
         PreTurnRefresh {
+            refresh_client: None,
             controller_base_url: controller,
             workspace_token,
             project_id: Uuid::new_v4(),

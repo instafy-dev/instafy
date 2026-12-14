@@ -16,8 +16,12 @@ pub struct ControllerTokenVerifier {
 
 impl ControllerTokenVerifier {
     pub fn new(jwks_url: Url) -> Self {
+        Self::with_client(jwks_url, Client::new())
+    }
+
+    pub(crate) fn with_client(jwks_url: Url, client: Client) -> Self {
         Self {
-            client: Client::new(),
+            client,
             jwks_url,
             jwks: RwLock::new(None),
         }

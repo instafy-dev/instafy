@@ -46,10 +46,6 @@ use crate::origin::LocalOriginSync;
 /// How often a running write job saves its working folder.
 pub(crate) const TICK_INTERVAL: Duration = Duration::from_secs(120);
 
-/// The longest one save may take: a turn-end save may wait for the
-/// workspace and then push for its full budget.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
-
 /// The scope of a rolling save's grant (the controller's
 /// `WORKSPACE_PERSIST_SCOPE`).
 const WORKSPACE_PERSIST_SCOPE: &str = "workspace.persist";
@@ -181,10 +177,7 @@ impl RollingSaves {
         let workspace_token = gate
             .workspace_token
             .filter(|token| !token.trim().is_empty())?;
-        let client = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .build()
-            .ok()?;
+        let client = super::workspace_commit::workspace_client().ok()?;
         Some(Self {
             client,
             controller_base_url: gate.controller_base_url.clone(),
@@ -193,6 +186,11 @@ impl RollingSaves {
             job_id: gate.job_id,
             origin,
         })
+    }
+
+    /// Lend only the pool. Refresh verifies the workspace token separately.
+    pub(super) fn refresh_client(&self, job_id: Uuid) -> Option<&reqwest::Client> {
+        (self.job_id == job_id).then_some(&self.client)
     }
 
     /// One tick: the change check, then a save only when something changed.

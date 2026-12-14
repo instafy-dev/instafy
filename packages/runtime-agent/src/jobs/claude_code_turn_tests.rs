@@ -58,6 +58,7 @@ async fn the_embedded_engines_turn_refuses_a_local_engine_job() {
             None,
             None,
             None,
+            None,
             &task_usage,
             &turn_files,
             &turn_start,
