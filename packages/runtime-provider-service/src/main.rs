@@ -291,6 +291,9 @@ async fn release_runtime(
 #[derive(serde::Serialize)]
 struct InspectResponse {
     oom_killed: Option<bool>,
+    // Older providers ignored lease_id. Only echo a verified generation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lease_id: Option<Uuid>,
 }
 
 /// Read-only container post-mortem: lets the controller attribute a dead
@@ -301,13 +304,16 @@ async fn inspect_runtime(
 ) -> Result<Json<InspectResponse>, (StatusCode, String)> {
     let oom_killed = state
         .allocator
-        .runtime_oom_killed(payload.project_id, payload.runtime_id)
+        .runtime_oom_killed_if_lease(payload.project_id, payload.runtime_id, payload.lease_id)
         .await
         .unwrap_or_else(|error| {
             error!(%error, "runtime inspect failed");
             None
         });
-    Ok(Json(InspectResponse { oom_killed }))
+    Ok(Json(InspectResponse {
+        oom_killed,
+        lease_id: payload.lease_id.filter(|_| oom_killed.is_some()),
+    }))
 }
 
 /// Read-only: the runtime containers on this node, for the controller's
@@ -463,9 +469,73 @@ fn spawn_workspace_cache_cleanup() {
     });
 }
 
-/// Returns the names of removed cache directories. A directory survives when
-/// any file was modified within the TTL — or when the scan hits its entry cap
-/// without proof of staleness (never delete on uncertainty).
+/// A fresh root or ensure stamp is enough to keep the cache. An old or
+/// missing stamp alone never authorizes removal.
+fn cache_root_looks_old(
+    path: &std::path::Path,
+    cutoff: std::time::SystemTime,
+) -> std::io::Result<bool> {
+    let root = path.symlink_metadata()?;
+    if !root.is_dir() || root.modified()? > cutoff {
+        return Ok(false);
+    }
+    match path.join(".instafy-ensure-stamp").symlink_metadata() {
+        Ok(stamp) => Ok(stamp.is_file() && stamp.modified()? <= cutoff),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+fn workspace_cache_is_stale(
+    path: &std::path::Path,
+    cutoff: std::time::SystemTime,
+    entry_cap: usize,
+) -> std::io::Result<bool> {
+    if !cache_root_looks_old(path, cutoff)? {
+        return Ok(false);
+    }
+
+    let mut scanned = 0usize;
+    let project_root = path.canonicalize()?;
+    let mut stack = vec![project_root.clone()];
+    while let Some(dir) = stack.pop() {
+        for child in std::fs::read_dir(dir)? {
+            scanned += 1;
+            if scanned > entry_cap {
+                return Ok(false);
+            }
+            let child = child?;
+            let kind = child.file_type()?;
+            if kind.is_symlink() {
+                let target = child.path().canonicalize()?;
+                if !target.starts_with(&project_root) {
+                    return Ok(false);
+                }
+                let metadata = target.symlink_metadata()?;
+                if metadata.is_symlink() {
+                    return Ok(false);
+                }
+                if metadata.is_dir() {
+                    stack.push(target);
+                    continue;
+                }
+            } else if kind.is_dir() {
+                stack.push(child.path());
+                continue;
+            }
+            // For a file link, retain the link's own modification time.
+            if child.metadata()?.modified()? > cutoff {
+                return Ok(false);
+            }
+        }
+    }
+
+    // An ensure can rewrite an existing stamp without changing the root mtime.
+    cache_root_looks_old(path, cutoff)
+}
+
+/// Remove only caches with a complete scan. Keep the entire project cache
+/// on an unreadable directory, partial listing or missing metadata.
 fn cleanup_stale_workspace_caches(root: &std::path::Path, ttl: Duration) -> Vec<String> {
     const SCAN_ENTRY_CAP: usize = 200_000;
     let cutoff = std::time::SystemTime::now() - ttl;
@@ -475,52 +545,12 @@ fn cleanup_stale_workspace_caches(root: &std::path::Path, ttl: Duration) -> Vec<
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let mut scanned = 0usize;
-        let mut has_recent = false;
-        let mut capped = false;
-        let mut stack = vec![path.clone()];
-        while let Some(dir) = stack.pop() {
-            let Ok(children) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for child in children.flatten() {
-                scanned += 1;
-                if scanned > SCAN_ENTRY_CAP {
-                    capped = true;
-                    break;
-                }
-                let child_path = child.path();
-                if child_path.is_dir() {
-                    stack.push(child_path);
-                    continue;
-                }
-                if let Ok(metadata) = child.metadata() {
-                    if metadata.modified().map(|m| m > cutoff).unwrap_or(true) {
-                        has_recent = true;
-                        break;
-                    }
-                }
-            }
-            if has_recent || capped {
-                break;
-            }
-        }
-        // Also treat the directory's own mtime as a signal (fresh, empty
-        // caches have no files yet but must not be deleted).
-        if !has_recent {
-            if let Ok(metadata) = std::fs::metadata(&path) {
-                if metadata.modified().map(|m| m > cutoff).unwrap_or(true) {
-                    has_recent = true;
-                }
-            }
-        }
-        if !has_recent && !capped {
-            if std::fs::remove_dir_all(&path).is_ok() {
-                removed.push(entry.file_name().to_string_lossy().to_string());
-            }
+        if matches!(
+            workspace_cache_is_stale(&path, cutoff, SCAN_ENTRY_CAP),
+            Ok(true)
+        ) && std::fs::remove_dir_all(&path).is_ok()
+        {
+            removed.push(entry.file_name().to_string_lossy().to_string());
         }
     }
     removed
@@ -851,6 +881,107 @@ async fn try_register_with_controller(state: &ProviderState) -> bool {
     }
 }
 
+#[cfg(all(test, unix))]
+mod cache_tests {
+    use super::{cache_root_looks_old, cleanup_stale_workspace_caches, workspace_cache_is_stale};
+    use std::fs::{self, File};
+    use std::io;
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+    use std::time::{Duration, SystemTime};
+    use uuid::Uuid;
+
+    const TTL: Duration = Duration::from_secs(30 * 86400);
+
+    struct Root(PathBuf);
+    impl Root {
+        fn new() -> io::Result<Self> {
+            let path = std::env::temp_dir().join(format!("provider-cache-{}", Uuid::new_v4()));
+            fs::create_dir(&path)?;
+            Ok(Self(path))
+        }
+    }
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn fresh_root_or_stamp_skips_the_walk_and_incomplete_scans_keep_the_cache() -> io::Result<()> {
+        let root = Root::new()?;
+        let cache = root.0.join("fixture");
+        let stamp = cache.join(".instafy-ensure-stamp");
+        let cutoff = SystemTime::now() - TTL;
+        fs::create_dir(&cache)?;
+        // Following this entry to determine whether it is a directory fails.
+        symlink("missing", cache.join("link"))?;
+        assert!(!workspace_cache_is_stale(&cache, cutoff, 10)?);
+        let stamp = File::create(stamp)?;
+        File::open(&cache)?.set_modified(cutoff - TTL)?;
+        assert!(!workspace_cache_is_stale(&cache, cutoff, 10)?);
+        stamp.set_modified(cutoff - TTL)?;
+        assert!(workspace_cache_is_stale(&cache, cutoff, 10).is_err());
+        assert!(cleanup_stale_workspace_caches(&root.0, TTL).is_empty());
+        assert!(cache.is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn nested_directory_links_must_stay_inside_the_project_cache() -> io::Result<()> {
+        let root = Root::new()?;
+        let cache = root.0.join("fixture");
+        let sibling = root.0.join("fixture-other");
+        let alias = cache.join("packages/alias");
+        let cutoff = SystemTime::now() - TTL;
+        let old = cutoff - TTL;
+        fs::create_dir_all(cache.join("packages"))?;
+        fs::create_dir_all(cache.join("store"))?;
+        fs::create_dir(&sibling)?;
+        File::create(sibling.join("item"))?.set_modified(old)?;
+        File::open(&cache)?.set_modified(old)?;
+        symlink("../../fixture-other", &alias)?;
+        assert!(!workspace_cache_is_stale(&cache, cutoff, 10)?);
+        assert!(cleanup_stale_workspace_caches(&root.0, TTL).is_empty());
+        assert!(sibling.join("item").is_file());
+
+        fs::remove_file(&alias)?;
+        symlink("../store", &alias)?;
+        assert!(workspace_cache_is_stale(&cache, cutoff, 10)?);
+        assert_eq!(cleanup_stale_workspace_caches(&root.0, TTL), ["fixture"]);
+        assert!(sibling.join("item").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn stale_root_still_requires_a_complete_walk_and_a_final_freshness_check() -> io::Result<()> {
+        let root = Root::new()?;
+        let cache = root.0.join("fixture");
+        let cutoff = SystemTime::now() - TTL;
+        let old = cutoff - TTL;
+        fs::create_dir_all(cache.join("packages"))?;
+        let file = File::create(cache.join("packages/item"))?;
+        File::open(&cache)?.set_modified(old)?;
+        assert!(cleanup_stale_workspace_caches(&root.0, TTL).is_empty());
+        file.set_modified(old)?;
+        assert!(!workspace_cache_is_stale(&cache, cutoff, 1)?);
+        assert!(workspace_cache_is_stale(&cache, cutoff, 2)?);
+
+        let stamp = File::create(cache.join(".instafy-ensure-stamp"))?;
+        stamp.set_modified(old)?;
+        File::open(&cache)?.set_modified(old)?;
+        assert!(workspace_cache_is_stale(&cache, cutoff, 3)?);
+        // Refresh in place. The directory's mtime is still old.
+        stamp.set_modified(SystemTime::now())?;
+        assert!(!cache_root_looks_old(&cache, cutoff)?);
+        assert!(cleanup_stale_workspace_caches(&root.0, TTL).is_empty());
+        stamp.set_modified(old)?;
+        assert_eq!(cleanup_stale_workspace_caches(&root.0, TTL), ["fixture"]);
+        assert!(!cache.exists());
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -881,6 +1012,14 @@ mod tests {
             _request: EnsureRuntimeRequest,
         ) -> anyhow::Result<EnsureRuntimeOutcome> {
             Ok(EnsureRuntimeOutcome::default())
+        }
+
+        async fn runtime_oom_killed(
+            &self,
+            _project_id: Uuid,
+            _runtime_id: Uuid,
+        ) -> anyhow::Result<Option<bool>> {
+            Ok(Some(true))
         }
 
         async fn stop_runtime(&self, _project_id: Uuid, _runtime_id: Uuid) -> anyhow::Result<()> {
@@ -1347,6 +1486,7 @@ mod tests {
     #[derive(Default)]
     struct CountingAllocator {
         calls: AtomicUsize,
+        lease_id: Uuid,
     }
 
     #[async_trait]
@@ -1364,13 +1504,14 @@ mod tests {
             Ok(())
         }
 
-        async fn runtime_oom_killed(
+        async fn runtime_oom_killed_if_lease(
             &self,
             _project_id: Uuid,
             _runtime_id: Uuid,
+            lease_id: Option<Uuid>,
         ) -> anyhow::Result<Option<bool>> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(None)
+            Ok((lease_id == Some(self.lease_id)).then_some(false))
         }
 
         async fn census(&self) -> anyhow::Result<super::RuntimeCensus> {
@@ -1391,7 +1532,10 @@ mod tests {
 
     /// Serves `app` on an ephemeral loopback port.
     async fn serve(inbound_auth: InboundAuth) -> (std::net::SocketAddr, Arc<CountingAllocator>) {
-        let allocator = Arc::new(CountingAllocator::default());
+        let allocator = Arc::new(CountingAllocator {
+            lease_id: Uuid::new_v4(),
+            ..Default::default()
+        });
         let state = ProviderState {
             allocator: allocator.clone(),
             runtime_operations: RuntimeOperationLocks::default(),
@@ -1505,6 +1649,58 @@ mod tests {
             .status();
         assert_eq!(status, reqwest::StatusCode::OK);
         assert_eq!(allocator.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn inspection_echoes_only_a_verified_lease() {
+        let (address, allocator) = serve(InboundAuth::LoopbackUnauthenticated).await;
+        let client = reqwest::Client::new();
+        let mut body = serde_json::json!({
+            "project_id": Uuid::new_v4(),
+            "runtime_id": Uuid::new_v4(),
+        });
+        for (lease, expected) in [
+            (
+                allocator.lease_id,
+                serde_json::json!({"oom_killed": false, "lease_id": allocator.lease_id}),
+            ),
+            (Uuid::new_v4(), serde_json::json!({"oom_killed": null})),
+        ] {
+            body["lease_id"] = serde_json::json!(lease);
+            let reply = client
+                .post(format!("http://{address}/runtime/inspect"))
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<serde_json::Value>()
+                .await
+                .unwrap();
+            assert_eq!(reply, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn inspection_never_uses_an_unscoped_answer_for_a_lease() {
+        let state = provider_state(false, Arc::new(AtomicUsize::new(0)));
+        for (lease_id, expected) in [(None, Some(true)), (Some(Uuid::new_v4()), None)] {
+            let Json(reply) = super::inspect_runtime(
+                State(state.clone()),
+                Json(ReleasePayload {
+                    project_id: Uuid::new_v4(),
+                    runtime_id: Uuid::new_v4(),
+                    lease_id,
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                serde_json::to_value(reply).unwrap(),
+                serde_json::json!({"oom_killed": expected})
+            );
+        }
     }
 
     #[tokio::test]

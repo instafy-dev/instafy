@@ -925,10 +925,21 @@ already gone answers 204, and a user's answers 404.
 (`<codex-root>/../workspace-caches/<project_id>`) surviving re-provision;
 compose points `CARGO_HOME`, `RUSTUP_HOME`, `GOPATH`, `PIP_CACHE_DIR`,
 `UV_CACHE_DIR`, `npm_config_cache` at it, so toolchains and registries survive
-pauses. The provider service prunes caches untouched for
-`RUNTIME_CACHE_TTL_DAYS` (default 30, 0 disables) — deletion only happens when
-a bounded scan proves every file is older than the cutoff (fail-safe on
-uncertainty). Real per-org disk quotas remain future work.
+pauses. The provider service checks caches at startup and every six hours
+with a retention period of `RUNTIME_CACHE_TTL_DAYS` (default 30, 0 disables).
+It skips the walk when the project cache directory or its regular
+`.instafy-ensure-stamp` file was modified within that period. Otherwise it
+checks up to 200,000 entries before rechecking the directory and stamp.
+A missing stamp still permits a full scan for older installations. The
+provider follows a directory link only after resolving it inside that
+project's cache. An outside or broken link, a missing metadata result or
+an incomplete scan keeps the cache. Internal file links retain their own
+modification times for the age check.
+
+A matching running container can be reused without refreshing the stamp.
+Timestamps alone cannot prove a cache is unused. Verify active mounts before
+replacing the provider or changing its cache root. Real per-org disk quotas
+remain future work.
 
 ## Workspace durability
 
