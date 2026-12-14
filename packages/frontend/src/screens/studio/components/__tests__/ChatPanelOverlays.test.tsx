@@ -258,6 +258,16 @@ describe("ChatPanelOverlays", () => {
     expect(document.body.textContent).not.toContain("Explain more");
   });
 
+  it("names a deliberate self-review on the selected older message", async () => {
+    const onReviewChange = vi.fn();
+    await act(async () => root.render(<ChatMessageMenuOverlay {...emptyActions()} messageMenu={actionsMenu}
+      reviewLabel="Ask @build…" onReviewChange={onReviewChange} />));
+    const action = Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Ask @build…");
+    expect(action).toBeDefined();
+    await act(async () => action!.click());
+    expect(onReviewChange).toHaveBeenCalledOnce();
+  });
+
   it("shows the selected message's exact sent time without requiring token stats", async () => {
     const timestamp = Date.parse("2026-11-02T12:34:00Z");
     await act(async () => root.render(<ChatMessageMenuOverlay {...emptyActions()}

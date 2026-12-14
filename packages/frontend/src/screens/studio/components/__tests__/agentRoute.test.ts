@@ -32,6 +32,15 @@ describe("private composer preview", () => {
     const routes = agentRoutes([{ ...builder, credentialId: null }], [], null, managed, now);
     expect(routes.get("build")).toMatchObject({ provider: "Instafy AI", providerKey: null });
   });
+  it("marks an unavailable managed default as blocked without blocking explicit accounts or backups", () => {
+    const managed = { hasDefaultCredential: false, managedAi: { enabled: true, available: false } };
+    const inherited = { ...builder, handle: "default", credentialId: null };
+    const backup = { ...inherited, handle: "backup", primaryLimit: { resetsAt, backup: { credentialId: personal.id } } };
+    const routes = agentRoutes([inherited, builder, backup], [personal], null, managed, now);
+    expect(routes.get("default")).toMatchObject({ provider: "Instafy AI", blocked: true });
+    expect(routes.get("build")).toMatchObject({ provider: "Codex", blocked: false });
+    expect(routes.get("backup")).toMatchObject({ provider: "Codex", blocked: false, backup: true });
+  });
   it("warns before using the same backup provider, only until reset", () => {
     const limited = { ...reviewer, primaryLimit: { resetsAt, backup: { credentialId: personal.id } } };
     const routes = agentRoutes([builder, limited], [personal], personal, owner, now);

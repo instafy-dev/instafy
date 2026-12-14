@@ -98,7 +98,7 @@ describe("editable handoffs", () => {
     const later = { ...saved, metadata: { runId: "later" }, commitRange: { ...saved.commitRange!, base: head, head: "c".repeat(40) } };
     const handoff = selectedReplyHandoff(reply, [saved, reply, later], own)!;
     const draft = reviewRequest("review", handoff);
-    expect(draft).toBe("@review Review this change. `instafy git diff 123456789abc abcdef123456`");
+    expect(draft).toBe("@review What would you improve? (Versions 123456789abc → abcdef123456)");
     expect(repeatedHandoffQuote({
       ...message, role: "user", metadata: { prompt_metadata: { reviewOfMessageId: reply.id } },
       content: draft + "\n" + handoff.reply,
@@ -110,20 +110,27 @@ describe("editable handoffs", () => {
     }, reply)).toBe(handoff.reply);
   });
 
+  it("asks about an older document by name without addressing anyone mentioned in its filename", () => {
+    const handoff = latestHandoff([files, message], own)!;
+    const draft = reviewRequest("nova", { ...handoff, paths: ["Invitation for @sam.docx"] });
+    expect(draft).toBe("@nova What would you improve in `Invitation for @sam.docx` (version 1234abcd1234)?");
+    expect(extractAtMentionHandles(draft)).toEqual(["nova"]);
+  });
+
   it("keeps a retry’s endpoints together and expands colliding abbreviations", () => {
     const first = "a".repeat(64);
     const last = "A".repeat(12) + "b".repeat(52);
     const retry = { ...saved, savedAfterRetry: true as const, commitRange: { ...saved.commitRange!, base: first, head: last } };
     const handoff = latestHandoff([retry, saved, message], own)!;
     expect(handoff.savedLater).toBe(true);
-    expect(reviewRequest("review", handoff)).toContain(`instafy git diff ${first} ${last}`);
-    expect(reviewRequest("build", { ...handoff, feedbackTo: "build" })).not.toContain("instafy git");
+    expect(reviewRequest("review", handoff)).toContain(`Versions ${first} → ${last}`);
+    expect(reviewRequest("build", { ...handoff, feedbackTo: "build" })).not.toContain("Versions ");
   });
 
   it("never fills a missing, invalid or partial range from another save", () => {
     for (const invalid of ["", "abcd1234", "0".repeat(40), "c".repeat(64), head.toUpperCase(), "c".repeat(39) + ";"]) {
       const last = { ...saved, commitRange: { ...saved.commitRange!, base: invalid } };
-      expect(reviewRequest("review", latestHandoff([saved, last, message], own)!)).toContain("`totals.js` at abcdef123456.");
+      expect(reviewRequest("review", latestHandoff([saved, last, message], own)!)).toContain("`totals.js` (version abcdef123456)?");
     }
     for (const commitRange of [
       { ...saved.commitRange!, head: "invalid" },
@@ -134,7 +141,7 @@ describe("editable handoffs", () => {
     }
     const partial = { ...saved, metadata: { ...saved.metadata, artifacts: [{ metadata: { fileConflict: true } }] } };
     expect(latestHandoff([partial, message], own)).toMatchObject({ partial: true, revision: head });
-    expect(reviewRequest("review", latestHandoff([partial, message], own)!)).not.toContain("instafy git");
+    expect(reviewRequest("review", latestHandoff([partial, message], own)!)).not.toContain("Versions ");
   });
   it("uses only the final save's confirmed files and refuses to label a conflict fully saved", () => {
     const first = { ...files, files: files.files?.map((row) => ({ ...row, workspacePath: "bad.js" })) };
