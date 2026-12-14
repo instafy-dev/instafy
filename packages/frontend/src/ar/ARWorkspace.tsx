@@ -2,18 +2,24 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CubeScan } from "iconoir-react";
 import { Button } from "../components/Button";
 import { Input } from "../components/Input";
+import { Select } from "../components/Select";
 import { gitBlobOid } from "../utils/gitBlobOid";
 import { LoadingStatus } from "../components/LoadingStatus";
 import { initialEdit, type Edit } from "./glb";
 import { checkSize, modelFormat, readModel, type ModelFile, type ModelFormat } from "./modelFile";
+import type { ModelPart, PartPick } from "./modelParts";
 import { disposeModel, mountView, type ModelScene } from "./modelScene";
 import { modelCopy, prepare, previewAsset, type Asset } from "./modelPreview";
 import { capabilities, measure, NO_AR, previewFormat, scan } from "./nativeAR";
 
+export type { ModelPart } from "./modelParts";
 export type ModelEditorState = { blobOid: string; dirty: boolean; busy: boolean };
 
 export interface ARWorkspaceProps {
   source?: { format: ModelFormat; url: string };
+  selectedPart?: ModelPart | null;
+  /** Labels are local. Only the original GLB node index and loaded blob identify the part. */
+  onPickPart?: (part: PartPick, blobOid: string | null) => void;
   /** Local save guard. Never publish notes or editor state to the chat. */
   onEditorState?: (state: ModelEditorState | null) => void;
   onViewProtectionChange?: (protectedView: boolean) => void;
@@ -23,16 +29,21 @@ export interface ARWorkspaceProps {
   saveCopy?: (format: ModelFormat | "json", bytes: Uint8Array) => Promise<string>;
 }
 
-function ModelEditor({ scene, edit, onEdit, busy }: {
+function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick }: {
   scene: ModelScene;
   edit: Edit;
   onEdit: (value: Edit) => void;
   busy: boolean;
+  selectedPart?: ModelPart | null;
+  onPick?: (part: PartPick) => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const view = useRef<ReturnType<typeof mountView> | null>(null);
   const [dimensions, setDimensions] = useState("");
   const [failed, setFailed] = useState(false);
+  const pickable = !!onPick && scene.parts.choices.length > 0;
+  const pick = useRef(onPick);
+  useLayoutEffect(() => { pick.current = busy ? undefined : onPick; }, [busy, onPick]);
   useEffect(() => {
     try {
       view.current = mountView(canvas.current!, scene);
@@ -44,6 +55,13 @@ function ModelEditor({ scene, edit, onEdit, busy }: {
       setFailed(true);
     }
   }, [scene]);
+  useEffect(() => {
+    view.current?.setPartPicker(pickable ? part => pick.current?.(part) : undefined);
+  }, [scene, pickable]);
+  const partIndex = selectedPart?.nodeIndex ?? null;
+  useEffect(() => {
+    if (pickable) view.current?.selectPart(partIndex);
+  }, [partIndex, scene, pickable]);
   const { percent, yaw } = edit;
   useEffect(() => {
     if (view.current) setDimensions(view.current.update({ percent, yaw, note: "" }));
@@ -54,17 +72,29 @@ function ModelEditor({ scene, edit, onEdit, busy }: {
       <canvas className="block h-[min(42dvh,26rem)] min-h-44 w-full touch-none cursor-grab active:cursor-grabbing"
         aria-label="3D model" ref={canvas} />
       {failed ? <p className="absolute inset-4 text-slate-700" role="alert">3D preview requires WebGL 2.</p> :
-        <span className="absolute bottom-3 left-3 rounded-lg bg-white/90 px-2 py-1 text-xs tabular-nums text-slate-700">
+        <span className="pointer-events-none absolute bottom-3 left-3 rounded-lg bg-white/90 px-2 py-1 text-xs tabular-nums text-slate-700">
           {dimensions} mm
         </span>}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-      <span>Drag to orbit. Pinch or scroll to zoom.</span>
+      <span>{pickable && !failed && "Tap a part to select it. "}Drag to orbit. Pinch or scroll to zoom.</span>
       <Button size="sm" variant="ghost" isDisabled={busy} onPress={() => {
         view.current?.reset();
         onEdit({ ...initialEdit, note: edit.note });
       }}>Reset view</Button>
     </div>
+    {pickable && <div className="flex items-center gap-3">
+      <span className="w-16 shrink-0">Part</span>
+      <Select native size="sm" aria-label="Model part" value={partIndex ?? ""} disabled={busy}
+        onChange={event => {
+          const value = event.target.value;
+          const part = scene.parts.choices.find(item => String(item.nodeIndex) === value);
+          onPick?.(value === "" ? null : part ?? "reselect");
+        }}>
+        <option value="">Whole model</option>
+        {scene.parts.choices.map(part => <option key={part.nodeIndex} value={part.nodeIndex}>{part.label}</option>)}
+      </Select>
+    </div>}
     {(["percent", "yaw"] as const).map(key => {
       const scale = key === "percent";
       return <label className="flex items-center gap-3 tabular-nums" key={key}>
@@ -95,7 +125,9 @@ function download(file: ModelFile) {
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-export default function ARWorkspace({ source, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange }: ARWorkspaceProps) {
+export default function ARWorkspace({
+  source, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange, selectedPart, onPickPart,
+}: ARWorkspaceProps) {
   const [status, setStatus] = useState(NO_AR);
   const [asset, setAsset] = useState<Asset>();
   const [distance, setDistance] = useState<number>();
@@ -132,7 +164,8 @@ export default function ARWorkspace({ source, saveCopy, onTransform, onUseSavedC
   // Hash exactly what was opened. A later directory listing can name a different
   // revision, and adjustments to the preview do not change the source bytes.
   const [hash, setHash] = useState<{ asset: Asset; oid: string | null }>();
-  const trackSource = Boolean(onTransform || onEditorState);
+  const canPick = format === "glb" && !!url && !!onPickPart;
+  const trackSource = Boolean(onTransform || onEditorState || canPick);
   useEffect(() => {
     if (!asset || !trackSource) return;
     let active = true;
@@ -234,7 +267,9 @@ export default function ARWorkspace({ source, saveCopy, onTransform, onUseSavedC
         <p>Scans and measurements stay on your device until you save them to this space.</p>
       </>}
       {asset && <>
-        {asset.scene ? <ModelEditor scene={asset.scene} edit={edit} onEdit={next => { setSavedPath(""); setEdit(next); }} busy={busy} /> :
+        {asset.scene ? <ModelEditor scene={asset.scene} edit={edit} onEdit={next => { setSavedPath(""); setEdit(next); }}
+          busy={busy} selectedPart={selectedPart}
+          onPick={canPick ? part => onPickPart(part, hash?.asset === asset ? hash.oid : null) : undefined} /> :
           <p>USDZ model · {(asset.file.bytes.length / 1048576).toFixed(2)} MiB. Preview it in the iOS app.</p>}
         <div className="flex flex-wrap gap-2">
           {canPreview && <Button size="sm" isDisabled={busy} onPress={() => void run(async () => {

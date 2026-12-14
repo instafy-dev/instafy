@@ -106,12 +106,25 @@ fn malformed_or_pending_selections_never_offer_an_alternative_target() {
         bad["artifactContext"]["mapSelection"][key] = json!(value);
         reselect(tmp.path(), &bad);
     }
+    let s = &m["artifactContext"]["mapSelection"];
     for (key, value) in [
         ("kind", json!("model")),
         ("previewId", json!("https://example.invalid")),
         ("revision", json!("a".repeat(40))),
         ("mapSelection", Value::Null),
         ("mapSelection", json!({"state":"reselect"})),
+        (
+            "mapSelection",
+            json!([
+                "verified",
+                CONFIG,
+                s["revision"],
+                s["configBlobOid"],
+                "stops",
+                s["layerBlobOid"],
+                "pin"
+            ]),
+        ),
     ] {
         let mut bad = m.clone();
         bad["artifactContext"][key] = value;

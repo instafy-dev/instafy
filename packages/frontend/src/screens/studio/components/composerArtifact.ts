@@ -4,12 +4,14 @@ import { modelFormat } from "../../../ar/modelFile";
 import { conversationFileLabel, isArtifactVersion, isSitePreviewId, type ArtifactVersion, type ConversationSurfaces } from "../../../workspace/conversationSurfaces";
 import type { FileArtifactDetails } from "./FilesPanel";
 import type { MapFeatureDetails, MapSelection } from "./mapFeatureSelection";
+import type { ModelPartDetails, ModelSelection } from "./useModelPartFocus";
 
 // Only the data portion of a reference travels with a workspace turn. Browser
 // messages use the existing page binding, transport and approval protocol.
 export type WorkspaceArtifact =
   | { kind: "file" | "model"; path: string; blobOid?: string; startLine?: number; endLine?: number; scalePercent?: number; yaw?: number }
   | { kind: "preview"; previewId: string; mapSelection?: MapSelection }
+  | { kind: "model"; path: string; modelSelection: ModelSelection }
   | (Exclude<OpenArtifact, { kind: "browser" }> & ArtifactVersion);
 export type ComposerArtifact = WorkspaceArtifact | { kind: "browser" } | { kind: "none" };
 type OpenArtifact =
@@ -85,6 +87,7 @@ export function conversationArtifacts(
   browser: { label: string; active: boolean } | null,
   details?: FileArtifactDetails | null,
   feature?: { previewId: string; details: MapFeatureDetails },
+  part?: { path: string; details: ModelPartDetails },
 ) {
   const choices: ArtifactChoice[] = [];
   if (browser) choices.push({ id: "browser", label: browser.label, target: { kind: "browser" } });
@@ -120,6 +123,11 @@ export function conversationArtifacts(
       !version && feature.previewId === selected.target.previewId) {
     selected = { ...selected, detail: feature.details.label,
       target: { kind: "preview", previewId: feature.previewId, mapSelection: feature.details.selection } };
+  }
+  if (selected?.target.kind === "model" && part && selected.id === surfaces.resourceId &&
+      !version && part.path === selected.target.path && modelFormat(part.path) === "glb") {
+    selected = { ...selected, detail: part.details.label,
+      target: { kind: "model", path: part.path, modelSelection: part.details.selection } };
   }
   const target: ComposerArtifact | null = selected?.target ?? (id !== undefined ? { kind: "none" } : null);
   // The browser's own composer has a different tool set. A browser sitting

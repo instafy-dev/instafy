@@ -17,6 +17,27 @@ const version = { revision: "cd".repeat(20), blobOid: "ef".repeat(20) };
 const mapVersion = { ...version, mapConfigPath: "sites/Lisbon-1_walk/map.config.json" };
 
 describe("conversation artifact context", () => {
+  it("keeps the original node index on the active live GLB only and makes the whole model available", () => {
+    const selection = { state: "verified" as const, ...version, nodeIndex: 0 };
+    const part = { path: cube.path, details: { selection, label: "Local part label" } };
+    const live = { kind: "model", path: cube.path };
+    for (const state of [files, view(files, "chat"), choose(files, cube.id)]) {
+      const { target, selected, choices, awareness } = context(state, null, null, undefined, part);
+      expect(target).toEqual({ ...live, modelSelection: selection });
+      expect(selected?.detail).toEqual(part.details.label);
+      expect(choices.find(item => item.id === cube.id)?.target).toEqual(live);
+      expect(JSON.stringify(workspaceArtifactMetadata(target, awareness))).not.toContain(part.details.label);
+    }
+    for (const state of [views, choose(files, null), view(files, notes.id), pin(files, cube.id, version)]) {
+      const value = context(state, null, null, undefined, part);
+      expect(JSON.stringify(value)).not.toContain("modelSelection");
+    }
+    expect(context(files, null, null, undefined, { ...part, path: "other.glb" }).target).toEqual(live);
+    const stale = context(files, null, { path: cube.path, scalePercent: 150, yaw: 10 }, undefined,
+      { path: cube.path, details: { selection: { state: "reselect" }, label: "Select again" } });
+    expect(stale.target).toEqual({ ...live, modelSelection: { state: "reselect" } });
+  });
+
   it("uses only the active live map's verified feature, including back in Chat on a phone", () => {
     const id = views.previews[0].id;
     const selection = { state: "verified" as const, mapConfigPath: mapVersion.mapConfigPath, revision: version.revision,

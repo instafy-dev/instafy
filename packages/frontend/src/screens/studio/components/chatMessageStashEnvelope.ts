@@ -2,6 +2,7 @@ import type { SubmitConversationRuntimeOverride } from "../../../conversations/u
 import type { BrowserSessionPageTarget } from "./browserSessionPages";
 import { isRecord } from "../../../utils/isRecord";
 import type { MapFeatureDetails } from "./mapFeatureSelection";
+import type { ModelPartDetails } from "./useModelPartFocus";
 
 export type ChatMessageStashEnvelope = {
   targetAgentHandles: string[];
@@ -15,13 +16,33 @@ function readNullableRecord(value: unknown): Record<string, unknown> | null {
   return isRecord(value) ? value : null;
 }
 
-// A draft may remember the map, never a live selection. Restore and send
-// both use the same placeholder until a new pick on that map is verified.
-export function draftMapContext(
+// Restored drafts keep their original binding. Only offer a pick that the
+// restored message can actually use, even if a different viewer is open.
+export function acceptsDraftPick(metadata: ChatMessageStashEnvelope["metadata"], kind: "model" | "preview", id: string) {
+  const target = metadata?.artifactContext;
+  if (!isRecord(target) || target.kind !== kind || "revision" in target) return false;
+  return kind === "model" ? target.path === id && "modelSelection" in target
+    : target.previewId === id && "mapSelection" in target;
+}
+
+// Stash only the artifact. Restore and send both use the same placeholder
+// until a fresh pick on that exact artifact is verified.
+export function draftArtifactContext(
   metadata: ChatMessageStashEnvelope["metadata"],
   active?: { previewId: string; details: MapFeatureDetails },
+  part?: { path: string; details: ModelPartDetails },
 ) {
   const target = metadata?.artifactContext;
+  if (isRecord(target) && target.kind === "model" && "modelSelection" in target) {
+    const { path } = target;
+    const current = part?.path === path ? part?.details : undefined;
+    return {
+      metadata: { ...metadata, artifactContext: {
+        kind: "model", path, modelSelection: current?.selection ?? { state: "reselect" },
+      } },
+      label: current?.label || "Select the part again",
+    };
+  }
   if (!isRecord(target) || target.kind !== "preview" || !("mapSelection" in target)) return { metadata };
   const { previewId } = target;
   const current = active?.previewId === previewId ? active?.details : undefined;

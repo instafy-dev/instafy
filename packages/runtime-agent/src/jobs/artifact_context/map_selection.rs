@@ -88,7 +88,7 @@ pub(super) fn verified_preview<'a>(workspace: &Path, raw: &'a Value) -> Option<&
     if raw.as_object()?.len() != 3 || raw.get("kind")? != "preview" || !valid_preview_id(preview) {
         return None;
     }
-    let s = Selection::deserialize(raw.get("mapSelection")?).ok()?;
+    let s = Selection::deserialize(raw.get("mapSelection")?.as_object()?).ok()?;
     if s.state != "verified"
         || !map_config(s.map_config_path)
         || !valid_reference(workspace, s.map_config_path, None)

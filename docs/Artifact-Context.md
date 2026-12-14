@@ -9,9 +9,9 @@ Open a map and a document of addresses in the same conversation. Return to the m
 | [Map or site](Previews.md) | “Rename this to Lighthouse.” | The preview ID and, when selected on a supported map, one verified feature in its saved layer. The agent can look up the site, check ownership and refresh its card after an edit. |
 | [Browser](Shared-Browser.md) | “Use the colors from the page I shared.” | An open browser contributes a presence hint. Share the page using **Send page to Octo** to work on it alongside files. For direct page interaction use the browser’s composer or choose Browser. Existing page binding and approvals still apply. |
 | Text file | “Shorten these paragraphs.” | The relative file path, saved revision when available and selected editor lines. Save local edits first. **Saved version only** means the selection excludes unsaved text. |
-| [3D model](AR.md) | “Compare this with the earlier cube and keep this scale.” | The model path, available revision and GLB scale and rotation relative to the file. **Use saved copy in chat** continues from a copy. |
+| [3D model](AR.md) | “Make this blue.” | The model path and selected GLB part at a saved revision, or the whole file with its available scale and rotation. **Use saved copy in chat** continues from a copy. |
 
-- **Active view** gives “this” a default meaning. Your words take priority. A map refers to the whole site until you select a saved feature. Model parts, dropped pins and physical AR positions aren't captured.
+- **Active view** gives “this” a default meaning. Your words take priority. A map or model refers to the whole artifact until you select a saved feature or part. Dropped pins and physical AR positions aren't captured.
 - **Other open views** help resolve references such as “the document” or “the other model.” The agent receives up to ten additional references from the same conversation, prioritizing recently visited views.
 - **Unopened items** can be found on demand in this space. The agent can search for files, list previews or inspect saved copies and available project history. If the target is missing, changed or still ambiguous, the agent should ask before editing.
 
@@ -24,6 +24,12 @@ A map needs a current engine that supports `map-selection` and a versioned works
 **Checking place…** means Studio is verifying the selection. **Select again** means the place is ambiguous, has local changes, is stale or could not be verified. Select a current feature, or choose the whole map. Sending before verification finishes asks for a fresh selection. An older map kit keeps its whole-site behavior.
 
 A stashed draft remembers the map and drops the selected place. After restoring the draft, tap the place again on that map. The label next to **Restored draft** shows which place will be sent. A pick from another map cannot replace it.
+
+## Point to a model part
+
+Open a saved GLB in a versioned chat. Tap the part in the viewer or choose it in **Part**. On a table, for instance, select the pedestal and ask “Make this blue.” The highlighted mesh and the label beside the filename tell you what is selected. You can switch back to Chat on a phone. Choose **Whole model** in the viewer or **Use whole model** in the context menu to clear the pick.
+
+The selection refers to a mesh-bearing node in the original file. A model exported as a single mesh has one selectable part. It cannot distinguish features inside that mesh. Save or reset local adjustments before selecting a part. A changed file, ambiguous hit, unverified revision or restored draft requires a fresh selection. [Editing a part](AR.md#edit-a-part-in-chat) requires an AR skill with part support.
 
 ## Override or pause
 
@@ -53,9 +59,11 @@ The UI scopes views to a user, space and conversation. A standard workspace mess
 
 The primary preview can include a nested `mapSelection` with its state, relative configuration path, saved revision, layer and feature IDs and both blob IDs. Other open previews carry only their identity. The runtime checks the current workspace bytes before exposing the pick and asks for reselection on mismatch. The agent must verify the preview owner, commit and current saved files before editing. A stale selection carries only `{ "state": "reselect" }`.
 
+The primary model can include a nested `modelSelection` with its state, verified revision, Git blob ID and zero-based original glTF node index. Display names, transforms and scene data stay out of this selection. The viewer matches its rendered bytes to the working file and saved revision. The runtime verifies the workspace file, scene and node again. The agent must verify the claimed revision and current saved blob before editing. A stale selection carries only the request to reselect.
+
 The router and workspace agent validate the references as untrusted data. A reference grants no access. Browser-only turns, commands, setup flows and site buttons retain their own routing. The optional local Claude Code engine and standalone MCP tasks do not consume workspace references.
 
-Queued requests and saved drafts retain their original references. A restored draft with a saved version shows its revision above the input. Clearing the draft releases that reference locally. A contextual follow-up uses a separate turn because steering a running job accepts text only. Removing context restores ordinary steering.
+Queued requests retain their original references. Saved drafts retain the artifact and historical references and require a new pick for a specific place or model part. A restored draft with a saved version shows its revision above the input. Clearing the draft releases that reference locally. A contextual follow-up uses a separate turn because steering a running job accepts text only. Removing context restores ordinary steering.
 
 ## Personal layout API
 

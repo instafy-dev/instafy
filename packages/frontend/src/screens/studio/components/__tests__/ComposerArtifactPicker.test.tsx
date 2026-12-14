@@ -8,6 +8,36 @@ import {
 import { ComposerArtifactPicker } from "../ComposerArtifactPicker";
 import { conversationArtifacts } from "../composerArtifact";
 
+it("offers the whole GLB without silently changing a part-specific request", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("CSS", { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, "\\$&") });
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const file = { id: "file:table.glb", path: "table.glb" };
+  const state = chooseConversationArtifact(openConversationFile(DEFAULT_CONVERSATION_SURFACES, file), file.id);
+  const part = { path: file.path, details: { label: "Pedestal", selection: {
+    state: "verified" as const, revision: "a".repeat(40), blobOid: "b".repeat(40), nodeIndex: 1,
+  } } };
+  const onChoose = vi.fn();
+  try {
+    const data = conversationArtifacts(state, null, null, undefined, part);
+    await act(async () => root.render(<ComposerArtifactPicker {...data} onChoose={onChoose} />));
+    const button = container.querySelector<HTMLButtonElement>('button[aria-label^="Change context"]')!;
+    expect(button.getAttribute("aria-label")).toContain("table.glb · Pedestal");
+    await act(async () => button.click());
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(row => row.textContent?.includes("table.glb"))!;
+    expect(item.textContent).toContain("Use whole model");
+    expect(item.querySelector('[aria-label="Selected"]')).toBeNull();
+    expect(onChoose).not.toHaveBeenCalled();
+    await act(async () => item.click());
+    expect(onChoose).toHaveBeenCalledWith(file.id);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("shows the chosen revision and offers the live model as a separate choice", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("CSS", { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, "\\$&") });

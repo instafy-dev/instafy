@@ -3,10 +3,10 @@ import { triangle } from "../../../../ar/__tests__/triangle";
 import { MAX_MODEL_BYTES } from "../../../../ar/modelFile";
 import { controllerClient } from "../../../../sdk/instafy";
 import { gitBlobOid } from "../../../../utils/gitBlobOid";
-import { readCurrentModelIdentity, readModelVersion } from "../modelVersionHistory";
+import { readCurrentModelIdentity, readModelVersion, verifiedModelRevision } from "../modelVersionHistory";
 
 vi.mock("../../../../sdk/instafy", () => ({
-  controllerClient: { workspace: { files: { listAt: vi.fn(), getRawUrl: vi.fn() } } },
+  controllerClient: { workspace: { files: { listAt: vi.fn(), getRawUrl: vi.fn() }, git: { fetchHistory: vi.fn() } } },
 }));
 
 const list = vi.mocked(controllerClient.workspace.files.listAt);
@@ -35,6 +35,46 @@ beforeEach(async () => {
 });
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe("verifiedModelRevision", () => {
+  const { signal } = new AbortController();
+  it("compares the rendered bytes to the current file and pinned commit on the authorized origin", async () => {
+    const oid = (await listing()).entries[0].blobOid!;
+    expect(await verifiedModelRevision(scope, oid, signal)).toEqual(rev);
+    expect(list.mock.calls).toEqual([
+      [{ ...scope, routing: "default", syncMode: "blocking" }], [{ ...scope, routing: "default", rev }],
+    ]);
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it("rejects a stale render, an origin change and a missing saved revision", async () => {
+    const live = await listing();
+    const oid = live.entries[0].blobOid!;
+    await expect(verifiedModelRevision(scope, "c".repeat(40), signal)).rejects.toThrow();
+    for (const mismatch of [{ originId: "other" }, { rev: null }, { rev: "e".repeat(40) }]) {
+      list.mockResolvedValueOnce(live).mockResolvedValueOnce({ ...live, ...mismatch });
+      await expect(verifiedModelRevision(scope, oid, signal)).rejects.toThrow();
+    }
+    const controller = new AbortController();
+    controller.abort();
+    await expect(verifiedModelRevision(scope, oid, controller.signal)).rejects.toThrow();
+  });
+
+  it("checks a Desktop working copy against its latest saved bytes", async () => {
+    const latest = vi.mocked(controllerClient.workspace.git.fetchHistory);
+    latest.mockResolvedValue({ supported: true, entries: [{ commit: rev }] } as Awaited<ReturnType<typeof latest>>);
+    const live = await listing();
+    const working = { ...live, originMode: "desktop", rev: null };
+    const oid = live.entries[0].blobOid!;
+    list.mockResolvedValueOnce(working);
+    expect(await verifiedModelRevision(scope, oid, signal)).toEqual(rev);
+    expect(latest).toHaveBeenCalledWith({ projectId: scope.projectId, originId: scope.originId, routing: "default", skip: 0, limit: 1 });
+    list.mockResolvedValueOnce(working).mockResolvedValueOnce({
+      ...live, entries: [{ ...live.entries[0], blobOid: "f".repeat(40) }],
+    });
+    await expect(verifiedModelRevision(scope, oid, signal)).rejects.toThrow();
+  });
+});
 
 describe("readModelVersion", () => {
   it("pins metadata and download to one origin and commit, returning verified bytes without a URL", async () => {

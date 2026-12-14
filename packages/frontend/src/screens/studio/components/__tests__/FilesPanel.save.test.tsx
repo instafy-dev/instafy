@@ -56,10 +56,13 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../../../workspace/WorkspaceAvailabilityProvider", () => ({ useWorkspaceAvailability: () => mocks.availability }));
 
 vi.mock("../../../../ar/ARWorkspace", () => ({
-  default: ({ source, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange }: ARWorkspaceProps) => (
+  default: ({ source, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange, onPickPart, selectedPart }: ARWorkspaceProps) => (
     <div data-testid="model-viewer">
       {source?.format ?? "import"} {saveCopy ? "writable" : "read-only"}
       {onTransform && <button data-testid="transform" onClick={() => onTransform({ scalePercent: 120, yaw: 30, blobOid: BLOB_A })} />}
+      {onPickPart && <button data-testid="model-part" onClick={() => onPickPart({ label: "Foot", nodeIndex: 2 }, BLOB_A)}>
+        {selectedPart?.label}
+      </button>}
       {onUseSavedCopy && <button data-testid="use-copy" onClick={() => onUseSavedCopy("saved.glb")} />}
       {onViewProtectionChange && <>
         <button data-testid="adjust" onClick={() => onViewProtectionChange(true)} />
@@ -441,6 +444,37 @@ describe("FilesPanel one Save", () => {
     await show(false);
     expect(report).toHaveBeenLastCalledWith(null);
     expect(JSON.stringify(report.mock.calls)).not.toContain("private");
+  });
+
+  it("uses only the active clean GLB for a pick and drops the highlight on a local adjustment", async () => {
+    const change = vi.fn();
+    const request = { path: "table.glb", projectId: "space-a" };
+    const pick = { path: request.path, originId: "origin-1", blobOid: BLOB_A, part: { label: "Foot", nodeIndex: 2 } };
+    mocks.getRawUrl.mockResolvedValue("https://origin.test/raw/table.glb?private");
+    mocks.listAt.mockResolvedValue({
+      ok: true, entries: [{ path: request.path, name: request.path, kind: "file", blobOid: BLOB_A }],
+      rev: REV_1, originId: "origin-1", originMode: "hosted",
+    });
+    const render = (path: string, selected = false) => act(async () => root.render(
+      <TestCodeProvider initial={{ files: [], activeFileId: null }}>
+        <FilesPanel previewOwnerId={null} embeddedOpenRequest={request}
+          modelPartViewer={{ path, change, pick: selected ? pick : undefined }} />
+      </TestCodeProvider>,
+    ));
+    await render("other.glb");
+    await settle();
+    expect(query("model-part")).toBeNull();
+    await act(async () => query("model-clean")!.click());
+    await render(request.path);
+    await act(async () => query("model-part")!.click());
+    expect(change).toHaveBeenLastCalledWith(request.path, pick);
+    await render(request.path, true);
+    expect(query("model-part")?.textContent).toBe("Foot");
+    await act(async () => query("model-dirty")!.click());
+    expect(query("model-part")?.textContent).toBe("");
+    expect(change).toHaveBeenLastCalledWith(request.path, "invalidate");
+    await act(async () => query("model-part")!.click());
+    expect(change).toHaveBeenLastCalledWith(request.path, "reselect");
   });
 
   it("shares only model transforms and opens the saved copy in the same conversation on request", async () => {

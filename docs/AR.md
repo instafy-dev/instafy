@@ -29,6 +29,23 @@ Ask for a table 80 cm wide, 45 cm high and 50 cm deep. The skill creates a metri
 3. **Save copy** creates a new file beside the opened file, or in the selected folder for imports and scans. Reopen it to check dimensions and notes. A reopened copy starts at 100% of its new size. Saving uses the space's usual versioned origin or the active legacy draft. A read-only space cannot save a copy.
 4. On a supported phone, **View in AR** opens placement at the edited size. Moving the object around the room does not save a world anchor. Use **Save copy** for edits in the 3D viewer.
 
+## Edit a part in chat
+
+Open a saved GLB from chat and tap a part, or choose it with the keyboard
+in **Part**. Dragging still orbits the view. Check the highlighted part and
+the name above the input, then ask “Make this blue.” The selected part is
+a mesh-bearing node. Repeated names are distinguished by node number.
+Selecting a part does not change the exported model or the scale and
+rotation controls, which apply to the whole model.
+
+The [AR skill](https://github.com/instafy-dev/ar-skill-pack) needs the
+`--node-index` and `--expect-blob` flags for a single-part color edit.
+It checks the source bytes and writes a new GLB, preserving sibling
+instances even if they share a mesh or material. If the file changed or
+the installed skill lacks this operation, stop and ask for a fresh
+selection or an updated skill. Never substitute whole-model recoloring.
+See [Point to a model part](Artifact-Context.md#point-to-a-model-part).
+
 ## Compare saved models
 
 Open a saved GLB in chat or Files and choose **History**. In a versioned space

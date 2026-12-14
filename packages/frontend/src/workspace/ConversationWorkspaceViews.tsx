@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { Globe, Page, WebWindow } from "iconoir-react";
+import { CubeScan, Globe, Page, WebWindow } from "iconoir-react";
+import { modelFormat } from "../ar/modelFile";
 import { useConversations } from "../conversations/ConversationsProvider";
 import { useStudioNavigationPosture } from "../screens/studio/useStudioNavigationPosture";
 import { ConversationRoster } from "../screens/studio/components/ConversationRoster";
@@ -64,7 +65,9 @@ export function ConversationWorkspaceViews({ placement = "header" }: { placement
         setConversationBrowser(scope, { ...conversationBrowser, available: false, offered: false });
       } : undefined }] : []),
     ...surfaces.files.map(file => ({ id: file.id, label: conversationFileLabel(file, surfaces.files), title: file.path,
-      panelId: "conversation-workspace-file", icon: <Page className="h-3.5 w-3.5" />, dirty: dirty.has(file.path),
+      panelId: "conversation-workspace-file",
+      icon: modelFormat(file.path) ? <CubeScan className="h-3.5 w-3.5" /> : <Page className="h-3.5 w-3.5" />,
+      dirty: dirty.has(file.path),
       onClose: () => conversationSurfaces.update(scope, state => closeConversationFile(state, file.id, hasBrowser)),
     })),
     ...surfaces.previews.map(preview => ({ id: preview.id, label: previewDisplayTitle(preview), title: previewDisplayTitle(preview),

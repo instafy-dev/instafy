@@ -1,0 +1,189 @@
+use super::*;
+use crate::jobs::artifact_context::section;
+use serde_json::json;
+use std::fs;
+
+const PATH: &str = "parts/twins.GLB";
+
+fn model() -> Value {
+    // Two instances with the same label and mesh, in reverse traversal order.
+    json!({
+        "asset":{"version":"2.0"}, "scenes":[{"nodes":[0]}],
+        "nodes":[{"children":[2,1]}, {"mesh":0,"name":"private-label"}, {"mesh":0,"name":"private-label"}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":0}]}],
+        "materials":[{"name":"private-material"}], "buffers":[{"byteLength":39}],
+        "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":3}],
+        "accessors":[
+            {"bufferView":0,"type":"VEC3","componentType":5126,"count":3},
+            {"bufferView":1,"type":"SCALAR","componentType":5121,"count":3}
+        ]
+    })
+}
+
+fn encode(document: &str) -> Vec<u8> {
+    let mut json = document.as_bytes().to_vec();
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let mut bytes = b"glTF".to_vec();
+    bytes.extend(2u32.to_le_bytes());
+    bytes.extend(((28 + json.len() + 40) as u32).to_le_bytes());
+    bytes.extend((json.len() as u32).to_le_bytes());
+    bytes.extend(b"JSON");
+    bytes.extend(json);
+    bytes.extend(40u32.to_le_bytes());
+    bytes.extend(b"BIN\0");
+    for component in [0f32, 0., 0., 1., 0., 0., 0., 1., 0.] {
+        bytes.extend(component.to_le_bytes());
+    }
+    bytes.extend([0, 1, 2, 0]);
+    bytes
+}
+
+fn save(root: &Path, bytes: &[u8]) -> Value {
+    fs::create_dir_all(root.join("parts")).unwrap();
+    fs::write(root.join(PATH), bytes).unwrap();
+    json!({
+        "artifactContext":{"kind":"model","path":PATH,"modelSelection":{
+            "state":"verified","revision":"a".repeat(40),"blobOid":blob_oid(bytes),"nodeIndex":2
+        }},
+        "artifactAwareness":{"mode":"auto","open":[{"kind":"file","path":"other.md"}]}
+    })
+}
+
+fn reselect(root: &Path, metadata: &Value) {
+    for routing in [true, false] {
+        assert_eq!(
+            section(root, Some(metadata), routing).as_deref(),
+            Some(RESELECT)
+        );
+    }
+}
+
+#[test]
+fn original_node_survives_both_routes_without_labels() {
+    let root = tempfile::tempdir().unwrap();
+    let mut metadata = save(root.path(), &encode(&model().to_string()));
+    for mode in ["auto", "picked"] {
+        metadata["artifactAwareness"]["mode"] = json!(mode);
+        for routing in [true, false] {
+            let prompt = section(root.path(), Some(&metadata), routing).unwrap();
+            assert!(prompt.contains(&metadata["artifactContext"].to_string()));
+            assert!(prompt.contains(VERIFY));
+            assert_eq!(prompt.contains(EDIT), !routing);
+            assert_eq!(
+                prompt.contains("--node-index <nodeIndex> --expect-blob <blobOid>"),
+                !routing
+            );
+            assert!(!prompt.contains("private-"));
+        }
+    }
+    metadata["artifactAwareness"] = json!({"mode":"auto", "open":[metadata["artifactContext"]]});
+    metadata["artifactContext"] = json!({"kind":"file","path":"other.md"});
+    let prompt = section(root.path(), Some(&metadata), false).unwrap();
+    assert!(prompt.contains("other.md") && !prompt.contains(PATH) && !prompt.contains(VERIFY));
+}
+
+#[test]
+fn stale_or_mixed_selections_never_fall_back_to_another_view() {
+    let root = tempfile::tempdir().unwrap();
+    let metadata = save(root.path(), &encode(&model().to_string()));
+    for change in [
+        json!({"modelSelection":{"state":"reselect"}}),
+        json!({"modelSelection":null}),
+        json!({"modelSelection":["verified","a".repeat(40),metadata["artifactContext"]["modelSelection"]["blobOid"],2]}),
+        json!({"kind":"file"}),
+        json!({"kind":"preview"}),
+        json!({"scalePercent":100}),
+        json!({"yaw":0}),
+        json!({"mapSelection":{"state":"reselect"}}),
+        json!({"blobOid":"a".repeat(40)}),
+        json!({"revision":"a".repeat(40)}),
+        json!({"path":"../twins.GLB"}),
+        json!({"path":"parts/other.glb"}),
+    ] {
+        let mut bad = metadata.clone();
+        bad["artifactContext"]
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        reselect(root.path(), &bad);
+    }
+    for change in [
+        json!({"nodeIndex":0}),
+        json!({"nodeIndex":3}),
+        json!({"nodeIndex":-1}),
+        json!({"nodeIndex":1.5}),
+        json!({"nodeIndex":"2"}),
+        json!({"nodeIndex":null}),
+        json!({"label":"private-label"}),
+        json!({"state":"pending"}),
+        json!({"revision":"invalid"}),
+        json!({"blobOid":"b".repeat(40)}),
+    ] {
+        let mut bad = metadata.clone();
+        bad["artifactContext"]["modelSelection"]
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        reselect(root.path(), &bad);
+    }
+    let mut modified = model();
+    modified["nodes"][2]["name"] = json!("renamed");
+    fs::write(root.path().join(PATH), encode(&modified.to_string())).unwrap();
+    reselect(root.path(), &metadata);
+}
+
+#[cfg(unix)]
+#[test]
+fn identical_bytes_behind_a_link_are_not_a_target() {
+    let root = tempfile::tempdir().unwrap();
+    let metadata = save(root.path(), &encode(&model().to_string()));
+    let file = root.path().join(PATH);
+    fs::rename(&file, root.path().join("original.glb")).unwrap();
+    std::os::unix::fs::symlink("../original.glb", file).unwrap();
+    reselect(root.path(), &metadata);
+}
+
+#[test]
+fn rejects_duplicate_keys_unsupported_data_and_ambiguous_graphs() {
+    let root = tempfile::tempdir().unwrap();
+    let duplicate = model()
+        .to_string()
+        .replacen(r#""mesh":0"#, r#""mesh":1,"m\u0065sh":0"#, 1);
+    reselect(root.path(), &save(root.path(), &encode(&duplicate)));
+    for (pointer, value) in [
+        ("/nodes/0/children", json!([2, 1, 2])),
+        ("/nodes/0/children", json!([1])),
+        ("/nodes/0/children", json!([0, 2, 1])),
+        ("/nodes/2", json!({"mesh":0,"children":[1]})),
+        ("/nodes/2/mesh", json!(1)),
+        ("/nodes/2/mesh", json!("0")),
+        ("/scenes/0/nodes", json!([0, 2])),
+        ("/scenes", json!([{"nodes":[0]},{"nodes":[0]}])),
+        ("/buffers/0", json!({"byteLength":39,"uri":"external.bin"})),
+        ("/meshes/0/primitives", json!([])),
+        ("/meshes/0/primitives/0/indices", json!(0)),
+        ("/accessors/0/count", json!(4)),
+        ("/bufferViews/1/byteLength", json!(4)),
+    ] {
+        let mut doc = model();
+        *doc.pointer_mut(pointer).unwrap() = value;
+        reselect(root.path(), &save(root.path(), &encode(&doc.to_string())));
+    }
+}
+
+#[test]
+fn checks_binary_lengths_and_indices_and_supports_nonindexed_triangles() {
+    let mut doc = model();
+    let mut bytes = encode(&doc.to_string());
+    for end in [0, 4, 12, 24, bytes.len() - 4] {
+        assert!(glb::check_node(&bytes[..end], 2).is_none());
+    }
+    let end = bytes.len();
+    bytes[end - 2] = 3;
+    assert!(glb::check_node(&bytes, 2).is_none());
+    doc["meshes"][0]["primitives"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("indices");
+    assert!(glb::check_node(&encode(&doc.to_string()), 2).is_some());
+}
