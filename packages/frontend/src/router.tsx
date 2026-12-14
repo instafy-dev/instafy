@@ -2,8 +2,8 @@ import { lazy, Suspense, useEffect, useRef, type ReactNode } from "react";
 import { Capacitor } from "@capacitor/core";
 import {
   createBrowserRouter,
-  Navigate,
   Outlet,
+  replace,
   ScrollRestoration,
   useLocation,
   useNavigationType,
@@ -138,11 +138,11 @@ export function createInstafyRouter(
       children: [
         {
           index: true,
-          element: Capacitor.isNativePlatform() ? (
-            <Navigate to="/studio" replace />
-          ) : (
-            <LandingPage />
-          ),
+          // A launch URL can arrive between rendering "/" and its effects.
+          // Let the router cancel the default redirect when that happens.
+          ...(Capacitor.isNativePlatform()
+            ? { loader: () => replace("/studio"), hydrateFallbackElement: <EntryLoadingScreen /> }
+            : { element: <LandingPage /> }),
         },
         {
           path: "install",
