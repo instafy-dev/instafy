@@ -2,7 +2,7 @@ import { withoutManualCiRouting } from "./lib/manualCiRoutingTestBaseline.mjs";
 import { withoutAddedBuildContractTests } from "./lib/buildContractTestsBaseline.mjs";
 import { assertMainOnlySave, assertNoPullRequestCacheSave, withoutMainOnlyCaches } from "./lib/mainOnlyCacheTestBaseline.mjs";
 import { withoutMergeQueue } from "./lib/mergeQueueTestBaseline.mjs";
-import { withoutRustAgentTestBudget } from "./lib/rustAgentTestBudgetTestBaseline.mjs";
+import { withoutRustAgentTestChanges } from "./lib/rustAgentTestBudgetTestBaseline.mjs";
 import { withoutCargoCacheCompilerKey } from "./lib/cargoCacheCompilerKeyTestBaseline.mjs";
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -415,19 +415,27 @@ test('every proxy_integration module and top-level test runs under a CI filter o
   }
 });
 
-test('test children preserve unfiltered frozen Node20 installation and host-only disk cleanup', () => {
+test('only runtime-agent installs the frozen pnpm workspace for its Playwright fixture', () => {
+  const agent = 'rust-test-agent';
+  assert.match(job(agent), /pnpm\/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1/u);
+  assert.match(step(agent, 'Set up Node.js'), /cache: "pnpm"/u);
+  const install = step(agent, 'Install dependencies');
+  assert.match(install, /run: pnpm install --frozen-lockfile\n/u);
+  assert.doesNotMatch(install, /if:|--ignore-scripts|--filter|continue-on-error/u);
+  for (const { key } of children.filter(item => item.key !== agent)) {
+    assert.doesNotMatch(job(key), /pnpm|Install dependencies/u, key);
+  }
+});
+
+test('Rust test children retain Node 20 for workflow checks and hosted-only disk cleanup', () => {
   for (const item of suites.filter(item => item.node)) {
-    const text = job(item.key);
-    assert.match(text, /pnpm\/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1/u);
-    assert.match(text, /node-version: "20"/u);
-    const install = step(item.key, 'Install dependencies');
-    assert.match(install, /run: pnpm install --frozen-lockfile\n/u);
-    assert.doesNotMatch(install, /if:|--ignore-scripts|--filter|continue-on-error/u);
+    assert.match(step(item.key, 'Set up Node.js'), /node-version: "20"/u);
+    assert.match(step(item.key, 'Verify Rust CI coverage and routing'), /run: node --test scripts\/check-rust-ci\.test\.mjs\n/u);
     const disk = step(item.key, 'Free runner disk space');
     assert.match(disk, /if: runner\.environment == 'github-hosted'/u);
     assert.match(disk, /sudo rm -rf \/usr\/share\/dotnet \/usr\/local\/lib\/android \/opt\/ghc \/opt\/hostedtoolcache\/CodeQL\n          df -h \//u);
   }
-  for (const item of [...checks, ...suites.filter(item => !item.node)]) assert.doesNotMatch(job(item.key), /pnpm install|Free runner disk space/u);
+  for (const item of [...checks, ...suites.filter(item => !item.node)]) assert.doesNotMatch(job(item.key), /Free runner disk space/u);
 });
 
 test('only the runtime-agent Cargo step defaults self-hosted Linux linking, with no job-wide environment mutation', () => {
@@ -545,7 +553,9 @@ test('runtime-agent tests get a checksum-verified code-mode host and run proxy_r
   assert.doesNotMatch(host, /^        (?:if|continue-on-error|env):|GITHUB_ENV|GITHUB_OUTPUT|\|\| true/mu);
   const run = host.split('        run: |\n')[1].trimEnd().split('\n').map(line => line.slice(10));
   assert.deepEqual(run, [
-    `eval "$(scripts/fetch-rusty-v8.sh "$(rustc -vV | sed -n 's/^host: //p')" "$RUNNER_TEMP/rusty-v8" | sed 's/^/export /')"`,
+    `scripts/fetch-rusty-v8.sh "$(rustc -vV | sed -n 's/^host: //p')" "$RUNNER_TEMP/rusty-v8" >/dev/null`,
+    `export RUSTY_V8_ARCHIVE="$RUNNER_TEMP/rusty-v8/rusty_v8_archive"`,
+    `export RUSTY_V8_SRC_BINDING_PATH="$RUNNER_TEMP/rusty-v8/src_binding.rs"`,
     'cargo build --manifest-path packages/runtime-agent/Cargo.toml --features code-mode-host -p runtime-agent -p codex-code-mode-host',
     'test -x "$CARGO_TARGET_DIR/debug/codex-code-mode-host"',
   ]);
@@ -553,6 +563,45 @@ test('runtime-agent tests get a checksum-verified code-mode host and run proxy_r
   const suite = step('rust-test-agent', 'Run database-free Rust test suite');
   for (const model of ['own-ai-default', 'gpt-5.5']) {
     assert.ok(suite.includes(`          INSTAFY_TEST_CODEX_MODEL=${model} cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_retry_budget -- --test-threads=1\n`), model);
+  }
+});
+
+test('code-mode host setup stops before Cargo on a failed V8 fetch, even with cached files', t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-v8-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const temp = path.join(cwd, 'runner');
+  const fetch = path.join(cwd, 'scripts', 'fetch-rusty-v8.sh');
+  const host = path.join(cwd, 'debug', 'codex-code-mode-host');
+  fs.mkdirSync(path.dirname(fetch));
+  fs.mkdirSync(path.dirname(host));
+  fs.writeFileSync(host, '', { mode: 0o700 });
+  fs.writeFileSync(fetch, `#!/bin/bash
+[[ "$1" == x86_64-unknown-linux-gnu && "$2" == "$RUNNER_TEMP/rusty-v8" ]] || exit 91
+[[ "$FAIL" != fetch ]] || exit 23
+mkdir -p "$2"
+echo archive > "$2/rusty_v8_archive"
+echo binding > "$2/src_binding.rs"
+echo "RUSTY_V8_ARCHIVE=$2/rusty_v8_archive"
+echo "RUSTY_V8_SRC_BINDING_PATH=$2/src_binding.rs"
+`, { mode: 0o700 });
+  const script = runBlock(step('rust-test-agent', 'Build the Codex code-mode host'));
+  const fixture = `
+rustc() { echo 'host: x86_64-unknown-linux-gnu'; }
+cargo() {
+  echo cargo
+  [[ "$FAIL" != fetch ]] || return 0
+  [[ "$RUSTY_V8_ARCHIVE" == "$RUNNER_TEMP/rusty-v8/rusty_v8_archive" && -s "$RUSTY_V8_ARCHIVE" ]] || return 92
+  [[ "$RUSTY_V8_SRC_BINDING_PATH" == "$RUNNER_TEMP/rusty-v8/src_binding.rs" && -s "$RUSTY_V8_SRC_BINDING_PATH" ]] || return 93
+  [[ "$FAIL" != cargo ]] || return 24
+}
+`;
+  for (const [fail, status] of [['', 0], ['fetch', 23], ['cargo', 24], ['', 0]]) {
+    const result = spawnSync('/bin/bash', ['--noprofile', '--norc', '-e', '-c', fixture + script], {
+      cwd, encoding: 'utf8', timeout: 5000,
+      env: { PATH: '/usr/bin:/bin', RUNNER_TEMP: temp, CARGO_TARGET_DIR: cwd, FAIL: fail },
+    });
+    assert.equal(result.status, status, result.stderr);
+    assert.equal(result.stdout, fail === 'fetch' ? '' : 'cargo\n');
   }
 });
 
@@ -579,6 +628,23 @@ test("every Rust child's setup step fingerprints the compiler it installed befor
       return text.indexOf(`      - name: ${name}\n`);
     });
     assert.ok(order[0] < order[1] && order[1] < order[2], item.key);
+  }
+});
+
+test('Shared Browser and Controller DB use the same tested compiler setup before both cache keys', () => {
+  const tested = step('rust-check-controller', 'Set up stable Rust').trimEnd();
+  for (const [file, key, title] of [
+    ['browser-e2e.yml', 'shared-profile-lifecycle', 'Set up Rust'],
+    ['browser-e2e.yml', 'shared-studio', 'Set up Rust'],
+    ['controller-db-tests.yml', 'controller-db-tests', 'Set up stable Rust'],
+  ]) {
+    const workflow = fs.readFileSync(path.join(root, '.github/workflows', file), 'utf8');
+    const text = job(key, workflow);
+    assert.equal(step(key, title, workflow).trimEnd(), tested.replace('Set up stable Rust', title), key);
+    const keys = text.match(/^          key: .*$/gmu);
+    assert.equal(keys.length, 2, key);
+    assert.ok(keys.every(line => line.endsWith(rustcKeySuffix)), key);
+    assert.ok(text.indexOf('        id: rustc') < text.indexOf(keys[0]), key);
   }
 });
 
@@ -679,11 +745,11 @@ test('the restore-only mitigation preserves every other byte of the reviewed Bui
   assert.equal((source.match(/ -o DPkg::Lock::Timeout=120/g) ?? []).length,11);
   // Start from the bytes before main-only saves and trimmed cargo paths (their
   // finite inverse is exact) and before the runtime agent's test job got 45
-  // minutes (childMinutes binds every limit), then undo the separately tested
+  // minutes and a direct V8 fetch check, then undo the separately tested
   // cancelled-main aggregate guards as well.
   // The compiler fingerprint in the cargo cache keys comes out first, through
   // its own exact inverse; the setup step and cache key tests above bind it.
-  const reviewed = withoutMainOnlyCaches('build.yml', withoutRustAgentTestBudget('build.yml', withoutCargoCacheCompilerKey('build.yml', source)));
+  const reviewed = withoutMainOnlyCaches('build.yml', withoutRustAgentTestChanges('build.yml', withoutCargoCacheCompilerKey('build.yml', source)));
   let normalized = reviewed.replaceAll(aggregateIf, '    if: ${{ always() }}')
     .replaceAll(' -o DPkg::Lock::Timeout=120','').replace(agentLinkerDefault, '');
   for (const item of children) {
@@ -700,10 +766,11 @@ test('the restore-only mitigation preserves every other byte of the reviewed Bui
   // broker test lane with its Rust tests aggregate entry, and the dead-code gate (RUSTFLAGS in every
   // lane but runtime-agent's, --all-targets in their check lanes, runtime-agent's clippy check with
   // its clippy component, and its comment), and the contracts lane's migration ordering check
-  // against a pull request's or merge group's base with its two-deep checkout: retains all
-  // functional commands, aggregate guards, routing, permissions and other jobs.
+  // against a pull request's or merge group's base with its two-deep checkout. Only
+  // runtime-agent retains pnpm setup, caching and installation among Rust children.
+  // All Cargo commands, aggregate guards, routing, permissions and other jobs are exact.
   assert.equal(createHash('sha256').update(normalized).digest('hex'),
-    'edec3273959ec399ae0ca0c34321a93dff56d19e21dfa2aca3f69940263d7b80');
+    '86d3eec1b1d978c69e55e9db88826d5951fb32a969ef0244a4638ff589f8743e');
 });
 
 test('actual inline runner qualification rejects wrong native identity, ambient private env and missing compilers', () => {

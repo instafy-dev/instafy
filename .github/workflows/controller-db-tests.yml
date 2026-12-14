@@ -194,9 +194,14 @@ jobs:
           cache: "pnpm"
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Restore compiler cache without saving
         if: runner.environment == 'self-hosted' || github.ref != 'refs/heads/main'
@@ -207,7 +212,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             packages/runtime-controller/target
-          key: controller-db-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/runtime-controller/Cargo.lock') }}
+          key: controller-db-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/runtime-controller/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Cache controller Cargo dependencies and build
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -218,7 +223,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             packages/runtime-controller/target
-          key: controller-db-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/runtime-controller/Cargo.lock') }}
+          key: controller-db-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/runtime-controller/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       # The lockfile pins the supabase CLI (devDependency), so the stack
       # helper below always runs the reviewed CLI version.

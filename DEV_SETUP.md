@@ -105,7 +105,9 @@ that only Codex publishes, so fetch it (checked against the checksums pinned in 
 build the host into the same target directory:
 
 ```bash
-eval "$(scripts/fetch-rusty-v8.sh "$(rustc -vV | sed -n 's/^host: //p')" tmp/rusty-v8 | sed 's/^/export /')"
+scripts/fetch-rusty-v8.sh "$(rustc -vV | sed -n 's/^host: //p')" "$PWD/tmp/rusty-v8" &&
+RUSTY_V8_ARCHIVE="$PWD/tmp/rusty-v8/rusty_v8_archive" \
+RUSTY_V8_SRC_BINDING_PATH="$PWD/tmp/rusty-v8/src_binding.rs" \
 cargo build --manifest-path packages/runtime-agent/Cargo.toml --features code-mode-host \
   -p runtime-agent -p codex-code-mode-host
 ```

@@ -1,3 +1,4 @@
+import { withoutCargoCacheCompilerKey } from "./lib/cargoCacheCompilerKeyTestBaseline.mjs";
 import { withoutManualCiRouting } from "./lib/manualCiRoutingTestBaseline.mjs";
 import { assertMainOnlySave, assertNoPullRequestCacheSave, cacheStepRuns, CACHE_REFS, withoutMainOnlyCaches } from "./lib/mainOnlyCacheTestBaseline.mjs";
 import { HOSTED_CHROMIUM_STEP, PATH_RESOLVED_CMAKE, withoutSharedPrerequisiteTimeout } from "./lib/sharedBrowserPrerequisitesTestBaseline.mjs";
@@ -22,7 +23,11 @@ const aggregateIf = "    if: ${{ always() && !(github.repository == 'instafy-dev
 // trimmed cargo paths; the current policy is asserted directly below. Each proof
 // rebuilds it, so a cache-policy regression fails that proof, not the module.
 // The separately checked prerequisite budgets are also reversed exactly.
-const previousAggregateWorkflow = () => withoutSharedPrerequisiteTimeout("browser-e2e.yml", withoutMainOnlyCaches("browser-e2e.yml", withoutBrowserUiJobBudget("browser-e2e.yml", workflow))).replace(aggregateIf, "    if: ${{ always() }}");
+const previousAggregateWorkflow = () => {
+  const file = "browser-e2e.yml";
+  const prior = withoutCargoCacheCompilerKey(file, withoutBrowserUiJobBudget(file, workflow));
+  return withoutSharedPrerequisiteTimeout(file, withoutMainOnlyCaches(file, prior)).replace(aggregateIf, "    if: ${{ always() }}");
+};
 const jobs = [
   { key: "shared-profile", label: "public-shared-browser-aggregate", name: "Shared Browser profile E2E", minutes: 5 },
   { key: "shared-profile-lifecycle", label: "public-shared-browser-profile", name: "Shared Browser profile lifecycle", minutes: 30, script: "browser-profile-e2e.mjs" },
@@ -428,8 +433,8 @@ test("Shared startup omits only standalone migration-image preparation, retainin
   assert.match(build, /run: node scripts\/ensure-supabase-postgres-image\.mjs/u);
   assert.match(build, /run: node scripts\/test-supabase-migrations-empty-db\.mjs/u);
 });
-test("both Shared children use one compiler cache isolated by operating system, architecture and lockfiles without fallback keys", () => {
-  const key = "key: shared-browser-cargo-v2-${{ runner.os }}-${{ runner.arch }}-public-shared-browser-${{ hashFiles('packages/*/Cargo.lock') }}";
+test("both Shared children use one compiler cache isolated by operating system, architecture, lockfiles and compiler without fallback keys", () => {
+  const key = "key: shared-browser-cargo-v2-${{ runner.os }}-${{ runner.arch }}-public-shared-browser-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}";
   const inputs = "        with:\n          path: |\n            ~/.cargo/registry/index\n            ~/.cargo/registry/cache\n"
     + "            ~/.cargo/git/db\n            .cargo-target\n          " + key;
   for (const job of jobs.filter(job => job.script)) {
