@@ -112,6 +112,15 @@ impl RefusingController {
     /// A workspace token for `run` of `project` on `runtime`, with the scopes
     /// a job that may write is leased with.
     fn workspace_token(&self, project: Uuid, runtime: Uuid, run: Uuid) -> String {
+        self.job_token(
+            project,
+            runtime,
+            run,
+            &[WORKSPACE_LEASE_WRITE_SCOPE, ORIGIN_TOKEN_MINT_SCOPE],
+        )
+    }
+
+    fn job_token(&self, project: Uuid, runtime: Uuid, run: Uuid, scopes: &[&str]) -> String {
         let issued_at = Utc::now().timestamp();
         let claims = AccessTokenClaims {
             aud: runtime.to_string(),
@@ -120,10 +129,7 @@ impl RefusingController {
             origin_id: None,
             runtime_id: Some(runtime.to_string()),
             protocol: None,
-            scopes: vec![
-                WORKSPACE_LEASE_WRITE_SCOPE.to_string(),
-                ORIGIN_TOKEN_MINT_SCOPE.to_string(),
-            ],
+            scopes: scopes.iter().map(|s| s.to_string()).collect(),
             lease_id: None,
             runtime_generation: None,
             run_id: Some(run.to_string()),
