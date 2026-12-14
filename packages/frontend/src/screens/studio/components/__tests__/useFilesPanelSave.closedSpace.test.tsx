@@ -9,11 +9,13 @@ import { useWorkspaceStore } from "../../../../store";
 import type { CodeFile, CodeWorkspace } from "../../../../types";
 import { gitBlobOid } from "../../../../utils/gitBlobOid";
 import { createOwnRevisions, type OwnRevisions } from "../filesVersioning";
-import { useFilesPanelSave } from "../useFilesPanelSave";
+import { useFilesPanelSave, type RestoreFileRequest } from "../useFilesPanelSave";
 
-const mocks = vi.hoisted(() => ({ saveChanges: vi.fn(), readAt: vi.fn() }));
+const mocks = vi.hoisted(() => ({ saveChanges: vi.fn(), readAt: vi.fn(), fetchStatus: vi.fn() }));
 vi.mock("../../../../sdk/instafy", () => ({
-  controllerClient: { workspace: { files: { readAt: mocks.readAt }, save: { changes: mocks.saveChanges } } },
+  controllerClient: { workspace: {
+    files: { readAt: mocks.readAt }, save: { changes: mocks.saveChanges }, git: { fetchStatus: mocks.fetchStatus },
+  } },
 }));
 
 const REV_1 = "1".repeat(40);
@@ -52,6 +54,9 @@ describe("a save that outlives its space or Studio", () => {
   let container: HTMLDivElement;
   let own: OwnRevisions;
   let save: () => Promise<void>;
+  let restore: ReturnType<typeof useFilesPanelSave>["restore"];
+  let mode: "desktop" | "stateless";
+  let pendingText: string | null;
   let code: ReturnType<typeof useCode>;
   const presentFailure = vi.fn();
 
@@ -62,23 +67,25 @@ describe("a save that outlives its space or Studio", () => {
     const directoryRevsRef = useRef<Record<string, string | null>>({ "": REV_1 });
     const keepFoldersRef = useRef(new Set<string>());
     const activeProjectId = useWorkspaceStore((store) => store.activeProjectId) || null;
-    save = useFilesPanelSave({
+    const panel = useFilesPanelSave({
       enabled: true,
-      versioning: { mode: "stateless", originId: "origin-1" },
+      versioning: { mode, originId: "origin-1" },
       activeProjectId,
       readOnly: false,
       originAvailable: true,
       getActiveFile: () =>
         workspaceRef.current.files.find((file) => file.id === workspaceRef.current.activeFileId) ?? null,
       getFile: (fileId) => workspaceRef.current.files.find((file) => file.id === fileId) ?? null,
-      getPendingContent: (file) => file.modified,
+      getPendingContent: (file) => pendingText ?? file.modified,
       updateWorkspace: code.updateWorkspace,
       directoryRevsRef,
       keepFoldersRef,
       loadDirectory: async () => [],
       ownRevisions: own,
       presentFailure,
-    }).save;
+    });
+    save = panel.save;
+    restore = panel.restore;
     return null;
   }
 
@@ -138,6 +145,10 @@ describe("a save that outlives its space or Studio", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     vi.clearAllMocks();
     mocks.saveChanges.mockReset();
+    mocks.readAt.mockReset();
+    mocks.fetchStatus.mockReset();
+    mode = "stateless";
+    pendingText = null;
     own = createOwnRevisions();
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -147,6 +158,136 @@ describe("a save that outlives its space or Studio", () => {
     await act(async () => root.unmount());
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  describe("restoring a single file from History", () => {
+    const text = "earlier text\n";
+    const neighbor = buffer({ id: "other.md", path: "other.md", modified: "unrelated draft" });
+    let request: RestoreFileRequest;
+    beforeEach(async () => {
+      request = { file: buffer(), projectId: "space-a", text, blobOid: (await gitBlobOid(text))!, rev: REV_3 };
+    });
+    async function open() {
+      if (mode === "desktop") request.file = buffer({ baseRev: null });
+      openSpaces({ "space-a": codeWith([request.file, neighbor]) }, "space-a");
+      await renderStudio();
+    }
+    async function confirm() {
+      let result: string | null = null;
+      await act(async () => { result = await restore(request); });
+      return result;
+    }
+
+    it("writes only the selected file on the original base and advances the next save", async () => {
+      await open();
+      const onCommit = vi.fn();
+      own.subscribe(onCommit);
+      mocks.saveChanges.mockResolvedValueOnce(saved(REV_2));
+      expect(await confirm()).toBeNull();
+      expect(mocks.saveChanges).toHaveBeenCalledExactlyOnceWith({
+        projectId: "space-a", originId: "origin-1", baseRev: REV_1, expected: { "README.md": BLOB_A },
+        files: [{ path: "README.md", encoding: "utf8", content: text }], commitMessage: "Restore README.md from 33333333",
+      });
+      expect(onCommit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        parentRev: REV_1, rev: REV_2, deletes: [], writes: [expect.objectContaining({ path: "README.md", blobOid: request.blobOid })],
+      }));
+      expect(code.workspace.files[0]).toMatchObject({ generated: text, modified: text, baseRev: REV_2, blobOid: request.blobOid });
+      expect(code.workspace.files[1]).toEqual(neighbor);
+      expect(await confirm()).toMatch(/changed/);
+      await act(async () => code.updateFileContent("README.md", "after restore"));
+      mocks.saveChanges.mockResolvedValueOnce(saved(REV_3, REV_2));
+      await act(async () => save());
+      expect(mocks.saveChanges.mock.calls[1][0]).toMatchObject({
+        baseRev: REV_2, expected: { "README.md": request.blobOid },
+      });
+    });
+
+    it("blocks mismatched snapshots, unsaved editor text and dirty buffers without writing", async () => {
+      await open();
+      const original = request;
+      request = { ...original, projectId: "another-space" };
+      expect(await confirm()).toMatch(/changed/);
+      request = { ...original, file: buffer({ originId: "another-origin" }) };
+      expect(await confirm()).toMatch(/changed/);
+      request = { ...original, text: "lossy decode" };
+      expect(await confirm()).toMatch(/verify/);
+      request = original;
+      pendingText = "just typed";
+      expect(await confirm()).toMatch(/Save your edits/);
+      pendingText = null;
+      await act(async () => code.updateFileContent("README.md", "local draft"));
+      expect(await confirm()).toMatch(/Save your edits/);
+      expect(mocks.saveChanges).not.toHaveBeenCalled();
+      expect(code.workspace.files[0].modified).toBe("local draft");
+    });
+
+    it("preserves typing during a restore and does not enqueue a second write", async () => {
+      await open();
+      const started = deferred<void>();
+      const result = deferred<ReturnType<typeof saved>>();
+      mocks.saveChanges.mockImplementationOnce(() => { started.resolve(); return result.promise; });
+      let pending!: Promise<string | null>;
+      await act(async () => { pending = restore(request); await started.promise; });
+      expect(own.hasWrite("README.md", request.blobOid)).toBe(true);
+      await act(async () => code.updateFileContent("README.md", "new draft"));
+      await act(async () => save());
+      expect(await confirm()).toMatch(/Wait/);
+      await act(async () => { result.resolve(saved(REV_2)); expect(await pending).toBeNull(); });
+      expect(mocks.saveChanges).toHaveBeenCalledTimes(1);
+      expect(own.hasWrite("README.md", request.blobOid)).toBe(false);
+      expect(code.workspace.files[0]).toMatchObject({ generated: text, modified: "new draft", baseRev: REV_2 });
+    });
+
+    it("leaves both buffers alone on a stale write, with no silent retry", async () => {
+      await open();
+      mocks.saveChanges.mockResolvedValueOnce({ ok: false, error: { code: "head_moved" } });
+      expect(await confirm()).toMatch(/changed in the space/);
+      expect(mocks.saveChanges).toHaveBeenCalledTimes(1);
+      expect(own.hasWrite("README.md", request.blobOid)).toBe(false);
+      expect(code.workspace.files).toEqual([request.file, neighbor]);
+    });
+
+    it("does not claim a new version after an unconfirmed publish", async () => {
+      await open();
+      mocks.saveChanges.mockResolvedValueOnce({ ...saved(REV_2), committed: null, via: "sync" });
+      expect(await confirm()).toMatch(/confirm the restore/);
+      expect(code.workspace.files).toEqual([request.file, neighbor]);
+    });
+
+    it("checks the exact desktop copy and reports a partial save without replaying it", async () => {
+      mode = "desktop";
+      await open();
+      mocks.readAt.mockResolvedValueOnce({ ok: true, file: { blobOid: "b".repeat(40) } })
+        .mockResolvedValue({ ok: true, file: { blobOid: BLOB_A } });
+      mocks.fetchStatus.mockResolvedValue({ supported: true, dirtyPaths: [] });
+      expect(await confirm()).toMatch(/changed/);
+      expect(mocks.saveChanges).not.toHaveBeenCalled();
+      mocks.saveChanges.mockResolvedValueOnce({ ok: false, applied: true, error: { code: "fetch_pending" } });
+      expect(await confirm()).toMatch(/folder on this computer was updated/);
+      expect(mocks.saveChanges).toHaveBeenCalledTimes(1);
+      expect(code.workspace.files).toEqual([request.file, neighbor]);
+    });
+
+    it("protects desktop folder edits and checks again after the folder read", async () => {
+      mode = "desktop";
+      await open();
+      mocks.readAt.mockResolvedValue({ ok: true, file: { blobOid: BLOB_A } });
+      mocks.fetchStatus.mockResolvedValueOnce({ supported: true, dirtyPaths: [{ path: "README.md" }] });
+      expect(await confirm()).toMatch(/Save them first/);
+      mocks.fetchStatus.mockImplementationOnce(async () => {
+        pendingText = "just typed";
+        return { supported: true, dirtyPaths: [] };
+      });
+      expect(await confirm()).toMatch(/Save your edits/);
+      expect(mocks.saveChanges).not.toHaveBeenCalled();
+      pendingText = null;
+      mocks.fetchStatus.mockResolvedValueOnce({ supported: true, dirtyPaths: [] });
+      mocks.saveChanges.mockResolvedValueOnce({ ...saved(REV_2), saved: [], conflicted: ["README.md"] });
+      expect(await confirm()).toMatch(/changed in the space/);
+      expect(mocks.saveChanges.mock.calls[0][0]).toMatchObject({ expected: { "README.md": BLOB_A } });
+      expect(mocks.saveChanges.mock.calls[0][0]).not.toHaveProperty("baseRev");
+      expect(code.workspace.files).toEqual([request.file, neighbor]);
+    });
   });
 
   it("keeps the result when Studio closed first, so the next save builds on it", async () => {

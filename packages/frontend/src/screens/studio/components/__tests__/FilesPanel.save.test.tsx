@@ -452,15 +452,27 @@ describe("FilesPanel one Save", () => {
 
   it("keeps preview quiet and names the destination of the markdown action", async () => {
     await render([buffer()]);
+    expect(query("file-version-history")).not.toBeNull();
     expect(query("files-viewer-mode")?.getAttribute("aria-label")).toBe("Preview markdown");
     expect(container.querySelector('[aria-label="Undo"]')).not.toBeNull();
     await act(async () => query("files-viewer-mode")?.click());
     expect(query("files-viewer-mode")?.getAttribute("aria-label")).toBe("Edit");
+    expect(query("file-version-history")).not.toBeNull();
     expect(container.querySelector('[aria-label="Undo"]')).toBeNull();
     expect(container.querySelector('[aria-label="Redo"]')).toBeNull();
     expect(container.querySelector('[data-testid="files-save-status"]')?.textContent).toBe("Unsaved changes");
     await act(async () => query("files-viewer-mode")?.click());
     expect(container.querySelector('[data-testid="monaco-mock"]')).not.toBeNull();
+  });
+
+  it("ignores the detached editor after switching to Markdown preview", async () => {
+    mocks.saveChanges.mockResolvedValue(saved(REV_2));
+    await render([buffer({ modified: "saved" })]);
+    await act(async () => query("files-viewer-mode")!.click());
+    await edit("new text while in preview");
+    await act(async () => query("code-save-button")!.click());
+    await settle();
+    expect(mocks.saveChanges.mock.calls[0]?.[0].files[0].content).toBe("new text while in preview");
   });
 
   it("offers source viewing instead of Edit to a read-only member", async () => {
@@ -469,6 +481,7 @@ describe("FilesPanel one Save", () => {
     await act(async () => query("files-viewer-mode")?.click());
     expect(query("files-viewer-mode")?.getAttribute("aria-label")).toBe("View source");
     expect(query("files-viewer-mode")?.textContent).toBe("Source");
+    expect(query("file-version-history")).not.toBeNull();
     expect(container.querySelector('[aria-label="Undo"]')).toBeNull();
     expect(query("code-save-button")).toBeNull();
     await act(async () => query("files-viewer-mode")?.click());
@@ -479,6 +492,7 @@ describe("FilesPanel one Save", () => {
     mocks.versioning.mode = "legacy";
     await render([buffer({ baseRev: undefined, blobOid: undefined, originId: undefined })]);
     expect(query("code-save-draft-button")).not.toBeNull();
+    expect(query("file-version-history")).toBeNull();
     expect(query("code-save-button")?.getAttribute("aria-label")).toBe("Save version");
     expect(mocks.listAt).not.toHaveBeenCalled();
     expect(mocks.list).toHaveBeenCalled();
