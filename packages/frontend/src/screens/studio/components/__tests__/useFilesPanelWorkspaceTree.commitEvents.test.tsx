@@ -133,6 +133,18 @@ describe("Files tree in the versioned modes", () => {
     expect(staleEvents).toHaveLength(0);
   });
 
+  it("ignores a hosted revision from another origin in the same project", async () => {
+    await render({ versioning: { mode: "desktop", originId: "desk-1" } });
+    listAt.mockClear();
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("instafy:workspace-commit", {
+        detail: { projectId: "space-a", data: { rev: REV_2, originId: "other" } },
+      }));
+    });
+    expect(listAt).not.toHaveBeenCalled();
+    expect(openTextFile).not.toHaveBeenCalled();
+  });
+
   it("ignores the commit event of its own save for 60 seconds", async () => {
     await render();
     listAt.mockClear();
@@ -146,7 +158,9 @@ describe("Files tree in the versioned modes", () => {
     buffers["README.md"] = { id: "README.md", path: "README.md", label: "README.md", generated: "x", modified: "x", blobOid: BLOB_A, baseRev: REV_1 };
     await render();
     await commitEvent(REV_2);
-    expect(openTextFile).toHaveBeenCalledWith(file("README.md", BLOB_B), { forceFetch: true, rev: REV_2 });
+    expect(openTextFile).toHaveBeenCalledWith(file("README.md", BLOB_B), {
+      forceFetch: true, refreshSignal: expect.any(AbortSignal), rev: REV_2,
+    });
     expect(staleEvents).toHaveLength(0);
 
     openTextFile.mockClear();

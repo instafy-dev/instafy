@@ -63,6 +63,7 @@ import {
   useFilesPanelCreateEntries,
 } from "./useFilesPanelCreateEntries";
 import { useFilesPanelMarkdownState } from "./useFilesPanelMarkdownState";
+import { useLiveEditorView } from "./useLiveEditorView";
 import { useFilesPanelSaveShortcut } from "./useFilesPanelSaveShortcut";
 import {
   type OpenWorkspaceFileEventDetail,
@@ -1138,6 +1139,9 @@ export function FilesPanel({
     attemptFocus();
   }, []);
 
+  const beforeTextRefresh = useLiveEditorView(
+    editorContainerRef, activeFile, JSON.stringify([previewOwnerId, activeProjectId, workspaceOwnerKey]),
+  );
   const {
     viewerState,
     viewerStateRef,
@@ -1150,6 +1154,8 @@ export function FilesPanel({
     openFileFromEvent,
   } = useFilesPanelViewerState({
     workspaceOwnerKey,
+    beforeTextRefresh,
+    getActiveEditorValue,
     embedded: embeddedOpenRequest !== undefined,
     acceptExternalOpenEvents: embeddedOpenRequest === undefined && renderMode !== "portal",
     activeFile,
@@ -1850,7 +1856,9 @@ export function FilesPanel({
   const comparingModel = useRef(false);
   const onViewingModelHistory = useCallback((open: boolean) => { comparingModel.current = open; }, []);
   useLayoutEffect(() => {
-    viewerActionsRef.current = {
+    // The explorer portal refreshes its tree. Only the mounted viewer
+    // should read the document and report a conflict for the same commit.
+    viewerActionsRef.current = renderMode === "portal" ? null : {
       openImageFile,
       openTextFile,
       // The tree also refreshes on unrelated commits. Reopening its binary
@@ -1863,7 +1871,7 @@ export function FilesPanel({
         await openUnsupportedFile(entry);
       },
     };
-  }, [historyModelPath, modelEditor, openImageFile, openTextFile, openUnsupportedFile, ownRevisions]);
+  }, [historyModelPath, modelEditor, openImageFile, openTextFile, openUnsupportedFile, ownRevisions, renderMode]);
   const [arDialog, setArDialog] = useState<{ scope: string; directory: string } | null>(null);
   const arSave = useCallback((directory: string) => {
     if (!activeProjectId || !writeReady || projectWriteDisabled) return undefined;
