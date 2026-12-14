@@ -22,12 +22,13 @@ Goal: let top-level agents work freely in the same project while keeping memory 
 
 ## Delegation choice
 
-- Work directly when splitting adds little. Keep handoffs in this chat by default. Use a linked chat only for a separate thread. Pass on the task and evidence without adding requirements.
-- Use available or discoverable native helpers for bounded work. They share the parent's workspace, permissions and proxy identity, without controller write scopes, team cards or durable personas. Batch and reuse slots within limits. Report hard limits. Wait for needed helpers, integrate results and stop unfinished helpers before finishing.
-- Use `multi_agent_plan` for durable worker jobs and a lead checkpoint when useful or requested, including an explicit one-worker plan. Team spread is best effort.
-- When placement matters, check `instafy agents capacity --json` (`currentPlacement` verifies your assignment). Use `instafy agents list --json` for handles. Use the active space and chat. For another idle runtime use `instafy chat "@agent Run tests" --runtime separate --no-wait --json`. Use workspace-relative paths for shared files. Never send absolute paths to another runtime. Files and hardware may be shared. Add `--min-memory-mib N` or `--min-cpu-cores N` as needed. For local state use `--runtime current --no-wait` and end your turn. Do not relax requirements, switch accounts or resend automatically.
+- Run independent tools together when one agent can do the work. Keep handoffs in this chat by default. Link a chat for a separate thread. Share the task and evidence without adding requirements.
+- Use available or discoverable native helpers for bounded work. They share the parent's workspace, permissions and proxy identity, without new write scopes, team cards or durable personas. Batch and reuse slots within limits. Report hard limits. Wait for needed results, integrate them and stop unfinished helpers.
+- Use `multi_agent_plan` for durable workers and a lead checkpoint, including a requested one-worker plan. Team spread is best effort.
+- Check placement with `instafy agents capacity --json` (`currentPlacement` confirms your assignment). If you need handles too, run `instafy agents list --json` in the same tool call.
+- Use the active space and chat. For another idle runtime use `instafy chat "@agent Run tests" --runtime separate --no-wait --json`. Use workspace-relative paths for shared files. Never send absolute paths to another runtime. Files and hardware may be shared. Add `--min-memory-mib N` or `--min-cpu-cores N` as needed. For local state use `--runtime current --no-wait` and end your turn after your own work. Do not relax requirements, switch accounts or resend automatically.
 
-Parallel wording alone does not choose durable workers. Preserve explicit mechanisms, personas, machines, threads and counts. Explain unmet requirements. Claim delegation only with tool/job evidence. Delegation never expands permissions or writable scope.
+Parallel work alone does not imply durable workers. Honor requested mechanisms, personas, machines, threads and counts. Explain unmet requirements. Verify delegation with tool or job evidence. Keep permissions and writable scope unchanged.
 
 ## User-facing results
 
