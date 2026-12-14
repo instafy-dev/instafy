@@ -101,7 +101,10 @@ type WorkingStateFuture = Pin<Box<dyn Future<Output = Result<WorkingState>> + Se
 /// The in-process working state of the origin hosted by this process (see
 /// `origin_http_server::working_state`): no network, no credential, no lock.
 #[derive(Clone)]
-pub struct WorkingStateProbe(Arc<dyn Fn() -> WorkingStateFuture + Send + Sync>);
+pub struct WorkingStateProbe {
+    read: Arc<dyn Fn() -> WorkingStateFuture + Send + Sync>,
+    has_saved_fingerprint: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
 
 impl WorkingStateProbe {
     pub fn new<F, Fut>(probe: F) -> Self
@@ -109,11 +112,28 @@ impl WorkingStateProbe {
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<WorkingState>> + Send + 'static,
     {
-        Self(Arc::new(move || Box::pin(probe())))
+        Self {
+            read: Arc::new(move || Box::pin(probe())),
+            has_saved_fingerprint: None,
+        }
+    }
+
+    pub(crate) fn with_save_history(
+        mut self,
+        has_saved_fingerprint: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.has_saved_fingerprint = Some(Arc::new(has_saved_fingerprint));
+        self
+    }
+
+    pub(crate) fn may_be_unchanged(&self) -> bool {
+        self.has_saved_fingerprint
+            .as_ref()
+            .is_none_or(|has_saved| has_saved())
     }
 
     pub async fn state(&self) -> Result<WorkingState> {
-        (self.0)().await
+        (self.read)().await
     }
 }
 
@@ -125,7 +145,7 @@ impl std::fmt::Debug for WorkingStateProbe {
 
 impl PartialEq for WorkingStateProbe {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.read, &other.read)
     }
 }
 
@@ -173,6 +193,14 @@ impl OriginService {
     pub async fn try_start(
         config: Arc<Config>,
         overrides: Option<OriginLaunchOverrides>,
+    ) -> Result<Option<Self>> {
+        Self::try_start_with_http(config, overrides, None).await
+    }
+
+    pub(crate) async fn try_start_with_http(
+        config: Arc<Config>,
+        overrides: Option<OriginLaunchOverrides>,
+        registration_http: Option<&reqwest::Client>,
     ) -> Result<Option<Self>> {
         let mut settings = match &config.origin {
             Some(settings) => settings.clone(),
@@ -310,6 +338,7 @@ impl OriginService {
         });
 
         let working_state = server.working_state_reader().map(|reader| {
+            let history = reader.clone();
             WorkingStateProbe::new(move || {
                 let reader = reader.clone();
                 async move {
@@ -319,6 +348,7 @@ impl OriginService {
                         .map_err(|error| anyhow!("working state failed: {error}"))
                 }
             })
+            .with_save_history(move || history.has_saved_fingerprint())
         });
 
         let unsaved_put_back = server.unsaved_put_back().map(|origin| {
@@ -384,6 +414,7 @@ impl OriginService {
             .unwrap_or_else(|| controller_token.clone());
 
         if let Err(error) = Self::register_with_controller(
+            registration_http,
             &config.controller_base_url,
             &register_token,
             RegisterOriginPayload {
@@ -506,14 +537,17 @@ impl OriginService {
     }
 
     async fn register_with_controller(
+        registration_http: Option<&reqwest::Client>,
         base_url: &Url,
         internal_token: &str,
         payload: RegisterOriginPayload,
     ) -> Result<()> {
-        let client = reqwest::Client::builder()
-            .timeout(StdDuration::from_secs(60))
-            .build()
-            .context("failed to build origin register client")?;
+        let client = match registration_http {
+            Some(client) => client.clone(),
+            None => reqwest::Client::builder()
+                .build()
+                .context("failed to build origin register client")?,
+        };
         let mut url = base_url.clone();
         url.path_segments_mut()
             .map_err(|_| anyhow!("controller base URL is not valid for registration"))?
@@ -521,6 +555,7 @@ impl OriginService {
 
         let response = client
             .post(url)
+            .timeout(StdDuration::from_secs(60))
             .bearer_auth(internal_token)
             .json(&payload)
             .send()

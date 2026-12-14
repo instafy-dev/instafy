@@ -33,7 +33,7 @@ use uuid::Uuid;
 
 use crate::active_job_auth::{authorize_active_job_if_scoped, ActiveJobProjectAccess};
 use crate::agent::record_agent_conversation_message;
-use crate::auth::{authenticate_request, claims_have_scopes, RequestContext};
+use crate::auth::{authenticate_request, claims_have_scopes, require_user_session, RequestContext};
 use crate::config::PgPool;
 use crate::conversations::{
     ensure_conversation_access, load_conversation_record, publish_conversation_message_event,
@@ -344,6 +344,10 @@ struct PreviewResponse {
     /// taken. Only on `GET` of one preview.
     #[serde(skip_serializing_if = "Option::is_none")]
     page_description: Option<String>,
+    /// The workspace page this preview serves, for Studio's version history.
+    /// Only on a signed-in person's GET of one preview.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_folder: Option<String>,
     /// The site's picture (`GET …/thumbnail?v=<version>`), or null when it
     /// has none. Only on `GET` of one preview.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -575,7 +579,11 @@ impl PreviewGrant {
             .map(str::to_string)
     }
 
-    fn response(&self, health: Option<Option<TunnelProbe>>) -> PreviewResponse {
+    fn response(&self, detail: Option<(&PreviewReader, Option<TunnelProbe>)>) -> PreviewResponse {
+        let (page_folder, health) = match detail {
+            Some((reader, health)) => (reader.page_folder(self), Some(health)),
+            None => (None, None),
+        };
         PreviewResponse {
             preview_id: self.record.tunnel_id.clone(),
             title: self.title(),
@@ -588,6 +596,7 @@ impl PreviewGrant {
             visibility: self.preview_str("visibility").map(str::to_string),
             summary: self.summary(),
             page_description: None,
+            page_folder,
             thumbnail: None,
             created_at: self.created_at.to_rfc3339(),
             restartable: self.restartable(),
@@ -1665,7 +1674,32 @@ async fn probe_preview_until_listening(
 /// filtered. A machine token sees only its own runtime's previews.
 enum PreviewReader {
     Context(RequestContext),
+    // A job's subject acts as the member for visibility checks, but the
+    // subject context no longer carries the job's scoped claims.
+    Job(RequestContext),
     Machine { runtime_id: Uuid },
+}
+
+impl PreviewReader {
+    fn page_folder(&self, grant: &PreviewGrant) -> Option<String> {
+        let Self::Context(context) = self else {
+            return None;
+        };
+        require_user_session(context).ok()?;
+        // A start command can serve an arbitrary workspace directory. Expose
+        // only a direct sites/<slug> folder, never argv or a path inferred
+        // from the title, URL or the opener's "new"/"existing" marker.
+        let serve = grant.serve()?;
+        let folder = pages::page_folder_of(&serve)?;
+        let slug = folder.strip_prefix("sites/")?;
+        (folder == serve.cwd
+            && slug.len() <= 128
+            && slug.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && slug
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')))
+        .then_some(folder)
+    }
 }
 
 async fn authorize_preview_reader(
@@ -1703,7 +1737,7 @@ async fn authorize_preview_reader(
         .commit()
         .await
         .map_err(|error| internal_error(format!("failed to finish job check: {error}")))?;
-    Ok(PreviewReader::Context(active_job.subject_context()))
+    Ok(PreviewReader::Job(active_job.subject_context()))
 }
 
 /// Whether the reader may see this preview: hidden like any tunnel on a
@@ -1716,7 +1750,7 @@ async fn preview_visible_to(
 ) -> ApiResult<bool> {
     match reader {
         PreviewReader::Machine { runtime_id } => Ok(grant.record.runtime_id == Some(*runtime_id)),
-        PreviewReader::Context(context) => {
+        PreviewReader::Context(context) | PreviewReader::Job(context) => {
             match ensure_preview_runtime_access(state, project_id, grant, context).await {
                 Ok(()) => Ok(true),
                 Err((StatusCode::FORBIDDEN | StatusCode::NOT_FOUND, _)) => Ok(false),
@@ -1799,7 +1833,7 @@ async fn get_preview(
     };
     record_preview_serving(&state, &mut grant, health.as_ref()).await;
     let listening = health.as_ref().map(|probe| probe.listening);
-    let mut response = grant.response(Some(health));
+    let mut response = grant.response(Some((&reader, health)));
     if response.restartable && preview_replaced(&state.pool, &grant).await? {
         response.restartable = false;
     }
@@ -1813,7 +1847,7 @@ async fn get_preview(
         .as_ref()
         .and_then(|(_, description)| description.clone());
     response.thumbnail = Some(picture.map(|(view, _)| view));
-    if let PreviewReader::Context(context) = &reader {
+    if let PreviewReader::Context(context) | PreviewReader::Job(context) = &reader {
         response.can_start =
             Some(wake::caller_may_start(&state, &project_id, &grant, context).await);
     }

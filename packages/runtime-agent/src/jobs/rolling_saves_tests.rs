@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode as AxumStatusCode};
 use axum::routing::post;
 use origin_http_server::working_state::WorkingState;
@@ -25,6 +25,7 @@ use crate::origin::{LocalOriginSync, ReadOnlyRefresh, WorkingStateProbe};
 struct Seen {
     events: Arc<Mutex<Vec<String>>>,
     grants: Arc<AtomicUsize>,
+    controller_peers: Arc<Mutex<Vec<SocketAddr>>>,
 }
 
 impl Seen {
@@ -56,7 +57,12 @@ async fn serve(app: Router) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
     });
     address
 }
@@ -66,9 +72,11 @@ async fn serve(app: Router) -> SocketAddr {
 async fn controller(seen: &Seen, origin_id: Uuid, refusal: Option<(u16, JsonValue)>) -> Url {
     async fn mint_grant(
         State(stub): State<ControllerStub>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
         headers: HeaderMap,
         axum::Json(body): axum::Json<JsonValue>,
     ) -> (AxumStatusCode, String) {
+        stub.seen.controller_peers.lock().unwrap().push(peer);
         stub.seen.grants.fetch_add(1, Ordering::SeqCst);
         stub.seen.push("grant");
         assert_eq!(
@@ -91,7 +99,16 @@ async fn controller(seen: &Seen, origin_id: Uuid, refusal: Option<(u16, JsonValu
             ),
         }
     }
-    async fn lease(State(stub): State<ControllerStub>) -> (AxumStatusCode, &'static str) {
+    async fn lease(
+        State(stub): State<ControllerStub>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        headers: HeaderMap,
+    ) -> (AxumStatusCode, &'static str) {
+        assert_eq!(
+            headers.get("authorization").unwrap(),
+            "Bearer job-workspace-bearer"
+        );
+        stub.seen.controller_peers.lock().unwrap().push(peer);
         stub.seen.push("lease");
         (AxumStatusCode::CONFLICT, r#"{"message":"held"}"#)
     }
@@ -307,6 +324,7 @@ async fn the_ticker_runs_after_a_read_only_refresh_fallback() {
 
     let refresh = super::super::workspace_commit::refresh_before_turn(
         super::super::workspace_commit::PreTurnRefresh {
+            refresh_client: None,
             controller_base_url: &controller,
             workspace_token: Some("job-workspace-bearer"),
             project_id: Uuid::new_v4(),
@@ -323,6 +341,44 @@ async fn the_ticker_runs_after_a_read_only_refresh_fallback() {
     ticker.stop().await;
     assert!(seen.events().contains(&"lease".to_string()));
     assert_eq!(seen.saves()[0], "tick");
+}
+
+#[tokio::test]
+async fn the_same_job_reuses_its_pool_for_refresh_and_save_after_a_busy_lease() {
+    let seen = Seen::default();
+    let origin_id = Uuid::new_v4();
+    let controller = controller(&seen, origin_id, None).await;
+    let endpoint = origin(&seen, (200, durable())).await;
+    let reads = Arc::new(AtomicUsize::new(0));
+    let mut local = local_origin(origin_id, &endpoint, Some(probe(true, 0, reads)));
+    local.read_only_refresh = Some(ReadOnlyRefresh::new(|| async {
+        Ok(json!({ "checkoutMoved": false }))
+    }));
+    let saves = RollingSaves::from_gate(gate(&controller, local.clone())).unwrap();
+    assert!(saves.refresh_client(Uuid::new_v4()).is_none());
+    let refresh = super::super::workspace_commit::refresh_before_turn(
+        super::super::workspace_commit::PreTurnRefresh {
+            refresh_client: saves.refresh_client(saves.job_id),
+            controller_base_url: &controller,
+            workspace_token: Some("job-workspace-bearer"),
+            project_id: saves.project_id,
+            runtime_id: Uuid::new_v4(),
+            job_id: saves.job_id,
+            run_id: None,
+            local_origin: Some(local),
+            has_git_remote: true,
+        },
+    )
+    .await;
+    assert_eq!(refresh.mode, "read_only", "{refresh:?}");
+    assert!(matches!(
+        saves.save(Reason::TurnEnd).await,
+        SaveOutcome::Saved(_)
+    ));
+    assert_eq!(seen.events(), ["lease", "grant", "turn_end"]);
+    let peers = seen.controller_peers.lock().unwrap();
+    assert_eq!(peers.len(), 2);
+    assert_eq!(peers[0], peers[1]);
 }
 
 /// When the job's body returns, the ticker stops for good before the job's
@@ -462,6 +518,45 @@ fn saved_in_full(reads: Arc<AtomicUsize>) -> WorkingStateProbe {
             })
         }
     })
+}
+
+#[tokio::test]
+async fn only_a_confirmed_save_can_avoid_the_next_save() {
+    let seen = Seen::default();
+    let origin_id = Uuid::new_v4();
+    let controller = controller(&seen, origin_id, None).await;
+    let endpoint = origin(&seen, (200, durable())).await;
+    let reads = Arc::new(AtomicUsize::new(0));
+    let confirmed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let history = confirmed.clone();
+    let probe =
+        saved_in_full(reads.clone()).with_save_history(move || history.load(Ordering::SeqCst));
+    let saves = RollingSaves::from_gate(gate(
+        &controller,
+        local_origin(origin_id, &endpoint, Some(probe.clone())),
+    ))
+    .unwrap();
+
+    // A clean checkout can look durable even before its first confirmed
+    // save. Neither a tick nor a turn end can skip that save.
+    assert!(matches!(saves.tick().await, SaveOutcome::Saved(_)));
+    assert!(saves.save_at_turn_end().await.is_none());
+    assert_eq!(seen.saves(), vec!["tick", "turn_end"]);
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+
+    confirmed.store(true, Ordering::SeqCst);
+    assert_eq!(saves.tick().await, SaveOutcome::Unchanged);
+    assert!(saves.save_at_turn_end().await.is_none());
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert_eq!(seen.grants.load(Ordering::SeqCst), 2);
+
+    // Loss of confirmation must make the next save mandatory again.
+    confirmed.store(false, Ordering::SeqCst);
+    assert!(saves.save_at_turn_end().await.is_none());
+    assert_eq!(seen.saves(), vec!["tick", "turn_end", "turn_end"]);
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert!(probe.state().await.unwrap().durable);
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
 }
 
 /// A job's end asks the controller for nothing when the folder's last

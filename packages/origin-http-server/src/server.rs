@@ -170,6 +170,13 @@ pub struct WorkingStateReader {
 }
 
 impl WorkingStateReader {
+    /// Without a confirmed fingerprint, `state` always reports a change.
+    /// A caller deciding whether to save can go straight to the normal save
+    /// attempt. A fingerprint alone never proves that the folder is unchanged.
+    pub fn has_saved_fingerprint(&self) -> bool {
+        self.state.working_memory.has_saved_fingerprint()
+    }
+
     pub async fn state(
         &self,
     ) -> Result<crate::working_state::WorkingState, crate::error::OriginError> {

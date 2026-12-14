@@ -1,11 +1,13 @@
 import { controllerClient, type WorkspaceGitHistoryEntry } from "../../../sdk/instafy";
 import { decodeBase64, normalizeWorkspaceRelativePath } from "../../../services/runtimeController/workspaceUtils";
 import { gitBlobOid } from "../../../utils/gitBlobOid";
+import { isMapConfigPath, localLayerPath, referencesLayer } from "./mapVersionPaths";
 
 export interface FileHistoryScope {
   projectId: string;
   originId: string;
   path: string;
+  kind?: "map";
 }
 
 export type FileVersion = Pick<WorkspaceGitHistoryEntry, "commit" | "shortCommit" | "committedAt" | "subject">;
@@ -45,6 +47,8 @@ export async function listFileVersions(
   signal?: AbortSignal,
 ): Promise<FileHistoryPage> {
   const origin = pinnedOrigin(scope);
+  if (scope.kind === "map" && !isMapConfigPath(scope.path)) throw new Error(LOAD_ERROR);
+  const mapRoot = scope.kind === "map" ? scope.path.slice(0, -"map.config.json".length) : null;
   signal?.throwIfAborted();
   const history = await controllerClient.workspace.git.fetchHistory({ ...origin, skip, limit: PAGE_SIZE });
   if (!history?.supported || history.busy || history.error) {
@@ -60,7 +64,24 @@ export async function listFileVersions(
     if (!review?.supported || review.busy || review.error || review.commit !== commit) {
       throw new Error(LOAD_ERROR);
     }
-    if (review.entries.some(entry => entry.path === scope.path && entry.code !== "D")) {
+    const direct = review.entries.find(entry => entry.path === scope.path);
+    let include = !!direct && direct.code !== "D";
+    if (!direct && mapRoot) {
+      // Check the config at this commit only if a potential layer changed.
+      // A rename's review path is the destination. Never follow it outside this map.
+      const candidates = new Set<string>();
+      for (const entry of review.entries) {
+        if (entry.code === "D" || !entry.path.startsWith(mapRoot)) continue;
+        const relative = entry.path.slice(mapRoot.length);
+        if (localLayerPath(relative) === relative) candidates.add(relative);
+      }
+      if (candidates.size) {
+        signal?.throwIfAborted();
+        const config = await readVersionIfPresent(scope, commit);
+        include = !!config && referencesLayer(config.text, candidates);
+      }
+    }
+    if (include) {
       versions.push({ commit, shortCommit, committedAt, subject });
     }
   }
@@ -70,9 +91,16 @@ export async function listFileVersions(
 }
 
 export async function readFileVersion(scope: FileHistoryScope, commit: string): Promise<FileVersionText> {
+  const file = await readVersionIfPresent(scope, commit);
+  if (!file) throw new Error(READ_ERROR);
+  return file;
+}
+
+async function readVersionIfPresent(scope: FileHistoryScope, commit: string): Promise<FileVersionText | null> {
   const origin = pinnedOrigin(scope);
   if (!OBJECT_ID.test(commit)) throw new Error(READ_ERROR);
   const read = await controllerClient.workspace.files.readAt({ ...origin, path: scope.path, rev: commit });
+  if (read && !read.ok && read.notFound && read.error.code === "not_found") return null;
   if (!read?.ok) throw new Error(READ_ERROR);
   const file = read.file;
   if (file.originId !== scope.originId || file.rev !== commit || file.path !== scope.path ||

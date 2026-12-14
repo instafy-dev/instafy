@@ -26,6 +26,31 @@ missing, the runtime's origin has no remote: files are written only to the node'
 after a turn is recorded as failed ("git remote is not configured for this project"), and the
 files are lost when the node is replaced. See [Hosted Runtime Machines](Runtime-Machines.md#workspace-durability).
 
+## Creating the first commit
+
+With `GIT_AUTO_INIT` enabled, a shard builds a new repository in a private directory and
+publishes it only after the initial commit, branch and HEAD succeed. An overlapping first
+request for that repository can wait up to two seconds. Retry a failed request. The shard
+never replaces an existing repository, including an intentionally empty one. Deletion while
+another writer owns the creation lock returns an error without a deletion acknowledgement.
+The lock coordinates creation and deletion only. It does not drain requests or fence Git
+processes that already started.
+
+By default the shard uses `GIT_REPO_ROOT/.instafy-seed-work` for temporary directories and
+locks. If backups require a strict list of entries, set `GIT_SEED_ROOT` **before startup**
+to an absolute sibling directory on the same filesystem, outside `GIT_REPO_ROOT`. Its parent
+must already exist. The shard creates the final directory if absent. Use a real directory
+owned by the shard user with mode `0700` on Unix. Keep both roots under trusted control.
+The filesystem must support advisory file locks and atomic directory moves that refuse to
+replace existing entries. Unsupported publication fails the request.
+
+All shard processes for a volume must share the same lock directory. Stop writers before
+upgrading, changing the directory or rolling back. Check for any earlier in-root staging
+directory before relying on a strict backup. Changing the setting leaves old files in place.
+Budget one empty lock file per repository name, including deleted projects. A crash can also
+leave unpublished scratch directories. Inspect them only with writers stopped and never
+promote them to repositories. Monitor free space and inodes.
+
 ## What code a “git node” runs
 We implement git transport as **Git Smart HTTP** by wrapping git’s own backend (see `packages/git-service`):
 
@@ -83,6 +108,10 @@ The hook checks every pushed ref:
   or delete a working slot, and refuses every other ref update (`a rolling save may not change
   '<ref>'`): no branch, `main`, tag or other ref, and no delete of any other recovery ref, whatever
   old value the request names. This check also runs before `GIT_POLICY_DISABLED`.
+  Before the origin has confirmed a save, the runtime goes straight to the
+  usual grant request and locked save. It skips the preliminary scan because
+  there is no previous fingerprint to compare. Subsequent saves check for
+  changes as before. Stop checks still read the working folder.
 - **Recovery refs** are named after the work they hold, so a push may create or delete one but
   never move it (`is a recovery ref; it may be created or deleted, not moved`). The one exception
   is a working folder's rolling save, `refs/instafy/recovery/<working-set id>/working`, which
@@ -534,6 +563,27 @@ undo it. The save requires a clean editor and the same origin and file contents 
 when the comparison opened. Desktop also checks the folder for unpublished edits.
 Read-only members can compare versions. A draft stays in the editor and never appears
 in the comparison. A whole-commit revert remains a separate action in the drawer.
+
+Open **Map history** in a [workspace map](Previews.md) or its
+`sites/<slug>/map.config.json` toolbar. The separate **History** action on the
+JSON file compares just that document. Map history also finds edits to referenced
+local GeoJSON layers, even if the configuration stayed the same. Each side
+reads the configuration and its data at one commit. Both sides share a scale
+and show saved points, lines, areas and notes. No historical site code runs
+and no background tiles or other remote data are requested.
+
+Studio supports version 1 and 2 maps with embedded feature collections or
+local `.geojson` and `.json` files under the map's `data/` folder. There are limits
+of 1 MiB per file, 4 MiB per map, 24 layers, 1,000 features or parts, 25,000
+coordinates and 100 notes. Missing data can prevent a version from opening.
+Warnings about an incomplete comparison prevent restoring that version.
+
+On a stateless gateway, the confirmation lists the changed paths. Restoring
+creates one commit for the title, notes and data, checking every dependency
+against the latest map in the dialog. A draft or a conflicting change blocks
+the restore. Changes to layer sources, scripts or other map settings are
+comparison only. Desktop supports map comparison. The live page can lag the
+saved map. Reopen **Map history** to undo a restore with another save.
 
 - **History**: saved versions read from the default origin, 20 per page with Show more where
   the origin pages history. Each version can be reviewed or reverted; Revert saves a new version

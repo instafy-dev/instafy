@@ -18,6 +18,7 @@ import {
 import { useBreakpoint } from "../../../hooks/useBreakpoint";
 import { reserveExternalWindow } from "../../../utils/openExternalUrl";
 import { BrowserChromeShell, BrowserStatusPill } from "./BrowserChromeShell";
+import { SiteMapHistory } from "./SiteMapHistory";
 import { previewDisplayTitle, withHostQuery } from "./previewHost/hostMessages";
 import { useSiteHost, type SiteMessageEvent, type SiteRecord } from "./previewHost/useSiteHost";
 import { setLocationStopped } from "./previewHost/locationSites";
@@ -146,6 +147,11 @@ export function SitePreviewPane({ projectId, previewId, title, visible, spaceNam
   const [health, setHealth] = useState<HealthState>("checking");
   /** The record's title, port and path: what keys this site for location. */
   const [record, setRecord] = useState<SiteRecord | null>(null);
+  // Keep the controller's workspace identity separate from the page's host
+  // record. Neither the frame nor the title can nominate a folder for History.
+  const [page, setPage] = useState<{ projectId: string; previewId: string; folder: string } | null>(null);
+  const pageFolder = page?.projectId === projectId && page.previewId === previewId ? page.folder : null;
+  const healthRequest = useRef(0);
   const [frameKey, setFrameKey] = useState(0);
   /** The frame the site's page last loaded in (its key and address); until then the pane says "Loading…". */
   const [loadedFrame, setLoadedFrame] = useState<string | null>(null);
@@ -261,10 +267,23 @@ export function SitePreviewPane({ projectId, previewId, title, visible, spaceNam
     };
   }, [previewId, projectId, replaceSession]);
 
+  useLayoutEffect(() => {
+    setPage(null);
+    return () => { healthRequest.current += 1; };
+  }, [projectId, previewId, session, visible]);
+
   const checkHealth = useCallback(async (signal?: AbortSignal, fresh = false) => {
+    const request = ++healthRequest.current;
     try {
       const preview = await getSitePreview(projectId, previewId, signal, fresh ? { fresh } : undefined);
-      if (signal?.aborted || !mounted.current) return;
+      if (signal?.aborted || !mounted.current || request !== healthRequest.current) return;
+      if (preview.previewId !== previewId) {
+        setPage(null);
+        return;
+      }
+      const folder = preview.pageFolder;
+      setPage(current => !folder ? null : current?.projectId === projectId && current.previewId === previewId &&
+        current.folder === folder ? current : { projectId, previewId, folder });
       // The cards of this preview read it too, instead of asking themselves.
       shareSitePreviewRecord(previewId, preview);
       setRecord(current => current && current.title === preview.title && current.port === preview.port && current.path === preview.path
@@ -273,8 +292,9 @@ export function SitePreviewPane({ projectId, previewId, title, visible, spaceNam
       setCanStart(preview.canStart ?? null);
       setHealth(sitePreviewShownState(preview));
     } catch (cause) {
-      if (signal?.aborted || !mounted.current) return;
+      if (signal?.aborted || !mounted.current || request !== healthRequest.current) return;
       const problem = sitePreviewProblem(cause);
+      if (problem) setPage(null);
       if (problem && problem !== "unavailable") setHealth(problem);
     }
   }, [previewId, projectId]);
@@ -515,12 +535,16 @@ export function SitePreviewPane({ projectId, previewId, title, visible, spaceNam
               startingShownInView={shown === "opening" || shown === "starting"} />
           )}
         </>}
-        actions={
+        actions={<>
+          {frameOnScreen && pageFolder ? (
+            <SiteMapHistory key={JSON.stringify([projectId, previewId, pageFolder, frameKey])}
+              projectId={projectId} pageFolder={pageFolder} />
+          ) : null}
           <IconButton aria-label="Open in new tab" title="Open in new tab" className="max-[540px]:h-10 max-[540px]:w-10" data-testid="site-preview-open-tab"
             isDisabled={session !== "ready" || openingTab} onPress={openInNewTab} radius="full" size="sm" variant="ghost">
             <OpenNewWindow className="h-4 w-4" aria-hidden="true" />
           </IconButton>
-        }
+        </>}
         feedback={feedback}
         feedbackTestId="site-preview-feedback"
         onDismissFeedback={feedback ? () => setFeedback(null) : null}

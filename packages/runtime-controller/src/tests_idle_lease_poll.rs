@@ -283,6 +283,128 @@ async fn an_idle_lease_poll_answers_without_waiting_on_the_runtime_row() -> anyh
     .await
 }
 
+/// A poll with a due heartbeat runs the leasing transaction even with an
+/// empty queue. It and the idle rechecks send their parameters with each
+/// query, without a separate prepare round trip.
+#[tokio::test]
+async fn an_idle_lease_poll_prepares_no_statement_on_its_own() -> anyhow::Result<()> {
+    use crate::tests_round_trips::{counting_hop, pool_through, test_database_address, Tally};
+    use std::sync::Arc;
+
+    let pool = require_origin_test_pool("idle-lease-round-trips").await?;
+    let project_id = Uuid::new_v4();
+    let fixture = SharedDbFixture {
+        projects: vec![project_id],
+        ..SharedDbFixture::default()
+    };
+    with_shared_db_fixture(fixture, async {
+        seed_project(&pool, &project_id).await?;
+        let runtime_id = add_runtime(&pool, &project_id, None).await?;
+        let tally = Arc::new(Tally::default());
+        let hop = counting_hop(test_database_address().await?, tally.clone()).await?;
+        let state = build_test_state(pool_through(hop).await?, hosted_config("idle-lease"));
+
+        let (status, body) = lease(&state, &project_id, &runtime_id, None).await?;
+        assert_eq!((status, body), (StatusCode::OK, json!({ "jobs": [] })));
+        assert!(runtime_stamps(&pool, &runtime_id).await?.0.is_some());
+        assert_eq!(tally.named_parses(), 0, "a lease query prepared separately");
+        assert_eq!(tally.runtime_checks(), (0, 1), "one locked check when due");
+        assert_eq!(
+            tally.runtime_updates(),
+            1,
+            "an unset timestamp needs a touch"
+        );
+
+        let job = queue_job(&pool, &project_id, Some(&runtime_id), json!({})).await?;
+        tally.reset();
+        let (status, body) = lease(&state, &project_id, &runtime_id, None).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(leased_job_ids(&body), vec![job.to_string()]);
+        assert_eq!(
+            tally.runtime_checks(),
+            (1, 0),
+            "a fresh lease shares its lock"
+        );
+        assert_eq!(
+            tally.runtime_updates(),
+            0,
+            "a fresh lease need not touch the runtime"
+        );
+        finish_job(&pool, &job).await?;
+
+        tally.reset();
+        let before = pool_gets(&state.pool);
+        let (status, body) = lease_with_body(
+            &state,
+            &project_id,
+            &runtime_id,
+            None,
+            json!({ "wait_ms": 1_000, "poll_interval_ms": 250 }),
+        )
+        .await?;
+        assert_eq!(
+            (status, body),
+            (StatusCode::OK, json!({ "jobs": [], "waited": true }))
+        );
+        assert!(pool_gets(&state.pool) - before > 1, "expected a recheck");
+        assert_eq!(tally.named_parses(), 0, "an idle read prepared separately");
+        assert_eq!(tally.runtime_checks(), (0, 0), "idle rechecks need no lock");
+
+        // A shorter hold than the recheck interval only needs the initial
+        // queue search. The deadline must still check for a deleted space.
+        tally.reset();
+        let before = pool_gets(&state.pool);
+        let answer = lease_with_body(
+            &state,
+            &project_id,
+            &runtime_id,
+            None,
+            json!({ "wait_ms": 500 }),
+        )
+        .await?;
+        assert_eq!(
+            answer,
+            (StatusCode::OK, json!({ "jobs": [], "waited": true }))
+        );
+        assert_eq!(pool_gets(&state.pool) - before, 2);
+        assert_eq!(tally.queue_checks(), 1, "deadline searched the queue again");
+        assert_eq!(tally.named_parses(), 0);
+
+        // The preflight still sees a fresh timestamp. Commit an overdue
+        // one after the shared check starts. The lease must reopen once
+        // and validate under the writer lock instead of upgrading in place.
+        let next = queue_job(&pool, &project_id, Some(&runtime_id), json!({})).await?;
+        let mut holder = pool.get().await?;
+        let change = holder.transaction().await?;
+        change
+            .execute(
+                "update runtimes set last_seen_at = null where id = $1",
+                &[&runtime_id],
+            )
+            .await?;
+        tally.reset();
+        let ((status, body), ()) =
+            tokio::try_join!(lease(&state, &project_id, &runtime_id, None), async {
+                tokio::time::timeout(LEASE_ANSWER_TIMEOUT, async {
+                    while tally.runtime_checks() == (0, 0) {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await?;
+                change.commit().await?;
+                Ok::<_, anyhow::Error>(())
+            })?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(leased_job_ids(&body), vec![next.to_string()]);
+        assert_eq!(tally.runtime_checks(), (1, 1));
+        assert_eq!(tally.runtime_updates(), 1);
+        assert!(runtime_stamps(&pool, &runtime_id).await?.0.is_some());
+        finish_job(&pool, &next).await?;
+        Ok(())
+    })
+    .await
+}
+
 /// `last_seen_at` is written when it is unset or older than the touch
 /// interval, as the leasing transaction always did, and left alone otherwise.
 #[tokio::test]
@@ -373,6 +495,191 @@ async fn an_idle_lease_poll_still_leases_every_job_the_runtime_may_take() -> any
         let (status, body) = lease(&state, &project_id, &other_runtime_id, None).await?;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(leased_job_ids(&body), vec![elsewhere.to_string()]);
+        Ok(())
+    })
+    .await
+}
+
+/// Explicitly reusing a different runtime must not make an otherwise
+/// idle poll compete for the runtime row or wake just to try a lease.
+#[tokio::test]
+async fn foreign_routing_only_wakes_a_runtime_that_may_take_the_job() -> anyhow::Result<()> {
+    let pool = require_origin_test_pool("foreign_routing_wake").await?;
+    let project = Uuid::new_v4();
+    let fixture = SharedDbFixture {
+        projects: vec![project],
+        ..SharedDbFixture::default()
+    };
+    with_shared_db_fixture(fixture, async {
+        seed_project(&pool, &project).await?;
+        let here = add_runtime(&pool, &project, Some(1)).await?;
+        let other = add_runtime(&pool, &project, Some(1)).await?;
+        let state = build_test_state(pool.clone(), hosted_config("foreign-routing-wake"));
+        let mut pinned = std::collections::HashSet::new();
+        for metadata in [
+            json!({"runtimeRouting":{"strategy":"reuse"}}),
+            json!({"runtimeRouting":{"strategy":"exact","allowUntargetedAcrossPreferredRuntimes":false}}),
+            // The first non-null strategy and flag take precedence.
+            json!({"runtimeRouting":{"strategy":"reuse","allowRuntimeSpread":false},
+                   "runtime_routing":{"strategy":"spread","allow_runtime_spread":"true"}}),
+            json!({"runtime_routing": null}),
+        ] {
+            pinned.insert(queue_job(&pool, &project, Some(&other), json!({"metadata":metadata})).await?);
+        }
+
+        // A stop holding this runtime row would block the lease transaction.
+        let mut connection = pool.get().await?;
+        let stop = connection.transaction().await?;
+        stop.query_one("select id from runtimes where id=$1 for update", &[&here]).await?;
+        let result = tokio::time::timeout(
+            Duration::from_secs(2), lease(&state, &project, &here, None),
+        ).await;
+        stop.rollback().await?;
+        drop(connection);
+        assert_eq!(result??, (StatusCode::OK, json!({"jobs":[]})));
+
+        // Keep legacy mode aliases, both flag spellings and a positive
+        // spread flag alongside an independently non-spread strategy.
+        for metadata in [
+            json!({"runtime_routing":{"mode":"Scale-Out"}}),
+            json!({"runtimeRouting":{"mode":"parallel"}}),
+            json!({"runtimeRouting":{"strategy":"reuse","allowRuntimeSpread":"YES"}}),
+            json!({"runtimeRouting":{"allowUntargetedAcrossPreferredRuntimes":true}}),
+            json!({"runtime_routing":{"allow_runtime_spread":1}}),
+        ] {
+            let job = queue_job(&pool, &project, Some(&other), json!({"metadata":metadata})).await?;
+            let (code, body) = lease(&state, &project, &here, None).await?;
+            assert_eq!(code, StatusCode::OK);
+            assert_eq!(leased_job_ids(&body), vec![job.to_string()]);
+            finish_job(&pool, &job).await?;
+        }
+        while !pinned.is_empty() {
+            let (code, body) = lease(&state, &project, &other, None).await?;
+            assert_eq!(code, StatusCode::OK);
+            let jobs = leased_job_ids(&body);
+            assert_eq!(jobs.len(), 1);
+            let id = Uuid::parse_str(&jobs[0])?;
+            assert!(pinned.remove(&id));
+            finish_job(&pool, &id).await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A provider retry cannot run yet. A matching job arriving behind it
+/// still needs the full lease check, even when both jobs target us.
+#[tokio::test]
+async fn a_provider_hold_does_not_make_an_idle_poll_take_the_runtime_lock() -> anyhow::Result<()> {
+    let pool = require_origin_test_pool("provider_hold_idle_poll").await?;
+    let project = Uuid::new_v4();
+    let fixture = SharedDbFixture {
+        projects: vec![project],
+        ..SharedDbFixture::default()
+    };
+    with_shared_db_fixture(fixture, async {
+        seed_project(&pool, &project).await?;
+        let here = add_runtime(&pool, &project, Some(1)).await?;
+        let state = build_test_state(pool.clone(), hosted_config("provider-hold"));
+        let turn = queue_job(&pool, &project, Some(&here), json!({})).await?;
+        let worker = queue_job(&pool, &project, Some(&here), json!({})).await?;
+        sql(
+            &pool,
+            "update agent_jobs set intent='feature', lease_attempts=1,
+                    payload=jsonb_build_object('rateLimitRetry', jsonb_build_object(
+                        'heldUntilMs', extract(epoch from now())*1000 + 30000))
+             where id=$1",
+            &[&turn],
+        )
+        .await?;
+        sql(
+            &pool,
+            "update agent_jobs set intent='feature', agent_role='worker',
+                    payload='{\"metadata\":{\"multiAgentPlan\":{\"role\":\"worker\",\"rateLimitRetry\":{\"holdMs\":30000}}}}'
+             where id=$1",
+            &[&worker],
+        )
+        .await?;
+
+        let mut connection = pool.get().await?;
+        let stop = connection.transaction().await?;
+        stop.query_one("select id from runtimes where id=$1 for update", &[&here]).await?;
+        let result = tokio::time::timeout(
+            Duration::from_secs(2), lease(&state, &project, &here, None),
+        ).await;
+        stop.rollback().await?;
+        drop(connection);
+        assert_eq!(result??, (StatusCode::OK, json!({"jobs":[]})));
+
+        let ready = queue_job(&pool, &project, Some(&here), json!({})).await?;
+        for id in [ready, worker, turn] {
+            if id == worker {
+                sql(&pool, "update agent_jobs set created_at=now()-interval '1 minute' where id=$1", &[&id]).await?;
+            } else if id == turn {
+                sql(&pool, "update agent_jobs set payload='{\"rateLimitRetry\":{\"heldUntilMs\":1}}' where id=$1", &[&id]).await?;
+            }
+            let (status, body) = lease(&state, &project, &here, None).await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(leased_job_ids(&body), vec![id.to_string()]);
+            finish_job(&pool, &id).await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// An event for another job just before a retry is due cannot make
+/// the runtime repoll twice in quick succession and sleep through it.
+#[tokio::test]
+async fn a_held_retry_waits_through_unrelated_progress_and_only_a_fresh_poll_leases(
+) -> anyhow::Result<()> {
+    let pool = require_origin_test_pool("provider_hold_progress").await?;
+    let project = Uuid::new_v4();
+    let fixture = SharedDbFixture {
+        projects: vec![project],
+        ..SharedDbFixture::default()
+    };
+    with_shared_db_fixture(fixture, async {
+        seed_project(&pool, &project).await?;
+        let here = add_runtime(&pool, &project, Some(1)).await?;
+        let state = build_test_state(pool.clone(), hosted_config("provider-hold-progress"));
+        let id = queue_job(&pool, &project, Some(&here), json!({})).await?;
+        sql(
+            &pool,
+            "update agent_jobs set intent='feature', lease_attempts=1,
+                    payload=jsonb_build_object('rateLimitRetry', jsonb_build_object(
+                        'heldUntilMs', extract(epoch from now())*1000 + 500))
+             where id=$1",
+            &[&id],
+        )
+        .await?;
+        let poll = spawn_waiting_lease(&state, project, here, 8000);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        crate::publish_controller_event(
+            &state.events,
+            "run.progress",
+            Some(project),
+            None,
+            None,
+            Some(Uuid::new_v4()),
+            json!({}),
+        );
+        let (status, body, elapsed) = poll.await??;
+        assert_eq!(
+            (status, body),
+            (StatusCode::OK, json!({"jobs":[], "waited":true}))
+        );
+        assert!(
+            elapsed >= Duration::from_secs(2),
+            "second early repoll after {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(6),
+            "missed retry, {elapsed:?}"
+        );
+        let (status, body) = lease(&state, &project, &here, None).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(leased_job_ids(&body), vec![id.to_string()]);
         Ok(())
     })
     .await
@@ -803,6 +1110,72 @@ async fn a_held_lease_poll_answers_at_once_when_work_is_queued() -> anyhow::Resu
     .await
 }
 
+/// Dispatch can clear an unavailable target after publishing run.queued.
+/// A peer that already checked the pinned job must recheck the change.
+#[tokio::test]
+async fn a_held_lease_poll_rechecks_a_job_unpinned_after_queueing() -> anyhow::Result<()> {
+    let pool = require_origin_test_pool_with_max_size("lease-unpin", 1).await?;
+    let project = Uuid::new_v4();
+    let fixture = SharedDbFixture {
+        projects: vec![project],
+        ..SharedDbFixture::default()
+    };
+    with_shared_db_fixture(fixture, async {
+        seed_project(&pool, &project).await?;
+        let here = add_runtime(&pool, &project, Some(1)).await?;
+        let other = add_runtime(&pool, &project, Some(1)).await?;
+        let state = build_test_state(pool.clone(), hosted_config("lease-unpin"));
+        let job = queue_job(
+            &pool,
+            &project,
+            Some(&other),
+            json!({"metadata":{"runtimeRouting":{"strategy":"reuse"}}}),
+        )
+        .await?;
+
+        // Take the only connection after the held poll's initial read.
+        let before = pool_gets(&pool);
+        let poll = spawn_waiting_lease(&state, project, here, 8_000);
+        let db = tokio::time::timeout(Duration::from_secs(2), async {
+            while pool_gets(&pool) == before {
+                tokio::task::yield_now().await;
+            }
+            pool.get().await
+        })
+        .await??;
+        assert!(!poll.is_finished());
+        let changed = db
+            .execute(
+                "update agent_jobs set target_runtime_id = null, updated_at = now()
+                 where id = $1 and status = 'queued' and target_runtime_id = $2",
+                &[&job, &other],
+            )
+            .await?;
+        assert_eq!(changed, 1);
+        drop(db);
+        crate::publish_controller_event(
+            &state.events,
+            "runtime.unavailable",
+            Some(project),
+            None,
+            None,
+            Some(job),
+            json!({"retargetedJobIds":[job]}),
+        );
+        let (status, body, elapsed) = poll.await??;
+        assert_eq!(
+            (status, body),
+            (StatusCode::OK, json!({"jobs": [], "waited": true}))
+        );
+        assert!(elapsed < Duration::from_millis(1_500), "took {elapsed:?}");
+        let (status, body) = lease(&state, &project, &here, None).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(leased_job_ids(&body), vec![job.to_string()]);
+        Ok(())
+    })
+    .await
+}
+
 /// While it waits a poll holds no pool connection, other projects' runs do
 /// not end its wait, and it then answers empty and says it waited.
 #[tokio::test]
@@ -929,6 +1302,64 @@ async fn a_held_poll_rechecks_at_the_runtimes_own_poll_interval() -> anyhow::Res
             (StatusCode::OK, json!({ "jobs": [], "waited": true }))
         );
         assert!(elapsed < Duration::from_millis(1_200), "took {elapsed:?}");
+        Ok(())
+    })
+    .await
+}
+
+/// Deletion while a request waits still reaches the waiting agent at its
+/// deadline even if there is no event or intermediate queue recheck.
+/// Only a token that still matches its runtime should receive that signal.
+#[tokio::test]
+async fn a_held_lease_poll_reports_deletion_at_the_deadline() -> anyhow::Result<()> {
+    let pool = require_origin_test_pool_with_max_size("held_poll_deletion", 1).await?;
+    let project_id = Uuid::new_v4();
+    let fixture = SharedDbFixture {
+        projects: vec![project_id],
+        ..SharedDbFixture::default()
+    };
+    with_shared_db_fixture(fixture, async {
+        seed_project(&pool, &project_id).await?;
+        let runtime_id = add_runtime(&pool, &project_id, Some(1)).await?;
+        let reused = add_runtime(&pool, &project_id, Some(1)).await?;
+        let state = build_test_state(pool.clone(), hosted_config("held-poll-deletion"));
+        let before = pool_gets(&pool);
+        let poll = spawn_waiting_lease(&state, project_id, runtime_id, 1_000);
+        let stale_poll = spawn_waiting_lease(&state, project_id, reused, 1_000);
+        // Wait for both initial checks to take the only connection. The
+        // change cannot acquire it until the controller releases it.
+        tokio::time::timeout(Duration::from_millis(700), async {
+            while pool_gets(&pool) < before + 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        sql(
+            &pool,
+            "with replacement as (
+                 insert into runtime_leases (id, project_id, runtime_id, status)
+                 values ($1, $2, $3, 'active') returning id
+             )
+             update runtimes set active_lease_id = replacement.id
+             from replacement where runtimes.id = $3",
+            &[&Uuid::new_v4(), &project_id, &reused],
+        )
+        .await?;
+        pool.get()
+            .await?
+            .execute(
+                "update projects set status = 'deleted' where id = $1",
+                &[&project_id],
+            )
+            .await?;
+        let (status, body, elapsed) = poll.await??;
+        assert!(elapsed >= Duration::from_secs(1), "took {elapsed:?}");
+        assert_eq!(status, StatusCode::GONE, "{body}");
+        assert_eq!(body["code"], "space_deleted");
+        let (status, body, elapsed) = stale_poll.await??;
+        assert!(elapsed >= Duration::from_secs(1), "took {elapsed:?}");
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, json!({ "jobs": [], "waited": true }));
         Ok(())
     })
     .await

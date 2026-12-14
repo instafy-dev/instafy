@@ -69,6 +69,19 @@ describe("site preview controller client", () => {
     expect(fetchMock).toHaveBeenLastCalledWith(`${BASE}?fresh=1`, expect.anything());
   });
 
+  it("uses only a verified page folder for version history, never a path guessed from the preview", async () => {
+    const base = { previewId: PREVIEW_ID, port: 4173, title: "sites/title", path: "/sites/path" };
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ...base, pageFolder: "sites/Lisbon_2-day" })));
+    expect((await getSitePreview(PROJECT_ID, PREVIEW_ID)).pageFolder).toBe("sites/Lisbon_2-day");
+    for (const pageFolder of [
+      undefined, null, false, "new", "existing", ".", "/sites/map", "sites/.hidden", "sites/map/nested",
+      "sites/../map", "sites/map%2Fnested", " sites/map", "sites/map\n", "sites/map\\other", "sites/" + "a".repeat(129),
+      VIEWER,
+    ]) {
+      expect(mapControllerSitePreview({ ...base, pageFolder })).not.toHaveProperty("pageFolder");
+    }
+  });
+
   it("decides live, not responding and stopped from the record alone", () => {
     expect(sitePreviewRecordState({ status: "active", health: { listening: true, status: 200 } })).toBe("live");
     // Live needs proof: no probe, or a tunnel not active yet, is never Live.

@@ -108,6 +108,8 @@ pub struct GitShardConfig {
     pub bind_host: String,
     pub bind_port: u16,
     pub repo_root: PathBuf,
+    /// A separate, same-filesystem staging directory shared by all writers.
+    pub seed_root: Option<PathBuf>,
     pub auto_init: bool,
     pub default_branch: String,
     /// Largest pack one push may send (`receive.maxInputSize`).
@@ -201,6 +203,7 @@ impl GitShardConfig {
             bind_host,
             bind_port,
             repo_root,
+            seed_root: std::env::var_os("GIT_SEED_ROOT").map(PathBuf::from),
             auto_init,
             default_branch,
             max_push_bytes,

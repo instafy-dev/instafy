@@ -1650,9 +1650,23 @@ fn maybe_commit_project_memory_scaffold(workspace_dir: &Path, _wrote_any: bool) 
         RESEARCH_TEAM_RESEARCHER_RELATIVE_PATH,
     ];
 
-    for path in scaffold_paths {
-        if workspace_dir.join(path).exists() {
-            let _ = run_git(workspace_dir, &["add", "-A", "--", path]);
+    // Keep an explicit allowlist even when no file was written this turn:
+    // setup can have stopped just before staging. Never run a pathless add.
+    let mut add = vec!["add", "-A", "--"];
+    let paths_start = add.len();
+    add.extend(
+        scaffold_paths
+            .into_iter()
+            .filter(|path| workspace_dir.join(path).exists()),
+    );
+    if add.len() > paths_start
+        && !run_git(workspace_dir, &add).is_some_and(|output| output.status.success())
+    {
+        // An ignored or newly missing file must not block the rest of the scaffold.
+        for path in &add[paths_start..] {
+            if workspace_dir.join(path).exists() {
+                let _ = run_git(workspace_dir, &["add", "-A", "--", path]);
+            }
         }
     }
 
@@ -1686,26 +1700,24 @@ fn git_stdout_trimmed(workspace_dir: &Path, args: &[&str]) -> Option<String> {
     Some(text.trim().to_string())
 }
 
-/// Whether HEAD is the one commit git-service seeds a new space with, under
-/// either of its titles.
-fn is_instafy_seed_repo(workspace_dir: &Path) -> bool {
-    let subject = git_stdout_trimmed(workspace_dir, &["log", "-1", "--pretty=%s"]);
-    let author_email = git_stdout_trimmed(workspace_dir, &["log", "-1", "--pretty=%ae"]);
-    let commit_count = git_stdout_trimmed(workspace_dir, &["rev-list", "--count", "HEAD"]);
-
-    matches!(
-        subject.as_deref(),
-        Some(SPACE_CREATED_TITLE | LEGACY_SEED_TITLE)
-    ) && author_email.as_deref() == Some("service-runtime@instafy.dev")
-        && commit_count.as_deref() == Some("1")
-}
-
-/// Whether the folder's `.instafy` repository holds a history of its own: a
-/// HEAD that is not the seed commit a new space starts from.
+/// A new space has only the Git service's seed commit. Ask for the tip
+/// and its parents together, without walking a long history on every turn.
 fn holds_canonical_history(workspace_dir: &Path) -> bool {
-    workspace_dir.join(".instafy").join(".git").exists()
-        && git_has_head(workspace_dir)
-        && !is_instafy_seed_repo(workspace_dir)
+    if !workspace_dir.join(".instafy").join(".git").exists() {
+        return false;
+    }
+    let Some(tip) = git_stdout_trimmed(workspace_dir, &["log", "-1", "--pretty=%P%x00%s%x00%ae"])
+    else {
+        // A missing HEAD permits scaffolding. Unreadable history must stay untouched.
+        return git_has_head(workspace_dir);
+    };
+    let mut fields = tip.split('\0');
+    !matches!(
+        (fields.next(), fields.next(), fields.next(), fields.next()),
+        (Some(""), Some(subject), Some(email), None)
+            if matches!(subject.trim(), SPACE_CREATED_TITLE | LEGACY_SEED_TITLE)
+                && email.trim() == "service-runtime@instafy.dev"
+    )
 }
 
 fn git_has_head(workspace_dir: &Path) -> bool {
@@ -3698,6 +3710,73 @@ mod tests {
             "the rest stays the controller's"
         );
         assert_eq!(test_checkout_status(folder), "", "nothing left unsaved");
+    }
+
+    #[test]
+    fn only_a_root_commit_with_the_seed_identity_allows_canonical_scaffolding() {
+        for (title, email, seed) in [
+            (SPACE_CREATED_TITLE, "someone@example.com", false),
+            ("Personal notes", "service-runtime@instafy.dev", false),
+            (SPACE_CREATED_TITLE, "service-runtime@instafy.dev", true),
+        ] {
+            let workspace = tempdir().unwrap();
+            let folder = workspace.path();
+            commit_test_checkout(folder, title, email, &[("README.md", "one")]);
+            assert_eq!(holds_canonical_history(folder), !seed);
+            if seed {
+                fs::write(folder.join("README.md"), "two").unwrap();
+                commit_test_checkout_all(folder, SPACE_CREATED_TITLE);
+                assert!(holds_canonical_history(folder));
+            }
+        }
+    }
+
+    #[test]
+    fn scaffold_retry_after_an_index_lock_keeps_ignored_and_unrelated_paths_out() {
+        let workspace = tempdir().unwrap();
+        let folder = workspace.path();
+        commit_test_checkout(
+            folder,
+            SPACE_CREATED_TITLE,
+            "service-runtime@instafy.dev",
+            &[(".gitignore", "AGENTS.md\n")],
+        );
+        let lock = folder.join(".instafy/.git/index.lock");
+        fs::write(&lock, "busy").unwrap();
+        fs::write(folder.join(AGENTS_DOC_FILENAME), "ignored").unwrap();
+        fs::write(folder.join(CLAUDE_DOC_FILENAME), "managed").unwrap();
+        fs::write(folder.join("notes.md"), "unrelated").unwrap();
+        maybe_commit_project_memory_scaffold(folder, true);
+        assert_eq!(fs::read_to_string(&lock).unwrap(), "busy");
+        assert!(!holds_canonical_history(folder));
+        fs::remove_file(lock).unwrap();
+
+        // The files were already present when the next turn began.
+        maybe_commit_project_memory_scaffold(folder, false);
+        assert_eq!(
+            git_stdout_trimmed(folder, &["ls-files"]).as_deref(),
+            Some(".gitignore\nCLAUDE.md")
+        );
+        assert!(holds_canonical_history(folder));
+    }
+
+    #[test]
+    fn missing_scaffold_files_never_stage_the_whole_folder() {
+        let workspace = tempdir().unwrap();
+        let folder = workspace.path();
+        commit_test_checkout(
+            folder,
+            LEGACY_SEED_TITLE,
+            "service-runtime@instafy.dev",
+            &[("README.md", "seed")],
+        );
+        fs::write(folder.join("notes.md"), "unrelated").unwrap();
+        maybe_commit_project_memory_scaffold(folder, false);
+        assert_eq!(
+            git_stdout_trimmed(folder, &["ls-files"]).as_deref(),
+            Some("README.md")
+        );
+        assert!(!holds_canonical_history(folder));
     }
 
     #[test]

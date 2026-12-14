@@ -137,7 +137,7 @@ pub(crate) mod tests {
 
     pub(crate) fn proxy_test_client(base_url: Url) -> (ControllerClient, Registration) {
         let client = ControllerClient {
-            http: reqwest::Client::new(),
+            http: ControllerHttp(reqwest::Client::new()),
             base_url: base_url.clone(),
             runtime_access_token: std::sync::Arc::new(ControllerTokenStore::new(None)),
             current_agent_token: Mutex::new(None),

@@ -291,6 +291,10 @@ impl WorkingMemory {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    pub(crate) fn has_saved_fingerprint(&self) -> bool {
+        self.lock().saved.is_some()
+    }
+
     fn state(&self, fingerprint: Fingerprint, unsaved: usize, local_only: usize) -> WorkingState {
         let remembered = self.lock();
         let changed = remembered

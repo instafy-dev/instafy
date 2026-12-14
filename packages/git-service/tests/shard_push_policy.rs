@@ -414,6 +414,62 @@ fn hook_files(shard: &Shard) -> Vec<(String, Vec<u8>, SystemTime)> {
         .collect()
 }
 
+#[cfg(unix)]
+#[test]
+fn a_new_repository_is_hidden_until_its_seed_lands_and_a_failed_seed_can_retry() {
+    let scratch = TempDir::new("seed-work");
+    let root = scratch.path().join("work");
+    let shard = Shard::start("seed", &[("GIT_SEED_ROOT", root.to_str().unwrap())]);
+    let wrapper = shard.root.path().join("bin/git");
+    let original = std::fs::read_to_string(&wrapper).unwrap();
+    // Stop the first request before it has a commit. Force this request to
+    // fail after inspecting the backup tree. The next clone must retry.
+    let script = r#"#!/bin/sh
+if [ "$3" = commit-tree ] && mkdir "$HOME/entered" 2>/dev/null; then
+    n=0
+    while [ ! -f "$HOME/release" ] && [ "$n" -lt 500 ]; do
+        sleep 0.02
+        n=$((n + 1))
+    done
+    exit 1
+fi
+"#;
+    write_executable(&wrapper, &format!("{script}{original}"));
+    let home = shard.root.path().join("home");
+    let before = dir_entries(shard.repo().parent().unwrap());
+    let mut listing = Command::new(real_git())
+        .args(["ls-remote", &shard.url(), "HEAD"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !home.join("entered").exists() {
+        assert!(listing.try_wait().unwrap().is_none() && Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let during = dir_entries(shard.repo().parent().unwrap());
+    std::fs::write(home.join("release"), b"").unwrap();
+    assert!(!listing.wait().unwrap().success());
+    assert_eq!(during, before, "a partial seed became visible");
+    assert_eq!(dir_entries(shard.repo().parent().unwrap()), before);
+    let client = Client::clone_from(&shard);
+    assert_eq!(
+        client.git_ok(&["log", "-1", "--format=%s"]),
+        "Space created"
+    );
+    assert_eq!(shard.repo_rev("refs/heads/main").unwrap(), client.head());
+    assert!(root
+        .read_dir()
+        .unwrap()
+        .all(|e| e.unwrap().path().is_file()));
+}
+
 #[test]
 fn requests_never_write_hook_files_or_run_git_config() {
     // Push events are on, so the event path is counted too.

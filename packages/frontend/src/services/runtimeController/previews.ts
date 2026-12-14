@@ -46,6 +46,8 @@ export type ControllerSitePreview = {
   summary?: string | null;
   /** The page's own `<meta name="description">`, read when its picture was taken. Plain text. */
   pageDescription?: string | null;
+  /** A signed-in member's single-preview read can identify the workspace page for History. */
+  pageFolder?: string;
   /** The site's picture, fetched by preview and version (`getSitePreviewThumbnail`); null when it has none. */
   thumbnail?: SitePreviewThumbnail | null;
 };
@@ -125,6 +127,7 @@ export function isSitePreviewsUnavailable(cause: unknown): boolean {
 const readString = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : null;
 const readNumber = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value : null;
 const THUMBNAIL_VERSION = /^[0-9a-f]{8,64}$/;
+const PAGE_FOLDER = /^sites\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 // Characters that change the direction of the text around them.
 const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/g;
 const FACTS_MAX_CHARS = 80;
@@ -228,6 +231,7 @@ export function mapControllerSitePreview(value: unknown): ControllerSitePreview 
     canStart: typeof value.canStart === "boolean" ? value.canStart : null,
     summary: sitePreviewFactsText(value.summary),
     pageDescription: sitePreviewFactsText(value.pageDescription),
+    ...(typeof value.pageFolder === "string" && PAGE_FOLDER.test(value.pageFolder) ? { pageFolder: value.pageFolder } : {}),
     thumbnail: mapSitePreviewThumbnail(value.thumbnail),
   };
 }

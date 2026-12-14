@@ -434,6 +434,7 @@ import type { FileArtifactDetails } from "./FilesPanel";
 import { chooseConversationArtifact, conversationSurfaceScope, closeConversationBrowser, closeConversationFile, closeConversationPreview, conversationFileLabel, conversationResourceId, openConversationFile, openConversationPreview, selectConversationView, updatePreviewPageTitle, visibleSitePreviewId } from "../../../workspace/conversationSurfaces";
 import { previewDisplayTitle } from "./previewHost/hostMessages";
 import { SitePreviewPanel } from "./SitePreviewPanel";
+import { FileHistoryOpenContext } from "./fileHistoryOpen";
 import { askOutcomesFromRuns, composerAskSender, siteAskAccess } from "./previewHost/siteAsks";
 import type { SiteAskHost } from "./previewHost/useSiteAsks";
 import { endOwnPresentation } from "./previewHost/followStore";
@@ -6480,6 +6481,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [activeProjectId, currentUserId, normalizedJobThread, openConversationTab, requestUrlPush, updateSurfaces]);
 
   const [protectedViewer, setProtectedViewer] = useState(false);
+  const [previewHistoryOpen, setPreviewHistoryOpen] = useState(false);
   const layoutNotice = useConversationLayoutSync({
     owner: conversationSurfaces, scope: surfaceScope, userId: currentUserId,
     projectId: activeProjectId ?? null, conversationId: activeConversationControllerId,
@@ -6488,7 +6490,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       !projectAccessPending && !projectAccessBlocked && !projectAccessUnavailable && projectCapabilitiesResolved &&
       remoteConversationHistoryResolved && !remoteConversationHistoryError && !isInitialHistoryLoading &&
       !initialHistoryError && activeConversation?.lifecycleStatus === "active" && !activeConversation.remoteSummaryPending),
-    protectedView: Boolean(protectedViewer || dirtyFilePaths || surfaces.artifactPicked || hasBrowserView ||
+    protectedView: Boolean(protectedViewer || previewHistoryOpen || dirtyFilePaths || surfaces.artifactPicked || hasBrowserView ||
       browserApprovalAttention || pendingBrowserLaunchMode || workerQuestionReply.active || editingQueuedItem ||
       queueEditPending || restoredMessageStash || inputValue || imageAttachments.length || activeConversation?.draft ||
       activeConversation?.nextDraft || activeConversation?.reviewDraft),
@@ -7221,10 +7223,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       </div>
     ) : null}
     {surfaces.previews.length > 0 && activeProjectId ? (
-      <SitePreviewPanel id={sitePreviewPanelId} label={selectedPreview?.title ?? "Preview"} projectId={activeProjectId} scope={surfaceScope}
-        spaceName={projectList.find(entry => entry.id === activeProjectId)?.name ?? null}
-        previews={surfaces.previews} visiblePreviewId={visiblePreviewId} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}
-        onPageTitleChange={onPageTitleChange} asks={siteAskHost} />
+      <FileHistoryOpenContext.Provider value={setPreviewHistoryOpen}>
+        <SitePreviewPanel id={sitePreviewPanelId} label={selectedPreview?.title ?? "Preview"} projectId={activeProjectId} scope={surfaceScope}
+          spaceName={projectList.find(entry => entry.id === activeProjectId)?.name ?? null}
+          previews={surfaces.previews} visiblePreviewId={visiblePreviewId} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}
+          onPageTitleChange={onPageTitleChange} asks={siteAskHost} />
+      </FileHistoryOpenContext.Provider>
     ) : null}
   </>;
 

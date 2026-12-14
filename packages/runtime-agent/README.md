@@ -3,6 +3,12 @@
 Rust binary that runs inside the hosted runtime container. Responsibilities:
 
 - Register a runtime (`/runtime/register`) and maintain leases/heartbeats.
+  The embedded origin registers through the same HTTP pool with its own
+  60-second timeout and current credential. Agent and job verifiers reuse
+  that runtime's HTTP pool for public keys. Key requests have no controller
+  bearer or controller request deadline. Each verifier caches its own keys.
+  When rolling saves are enabled for a job, its pre-turn refresh reuses that
+  job's HTTP pool. Each request still supplies its own verified credential.
 - Renew that registration proactively: once half of the agent token's remaining
   lifetime has elapsed the agent re-registers with the runtime token minted by the
   previous register call, then swaps to the fresh tokens at the next idle point
@@ -12,7 +18,20 @@ Rust binary that runs inside the hosted runtime container. Responsibilities:
   fail forever. A person's own computer can still register with its last runtime
   token for 30 days
   ([how](../../docs/Self-Hosted-Runtime-Security.md#immutable-private-ownership)).
+- If a tunnel needs renewal or exits unexpectedly while a job runs, remember the refresh
+  request until the lease loop can re-register. In-flight work finishes first.
+- After an ordinary batch, allow at least 500 ms between the lease request that returned
+  the batch and the next request. The batch's own time counts, so a long turn can pick up
+  queued work immediately. Empty polls and lease errors keep their separate backoffs.
+- Terminal commands with explicit `writeIntent: false` keep their fresh checkout.
+  When the verified controller token has no write capability and there is no
+  separate workspace token, the agent skips the write lease and rolling saves.
+  This changes no shell permissions or controller policy.
 - Execute Codex workflows (headless) for each leased job.
+  For prompt context, read conversation cards first. Request project cards
+  only when fewer than four distinct matches remain. Both requests use
+  the same connection pool within this lookup, with a ten-second timeout
+  per request. A failed conversation lookup still allows a project lookup.
 - Collect Codex event logs and return artifacts via `/agent/complete`.
 - Heartbeat each running job every second: a Stop cancels the job on the controller, and the turn
   learns of it from its next heartbeat. A job whose first heartbeat or secrets request says it is
@@ -22,6 +41,11 @@ Rust binary that runs inside the hosted runtime container. Responsibilities:
   a Stop reached it while it saved (see [Chat activity](../../docs/Chat-Activity.md#a-stopped-turns-changes)).
 - Stop per-job heartbeat and secret-refresh requests when cleanup begins, including requests
   awaiting an HTTP response, so completed jobs cannot block the next lease poll.
+- Report resource use with each lease request and job heartbeat. When the runtime can
+  read a cgroup CPU counter it records a baseline before registration, so the first
+  poll reports usage during startup. Without that counter it refreshes system CPU use
+  from the previous reading. Closely spaced requests can report the same value until
+  the operating system sampler's next update.
 
 ## Current state
 
