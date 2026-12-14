@@ -3,12 +3,13 @@ import { previewDisplayTitle } from "./previewHost/hostMessages";
 import { modelFormat } from "../../../ar/modelFile";
 import { conversationFileLabel, isArtifactVersion, isSitePreviewId, type ArtifactVersion, type ConversationSurfaces } from "../../../workspace/conversationSurfaces";
 import type { FileArtifactDetails } from "./FilesPanel";
+import type { MapFeatureDetails, MapSelection } from "./mapFeatureSelection";
 
 // Only the data portion of a reference travels with a workspace turn. Browser
 // messages use the existing page binding, transport and approval protocol.
 export type WorkspaceArtifact =
   | { kind: "file" | "model"; path: string; blobOid?: string; startLine?: number; endLine?: number; scalePercent?: number; yaw?: number }
-  | { kind: "preview"; previewId: string }
+  | { kind: "preview"; previewId: string; mapSelection?: MapSelection }
   | (Exclude<OpenArtifact, { kind: "browser" }> & ArtifactVersion);
 export type ComposerArtifact = WorkspaceArtifact | { kind: "browser" } | { kind: "none" };
 type OpenArtifact =
@@ -83,6 +84,7 @@ export function conversationArtifacts(
   surfaces: ConversationSurfaces,
   browser: { label: string; active: boolean } | null,
   details?: FileArtifactDetails | null,
+  feature?: { previewId: string; details: MapFeatureDetails },
 ) {
   const choices: ArtifactChoice[] = [];
   if (browser) choices.push({ id: "browser", label: browser.label, target: { kind: "browser" } });
@@ -111,6 +113,13 @@ export function conversationArtifacts(
       { ...selected, detail: artifactVersionLabel(version), target: current.kind === "preview"
         ? { kind: "preview", previewId: current.previewId, revision, blobOid, mapConfigPath }
         : { kind: current.kind, path: current.path, revision, blobOid } };
+  }
+  // Only the active live map may carry a pick. The menu always offers the
+  // whole map as an exit and the label never leaves this browser.
+  if (selected?.target.kind === "preview" && feature && selected.id === surfaces.resourceId &&
+      !version && feature.previewId === selected.target.previewId) {
+    selected = { ...selected, detail: feature.details.label,
+      target: { kind: "preview", previewId: feature.previewId, mapSelection: feature.details.selection } };
   }
   const target: ComposerArtifact | null = selected?.target ?? (id !== undefined ? { kind: "none" } : null);
   // The browser's own composer has a different tool set. A browser sitting

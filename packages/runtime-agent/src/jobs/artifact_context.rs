@@ -8,6 +8,8 @@ use origin_http_server::publish_policy::{is_secret_path, is_unsafe_path};
 use serde::Deserialize;
 use serde_json::Value;
 
+mod map_selection;
+
 const MAX_OPEN: usize = 10;
 const MAX_OPEN_BYTES: usize = 4096;
 
@@ -74,7 +76,8 @@ enum Artifact<'a> {
     },
 }
 
-// Check only the named path and its ancestors. Never read a file for the prompt.
+// Check only the named path and its ancestors. A live map selection also
+// checks the two bounded files locally, without adding their contents.
 fn valid_reference(workspace: &Path, path: &str, oid: Option<&str>) -> bool {
     static UNSAFE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"[\\:?#\p{Cc}\p{Cf}\p{Zl}\p{Zp}]").expect("path control characters")
@@ -107,25 +110,31 @@ fn valid_preview_id(id: &str) -> bool {
     (8..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-// Historical previews also need the exact config path. Equal configs can
-// reference different layers in two folders, and a preview can be stopped.
-fn historical<'a>(workspace: &Path, raw: &'a Value) -> Option<(Key<'a>, &'static str)> {
+fn map_config(path: &str) -> bool {
     static MAP_CONFIG: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"^sites/[A-Za-z0-9][A-Za-z0-9_-]{0,127}/map\.config\.json$")
             .expect("map config path")
     });
+    MAP_CONFIG.is_match(path)
+}
+
+fn object_id(id: &str) -> bool {
+    id.len() == 40
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+// Historical previews also need the exact config path. Equal configs can
+// reference different layers in two folders, and a preview can be stopped.
+fn historical<'a>(workspace: &Path, raw: &'a Value) -> Option<(Key<'a>, &'static str)> {
     let kind = raw.get("kind")?.as_str()?;
     let fields = if kind == "preview" { 5 } else { 4 };
     if raw.as_object()?.len() != fields {
         return None;
     }
     for key in ["revision", "blobOid"] {
-        let id = raw.get(key)?.as_str()?;
-        if id.len() != 40
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-        {
+        if !object_id(raw.get(key)?.as_str()?) {
             return None;
         }
     }
@@ -133,7 +142,7 @@ fn historical<'a>(workspace: &Path, raw: &'a Value) -> Option<(Key<'a>, &'static
         let id = raw.get("previewId")?.as_str()?;
         let path = raw.get("mapConfigPath")?.as_str()?;
         return (valid_preview_id(id)
-            && MAP_CONFIG.is_match(path)
+            && map_config(path)
             && valid_reference(workspace, path, None))
         .then_some((Key::Preview(id), MAP_HISTORY));
     }
@@ -154,7 +163,7 @@ fn historical<'a>(workspace: &Path, raw: &'a Value) -> Option<(Key<'a>, &'static
             and requested color. Remove only your temporary files and return the verified path in backticks."
         }
         ("file", Some("glb" | "usdz")) => return None,
-        ("file", _) if MAP_CONFIG.is_match(path) => MAP_HISTORY,
+        ("file", _) if map_config(path) => MAP_HISTORY,
         ("file", _) => "Use the selected document's text.",
         _ => return None,
     };
@@ -263,7 +272,15 @@ pub(super) fn section(workspace: &Path, metadata: Option<&Value>, routing: bool)
     let mut pinned = false;
     // A malformed primary must never promote a different tab to the target.
     if let Some(raw) = metadata.get("artifactContext") {
-        if raw.get("revision").is_some() {
+        if raw.get("mapSelection").is_some() {
+            let Some(id) = map_selection::verified_preview(workspace, raw) else {
+                // A stale selection must never silently become a request to
+                // edit the whole site, a nearby view or a previous target.
+                return Some(map_selection::RESELECT.to_owned());
+            };
+            keys.push(Key::Preview(id));
+            guidance.push(map_selection::GUIDANCE);
+        } else if raw.get("revision").is_some() {
             if !picked {
                 return None;
             }

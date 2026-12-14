@@ -19,7 +19,7 @@ export function SiteMapHistory({ projectId, pageFolder, runtimeId, checkpoint, o
   runtimeId: string | null;
   checkpoint: MapMachine["checkpoint"];
   onUpdateMessage: (message: string | null) => void;
-  onMapVerified?: (verified: boolean) => void;
+  onMapVerified?: (originId: string | null) => void;
   onUseVersion?: UseFileVersion;
 }) {
   const { activeProjectId, projectAccessDeleted, projectAccessUnavailable, projectCapabilitiesResolved, canWriteProject } = useProject();
@@ -47,7 +47,7 @@ function ListedMapHistory({ projectId, originId, path, readOnly, onUseVersion, o
   path: string;
   readOnly: boolean;
   machine: MapMachine | null;
-  onMapVerified?: (verified: boolean) => void;
+  onMapVerified?: (originId: string | null) => void;
   onUseVersion?: UseFileVersion;
 }) {
   const machineKey = machine ? JSON.stringify([machine.runtimeId, machine.folderOrigin]) : null;
@@ -72,9 +72,9 @@ function ListedMapHistory({ projectId, originId, path, readOnly, onUseVersion, o
   const verified = found?.machineKey === machineKey;
   useLayoutEffect(() => {
     if (!verified || !onMapVerified) return;
-    onMapVerified(true);
-    return () => onMapVerified(false);
-  }, [verified, onMapVerified]);
+    onMapVerified(originId);
+    return () => onMapVerified(null);
+  }, [verified, onMapVerified, originId]);
 
   return <>
     {found && <MapHistory projectId={projectId} originId={originId} path={path} compact readOnly={readOnly}

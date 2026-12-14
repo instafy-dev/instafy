@@ -393,7 +393,7 @@ import {
   sendConversationIntent,
 } from "../../../services/runtimeController/sendIntents";
 import { ControllerApiError } from "../../../services/runtimeController/core";
-import { normalizeChatMessageStashEnvelope } from "./chatMessageStashEnvelope";
+import { draftMapContext, normalizeChatMessageStashEnvelope } from "./chatMessageStashEnvelope";
 import { describeSendIntentError } from "./sendIntentErrorMessage";
 import {
   messageWaitsForBusyAgents,
@@ -430,6 +430,7 @@ import { ConversationPreviewContext, type ConversationPreviewOpener } from "../.
 import { browserViewTabDetails } from "../../../workspace/browserViewTab";
 import { ComposerArtifactPicker } from "./ComposerArtifactPicker";
 import { artifactVersionLabel, conversationArtifacts, workspaceArtifactMetadata } from "./composerArtifact";
+import { useMapFeatureFocus } from "./useMapFeatureFocus";
 import type { FileArtifactDetails } from "./FilesPanel";
 import {
   type ArtifactVersion, chooseConversationArtifact, chooseConversationVersion, conversationSurfaceScope,
@@ -853,6 +854,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     });
   }, [selectedFile, dirtyFiles, hasBrowserView, surfaceScope, updateSurfaces]);
   const selectedPreview = surfaces.previews.find(preview => preview.id === resourceId);
+  const savedScope = conversationSurfaces.savedScope?.(surfaceScope) ?? null;
+  const { details: mapFeature, change: onMapFeature, clear: clearMapFeature } = useMapFeatureFocus(
+    activeProjectId ?? null, savedScope,
+    selectedPreview && surfaces.artifactId === selectedPreview.id && !surfaces.artifactVersion ? selectedPreview.previewId : null,
+    dirtyFiles,
+  );
   const visiblePreviewId = visibleSitePreviewId(surfaces, { resourceId, activeId: activeSurfaceId, split: splitSurfaces });
   const openSurfacePreview = useCallback((preview: { previewId: string; title: string }) => {
     updateSurfaces(surfaceScope, state => openConversationPreview(state, preview));
@@ -1045,6 +1052,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   });
   const [restoredMessageStash, setRestoredMessageStash] =
     useState<ControllerMessageStash | null>(null);
+  const restoredContext = useMemo(() => draftMapContext(
+    restoredMessageStash ? normalizeChatMessageStashEnvelope(restoredMessageStash.composerEnvelope).metadata : null,
+    mapFeature && selectedPreview ? { previewId: selectedPreview.previewId, details: mapFeature } : undefined,
+  ), [restoredMessageStash, mapFeature, selectedPreview]);
   useEffect(() => {
     setRestoredMessageStash(null);
   }, [activeConversationEntry?.controllerId]);
@@ -2487,7 +2498,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             targetAgentHandles: restoredEnvelope.targetAgentHandles,
             browserPageTarget: restoredEnvelope.browserPageTarget,
             browserLaunchMode: restoredEnvelope.browserLaunchMode,
-            metadata: restoredEnvelope.metadata,
+            metadata: restoredContext.metadata,
             runtimeOverride: restoredEnvelope.runtimeOverride,
           }
         : undefined);
@@ -2568,7 +2579,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       }
     }
     return submitted;
-  }, [ensureProjectWriteAccess, imageAttachments.length, keepComposerTabOpen, removeServerMessageStash, restoredMessageStash]);
+  }, [ensureProjectWriteAccess, imageAttachments.length, keepComposerTabOpen, removeServerMessageStash, restoredMessageStash, restoredContext]);
 
   // Conversational undo (#165): the Undo chip on an agent message dispatches a
   // window event; this panel owns the composer, so it turns the request into a
@@ -3361,19 +3372,22 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     surfaces,
     browserSessionOpen && !sentPageStaged ? { label: browserActivePageTitle || "Browser", active: browserComposerShown } : null,
     fileDetails?.scope === surfaceScope ? fileDetails.details : null,
-  ), [surfaces, browserSessionOpen, sentPageStaged, browserActivePageTitle, browserComposerShown, fileDetails, surfaceScope]);
+    mapFeature && selectedPreview ? { previewId: selectedPreview.previewId, details: mapFeature } : undefined,
+  ), [surfaces, browserSessionOpen, sentPageStaged, browserActivePageTitle, browserComposerShown, fileDetails, surfaceScope, mapFeature, selectedPreview]);
   const showArtifactPicker = Boolean(surfaceScope && artifacts.choices.length && !normalizedJobThread &&
     !skillSetupConversation && !pendingBrowserLaunchMode && !projectWriteDisabled &&
     !editingQueuedItem && !restoredMessageStash && !workerQuestionReply.active && !guardedReview(activeConversation?.reviewDraft) &&
     !inputValue.trimStart().startsWith("/"));
-  const restoredArtifact = restoredMessageStash && !editingQueuedItem &&
-    normalizeChatMessageStashEnvelope(restoredMessageStash.composerEnvelope).metadata?.artifactContext;
+  const restoredArtifact = !editingQueuedItem && restoredContext.metadata?.artifactContext;
+  const restoredLabel = isArtifactVersion(restoredArtifact) ? artifactVersionLabel(restoredArtifact)
+    : !editingQueuedItem && restoredContext.label;
   const composerArtifact = showArtifactPicker && surfaces.artifactId !== undefined ? artifacts.target : null;
   const composerAwareness = showArtifactPicker ? artifacts.awareness : null;
   const browserComposerActive = composerArtifact ? composerArtifact.kind === "browser" : browserComposerShown;
   const chooseArtifact = useCallback((id: string | null) => {
+    clearMapFeature();
     updateSurfaces(surfaceScope, state => chooseConversationArtifact(state, id));
-  }, [surfaceScope, updateSurfaces]);
+  }, [clearMapFeature, surfaceScope, updateSurfaces]);
   // Only an open view in this conversation may hand off a saved version.
   // The dialog supplies two identifiers. Leave the draft and live editor alone.
   const canChooseVersion = showArtifactPicker && artifacts.choices.some(choice => choice.id === resourceId);
@@ -5576,7 +5590,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           targetAgentHandles,
           browserPageTarget,
           browserLaunchMode,
-          metadata,
+          metadata: draftMapContext(metadata).metadata,
           runtimeOverride,
         },
       });
@@ -5661,13 +5675,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       latestInputEditorStateRef.current = editorState;
       onInputChange(activeConversationId, stash.text, editorState);
       setPendingBrowserLaunchMode(envelope.browserLaunchMode);
+      if (draftMapContext(envelope.metadata).label) clearMapFeature();
       setRestoredMessageStash(stash);
+      // Focusing the still-empty Lexical editor here emits a clear before
+      // the restored text arrives and detaches the draft's targeting.
       chatInputRef.current?.focusAfterValueSync();
-      focusInput();
       showStatus("Draft restored. It stays stashed until you send or delete it.", "info", 3500);
     },
     [
       activeConversationId,
+      clearMapFeature,
       focusInput,
       imageAttachments.length,
       onInputChange,
@@ -6531,7 +6548,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       !projectAccessPending && !projectAccessBlocked && !projectAccessUnavailable && projectCapabilitiesResolved &&
       remoteConversationHistoryResolved && !remoteConversationHistoryError && !isInitialHistoryLoading &&
       !initialHistoryError && activeConversation?.lifecycleStatus === "active" && !activeConversation.remoteSummaryPending),
-    protectedView: Boolean(protectedViewer || previewHistoryOpen || dirtyFilePaths || surfaces.artifactPicked || hasBrowserView ||
+    protectedView: Boolean(protectedViewer || previewHistoryOpen || mapFeature || dirtyFilePaths || surfaces.artifactPicked || hasBrowserView ||
       browserApprovalAttention || pendingBrowserLaunchMode || workerQuestionReply.active || editingQueuedItem ||
       queueEditPending || restoredMessageStash || inputValue || imageAttachments.length || activeConversation?.draft ||
       activeConversation?.nextDraft || activeConversation?.reviewDraft),
@@ -7268,7 +7285,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     {surfaces.previews.length > 0 && activeProjectId ? (
       <FileHistoryOpenContext.Provider value={setPreviewHistoryOpen}>
         <SitePreviewPanel id={sitePreviewPanelId} label={selectedPreview?.title ?? "Preview"} projectId={activeProjectId} scope={surfaceScope}
-          savedScope={conversationSurfaces.savedScope?.(surfaceScope)}
+          savedScope={savedScope} onMapFeature={onMapFeature}
           spaceName={projectList.find(entry => entry.id === activeProjectId)?.name ?? null}
           previews={surfaces.previews} visiblePreviewId={visiblePreviewId} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}
           onUseVersion={canChooseVersion && selectedPreview ? choosePreviewVersion : undefined}
@@ -7426,9 +7443,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         artifactControl={showArtifactPicker
           ? <ComposerArtifactPicker key={surfaceScope} choices={artifacts.choices} selected={artifacts.selected}
               awareness={composerAwareness} onChoose={chooseArtifact} />
-          : isArtifactVersion(restoredArtifact) ? (
-            <span role="status" className="rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-medium tabular-nums text-slate-700 dark:bg-[var(--color-studio-dark-active)] dark:text-slate-200">
-              {artifactVersionLabel(restoredArtifact)} · Restored draft
+          : restoredLabel ? (
+            <span role="status" className="min-w-0 truncate rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-medium tabular-nums text-slate-700 dark:bg-[var(--color-studio-dark-active)] dark:text-slate-200">
+              {restoredLabel} · Restored draft
             </span>
           ) : null}
         viewNavigation={hasComposerViewNavigation ? conversationWorkspace ? <ConversationWorkspaceViews placement="composer" /> : <ConversationSurfaceTabs

@@ -6,14 +6,24 @@ Open a map and a document of addresses in the same conversation. Return to the m
 
 | View | Example | Context for the workspace agent |
 | --- | --- | --- |
-| [Map or site](Previews.md) | “Add two cafés near the station.” | The preview ID. The agent can look up the site, check ownership and refresh its card after an edit. |
+| [Map or site](Previews.md) | “Rename this to Lighthouse.” | The preview ID and, when selected on a supported map, one verified feature in its saved layer. The agent can look up the site, check ownership and refresh its card after an edit. |
 | [Browser](Shared-Browser.md) | “Use the colors from the page I shared.” | An open browser contributes a presence hint. Share the page using **Send page to Octo** to work on it alongside files. For direct page interaction use the browser’s composer or choose Browser. Existing page binding and approvals still apply. |
 | Text file | “Shorten these paragraphs.” | The relative file path, saved revision when available and selected editor lines. Save local edits first. **Saved version only** means the selection excludes unsaved text. |
 | [3D model](AR.md) | “Compare this with the earlier cube and keep this scale.” | The model path, available revision and GLB scale and rotation relative to the file. **Use saved copy in chat** continues from a copy. |
 
-- **Active view** gives “this” a default meaning. Your words take priority. A model or map refers to the whole item. Individual parts, pins and physical AR positions aren’t captured.
+- **Active view** gives “this” a default meaning. Your words take priority. A map refers to the whole site until you select a saved feature. Model parts, dropped pins and physical AR positions aren't captured.
 - **Other open views** help resolve references such as “the document” or “the other model.” The agent receives up to ten additional references from the same conversation, prioritizing recently visited views.
 - **Unopened items** can be found on demand in this space. The agent can search for files, list previews or inspect saved copies and available project history. If the target is missing, changed or still ambiguous, the agent should ask before editing.
+
+## Point to a place
+
+Open a map with **Auto** on. Tap a saved marker or its row in Places. Check that the place appears next to the map title above the input, then ask “Rename this to Lighthouse.” On a phone you can switch to Chat to type. To return to the whole map, open the context menu and choose the map again. Pausing, changing the active resource or choosing a historical version releases the pick.
+
+A map needs a current engine that supports `map-selection` and a versioned workspace. The map sends its layer ID, stable GeoJSON `properties.id` and the Git blob IDs of the configuration and displayed data. Studio obtains the folder from the authorized preview and checks both files at one saved revision. It resolves the display name locally. Only a deliberate selection in the active private viewer counts. Location, follow mode and programmatic selections cannot supply a new target.
+
+**Checking place…** means Studio is verifying the selection. **Select again** means the place is ambiguous, has local changes, is stale or could not be verified. Select a current feature, or choose the whole map. Sending before verification finishes asks for a fresh selection. An older map kit keeps its whole-site behavior.
+
+A stashed draft remembers the map and drops the selected place. After restoring the draft, tap the place again on that map. The label next to **Restored draft** shows which place will be sent. A pick from another map cannot replace it.
 
 ## Override or pause
 
@@ -35,11 +45,13 @@ Reopen a saved chat in the same browser and Instafy can restore up to 30 files (
 
 **Auto** follows the restored file or preview. Pausing context stays in effect. Closing the active item leaves the next view without a primary reference, even after reload. The layout never restores a manual override, browser control or visit order. A file or site link on a sent message reopens the current resource.
 
-When a map or site reports a new page title, **Auto**, the picker and the viewer can show it beside the saved preview name. The live title clears on reload. For a live preview only the preview ID goes to the agent.
+When a map or site reports a new page title, **Auto**, the picker and the viewer can show it beside the saved preview name. The live title clears on reload. A live map selection stays out of the saved layout and the private camera record.
 
 ## How references travel
 
 The UI scopes views to a user, space and conversation. A standard workspace message can carry a primary reference in `metadata.artifactContext`. The `metadata.artifactAwareness` field records automatic or manual focus and up to 4 KiB of other open identities. The references are recorded with the message. They contain paths, preview IDs or the presence of a browser. They exclude viewer addresses, browser titles, page contents, unsaved text, model bytes, camera data and private notes. Sharing a page deliberately is a separate action.
+
+The primary preview can include a nested `mapSelection` with its state, relative configuration path, saved revision, layer and feature IDs and both blob IDs. Other open previews carry only their identity. The runtime checks the current workspace bytes before exposing the pick and asks for reselection on mismatch. The agent must verify the preview owner, commit and current saved files before editing. A stale selection carries only `{ "state": "reselect" }`.
 
 The router and workspace agent validate the references as untrusted data. A reference grants no access. Browser-only turns, commands, setup flows and site buttons retain their own routing. The optional local Claude Code engine and standalone MCP tasks do not consume workspace references.
 
