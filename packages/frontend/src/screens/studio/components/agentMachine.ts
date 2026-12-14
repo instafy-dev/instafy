@@ -85,7 +85,7 @@ export function resolveAgentTurnMachine<Option extends TurnMachineOption>(
 /** What decides the AI of an agent with none of its own, from the controller's credential requirements. */
 export interface AgentDefaultAi {
   hasDefaultCredential: boolean;
-  managedAi?: { enabled: boolean } | null;
+  managedAi?: { enabled: boolean; available?: boolean } | null;
 }
 
 /**

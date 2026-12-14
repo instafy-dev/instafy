@@ -26,11 +26,11 @@ async function openFixture(page: Page, scenario = "thinking") {
   for (const [path, body] of Object.entries(RUN_STOP_FIXTURE_STUBS)) {
     await page.route(`**${path}*`, route => route.fulfill({ contentType: "application/javascript", body }));
   }
-  if (scenario === "review" || scenario === "self-review" || scenario === "feedback" || scenario === "ordinary") {
+  if (["review", "self-review", "feedback", "ordinary", "solo"].includes(scenario)) {
     const feedback = scenario === "feedback";
-    await page.goto(`${FIXTURE}?navigation=compact&review${feedback ? "&feedback" : ""}`);
+    await page.goto(`${FIXTURE}?navigation=compact&review${feedback ? "&feedback" : scenario === "solo" ? "&solo" : ""}`);
     await expect(page.getByTestId("chat-input")).toBeVisible();
-    if (scenario === "ordinary") return errors;
+    if (scenario === "ordinary" || scenario === "solo") return errors;
     const picker = page.getByLabel(feedback ? "Choose who follows up" : "Choose reviewer");
     await expect(picker).toHaveValue(feedback ? "alpha" : "engineering-reviewer");
     if (scenario === "self-review") await picker.selectOption("alpha");
@@ -118,6 +118,41 @@ test("wide review drafts keep their side controls", async ({ page }) => {
 
 test.describe("compact review composer", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test("adds a second reviewer without replacing the draft or sending it", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    const errors = await openFixture(page, "solo");
+    const input = page.getByTestId("chat-input");
+    const action = page.getByRole("button", { name: "Draft review" });
+    await expect(action).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Draft for @alpha" })).toBeVisible();
+    // The fixture returns an additional handle in place of opening account settings.
+    await page.getByRole("button", { name: "Add reviewer" }).tap();
+    await expect(input).toHaveText("");
+    await expect(page.getByLabel("Choose reviewer")).toHaveValue("reader1");
+    await action.tap();
+    const draft = REVIEW_PROMPT.replace("@engineering-reviewer", "@reader1");
+    await expect(input).toHaveText(draft);
+    const edited = draft + " Check the links.";
+    await input.fill(edited);
+    await agentTag(page).tap();
+    const dialog = agentOptions(page);
+    const readOnly = dialog.getByRole("checkbox", { name: "Read only" });
+    await expect(readOnly).not.toBeChecked();
+    await readOnly.check();
+    const picker = dialog.getByLabel("Change recipient");
+    await picker.selectOption({ label: "Add reviewer…" });
+    await expect(dialog).toHaveCount(0);
+    await expect(input).toHaveText(edited);
+    await agentTag(page).tap();
+    await expect(readOnly).toBeChecked();
+    await picker.selectOption("reader2");
+    await expect(input).toHaveText(edited.replace("@reader1", "@reader2"));
+    await expect(agentTag(page)).toHaveAccessibleName("Options for @reader2, Read only");
+    await expect(page.getByTestId("sent-messages")).toHaveText("[]");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    expect(errors).toEqual([]);
+  });
 
   test("the author can review its own change and be reselected after an edit", async ({ page }) => {
     const errors = await openFixture(page, "self-review");

@@ -72,7 +72,8 @@ export function agentRoutes(
       accountLabel: accountLabel(login && signIns ? viewerSignInLabel(login, signIns) : null, provider),
     };
   }
-  const fallback: Account = agentRunsOnInstafyAi({}, defaultAi)
+  const managed = agentRunsOnInstafyAi({}, defaultAi);
+  const fallback: Account = managed
     ? { provider: "Instafy AI", providerKey: null, engine: false }
     : connectionAccount(defaultConnection);
   return new Map(agents.map((agent) => {
@@ -103,6 +104,8 @@ export function agentRoutes(
       account = fallback;
       blocked ||= !account.provider;
     }
+    // A managed default still names its provider when the allowance runs out.
+    if (managed && account === fallback && defaultAi.managedAi?.available === false) blocked = true;
     // Older controllers have no attachment-specific hint. Never predict a
     // local-engine backup for an image they cannot send there.
     if (hasAttachments && account.engine && issue !== "unavailable") {

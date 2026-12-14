@@ -38,10 +38,12 @@ filename even in a chat with a map. Changes confined to one page under `sites/<n
 use its preview title when known, or “a page” otherwise. A change that spans pages or
 includes separate files shows a file count. Expand the row to review individual files.
 
-1. After an agent saves files, choose a reviewer by **@handle** above the empty composer.
-   For an earlier edit, open the reply menu and choose **Review saved change…**.
-   You can ask the original agent to review its own work or choose a second agent.
-   To add an agent, open **Your AI**. Agents can share a connection or use separate accounts.
+1. After a save, check the suggested **@handle** by the empty composer. Studio suggests
+   another available agent. Choose **Add reviewer** to create one with the same account
+   or a separate one. If you only have the author, **Draft for @handle** lets you ask
+   that agent to check its own work. For an earlier edit, open the reply menu and choose
+   **Review saved change…**. If only the author is available, choose **Draft for @handle**
+   and use the draft’s **@tag** to add a reviewer. The draft keeps the selected revision.
 2. **Draft review** puts an ordinary message in the composer. Edit it to say what
    you want, for example “Review this change and fix any bugs you find.” The agent
    has the usual chat permissions. Nothing runs until you send.

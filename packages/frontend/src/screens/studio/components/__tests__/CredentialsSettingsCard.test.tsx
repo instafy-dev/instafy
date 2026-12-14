@@ -8,7 +8,7 @@ import { StudioDraftsProvider } from "../../../../workspace/StudioDrafts";
 import { StudioDraftNavigationGuard } from "../../../../navigation/StudioDraftNavigationGuard";
 import { CredentialsSettingsCard } from "../CredentialsSettingsCard";
 import { AiPanel } from "../AiPanel";
-import { clearPendingAgentProfileTarget, setPendingAgentProfileTarget } from "../agentProfileDeepLink";
+import { clearPendingAgentProfileTarget, setPendingAgentProfileTarget, setPendingNewAgentProfile } from "../agentProfileDeepLink";
 import type { AgentProfileModal } from "../AgentProfileModal";
 
 const mocks = vi.hoisted(() => ({
@@ -503,6 +503,31 @@ describe("CredentialsSettingsCard", () => {
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="bots-create"]')!.click());
     expect(mocks.agentProfileProps?.displayName).toBe("");
     expect(mocks.createAgent).not.toHaveBeenCalled();
+  });
+
+  it("opens New agent from Add reviewer once, after loading the existing default, without changing it", async () => {
+    const builder = { ...inheritedAgent, handle: "builder", credentialId: oldCredential.id };
+    mocks.listAgents.mockResolvedValue({ success: true, agents: [builder] });
+    setPendingNewAgentProfile();
+    await act(async () => { root.render(<AiPanel />); await flush(); });
+    expect(container.querySelector('[data-testid="ai-category-agents"]')?.getAttribute("aria-current")).toBe("page");
+    expect(mocks.agentProfileProps).toMatchObject({
+      isOpen: true, saveLabel: "Create agent", credentialId: oldCredential.id,
+    });
+    expect(mocks.createAgent).not.toHaveBeenCalled();
+    await act(async () => mocks.agentProfileProps!.onClose());
+    expect(mocks.agentProfileProps?.isOpen).toBe(false);
+    expect(container.querySelector('[data-testid="bots-edit-agent-1"]')).not.toBeNull();
+    expect(mocks.updateAgent).not.toHaveBeenCalled();
+    expect(mocks.setDefaultCredential).not.toHaveBeenCalled();
+  });
+
+  it("switches from an already mounted Connections view to the new agent editor", async () => {
+    await act(async () => { root.render(<AiPanel />); await flush(); });
+    expect(container.querySelector('[data-testid="ai-category-connections"]')?.getAttribute("aria-current")).toBe("page");
+    await act(async () => setPendingNewAgentProfile());
+    expect(container.querySelector('[data-testid="ai-category-agents"]')?.getAttribute("aria-current")).toBe("page");
+    expect(mocks.agentProfileProps).toMatchObject({ isOpen: true, saveLabel: "Create agent" });
   });
 
   it("opens agent deep links on the Agents view and returns to that list after editing", async () => {

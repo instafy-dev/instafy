@@ -134,7 +134,7 @@ import {
   type LocationSharePrecision,
 } from "../../../location/requestCurrentLocation";
 import { type AgentDefaultAi, agentRunsOnInstafyAi, resolveAgentTurnMachine } from "./agentMachine";
-import { setPendingAgentProfileTarget } from "./agentProfileDeepLink";
+import { setPendingAgentProfileTarget, setPendingNewAgentProfile } from "./agentProfileDeepLink";
 import { ChatBubbleRow } from "./ChatBubbleRow";
 import { AssistantSpeakerIdentityLabel } from "./AssistantSpeakerIdentityPill";
 import { browserTurnArrival } from "./browserTurnArrival";
@@ -379,7 +379,7 @@ import {
   resolveHumanChatIdentity,
 } from "./chatHumanIdentity";
 import { ChatComposerSurface } from "./ChatComposerSurface";
-import { AgentRoutePreview, suggestedReviewer } from "./AgentRoutePreview";
+import { AgentRoutePreview, savedChangeAction } from "./AgentRoutePreview";
 import { useComposerAgentOptions } from "./useComposerAgentOptions";
 import { useViewerSignIns } from "../../../conversations/aiSignIns";
 import { agentRoutes } from "./agentRoute";
@@ -1744,6 +1744,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     requestUrlPush();
     openPanelTab("ai", { activate: true });
   }, [openPanelTab, requestUrlPush]);
+
+  const openNewAgent = useCallback(() => {
+    keepComposerTabOpen();
+    setPendingNewAgentProfile();
+    openAiManager();
+  }, [keepComposerTabOpen, openAiManager]);
 
   const openAgentProfileSettings = useCallback(
     (handle: string, agentId?: string) => {
@@ -4389,6 +4395,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const selectedHandoff = useMemo(() => selectedMessage && activeConversation?.threadKind !== "agent"
     ? selectedReplyHandoff(selectedMessage, recentMessages, availableAgentById, currentUserId) : null,
   [selectedMessage, recentMessages, availableAgentById, currentUserId, activeConversation?.threadKind]);
+  const selectedReview = selectedHandoff ? savedChangeAction(routes, selectedHandoff) : null;
   // Re-read the controller's owner-only hint after a failure or a reset. No
   // polling or per-keystroke requests, and no account data in a sent message.
   const latestFailureId = recentMessages.findLast((message) => getMessageType(message) === "error")?.id;
@@ -7329,7 +7336,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         onCopyConversation={() => void handleCopyConversation()}
         onCopyTokenUsage={() => void handleCopyTokenUsage()}
         selectedTextAvailable={Boolean(messageMenu?.selectedText)}
-        onReviewChange={supportsReview && selectedHandoff?.revision && !selectedHandoff.partial && !selectedHandoff.feedbackTo &&
+        reviewLabel={selectedReview?.label}
+        onReviewChange={supportsReview && selectedReview && selectedHandoff?.revision && !selectedHandoff.partial && !selectedHandoff.feedbackTo &&
           !normalizedJobThread && !browserComposerActive && !projectWriteDisabled && !onboardingInputLocked &&
           !workerQuestionReply.active && !editingQueuedItem && !queueEditPending && !restoredMessageStash &&
           !assistantTurnPending && !messageTargetActive && !activeConversation?.nextDraft ? () => {
@@ -7338,12 +7346,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               showStatus("Finish or stash your draft before starting a review.", "info", 3500);
               return;
             }
-            const reviewer = suggestedReviewer(routes, selectedHandoff);
-            if (!reviewer) return openAiManager();
-            const value = reviewRequest(reviewer.handle, selectedHandoff);
+            const value = reviewRequest(selectedReview.handle, selectedHandoff);
             setReviewDraft(activeConversationId, {
               mode: "request", sourceMessageId: selectedHandoff.id,
-              targetAgentId: availableAgents.find((agent) => agent.handle === reviewer.handle)?.id,
+              targetAgentId: availableAgents.find((agent) => agent.handle === selectedReview.handle)?.id,
             });
             latestInputValueRef.current = value;
             latestInputEditorStateRef.current = null;
@@ -7385,7 +7391,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             reviewDraft={activeConversation?.reviewDraft}
             reviewRefusal={reviewRefusal}
             supportsReview={supportsReview}
-            onAddAgent={openAiManager}
+            onAddAgent={openNewAgent}
             onReviewChange={(review) => {
               if (activeConversationId) setReviewDraft(activeConversationId, review);
             }}
