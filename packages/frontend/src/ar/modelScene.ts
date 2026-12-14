@@ -42,8 +42,11 @@ export async function loadScene(bytes: Uint8Array<ArrayBuffer>) {
   const model = new Group();
   model.add(scene);
   let radius: number;
+  let heightMm: number;
   try {
-    radius = modelBounds(model).getSize(new Vector3()).length() / 2;
+    const size = modelBounds(model).getSize(new Vector3());
+    radius = size.length() / 2;
+    heightMm = size.y * 1000;
     if (!Number.isFinite(radius) || radius <= 0) throw new Error("This model has no measurable geometry.");
   } catch (error) {
     disposeModel(model);
@@ -52,7 +55,8 @@ export async function loadScene(bytes: Uint8Array<ArrayBuffer>) {
   const notes = doc.nodes.flatMap(node => typeof node.extras?.note === "string" ? [node.extras.note] : []);
   const parts = collectParts(model, doc.nodes, parser.associations);
   const fromPhotos = doc.nodes.some(node => node.extras?.silhouetteViews === VIEW_COUNT);
-  return { model, radius, notes, parts, fromPhotos };
+  const fromObjectCapture = doc.nodes.some(node => node.extras?.objectCapture === true);
+  return { model, radius, notes, parts, fromPhotos, fromObjectCapture, heightMm };
 }
 
 export type ModelScene = Awaited<ReturnType<typeof loadScene>>;
@@ -188,11 +192,24 @@ export function mountView(canvas: HTMLCanvasElement, { model, radius, parts }: M
       controls.maxDistance = next * 50;
       reset();
     },
-    update(edit: Edit) {
-      // Keep user orbit and zoom while stepping back for a larger model.
-      const fit = Math.max(1, edit.percent / 100);
+    update(edit: Edit, calibrating = false) {
+      // When establishing a scan's units, keep the same framing even if
+      // the object turns out to be much smaller than the initial estimate.
+      const fit = calibrating ? edit.percent / 100 : Math.max(1, edit.percent / 100);
       if (fit !== framing) {
-        camera.position.sub(controls.target).multiplyScalar(fit / framing).add(controls.target);
+        const ratio = fit / framing;
+        if (calibrating) {
+          camera.position.multiplyScalar(ratio);
+          controls.target.multiplyScalar(ratio);
+          controls.minDistance = radius * fit * 0.1;
+          controls.maxDistance = radius * fit * 50;
+          camera.near = radius * fit / 100;
+          camera.far = radius * fit * 100;
+          camera.updateProjectionMatrix();
+          grid.scale.setScalar(fit);
+        } else {
+          camera.position.sub(controls.target).multiplyScalar(ratio).add(controls.target);
+        }
         framing = fit;
         controls.update();
       }

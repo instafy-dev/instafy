@@ -23,6 +23,33 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("keeps a native object in frame when the measured height is a fifth of the estimate", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const scene = await loadScene(triangle({ nodes: [{ mesh: 0, extras: { objectCapture: true } }] }));
+  const canvas = document.createElement("canvas");
+  Object.defineProperties(canvas, { clientWidth: { value: 390 }, clientHeight: { value: 320 } });
+  const view = mountView(canvas, scene);
+  try {
+    expect(scene.fromObjectCapture).toBe(true);
+    expect(scene.heightMm).toBeCloseTo(1000);
+    view.update(initialEdit, true);
+    const [stage, camera] = draw.mock.lastCall!;
+    const grid = stage.children.find(child => child instanceof GridHelper)!;
+    const distance = camera.position.length();
+    const near = camera.near;
+    expect(view.update({ ...initialEdit, percent: 20 }, true)).toBe("400 × 200 × 0");
+    expect(camera.position.length()).toBeCloseTo(distance / 5);
+    expect(camera.near).toBeCloseTo(near / 5);
+    expect(grid.scale.x).toBeCloseTo(0.2);
+    view.update(initialEdit, true);
+    expect(camera.position.length()).toBeCloseTo(distance);
+    expect(grid.scale.x).toBe(1);
+  } finally {
+    view.dispose();
+    disposeModel(scene.model);
+  }
+});
+
 it("gives a taller and shorter version the same camera distance and grid spacing after reset", async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   async function pane(height: number) {

@@ -5,16 +5,18 @@ export interface ARCapabilities {
   preview: boolean;
   measure: boolean;
   scanObject: boolean;
+  /** Older iOS shells return USDZ only. */
+  editableObject?: boolean;
   scanRoom: boolean;
 }
 
 type Cancelled = { cancelled: true };
-type ScanResult = Cancelled | { format: "usdz"; dataBase64: string };
+type ScanResult = Cancelled | { format: "usdz" | "glb"; dataBase64: string };
 interface NativeAR {
   getStatus(): Promise<ARCapabilities>;
   preview(model: { format: ModelFile["format"]; dataBase64: string }): Promise<{ cancelled?: boolean }>;
   measure(): Promise<Cancelled | { metres: number }>;
-  scanObject(): Promise<ScanResult>;
+  scanObject(options?: { format: "glb" }): Promise<ScanResult>;
   scanRoom(): Promise<ScanResult>;
 }
 
@@ -40,13 +42,23 @@ export async function previewModel(file: ModelFile) {
   await native.preview({ format: file.format, dataBase64: btoa(parts.join("")) });
 }
 
-export async function scan(method: "scanObject" | "scanRoom"): Promise<ModelFile | null> {
-  const result = await native[method]();
+export async function scan(method: "scanObject" | "scanRoom" | "editableObject"): Promise<ModelFile | null> {
+  const result = method === "editableObject" ? await native.scanObject({ format: "glb" }) : await native[method]();
   if ("cancelled" in result && result.cancelled) return null;
-  if (!("dataBase64" in result) || result.format !== "usdz" || result.dataBase64.length > MAX_MODEL_BYTES * 4 / 3) {
+  if (!("dataBase64" in result) || typeof result.dataBase64 !== "string" ||
+      !(result.format === "usdz" || (method === "editableObject" && result.format === "glb")) ||
+      !result.dataBase64.length || result.dataBase64.length > MAX_MODEL_BYTES * 4 / 3) {
     throw new Error("Invalid or oversized scan.");
   }
   return { format: result.format, bytes: Uint8Array.from(atob(result.dataBase64), c => c.charCodeAt(0)) };
+}
+
+export function objectScanError(error: unknown) {
+  const code = error && typeof error === "object" && "code" in error ? error.code : null;
+  if (code === "CAMERA_DENIED") return "Allow camera access for Instafy in Settings or choose existing photos.";
+  if (code === "MODEL_TOO_LARGE") return "The model exceeds 12 MiB. Try a smaller object or use eight photos.";
+  if (code === "INCOMPLETE_OBJECT") return "The scan was incomplete. Keep the object still and capture every side in good light.";
+  return "Couldn’t open the scan. Retry with good lighting or use eight photos.";
 }
 
 export async function measure() {

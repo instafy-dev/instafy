@@ -31,7 +31,7 @@ Ask for a table 80 cm wide, 45 cm high and 50 cm deep. The skill creates a metri
 
 ## Scan from photos
 
-Open **+ → Scan from photos** in a writable, versioned chat, or **Files → File actions → 3D & AR → Scan from photos**. This option uses a regular camera or existing photos. **Scan object** is a separate iOS Object Capture workflow that produces a USDZ.
+Open **+ → Scan from photos** in a writable, versioned chat, or **Files → File actions → 3D & AR → Scan from photos**. Use an ordinary camera or existing photos as described below. Supported iPhones and iPads also offer [Scan with depth](#scan-with-depth).
 
 1. Pick a rigid, opaque object. Put it against a plain contrasting background with soft lighting. Mark its centre and eight turn positions. Keep the camera fixed, level with the middle of the object and far enough away to limit perspective distortion. Keep the same zoom and leave a margin around the object.
 2. Select **Take photo** or **Choose photos**. Your device controls capture and permissions. Start at the front. Rotate the object clockwise by 45° as seen from above for each new picture. Keep the centre fixed. If selecting several photos, choose them in turn order.
@@ -42,6 +42,20 @@ Open **+ → Scan from photos** in a writable, versioned chat, or **Files → Fi
 Use static JPEG, PNG or WebP up to 16 MiB, 25 megapixels and 8192 pixels per side. Export HEIC to JPEG first. The browser decodes the chosen files locally and keeps outlines and file fingerprints in memory during the scan. Instafy sends only the model on save. The phone's camera and photo library can keep their own copies. Closing a scan or leaving the chat can lose unsaved work. Scans in progress do not sync across devices.
 
 The GLB contains one uniformly coloured mesh in metres. The outer shape is an estimate from silhouettes. Thin parts, shadows, hidden recesses, reflective surfaces, camera tilt and off-centre rotation can change the result. Inspect and measure it before relying on its fit. There is no texture recovery or automatic separation into parts.
+
+## Scan with depth
+
+On iOS 17 or later, the native app checks for both guided Object Capture and local reconstruction. On [compatible devices](https://developer.apple.com/documentation/realitykit/creating-3d-objects-from-photographs/), open **Scan from photos → Scan with depth**. Checking availability never opens the camera.
+
+1. Allow camera access, centre a stationary object in even light, tap **Detect object**, fit the box and choose **Start scan**. Walk around the object. Apple's [guided capture](https://developer.apple.com/videos/play/wwdc2023/10191/) collects images and depth data. Keep the object still throughout.
+2. Follow the dial and feedback for lighting, framing and movement. **Finish scan** requires a completed pass. **Another pass** lets you cover the top or lower sides from a different height. Running out of photos before a full pass requires a retake. A completed pass stays valid if the next one runs out of photos.
+3. Keep the app open during reconstruction. Cancelling or backgrounding ends the capture. Incomplete stitching, too few usable images or a missing output are reported as failures. The editable result is one mesh with a uniform colour. Photos and intermediate files stay in the native operation's temporary directory.
+4. Open **Check scale** before saving. Measure the actual object's height from base to top, enter millimetres and choose **Apply scale**. This adjusts all axes together. Compare a second measurement with the displayed dimensions. Scale is adjustable from 10% to 300% of the estimate. **Reset view** clears scale and rotation. An estimated size can be inaccurate even if the shape looks right.
+5. Inspect the result, try **View in AR** and choose **Save copy** when ready. In chat, **Use saved copy in chat** focuses that GLB. The saved model reopens at 100% of its new size.
+
+For the original textured model, use **Files → 3D & AR → Scan as USDZ**. Older shells call this **Scan object**. Room scans also use USDZ. If editable conversion fails, a valid original within the file limit can still be previewed, downloaded or explicitly saved as USDZ. It can contain photographic textures. It cannot be edited in Studio. An imported USDZ is never passed through the capture converter.
+
+The converter accepts only the native session's local model, up to 96 MiB. It flattens transforms into metres, centres the model on the floor, removes textures, and computes normals. It accepts up to 256 mesh parts, 500,000 input vertices and 500,000 triangles, subject to the 12 MiB output limit. A refreshed native shell is required for this feature.
 
 ## Edit a part in chat
 
@@ -100,7 +114,7 @@ up. If a new model fails to load, the last good view stays open. Choose
 | AR placement | Unavailable | Quick Look, with local GLB to USDZ conversion | ARCore and SceneView, GLB |
 | Two-point measurement | Unavailable | ARKit | ARCore |
 | Scan from photos (GLB) | Local photos and WebGL 2 | Photo picker and WebGL 2 | Photo picker and WebGL 2 |
-| Native object scan (USDZ) | Unavailable | iOS 17+ with Object Capture and on-device reconstruction | Unavailable |
+| Guided Object Capture (GLB or USDZ) | Unavailable | iOS 17+ with Object Capture and on-device reconstruction | Unavailable |
 | Room scan | Unavailable | iOS 16+ with RoomPlan support | Unavailable |
 | USDZ | Save or download | Quick Look and scan output | Save or download |
 
@@ -126,4 +140,4 @@ The browser test reopens a saved byte stream without a live account. For native 
 - Scan a measured object in eight turns. Use only its height for scale, then compare the width, depth and a visible opening with independent measurements. Verify a wrong width triggers a warning. Repeat with the phone's camera and photo picker, check that only a GLB is saved, and reopen it in chat.
 - Place the sample beside a real object of known dimensions. Check scale, moves, rotation and tracking after walking around it. Record device, lighting and observed error.
 - Measure a known distance twice and reopen the saved JSON. Use a physical reference for fit decisions.
-- On compatible iOS hardware, scan an object and a room. Verify both models reopen in Quick Look after saving. Check that the selected space contains the USDZ only, without the input photos.
+- On compatible iOS hardware, check the dial, feedback when the object leaves the frame, completing a second pass and cancellation during reconstruction. Measure the GLB with and without a height correction and check Quick Look scale against the object. Reopen the saved mesh in chat. Also try the original object and room USDZ paths. Verify that only the chosen file is saved and there are no separate photos or depth maps in the space.
