@@ -810,7 +810,10 @@ impl OriginHttpServer {
             let mut ticker = time::interval(interval);
             ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
-            if let Err(error) = beat_with_recovery(
+            // The interval's first tick is immediate. The startup beat covers
+            // that tick unless it failed or the metadata changed in flight.
+            ticker.tick().await;
+            match beat_with_recovery(
                 &client,
                 &presence_url_clone,
                 &config,
@@ -819,7 +822,15 @@ impl OriginHttpServer {
             )
             .await
             {
-                warn!(?error, "presence heartbeat failed");
+                Ok(sent) => {
+                    if *metadata.read().await != sent {
+                        ticker.reset_immediately();
+                    }
+                }
+                Err(error) => {
+                    warn!(?error, "presence heartbeat failed");
+                    ticker.reset_immediately();
+                }
             }
 
             loop {
@@ -850,13 +861,14 @@ impl OriginHttpServer {
 }
 
 /// How the controller answered a single presence beat.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 enum BeatOutcome {
-    Accepted,
+    Accepted(JsonValue),
     Rejected(reqwest::StatusCode),
 }
 
-/// One beat, plus the two recoveries a long-lived presence loop needs:
+/// Returns the metadata in the accepted request, including after a retry.
+/// A long-lived presence loop needs two recoveries:
 ///
 /// * 404 — a startup race between `origin/register` and the first beat; retried
 ///   once after a short pause, as before;
@@ -870,7 +882,7 @@ async fn beat_with_recovery(
     config: &ServerConfig,
     status: &str,
     metadata: Arc<RwLock<JsonValue>>,
-) -> Result<()> {
+) -> Result<JsonValue> {
     beat_with_recovery_within(
         client,
         url,
@@ -889,9 +901,9 @@ async fn beat_with_recovery_within(
     status: &str,
     metadata: Arc<RwLock<JsonValue>>,
     refresh_timeout: Duration,
-) -> Result<()> {
+) -> Result<JsonValue> {
     match send_presence_beat(client, url, config, status, metadata.clone()).await? {
-        BeatOutcome::Accepted => Ok(()),
+        BeatOutcome::Accepted(sent) => Ok(sent),
         BeatOutcome::Rejected(rejected)
             if rejected == reqwest::StatusCode::UNAUTHORIZED
                 || rejected == reqwest::StatusCode::FORBIDDEN =>
@@ -906,9 +918,9 @@ async fn beat_with_recovery_within(
                 );
             }
             match send_presence_beat(client, url, config, status, metadata).await? {
-                BeatOutcome::Accepted => {
+                BeatOutcome::Accepted(sent) => {
                     info!("presence heartbeat recovered with a renewed controller token");
-                    Ok(())
+                    Ok(sent)
                 }
                 BeatOutcome::Rejected(retried) => anyhow::bail!(
                     "presence beat still rejected after a controller token renewal: status={retried}"
@@ -919,7 +931,7 @@ async fn beat_with_recovery_within(
             // Smooth the startup race (register -> beat ordering).
             time::sleep(Duration::from_millis(250)).await;
             match send_presence_beat(client, url, config, status, metadata).await? {
-                BeatOutcome::Accepted => Ok(()),
+                BeatOutcome::Accepted(sent) => Ok(sent),
                 BeatOutcome::Rejected(retried) => {
                     anyhow::bail!("presence beat returned error status {retried}")
                 }
@@ -965,7 +977,7 @@ async fn send_presence_beat(
 
     let status_code = response.status();
     if status_code.is_success() {
-        Ok(BeatOutcome::Accepted)
+        Ok(BeatOutcome::Accepted(current_metadata))
     } else {
         Ok(BeatOutcome::Rejected(status_code))
     }
@@ -1345,6 +1357,73 @@ mod presence_tests {
         });
         let base = format!("http://{addr}/").parse().expect("base url");
         (base, statuses)
+    }
+
+    // The explicit startup request covers the interval's first tick,
+    // unless the send failed or its data changed in flight.
+    #[tokio::test]
+    async fn presence_repeats_immediately_only_for_failure_or_changed_metadata() {
+        for case in ["unchanged", "changed", "failed"] {
+            let workspace = tempfile::tempdir().unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut config = presence_config(None);
+            config.workspace_root = workspace.path().to_path_buf();
+            config.controller_base_url = format!("http://{}/", listener.local_addr().unwrap())
+                .parse()
+                .unwrap();
+            if case == "unchanged" {
+                config.presence_interval = Duration::from_millis(300);
+            }
+            let interval = config.presence_interval;
+            let path = format!("/projects/{}/origin/presence/beat", config.project_id);
+            let mut server = OriginHttpServer::new(config).unwrap();
+            server
+                .set_presence_metadata(serde_json::json!({"state": "starting"}))
+                .await;
+            let metadata = server.presence_metadata_handle();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let router = Router::new().route(
+                &path,
+                post(move |body: String| {
+                    let metadata = metadata.clone();
+                    let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
+                    let tx = tx.clone();
+                    async move {
+                        let body: JsonValue = serde_json::from_str(&body).unwrap();
+                        tx.send((time::Instant::now(), body)).unwrap();
+                        if first && case == "changed" {
+                            *metadata.write().await = serde_json::json!({"state": "ready"});
+                        }
+                        if first && case == "failed" {
+                            AxumStatus::SERVICE_UNAVAILABLE
+                        } else {
+                            AxumStatus::OK
+                        }
+                    }
+                }),
+            );
+            let controller = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+            let started = time::Instant::now();
+            server.start().await.unwrap();
+            let (first, second) = time::timeout(Duration::from_secs(5), async {
+                (rx.recv().await.unwrap(), rx.recv().await.unwrap())
+            })
+            .await
+            .unwrap();
+            assert_eq!(first.1["status"], "online");
+            assert_eq!(first.1["metadata"]["state"], "starting");
+            assert_eq!(second.1["status"], "online");
+            if case == "unchanged" {
+                assert!(second.0 >= started + interval, "duplicate startup beat");
+            } else if case == "changed" {
+                assert_eq!(second.1["metadata"]["state"], "ready");
+            }
+            server.stop().await.unwrap();
+            controller.abort();
+        }
     }
 
     /// The runtime agent registers its origin after `start`. A beat before

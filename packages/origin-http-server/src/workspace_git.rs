@@ -552,11 +552,14 @@ impl<'a> WorkspaceGit<'a> {
 
     /// `(name, id)` for every ref under `prefix`.
     pub(crate) fn refs_under(&self, prefix: &str) -> Result<Vec<(String, String)>> {
-        let raw = self.stdout(&[
-            "for-each-ref",
-            "--format=%(refname)%00%(objectname)",
-            prefix,
-        ])?;
+        self.refs_under_any(&[prefix])
+    }
+
+    /// List several ref namespaces with the same Git command.
+    pub(crate) fn refs_under_any(&self, prefixes: &[&str]) -> Result<Vec<(String, String)>> {
+        let mut args = vec!["for-each-ref", "--format=%(refname)%00%(objectname)"];
+        args.extend_from_slice(prefixes);
+        let raw = self.stdout(&args)?;
         Ok(raw
             .lines()
             .filter_map(|line| {

@@ -182,6 +182,21 @@ Browsers should not speak git for normal editing. The “phone UI” flow is:
 - On the Workspace Gateway each `POST /apply` is one commit on canonical `main`; there is no
   separate sync step (see [Hosted workspace gateway](#hosted-workspace-gateway)).
 - On a workspace runtime or Desktop origin, `POST /apply` writes files into the checkout, and persisting them to the canonical remote is an explicit sync step via `POST /git/sync` so agents can choose commit boundaries/messages and handle conflicts intentionally.
+- A fresh checkout starts its local branch at the configured remote tip when available.
+  The origin fetches remote refs explicitly and skips writing upstream settings that
+  the protected Git configuration would immediately discard.
+- When reusing a checkout, the origin checks the local remote URL after reducing the Git
+  configuration to trusted settings. It skips rewriting a single exact match and repairs a
+  missing or stale URL before fetching. The fetch still runs on every refresh. If the selected
+  branch already matches the fetched tip, it skips the merge and its safety scans. This
+  preserves local edits and the previous fast-forward's recovery point in `ORIG_HEAD`.
+  When a branch advances, the origin keeps the tracked and ignored file checks and
+  asks Git to omit the unused per-file change summary during the fast-forward.
+- Before a turn, an existing checkout fetches branch tips and recovery refs together
+  under the workspace locks. The fetch still follows tags and updates `FETCH_HEAD`,
+  which can now include recovery refs. Each turn gets a fresh view. A new checkout
+  still initializes first, then refreshes recovery refs. If the combined fetch fails,
+  the origin tries the ordinary checkout fetch and retries recovery when that succeeds.
 - Every git command an origin runs against the remote (fetch, push, ls-remote) is bounded. On a workspace runtime or Desktop origin it runs while the space's apply lock is held. Each command carries curl's low-speed check: a transfer that stays under 1000 bytes/s for 300 seconds fails with `Operation too slow`. This covers a remote that accepts the connection and never answers, one that sends headers and then goes quiet, and one that stops mid-transfer. One 300 second window applies to every command because the longest quiet phase of a healthy exchange is a push waiting for the remote, which replies only after its update hook has checked every changed path; that takes longer for large commits. The speed check does not run while curl is still connecting; an unanswered connect ends at curl's default 300 second connect timeout, sooner where the OS stops retrying. A remote that stops responding fails the current command after one window (about five minutes) instead of holding the lock indefinitely, and the sync returns that error. The bound is on silence, not on total duration: a remote that keeps sending faster than 1000 bytes/s, or that goes quiet for less than 300 seconds at a time, is not cut off. A failed background refresh releases the lock and keeps the existing checkout until the next sync. The Workspace Gateway's git commands carry the same speed check; it also stops a fetch of `main` after five minutes, and a read waits on one for at most ten seconds. A read of a recovery ref, a restore's fetch and removal of one, a dismissal and the `GET /git/recovery` list instead run their git commands for those refs against canonical inside the request, for at most 60 seconds.
 
 Native environments can choose:
@@ -381,7 +396,9 @@ only costs a fetch.
   exceed `ORIGIN_CACHE_MAX_BYTES` (default 20 GiB), the least recently used mirror that nobody
   has used for an hour. The cap is soft: mirrors in use are never removed for it. When the cache's
   disk has less than 2 GiB free, the sweep removes mirrors nobody holds, however recently used,
-  until it has that much again. The sweep also packs a mirror past git's own `gc --auto` limits
+  to cover the estimated shortfall. If a request still holds a mirror at eviction time, the sweep
+  skips it and tries the next only if the disk still reports low space. This low-space step tries
+  each candidate at most once. The sweep also packs a mirror past git's own `gc --auto` limits
   (about 6,700 loose objects or 50 packs); git never runs maintenance in a mirror on its own.
 
 The 503 answers (`fetch_pending`, `mirror_reset`, `disk_full`, and `writes_busy` below) carry
