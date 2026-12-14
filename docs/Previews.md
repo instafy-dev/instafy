@@ -210,6 +210,25 @@ before showing [Map history](Git-Service.md#history-in-studio). A frame title,
 URL or message cannot nominate a folder. The workspace path stays out of
 the frame and the chat's preview reference.
 
+In a hosted workspace, Studio can also keep an open map current for an
+editor. It checks the saved configuration and the blobs of the local JSON
+layers it names at the same revision. A push can cover several commits.
+When those inputs change, Studio asks the machine serving this preview
+to follow the saved workspace under its checkout lock. This uses the
+saved form of `/git/revert` with an empty path list. It creates no commit.
+The map renderer handles the site reload and restores its own camera and
+layer preferences. An open history comparison keeps its two selections.
+
+Chat Undo and an open map can both observe the same new version. In one
+Studio tab they share an in-flight checkout request and reuse a confirmed
+result for five seconds. The project, serving machine, folder origin and
+revision must all match. A failed or blocked request can retry immediately.
+
+If a local edit blocks the update, save it and use **Retry map update**.
+Studio also offers retry when it cannot verify a saved layer. A successful
+checkout update confirms the revision on the machine. The renderer can
+still report a separate loading error.
+
 ## Which chat made a page
 
 A page made for a person (a comparison, a map, a page to share) belongs to the chat that made it: another chat's turn

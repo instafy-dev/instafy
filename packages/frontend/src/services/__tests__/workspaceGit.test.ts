@@ -455,7 +455,35 @@ describe("default-routed sync and path revert use the shared write lease", () =>
     });
     expect(lastRequest().url).toBe("https://controller.test/origin/rt/git/revert");
     expect(JSON.parse(String(lastRequest().init.body))).toEqual({ paths: ["sites/a/app.js"], saved: "c".repeat(40) });
-    expect(result).toMatchObject({ ok: true, reverted: ["sites/a/app.js"] });
+    expect(result).toMatchObject({ ok: true, moved: true, reverted: ["sites/a/app.js"] });
+  });
+
+  it.each([true, false])("follows a saved revision on the serving machine without reverting any paths (moved %s)", async (moved) => {
+    const saved = "c".repeat(40);
+    mocks.token.mockResolvedValue(token({ originId: "runtime-origin", endpoint: "https://controller.test/origin/rt" }));
+    fetchMock().mockResolvedValue(json(200, { ok: true, moved, reverted: [], removed: [] }));
+    const result = await revertWorkspaceGitPathsFromController({
+      projectId: "p", runtimeId: "rt", originId: "runtime-origin", routing: "default", paths: [], saved,
+    });
+    expect(mocks.acquire).toHaveBeenCalledWith(expect.objectContaining({ projectId: "p", runtimeId: "rt" }));
+    const mint = mocks.token.mock.calls[0][0];
+    expect(mint).toMatchObject({ projectId: "p", originId: "runtime-origin", leaseId: "lease-1" });
+    expect(mint).not.toHaveProperty("preferHosted");
+    const { url, init } = lastRequest();
+    expect(url).toBe("https://controller.test/origin/rt/git/revert");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ paths: [], saved });
+    expect(result).toMatchObject({ ok: true, moved, originId: "runtime-origin", reverted: [], removed: [] });
+    expect(mocks.release).toHaveBeenCalledOnce();
+  });
+
+  it.each([undefined, null, "true", 1])("omits an unconfirmed follow result (moved %s)", async (moved) => {
+    fetchMock().mockResolvedValue(json(200, { ok: true, moved, reverted: [], removed: [] }));
+    const result = await revertWorkspaceGitPathsFromController({
+      projectId: "p", routing: "default", paths: [], saved: "c".repeat(40),
+    });
+    expect(result).toMatchObject({ ok: true, reverted: [], removed: [] });
+    expect(result).not.toHaveProperty("moved");
   });
 
   it("maps an aborted first mint to timeout", async () => {

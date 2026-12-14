@@ -256,7 +256,7 @@ describe("Undo of a saved change", () => {
     const follow = revertWorkspaceGitPaths.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(follow).toMatchObject({
       projectId: "p1",
-      paths: [APP],
+      paths: [],
       originId: "runtime-origin",
       runtimeId: "runtime-1",
       routing: "default",
@@ -298,7 +298,7 @@ describe("Undo of a saved change", () => {
     expect(revertWorkspaceGitPaths).toHaveBeenCalledTimes(1);
     expect(revertWorkspaceGitPaths.mock.calls[0]?.[0]).toMatchObject({
       projectId: "p1",
-      paths: [STOPS, STAMP],
+      paths: [],
       originId: TURN_ORIGIN,
       runtimeId: "runtime-1",
       routing: "default",
@@ -329,7 +329,7 @@ describe("Undo of a saved change", () => {
 
     expect(revertWorkspaceGitPaths).toHaveBeenCalledTimes(1);
     expect(revertWorkspaceGitPaths.mock.calls[0]?.[0]).toMatchObject({
-      paths: [STOPS, STAMP],
+      paths: [],
       originId: OTHER_ORIGIN,
       runtimeId: "runtime-2",
       saved: UNDONE,
@@ -346,7 +346,7 @@ describe("Undo of a saved change", () => {
 
     expect(revertWorkspaceGitPaths).toHaveBeenCalledTimes(1);
     expect(revertWorkspaceGitPaths.mock.calls[0]?.[0]).toMatchObject({
-      paths: [APP],
+      paths: [],
       originId: "runtime-origin",
       runtimeId: "runtime-1",
       saved: UNDONE,

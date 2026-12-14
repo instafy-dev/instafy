@@ -38,10 +38,10 @@ vi.mock("../../../../services/runtimeController/previews", async (importOriginal
 });
 vi.mock("../../../../utils/openExternalUrl", () => ({ reserveExternalWindow: mocks.reserveExternalWindow }));
 vi.mock("../SiteMapHistory", () => ({
-  SiteMapHistory: ({ projectId, pageFolder, onUseVersion }: {
-    projectId: string; pageFolder: string; onUseVersion?: UseFileVersion;
+  SiteMapHistory: ({ projectId, pageFolder, runtimeId, onUseVersion }: {
+    projectId: string; pageFolder: string; runtimeId?: string; onUseVersion?: UseFileVersion;
   }) => (
-    <button data-testid="map-history" data-project={projectId} data-page={pageFolder}
+    <button data-testid="map-history" data-project={projectId} data-page={pageFolder} data-machine={runtimeId}
       onClick={() => onUseVersion?.(pageFolder + "/map.config.json", { revision: "a".repeat(40), blobOid: "b".repeat(40) })}>
       History
     </button>
@@ -133,6 +133,10 @@ describe("SitePreviewPane", () => {
     await advance(SITE_PREVIEW_HEALTH_POLL_MS);
     expect(history()?.dataset.project).toBe("project-1");
     expect(history()?.dataset.page).toBe("sites/harbor");
+    expect(history()?.dataset.machine).toBe("runtime-1");
+    mocks.getSitePreview.mockResolvedValue(record({ pageFolder: "sites/harbor", runtimeId: "replacement" }));
+    await advance(SITE_PREVIEW_HEALTH_POLL_MS);
+    expect(history()?.dataset.machine).toBe("replacement");
     expect(history()?.nextElementSibling?.getAttribute("aria-label")).toBe("Open in new tab");
     expect(frame()?.getAttribute("src")).toBe(withHostQuery(FIRST));
     await render(false);

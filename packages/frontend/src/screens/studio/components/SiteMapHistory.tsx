@@ -7,15 +7,22 @@ import { useWorkspaceAvailability } from "../../../workspace/WorkspaceAvailabili
 import { MapHistory } from "./MapHistory";
 import type { UseFileVersion } from "./FileHistory";
 import { isMapConfigPath } from "./mapVersionHistory";
+import { runtimeEntryIsReady } from "../../../runtime/utils/runtimeEntry";
+import { runtimeFolderOriginId } from "./unsavedChangeRevert";
+import { LiveMapUpdate, type MapMachine } from "./LiveMapUpdate";
+import { OBJECT_ID } from "./fileVersionHistory";
 
 /** A controller-provided page folder could be any site. Check only its exact map configuration. */
-export function SiteMapHistory({ projectId, pageFolder, onUseVersion }: {
+export function SiteMapHistory({ projectId, pageFolder, runtimeId, checkpoint, onUpdateMessage, onUseVersion }: {
   projectId: string;
   pageFolder: string;
+  runtimeId: string | null;
+  checkpoint: MapMachine["checkpoint"];
+  onUpdateMessage: (message: string | null) => void;
   onUseVersion?: UseFileVersion;
 }) {
   const { activeProjectId, projectAccessDeleted, projectAccessUnavailable, projectCapabilitiesResolved, canWriteProject } = useProject();
-  const { desktopOrigin } = useRuntime();
+  const { desktopOrigin, runtimeStatuses } = useRuntime();
   const { issue, recoveryVersion } = useWorkspaceAvailability();
   const { projectId: owner, originId, historyReady, mode } = useActiveWorkspaceVersioning();
   const path = `${pageFolder}/map.config.json`;
@@ -23,28 +30,48 @@ export function SiteMapHistory({ projectId, pageFolder, onUseVersion }: {
       projectAccessDeleted || projectAccessUnavailable || issue?.kind === "access" || !historyReady || !originId ||
       !desktopOrigin?.endpoint || desktopOrigin.presence?.status === "offline") return null;
 
+  const readOnly = !canWriteProject || issue !== null;
+  const machine = runtimeStatuses?.find(entry => entry.runtimeId === runtimeId);
+  const folderOrigin = !readOnly && mode === "stateless" && runtimeEntryIsReady(machine)
+    ? runtimeFolderOriginId(runtimeStatuses, runtimeId) : null;
   return <ListedMapHistory key={JSON.stringify([projectId, originId, path, mode, recoveryVersion])} projectId={projectId}
-    originId={originId} path={path} readOnly={!canWriteProject || issue !== null} onUseVersion={onUseVersion} />;
+    originId={originId} path={path} readOnly={readOnly} onUseVersion={onUseVersion}
+    machine={runtimeId && folderOrigin && folderOrigin !== originId
+      ? { runtimeId, folderOrigin, checkpoint, onMessage: onUpdateMessage } : null} />;
 }
 
-function ListedMapHistory({ projectId, originId, path, readOnly, onUseVersion }: {
+function ListedMapHistory({ projectId, originId, path, readOnly, onUseVersion, machine }: {
   projectId: string;
   originId: string;
   path: string;
   readOnly: boolean;
+  machine: MapMachine | null;
   onUseVersion?: UseFileVersion;
 }) {
-  const [found, setFound] = useState(false);
+  const machineKey = machine ? JSON.stringify([machine.runtimeId, machine.folderOrigin]) : null;
+  const [found, setFound] = useState<{ rev: string | null; machineKey: string | null } | null>(null);
   useEffect(() => {
+    if (found?.machineKey === machineKey) return;
+    if (!machineKey && found) {
+      setFound({ ...found, machineKey: null });
+      return;
+    }
     let current = true;
     void controllerClient.workspace.files.listAt({ projectId, originId, path, routing: "default" }).then(listing => {
       if (!current || !listing?.ok || listing.originId !== originId || listing.entries.length !== 1) return;
       const entry = listing.entries[0];
-      if (entry.kind === "file" && entry.path === path) setFound(true);
+      if (entry.kind === "file" && entry.path === path) {
+        setFound({ machineKey, rev: listing.rev && OBJECT_ID.test(listing.rev) ? listing.rev : null });
+      }
     }).catch(() => undefined);
     return () => { current = false; };
-  }, [originId, path, projectId]);
+  }, [originId, path, projectId, machineKey, found]);
 
-  return found ? <MapHistory projectId={projectId} originId={originId} path={path} compact readOnly={readOnly}
-    saving={false} onUseVersion={onUseVersion} /> : null;
+  return <>
+    {found && <MapHistory projectId={projectId} originId={originId} path={path} compact readOnly={readOnly}
+      saving={false} onUseVersion={onUseVersion} />}
+    {machine && <LiveMapUpdate key={machineKey}
+      {...machine} projectId={projectId} originId={originId} path={path}
+      listedRev={found?.machineKey === machineKey ? found.rev : null} />}
+  </>;
 }

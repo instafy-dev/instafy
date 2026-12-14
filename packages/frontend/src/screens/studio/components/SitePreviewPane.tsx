@@ -21,6 +21,7 @@ import type { ArtifactVersion } from "../../../workspace/conversationSurfaces";
 import { reserveExternalWindow } from "../../../utils/openExternalUrl";
 import { BrowserChromeShell, BrowserStatusPill } from "./BrowserChromeShell";
 import { SiteMapHistory } from "./SiteMapHistory";
+import type { MapCheckpoint } from "./LiveMapUpdate";
 import { previewDisplayTitle, withHostQuery } from "./previewHost/hostMessages";
 import { useSiteHost, type SiteMessageEvent, type SiteRecord } from "./previewHost/useSiteHost";
 import { setLocationStopped } from "./previewHost/locationSites";
@@ -152,7 +153,10 @@ export function SitePreviewPane({ projectId, previewId, title, visible, spaceNam
   const [record, setRecord] = useState<SiteRecord | null>(null);
   // Keep the controller's workspace identity separate from the page's host
   // record. Neither the frame nor the title can nominate a folder for History.
-  const [page, setPage] = useState<{ projectId: string; previewId: string; folder: string } | null>(null);
+  const [page, setPage] = useState<{ projectId: string; previewId: string; folder: string; runtimeId: string | null } | null>(null);
+  const [mapUpdateMessage, setMapUpdateMessage] = useState<string | null>(null);
+  const mapCheckpoint = useRef<MapCheckpoint | null>(null);
+  useLayoutEffect(() => { mapCheckpoint.current = null; }, [projectId, previewId, session]);
   const pageFolder = page?.projectId === projectId && page.previewId === previewId ? page.folder : null;
   const healthRequest = useRef(0);
   const [frameKey, setFrameKey] = useState(0);
@@ -284,9 +288,9 @@ export function SitePreviewPane({ projectId, previewId, title, visible, spaceNam
         setPage(null);
         return;
       }
-      const folder = preview.pageFolder;
+      const { pageFolder: folder, runtimeId } = preview;
       setPage(current => !folder ? null : current?.projectId === projectId && current.previewId === previewId &&
-        current.folder === folder ? current : { projectId, previewId, folder });
+        current.folder === folder && current.runtimeId === runtimeId ? current : { projectId, previewId, folder, runtimeId });
       // The cards of this preview read it too, instead of asking themselves.
       shareSitePreviewRecord(previewId, preview);
       setRecord(current => current && current.title === preview.title && current.port === preview.port && current.path === preview.path
@@ -541,7 +545,8 @@ export function SitePreviewPane({ projectId, previewId, title, visible, spaceNam
         actions={<>
           {frameOnScreen && pageFolder ? (
             <SiteMapHistory key={JSON.stringify([projectId, previewId, pageFolder, frameKey])}
-              projectId={projectId} pageFolder={pageFolder}
+              projectId={projectId} pageFolder={pageFolder} runtimeId={page?.runtimeId ?? null}
+              checkpoint={mapCheckpoint} onUpdateMessage={setMapUpdateMessage}
               onUseVersion={onUseVersion && isArtifactPath(pageFolder) ? ((mapConfigPath, { revision, blobOid }) => {
                 if (mapConfigPath === pageFolder + "/map.config.json" && isMapConfigPath(mapConfigPath)) {
                   onUseVersion(previewId, { revision, blobOid, mapConfigPath });
@@ -553,9 +558,9 @@ export function SitePreviewPane({ projectId, previewId, title, visible, spaceNam
             <OpenNewWindow className="h-4 w-4" aria-hidden="true" />
           </IconButton>
         </>}
-        feedback={feedback}
+        feedback={feedback ?? mapUpdateMessage}
         feedbackTestId="site-preview-feedback"
-        onDismissFeedback={feedback ? () => setFeedback(null) : null}
+        onDismissFeedback={feedback ? () => setFeedback(null) : mapUpdateMessage ? () => setMapUpdateMessage(null) : null}
       />
       <div className="relative min-h-0 flex-1 bg-white dark:bg-[var(--color-studio-dark-canvas)]">
         {frameShown && viewerUrl ? (
