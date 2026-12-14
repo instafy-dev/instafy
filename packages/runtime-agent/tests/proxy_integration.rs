@@ -747,6 +747,15 @@ fn stage_code_mode_host_for_own_ai_default() -> Result<()> {
 /// proxy_retry_budget, the whole model-capable run has an owned HOME and an
 /// empty inherited environment: it never consults host auth.
 fn run_isolated_fixture(child_flag: &str, test_name: &str, label: &str) -> Result<()> {
+    run_isolated_fixture_with(child_flag, test_name, label, |_| {})
+}
+
+fn run_isolated_fixture_with(
+    child_flag: &str,
+    test_name: &str,
+    label: &str,
+    configure: impl FnOnce(&mut std::process::Command),
+) -> Result<()> {
     let isolated = TempDir::new()?;
     let home = isolated.path().join("home");
     let scratch = isolated.path().join("tmp");
@@ -758,7 +767,8 @@ fn run_isolated_fixture(child_flag: &str, test_name: &str, label: &str) -> Resul
     fs::write(home.join(".zshenv"), "unsetopt GLOBAL_RCS\n")?;
     let output_path = isolated.path().join("fixture-output.txt");
     let output = fs::File::create(&output_path)?;
-    let mut child = std::process::Command::new(std::env::current_exe()?)
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command
         .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
         .env_clear()
         .env(child_flag, "1")
@@ -771,8 +781,9 @@ fn run_isolated_fixture(child_flag: &str, test_name: &str, label: &str) -> Resul
         .current_dir(&home)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::from(output.try_clone()?))
-        .stderr(std::process::Stdio::from(output))
-        .spawn()?;
+        .stderr(std::process::Stdio::from(output));
+    configure(&mut command);
+    let mut child = command.spawn()?;
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
     let status = loop {
         if let Some(status) = child.try_wait()? {
