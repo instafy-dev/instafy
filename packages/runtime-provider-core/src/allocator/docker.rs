@@ -320,10 +320,11 @@ impl DockerRuntimeAllocator {
             .await
     }
 
-    async fn running_service_container_ids(
+    async fn compose_service_ps(
         &self,
         project_name: &str,
-    ) -> anyhow::Result<Vec<String>> {
+        flags: &'static [&'static str],
+    ) -> anyhow::Result<Output> {
         let compose_file = self.compose_file.clone();
         let compose_dir = self.compose_dir.clone();
         let service = self.service_name.clone();
@@ -340,66 +341,16 @@ impl DockerRuntimeAllocator {
                 .arg("-f")
                 .arg(&compose_file)
                 .arg("ps")
-                .arg("-q")
-                .arg("--status")
-                .arg("running")
+                .args(flags)
                 .arg(&service)
                 .output()
         })
         .await??;
-
-        if !output.status.success() {
-            anyhow::bail!(
-                "docker compose ps failed while resolving runtime containers: {}",
-                summarize_command_output(&output)
-            );
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(stdout
-            .lines()
-            .map(|line| line.trim().to_string())
-            .filter(|line| !line.is_empty())
-            .collect())
+        Ok(output)
     }
 
     async fn service_container_ids(&self, project_name: &str) -> anyhow::Result<Vec<String>> {
-        let compose_file = self.compose_file.clone();
-        let compose_dir = self.compose_dir.clone();
-        let service = self.service_name.clone();
-        let project_name = project_name.to_string();
-        let permit = self.acquire_compose_permit().await?;
-        let output = task::spawn_blocking(move || {
-            let _permit = permit;
-            Command::new("docker")
-                .current_dir(compose_dir)
-                .env("COMPOSE_PROJECT_NAME", &project_name)
-                .arg("compose")
-                .arg("-p")
-                .arg(&project_name)
-                .arg("-f")
-                .arg(&compose_file)
-                .arg("ps")
-                .arg("-a")
-                .arg("-q")
-                .arg(&service)
-                .output()
-        })
-        .await??;
-
-        if !output.status.success() {
-            anyhow::bail!(
-                "docker compose ps failed while resolving runtime containers: {}",
-                summarize_command_output(&output)
-            );
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(stdout
-            .lines()
-            .map(|line| line.trim().to_string())
-            .filter(|line| !line.is_empty())
-            .collect())
+        compose_ids(self.compose_service_ps(project_name, &["-a", "-q"]).await?)
     }
 
     async fn container_lease_id(&self, container_id: &str) -> anyhow::Result<Option<Uuid>> {
@@ -467,6 +418,10 @@ impl DockerRuntimeAllocator {
             .map(|(_, value)| value.trim().to_string())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "runtime-agent:local".to_string());
+        // A request may select its own image. Only the operator's two pins
+        // can use the local cache without a fresh registry pull.
+        let configured_image = self.runtime_agent_image.as_deref() == Some(&runtime_image_name)
+            || self.runtime_agent_webdev_image.as_deref() == Some(&runtime_image_name);
         let space_directory = self.space_directory.clone();
         let permit = self.acquire_compose_permit().await?;
         task::spawn_blocking(move || -> anyhow::Result<()> {
@@ -567,19 +522,11 @@ impl DockerRuntimeAllocator {
 
             // The allocator never builds the runtime image: the one it starts must already be on
             // this node, or be pulled here, and every `up` runs with --no-build.
-            if image_ref_looks_remote(&runtime_image_name) {
-                let pull_output = Command::new("docker")
-                    .arg("pull")
-                    .arg(&runtime_image_name)
-                    .output()?;
-                if !pull_output.status.success() {
-                    return Err(anyhow::anyhow!(
-                        "docker pull failed for runtime image {}: {}",
-                        runtime_image_name,
-                        summarize_command_output(&pull_output)
-                    ));
-                }
-            }
+            prepare_runtime_image(
+                &SystemDocker,
+                &runtime_image_name,
+                configured_image && std::env::var_os("DOCKER_DEFAULT_PLATFORM").is_none(),
+            )?;
 
             let mut up = Command::new("docker");
             up.current_dir(&compose_dir)
@@ -960,6 +907,59 @@ fn image_ref_looks_remote(image_ref: &str) -> bool {
     registry.contains('.') || registry.contains(':') || registry == "localhost"
 }
 
+fn prepare_runtime_image(
+    docker: &dyn DockerCli,
+    image: &str,
+    allow_cached: bool,
+) -> anyhow::Result<()> {
+    if !image_ref_looks_remote(image) || (allow_cached && cached_native_image(docker, image)) {
+        return Ok(());
+    }
+    let pull = docker.docker(&["pull", image])?;
+    anyhow::ensure!(
+        pull.status.success(),
+        "docker pull failed for runtime image {}: {}",
+        image,
+        summarize_command_output(&pull)
+    );
+    Ok(())
+}
+
+// Inspect the exact repository and digest, never just a tag or image ID.
+// The daemon can be remote and a multi-platform digest can be cached only
+// for a different architecture. On any uncertainty keep the original pull.
+fn cached_native_image(docker: &dyn DockerCli, image: &str) -> bool {
+    let Some((_, digest)) = image.split_once("@sha256:") else {
+        return false;
+    };
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return false;
+    }
+    let Ok(local) = docker.docker(&[
+        "image",
+        "inspect",
+        "--format",
+        "{{.Os}}/{{.Architecture}}",
+        image,
+    ]) else {
+        return false;
+    };
+    if !local.status.success()
+        || !matches!(local.stdout.trim_ascii(), b"linux/amd64" | b"linux/arm64")
+    {
+        return false;
+    }
+    docker
+        .docker(&["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"])
+        .is_ok_and(|daemon| {
+            daemon.status.success() && daemon.stdout.trim_ascii() == local.stdout.trim_ascii()
+        })
+}
+
 fn parse_prefixed_resource_ids(raw: &str, prefix: &str) -> Vec<String> {
     raw.lines()
         .filter_map(|line| {
@@ -1286,6 +1286,81 @@ fn service_containers(listing: &str, project: &str, service: &str) -> Vec<String
         .collect()
 }
 
+fn compose_ids(output: Output) -> anyhow::Result<Vec<String>> {
+    if !output.status.success() {
+        anyhow::bail!(
+            "docker compose ps failed while resolving runtime containers: {}",
+            summarize_command_output(&output)
+        );
+    }
+
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect())
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ServiceSnapshot {
+    ids: Vec<String>,
+    running_count: usize,
+}
+
+fn full_container_id(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A single Compose snapshot keeps the running count tied to the exact
+/// containers whose leases we inspect, including the stopped containers.
+fn parse_service_snapshot(output: &Output) -> Option<ServiceSnapshot> {
+    if !output.status.success() {
+        return None;
+    }
+    let mut snapshot = ServiceSnapshot::default();
+    for row in std::str::from_utf8(&output.stdout).ok()?.lines() {
+        let (id, state) = row.split_once('\t')?;
+        if !full_container_id(id) || snapshot.ids.iter().any(|seen| seen == id) {
+            return None;
+        }
+        match state {
+            "running" => snapshot.running_count += 1,
+            "created" | "exited" => {}
+            _ => return None,
+        }
+        snapshot.ids.push(id.to_string());
+    }
+    Some(snapshot)
+}
+
+async fn service_snapshot<F>(
+    mut ps: impl FnMut(&'static [&'static str]) -> F,
+) -> anyhow::Result<ServiceSnapshot>
+where
+    F: std::future::Future<Output = anyhow::Result<Output>>,
+{
+    let output = ps(&["-a", "--no-trunc", "--format", "{{.ID}}\t{{.State}}"]).await?;
+    if let Some(snapshot) = parse_service_snapshot(&output) {
+        return Ok(snapshot);
+    }
+
+    // Older Compose versions or ambiguous states need the original probes.
+    // A runtime created between them has no lease check in the first list.
+    let ids = compose_ids(ps(&["-a", "-q"]).await?)?;
+    let running = compose_ids(ps(&["-q", "--status", "running"]).await?)?;
+    anyhow::ensure!(
+        ids.iter().all(|id| full_container_id(id)) && running.iter().all(|id| ids.contains(id)),
+        "could not confirm the runtime containers from docker compose ps"
+    );
+    Ok(ServiceSnapshot {
+        ids,
+        running_count: running.len(),
+    })
+}
+
 fn summarize_command_output(output: &Output) -> String {
     let code = output
         .status
@@ -1337,8 +1412,10 @@ impl RuntimeAllocator for DockerRuntimeAllocator {
             .await;
         let project_name = self.sanitize_project_name(request.project_id, request.runtime_id);
 
-        let existing_containers = self.service_container_ids(&project_name).await?;
-        let running_containers = self.running_service_container_ids(&project_name).await?;
+        let ServiceSnapshot {
+            ids: existing_containers,
+            running_count,
+        } = service_snapshot(|flags| self.compose_service_ps(&project_name, flags)).await?;
         let mut lease_mismatch = false;
         let mut observed = Vec::new();
         for container_id in &existing_containers {
@@ -1358,7 +1435,7 @@ impl RuntimeAllocator for DockerRuntimeAllocator {
             }
         }
 
-        if !running_containers.is_empty() && !lease_mismatch {
+        if running_count > 0 && !lease_mismatch {
             return Ok(EnsureRuntimeOutcome {
                 launched: false,
                 message: Some(format!(
@@ -1374,7 +1451,7 @@ impl RuntimeAllocator for DockerRuntimeAllocator {
                 runtime_id = %request.runtime_id,
                 requested_lease_id = %request.lease_id,
                 observed_lease_ids = ?observed,
-                running_container_count = running_containers.len(),
+                running_container_count = running_count,
                 existing_container_count = existing_containers.len(),
                 "docker runtime allocator found existing container(s) with mismatched lease; recreating"
             );
@@ -1551,32 +1628,80 @@ impl RuntimeAllocator for DockerRuntimeAllocator {
         project_id: Uuid,
         runtime_id: Uuid,
     ) -> anyhow::Result<Option<bool>> {
+        self.runtime_oom_killed_if_lease(project_id, runtime_id, None)
+            .await
+    }
+
+    async fn runtime_oom_killed_if_lease(
+        &self,
+        project_id: Uuid,
+        runtime_id: Uuid,
+        lease_id: Option<Uuid>,
+    ) -> anyhow::Result<Option<bool>> {
         let project_name = self.sanitize_project_name(project_id, runtime_id);
-        let ids = self.service_container_ids(&project_name).await?;
-        let Some(container_id) = ids.first().cloned() else {
+        let ids = self
+            .service_container_ids(&project_name)
+            .await
+            .map_err(|_| anyhow::anyhow!("could not list containers for OOM inspection"))?;
+        let [container_id] = ids.as_slice() else {
+            // A replacement may coexist with a stopped container.
             return Ok(None);
         };
-        // Docker sets State.OOMKilled from the container cgroup's oom_kill
-        // events; on cgroup v2 this also catches child processes (the common
-        // case for builds), not only pid 1.
+        if !full_container_id(container_id) {
+            return Ok(None);
+        }
+        let id = container_id.clone();
         let output = task::spawn_blocking(move || {
             Command::new("docker")
-                .arg("inspect")
-                .arg("--format")
-                .arg("{{.State.OOMKilled}}")
-                .arg(&container_id)
+                .args(["inspect", "--type", "container", "--format"])
+                .arg(oom_inspect_format(lease_id))
+                .arg(id)
                 .output()
         })
         .await??;
-        if !output.status.success() {
-            return Ok(None);
-        }
-        match String::from_utf8_lossy(&output.stdout).trim() {
-            "true" => Ok(Some(true)),
-            "false" => Ok(Some(false)),
-            _ => Ok(None),
+        Ok(oom_inspect_result(
+            &output,
+            container_id,
+            lease_id.is_some(),
+        ))
+    }
+}
+
+// Read the lease and the cgroup's OOM flag in one inspection of the exact
+// container. Compare whole entries in Docker so values (including multiline
+// ones) cannot impersonate another variable or enter the command output.
+fn oom_inspect_format(lease_id: Option<Uuid>) -> String {
+    let mut format = String::from("{{println .Id}}");
+    if let Some(lease_id) = lease_id {
+        let checks = concat!(
+            r#"{{range .Config.Env}}{{$key := index (split . "=") 0}}"#,
+            r#"{{if or (eq $key "RUNTIME_LEASE_ID") (eq $key "ORIGIN_LEASE_ID")}}"#,
+            r#"{{println $key (eq . (print $key "=EXPECTED"))}}{{end}}{{end}}"#,
+        );
+        format.push_str(&checks.replace("EXPECTED", &lease_id.to_string()));
+    }
+    format.push_str("{{.State.OOMKilled}}");
+    format
+}
+
+fn oom_inspect_result(output: &Output, id: &str, scoped: bool) -> Option<bool> {
+    if !output.status.success() {
+        return None;
+    }
+    let mut lines = std::str::from_utf8(&output.stdout).ok()?.lines();
+    if lines.next()? != id {
+        return None;
+    }
+    let killed = lines.next_back()?.parse::<bool>().ok()?;
+    // Accept either legacy spelling or both, exactly once each.
+    if scoped {
+        match (lines.next()?, lines.next()) {
+            ("RUNTIME_LEASE_ID true", None | Some("ORIGIN_LEASE_ID true"))
+            | ("ORIGIN_LEASE_ID true", None | Some("RUNTIME_LEASE_ID true")) => {}
+            _ => return None,
         }
     }
+    lines.next().is_none().then_some(killed)
 }
 
 fn resolve_path_search(path: &Path, require_exists: bool) -> anyhow::Result<PathBuf> {
@@ -1727,6 +1852,111 @@ mod tests {
         assert!(service_containers("", "instafy-runtime-p-1", "runtime").is_empty());
     }
 
+    fn ps_output(success: bool, stdout: &str) -> Output {
+        use std::os::unix::process::ExitStatusExt;
+        Output {
+            status: std::process::ExitStatus::from_raw(if success { 0 } else { 1 << 8 }),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: vec![],
+        }
+    }
+
+    #[test]
+    fn oom_inspection_requires_an_unambiguous_generation() {
+        let id = "a".repeat(64);
+        let answer =
+            |stdout: &str, scoped| oom_inspect_result(&ps_output(true, stdout), &id, scoped);
+        let runtime = "RUNTIME_LEASE_ID true";
+        let origin = "ORIGIN_LEASE_ID true";
+        for matching in [
+            runtime.to_string(),
+            origin.to_string(),
+            format!("{runtime}\n{origin}"),
+            format!("{origin}\n{runtime}"),
+        ] {
+            for killed in [true, false] {
+                let row = format!("{id}\n{matching}\n{killed}\n");
+                assert_eq!(answer(&row, true), Some(killed));
+                assert_eq!(oom_inspect_result(&ps_output(false, &row), &id, true), None);
+            }
+        }
+        let legacy = format!("{id}\ntrue\n");
+        assert_eq!(answer(&legacy, false), Some(true));
+        assert_eq!(answer(&legacy, true), None);
+        for bad in [
+            format!("{id}\nRUNTIME_LEASE_ID false\ntrue\n"),
+            format!("{id}\n{origin}\nRUNTIME_LEASE_ID false\ntrue\n"),
+            format!("{id}\n{runtime}\n{runtime}\ntrue\n"),
+            format!("{id}\n{runtime}\n{origin}\n{runtime}\ntrue\n"),
+            format!("{id}\n{runtime}\n"),
+            format!("{id}\n{runtime}\nunknown\n"),
+            format!("{}\n{runtime}\ntrue\n", "b".repeat(64)),
+        ] {
+            assert_eq!(answer(&bad, true), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn service_snapshot_keeps_stopped_leases_in_the_same_probe() {
+        let running = "a".repeat(64);
+        let stopped = "b".repeat(64);
+        let created = "c".repeat(64);
+        let listing = format!("{running}\trunning\n{stopped}\texited\n{created}\tcreated\n");
+        let mut calls = 0;
+        let snapshot = service_snapshot(|flags| {
+            calls += 1;
+            assert_eq!(
+                flags,
+                ["-a", "--no-trunc", "--format", "{{.ID}}\t{{.State}}"]
+            );
+            std::future::ready(Ok(ps_output(true, &listing)))
+        })
+        .await
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(snapshot.ids, [running, stopped, created]);
+        assert_eq!(snapshot.running_count, 1);
+        assert_eq!(
+            parse_service_snapshot(&ps_output(true, "")),
+            Some(ServiceSnapshot::default())
+        );
+    }
+
+    #[tokio::test]
+    async fn service_snapshot_falls_back_on_unsupported_or_ambiguous_formatting() {
+        let id = "a".repeat(64);
+        for first in [
+            ps_output(false, ""),
+            ps_output(true, "abcdef\trunning\n"),
+            ps_output(true, &format!("{id}\tpaused\n")),
+            ps_output(true, &format!("{id}\trunning\nmalformed\n")),
+            ps_output(true, &format!("{id}\trunning\n{id}\texited\n")),
+        ] {
+            let mut replies = [first, ps_output(true, &id), ps_output(true, "")].into_iter();
+            let snapshot = service_snapshot(|_| std::future::ready(Ok(replies.next().unwrap())))
+                .await
+                .unwrap();
+            assert_eq!(replies.len(), 0);
+            assert_eq!(snapshot.ids, [id.clone()]);
+            assert_eq!(snapshot.running_count, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn service_snapshot_refuses_an_unchecked_running_container() {
+        let mut replies = [
+            ps_output(false, ""),
+            ps_output(true, &"a".repeat(64)),
+            ps_output(true, &"b".repeat(64)),
+        ]
+        .into_iter();
+        assert!(
+            service_snapshot(|_| std::future::ready(Ok(replies.next().unwrap())))
+                .await
+                .is_err()
+        );
+    }
+
     fn env_value<'a>(envs: &'a [(String, String)], key: &str) -> Option<&'a str> {
         envs.iter()
             .find(|(env_key, _)| env_key == key)
@@ -1746,6 +1976,87 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn runtime_image_reuses_only_an_exact_native_operator_pin() {
+        use std::cell::Cell;
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+
+        struct Images<'a> {
+            image: &'a str,
+            cached: &'a str,
+            daemon: &'a str,
+            pull_fails: bool,
+            pulls: Cell<usize>,
+        }
+
+        impl DockerCli for Images<'_> {
+            fn docker(&self, args: &[&str]) -> std::io::Result<Output> {
+                let stdout = match args {
+                    ["image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image] => {
+                        assert_eq!(*image, self.image);
+                        if self.cached == "unavailable" {
+                            return Err(std::io::Error::other("inspect unavailable"));
+                        }
+                        self.cached
+                    }
+                    ["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"] => self.daemon,
+                    ["pull", image] => {
+                        assert_eq!(*image, self.image);
+                        self.pulls.set(self.pulls.get() + 1);
+                        if self.pull_fails {
+                            "missing"
+                        } else {
+                            ""
+                        }
+                    }
+                    _ => panic!("unexpected Docker command: {args:?}"),
+                };
+                Ok(Output {
+                    status: ExitStatus::from_raw(if stdout == "missing" { 256 } else { 0 }),
+                    stdout: stdout.as_bytes().to_vec(),
+                    stderr: vec![],
+                })
+            }
+        }
+
+        let pin = format!("registry.example/base@sha256:{}", "ab".repeat(32));
+        let amd = "linux/amd64\n";
+        let arm = "linux/arm64\n";
+        for (image, allow_cached, cached, daemon, pulls) in [
+            (pin.as_str(), true, amd, amd, 0),
+            (&pin, true, arm, arm, 0),
+            (&pin, true, arm, amd, 1),
+            (&pin, true, amd, "missing", 1),
+            (&pin, true, "missing", amd, 1),
+            (&pin, true, "unavailable", amd, 1),
+            (&pin, false, amd, amd, 1),
+            ("registry.example/base:latest", true, amd, amd, 1),
+            ("registry.example/base@sha256:abc", true, amd, amd, 1),
+            ("runtime-agent:local", true, "", amd, 0),
+        ] {
+            let docker = Images {
+                image,
+                cached,
+                daemon,
+                pull_fails: false,
+                pulls: Cell::new(0),
+            };
+            prepare_runtime_image(&docker, image, allow_cached).unwrap();
+            assert_eq!(docker.pulls.get(), pulls, "{image} cached={cached:?}");
+        }
+
+        let offline = Images {
+            image: &pin,
+            cached: "missing",
+            daemon: amd,
+            pull_fails: true,
+            pulls: Cell::new(0),
+        };
+        let error = prepare_runtime_image(&offline, &pin, true).unwrap_err();
+        assert!(error.to_string().contains("docker pull failed"));
     }
 
     #[test]

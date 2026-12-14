@@ -43,6 +43,8 @@ services:
       timeout: 3s
       retries: 30
       start_period: 2s
+      # Let a ready proxy unblock the agent promptly during startup only.
+      start_interval: 250ms
 
   runtime:
     # Hosted/provider launches must select a reviewed OCI manifest by digest.

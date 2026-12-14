@@ -42,6 +42,44 @@ Containers on one host share a kernel and Docker daemon. Operators needing a str
 tenant boundary should select a dedicated-machine allocator or add a sandbox appropriate to
 their threat model.
 
+## Docker startup
+
+The allocator reads container IDs and states together when Compose supports
+the formatted listing. It still checks the lease of every container, including
+stopped ones, before reusing a running service. If the format is unavailable
+or ambiguous, it asks separately for all IDs and running IDs. A running ID
+missing from the first list fails the launch check so the caller can retry.
+
+The Docker allocator can reuse a pre-pulled `RUNTIME_AGENT_IMAGE` or
+`RUNTIME_AGENT_WEBDEV_IMAGE` pinned by the operator to a full `@sha256` digest.
+It checks the exact image reference against the Docker daemon's native Linux
+platform (amd64 or arm64). A miss, failed check, platform mismatch or explicit
+`DOCKER_DEFAULT_PLATFORM` keeps the registry pull. Remote tags and other
+request-selected images still require a pull. Compose still runs with
+`--no-build` and honors its own pull policy.
+
+A warm launch can now succeed while the registry is unavailable. Check registry
+access independently before replacing a host and pre-pull both pins on a fresh
+host before sending it traffic.
+
+The provider Compose file uses `healthcheck.start_interval`. Use Docker Engine
+25 or later and a Compose version supporting that field (the provider image
+includes one). The runtime waits for the proxy's `/readyz` check. Docker probes
+every 250 ms during the first two seconds until healthy, then every two seconds.
+
+## Docker memory diagnostics
+
+For a heartbeat timeout, `POST /runtime/inspect` accepts a `lease_id` alongside
+`project_id` and `runtime_id`. Docker checks one container, including a stopped
+one, against that lease. The provider returns a boolean `oom_killed` and echoes
+the verified `lease_id`. Missing or ambiguous containers, conflicting lease
+values and allocators unable to verify the generation return
+`{"oom_killed":null}` without an ID.
+
+A caller asking about one lease must require its ID in the reply. Earlier
+providers ignore the request's lease and omit it in the answer. Requests
+without a lease keep the original response with only `oom_killed`.
+
 ## Provider service authentication
 
 The provider service (`runtime-provider-service`) launches, stops, inspects, lists and locates
