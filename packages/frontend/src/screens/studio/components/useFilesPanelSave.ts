@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
+import { MAX_MODEL_BYTES, modelFormat } from "../../../ar/modelFile";
 import {
   controllerClient,
   type ControllerWorkspaceEntry,
@@ -14,7 +15,7 @@ import { normalizeWorkspaceRelativePath } from "../../../services/runtimeControl
 import { useWorkspaceStore } from "../../../store";
 import type { CodeFile, CodeWorkspace } from "../../../types";
 import { gitBlobOid } from "../../../utils/gitBlobOid";
-import type { FileVersionText } from "./fileVersionHistory";
+import { OBJECT_ID, type FileHistoryScope, type FileVersionText } from "./fileVersionHistory";
 import {
   bufferSaveOriginId,
   bufferVersioningMode,
@@ -26,6 +27,7 @@ import {
   type OwnRevisions,
   type SavedBufferIds,
 } from "./filesVersioning";
+import { readCurrentModelIdentity, type FileVersionModel } from "./modelVersionHistory";
 import { checkDesktopFolderPath } from "./unsavedWorkPathChecks";
 import { raiseWorkspaceFileStaleNotice } from "./workspaceFileStaleNoticeStore";
 import {
@@ -95,9 +97,15 @@ export interface RestoreFileRequest extends FileVersionText {
   file: CodeFile;
 }
 
+export interface RestoreModelRequest extends FileHistoryScope, FileVersionModel {
+  /** Blob loaded in the viewer when History opened. */
+  expectedBlobOid: string;
+  /** The same clean, idle viewer is still showing the original model. */
+  isCurrent: () => boolean;
+}
+
 const REOPEN_HISTORY = "This file changed. Reopen it and choose a version again.";
 const RESTORE_UNCONFIRMED = "Couldn't confirm the restore. Check the latest version before trying again.";
-const GIT_ID = /^[a-f0-9]{40}$/;
 
 function parentOf(path: string): string {
   const index = path.lastIndexOf("/");
@@ -476,30 +484,40 @@ export function useFilesPanelSave(options: UseFilesPanelSaveOptions) {
   }, [runSave]);
   saveRef.current = save;
 
-  // Restore writes the selected text directly. Never put it in the editor as
+  // Restore writes the selected file directly. Never put it in the editor as
   // a draft, queue a trailing save or include an unrelated folder placeholder.
-  const restore = useCallback(async (request: RestoreFileRequest): Promise<string | null> => {
+  const restoreVersion = useCallback(async (request: RestoreFileRequest | RestoreModelRequest): Promise<string | null> => {
     if (savingRef.current) {
       return "Wait for the current save to finish.";
     }
-    const { projectId, file, rev, text, blobOid } = request;
-    const { path, baseRev, originId } = file;
+    const { projectId, rev, blobOid } = request;
+    const model = "bytes" in request;
+    const { path, originId } = model ? request : request.file;
+    const expectedBlobOid = model ? request.expectedBlobOid : request.file.blobOid;
     const { mode } = optionsRef.current.versioning;
     if (!originId || !path || path.includes("\0") || path !== normalizeWorkspaceRelativePath(path) ||
-        !file.blobOid || !GIT_ID.test(file.blobOid) ||
-        (mode !== "desktop" && (mode !== "stateless" || !baseRev || !GIT_ID.test(baseRev)))) {
+        !expectedBlobOid || !OBJECT_ID.test(expectedBlobOid) || (mode !== "desktop" && mode !== "stateless")) {
       return REOPEN_HISTORY;
+    }
+    if (model && (modelFormat(path) !== "glb" || !request.bytes.length || request.bytes.length > MAX_MODEL_BYTES)) {
+      return "Choose a GLB model up to 12 MiB.";
     }
     const checkBuffer = () => {
       const current = optionsRef.current;
-      const active = current.getActiveFile();
       if (!mountedRef.current || !current.enabled || current.readOnly || !current.originAvailable ||
           current.activeProjectId !== projectId || useWorkspaceStore.getState().activeProjectId !== projectId ||
-          current.versioning.originId !== originId || current.versioning.mode !== mode ||
-          !active || !isSameBuffer(active, file) ||
-          !isSameBuffer(current.ownRevisions.latest(projectId, active), file)) {
+          current.versioning.originId !== originId || current.versioning.mode !== mode) {
         return REOPEN_HISTORY;
       }
+      if (model) {
+        const draft = current.getFile(path);
+        if (draft && isFileBufferDirty(draft)) return "Save your edits before restoring an earlier version.";
+        return request.isCurrent() ? null : "The model changed. Check your edits and reopen History.";
+      }
+      const { file } = request;
+      const active = current.getActiveFile();
+      if (!active || !isSameBuffer(active, file) ||
+          !isSameBuffer(current.ownRevisions.latest(projectId, active), file)) return REOPEN_HISTORY;
       if (isFileBufferDirty(active) || current.getPendingContent(active) !== file.generated) {
         return "Save your edits before restoring an earlier version.";
       }
@@ -507,15 +525,26 @@ export function useFilesPanelSave(options: UseFilesPanelSaveOptions) {
     };
     const blocked = checkBuffer();
     if (blocked) return blocked;
-    if (file.blobOid === blobOid) return "This version is already saved.";
+    if (expectedBlobOid === blobOid) return "This version is already saved.";
 
     savingRef.current = "restore";
     setSaving(true);
     try {
-      // Text decoding can lose bytes (e.g. a UTF-8 byte order mark).
-      if (!GIT_ID.test(rev) || !blobOid || (await gitBlobOid(text)) !== blobOid) {
-        return "Couldn't verify this version's exact text. Choose another version.";
+      // The exact bytes checked here must reach the save even if the viewer
+      // releases or changes its copy while we check the current version.
+      const content = model ? request.bytes.slice() : request.text;
+      if (!OBJECT_ID.test(rev) || !blobOid || (await gitBlobOid(content)) !== blobOid) {
+        return "Couldn't verify this version. Choose another version.";
       }
+      let baseRev: string | null | undefined;
+      if (model) {
+        const current = await readCurrentModelIdentity({ projectId, originId, path });
+        if (current.blobOid !== expectedBlobOid) return REOPEN_HISTORY;
+        baseRev = current.rev;
+      } else {
+        baseRev = request.file.baseRev;
+      }
+      if (mode === "stateless" && (!baseRev || !OBJECT_ID.test(baseRev))) return REOPEN_HISTORY;
       if (mode === "desktop") {
         const folder = await checkDesktopFolderPath({ projectId, originId, path });
         if (!folder.ok) {
@@ -523,7 +552,7 @@ export function useFilesPanelSave(options: UseFilesPanelSaveOptions) {
           if (folder.reason === "unsupported") return desktopFolderUnsupportedEntryCopy(path);
           return desktopFolderUncheckedCopy(folder.error);
         }
-        if (folder.blobOid !== file.blobOid) return REOPEN_HISTORY;
+        if (folder.blobOid !== expectedBlobOid) return REOPEN_HISTORY;
       }
       // Focus, the buffer, or write access could have changed during the checks.
       const changed = checkBuffer();
@@ -534,32 +563,38 @@ export function useFilesPanelSave(options: UseFilesPanelSaveOptions) {
         const result = await controllerClient.workspace.save.changes({
           projectId,
           originId,
-          files: [{ path, content: text, encoding: "utf8" }],
+          files: [typeof content === "string"
+            ? { path, content, encoding: "utf8" }
+            : { path, bytes: content, encoding: "binary" }],
           ...(mode === "stateless" ? { baseRev } : {}),
-          expected: { [path]: file.blobOid },
+          expected: { [path]: expectedBlobOid },
           commitMessage: `Restore ${path} from ${rev.slice(0, 8)}`,
         });
         if (!result.ok) {
           if (result.applied && mode === "desktop") {
             return "The folder on this computer was updated. Check History before trying to save it to the space again.";
           }
-          return describeSaveFailure({ error: result.error, mode, label: labelOf(file), operation: "update" }).message;
+          const label = model ? path : labelOf(request.file);
+          return describeSaveFailure({ error: result.error, mode, label, operation: "update" }).message;
         }
         if (result.conflicted.includes(path)) return conflictedOnComputerCopy([path]);
         const rejected = result.rejected.find((entry) => entry.path === path);
         if (rejected) return rejectedPathCopy(rejected.reason).message;
         if (result.originId !== originId || !result.saved.includes(path) || result.committed !== true ||
-            (mode === "stateless" && (!result.rev || !GIT_ID.test(result.rev)))) return RESTORE_UNCONFIRMED;
+            (mode === "stateless" && (!result.rev || !OBJECT_ID.test(result.rev)))) return RESTORE_UNCONFIRMED;
 
-        const saved = { at: new Date().toISOString(), size: new TextEncoder().encode(text).length };
+        const size = typeof content === "string" ? new TextEncoder().encode(content).length : content.byteLength;
+        const saved = { at: new Date().toISOString(), size };
         ownRevisions.recordCommit({
           projectId, originId, parentRev: mode === "stateless" ? result.baseRev : null, rev: result.rev,
           writes: [{ path, blobOid, size: saved.size, modified: saved.at }], deletes: [],
         });
         ownRevisions.add(result.report?.localRev);
-        updateBuffer(projectId, file, {
-          generated: text, baseRev: mode === "stateless" ? result.rev : null, blobOid, originId, isNew: false,
-        }, saved);
+        if (!model) {
+          updateBuffer(projectId, request.file, {
+            generated: request.text, baseRev: mode === "stateless" ? result.rev : null, blobOid, originId, isNew: false,
+          }, saved);
+        }
         return null;
       } finally {
         releaseWrite();
@@ -572,5 +607,7 @@ export function useFilesPanelSave(options: UseFilesPanelSaveOptions) {
     }
   }, [updateBuffer]);
 
-  return { save, restore, saving };
+  const restore = useCallback((request: RestoreFileRequest) => restoreVersion(request), [restoreVersion]);
+  const restoreModel = useCallback((request: RestoreModelRequest) => restoreVersion(request), [restoreVersion]);
+  return { save, restore, restoreModel, saving };
 }

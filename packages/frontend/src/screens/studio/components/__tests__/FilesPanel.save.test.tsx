@@ -56,11 +56,15 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../../../workspace/WorkspaceAvailabilityProvider", () => ({ useWorkspaceAvailability: () => mocks.availability }));
 
 vi.mock("../../../../ar/ARWorkspace", () => ({
-  default: ({ source, saveCopy, onTransform, onUseSavedCopy }: ARWorkspaceProps) => (
+  default: ({ source, saveCopy, onTransform, onUseSavedCopy, onEditorState }: ARWorkspaceProps) => (
     <div data-testid="model-viewer">
       {source?.format ?? "import"} {saveCopy ? "writable" : "read-only"}
       {onTransform && <button data-testid="transform" onClick={() => onTransform({ scalePercent: 120, yaw: 30, blobOid: BLOB_A })} />}
       {onUseSavedCopy && <button data-testid="use-copy" onClick={() => onUseSavedCopy("saved.glb")} />}
+      {onEditorState && <>
+        <button data-testid="model-dirty" onClick={() => onEditorState({ blobOid: BLOB_A, dirty: true, busy: false })} />
+        <button data-testid="model-clean" onClick={() => onEditorState({ blobOid: BLOB_A, dirty: false, busy: false })} />
+      </>}
     </div>
   ),
 }));
@@ -352,6 +356,36 @@ describe("FilesPanel one Save", () => {
     }));
     expect(query("model-viewer")?.textContent).toBe("glb read-only");
     expect(mocks.saveChanges).not.toHaveBeenCalled();
+  });
+
+  it("keeps local model adjustments and skips unrelated commits, then refreshes a clean changed model", async () => {
+    mocks.getRawUrl.mockResolvedValue("https://origin.test/raw/table.glb");
+    const listing = (rev: string, blobOid: string) => ({
+      ok: true, entries: [{ path: "table.glb", name: "table.glb", kind: "file", blobOid }],
+      rev, originId: "origin-1", originMode: "hosted",
+    });
+    const commit = async (rev: string, blobOid: string) => {
+      mocks.listAt.mockResolvedValue(listing(rev, blobOid));
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent("instafy:workspace-commit", { detail: { projectId: "space-a", data: { rev } } }));
+      });
+      await settle();
+    };
+    mocks.listAt.mockResolvedValue(listing(REV_1, BLOB_A));
+    await render([]);
+    await settle();
+    await act(async () => query("files-entry-table-glb")!.click());
+    await settle();
+    await act(async () => query("model-dirty")!.click());
+    expect(query("file-version-history")).not.toBeNull();
+    mocks.getRawUrl.mockClear();
+    await commit(REV_2, "b".repeat(40));
+    expect(mocks.getRawUrl).not.toHaveBeenCalled();
+    await act(async () => query("model-clean")!.click());
+    await commit(REV_3, BLOB_A);
+    expect(mocks.getRawUrl).not.toHaveBeenCalled();
+    await commit("4".repeat(40), "c".repeat(40));
+    expect(mocks.getRawUrl).toHaveBeenCalledOnce();
   });
 
   it("opens the 3D import tool from Files without starting a write", async () => {

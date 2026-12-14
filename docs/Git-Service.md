@@ -502,15 +502,16 @@ loading and offers Retry when the check got no answer. On a space with a statefu
 says that this space's saved versions can't be shown there, pointing to Save version in Files;
 the nav item keeps the name Changes on those spaces.
 
-For one saved document, open **History** in the file toolbar, including from a chat.
+For one saved document or [GLB model](AR.md#compare-saved-models), open **History**
+in the file toolbar, including from a chat.
 Studio selects the previous save and compares it with the latest one. Choose either
 version to compare a different pair. Selecting the other side's version swaps them.
-The comparison highlights the span from the first changed line through the last.
+For text, the comparison highlights the span from the first changed line through the last.
 It reads UTF-8 documents up to 1 MiB and follows the exact path, so history under an
 earlier name stays with that name. **Load older versions** searches the next eight
 space commits, which may contain no edits to this document.
 
-**Restore selected version** asks for confirmation before saving the selected text
+**Restore selected version** asks for confirmation before saving the selected file
 as a new version of that path. Reopen History and restore the preceding version to
 undo it. The save requires a clean editor and the same origin and file contents as
 when the comparison opened. Desktop also checks the folder for unpublished edits.

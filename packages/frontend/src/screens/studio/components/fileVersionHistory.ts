@@ -23,11 +23,11 @@ export interface FileVersionText {
 
 const PAGE_SIZE = 8;
 const MAX_TEXT_BYTES = 1024 * 1024;
-const OBJECT_ID = /^[a-f0-9]{40}$/;
+export const OBJECT_ID = /^[a-f0-9]{40}$/;
 const LOAD_ERROR = "Couldn’t load this file’s history. Try again.";
 const READ_ERROR = "Couldn’t verify this saved version. Refresh and try again.";
 
-function pinnedOrigin({ projectId, originId, path }: FileHistoryScope) {
+export function pinnedOrigin({ projectId, originId, path }: FileHistoryScope) {
   if (!projectId.trim() || !originId.trim() || !path || path.includes("\0") || path !== normalizeWorkspaceRelativePath(path)) {
     throw new Error(LOAD_ERROR);
   }

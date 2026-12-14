@@ -16,6 +16,7 @@ import type { MobilePageHeader } from "./MobileStudioNavigationHeader";
 import { StudioDialogHeader } from "../../../components/aria/StudioDialogLayout";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { modelFormat, type ModelFormat } from "../../../ar/modelFile";
+import type { ModelEditorState } from "../../../ar/ARWorkspace";
 import { saveARCopy } from "./arWorkspaceSave";
 import { FilesExplorerToolbar } from "./FilesExplorerToolbar";
 import { ContentHeader } from "../../../components/ContentHeader";
@@ -71,7 +72,7 @@ import {
 import { resolveViewerStateWithoutActiveFile } from "./filesPanelViewerSync";
 import { describeFileViewerFacts } from "./filesViewerFooter";
 import { FileDetailsFooter } from "./FileDetailsFooter";
-import { DocumentHistory } from "./DocumentHistory";
+import { FileHistory } from "./FileHistory";
 import { FilesExplorerTree } from "./FilesExplorerTree";
 import {
   type DirectoryEntries,
@@ -1189,14 +1190,6 @@ export function FilesPanel({
   }, [setViewerState]);
 
   useEffect(() => {
-    viewerActionsRef.current = {
-      openImageFile,
-      openTextFile,
-      openUnsupportedFile,
-    };
-  }, [openImageFile, openTextFile, openUnsupportedFile]);
-
-  useEffect(() => {
     const normalizedInitial = normalizePath(initialRootPath ?? "");
     const nextProjectId = activeProjectId ?? null;
     const previous = resetTrackingRef.current;
@@ -1623,7 +1616,7 @@ export function FilesPanel({
     writeActiveFileToWorkspace
   ]);
 
-  const { save: handleSave, saving: versionedSaving, restore: restoreVersion } = useFilesPanelSave({
+  const { save: handleSave, saving: versionedSaving, restore: restoreVersion, restoreModel } = useFilesPanelSave({
     enabled: versioned,
     versioning: filesVersioning,
     activeProjectId,
@@ -1803,6 +1796,29 @@ export function FilesPanel({
     openConversationFile?.({ path, projectId: activeProjectId, returnTarget: "assistant" }, "chat");
   }, [activeProjectId, openConversationFile]);
   const arScope = JSON.stringify([previewOwnerId, activeProjectId, effectiveRuntimeId, workspaceOwnerKey, filesVersioning.originId]);
+  // Use the bytes loaded by the current GLB editor, never a cached directory
+  // listing. Its local note and transforms stay in the mounted editor.
+  const historyModelPath = versioned && viewerState.mode === "unsupported" && viewerState.rawUrl &&
+    activePath && modelFormat(activePath) === "glb" && (embeddedOpenRequest === undefined || modelPath === activePath)
+    ? activePath : null;
+  const [modelEditor, setModelEditor] = useState<ModelEditorState | null>(null);
+  const comparingModel = useRef(false);
+  const onViewingModelHistory = useCallback((open: boolean) => { comparingModel.current = open; }, []);
+  useLayoutEffect(() => {
+    viewerActionsRef.current = {
+      openImageFile,
+      openTextFile,
+      // The tree also refreshes on unrelated commits. Reopening its binary
+      // viewer would discard the live note, adjustments and selected versions.
+      openUnsupportedFile: async entry => {
+        if (entry.path === historyModelPath && modelEditor && (
+          modelEditor.dirty || modelEditor.busy || comparingModel.current ||
+          modelEditor.blobOid === entry.blobOid || ownRevisions.hasWrite(entry.path, entry.blobOid)
+        )) return;
+        await openUnsupportedFile(entry);
+      },
+    };
+  }, [historyModelPath, modelEditor, openImageFile, openTextFile, openUnsupportedFile, ownRevisions]);
   const [arDialog, setArDialog] = useState<{ scope: string; directory: string } | null>(null);
   const arSave = useCallback((directory: string) => {
     if (!activeProjectId || !writeReady || projectWriteDisabled) return undefined;
@@ -2281,13 +2297,29 @@ export function FilesPanel({
                   Read-only
                 </Badge>
               ) : null}
-          actions={viewerState.mode === "text" && activeFile ? (
+          actions={historyModelPath && modelEditor && activeProjectId && filesVersioning.originId ? (
+            <FileHistory
+              key={JSON.stringify([arScope, historyModelPath])} kind="model"
+              projectId={activeProjectId} originId={filesVersioning.originId}
+              file={{ path: historyModelPath, ...modelEditor }}
+              compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady}
+              saving={versionedSaving} restore={restoreModel} onViewing={onViewingModelHistory}
+              reload={version => {
+                const entry = viewerStateRef.current.entry;
+                if (entry?.path === historyModelPath) {
+                  void openUnsupportedFile({ ...entry, blobOid: version.blobOid, size: version.bytes.length },
+                    undefined, version.rev);
+                }
+              }}
+            />
+          ) : viewerState.mode === "text" && activeFile ? (
             <>
               {!projectWriteDisabled && !previewingMarkdown && isLargeScreen ? <HistoryControls /> : null}
               {versioned && activeProjectId && filesVersioning.originId && !activeFile.isNew &&
                 (embeddedOpenRequest === undefined || textPath === rawPath) &&
                 activeFile.path === rawPath && activeFile.originId === filesVersioning.originId ? (
-                <DocumentHistory
+                <FileHistory
+                  kind="document"
                   key={JSON.stringify([activeProjectId, filesVersioning.originId, activeFile.id, rawPath])}
                   projectId={activeProjectId} originId={filesVersioning.originId} file={activeFile}
                   compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady}
@@ -2391,9 +2423,16 @@ export function FilesPanel({
       activeFile,
       activePath,
       activeProjectId,
+      arScope,
       filesVersioning.originId,
+      historyModelPath,
+      modelEditor,
+      onViewingModelHistory,
+      openUnsupportedFile,
+      restoreModel,
       restoreVersion,
       textPath,
+      viewerStateRef,
       writeReady,
       undo,
       redo,
@@ -2521,6 +2560,7 @@ export function FilesPanel({
           return (
             <Suspense fallback={<LoadingStatus>Loading 3D tools…</LoadingStatus>}>
               <ARWorkspace key={JSON.stringify([arScope, path, viewerState.entry?.modified, viewerState.entry?.blobOid])}
+                onEditorState={historyModelPath ? setModelEditor : undefined}
                 onTransform={modelPath && onArtifactDetails ? reportTransform : undefined}
                 onUseSavedCopy={modelPath && openConversationFile && onArtifactDetails ? handleUseSavedCopy : undefined}
                 source={{ format, url: viewerState.rawUrl }} saveCopy={arSave(getParentPath(path) ?? "")} />
@@ -2593,7 +2633,7 @@ export function FilesPanel({
           </div>
         );
     }
-  }, [arSave, arScope, focusDirectory, handleSelectEntry, modelPath, normalizedRootPath, onArtifactDetails,
+  }, [arSave, arScope, focusDirectory, handleSelectEntry, historyModelPath, modelPath, normalizedRootPath, onArtifactDetails,
     openConversationFile, renderTextViewer, reportTransform, handleUseSavedCopy, viewerState]);
 
   const viewerModifiedAt = viewerState.entry?.modified ?? activeFile?.modifiedAt ?? null;
