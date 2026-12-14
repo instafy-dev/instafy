@@ -65,6 +65,19 @@ describe("listFileVersions", () => {
     expect(await listFileVersions(scope, 1)).toEqual({ versions: [], nextSkip: null });
   });
 
+  it("does not take the Desktop lock for a discarded History effect", async () => {
+    const controller = new AbortController();
+    history.mockResolvedValue({ supported: true, entries: [entry("a")] });
+    review.mockResolvedValue({ supported: true, commit, entries: [changed] });
+    const discarded = listFileVersions(scope, 0, controller.signal);
+    controller.abort();
+    const active = listFileVersions(scope, 0, new AbortController().signal);
+    await expect(discarded).rejects.toMatchObject({ name: "AbortError" });
+    expect((await active).versions).toHaveLength(1);
+    expect(history).toHaveBeenCalledTimes(1);
+    expect(review).toHaveBeenCalledTimes(1);
+  });
+
   it("stops scheduling reviews after the viewer closes", async () => {
     const controller = new AbortController();
     history.mockResolvedValue({ supported: true, entries: [entry("a"), entry("b")] });

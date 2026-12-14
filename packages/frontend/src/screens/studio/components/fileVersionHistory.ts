@@ -49,6 +49,9 @@ export async function listFileVersions(
   const origin = pinnedOrigin(scope);
   if (scope.kind === "map" && !isMapConfigPath(scope.path)) throw new Error(LOAD_ERROR);
   const mapRoot = scope.kind === "map" ? scope.path.slice(0, -"map.config.json".length) : null;
+  // Let a replaced effect (including Strict Mode's first mount) cancel
+  // before its request can take the checkout lock from the active viewer.
+  await Promise.resolve();
   signal?.throwIfAborted();
   const history = await controllerClient.workspace.git.fetchHistory({ ...origin, skip, limit: PAGE_SIZE });
   if (!history?.supported || history.busy || history.error) {

@@ -601,9 +601,10 @@ describe("ChatMessageContent", () => {
   it("reopens the referenced workspace file or site from history and ignores untrusted destinations", async () => {
     const open = vi.fn();
     const openPreview = vi.fn();
-    const render = async (artifactContext: unknown) => {
+    const render = async (artifactContext: unknown, envelope?: "prompt_metadata" | "promptMetadata") => {
       const message: ChatMessage = {
-        id: "follow-up", role: "user", timestamp: 1, content: "Change this.", metadata: { artifactContext },
+        id: "follow-up", role: "user", timestamp: 1, content: "Change this.",
+        metadata: envelope ? { [envelope]: { artifactContext } } : { artifactContext },
       };
       await act(async () => root.render(
         <ConversationFileContext.Provider value={open}>
@@ -625,6 +626,28 @@ describe("ChatMessageContent", () => {
     expect(await render({ kind: "file", path: "../outside" })).toBeNull();
     expect(await render({ kind: "preview", previewId: "https://example.test/secret" })).toBeNull();
     expect(open).toHaveBeenCalledTimes(2);
+    const version = { revision: "cd".repeat(20), blobOid: "ab".repeat(20) };
+    const file = await render({ kind: "file", path: "plans/notes.md", startLine: 3, ...version });
+    expect(file?.textContent).toContain("Version cdcdcdcd · Open current");
+    expect(file?.textContent).not.toContain("Line");
+    expect(open).toHaveBeenLastCalledWith({ path: "plans/notes.md", projectId: "current", line: undefined, returnTarget: "assistant" });
+    const model = await render({ kind: "model", path: "cube.glb", ...version });
+    expect(model?.getAttribute("aria-label")).toBe("Open current cube.glb · Version cdcdcdcd used in this message");
+    for (const envelope of ["prompt_metadata", "promptMetadata"] as const) {
+      const saved = await render({ kind: "model", path: "cube.glb", ...version }, envelope);
+      expect(saved?.getAttribute("aria-label")).toBe(model?.getAttribute("aria-label"));
+      expect(await render({ kind: "model", path: "../outside.glb", ...version }, envelope)).toBeNull();
+    }
+    const mapConfigPath = "sites/walk/map.config.json";
+    const map = await render({ kind: "preview", previewId: "lisbon-1234", ...version, mapConfigPath });
+    expect(map?.textContent).toContain("Version cdcdcdcd · Open current");
+    expect(map?.textContent).not.toContain(mapConfigPath);
+    expect(openPreview).toHaveBeenLastCalledWith({ previewId: "lisbon-1234", title: "Lisbon" });
+    expect(await render({ kind: "preview", previewId: "lisbon-1234", ...version })).toBeNull();
+    expect(await render({ kind: "preview", previewId: "lisbon-1234", ...version, mapConfigPath: "../docs" })).toBeNull();
+    expect(await render({ kind: "file", path: "ok.md", ...version, mapConfigPath })).toBeNull();
+    expect(await render({ kind: "file", path: "ok.md", revision: "HEAD", blobOid: version.blobOid })).toBeNull();
+    expect(await render({ kind: "model", path: "ok.glb", revision: version.revision })).toBeNull();
   });
 
   describe("assistant model references", () => {

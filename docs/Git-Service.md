@@ -539,6 +539,10 @@ the restore. Changes to layer sources, scripts or other map settings are
 comparison only. Desktop supports map comparison. The live page can lag the
 saved map. Reopen **Map history** to undo a restore with another save.
 
+In a conversation, **Use in chat** attaches the selected document, GLB or
+map revision to the composer. It closes the comparison without saving or
+sending. See [Work from a saved version](Artifact-Context.md#work-from-a-saved-version).
+
 - **History**: saved versions read from the default origin, 20 per page with Show more where
   the origin pages history. Each version can be reviewed or reverted; Revert saves a new version
   that undoes it (`POST /git/revert-commit {commit, base}`) and never rewrites history.

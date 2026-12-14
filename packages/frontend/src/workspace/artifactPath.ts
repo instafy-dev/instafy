@@ -1,3 +1,7 @@
+export function isMapConfigPath(path: string) {
+  return /^sites\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/map\.config\.json$/.test(path);
+}
+
 export function isArtifactPath(path: string) {
   return path.length > 0 && path.length <= 1024 && path.trim() === path &&
     new TextEncoder().encode(path).length <= 1024 &&

@@ -44,7 +44,7 @@ import { ChatTextAttachment } from "./ChatTextAttachment";
 import { ConversationThreadPreviewEntry } from "./ConversationThreadPreviewEntry";
 import { MultiAgentPlanEntry } from "./MultiAgentPlanEntry";
 import { TimelineEntry } from "./ChatTimelineEntry";
-import { resolveRunFailurePresentation } from "../../../conversations/runFailurePresentation";
+import { promptMetadataRecords, resolveRunFailurePresentation } from "../../../conversations/runFailurePresentation";
 import { extractRunIdFromMetadata } from "./chatAssistantIdentity";
 import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
 import { shouldRenderLocalCapabilityStatusAsTimeline } from "./chatMessagePresentation";
@@ -534,6 +534,7 @@ function PersonMessageBubble({
   mentionableAgentHandles,
 }: UserMessageBubbleProps) {
   const attachments = useMemo(() => extractChatAttachments(message), [message]);
+  const artifact = promptMetadataRecords(message.metadata).find(record => record.artifactContext != null)?.artifactContext;
   const hasText = message.content.trim().length > 0;
   const skillImportLabel = useMemo(() => getSkillImportMessageLabel(message.content), [message.content]);
   const isOwnMessage = align === "right";
@@ -554,8 +555,7 @@ function PersonMessageBubble({
           : "text-slate-800 dark:text-slate-200"
       }
     >
-      {message.metadata?.artifactContext != null &&
-        <MessageArtifactReference value={message.metadata.artifactContext} projectId={projectId} />}
+      {artifact != null && <MessageArtifactReference value={artifact} projectId={projectId} />}
       {attachments.length > 0 ? (
         <div className="mb-2 mt-0.5 flex flex-wrap gap-2">
           {attachments.map((attachment, index) => {

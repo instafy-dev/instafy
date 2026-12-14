@@ -9,6 +9,7 @@ import { StudioDialogBody, StudioDialogFooter, StudioDialogHeader } from "../../
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { useStatus } from "../../../status/useStatus";
 import type { CodeFile } from "../../../types";
+import type { ArtifactVersion } from "../../../workspace/conversationSurfaces";
 import { isFileBufferDirty, sameSavedBufferIds, savedBufferIds } from "./filesVersioning";
 import type { ModelEditorState } from "../../../ar/ARWorkspace";
 import type { RestoreFileRequest, RestoreModelRequest } from "./useFilesPanelSave";
@@ -22,12 +23,15 @@ import {
 const ModelVersionPreview = lazy(() => import("../../../ar/ModelVersionPreview"));
 const MapVersionPreview = lazy(() => import("./MapVersionPreview"));
 
+export type UseFileVersion = (path: string, version: ArtifactVersion) => void;
+
 type FileHistoryProps = {
   projectId: string;
   originId: string;
   compact: boolean;
   readOnly: boolean;
   saving: boolean;
+  onUseVersion?: UseFileVersion;
 } & ({
   kind: "document";
   file: CodeFile;
@@ -203,6 +207,10 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
     !sameSavedBufferIds(savedBufferIds(snapshot), savedBufferIds(props.file));
   const mapBase = current?.mapBase;
   const selectedMap = current && "features" in current.source ? current.source : null;
+  // A saved reference is independent of the live buffer and the right to write.
+  const canReference = !failure && !restoring && (props.kind === "model" ? !!sourceRadius :
+    map ? selectedMap?.warnings.length === 0 : true);
+  const showRestore = !readOnly && (!map || props.atomic);
   const blocked = readOnly ? "This file is read-only." :
     props.kind === "map" ? !props.atomic ? "You can compare maps here. Restoring requires a space that saves all map files together." :
       mapBase && selectedMap ? mapRestoreProblem(scope, mapBase, selectedMap, props.buffers) :
@@ -343,17 +351,29 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
               ? "Save " + current.source.rev.slice(0, 8) + " as the newest version of " + snapshot.path + "? All earlier versions will stay in History."
               : "Restoring creates a new version of this file only.")}
           </Text>
-          {!readOnly && (props.kind !== "map" || props.atomic) && (
-            <div className="ml-auto flex gap-2">
-              {confirming && <Button variant="ghost" onPress={() => setPendingRevision(null)} isDisabled={restoring}>Cancel</Button>}
-              <Button variant="primary" data-testid="file-version-restore" isDisabled={!!blocked || saving || !!failure}
-                isPending={restoring} onPress={() => {
-                  setRestoreError(null);
-                  if (confirming) void apply();
-                  else setPendingRevision(current.source.rev);
-                }}>
-                {confirming ? "Confirm restore" : "Restore selected version"}
-              </Button>
+          {(props.onUseVersion || showRestore) && (
+            <div className="ml-auto flex max-w-full flex-wrap justify-end gap-2">
+              {props.onUseVersion && !(confirming && showRestore) && (
+                <Button variant="outline" data-testid="file-version-use-in-chat" isDisabled={!canReference}
+                  title="Use the selected saved version in chat" onPress={() => {
+                    if (!mounted.current || !canReference || !props.onUseVersion) return;
+                    props.onUseVersion(snapshot.path, { revision: current.source.rev, blobOid: current.source.blobOid });
+                    close();
+                  }}>
+                  Use in chat
+                </Button>
+              )}
+              {showRestore && <>
+                {confirming && <Button variant="ghost" onPress={() => setPendingRevision(null)} isDisabled={restoring}>Cancel</Button>}
+                <Button variant="primary" data-testid="file-version-restore" isDisabled={!!blocked || saving || !!failure}
+                  isPending={restoring} onPress={() => {
+                    setRestoreError(null);
+                    if (confirming) void apply();
+                    else setPendingRevision(current.source.rev);
+                  }}>
+                  {confirming ? "Confirm restore" : "Restore selected version"}
+                </Button>
+              </>}
             </div>
           )}
         </StudioDialogFooter>

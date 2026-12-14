@@ -1,7 +1,7 @@
 import { useCode } from "../../../code/useCode";
 import { useWorkspaceStore } from "../../../store";
 import { useActiveWorkspaceVersioning } from "../../../workspace/useActiveWorkspaceVersioning";
-import { FileHistory } from "./FileHistory";
+import { FileHistory, type UseFileVersion } from "./FileHistory";
 import { isMapConfigPath } from "./mapVersionHistory";
 import { applyRestoredMap } from "./mapRestore";
 
@@ -12,6 +12,7 @@ interface Props {
   compact: boolean;
   readOnly: boolean;
   saving: boolean;
+  onUseVersion?: UseFileVersion;
 }
 
 export function MapHistory({ projectId, originId, path, ...props }: Props) {

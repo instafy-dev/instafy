@@ -17,6 +17,7 @@ export function ComposerArtifactPicker({ choices, selected, awareness, onChoose 
   if (!choices.length) return null;
   const Icon = selected && icons[selected.target.kind];
   const automatic = awareness?.mode === "auto";
+  const historical = selected && "revision" in selected.target;
   const otherCount = awareness?.open.length ?? 0;
   const enabled = Boolean(awareness || selected);
   const label = selected?.label ?? (automatic ? `${otherCount} open` : "Choose context");
@@ -50,14 +51,15 @@ export function ComposerArtifactPicker({ choices, selected, awareness, onChoose 
             const ItemIcon = icons[target.kind];
             const folder = "path" in target ? target.path.slice(0, target.path.lastIndexOf("/") + 1) : "";
             const title = "path" in target ? target.path.slice(folder.length) : label;
-            const subtitle = [names[target.kind] !== title && names[target.kind], detail, folder].filter(Boolean).join(" · ");
+            const subtitle = [historical && selected.id === id && "Use current version",
+              names[target.kind] !== title && names[target.kind], detail, folder].filter(Boolean).join(" · ");
             return <StudioMenuItem key={id} id={id} textValue={label}>
               <ItemIcon className="size-4 shrink-0" aria-hidden="true" />
               <span className="min-w-0 flex-1">
                 <span className="block truncate">{title}</span>
                 {subtitle && <span className="block truncate text-xs text-slate-500 dark:text-slate-400">{subtitle}</span>}
               </span>
-              {!automatic && selected?.id === id && <Check className="size-4 shrink-0" aria-label="Selected" />}
+              {!automatic && !historical && selected?.id === id && <Check className="size-4 shrink-0" aria-label="Selected" />}
             </StudioMenuItem>;
           })}
         </StudioMenu>
