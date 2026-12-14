@@ -45,6 +45,34 @@ The router and workspace agent validate the references as untrusted data. A refe
 
 Queued requests and saved drafts retain their original references. A restored draft with a saved version shows its revision above the input. Clearing the draft releases that reference locally. A contextual follow-up uses a separate turn because steering a running job accepts text only. Removing context restores ordinary steering.
 
+## Personal layout API
+
+A signed-in person who can read a chat can save their own views for that chat. Studio clients can use `GET` and `PUT /conversations/{id}/layout`. Both require the query parameters `expectedUserId` and `expectedProjectId` to match the current session and chat. The controller checks access again on every request, including private parent chats. Saving a layout has no effect on other readers, messages or chat activity.
+
+A first read returns `{"revision":null,"layout":null}`. To save, send that revision as `baseRevision` with the new layout. Both fields are required.
+
+```json
+{
+  "baseRevision": null,
+  "layout": {
+    "schemaVersion": 1,
+    "files": ["walk.md", "marker.glb"],
+    "previewIds": [],
+    "activeId": "chat",
+    "resourceId": "file:marker.glb",
+    "context": "paused"
+  }
+}
+```
+
+- Store up to 30 relative file paths and 10 preview UUIDs. The resource is null or an open `file:<path>` or `preview:<uuid>`. The active view is chat or that resource.
+- `auto` follows a resource, `paused` keeps context off and `none` leaves no primary target. A paused chat may have no open files.
+- Keep drafts, selected revisions, browser state, private URLs, permissions and device-specific pane positions local. A saved reference grants no access. Reopen through the authorized file and preview readers.
+- A successful write returns the stored layout and a new revision. Send `"layout": null` to clear. The revision survives a clear so an older device cannot reopen closed views with a late save. On HTTP 409, fetch the new state and resolve the conflict before retrying.
+- A 404 with the code `conversation_layout_unavailable` means the chat is unavailable to this person. Discard its saved views and keep drafts local. A controller without this endpoint can return a plain 404. Keep local views in that case.
+
+This endpoint supplies storage for cross-device resume. Existing clients can continue using their local layout cache.
+
 ## Verification
 
 Run the following checks after the [developer setup](../DEV_SETUP.md).
@@ -53,6 +81,7 @@ Run the following checks after the [developer setup](../DEV_SETUP.md).
 pnpm --filter @instafy/frontend exec vitest run composerArtifact conversationSurfaces ChatMessageContent useChatSubmitFlow useChatInvitePromptHandlers FilesPanel.save
 pnpm --filter @instafy/frontend exec playwright test --project=component composer-artifacts.spec.ts conversation-surfaces.spec.ts ar-workspace.spec.ts
 (cd packages/runtime-agent && cargo test --locked --lib artifact_context)
+python3 scripts/test-durable-notifications.py --controller-test conversation_layout
 ```
 
 The browser tests mount production components with local fixtures. On a deployed build, open a map and a document and try the example above without touching the picker. Compare two GLBs, close one and ask for it by name. Check that the agent asks before changing an ambiguous target. Switch to a second chat and verify that its views stay separate. Reopen the first chat in a fresh window and check its open tabs, selected view and **Auto** label.

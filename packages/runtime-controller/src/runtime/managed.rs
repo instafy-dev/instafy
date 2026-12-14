@@ -486,6 +486,9 @@ pub(crate) fn reconcile_reused_managed_runtime_metadata(
             "source".to_string(),
             JsonValue::String(MULTI_AGENT_WORKER_LEASE_SOURCE.to_string()),
         );
+        if let Some(group) = existing.and_then(|m| m.get("groupId")) {
+            requested_root.insert("groupId".to_string(), group.clone());
+        }
     }
     Ok(Some(JsonValue::Object(requested_root)))
 }

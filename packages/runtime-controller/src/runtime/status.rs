@@ -28,7 +28,7 @@ use crate::{workspace::LOCAL_RUNTIME_RECENCY_SECONDS, workspace::REMOTE_RUNTIME_
 use super::db::{ensure_project_exists, sanitize_runtime_event_data};
 use super::ensure::RuntimeEnsureOriginInfo;
 use super::pre_stop_flush::FlushPolicy;
-use super::stop::{stop_runtime_safely_with, StopOptions};
+use super::stop::{stop_runtime_safely_with, RuntimeIdentityExpectation, StopOptions};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1800,9 +1800,12 @@ pub(super) async fn release_leases_for_project(
                  where jobs.id = expired.id
                  returning jobs.id
              )
-             select released.id, expired.leased_by_runtime_id
+             select released.id, expired.leased_by_runtime_id, r.provider, r.active_lease_id
              from released_jobs released
-             join expired_jobs expired on expired.id = released.id",
+             join expired_jobs expired on expired.id = released.id
+             left join runtimes r on r.id = expired.leased_by_runtime_id and r.project_id = $1
+               and not exists (select 1 from runtime_leases t where t.parent_lease_id = r.active_lease_id
+                               and t.scope = 'tenant' and t.released_at is null)",
             &[project_id],
         )
         .await
@@ -1827,10 +1830,21 @@ pub(super) async fn release_leases_for_project(
         job_input_state_updates.extend(updates);
     }
 
-    let runtime_id_set: HashSet<Uuid> = rows
-        .iter()
-        .filter_map(|row| row.get::<_, Option<Uuid>>("leased_by_runtime_id"))
-        .collect();
+    // Capture the generation in the statement that found expired work.
+    // A tenant may have leased a job on a different project's host. The
+    // left join keeps that job in the requeue and omits its host from stops.
+    let mut runtime_ids = HashSet::new();
+    let mut targets = Vec::new();
+    for row in &rows {
+        let Some(id) = row.get::<_, Option<Uuid>>("leased_by_runtime_id") else {
+            continue;
+        };
+        if runtime_ids.insert(id) {
+            if let Some(provider) = row.get::<_, Option<String>>("provider") {
+                targets.push((id, provider, row.get::<_, Option<Uuid>>("active_lease_id")));
+            }
+        }
+    }
 
     transaction
         .commit()
@@ -1843,29 +1857,7 @@ pub(super) async fn release_leases_for_project(
     drop(connection);
 
     let released_job_ids: Vec<Uuid> = rows.iter().map(|row| row.get("id")).collect();
-    let runtime_ids: Vec<Uuid> = runtime_id_set.into_iter().collect();
-
-    for runtime_id in &runtime_ids {
-        if let Some(candidate) = fetch_runtime_candidate(&state.pool, project_id, runtime_id)
-            .await
-            .map_err(|(status, Json(error))| {
-                anyhow::anyhow!(
-                    "failed to inspect runtime before idle cleanup ({}): {}",
-                    status,
-                    error.message
-                )
-            })?
-        {
-            if super::access::runtime_is_private_self_hosted(
-                state,
-                &candidate.provider,
-                &candidate.capabilities,
-            ) {
-                // Expired work may be requeued, but a project-level idle signal
-                // must never power down a collaborator's private machine.
-                continue;
-            }
-        }
+    for (runtime_id, provider, lease_id) in &targets {
         let safe_stop = stop_runtime_safely_with(
             state,
             runtime_id,
@@ -1877,7 +1869,12 @@ pub(super) async fn release_leases_for_project(
                 skip_if_active_jobs: true,
                 require_idle_timeout: false,
                 allow_cleanup_pending_release: false,
-                expected_identity: None,
+                expected_identity: Some(RuntimeIdentityExpectation {
+                    project_id: Some(*project_id),
+                    provider: Some(provider.clone()),
+                    display_name: None,
+                    lease_id: *lease_id,
+                }),
             },
             FlushPolicy {
                 owner_grant: released_by == IdleRelease::Sweep,

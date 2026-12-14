@@ -9,10 +9,10 @@ import type { RunRecord } from "../types";
 const IDLE_THRESHOLD_MS = 90_000;
 const CHECK_INTERVAL_MS = 15_000;
 const ACTIVE_HEARTBEAT_MIN_INTERVAL_MS = 30_000;
-// Periodic re-send while continuously active: the controller persists genuine
-// activity durably (idle-stop decisions survive restarts), so a long working
-// session must refresh it even when no status transition happens.
-const ACTIVE_RESEND_INTERVAL_MS = 5 * 60_000;
+// The controller can reclaim another space's slot after 120 seconds without
+// activity. An editor may have no job to protect it. A run already has one.
+const EDITING_RESEND_INTERVAL_MS = 60_000;
+const RUN_RESEND_INTERVAL_MS = 5 * 60_000;
 const runtimeControllerEnabled = controllerClient.core.enabled;
 function now() {
   return Date.now();
@@ -95,7 +95,7 @@ export function useWorkspaceActivity(options?: { idleThresholdMs?: number }) {
       if (
         currentStatusRef.current === status &&
         status === "active" &&
-        now() - lastSentAtRef.current < ACTIVE_RESEND_INTERVAL_MS
+        now() - lastSentAtRef.current < (hasActiveRunRef.current ? RUN_RESEND_INTERVAL_MS : EDITING_RESEND_INTERVAL_MS)
       ) {
         return;
       }
@@ -238,12 +238,12 @@ export function useWorkspaceActivity(options?: { idleThresholdMs?: number }) {
         sendStatus("idle", lastInteractionRef.current);
         return;
       }
-      // Still genuinely active (recent interaction): refresh the durable
-      // activity record so a long session never looks idle server-side.
+      // Only report new input. The first minute elapses before the idle
+      // threshold, even if nobody touched the space after opening it.
       if (
-        currentStatusRef.current === "active" &&
+        currentStatusRef.current !== "idle" &&
         elapsed < idleThresholdMs &&
-        now() - lastSentAtRef.current >= ACTIVE_RESEND_INTERVAL_MS
+        lastInteractionRef.current > lastSentAtRef.current
       ) {
         sendStatus("active", lastInteractionRef.current);
       }

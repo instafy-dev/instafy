@@ -1196,9 +1196,11 @@ async fn requeue_metadata_ignores_newer_tenant_leases() -> anyhow::Result<()> {
                 transaction.rollback().await?;
                 runtime
             };
-            let metadata = load_runtime_requeue_metadata(&fixture.state, &runtime)
-                .await
-                .map_err(|(_, Json(error))| anyhow::anyhow!(error.message))?;
+            let (metadata, worker_group_id) =
+                load_runtime_requeue_metadata(&fixture.state, &runtime)
+                    .await
+                    .map_err(|(_, Json(error))| anyhow::anyhow!(error.message))?;
+            assert_eq!(worker_group_id, None);
             assert_eq!(
                 metadata,
                 Some(json!({ "source": "host", "sizeId": "standard" })),

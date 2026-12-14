@@ -16,6 +16,7 @@ use crate::agent::{
 };
 use crate::auth::{authenticate_request, RequestContext};
 use crate::tunnels::revoke_tunnels_for_scope;
+use crate::typed_sql::typed;
 use crate::{
     bad_request, ensure_project_write_access, forbidden, internal_error, load_project_record,
     not_found, publish_controller_event, unauthorized, ApiError, AppState,
@@ -460,8 +461,11 @@ async fn flush_workspace_before_stop(
     options: &StopOptions,
     request: Option<(&StopAuth, StopRequestKind)>,
     policy: FlushPolicy,
+    observation: Option<&StopObservation>,
 ) -> StopFlush {
-    match plan_workspace_flush_before_stop(state, runtime_id, options, request, policy).await {
+    match plan_workspace_flush_before_stop(state, runtime_id, options, request, policy, observation)
+        .await
+    {
         Ok((FlushPlan::Flush(target), planned_at)) => {
             let called_origin = target.calls_origin();
             let flushed = super::pre_stop_flush::flush(state, target).await;
@@ -550,16 +554,73 @@ impl StopFlush {
     }
 }
 
+/// Recheck the idle window under the runtime and lease locks. Another
+/// project attached to this host loses its tenant lease with the parent,
+/// so the owner's activity alone cannot establish idleness. Use the full
+/// window for jobs and editor pings, including transactions that began
+/// before the sweep and committed while a previous stop was in flight.
+/// Aggregate per project so the planner can use the project index even
+/// when recent jobs elsewhere would favor a scan of all job history.
+pub(super) async fn periodic_idle_activity(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    project_id: Uuid,
+    runtime_id: Uuid,
+    lease_id: Option<Uuid>,
+    checked_at: DateTime<Utc>,
+    idle_seconds: i64,
+) -> Result<bool, tokio_postgres::Error> {
+    client
+        .query_one(
+            "with spaces as (
+            select $1::uuid as project_id
+            union all
+            select project_id from runtime_leases
+            where parent_lease_id = $2 and scope = 'tenant' and released_at is null
+         )
+         select exists (
+            select 1 from runtime_leases
+            where (id = $2 or (parent_lease_id = $2 and scope = 'tenant' and released_at is null))
+              and coalesce(launched_at, requested_at) >= now() - interval '1 second' * $3
+         ) or exists (
+            select 1 from spaces s join project_user_activity a using (project_id)
+            where a.last_active_at > now() - interval '1 second' * $3
+         ) or exists (
+            select 1 from spaces s join workspace_leases w using (project_id)
+            where w.status = 'active' and w.expires_at > now()
+              and w.acquired_at > $4 and (w.runtime_id is null or w.runtime_id = $5)
+         ) or exists (
+            select 1 from spaces s
+            where (
+                select max(greatest(j.updated_at, j.heartbeat_at, j.leased_at))
+                from agent_jobs j where j.project_id = s.project_id
+            ) > now() - interval '1 second' * $3
+         )",
+            &[
+                &project_id,
+                &lease_id,
+                &(idle_seconds as f64),
+                &checked_at,
+                &runtime_id,
+            ],
+        )
+        .await
+        .map(|row| row.get(0))
+}
+
 /// Someone came back to the space after `since`: a new workspace lease this
-/// runtime serves, or a user's activity ping.
+/// runtime serves, or a user's activity ping. A reclaim also yields to
+/// a Shared Browser turn or placed message queued on this exact machine.
+/// Stopping it would fail that work instead of moving it to another slot.
 async fn workspace_reopened_since(
     transaction: &Transaction<'_>,
     runtime: &RuntimeDetails,
     since: DateTime<Utc>,
+    reclaim_idle_seconds: Option<i64>,
 ) -> Result<bool, (StatusCode, Json<ApiError>)> {
-    let leased: bool = transaction
+    let reopened: bool = transaction
         .query_one(
-            "select exists(
+            &format!(
+                "select exists(
                 select 1
                 from workspace_leases
                 where project_id = $1
@@ -567,13 +628,25 @@ async fn workspace_reopened_since(
                   and expires_at > now()
                   and acquired_at > $2
                   and (runtime_id is null or runtime_id = $3)
-             )",
-            &[&runtime.project_id, &since, &runtime.id],
+             ) or ($4 and exists (
+                select 1 from agent_jobs
+                where project_id = $1 and target_runtime_id = $3
+                  and status = 'queued'
+                  and ({BROWSER_TRANSPORT_SQL} = 'shared'
+                       or payload ->> 'required_runtime_id' = target_runtime_id::text)
+             ))"
+            ),
+            &[
+                &runtime.project_id,
+                &since,
+                &runtime.id,
+                &reclaim_idle_seconds.is_some(),
+            ],
         )
         .await
         .map_err(|error| internal_error(format!("failed to check workspace leases: {error}")))?
         .get(0);
-    if leased {
+    if reopened {
         return Ok(true);
     }
     // A missing activity table (schema lag) counts as no activity.
@@ -594,9 +667,16 @@ async fn workspace_reopened_since(
                 select 1
                 from project_user_activity
                 where project_id = $1
-                  and last_active_at > $2
+                  and last_active_at > $2::timestamptz - $3 * interval '1 second'
              )",
-            &[&runtime.project_id, &since],
+            // A ping uses its transaction start time. It can commit after
+            // selection with an earlier timestamp. Use the same cutoff the
+            // selector used, even after a slow flush.
+            &[
+                &runtime.project_id,
+                &since,
+                &(reclaim_idle_seconds.unwrap_or(0) as f64),
+            ],
         )
         .await
         .map(|row| row.get(0))
@@ -619,6 +699,7 @@ async fn plan_workspace_flush_before_stop(
     options: &StopOptions,
     request: Option<(&StopAuth, StopRequestKind)>,
     policy: FlushPolicy,
+    observation: Option<&StopObservation>,
 ) -> Result<(FlushPlan, DateTime<Utc>), (StatusCode, Json<ApiError>)> {
     let mut connection = state.pool.get().await.map_err(|error| {
         internal_error(format!("failed to get flush planning connection: {error}"))
@@ -638,9 +719,15 @@ async fn plan_workspace_flush_before_stop(
         .map_err(|error| internal_error(format!("failed to read the clock: {error}")))?
         .get(0);
     let live = matches!(runtime.status.as_str(), "ready" | "running" | "draining");
-    let plan = if preflight_runtime_stop(&transaction, &runtime, options)
-        .await?
-        .is_some()
+    let stale_observation = match observation {
+        Some(observed) => !observed.still_current(&transaction, &runtime).await?,
+        None => false,
+    };
+    let plan = if stale_observation
+        || options.spares_private_runtime(state, &runtime)
+        || preflight_runtime_stop(&transaction, &runtime, options)
+            .await?
+            .is_some()
     {
         FlushPlan::Skipped
     } else {
@@ -875,17 +962,54 @@ async fn quarantine_runtime_for_provider_release(
     })
 }
 
+impl StopOptions {
+    fn spares_private_runtime(&self, state: &AppState, runtime: &RuntimeDetails) -> bool {
+        matches!(self.source, "idle_lease_release" | "idle_stop")
+            && super::access::runtime_is_private_self_hosted(
+                state,
+                &runtime.provider,
+                &runtime.capabilities,
+            )
+    }
+
+    fn identity_skip_reason(&self, runtime: &RuntimeDetails) -> Option<&'static str> {
+        let expected = self.expected_identity.as_ref()?;
+        // These internal stops observe the actual generation, including
+        // the absence of one. An omitted lease in an API request, on the
+        // other hand, does not constrain the generation.
+        if matches!(self.source, "idle_stop" | "idle_lease_release")
+            && expected.lease_id != runtime.active_lease_id
+        {
+            return Some("runtime_lease_mismatch");
+        }
+        expected_identity_skip_reason(runtime, expected)
+    }
+}
+
 async fn preflight_runtime_stop(
     transaction: &Transaction<'_>,
     runtime: &RuntimeDetails,
     options: &StopOptions,
 ) -> Result<Option<StopOutcome>, (StatusCode, Json<ApiError>)> {
-    if let Some(reason) = options
-        .expected_identity
-        .as_ref()
-        .and_then(|expected| expected_identity_skip_reason(runtime, expected))
-    {
+    if let Some(reason) = options.identity_skip_reason(runtime) {
         return Ok(Some(StopOutcome::skipped(reason)));
+    }
+
+    // A job expiring in the owner project says nothing about tenants.
+    // The periodic sweep can retire this host once all of them are idle.
+    if options.source == "idle_lease_release" && runtime.active_lease_id.is_some() {
+        let shared: bool = transaction
+            .query_one(
+                "select exists(select 1 from runtime_leases
+                    where parent_lease_id = $1 and scope = 'tenant' and released_at is null)",
+                &[&runtime.active_lease_id],
+            )
+            .await
+            .map_err(|error| internal_error(format!("failed to check idle tenants: {error}")))?
+            .get(0);
+        if shared {
+            return Ok(Some(StopOutcome::skipped("attached_tenants")));
+        }
     }
 
     if options.require_idle_timeout {
@@ -911,6 +1035,215 @@ async fn preflight_runtime_stop(
     Ok(None)
 }
 
+/// The heartbeat the sweep selected. A fresh registration can reuse a
+/// runtime id, and even a newer heartbeat can time out while we inspect
+/// other machines. Leave that observation to the next tick.
+pub(super) struct StaleHeartbeat {
+    pub(super) project_id: Uuid,
+    pub(super) provider: String,
+    pub(super) lease_id: Option<Uuid>,
+    pub(super) status: String,
+    pub(super) last_seen_at: Option<DateTime<Utc>>,
+    pub(super) idle_ttl_seconds: i32,
+}
+
+impl StaleHeartbeat {
+    /// Called with the runtime locked, both before planning a save and
+    /// after the save, before quarantine. An already pending release
+    /// belongs to the original caller or the dedicated retry sweep.
+    async fn still_current(
+        &self,
+        transaction: &Transaction<'_>,
+        runtime: &RuntimeDetails,
+    ) -> Result<bool, (StatusCode, Json<ApiError>)> {
+        if self.project_id != runtime.project_id
+            || self.provider != runtime.provider
+            || self.lease_id != runtime.active_lease_id
+            || self.status != runtime.status
+            || self.last_seen_at != runtime.last_seen_at
+            || self.idle_ttl_seconds != runtime.idle_ttl_seconds
+        {
+            return Ok(false);
+        }
+        let Some(lease_id) = self.lease_id else {
+            return Ok(true);
+        };
+        // A lease can still be launching or already in cleanup even
+        // when the runtime's fields have not changed. Lock it in the
+        // same order as the stop, and leave deleted spaces to cleanup.
+        transaction
+            .query_typed_opt(
+                "select 1 from runtime_leases l join projects p on p.id = l.project_id
+                 where l.id = $1 and l.runtime_id = $2 and p.id = $3
+                   and p.status <> 'deleted' and l.status = 'active' and l.released_at is null
+                 for update of l",
+                typed![&lease_id, &runtime.id, &self.project_id],
+            )
+            .await
+            .map(|row| row.is_some())
+            .map_err(|error| internal_error(format!("failed to check heartbeat lease: {error}")))
+    }
+}
+
+/// Keep the reason for selecting a runtime until the last locked check.
+/// A lease alone cannot distinguish a launch from the same machine after
+/// registration, or a release another stop has already started.
+pub(super) enum StopObservation {
+    Heartbeat(StaleHeartbeat),
+    StalledQueue {
+        selected: StaleHeartbeat,
+        job_id: Uuid,
+    },
+    LaunchTimeout {
+        cleanup: bool,
+        updated_at: DateTime<Utc>,
+    },
+    LaunchRetry,
+    Orphan {
+        updated_at: DateTime<Utc>,
+    },
+}
+
+impl StopObservation {
+    fn skip_reason(&self) -> &'static str {
+        match self {
+            Self::Heartbeat(_) => "heartbeat_changed",
+            Self::StalledQueue { .. } => "queue_changed",
+            _ => "launch_changed",
+        }
+    }
+
+    async fn still_current(
+        &self,
+        transaction: &Transaction<'_>,
+        runtime: &RuntimeDetails,
+    ) -> Result<bool, (StatusCode, Json<ApiError>)> {
+        if let Self::Heartbeat(heartbeat) = self {
+            return heartbeat.still_current(transaction, runtime).await;
+        }
+        if let Self::StalledQueue { selected, job_id } = self {
+            if !selected.still_current(transaction, runtime).await? {
+                return Ok(false);
+            }
+            return super::sweeps::queue_still_stalled(transaction, runtime, job_id)
+                .await
+                .map_err(|error| internal_error(format!("failed to check stalled job: {error}")));
+        }
+        if runtime.status != "requested" || runtime.last_seen_at.is_some() {
+            return Ok(false);
+        }
+        let timeout = super::sweeps::REQUESTED_RUNTIME_LAUNCH_TIMEOUT_SECONDS;
+        if let Self::Orphan { updated_at } = self {
+            if runtime.active_lease_id.is_some() {
+                return Ok(false);
+            }
+            return transaction
+                .query_typed_opt(
+                    "select 1 from runtimes where id = $1 and updated_at = $2
+                   and updated_at < now() - ($3 * interval '1 second')",
+                    typed![&runtime.id, updated_at, &timeout],
+                )
+                .await
+                .map(|row| row.is_some())
+                .map_err(|error| {
+                    internal_error(format!("failed to check orphan launch: {error}"))
+                });
+        }
+        let Some(lease_id) = runtime.active_lease_id else {
+            return Ok(false);
+        };
+        let retry = matches!(self, Self::LaunchRetry);
+        // Even an already quarantined lease can be stopped between
+        // selection and release. That stop updates the runtime and can
+        // establish the first stop reason without changing the lease.
+        let (cleanup, updated_at) = match self {
+            Self::LaunchTimeout {
+                cleanup,
+                updated_at,
+            } => (*cleanup, Some(*updated_at)),
+            _ => (false, None),
+        };
+        let replace_after = super::sweeps::STALLED_LAUNCH_REPLACE_AFTER_SECONDS;
+        let grace = super::sweeps::QUARANTINE_RELEASE_GRACE_SECONDS;
+        // A genuine failed release stays retryable after the grace period.
+        // An explicit retry is only for a pending or launching generation.
+        transaction
+            .query_typed_opt(
+                "select 1 from runtime_leases l join projects p on p.id = l.project_id
+               join runtimes r on r.id = l.runtime_id
+              where l.id = $1 and l.runtime_id = $2 and p.id = $3
+                and p.status <> 'deleted' and l.released_at is null
+                and case when $4 then
+                       l.status in ('pending','launching')
+                       and l.requested_at <= now() - ($5 * interval '1 second')
+                    else
+                       r.updated_at = $9
+                       and l.requested_at < now() - ($6 * interval '1 second')
+                       and (l.status = 'cleanup_pending') = $7
+                       and (not $7 or l.updated_at < now() - ($8 * interval '1 second'))
+                    end
+              for update of l",
+                typed![
+                    &lease_id,
+                    &runtime.id,
+                    &runtime.project_id,
+                    &retry,
+                    &replace_after,
+                    &timeout,
+                    &cleanup,
+                    &grace,
+                    &updated_at
+                ],
+            )
+            .await
+            .map(|row| row.is_some())
+            .map_err(|error| internal_error(format!("failed to check stalled launch: {error}")))
+    }
+}
+
+/// The observation guards the decision to stop. After a successful
+/// quarantine, finalization instead requires the provider's acknowledged
+/// lease id, since the quarantine itself has cleared the heartbeat.
+pub(super) async fn stop_after_heartbeat_timeout(
+    state: &AppState,
+    runtime_id: &Uuid,
+    observed: StaleHeartbeat,
+    reason: &'static str,
+) -> Result<SafeRuntimeStop, (StatusCode, Json<ApiError>)> {
+    let options = StopOptions {
+        source: "heartbeat_timeout",
+        reason: Some(reason.to_string()),
+        skip_if_active_jobs: true,
+        require_idle_timeout: true,
+        allow_cleanup_pending_release: false,
+        expected_identity: None,
+    };
+    stop_if_unchanged(
+        state,
+        runtime_id,
+        options,
+        StopObservation::Heartbeat(observed),
+    )
+    .await
+}
+
+pub(super) async fn stop_if_unchanged(
+    state: &AppState,
+    runtime_id: &Uuid,
+    options: StopOptions,
+    observed: StopObservation,
+) -> Result<SafeRuntimeStop, (StatusCode, Json<ApiError>)> {
+    stop_runtime_safely_inner(
+        state,
+        runtime_id,
+        options,
+        FlushPolicy::CONTROLLER,
+        None,
+        Some(&observed),
+    )
+    .await
+}
+
 /// Stop one runtime without ever dropping the database generation fence before
 /// its external provider acknowledges release. Background sweeps use this
 /// helper so they follow the same two-phase cleanup protocol as explicit stop.
@@ -930,6 +1263,36 @@ pub(super) async fn stop_runtime_safely_with(
     runtime_id: &Uuid,
     options: StopOptions,
     policy: FlushPolicy,
+) -> Result<SafeRuntimeStop, (StatusCode, Json<ApiError>)> {
+    stop_runtime_safely_inner(state, runtime_id, options, policy, None, None).await
+}
+
+/// A reclaim checks activity again under the runtime lock, from the database
+/// timestamp of the idle check, even if the space had no origin to flush.
+pub(super) async fn stop_runtime_safely_since(
+    state: &AppState,
+    runtime_id: &Uuid,
+    options: StopOptions,
+    checked_at: DateTime<Utc>,
+) -> Result<SafeRuntimeStop, (StatusCode, Json<ApiError>)> {
+    stop_runtime_safely_inner(
+        state,
+        runtime_id,
+        options,
+        FlushPolicy::CONTROLLER,
+        Some(checked_at),
+        None,
+    )
+    .await
+}
+
+async fn stop_runtime_safely_inner(
+    state: &AppState,
+    runtime_id: &Uuid,
+    options: StopOptions,
+    policy: FlushPolicy,
+    checked_at: Option<DateTime<Utc>>,
+    observation: Option<&StopObservation>,
 ) -> Result<SafeRuntimeStop, (StatusCode, Json<ApiError>)> {
     // A controller fenced for pool retirement acts only for the drain: its
     // own sweeps would act through this node's provider on runtimes that may
@@ -961,13 +1324,23 @@ pub(super) async fn stop_runtime_safely_with(
     // can no longer save anything to canonical. On the controller's own stop
     // path the space owner's save-only permission covers a stop nobody holds
     // a workspace lease for.
-    let flushed = flush_workspace_before_stop(state, runtime_id, &options, None, policy).await;
-    // An idle stop gives way to someone who came back while it flushed.
-    let reopened_since = flushed
-        .called_origin_since
+    let flushed =
+        flush_workspace_before_stop(state, runtime_id, &options, None, policy, observation).await;
+    // A reclaim's idle check precedes the flush and its planning.
+    let reopened_since = checked_at
+        .or(flushed.called_origin_since)
         .filter(|_| STOPS_THAT_YIELD_TO_A_RETURNING_USER.contains(&options.source));
     let mut fenced = false;
-    let stopped = stop_after_flush(state, runtime_id, options, reopened_since, &mut fenced).await;
+    let stopped = stop_after_flush(
+        state,
+        runtime_id,
+        options,
+        reopened_since,
+        &mut fenced,
+        observation,
+        flushed.summary.status == "skipped",
+    )
+    .await;
     // The flush fenced the origin's saves for a stop that did not happen.
     let flush = if fenced {
         flushed.summary
@@ -990,6 +1363,8 @@ async fn stop_after_flush(
     mut options: StopOptions,
     reopened_since: Option<DateTime<Utc>>,
     fenced: &mut bool,
+    observation: Option<&StopObservation>,
+    skipped_before_flush: bool,
 ) -> Result<(RuntimeDetails, StopOutcome), (StatusCode, Json<ApiError>)> {
     let mut connection = state
         .pool
@@ -1001,6 +1376,20 @@ async fn stop_after_flush(
         .await
         .map_err(|error| internal_error(format!("failed to start stop transaction: {error}")))?;
     let runtime = fetch_runtime_for_update(&transaction, runtime_id).await?;
+    if let Some(observed) = observation {
+        // A locked job may have made us skip the save. If that lock
+        // is gone now, leave the decision to a fresh sweep and save.
+        if (skipped_before_flush && matches!(observed, StopObservation::StalledQueue { .. }))
+            || !observed.still_current(&transaction, &runtime).await?
+        {
+            transaction.rollback().await.map_err(|error| {
+                internal_error(format!(
+                    "failed to roll back skipped conditional stop: {error}"
+                ))
+            })?;
+            return Ok((runtime, StopOutcome::skipped(observed.skip_reason())));
+        }
+    }
     // The clean-up read its list a moment ago. A runtime started since is not
     // the one it found off, and stopping it would end that start.
     if options.source == TERMINAL_RUNTIME_CLEANUP_SOURCE
@@ -1011,6 +1400,14 @@ async fn stop_after_flush(
             .await
             .map_err(|error| internal_error(format!("failed to rollback skipped stop: {error}")))?;
         return Ok((runtime, StopOutcome::skipped("started_since")));
+    }
+    // Check the locked identity even if a private machine acquired
+    // a job that the project has since requeued.
+    if options.spares_private_runtime(state, &runtime) {
+        transaction.rollback().await.map_err(|error| {
+            internal_error(format!("failed to roll back skipped idle stop: {error}"))
+        })?;
+        return Ok((runtime, StopOutcome::skipped("private_runtime")));
     }
     if provider_runtime_missing_release_generation(state, &runtime) {
         return Err((
@@ -1031,27 +1428,72 @@ async fn stop_after_flush(
     };
 
     if let Some((lease_id, already_quarantined)) = provider_release_lease {
-        if !already_quarantined {
+        let skipped = if already_quarantined {
+            // A retry can bypass the idle and job checks after quarantine,
+            // but a stale stop must never release a different generation.
+            if matches!(
+                options.source,
+                "idle_stop"
+                    | "idle_lease_release"
+                    | super::ensure::RUNTIME_LIMIT_RECLAIM_STOP_REASON
+            ) {
+                // A competing stop owns this release. The dedicated retry
+                // sweep handles abandoned quarantines after their grace.
+                Some(StopOutcome::skipped("release_pending"))
+            } else {
+                options
+                    .identity_skip_reason(&runtime)
+                    .map(StopOutcome::skipped)
+            }
+        } else {
             let mut skipped = preflight_runtime_stop(&transaction, &runtime, &options).await?;
             if skipped.is_none() {
                 if let Some(since) = reopened_since {
-                    if workspace_reopened_since(&transaction, &runtime, since).await? {
+                    let reopened =
+                        if options.source == "idle_stop" && options.expected_identity.is_some() {
+                            periodic_idle_activity(
+                                &transaction,
+                                runtime.project_id,
+                                runtime.id,
+                                runtime.active_lease_id,
+                                since,
+                                state.config.runtime_idle_stop_seconds,
+                            )
+                            .await
+                            .map_err(|error| {
+                                internal_error(format!(
+                                    "failed to recheck idle runtime activity: {error}"
+                                ))
+                            })?
+                        } else {
+                            let reclaim =
+                                options.source == super::ensure::RUNTIME_LIMIT_RECLAIM_STOP_REASON;
+                            workspace_reopened_since(
+                                &transaction,
+                                &runtime,
+                                since,
+                                reclaim.then_some(state.config.runtime_limit_reclaim_idle_seconds),
+                            )
+                            .await?
+                        };
+                    if reopened {
                         info!(
                             runtime_id = %runtime.id,
                             project_id = %runtime.project_id,
                             source = options.source,
-                            "someone opened the space while its idle stop flushed; keeping the runtime"
+                            "someone opened the space before its idle stop; keeping the runtime"
                         );
                         skipped = Some(StopOutcome::skipped("workspace_reopened"));
                     }
                 }
             }
-            if let Some(outcome) = skipped {
-                transaction.rollback().await.map_err(|error| {
-                    internal_error(format!("failed to rollback skipped stop: {error}"))
-                })?;
-                return Ok((runtime_snapshot, outcome));
-            }
+            skipped
+        };
+        if let Some(outcome) = skipped {
+            transaction.rollback().await.map_err(|error| {
+                internal_error(format!("failed to rollback skipped stop: {error}"))
+            })?;
+            return Ok((runtime_snapshot, outcome));
         }
 
         let stop_reason = options
@@ -1430,6 +1872,7 @@ pub(crate) async fn runtime_stop(
                 &flush_options,
                 Some((&auth_context, StopRequestKind::Stop)),
                 FlushPolicy::REQUESTED,
+                None,
             )
             .await
         }
@@ -1792,6 +2235,7 @@ pub(crate) async fn stop_runtime_for_project(
         },
         None,
         FlushPolicy::REQUESTED,
+        None,
     )
     .await;
 
@@ -2188,6 +2632,7 @@ pub(crate) async fn runtime_remove(
         },
         Some((&auth_context, StopRequestKind::Remove)),
         FlushPolicy::REQUESTED,
+        None,
     )
     .await;
 
@@ -3215,11 +3660,7 @@ pub(crate) async fn perform_runtime_stop(
 ) -> Result<StopOutcome, (StatusCode, Json<ApiError>)> {
     let now = Utc::now();
 
-    if let Some(reason) = options
-        .expected_identity
-        .as_ref()
-        .and_then(|expected| expected_identity_skip_reason(runtime, expected))
-    {
+    if let Some(reason) = options.identity_skip_reason(runtime) {
         return Ok(StopOutcome::skipped(reason));
     }
 
