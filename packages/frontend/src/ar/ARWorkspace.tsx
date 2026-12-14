@@ -12,12 +12,15 @@ import { disposeModel, mountView, type ModelCameraView, type ModelScene } from "
 import { useModelRefresh, type ModelRefresh } from "./useModelRefresh";
 import { modelCopy, prepare, previewAsset, type Asset } from "./modelPreview";
 import { capabilities, measure, NO_AR, previewFormat, scan } from "./nativeAR";
+import { PhotoScan } from "./photoScan/PhotoScan";
 
 export type ModelEditorState = { blobOid: string; byteLength?: number; dirty: boolean; busy: boolean };
 export type { ModelRefresh };
 export type { ModelPart } from "./modelParts";
 
 export interface ARWorkspaceProps {
+  /** Enter the photo flow directly from a chat and return there on cancel. */
+  onExitPhotoScan?: () => void;
   source?: { format: ModelFormat; url: string };
   refresh?: ModelRefresh;
   comparing?: boolean;
@@ -31,7 +34,7 @@ export interface ARWorkspaceProps {
   /** The conversation may reference the viewed transform, never notes or model bytes. */
   onTransform?: (transform: { scalePercent: number; yaw: number; blobOid?: string } | null) => void;
   onUseSavedCopy?: (path: string) => void;
-  saveCopy?: (format: ModelFormat | "json", bytes: Uint8Array) => Promise<string>;
+  saveCopy?: (format: ModelFormat | "json", bytes: Uint8Array) => Promise<string | { localPath: string }>;
 }
 
 function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateStatus }: {
@@ -116,6 +119,7 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateSt
         <span className="w-12 text-right">{edit[key]}{scale ? "%" : "°"}</span>
       </label>;
     })}
+    {scene.fromPhotos && <p className="text-xs">Estimated from eight outlines. Check hidden surfaces and scale before use.</p>}
     {scene.notes.length > 0 && <div className="rounded-xl bg-slate-100 p-3 dark:bg-white/5">
       <p className="mb-1 text-xs font-medium">Saved notes · Dimensions in notes may be outdated</p>
       {scene.notes.map((note, i) => <p key={i} className="break-words">{note}</p>)}
@@ -138,14 +142,19 @@ function download(file: ModelFile) {
 
 export default function ARWorkspace({
   source, refresh, comparing, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange,
-  selectedPart, selectedPartBlobOid, onPickPart,
+  selectedPart, selectedPartBlobOid, onPickPart, onExitPhotoScan,
 }: ARWorkspaceProps) {
   const [status, setStatus] = useState(NO_AR);
   const [asset, setAsset] = useState<Asset>();
+  const [photos, setPhotos] = useState(!!onExitPhotoScan);
+  const [hasViews, setHasViews] = useState(false);
   const [distance, setDistance] = useState<number>();
+  const [unsavedMeasurement, setUnsavedMeasurement] = useState(false);
+  const [nativeScan, setNativeScan] = useState(false);
   const [edit, setEdit] = useState(initialEdit);
   const [busy, setBusy] = useState(Boolean(source));
-  const [savedPath, setSavedPath] = useState("");
+  const [saved, setSaved] = useState<string | { localPath: string }>("");
+  const savedPath = typeof saved === "string" ? saved : "";
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const format = source?.format;
@@ -192,11 +201,12 @@ export default function ARWorkspace({
   const dirty = percent !== initialEdit.percent || yaw !== initialEdit.yaw || edit.note !== initialEdit.note;
   // Notes and adjustments live here, even before a hash is available or if
   // this device has no WebCrypto. Loading the initial source is safe to leave.
-  const protectedView = !!asset && (dirty || busy);
+  const protectedView = hasViews || unsavedMeasurement ||
+    (!!asset && (busy || (source ? dirty : (photos || nativeScan || dirty) && !saved)));
   const applyRefresh = useCallback((next: Asset, oid: string | null) => {
     setAsset(next);
     setHash({ asset: next, oid });
-    setSavedPath("");
+    setSaved("");
     setError("");
   }, []);
   const update = useModelRefresh(format === "glb" ? refresh : undefined,
@@ -228,23 +238,26 @@ export default function ARWorkspace({
     }
   }
 
-  async function open(file: ModelFile) {
+  async function open(file: ModelFile, signal?: AbortSignal) {
     const next = await prepare(file);
-    if (lifetime.current?.signal.aborted) {
+    if (signal?.aborted || lifetime.current?.signal.aborted) {
       if (next.scene) disposeModel(next.scene.model);
       return;
     }
     setAsset(next);
-    setSavedPath("");
+    setSaved("");
     setEdit(initialEdit);
   }
 
   async function save(file: { format: ModelFormat | "json"; bytes: Uint8Array }) {
     if (!saveCopy) return;
-    setSavedPath("");
+    setSaved("");
     const signal = lifetime.current?.signal;
     const path = await saveCopy(file.format, file.bytes);
-    if (!signal?.aborted) setSavedPath(path);
+    if (!signal?.aborted) {
+      setSaved(path);
+      if (file.format === "json") setUnsavedMeasurement(false);
+    }
   }
 
   const saveError = "Could not save this copy. Check space access and available storage.";
@@ -262,7 +275,17 @@ export default function ARWorkspace({
   );
   return <div className="h-full overflow-y-auto overscroll-contain text-sm text-slate-700 dark:text-slate-200">
     <div className="mx-auto flex max-w-3xl flex-col gap-3 p-4">
-      {!source && !asset && <>
+      {!source && !asset && photos && <PhotoScan onHasViews={setHasViews}
+        onOpen={async (bytes, signal) => {
+          await open({ format: "glb", bytes }, signal);
+          if (!signal.aborted) setHasViews(false);
+        }}
+        onCancel={() => {
+          setHasViews(false);
+          if (onExitPhotoScan) onExitPhotoScan();
+          else setPhotos(false);
+        }} />}
+      {!source && !asset && !photos && <>
         <div className="flex flex-col items-center gap-3 rounded-xl bg-slate-100 p-6 text-center dark:bg-white/5">
           <CubeScan className="h-10 w-10" aria-hidden="true" />
           <p>Inspect a GLB in 3D or open a USDZ on iOS. Choose a self-contained model up to 12 MiB.</p>
@@ -281,22 +304,34 @@ export default function ARWorkspace({
           <Button size="sm" isDisabled={busy} onPress={() => input.current?.click()}>Import model</Button>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" isDisabled={busy} onPress={() => {
+            setError("");
+            setSaved("");
+            setPhotos(true);
+          }}>Scan from photos</Button>
           {(["scanObject", "scanRoom"] as const).map(method => status[method] && (
             <Button key={method} size="sm" variant="outline" isDisabled={busy} onPress={() => void run(async () => {
               const file = await scan(method);
-              if (file) await open(file);
+              if (file) {
+                await open(file);
+                setNativeScan(true);
+              }
             }, "Scan failed. Check camera access and try a smaller scan (up to 12 MiB).")}>
               {method === "scanObject" ? "Scan object" : "Scan room"}
             </Button>
           ))}
           {status.measure && <Button size="sm" variant="outline" isDisabled={busy} onPress={() => void run(async () => {
             const metres = await measure();
-            if (metres !== null) setDistance(metres);
+            if (metres !== null) {
+              setSaved("");
+              setDistance(metres);
+              setUnsavedMeasurement(true);
+            }
           }, "Measurement failed. Check camera access and tracking.")}>Measure</Button>}
         </div>
         {distance !== undefined && <div className="flex flex-wrap items-center gap-2">
           <span>Approx. {(distance * 1000).toFixed(1)} mm</span>
-          {saveCopy && <Button size="sm" variant="outline" isDisabled={busy} onPress={() => void run(() =>
+          {saveCopy && <Button size="sm" variant="outline" isDisabled={busy || !!saved} onPress={() => void run(() =>
             save({ format: "json", bytes: new TextEncoder().encode(JSON.stringify({ metres: distance, approximate: true })) }),
           saveError)}>Save measurement</Button>}
         </div>}
@@ -304,7 +339,7 @@ export default function ARWorkspace({
       </>}
       {!asset && updateStatus}
       {asset && <>
-        {asset.scene ? <ModelEditor scene={asset.scene} edit={edit} onEdit={next => { setSavedPath(""); setEdit(next); }}
+        {asset.scene ? <ModelEditor scene={asset.scene} edit={edit} onEdit={next => { setSaved(""); setEdit(next); }}
           busy={busy} updateStatus={updateStatus} selectedPart={visiblePart}
           onPick={canPick ? part => onPickPart(part, loadedOid) : undefined} /> :
           <p>USDZ model · {(asset.file.bytes.length / 1048576).toFixed(2)} MiB. Preview it in the iOS app.</p>}
@@ -312,22 +347,27 @@ export default function ARWorkspace({
           {canPreview && <Button size="sm" isDisabled={busy} onPress={() => void run(async () => {
             if (lifetime.current) await previewAsset(asset, edit, lifetime.current.signal);
           }, "Could not open AR. Check camera access and use a simpler model up to 12 MiB.")}>View in AR</Button>}
-          {saveCopy && <Button size="sm" variant={canPreview ? "outline" : "primary"} isDisabled={busy}
+          {saveCopy && <Button size="sm" variant={canPreview ? "outline" : "primary"} isDisabled={busy || typeof saved !== "string"}
             onPress={() => void run(() => save(modelCopy(asset, edit)), saveError)}>Save copy</Button>}
           <Button size="sm" variant="outline" isDisabled={busy} onPress={() => void run(async () => {
             download(modelCopy(asset, edit));
           }, "Could not export this model.")}>Download {asset.file.format.toUpperCase()}</Button>
           {!source && <Button size="sm" variant="ghost" isDisabled={busy} onPress={() => {
             setAsset(undefined);
-            setSavedPath("");
+            setPhotos(!!onExitPhotoScan);
+            setNativeScan(false);
+            setSaved("");
             setError("");
           }}>Discard</Button>}
         </div>
         <p>{saveCopy ? "Save copy adds a new file to this space." : "Saving to this space is unavailable."}</p>
       </>}
-      {!status.preview && <p>AR placement requires a supported phone running the Instafy app.</p>}
+      {!status.preview && (!photos || asset) && <p>AR placement requires a supported phone running the Instafy app.</p>}
       {busy && <LoadingStatus>Working…</LoadingStatus>}
       {savedPath && <p className="break-all" role="status">Saved {savedPath}</p>}
+      {typeof saved !== "string" && <p className="break-all" role="alert">
+        Saved {saved.localPath} on the desktop. Sync failed. Check Files before making another copy.
+      </p>}
       {savedPath && onUseSavedCopy && modelFormat(savedPath) &&
         <Button size="sm" variant="primary" isDisabled={busy} onPress={() => onUseSavedCopy(savedPath)}>
           Use saved copy in chat

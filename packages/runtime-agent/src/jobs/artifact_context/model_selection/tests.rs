@@ -61,7 +61,9 @@ fn reselect(root: &Path, metadata: &Value) {
 #[test]
 fn original_node_survives_both_routes_without_labels() {
     let root = tempfile::tempdir().unwrap();
-    let mut metadata = save(root.path(), &encode(&model().to_string()));
+    let mut doc = model();
+    doc["nodes"][1]["extras"] = json!({"note": "private-note about the other part"});
+    let mut metadata = save(root.path(), &encode(&doc.to_string()));
     for mode in ["auto", "picked"] {
         metadata["artifactAwareness"]["mode"] = json!(mode);
         for routing in [true, false] {
@@ -69,10 +71,15 @@ fn original_node_survives_both_routes_without_labels() {
             assert!(prompt.contains(&metadata["artifactContext"].to_string()));
             assert!(prompt.contains(VERIFY));
             assert_eq!(prompt.contains(EDIT), !routing);
-            assert_eq!(
-                prompt.contains("--node-index <nodeIndex> --expect-blob <blobOid>"),
-                !routing
-            );
+            for rule in [
+                "inspect <source.glb> --node-index <nodeIndex> --expect-blob <blobOid>",
+                "selectedPart.nodeIndex",
+                "selectedPart.label",
+                "the selected part",
+                "transform <source.glb> <new.glb> --node-index <nodeIndex> --expect-blob <blobOid>",
+            ] {
+                assert_eq!(prompt.contains(rule), !routing, "{rule}");
+            }
             assert!(!prompt.contains("private-"));
         }
     }
