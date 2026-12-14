@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { RUN_STOP_FIXTURE_STUBS } from "../../fixtures/run-stop-control/dataStubs.js";
 import { resolveViteReactDependencies } from "./viteComponentDependencies.js";
 
 /**
@@ -69,6 +70,10 @@ async function mountFixture(page: Page, dark: boolean) {
   const js = (body: string) => ({ contentType: "application/javascript", body });
   await page.route(`**${FIXTURE_PATH}`, (route) => route.fulfill({ contentType: "text/html", body: html }));
   await page.route(`**${FIXTURE_PATH}/main.js`, (route) => route.fulfill(js(main)));
+  // Keep the plan fixture independent of the application's virtual catalog.
+  for (const stub of ["/src/assistants/localBuiltInAssistantCatalog.ts", "/src/capabilities/localCapabilityArtifactRegistry.ts"]) {
+    await page.route(`**${stub}*`, (route) => route.fulfill(js(RUN_STOP_FIXTURE_STUBS[stub])));
+  }
   // Every lane has a run, so the card asks the controller for nothing.
   await page.route("**/src/services/runtimeController/jobs.ts*", (route) => route.fulfill(js(`
     export const cancelPlanGroup = async () => { throw new Error("not in this fixture"); };
@@ -88,6 +93,10 @@ for (const dark of [false, true]) {
 
       test(`a continued lane reads as its continuation, not a failure, in ${dark ? "dark" : "light"} at ${viewport.width}px`, async ({ page }) => {
         const errors = await mountFixture(page, dark);
+        await expect(page.getByTestId("plan-rerun-notice")).toBeVisible();
+        const progress = page.getByTestId("multi-agent-progress");
+        await expect(progress).toHaveText("1 active · 1 done");
+        await progress.click();
         const builder = page.locator('[data-agent-handle="@builder"]');
         await expect(builder).toHaveAccessibleName("Open run trace for @builder; status active");
         await expect(builder).not.toHaveClass(/rose/);

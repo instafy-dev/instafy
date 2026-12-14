@@ -1,7 +1,7 @@
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
-import { ChatBubbleQuestion, Check, Clock, GitBranch, MoreHoriz, Prohibition, ShieldQuestion, WarningTriangle } from "iconoir-react";
+import { ChatBubbleQuestion, Check, Clock, Computer, MoreHoriz, NavArrowDown, Prohibition, ShieldQuestion, WarningTriangle } from "iconoir-react";
 import { WarningTriangle as WarningTriangleSolid } from "iconoir-react/solid";
-import { MenuTrigger } from "react-aria-components";
+import { MenuTrigger, OverlayTriggerStateContext } from "react-aria-components";
 import { AiFace } from "../../../components/AiFace";
 import { Button, IconButton } from "../../../components/Button";
 import { MenuItemContent } from "../../../components/MenuItemContent";
@@ -78,6 +78,7 @@ type TeamLeaseMetrics = {
 };
 
 type TeamRuntimeSummary = {
+  buttonLabel: string;
   label: string;
   title: string;
 };
@@ -510,12 +511,12 @@ function formatTeamRuntimeSummary({
 
   const uniqueRuntimeIds = new Set(rows.map((row) => row.runtimeId));
   const machineCount = uniqueRuntimeIds.size;
-  // Each row is a workstream a machine took on (its job's lease).
-  const workstreamCount = rows.length;
+  const taskCount = rows.length;
   const spreadLabel =
-    `${workstreamCount} workstream${workstreamCount === 1 ? "" : "s"} on ` +
+    `${taskCount} task${taskCount === 1 ? "" : "s"} on ` +
     `${machineCount} machine${machineCount === 1 ? "" : "s"}`;
   return {
+    buttonLabel: machineCount === 1 ? "Machine" : "Machines",
     label: spreadLabel,
     // Copy summary copies this: the popover's heading, then its rows.
     title: [spreadLabel, ...rows.map((row) => `- ${row.summary}`)].join("\n"),
@@ -862,7 +863,7 @@ function statusLabel(status: TeamActivityStatus): string {
 // slot at the far end mirrors the face's square.
 const PLAN_CHIP_CLASS = "inline-flex min-w-0 max-w-full items-center gap-1 rounded-lg p-0.5 font-medium";
 
-// Workstreams' and Cancel group's touch target. Button gives every control a
+// Touch targets for the row's buttons. Button gives every control a
 // 44px box on a coarse pointer; here the box stays the chips' 24px, so a press,
 // an open menu or a focus ring looks as it does with a mouse, and an invisible
 // ::after takes the 44px instead: 10px above and below, 2px short of the 12px
@@ -945,66 +946,56 @@ function StatusSlot({ status, reveal = false }: { status: TeamActivityStatus; re
   );
 }
 
-function formatTeamStatusSummary({
-  plan,
-  workerActivityByHandle,
-  leadStatus,
-}: {
-  plan: MultiAgentPlanView;
-  workerActivityByHandle: Map<string, TeamActivity>;
-  leadStatus: TeamActivityStatus;
-}): string {
-  const statuses = plan.agents.map((agent) => {
-    const handleKey = normalizeHandleKey(agent.handle || agent.label);
-    return workerActivityByHandle.get(handleKey)?.status ?? "queued";
+// A plan is an assignment, not a count of agents already working. Use the
+// same per-task statuses as the chips, including any superseding jobs.
+function teamProgress(plan: MultiAgentPlanView, activities: Map<string, TeamActivity>, lead: TeamActivityStatus | undefined) {
+  const counts = { queued: 0, working: 0, waiting: 0, waiting_input: 0, done: 0, failed: 0, canceled: 0 };
+  for (const agent of plan.agents) {
+    const key = normalizeHandleKey(agent.handle || agent.label);
+    counts[activities.get(key)?.status ?? "queued"]++;
+  }
+  const { queued, working, done, failed, waiting, waiting_input: input, canceled } = counts;
+  const total = plan.agents.length;
+  const summary = [
+    lead === undefined ? null : `Lead ${lead === "done" ? "ready" : statusLabel(lead)}`,
+    failed && `${failed} failed`,
+    waiting && `${waiting} waiting for approval`,
+    input && `${input} waiting for input`,
+    working && `${working} active`,
+    queued && `${queued} queued`,
+    canceled && `${canceled} canceled`,
+    `${done}/${total} task${total === 1 ? "" : "s"} done`,
+  ].filter(Boolean).join(" · ");
+
+  // A failure or a question must stay visible even when details are closed.
+  // Never count the lead as one of its own tasks.
+  const problems = failed + Number(lead === "failed");
+  const approvals = waiting + Number(lead === "waiting");
+  const questions = input + Number(lead === "waiting_input");
+  const pending = approvals + questions;
+  const hasActiveJobs = working + queued + pending > 0 || lead === "queued" || lead === "working";
+  const progress = (status: TeamActivityStatus, label: string) => ({
+    status, label, summary, hasActiveJobs,
   });
-  const failed = statuses.filter((status) => status === "failed").length;
-  const done = statuses.filter((status) => status === "done").length;
-  const working = statuses.filter((status) => status === "working").length;
-  const queued = statuses.filter((status) => status === "queued").length;
-  const canceled = statuses.filter((status) => status === "canceled").length;
-  const waiting = statuses.filter((status) => status === "waiting").length;
-  const waitingInput = statuses.filter((status) => status === "waiting_input").length;
-  if (canceled || waiting || waitingInput) {
-    return [
-      leadStatus === "done" ? "Lead ready" : leadStatus === "working" ? "Lead active" : null,
-      failed ? `${failed} need attention` : null,
-      working ? `${working} active` : null,
-      queued ? `${queued} queued` : null,
-      waiting ? `${waiting} waiting for approval` : null,
-      waitingInput ? `${waitingInput} waiting for input` : null,
-      `${done}/${plan.agents.length} done`,
-      canceled ? `${canceled} canceled` : null,
-    ].filter(Boolean).join(" · ");
+  if (problems) return progress("failed", `${problems} failed` + (pending ? ` · ${pending} waiting` : ""));
+  if (pending) {
+    if (approvals && questions) return progress("waiting", `${pending} waiting`);
+    return approvals ? progress("waiting", `${approvals} awaiting approval`)
+      : progress("waiting_input", `${questions} awaiting input`);
   }
-  if (failed > 0) {
-    const parts = [`${failed} need attention`];
-    if (working > 0) {
-      parts.push(`${working} active`);
-    }
-    parts.push(`${done}/${plan.agents.length} done`);
-    return parts.join(" · ");
+  if (working) {
+    if (working === total) return progress("working", `${working} agent${working === 1 ? "" : "s"} working`);
+    const rest = queued ? `${queued} queued` : canceled ? `${canceled} canceled` : `${done} done`;
+    return progress("working", `${working} active · ${rest}`);
   }
-  if (leadStatus === "done") {
-    return `Lead ready · ${done}/${plan.agents.length} workstreams done`;
+  if (queued) {
+    if (queued === total) return progress("queued", `${queued} agent${queued === 1 ? "" : "s"} queued`);
+    return progress("queued", `${queued} queued · ${canceled ? `${canceled} canceled` : `${done} done`}`);
   }
-  if (leadStatus === "working") {
-    return `Lead active · ${done}/${plan.agents.length} workstreams done`;
-  }
-  if (working > 0) {
-    const parts = [`${working} active`];
-    if (queued > 0) {
-      parts.push(`${queued} queued`);
-    }
-    if (done > 0) {
-      parts.push(`${done}/${plan.agents.length} done`);
-    }
-    return parts.join(" · ");
-  }
-  if (done > 0) {
-    return `${done}/${plan.agents.length} workstreams done`;
-  }
-  return `${plan.agents.length} workstream${plan.agents.length === 1 ? "" : "s"} queued`;
+  if (canceled || lead === "canceled") return progress("canceled", canceled ? `${canceled} canceled` : "Lead canceled");
+  if (lead === "working") return progress("working", "Lead working");
+  if (lead === "queued") return progress("queued", "Lead queued");
+  return progress("done", `${done} task${done === 1 ? "" : "s"} done`);
 }
 
 // A touch or pen long-press on a lane opens that lane's "…" menu (touch has no
@@ -1093,6 +1084,38 @@ function useLaneLongPress(openMenu: (handleKey: string) => void) {
   return { chipProps, menuClosed };
 }
 
+// A modal menu makes the rest of the page inert. WebKit can send a tap on
+// that backdrop to the document root without the click React Aria waits for.
+// Only handle clean taps there, while this menu is mounted. Consume the tap
+// before closing so a control underneath (such as Cancel group) cannot fire.
+function PlanMenuBackdropTap() {
+  const menu = useContext(OverlayTriggerStateContext);
+  useEffect(() => {
+    if (!menu?.isOpen) return;
+    let start: Touch | undefined;
+    const begin = (event: TouchEvent) => {
+      const outside = event.target === document.body || event.target === document.documentElement;
+      start = outside && event.touches.length === 1 ? event.touches[0] : undefined;
+    };
+    const end = (event: TouchEvent) => {
+      const from = start;
+      start = undefined;
+      const to = event.changedTouches[0];
+      if (!from || !to || from.identifier !== to.identifier || !event.cancelable) return;
+      if (Math.hypot(from.clientX - to.clientX, from.clientY - to.clientY) > 8) return;
+      event.preventDefault();
+      menu.close();
+    };
+    document.addEventListener("touchstart", begin, { passive: true });
+    document.addEventListener("touchend", end, { passive: false });
+    return () => {
+      document.removeEventListener("touchstart", begin);
+      document.removeEventListener("touchend", end);
+    };
+  }, [menu]);
+  return null;
+}
+
 function stopContextMenu(event: MouseEvent<HTMLElement>) {
   event.preventDefault();
   event.stopPropagation();
@@ -1122,6 +1145,7 @@ export function MultiAgentPlanEntry({
     return new Set(plan.agents.map((agent) => normalizeHandleKey(agent.handle || agent.label)));
   });
   const [expandedFullEvidenceRows, setExpandedFullEvidenceRows] = useState<Set<string>>(() => new Set());
+  const [disclosure, setDisclosure] = useState<{ key: string; open: boolean } | null>(null);
   const [cancelGroupPending, setCancelGroupPending] = useState(false);
   const [groupSnapshot, setGroupSnapshot] = useState<{ key: string; value: ControllerPlanGroupStatus } | null>(null);
   const [openMenuHandle, setOpenMenuHandle] = useState<string | null>(null);
@@ -1166,12 +1190,14 @@ export function MultiAgentPlanEntry({
   // of the viewer's saved agents, as a lane does.
   const leadFace = withSavedAgentFace(teamActivity.leadFace ?? { handle: leadLabel }, savedAgents);
   const leadStatus = teamActivity.leadActivity?.status ?? "queued";
-  const hasActiveWorkers = plan.agents.some((agent) => {
-    const handleKey = normalizeHandleKey(agent.handle || agent.label);
-    const status = teamActivity.workerActivityByHandle.get(handleKey)?.status ?? "queued";
-    return status === "queued" || status === "working" || status === "waiting" || status === "waiting_input";
-  });
-  const showCancelGroup = Boolean(groupId) && (hasActiveWorkers || leadStatus === "working" || leadStatus === "waiting" || leadStatus === "waiting_input");
+  // A missing lead record is not a queued job, even when the lead chip shows a clock.
+  const progress = teamProgress(plan, teamActivity.workerActivityByHandle, teamActivity.leadActivity?.status);
+  const teamStatusSummary = progress.summary;
+  const canFold = plan.agents.length > 1;
+  const planKey = `${scopeKey}:${planMessage?.id ?? groupId}`;
+  const showTasks = !canFold || (disclosure?.key === planKey
+    ? disclosure.open : plan.presentation.workerEvidenceVisibility === "expanded");
+  const showCancelGroup = Boolean(groupId) && progress.hasActiveJobs;
   const handleCancelGroup = () => {
     if (!groupId || cancelGroupPending) {
       return;
@@ -1195,11 +1221,6 @@ export function MultiAgentPlanEntry({
         setCancelGroupPending(false);
       });
   };
-  const teamStatusSummary = formatTeamStatusSummary({
-    plan,
-    workerActivityByHandle: teamActivity.workerActivityByHandle,
-    leadStatus,
-  });
   const teamRuntimeSummary = formatTeamRuntimeSummary({
     plan,
     workerActivityByHandle: teamActivity.workerActivityByHandle,
@@ -1233,12 +1254,30 @@ export function MultiAgentPlanEntry({
 
   return (
     <div
+      role="group"
       data-testid="multi-agent-inline-status"
       data-plan-mode={plan.mode}
       className="mt-2 flex max-w-full flex-wrap items-center gap-1.5 text-xs pointer-coarse:mt-3 pointer-coarse:gap-y-3"
       aria-label={[teamStatusSummary, teamRuntimeSummary?.label].filter(Boolean).join("; ")}
     >
-      {teamRuntimeSummary ? (
+      {canFold ? (
+        <Button
+          type="button" variant="ghost" tone="muted" size="xs" radius="lg"
+          className={`min-w-0 !gap-1 pl-0.5 pr-1.5 focus-visible:!outline-hidden focus-visible:!ring-primary-500 dark:focus-visible:!ring-offset-[var(--color-studio-dark-panel)] ${PLAN_ROW_TOUCH_TARGET_CLASS}`}
+          aria-label={`${progress.label}, agent activity`}
+          aria-expanded={showTasks}
+          title={teamStatusSummary}
+          onPress={() => setDisclosure({ key: planKey, open: !showTasks })}
+          data-testid="multi-agent-progress"
+        >
+          <span className={`flex shrink-0 ${statusGlyphClassName(progress.status)}`}>
+            <StatusGlyph status={progress.status} />
+          </span>
+          <span>{progress.label}</span>
+          <NavArrowDown aria-hidden="true" className={`size-3.5 shrink-0${showTasks ? " rotate-180" : ""}`} />
+        </Button>
+      ) : null}
+      {showTasks && teamRuntimeSummary ? (
         <MenuTrigger>
           <Button
             type="button"
@@ -1250,13 +1289,14 @@ export function MultiAgentPlanEntry({
             // Button's pressed fill then, as every menu button does.
             className={`min-w-0 !gap-1.5 pl-0.5 pr-1.5 text-slate-600 focus-visible:!outline-hidden focus-visible:!ring-primary-500 dark:focus-visible:!ring-offset-[var(--color-studio-dark-panel)] ${PLAN_ROW_TOUCH_TARGET_CLASS}`}
             title={teamRuntimeSummary.title}
-            aria-label={`Workstreams; ${teamStatusSummary}; ${teamRuntimeSummary.label}`}
+            aria-label={`${teamRuntimeSummary.buttonLabel}; ${teamStatusSummary}; ${teamRuntimeSummary.label}`}
             data-testid="multi-agent-team-chip"
           >
-            <GitBranch aria-hidden="true" className="h-3.5 w-3.5 flex-none -scale-x-100" />
-            <span>Workstreams</span>
+            <Computer aria-hidden="true" className="size-3.5 flex-none" />
+            <span>{teamRuntimeSummary.buttonLabel}</span>
           </Button>
           <StudioPopover placement="bottom start" offset={6} className="w-72 p-1.5">
+            <PlanMenuBackdropTap />
             <div
               className="px-2 py-1.5 text-xs leading-relaxed text-slate-500 dark:text-slate-300"
               data-testid="multi-agent-team-runtime-summary"
@@ -1267,7 +1307,7 @@ export function MultiAgentPlanEntry({
               </div>
             </div>
             <StudioMenu
-              aria-label="Workstream actions"
+              aria-label="Machine details"
               data-testid="multi-agent-team-menu"
               onAction={(key) => {
                 if (String(key) === "copy-runtime-summary") {
@@ -1282,17 +1322,8 @@ export function MultiAgentPlanEntry({
             </StudioMenu>
           </StudioPopover>
         </MenuTrigger>
-      ) : (
-        <span
-          className="inline-flex min-w-0 items-center gap-1.5 py-1 pl-0.5 pr-1.5 font-medium text-slate-600 dark:text-slate-400"
-          title={teamStatusSummary}
-          data-testid="multi-agent-team-chip"
-        >
-          <GitBranch aria-hidden="true" className="h-3.5 w-3.5 flex-none -scale-x-100" />
-          <span>Workstreams</span>
-        </span>
-      )}
-      {plan.agents.map((agent) => {
+      ) : null}
+      {showTasks && plan.agents.map((agent) => {
         const handleKey = normalizeHandleKey(agent.handle || agent.label);
         const activity = teamActivity.workerActivityByHandle.get(handleKey) ?? null;
         const status = activity?.status ?? "queued";
@@ -1358,6 +1389,8 @@ export function MultiAgentPlanEntry({
                 }}
                 {...laneLongPress.chipProps(handleKey)}
                 disabled={!isInteractive}
+                // WebKit can otherwise Tab past this native button to its menu.
+                tabIndex={isInteractive ? 0 : undefined}
                 aria-expanded={canOpenRunTrace || !canShowEvidence ? undefined : isExpanded}
                 aria-label={actionLabel}
                 title={[`${taskIdentity} · ${statusLabel(status)}`, agent.scopeSummary, leaseMetricsLabel?.title].filter(Boolean).join("\n")}
@@ -1396,6 +1429,7 @@ export function MultiAgentPlanEntry({
                     <MoreHoriz aria-hidden="true" className="h-3.5 w-3.5" />
                   </IconButton>
                   <StudioPopover placement="bottom start" offset={6} className="w-52 p-1">
+                    <PlanMenuBackdropTap />
                     <StudioMenu
                       aria-label={`Actions for ${label}`}
                       data-testid="multi-agent-chip-menu"
@@ -1496,7 +1530,7 @@ export function MultiAgentPlanEntry({
           </Fragment>
         );
       })}
-      {leadLabel ? (
+      {showTasks && leadLabel ? (
         <span
           role="group"
           className={`${PLAN_CHIP_CLASS} ${statusChipClassName(leadStatus, false)}`}
@@ -1518,11 +1552,11 @@ export function MultiAgentPlanEntry({
           className={`min-w-0 pl-1 pr-1.5 text-slate-600 data-[hovered]:!text-rose-700 dark:data-[hovered]:!text-rose-300 focus-visible:!outline-hidden focus-visible:!ring-primary-500 dark:focus-visible:!ring-offset-[var(--color-studio-dark-panel)] ${PLAN_ROW_TOUCH_TARGET_CLASS}`}
           onPress={handleCancelGroup}
           isDisabled={cancelGroupPending}
-          title="Cancel remaining workstream jobs in this group"
+          title="Cancel the remaining tasks in this group"
           aria-label="Cancel group"
           data-testid="multi-agent-cancel-group"
         >
-          Cancel group
+          {showTasks ? "Cancel group" : "Cancel"}
         </Button>
       ) : null}
       {plan.agents.map((agent) => {

@@ -2031,7 +2031,8 @@ describe("ConversationMessageRows", () => {
     const evidenceRow = container.querySelector<HTMLButtonElement>('[data-testid="multi-agent-evidence-row"]');
     expect(evidenceRow).not.toBeNull();
     const teamChip = container.querySelector<HTMLElement>('[data-testid="multi-agent-team-chip"]');
-    expect(teamChip?.getAttribute("aria-label")).toContain("1 workstream on 1 machine");
+    expect(teamChip?.textContent).toBe("Machine");
+    expect(teamChip?.getAttribute("aria-label")).toContain("1 task on 1 machine");
     expect(container.querySelector('[data-testid="multi-agent-open-run"]')).toBeNull();
     expect(container.querySelector('[data-testid="multi-agent-runtime-metrics"]')).toBeNull();
     expect(evidenceRow?.getAttribute("aria-label")).toBe("Open run trace for Runtime/tool boundaries (@runtime); status done");
@@ -2404,11 +2405,12 @@ describe("ConversationMessageRows", () => {
     });
 
     const status = container.querySelector('[data-testid="multi-agent-inline-status"]');
+    await act(async () => status!.querySelector<HTMLButtonElement>('[data-testid="multi-agent-progress"]')!.click());
     const teamChip = container.querySelector<HTMLElement>('[data-testid="multi-agent-team-chip"]');
-    expect(status?.getAttribute("aria-label")).toContain("2 workstreams on 2 machines");
+    expect(status?.getAttribute("aria-label")).toContain("2 tasks on 2 machines");
     expect(teamChip?.tagName).toBe("BUTTON");
-    expect(teamChip?.getAttribute("aria-label")).toContain("2 workstreams on 2 machines");
-    expect(container.textContent).not.toContain("2 workstreams on 2 machines");
+    expect(teamChip?.getAttribute("aria-label")).toContain("2 tasks on 2 machines");
+    expect(container.textContent).not.toContain("2 tasks on 2 machines");
 
     await act(async () => {
       teamChip?.click();
@@ -2417,7 +2419,7 @@ describe("ConversationMessageRows", () => {
     const teamMenu = document.body.querySelector('[data-testid="multi-agent-team-menu"]');
     const teamRuntimeSummary = document.body.querySelector('[data-testid="multi-agent-team-runtime-summary"]');
     // The heading once, above one line per workstream, and no runtime wording.
-    expect(teamRuntimeSummary?.textContent?.split("2 workstreams on 2 machines")).toHaveLength(2);
+    expect(teamRuntimeSummary?.textContent?.split("2 tasks on 2 machines")).toHaveLength(2);
     expect(teamRuntimeSummary?.textContent).not.toMatch(/runtime|lane/i);
     expect(teamRuntimeSummary?.textContent).toContain("Alpha · machine aaaaaaaa · wait 100ms · ran 4.3s");
     expect(teamRuntimeSummary?.textContent).toContain("Beta · machine bbbbbbbb · wait 1.4s · ran 980ms");
