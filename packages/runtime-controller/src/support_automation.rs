@@ -12,7 +12,8 @@ pub(crate) const REPRODUCTION_ROUTE: &str = "select r.id from support_automation
        join conversations c on c.id=r.conversation_id and c.project_id=r.project_id
             and c.created_by=r.owner_id and c.visibility='private' and c.thread_kind='automation'
             and c.parent_conversation_id is null and coalesce(c.root_conversation_id,c.id)=c.id
-      where r.enabled and r.reporter_id=$1 and r.source_project_id is not distinct from $2
+      where r.enabled and r.reporter_id=$1 and r.project_id is distinct from $2
+        and (r.all_source_projects or r.source_project_id is not distinct from $2)
         and a.status in ('active','paused') and a.mode='prompt' and a.result_visibility='private'
         and (select count(*)=1 and bool_and(p.user_id=r.owner_id and p.role='owner')
                from conversation_participants p where p.conversation_id=c.id)";
@@ -70,7 +71,8 @@ pub(crate) async fn enqueue(
            insert into support_automation_events (route_id, report_id, source_id, kind, activity_at)
            select r.id, b.id, $2, $3, $4
              from bug_reports b join support_automation_routes r
-               on r.reporter_id=b.user_id and r.source_project_id is not distinct from b.project_id
+               on r.reporter_id=b.user_id and r.project_id is distinct from b.project_id
+              and (r.all_source_projects or r.source_project_id is not distinct from b.project_id)
             where b.id=$1 and r.enabled
               and ($3='submitted' or exists (
                   select 1 from support_automation_events
@@ -123,7 +125,8 @@ pub(super) async fn claim(
                 select e.id, e.activity_at from support_automation_events e
                 join bug_reports b on b.id=e.report_id
                 where e.route_id=r.id and e.run_id is null and not e.superseded
-                  and b.user_id=r.reporter_id and b.project_id is not distinct from r.source_project_id
+                  and b.user_id=r.reporter_id and r.project_id is distinct from b.project_id
+                  and (r.all_source_projects or r.source_project_id is not distinct from b.project_id)
                   and b.status<>'resolved' and b.customer_last_message_at=e.activity_at
                 order by e.activity_at,e.id limit 1
              ) pending on true
@@ -222,7 +225,8 @@ impl Claim {
                 and r.owner_id=a.user_id and r.project_id=a.project_id and r.conversation_id=a.conversation_id
               join support_automation_events e on e.route_id=r.id and e.id=$2
               join bug_reports b on b.id=e.report_id and b.user_id=r.reporter_id
-                and b.project_id is not distinct from r.source_project_id
+                and r.project_id is distinct from b.project_id
+                and (r.all_source_projects or r.source_project_id is not distinct from b.project_id)
              where a.id=$1 and a.project_id=$3 and a.user_id=$4 and a.conversation_id=$5
                and a.locked_until=$6 and a.locked_until>clock_timestamp() and a.updated_at=$7
                and a.status='active' and a.mode='prompt' and a.result_visibility='private'
@@ -357,7 +361,8 @@ async fn access_event(
            join automations a on a.id=r.automation_id and a.user_id=r.owner_id
                 and a.project_id=r.project_id and a.conversation_id=r.conversation_id
            join bug_reports b on b.id=e.report_id and b.user_id=r.reporter_id
-                and b.project_id is not distinct from r.source_project_id
+                and r.project_id is distinct from b.project_id
+                and (r.all_source_projects or r.source_project_id is not distinct from b.project_id)
            join agent_jobs j on j.id=e.job_id and j.run_id=e.run_id
                 and j.project_id=r.project_id and j.conversation_id=r.conversation_id
           where e.id=$1 and j.id=$2 and r.project_id=$3 and r.owner_id=$4 and r.conversation_id=$5
