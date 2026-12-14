@@ -60,6 +60,8 @@ mod claude_code_turn;
 #[cfg(test)]
 mod claude_code_turn_tests;
 #[cfg(test)]
+mod context_lookup_tests;
+#[cfg(test)]
 mod granted_turn_tests;
 pub(crate) use chat_attachments::TurnAttachments;
 mod conversation_context;
@@ -6802,6 +6804,13 @@ fn should_retry_team_planning_missing_final_on_provider_thread(
 impl JobProcessor {
     pub fn new(config: Arc<Config>) -> Self {
         let controller_tokens = ControllerTokenVerifier::new(config.controller_jwks_url.clone());
+        Self::with_controller_tokens(config, controller_tokens)
+    }
+
+    pub(crate) fn with_controller_tokens(
+        config: Arc<Config>,
+        controller_tokens: ControllerTokenVerifier,
+    ) -> Self {
         Self {
             config,
             codex_cache: Mutex::new(HashMap::new()),
@@ -7530,21 +7539,28 @@ impl JobProcessor {
         };
 
         let agent_query = project_context_card_agent_query(job);
+        // Keep the connection pool local to this lookup. A failed client
+        // construction for one scope can still be retried for the next.
+        let http = once_cell::sync::OnceCell::new();
         let mut cards = Vec::new();
         for scope in context_card_scope_requests(project_id, job.conversation_id) {
             match fetch_agent_context_cards_for_scope(
+                &http,
                 &self.config.controller_base_url,
                 controller_token,
                 project_id,
-                None,
-                Some(scope.scope_kind),
-                Some(scope.scope_id.as_str()),
-                12,
+                &scope,
                 &terms,
             )
             .await
             {
-                Ok(scoped_cards) => append_unique_context_cards(&mut cards, scoped_cards),
+                Ok(scoped_cards) => {
+                    append_unique_context_cards(&mut cards, scoped_cards);
+                    // Later scopes can only append after this ordered prefix.
+                    if cards.len() >= AGENT_CONTEXT_CARD_LIMIT {
+                        break;
+                    }
+                }
                 Err(error) => {
                     warn!(
                         project_id = %project_id,
@@ -7607,6 +7623,7 @@ impl JobProcessor {
         job: &LeaseJob,
         project_id: Uuid,
         workspace_token: Option<&str>,
+        refresh_client: Option<&reqwest::Client>,
     ) -> workspace_commit::PreTurnRefreshOutcome {
         let has_git_remote = self
             .config
@@ -7615,6 +7632,7 @@ impl JobProcessor {
             .and_then(|origin| origin.git_remote_url.as_deref())
             .is_some_and(|url| !url.trim().is_empty());
         let refresh = workspace_commit::PreTurnRefresh {
+            refresh_client,
             controller_base_url: &self.config.controller_base_url,
             workspace_token,
             project_id,
@@ -8390,6 +8408,28 @@ impl JobProcessor {
         cancel_signal: Option<JobCancelSignal>,
         active_turn_input: Option<ActiveTurnInputReceiver>,
     ) -> Result<JobExecution> {
+        self.run_apply_job_with_saves(
+            registration,
+            job,
+            commit_to_workspace,
+            progress,
+            cancel_signal,
+            active_turn_input,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn run_apply_job_with_saves(
+        &self,
+        registration: &Registration,
+        job: &LeaseJob,
+        commit_to_workspace: bool,
+        progress: Option<JobProgress>,
+        cancel_signal: Option<JobCancelSignal>,
+        active_turn_input: Option<ActiveTurnInputReceiver>,
+        saves: Option<&rolling_saves::RollingSaves>,
+    ) -> Result<JobExecution> {
         if self.isolated_workers.enabled
             && is_multi_agent_worker_job(job)
             && metadata_requests_write_scoped_workspace(job.payload.get("metadata"))
@@ -8420,6 +8460,7 @@ impl JobProcessor {
                     progress,
                     cancel_signal,
                     active_turn_input,
+                    saves.and_then(|s| s.refresh_client(job.id)),
                     &task_usage,
                     &turn_files,
                     &turn_start,
@@ -8472,6 +8513,7 @@ impl JobProcessor {
         progress: Option<JobProgress>,
         cancel_signal: Option<JobCancelSignal>,
         active_turn_input: Option<ActiveTurnInputReceiver>,
+        refresh_client: Option<&reqwest::Client>,
         task_usage: &TaskUsage,
         turn_files: &turn_continuation::TurnFiles,
         turn_start: &stopped_turn::TurnStart,
@@ -8550,6 +8592,7 @@ impl JobProcessor {
                     job,
                     project_id,
                     workspace_token.as_deref(),
+                    refresh_client,
                 ))
                 .await,
             )
@@ -21878,13 +21921,11 @@ fn context_card_identity(card: &PromptContextCard) -> (String, String, String, S
 }
 
 async fn fetch_agent_context_cards_for_scope(
+    http: &once_cell::sync::OnceCell<reqwest::Client>,
     controller_base_url: &reqwest::Url,
     controller_token: &str,
     project_id: Uuid,
-    agent_query: Option<&str>,
-    scope_kind: Option<&str>,
-    scope_id: Option<&str>,
-    limit: usize,
+    scope: &ContextCardScopeRequest,
     terms: &[String],
 ) -> Result<Vec<PromptContextCard>> {
     #[derive(serde::Deserialize)]
@@ -21903,27 +21944,19 @@ async fn fetch_agent_context_cards_for_scope(
         context: String,
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .context("failed to build context card client")?;
-
+    let client = http.get_or_try_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .context("failed to build context card client")
+    })?;
     let mut url = controller_base_url
         .join(format!("/projects/{project_id}/agent-contexts").as_str())
         .context("controller base URL invalid for context card list")?;
-    {
-        let mut query = url.query_pairs_mut();
-        if let Some(agent_query) = agent_query {
-            query.append_pair("agent", agent_query);
-        }
-        if let Some(scope_kind) = scope_kind {
-            query.append_pair("scopeKind", scope_kind);
-        }
-        if let Some(scope_id) = scope_id {
-            query.append_pair("scopeId", scope_id);
-        }
-        query.append_pair("limit", &limit.to_string());
-    }
+    url.query_pairs_mut()
+        .append_pair("scopeKind", scope.scope_kind)
+        .append_pair("scopeId", &scope.scope_id)
+        .append_pair("limit", "12");
 
     let response = client
         .get(url)
@@ -27380,6 +27413,7 @@ pub(crate) mod tests {
                     &test_registration_with_proxy(),
                     &job,
                     project_id,
+                    None,
                     None,
                 )
                 .await;

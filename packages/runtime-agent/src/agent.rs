@@ -806,7 +806,8 @@ impl RuntimeAgent {
         let config = Arc::new(config);
 
         let client = Arc::new(ControllerClient::new(&config)?);
-        let executor = Arc::new(AgentExecutor::new(config.clone()));
+        let processor = JobProcessor::with_controller_tokens(config.clone(), client.job_verifier());
+        let executor = Arc::new(AgentExecutor::with_processor(processor));
         // A local-engine turn running as the runtime shuts down reports nothing
         // (docs/Local-Engine-Turns.md 3.6).
         executor.processor().set_shutdown_signal(shutdown.clone());
@@ -964,8 +965,12 @@ impl RuntimeAgent {
             controller_token_source: Some(client.runtime_token_handle()),
         });
 
-        let mut origin_service =
-            OriginService::try_start(config.clone(), origin_overrides.clone()).await?;
+        let mut origin_service = OriginService::try_start_with_http(
+            config.clone(),
+            origin_overrides.clone(),
+            Some(client.registration_http()),
+        )
+        .await?;
         let presence_metadata = origin_service
             .as_ref()
             .and_then(|service| service.presence_metadata_handle());
@@ -1009,7 +1014,12 @@ impl RuntimeAgent {
                 controller_token: origin_controller_token.clone(),
                 controller_token_source: Some(client.runtime_token_handle()),
             });
-            origin_service = OriginService::try_start(config.clone(), token_only_overrides).await?;
+            origin_service = OriginService::try_start_with_http(
+                config.clone(),
+                token_only_overrides,
+                Some(client.registration_http()),
+            )
+            .await?;
         }
 
         // Tell the job pipeline which origin this process is serving (and

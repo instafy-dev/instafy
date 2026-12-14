@@ -2213,6 +2213,9 @@ async fn the_durable_stop_marker_is_written_only_when_durable() {
     let mut server = crate::server::OriginHttpServer::new(fx.config.clone()).unwrap();
     server.start().await.unwrap();
     let state = server.app_state().unwrap();
+    let reader = server.working_state_reader().unwrap();
+    assert!(!reader.has_saved_fingerprint());
+    assert!(reader.state().await.unwrap().changed);
     fx.write("notes.md", b"saved\n");
     let ctx = fx.ctx();
     let mut publisher = publisher(&ctx, TICK_BUDGET);
@@ -2225,6 +2228,7 @@ async fn the_durable_stop_marker_is_written_only_when_durable() {
         panic!("work to save");
     };
     publisher.execute_working_save(plan, &state.working_memory, None);
+    assert!(reader.has_saved_fingerprint());
     server.stop_flushing_workspace().await.unwrap();
     assert_eq!(marker(&fx).as_deref(), Some(DURABLE_MARKER));
     assert!(fx.local_refs(LOCAL_RECOVERY_ROOT).is_empty());

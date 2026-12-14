@@ -44,8 +44,42 @@ const MAX_AGENT_METADATA_STRING_CHARS: usize = 8_000;
 pub(crate) const MAX_AGENT_METADATA_ARRAY_ITEMS: usize = 80;
 const MAX_AGENT_METADATA_DEPTH: usize = 8;
 
+/// Only controller requests have a default deadline. The same pool also
+/// serves untimed public key reads and origin registration with its own limit.
+/// Never attach a default bearer to the pool.
+struct ControllerHttp(reqwest::Client);
+
+impl ControllerHttp {
+    const TIMEOUT: Duration = Duration::from_secs(20);
+
+    fn get(&self, url: Url) -> reqwest::RequestBuilder {
+        self.0.get(url).timeout(Self::TIMEOUT)
+    }
+
+    fn post(&self, url: Url) -> reqwest::RequestBuilder {
+        self.0.post(url).timeout(Self::TIMEOUT)
+    }
+
+    fn put(&self, url: Url) -> reqwest::RequestBuilder {
+        self.0.put(url).timeout(Self::TIMEOUT)
+    }
+
+    fn delete(&self, url: Url) -> reqwest::RequestBuilder {
+        self.0.delete(url).timeout(Self::TIMEOUT)
+    }
+
+    // A held poll gets the usual request budget in addition to the wait.
+    fn lease(&self, url: Url, wait: Duration) -> reqwest::RequestBuilder {
+        self.post(url).timeout(wait + Self::TIMEOUT)
+    }
+
+    fn reply_draft(&self, url: Url) -> reqwest::RequestBuilder {
+        self.post(url).timeout(Duration::from_secs(3))
+    }
+}
+
 pub struct ControllerClient {
-    http: reqwest::Client,
+    http: ControllerHttp,
     base_url: Url,
     // Shared with the origin server's presence loop (#144): registration
     // renewals write here and every reader sees the freshest token.
@@ -419,12 +453,11 @@ impl From<anyhow::Error> for LeaseError {
 impl ControllerClient {
     pub fn new(config: &Config) -> Result<Self> {
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
             .build()
             .context("failed to construct reqwest client")?;
 
         Ok(Self {
-            http,
+            http: ControllerHttp(http.clone()),
             base_url: config.controller_base_url.clone(),
             runtime_access_token: std::sync::Arc::new(ControllerTokenStore::new(
                 config.runtime_access_token.clone(),
@@ -435,10 +468,20 @@ impl ControllerClient {
             lease_max_jobs: config.lease_max_jobs,
             lease_seconds: config.lease_seconds,
             heartbeat_seconds: config.heartbeat_seconds,
-            agent_tokens: AgentTokenVerifier::new(config.controller_jwks_url.clone()),
+            agent_tokens: AgentTokenVerifier::with_client(config.controller_jwks_url.clone(), http),
             resources: Mutex::new(ResourceSampler::new(config.workspace_root.clone())),
             browser_profile_session: tokio::sync::Mutex::new(Default::default()),
         })
+    }
+
+    pub(crate) fn job_verifier(&self) -> crate::controller_tokens::ControllerTokenVerifier {
+        self.agent_tokens.job_verifier()
+    }
+
+    /// The caller sets its own request timeout and supplies the current
+    /// registration credential. The pool holds no default authorization.
+    pub(crate) fn registration_http(&self) -> &reqwest::Client {
+        &self.http.0
     }
 
     async fn send_register_request(
@@ -750,7 +793,7 @@ impl ControllerClient {
     pub async fn lease_once(&self, reg: &Registration) -> Result<LeasedJobs, LeaseError> {
         let request = self
             .http
-            .post(reg.lease_url.clone())
+            .lease(reg.lease_url.clone(), self.lease_wait)
             .header("content-type", "application/json")
             .bearer_auth(self.bearer_for_agent(reg));
 
@@ -768,10 +811,7 @@ impl ControllerClient {
             payload["poll_interval_ms"] = json!(self.poll_interval.as_millis() as u64);
         }
 
-        // A controller may hold the poll for up to `lease_wait`; the usual
-        // request budget starts after that.
         let response = request
-            .timeout(self.lease_wait + Duration::from_secs(20))
             .json(&payload)
             .send()
             .await
@@ -1307,9 +1347,8 @@ impl ControllerClient {
         seq: u64,
         draft: &crate::jobs::ReplyDraft,
     ) -> Result<bool> {
-        let response = self.http.post(self.base_url.join("/agent/reply-draft")?)
+        let response = self.http.reply_draft(self.base_url.join("/agent/reply-draft")?)
             .bearer_auth(self.bearer_for_agent(registration))
-            .timeout(Duration::from_secs(3))
             .json(&json!({ "job_id": job_id, "lease_attempt": lease_attempt, "segment": draft.segment, "seq": seq, "text": draft.text }))
             .send().await?;
         let status = response.status();
@@ -2125,11 +2164,28 @@ mod tests {
         let app = axum::Router::new()
             .fallback(picture_stand_in)
             .with_state(stand_in.clone());
+        test_controller_client(app).await
+    }
+
+    async fn test_controller_client(
+        app: axum::Router,
+    ) -> (
+        ControllerClient,
+        tokio::task::JoinHandle<()>,
+        tempfile::TempDir,
+    ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url: Url = format!("http://{}", listener.local_addr().unwrap())
             .parse()
             .unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
         let workspace = tempfile::tempdir().unwrap();
         let config = Config {
             controller_base_url: base_url.clone(),
@@ -2162,6 +2218,119 @@ mod tests {
             parent_dispositions_runtime_on_shutdown: false,
         };
         (ControllerClient::new(&config).unwrap(), server, workspace)
+    }
+
+    #[test]
+    fn controller_http_request_deadlines_and_overrides_are_per_request() {
+        let http = ControllerHttp(reqwest::Client::new());
+        let url = Url::parse("http://127.0.0.1/").unwrap();
+        for (request, method, seconds) in [
+            (http.get(url.clone()), "GET", 20),
+            (http.put(url.clone()), "PUT", 20),
+            (http.delete(url.clone()), "DELETE", 20),
+            (http.lease(url.clone(), Duration::from_secs(10)), "POST", 30),
+            (http.lease(url.clone(), Duration::ZERO), "POST", 20),
+            (http.reply_draft(url.clone()), "POST", 3),
+            (http.post(url), "POST", 20),
+        ] {
+            let request = request.build().unwrap();
+            assert_eq!(request.method().as_str(), method);
+            assert_eq!(
+                request.timeout().copied(),
+                Some(Duration::from_secs(seconds))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn controller_http_reuses_the_registration_connection_with_independent_key_caches() {
+        use axum::{Json, extract::ConnectInfo, http::HeaderMap};
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        use jsonwebtoken::{Algorithm, EncodingKey, Header};
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        use std::{net::SocketAddr, sync::Arc};
+
+        let project = Uuid::new_v4();
+        let runtime = Uuid::new_v4();
+        // Two different keys with the same id. Each verifier must continue to
+        // accept its own token after the other verifier has fetched its key.
+        let signed = || {
+            let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+            let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+            let keys = json!({"keys": [{
+                "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "kid": "test",
+                "x": URL_SAFE_NO_PAD.encode(pair.public_key().as_ref())
+            }]});
+            let mut header = Header::new(Algorithm::EdDSA);
+            header.kid = Some("test".into());
+            let now = Utc::now().timestamp();
+            let token = jsonwebtoken::encode(
+                &header,
+                &json!({
+                    "aud": runtime, "sub": "test", "project_id": project, "runtime_id": runtime,
+                    "scopes": ["agent.lease"], "iat": now, "exp": now + 300, "jti": "test"
+                }),
+                &EncodingKey::from_ed_der(pkcs8.as_ref()),
+            )
+            .unwrap();
+            (keys, token)
+        };
+        let (agent_keys, agent) = signed();
+        let (job_keys, job) = signed();
+        let peers = Arc::new(Mutex::new(Vec::new()));
+        let seen = peers.clone();
+        let app = axum::Router::new().fallback(
+            move |ConnectInfo(peer): ConnectInfo<SocketAddr>,
+                  uri: axum::http::Uri,
+                  headers: HeaderMap,
+                  _body: axum::body::Bytes| {
+                let mut calls = seen.lock();
+                calls.push(peer);
+                let keys = if calls.len() == 2 {
+                    agent_keys.clone()
+                } else {
+                    job_keys.clone()
+                };
+                async move {
+                    if uri.path() == "/runtime/register" {
+                        assert_eq!(headers["authorization"], "Bearer test-registration");
+                        return Json(json!({}));
+                    }
+                    assert_eq!(uri.path(), "/.well-known/jwks.json");
+                    assert!(!headers.contains_key("authorization"));
+                    // A key read must survive the ordinary controller deadline.
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_secs(21)).await;
+                    tokio::time::resume();
+                    Json(keys)
+                }
+            },
+        );
+        let (client, server, _workspace) = test_controller_client(app).await;
+        let url = client.base_url.join("/runtime/register").unwrap();
+        let (status, _) = client
+            .send_register_request(&url, &json!({}), Some("test-registration"))
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK);
+        let jobs = client.job_verifier();
+        let audience = runtime.to_string();
+        for _ in 0..2 {
+            client
+                .agent_tokens
+                .verify(&agent, &project, Some(&runtime), &["agent.lease"])
+                .await
+                .unwrap();
+            jobs.verify(&job, Some(&audience)).await.unwrap();
+        }
+        let peers = peers.lock();
+        assert_eq!(
+            peers.len(),
+            3,
+            "one registration and one key read per verifier"
+        );
+        assert!(peers.iter().all(|peer| *peer == peers[0]));
+        server.abort();
     }
 
     // A turn's end sends an open preview's new picture with this runtime's own

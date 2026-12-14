@@ -3,6 +3,12 @@
 Rust binary that runs inside the hosted runtime container. Responsibilities:
 
 - Register a runtime (`/runtime/register`) and maintain leases/heartbeats.
+  The embedded origin registers through the same HTTP pool with its own
+  60-second timeout and current credential. Agent and job verifiers reuse
+  that runtime's HTTP pool for public keys. Key requests have no controller
+  bearer or controller request deadline. Each verifier caches its own keys.
+  When rolling saves are enabled for a job, its pre-turn refresh reuses that
+  job's HTTP pool. Each request still supplies its own verified credential.
 - Renew that registration proactively: once half of the agent token's remaining
   lifetime has elapsed the agent re-registers with the runtime token minted by the
   previous register call, then swaps to the fresh tokens at the next idle point
@@ -13,6 +19,10 @@ Rust binary that runs inside the hosted runtime container. Responsibilities:
   token for 30 days
   ([how](../../docs/Self-Hosted-Runtime-Security.md#immutable-private-ownership)).
 - Execute Codex workflows (headless) for each leased job.
+  For prompt context, read conversation cards first. Request project cards
+  only when fewer than four distinct matches remain. Both requests use
+  the same connection pool within this lookup, with a ten-second timeout
+  per request. A failed conversation lookup still allows a project lookup.
 - Collect Codex event logs and return artifacts via `/agent/complete`.
 - Heartbeat each running job every second: a Stop cancels the job on the controller, and the turn
   learns of it from its next heartbeat. A job whose first heartbeat or secrets request says it is
