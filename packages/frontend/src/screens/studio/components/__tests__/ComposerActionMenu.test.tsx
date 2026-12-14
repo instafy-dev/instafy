@@ -76,6 +76,7 @@ describe("ComposerActionMenu", () => {
       stashDisabled?: boolean;
       onExpandDraft?: () => void;
       onUploadImage?: () => void;
+      onScanPhotos?: () => void;
       uploadImageDisabled?: boolean;
       uploadImageUnavailableReason?: string | null;
       onInsertSuggestion?: () => void;
@@ -169,6 +170,18 @@ describe("ComposerActionMenu", () => {
     } finally {
       unregister();
     }
+  });
+
+  it("offers local scanning separately from attachments only when workspace writes are available", async () => {
+    const onScanPhotos = vi.fn();
+    const button = () => container.querySelector<HTMLButtonElement>('[data-testid="composer-action-menu-scan-photos"]');
+    await renderMenu(true, true, { onScanPhotos, uploadImageDisabled: true });
+    expect(onScanPhotos).not.toHaveBeenCalled();
+    expect(button()?.textContent).toContain("Scan from photos");
+    await act(async () => button()!.click());
+    expect(onScanPhotos).toHaveBeenCalledOnce();
+    await renderMenu(true, true, { onScanPhotos, mutationDisabled: true });
+    expect(button()).toBeNull();
   });
 
   it("offers Upload image and Insert suggestion from the composer actions", async () => {

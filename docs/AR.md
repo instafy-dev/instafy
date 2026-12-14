@@ -29,6 +29,20 @@ Ask for a table 80 cm wide, 45 cm high and 50 cm deep. The skill creates a metri
 3. **Save copy** creates a new file beside the opened file, or in the selected folder for imports and scans. Reopen it to check dimensions and notes. A reopened copy starts at 100% of its new size. Saving uses the space's usual versioned origin or the active legacy draft. A read-only space cannot save a copy.
 4. On a supported phone, **View in AR** opens placement at the edited size. Moving the object around the room does not save a world anchor. Use **Save copy** for edits in the 3D viewer.
 
+## Scan from photos
+
+Open **+ → Scan from photos** in a writable, versioned chat, or **Files → File actions → 3D & AR → Scan from photos**. This option uses a regular camera or existing photos. **Scan object** is a separate iOS Object Capture workflow that produces a USDZ.
+
+1. Pick a rigid, opaque object. Put it against a plain contrasting background with soft lighting. Mark its centre and eight turn positions. Keep the camera fixed, level with the middle of the object and far enough away to limit perspective distortion. Keep the same zoom and leave a margin around the object.
+2. Select **Take photo** or **Choose photos**. Your device controls capture and permissions. Start at the front. Rotate the object clockwise by 45° as seen from above for each new picture. Keep the centre fixed. If selecting several photos, choose them in turn order.
+3. Check all eight outlines. Select a view to move or replace it. Retake clipped, low-contrast or crowded views. The scanner compares opposite outlines and checks the result against the views. Byte-for-byte repeats are rejected. Symmetry and re-encoding can hide repeated angles, so check the order yourself.
+4. Enter the measured base-to-top **Height (mm)** between 10 and 2000. **Width (mm)** is an optional independent check from the front. If the estimate differs by more than 10% or 2 mm, whichever is larger, check the measurement and retake views. Width never stretches the model to fit.
+5. Choose **Build 3D model**, inspect the dimensions and orbit the model. **Download GLB** keeps a local copy. **Save copy** writes a new file to the space. In chat, **Use saved copy in chat** opens that file as the current artifact. A draft or open history view can block the handoff. Finish that work and open the saved model from Files. The scan does not send a message.
+
+Use static JPEG, PNG or WebP up to 16 MiB, 25 megapixels and 8192 pixels per side. Export HEIC to JPEG first. The browser decodes the chosen files locally and keeps outlines and file fingerprints in memory during the scan. Instafy sends only the model on save. The phone's camera and photo library can keep their own copies. Closing a scan or leaving the chat can lose unsaved work. Scans in progress do not sync across devices.
+
+The GLB contains one uniformly coloured mesh in metres. The outer shape is an estimate from silhouettes. Thin parts, shadows, hidden recesses, reflective surfaces, camera tilt and off-centre rotation can change the result. Inspect and measure it before relying on its fit. There is no texture recovery or automatic separation into parts.
+
 ## Edit a part in chat
 
 Open a saved GLB from chat and tap a part, or choose it with the keyboard
@@ -85,7 +99,8 @@ up. If a new model fails to load, the last good view stays open. Choose
 | GLB viewer, edits and export | WebGL 2 | WebGL 2 | WebGL 2 |
 | AR placement | Unavailable | Quick Look, with local GLB to USDZ conversion | ARCore and SceneView, GLB |
 | Two-point measurement | Unavailable | ARKit | ARCore |
-| Object scan | Unavailable | iOS 17+ with Object Capture and on-device reconstruction | Unavailable |
+| Scan from photos (GLB) | Local photos and WebGL 2 | Photo picker and WebGL 2 | Photo picker and WebGL 2 |
+| Native object scan (USDZ) | Unavailable | iOS 17+ with Object Capture and on-device reconstruction | Unavailable |
 | Room scan | Unavailable | iOS 16+ with RoomPlan support | Unavailable |
 | USDZ | Save or download | Quick Look and scan output | Save or download |
 
@@ -108,6 +123,7 @@ The browser test reopens a saved byte stream without a live account. For native 
 
 - Install the current skill in a test space. Ask for the cube, check that the reply does not open the camera, and tap the filename to confirm **200 × 200 × 200 mm**. Test **View in AR** on first use and after granting and denying permission. Verify the file remains viewable in 3D after cancelling.
 - Check permission denial and cancellation before saving. Neither operation should add files. Check backgrounding during capture and retry.
+- Scan a measured object in eight turns. Use only its height for scale, then compare the width, depth and a visible opening with independent measurements. Verify a wrong width triggers a warning. Repeat with the phone's camera and photo picker, check that only a GLB is saved, and reopen it in chat.
 - Place the sample beside a real object of known dimensions. Check scale, moves, rotation and tracking after walking around it. Record device, lighting and observed error.
 - Measure a known distance twice and reopen the saved JSON. Use a physical reference for fit decisions.
 - On compatible iOS hardware, scan an object and a room. Verify both models reopen in Quick Look after saving. Check that the selected space contains the USDZ only, without the input photos.
