@@ -37,6 +37,7 @@ mod claude_material;
 mod config;
 mod connection_limit;
 mod conversation_goals;
+mod conversation_layout;
 mod conversation_stop;
 mod conversations;
 mod cors;
@@ -598,6 +599,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(change_undone::router())
         .merge(message_search::router())
         .merge(message_stashes::router())
+        .merge(conversation_layout::router())
         .merge(send_intents::router())
         .merge(user_input_requests::router())
         .merge(send_queue::router())
