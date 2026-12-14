@@ -158,6 +158,16 @@ impl SupportAutomation {
         )?)
     }
 
+    async fn elapse_report_cooldown(&self, report: Uuid) -> anyhow::Result<()> {
+        sql(
+            &self.pool,
+            "update bug_reports set created_at=created_at-interval '1 minute' where id=$1",
+            &[&report],
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn follow_up(&self, report: Uuid, request: Uuid) -> anyhow::Result<(StatusCode, Value)> {
         automation_json_request(
             &self.app,
@@ -365,6 +375,7 @@ async fn only_customer_messages_enqueue_follow_up_and_reopen_once() -> anyhow::R
 #[tokio::test]
 async fn support_enrollment_requires_the_exact_reporter_and_source() -> anyhow::Result<()> {
     with_fixture("support-excluded", async |case| {
+        case.prepare_dispatch().await?;
         // Even a member of the destination project cannot activate the route.
         let (status, _) = case
             .submit(case.operator_id, &case.operator_token, Uuid::new_v4())
@@ -386,9 +397,30 @@ async fn support_enrollment_requires_the_exact_reporter_and_source() -> anyhow::
             &[&case.route_id, &Uuid::new_v4()],
         )
         .await?;
+        case.elapse_report_cooldown(report).await?;
+        let outside_space = case.report().await?;
+        let (status, _) = case.follow_up(outside_space, Uuid::new_v4()).await?;
+        assert_eq!(status, StatusCode::CREATED);
+
+        // Enrolling this reporter later must not turn a reply on an old case into AI work.
+        sql(
+            &case.pool,
+            "update support_automation_routes set source_project_id=null where id=$1",
+            &[&case.route_id],
+        )
+        .await?;
         let (status, _) = case.follow_up(report, Uuid::new_v4()).await?;
         assert_eq!(status, StatusCode::CREATED);
+        case.tick().await?;
         assert_eq!(case.event_count().await?, 0);
+        assert_eq!(case.jobs().await?, 0);
+
+        // The same active automation should pick up a new report from the enrolled account.
+        case.elapse_report_cooldown(outside_space).await?;
+        case.report().await?;
+        case.tick().await?;
+        assert_eq!(case.event_count().await?, 1);
+        assert_eq!(case.jobs().await?, 1);
         Ok(())
     })
     .await
@@ -575,12 +607,7 @@ async fn refusing_the_run_binding_rolls_back_the_job_and_retains_the_event() -> 
 
         // The caller lost the successful response. A second case queues
         // independently and must survive the first job finishing.
-        sql(
-            &case.pool,
-            "update bug_reports set created_at=created_at-interval '1 minute' where id=$1",
-            &[&first],
-        )
-        .await?;
+        case.elapse_report_cooldown(first).await?;
         let second = case.report().await?;
         case.tick().await?;
         assert_eq!(case.jobs().await?, 1);

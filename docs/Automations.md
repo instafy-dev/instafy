@@ -51,6 +51,11 @@ automations retain their mode and defaults.
 
 ## Private support events
 
+All signed-in users can file a report and reply to their own cases. The
+allowlist controls which reports can start AI work. Use the reporter's
+authenticated account ID and the exact source project. Never grant operator
+access through `BUG_REPORTS_OPERATOR_USER_IDS` to enroll a reporter.
+
 A self-hosted controller can reserve a private prompt automation for one
 reporter and one exact source project. No routes are created automatically.
 A null source means only reports filed without a project. The reporter and
@@ -75,9 +80,11 @@ and conversation IDs to the intended reporter and source in
 `support_automation_routes`. Enable the route explicitly, then resume the
 automation. Browser roles have no direct access to these tables.
 
-- The controller queues new customer reports and their customer replies
-  transactionally. There is no backfill. Support answers and triage edits
-  cannot trigger jobs. Disabling a route stops intake and dispatch.
+- The controller queues matching reports and customer replies transactionally.
+  A reply can trigger work only if the original submission matched the same
+  route. Enabling a route leaves earlier reports in the Support inbox without
+  starting jobs for them. Support answers and triage edits cannot trigger jobs.
+  Disabling a route stops new events and dispatch while reporting stays available.
 - Pause retains pending events. The latest customer message on a case
   supersedes earlier pending work. A busy thread waits. Scheduled and manual
   starts are disabled for reserved destinations, even when the route is off.
