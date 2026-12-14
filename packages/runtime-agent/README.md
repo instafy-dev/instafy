@@ -17,6 +17,10 @@ Rust binary that runs inside the hosted runtime container. Responsibilities:
 - After an ordinary batch, allow at least 500 ms between the lease request that returned
   the batch and the next request. The batch's own time counts, so a long turn can pick up
   queued work immediately. Empty polls and lease errors keep their separate backoffs.
+- Terminal commands with explicit `writeIntent: false` keep their fresh checkout.
+  When the verified controller token has no write capability and there is no
+  separate workspace token, the agent skips the write lease and rolling saves.
+  This changes no shell permissions or controller policy.
 - Execute Codex workflows (headless) for each leased job.
 - Collect Codex event logs and return artifacts via `/agent/complete`.
 - Heartbeat each running job every second: a Stop cancels the job on the controller, and the turn
