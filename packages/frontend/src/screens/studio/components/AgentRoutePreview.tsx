@@ -93,7 +93,7 @@ function ReviewAction({ handoff, routes, onAddAgent, onDraft }: Pick<PreviewProp
           {recipient && onAddAgent ? <option value={NEW_AGENT}>Add agent…</option> : null}
         </select>
       ) : null}
-      {recipient ? (
+      {recipient && !solo ? (
         <Button type="button" variant="text" size="xs" tone="accent" onPress={() => draftFor(recipient.handle)}>
           {feedback ? handoff.shortened ? "Draft with excerpt" : "Draft with feedback" : "Ask for feedback…"}
         </Button>

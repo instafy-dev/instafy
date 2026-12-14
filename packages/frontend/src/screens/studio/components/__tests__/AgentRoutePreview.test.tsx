@@ -84,6 +84,22 @@ describe("agent routing before send", () => {
     expect(onDraft.mock.calls[0][0]).toBe("@build What would you improve in `totals.js` (version a1b2c3d4)?");
   });
 
+  it("still offers Add agent when a selected author becomes the only agent", () => {
+    showReview(new Map([["build", builder], ["review", reviewer]]));
+    const picker = host.querySelector("select")!;
+    picker.value = "build";
+    act(() => { picker.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(picker.value).toBe("build");
+
+    showReview(new Map([["build", builder]]));
+    expect(host.querySelector("select")).toBeNull();
+    expect(host.textContent).not.toContain("Ask for feedback…");
+    expect(host.textContent).toContain("Ask @build…");
+    press("Add agent");
+    expect(onAddAgent).toHaveBeenCalledOnce();
+    expect(onDraft).not.toHaveBeenCalled();
+  });
+
   it("names the author explicitly on an older edit and keeps the selected save for a new reviewer", () => {
     const routes = new Map([["build", builder]]);
     const author = savedChangeAction(routes, savedEdit);

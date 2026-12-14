@@ -267,7 +267,7 @@ function ReviewComposer({ followUp }: { followUp: boolean }) {
           selection={resolvePromptAgentSelection({ prompt: draft, assistantEnabled: true, extraAgentHandles: [], configuredAgentHandles: agentHandles })}
           reviewDraft={review} onReviewChange={setReview} canEdit busy={false} disabled={false} onManage={() => {}}
           reviewRefusal={review?.requireDifferentAi
-            ? "Couldn’t confirm a different provider. Select the @tag to change reviewer or turn off the check."
+            ? "Couldn’t confirm a different provider. Select the @tag to choose another agent or turn off the check."
             : undefined}
         />
       )}
