@@ -306,6 +306,25 @@ behavior. Studio distinguishes queued, working, waiting for approval, and cancel
 terminal rows reload from persisted runs, with a bounded group-status lookup for older cards.
 Historical cards with no recoverable group identity cannot use that fallback.
 
+### Checking progress in chat
+
+A plan with two or more assignments normally starts with one expandable progress
+button. A single assignment stays visible, and plans requesting expanded evidence
+start open. Counts use the current job for each assignment. A queued task, a
+mention in chat or an engine's private helper does not count as a working agent.
+A queued lead job remains pending after workers finish. A plan with no lead job
+can report its completed tasks. Failures, pending questions and approval requests
+remain visible with the task list closed, as do continuation notices and the
+**Cancel group** action while the group is active.
+
+Open progress to see task names, the lead and, when lease data exists, the machines
+used. Each task retains the agent handle as its identity and uses it as a fallback
+if the name is missing. Select a task to see its run or details. The task menu
+appears on hover or keyboard focus, or with a long press on touch screens. The expanded state survives updates
+to the same plan. In the component tests, check a 320 px viewport, mixed
+running and waiting tasks, and a stopped turn with an active continuation
+in `plan-chips.spec.ts` and `plan-rerun-notice.spec.ts`. These tests use simulated runs.
+
 ### Worker questions and human replies
 
 Tracked worker assignments can return a structured `request_user_input` action with 1–3
@@ -318,10 +337,6 @@ are answered one at a time in that composer; the complete set is submitted toget
 Replies accept text; attachments remain in the composer until removed or sent as an ordinary
 chat message. Replies are task information, never tool approvals or credential entry. Use
 the existing credential flow for secrets.
-Workstream chips show the plan's task label, retaining the agent handle as identity and as
-the fallback for older plans without labels. A chip opens its helper's run trace (or its
-details); its "…" menu shows on hover or keyboard focus, and on a touch screen, which has
-no hover, a long-press on the chip opens it.
 
 An ordinary single-recipient chat turn can also answer pending worker questions naturally.
 The controller supplies the existing routing preflight with a bounded set of questions owned
