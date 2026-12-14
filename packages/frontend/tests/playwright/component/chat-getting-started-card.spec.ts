@@ -203,7 +203,9 @@ test.describe("chat getting-started card", () => {
     expect(connectBox).not.toBeNull();
     expect(cardBox).not.toBeNull();
     expect(Math.abs(managedBox!.y - connectBox!.y)).toBeLessThanOrEqual(1);
-    expect(cardBox!.width).toBeLessThanOrEqual(560);
+    // Studio uses the shared card width, measured in root font units.
+    const rem = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
+    expect(cardBox!.width).toBeCloseTo(38 * rem, 0);
   });
 
   test("offers one wrapping row of live tools when AI is already connected", async ({ page }) => {

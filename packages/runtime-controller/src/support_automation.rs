@@ -94,6 +94,7 @@ pub(crate) async fn enqueue(
 pub(crate) struct Claim {
     automation_id: Uuid,
     event_id: Uuid,
+    pub(crate) subscription: Option<Uuid>,
     locked_until: DateTime<Utc>,
     revision: DateTime<Utc>,
 }
@@ -117,10 +118,14 @@ pub(super) async fn claim(
     // different destinations. A crashed scheduler loses its lease as usual.
     let rows = state.pool.get().await?.query(
         "with due as (
-           select a.id, pending.id as event_id
+           select a.id, pending.id as event_id, login.id as subscription_id
              from support_automation_routes r
              join automations a on a.id=r.automation_id and a.user_id=r.owner_id
                   and a.project_id=r.project_id and a.conversation_id=r.conversation_id
+             left join user_credentials login on login.user_id=r.owner_id
+                  and login.id::text=a.metadata->>'supportSubscription'
+                  and login.is_default and login.revoked_at is null and login.kind='codex_auth_json'
+                  and login.id::text<>$4 and login.id<>'00000000-0000-0000-0000-000000000000'
              join lateral (
                 select e.id, e.activity_at from support_automation_events e
                 join bug_reports b on b.id=e.report_id
@@ -131,6 +136,7 @@ pub(super) async fn claim(
                 order by e.activity_at,e.id limit 1
              ) pending on true
             where r.enabled and ($1::uuid is null or a.id=$1)
+              and (not (a.metadata ? 'supportSubscription') or login.id is not null)
               and a.status='active' and a.mode='prompt' and a.result_visibility='private'
               and (a.locked_until is null or a.locked_until<=now())
               and exists (select 1 from projects where id=a.project_id and status<>'deleted')
@@ -140,8 +146,9 @@ pub(super) async fn claim(
             for update of a skip locked
          )
          update automations a set locked_until=now()+($3::bigint * interval '1 second')
-          from due where a.id=due.id returning a.*, due.event_id",
-        &[&only, &AUTOMATION_SCHEDULER_BATCH_SIZE, &AUTOMATION_SCHEDULER_LOCK_SECONDS],
+          from due where a.id=due.id returning a.*, due.event_id, due.subscription_id",
+        &[&only, &AUTOMATION_SCHEDULER_BATCH_SIZE, &AUTOMATION_SCHEDULER_LOCK_SECONDS,
+          &crate::config::MANAGED_AI_CREDENTIAL_ID],
     ).await?;
     Ok(rows
         .iter()
@@ -151,6 +158,7 @@ pub(super) async fn claim(
             record.support_claim = Some(Claim {
                 automation_id: record.id,
                 event_id,
+                subscription: row.get("subscription_id"),
                 locked_until: row.get("locked_until"),
                 revision: record.updated_at,
             });
@@ -229,13 +237,15 @@ impl Claim {
                 and (r.all_source_projects or r.source_project_id is not distinct from b.project_id)
              where a.id=$1 and a.project_id=$3 and a.user_id=$4 and a.conversation_id=$5
                and a.locked_until=$6 and a.locked_until>clock_timestamp() and a.updated_at=$7
+               and (case when $9::uuid is null then not (a.metadata ? 'supportSubscription')
+                         else a.metadata->>'supportSubscription'=$9::uuid::text end)
                and a.status='active' and a.mode='prompt' and a.result_visibility='private'
                and b.status<>'resolved' and b.customer_last_message_at=e.activity_at
                and not exists (select 1 from agent_jobs where conversation_id=$5
                    and status in ('queued','leased') and run_id is distinct from $8)
              for update of a skip locked for update of r,b",
             &[&self.automation_id, &self.event_id, &project, &owner, &conversation,
-              &self.locked_until, &self.revision, &run],
+              &self.locked_until, &self.revision, &run, &self.subscription],
         ).await.map_err(|_| internal_error("failed to check support dispatch"))?;
         if valid.is_none()
             || transaction
@@ -254,6 +264,9 @@ impl Claim {
                 StatusCode::CONFLICT,
                 Json(ApiError::new("Support dispatch is no longer current.")),
             ));
+        }
+        if let Some(id) = self.subscription {
+            subscription::bind_job(transaction, job, id).await?;
         }
         transaction
             .execute(
@@ -329,14 +342,21 @@ async fn access_event(
         .await
         .map_err(|_| internal_error("support storage unavailable"))?;
     let transaction = connection.transaction().await.map_err(storage_error)?;
-    let job = authorize_active_job_if_scoped(
+    let claims = context.scoped_claims.as_ref().ok_or_else(unavailable)?;
+    let subscription_token = crate::auth::claims_have_scopes(claims, &[subscription::SCOPE]);
+    let required = if subscription_token {
+        subscription::SCOPE
+    } else {
+        crate::active_job_auth::ACTIVE_JOB_CONTROLLER_SCOPE
+    };
+    let job = crate::active_job_auth::authorize_active_job(
         &transaction,
         state,
-        &context,
+        claims,
+        required,
         ActiveJobProjectAccess::Write,
     )
-    .await?
-    .ok_or_else(unavailable)?;
+    .await?;
     if job.subject_context().is_service_role {
         return Err(unavailable());
     }
@@ -352,6 +372,8 @@ async fn access_event(
     let row = transaction
         .query_opt(
             "select e.report_id, e.kind, e.activity_at, e.claim_action, e.claimed_version,
+                j.payload ? 'support_subscription_only' as subscription_bound,
+                j.credential_id, a.metadata ? 'supportSubscription' as subscription_required,
                 b.customer_last_message_at, b.updated_at, b.status, b.assignee, b.labels,
                 b.duplicate_of is null as original, b.github_issue_url is null as unlinked,
                 (select prev.id from support_automation_events prev where prev.route_id=r.id
@@ -380,24 +402,31 @@ async fn access_event(
         .await
         .map_err(storage_error)?
         .ok_or_else(unavailable)?;
+    if subscription_token != row.get::<_, bool>("subscription_bound")
+        || subscription_token != row.get::<_, bool>("subscription_required")
+    {
+        return Err(unavailable());
+    }
+    if subscription_token {
+        subscription::require_bound_job(&transaction, job.job_id, row.get("credential_id")).await?;
+    }
     // A runtime can hand off a lease while a request waits for the locks.
-    let current = authorize_active_job_if_scoped(
+    let current = crate::active_job_auth::authorize_active_job(
         &transaction,
         state,
-        &context,
+        claims,
+        required,
         ActiveJobProjectAccess::Write,
     )
-    .await?
-    .ok_or_else(unavailable)?;
+    .await?;
     if current.job_id != job.job_id || current.subject_user_id != job.subject_user_id {
         return Err(unavailable());
     }
     // Transaction-start time can predate a wait on the job row. Even a
     // cached receipt needs a live lease when we return it.
-    let token_lease = context
-        .scoped_claims
+    let token_lease = claims
+        .lease_id
         .as_ref()
-        .and_then(|claims| claims.lease_id.as_ref())
         .map(|lease| Uuid::parse_str(lease))
         .transpose()
         .map_err(|_| unavailable())?;

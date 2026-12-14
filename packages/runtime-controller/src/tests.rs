@@ -9824,6 +9824,114 @@ async fn a_user_gets_the_stream_limit_and_a_closed_stream_frees_its_place() -> a
 }
 
 #[tokio::test]
+async fn hosted_git_event_reaches_a_signed_in_reader_without_other_refs() -> anyhow::Result<()> {
+    async fn next_event(
+        body: &mut axum::body::BodyDataStream,
+    ) -> anyhow::Result<serde_json::Value> {
+        let chunk = timeout(std::time::Duration::from_secs(5), body.next())
+            .await
+            .context("timed out waiting for a hosted Git event")?
+            .context("event stream closed")??;
+        let data = std::str::from_utf8(&chunk)?
+            .strip_prefix("data:")
+            .context("expected an SSE data frame")?;
+        Ok(serde_json::from_str(data)?)
+    }
+
+    let pool = require_origin_test_pool("hosted Git event delivery").await?;
+    let project_id = Uuid::new_v4();
+    let owner = Uuid::new_v4();
+    insert_bootstrap_project(&pool, &project_id, &owner, None).await?;
+    let origin_id = crate::origins::hosted_origin_id_for_project(&project_id);
+    let endpoint = "https://configured-origin.invalid";
+    let mut config = build_app_config(
+        test_origin_private_key(),
+        test_origin_public_key(),
+        "hosted-git-event",
+    );
+    config.hosted_origin_endpoint = Some(endpoint.to_string());
+    config.git_event_hook_secret = Some("test-git-hook".to_string());
+    let reader = crate::auth::issue_controller_token(&config, &owner)
+        .map_err(|error| controller_error("issue reader token", error))?;
+    let state = build_test_state(pool.clone(), config);
+    let app = crate::events::router()
+        .merge(crate::git_events::router())
+        .with_state(state.clone());
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/events?projectId={project_id}"))
+                .header("authorization", format!("Bearer {}", reader.token))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut events = response.into_body().into_data_stream();
+    let push = |updates: serde_json::Value| {
+        call_router(
+            &app,
+            Some("Bearer test-git-hook"),
+            "POST",
+            "/git/hooks/events".to_string(),
+            Some(json!({
+                "kind": "git.push.received", "repo": format!("{project_id}.git"),
+                "projectId": project_id, "defaultBranch": "main", "updates": updates
+            })),
+        )
+    };
+    let rev = "a".repeat(40);
+    let main = json!({"refName": "refs/heads/main", "newRev": rev});
+    let other = json!({"refName": "refs/heads/unrelated", "newRev": "b".repeat(40)});
+
+    // The stream must still require the configured hosted origin. Drain up
+    // to a visible event before registering it, since SSE checks on delivery.
+    let (status, _) = push(json!([main])).await?;
+    assert_eq!(status, StatusCode::OK);
+    publish_controller_event(
+        &state.events,
+        "project.changed",
+        Some(project_id),
+        None,
+        None,
+        None,
+        json!({}),
+    );
+    assert_eq!(next_event(&mut events).await?["kind"], "project.changed");
+
+    upsert_workspace_origin(
+        &pool,
+        &origin_id,
+        &project_id,
+        OriginMode::Hosted,
+        endpoint,
+        &["http".to_string()],
+        None,
+        None,
+        None,
+    )
+    .await?;
+    let (status, ignored) = push(json!([other])).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ignored["mappedEvents"], 0);
+    let (status, mapped) = push(json!([main, other])).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mapped["mappedEvents"], 1);
+    let event = next_event(&mut events).await;
+    drop(events);
+    sql(&pool, "delete from projects where id=$1", &[&project_id]).await?;
+    cleanup_test_user(&pool, &owner).await?;
+    let event = event?;
+    assert_eq!(event["kind"], "workspace.commit");
+    assert_eq!(event["project_id"], json!(project_id));
+    assert_eq!(
+        event["data"],
+        json!({"source": "git-service-hook", "projectId": project_id, "originId": origin_id, "rev": rev})
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn event_stream_hides_private_runtime_lifecycle_from_project_teammates() -> anyhow::Result<()>
 {
     let Some(pool) = setup_origin_test_pool().await? else {

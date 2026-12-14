@@ -5595,6 +5595,19 @@ fn is_bounded_job(job: &LeaseJob) -> bool {
         || !job.grants.is_empty()
 }
 
+/// Support can use Codex's native helpers within one grant, never a separate
+/// team, scoped worker, local engine or browser turn.
+pub(crate) fn is_support_subscription_turn(job: &LeaseJob) -> bool {
+    job.intent.as_deref() == Some("feature")
+        && job.engine.is_none()
+        && job.claude_code_login_id.is_none()
+        && !browser_hand_back::is_hand_back_job(job)
+        && job.grant_token.is_none()
+        && !is_bounded_job(job)
+        && !is_explicit_team_planning_job(job)
+        && multi_agent_plan_role(&job.payload).is_none()
+}
+
 /// Whether a turn runs in browser mode (`CodexRunOptions::expect_browser_session`): a browser
 /// turn does, and so does any turn on a runtime that hosts a browser session, but never a granted
 /// turn, whose one tool server is its broker. A granted job that is also a browser turn fails.
@@ -5611,7 +5624,13 @@ fn turn_browser_mode(job: &LeaseJob, runtime_is_browser_session: bool) -> Result
 }
 
 fn should_run_agent_routing_preflight_for_execution(job: &LeaseJob, prompt_text: &str) -> bool {
-    !is_bounded_job(job) && should_run_agent_routing_preflight(job, prompt_text)
+    // The controller already routed this event to its single private automation.
+    // Do not ask a model to hand it off to a browser or separate team.
+    job.payload
+        .get(crate::job_proxy_auth::SUPPORT_MARKER)
+        .is_none()
+        && !is_bounded_job(job)
+        && should_run_agent_routing_preflight(job, prompt_text)
 }
 
 /// An Instafy AI message's allowance of web searches for this turn (`managed_web_search`), or
@@ -7515,8 +7534,15 @@ impl JobProcessor {
         registration: &Registration,
         job: &LeaseJob,
     ) -> Result<Option<runtime_contracts::AccessTokenClaims>> {
+        let support = job
+            .payload
+            .get(crate::job_proxy_auth::SUPPORT_MARKER)
+            .is_some();
         let token = match job.controller_token.as_deref() {
             Some(token) => token,
+            None if support => {
+                bail!("Support subscription requires an event-scoped controller token")
+            }
             None => return Ok(None),
         };
 
@@ -7560,9 +7586,24 @@ impl JobProcessor {
             }
         }
 
-        let required_scope = "prompt.execute";
-        if !claims.scopes.iter().any(|value| value == required_scope) {
-            bail!("controller token missing required scope {required_scope}");
+        if support {
+            // Only the event CLI calls belong to the model. The workspace token is
+            // separate and never reaches a shell or the model.
+            let separated = job.workspace_token.is_some();
+            let lease_id = registration.lease_id.map(|id| id.to_string());
+            if claims.lease_id != lease_id
+                || claims.scopes.len() != 1 + usize::from(separated)
+                || !claims.scopes.iter().any(|value| value == "support.event")
+                || claims
+                    .scopes
+                    .iter()
+                    .any(|value| value == WORKSPACE_TOKEN_SEPARATED_SCOPE)
+                    != separated
+            {
+                bail!("Support subscription requires an event-only controller token");
+            }
+        } else if !claims.scopes.iter().any(|value| value == "prompt.execute") {
+            bail!("controller token missing required scope prompt.execute");
         }
 
         if let Some(expected_scopes) = job.controller_token_scopes.as_ref() {
@@ -7584,6 +7625,15 @@ impl JobProcessor {
         let (token, advertised_scopes, legacy) = if let Some(token) = job.workspace_token.as_deref()
         {
             (token, job.workspace_token_scopes.as_ref(), false)
+        } else if job
+            .payload
+            .get(crate::job_proxy_auth::SUPPORT_MARKER)
+            .is_some()
+        {
+            // The event token is never a legacy workspace token. Its separation
+            // marker, when present, still requires a workspace token.
+            self.verified_controller_claims(registration, job).await?;
+            return Ok(None);
         } else if let Some(token) = job.controller_token.as_deref() {
             // Rolling compatibility for runtimes talking to a controller that
             // has not started returning the internal-only workspace token.

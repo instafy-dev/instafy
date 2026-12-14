@@ -3,7 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolvePromptAgentSelection } from "../../../../conversations/assistantMentions";
-import { AgentRoutePreview } from "../AgentRoutePreview";
+import { AgentRoutePreview, savedChangeAction, suggestedReviewer } from "../AgentRoutePreview";
 import type { AgentRoute } from "../agentRoute";
 
 // The component tests in Chromium and WebKit exercise the real popover and Lexical tag.
@@ -61,6 +61,77 @@ describe("agent routing before send", () => {
     act(() => button!.click());
   }
 
+  const savedEdit = {
+    id: "save", handle: "build", paths: ["totals.js"], revision: "a1b2c3d4",
+    partial: false, reply: "", quoted: "", shortened: false, savedLater: false, feedbackTo: null,
+  };
+  const onAddAgent = vi.fn();
+  function showReview(routes: Map<string, AgentRoute>) {
+    const selection = resolvePromptAgentSelection({
+      prompt: "", assistantEnabled: true, extraAgentHandles: [], configuredAgentHandles: routes.keys(),
+    });
+    act(() => root.render(<AgentRoutePreview draft="" routes={routes} selection={selection} handoff={savedEdit}
+      onDraft={onDraft} onManage={onManage} onAddAgent={onAddAgent} canEdit disabled={false} busy={false} />));
+  }
+
+  it("offers a new agent and names the author for a follow-up", () => {
+    showReview(new Map([["build", builder]]));
+    expect(host.textContent).not.toContain("Ask for feedback…");
+    press("Add agent");
+    expect(onAddAgent).toHaveBeenCalledOnce();
+    expect(onDraft).not.toHaveBeenCalled();
+    press("Ask @build…");
+    expect(onDraft.mock.calls[0][0]).toBe("@build What would you improve in `totals.js` (version a1b2c3d4)?");
+  });
+
+  it("still offers Add agent when a selected author becomes the only agent", () => {
+    showReview(new Map([["build", builder], ["review", reviewer]]));
+    const picker = host.querySelector("select")!;
+    picker.value = "build";
+    act(() => { picker.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(picker.value).toBe("build");
+
+    showReview(new Map([["build", builder]]));
+    expect(host.querySelector("select")).toBeNull();
+    expect(host.textContent).not.toContain("Ask for feedback…");
+    expect(host.textContent).toContain("Ask @build…");
+    press("Add agent");
+    expect(onAddAgent).toHaveBeenCalledOnce();
+    expect(onDraft).not.toHaveBeenCalled();
+  });
+
+  it("names the author explicitly on an older edit and keeps the selected save for a new reviewer", () => {
+    const routes = new Map([["build", builder]]);
+    const author = savedChangeAction(routes, savedEdit);
+    expect(author).toEqual({ handle: "build", label: "Ask @build…" });
+    expect(savedChangeAction(new Map([["build", { ...builder, blocked: true }]]), savedEdit)?.label)
+      .toBe("Ask @build (unavailable)");
+    routes.set("review", reviewer);
+    expect(savedChangeAction(routes, savedEdit)).toEqual({ handle: "review", label: "Ask @review for feedback…" });
+  });
+
+  it("skips blocked or missing connections, accepts a backup and never redirects quoted feedback", () => {
+    const routes = new Map<string, AgentRoute>([
+      ["build", builder],
+      ["review", { ...reviewer, blocked: true, issue: "limited" }],
+      ["offline", { ...builder, handle: "offline", provider: null }],
+    ]);
+    showReview(routes);
+    const picker = host.querySelector("select")!;
+    expect(picker.value).toBe("");
+    expect(picker.querySelector('option[value="review"]')?.hasAttribute("disabled")).toBe(true);
+    expect(picker.querySelector('option[value="offline"]')?.hasAttribute("disabled")).toBe(true);
+    expect(suggestedReviewer(routes, savedEdit)).toBeUndefined();
+    routes.set("backup", { ...builder, handle: "backup", backup: true, issue: "limited", blocked: false });
+    expect(suggestedReviewer(routes, { ...savedEdit, feedbackTo: "review" })).toBeUndefined();
+    showReview(routes);
+    expect(picker.value).toBe("backup");
+    picker.value = Array.from(picker.options).find(option => option.text === "Add agent…")!.value;
+    act(() => { picker.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(onAddAgent).toHaveBeenCalledOnce();
+    expect(onDraft).not.toHaveBeenCalled();
+  });
+
   it("chooses a handle, allows a second agent on the same connection and shares no reply until asked", () => {
     const honey = { ...builder, handle: "honey", connectionKey: "private", providerKey: "openai", accountLabel: "Work" };
     const sage = { ...honey, handle: "sage" };
@@ -77,20 +148,23 @@ describe("agent routing before send", () => {
     });
     act(() => root.render(<AgentRoutePreview {...props} selection={selection("")} draft="" />));
     const select = host.querySelector("select")!;
-    expect(select.value).toBe("sky");
+    expect(select.value).toBe("sage");
     expect(Array.from(select.options, opt => opt.value)).toContain("honey");
     expect(host.textContent).not.toMatch(/Codex|Claude/);
+    select.value = "sky";
+    act(() => { select.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(select.value).toBe("sky");
     select.value = "sage";
     act(() => { select.dispatchEvent(new Event("change", { bubbles: true })); });
-    press("Draft review");
+    press("Ask for feedback…");
     const [draft, , reviewDraft] = onDraft.mock.calls[0];
-    expect(draft).toContain("@sage Review `totals.js` at a1b2c3d4");
+    expect(draft).toContain("@sage What would you improve in `totals.js` (version a1b2c3d4)?");
     expect(JSON.stringify(onDraft.mock.calls[0])).not.toMatch(/private|Work/);
     expect(reviewDraft).toEqual({ mode: "request", sourceMessageId: handoff.id });
     expect(draft).not.toContain("Don’t edit");
     act(() => root.render(<AgentRoutePreview {...props} selection={selection(draft)} draft={draft} reviewDraft={reviewDraft}
-      reviewRefusal="Choose another reviewer." />));
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Choose another reviewer.");
+      reviewRefusal="Choose another agent." />));
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Choose another agent.");
     expect(host.textContent).not.toMatch(/Work|Codex|Review only|Read only|No publishing|Different provider required|Switch to regular message/);
     expect(host.querySelector("input")).toBeNull();
     const menu = openTag("sage");
@@ -127,12 +201,6 @@ describe("agent routing before send", () => {
       draft={reply} menu={openTag("honey")} reviewDraft={{ ...feedbackDraft, mode: "feedback" }} />));
     press("Switch to regular message");
     expect(onReviewChange).toHaveBeenLastCalledWith();
-
-    act(() => root.render(<AgentRoutePreview {...props} routes={new Map([["honey", honey]])} selection={selection("")} draft="" />));
-    expect(host.querySelector("select")).toBeNull();
-    expect(host.textContent).toContain("@honey");
-    press("Draft review");
-    expect(onDraft.mock.calls.at(-1)?.[0]).toBe("@honey Review `totals.js` at a1b2c3d4.");
   });
 
   it("keeps warnings visible, with account and restrictions on the tag", () => {
@@ -149,14 +217,14 @@ describe("agent routing before send", () => {
     const show = (sourceMessageId: string, menu?: ReturnType<typeof openTag>) => act(() => root.render(
       <AgentRoutePreview routes={routes} selection={selection} draft={draft} handoff={null} onDraft={onDraft}
         onManage={onManage} menu={menu} canEdit disabled={false} busy={false} reviewDraft={{ ...reviewDraft, sourceMessageId }}
-        onReviewChange={onReviewChange} reviewRefusal="Choose another reviewer." />,
+        onReviewChange={onReviewChange} reviewRefusal="Choose another agent." />,
     ));
     show(reviewDraft.sourceMessageId);
     expect(host.querySelector('[role="dialog"]')).toBeNull();
     expect(host.textContent).not.toContain("Read only");
     expect(host.textContent).not.toContain(accountLabel);
     expect(host.textContent).toContain("@review would use Alternative.");
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Choose another reviewer.");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Choose another agent.");
     const menu = openTag("review");
     show(reviewDraft.sourceMessageId, menu);
     const panel = host.querySelector('[role="dialog"]')!;

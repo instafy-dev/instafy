@@ -214,6 +214,23 @@ provider service's: `PROXY_PINNED_MODEL` there, or else `MANAGED_AI_MODEL_ID`; a
 empty `PROXY_PINNED_MODEL` means no pin. That entry overrides the sidecar's env file, so a value
 in `proxy-credential-lease.env` has no effect.
 
+### Subscription-only Support jobs
+
+Point these jobs at a controller-integrated proxy with
+`PROXY_REQUIRE_CONTROLLER_AUTH=1`. A standalone proxy does not authenticate
+job tokens. A signed `proxy-support-subscription` grant requires the
+`runtime-controller` issuer, a current issue and expiry interval, and a
+specific project, runtime, run, job, lease attempt and personal credential.
+Older controller-integrated proxies reject this audience.
+
+The only permitted request is `/v1/responses` on `gpt-6.3-astra` with
+`reasoning.effort` set to `xhigh` (Ultra). Only client tools can run.
+The proxy asks the controller for a fresh lease on each request. The
+credential must be the assigned ChatGPT login. A renewal must keep the same
+credential and account. A missing, revoked or mismatched login stops the
+request without using a platform credential or API key. Provider subscription
+limits still apply.
+
 ### Persistent mode
 
 Codex sends Persistent as the exact JSON value `{"reasoning":{"effort":"disabled"}}`

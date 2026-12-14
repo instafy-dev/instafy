@@ -31,6 +31,10 @@ impl std::fmt::Debug for ResearchBudgetAccess {
 }
 
 impl ResearchBudgetAccess {
+    pub(crate) fn has_access_token(&self) -> bool {
+        self.access_token.is_some()
+    }
+
     pub(crate) fn from_controller(
         shared: bool,
         controller_url: &str,

@@ -20,6 +20,7 @@ struct StandIn {
     runtime_settings: Arc<Mutex<AgentRuntimeSettings>>,
     job_env: Arc<Mutex<HashMap<String, String>>>,
     secrets_fetches: Arc<AtomicUsize>,
+    unavailable_settings: Arc<AtomicBool>,
     /// The job is not leased any more: its secrets request is refused, as the controller
     /// refuses a cancelled job's.
     not_leased: Arc<AtomicBool>,
@@ -53,6 +54,9 @@ async fn heartbeat(State(stand_in): State<StandIn>) -> axum::response::Response 
 async fn secrets(State(stand_in): State<StandIn>) -> axum::response::Response {
     use axum::response::IntoResponse as _;
     stand_in.secrets_fetches.fetch_add(1, Ordering::SeqCst);
+    if stand_in.unavailable_settings.load(Ordering::SeqCst) {
+        return AxumStatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     if stand_in.not_leased.load(Ordering::SeqCst) {
         return (
             AxumStatusCode::BAD_REQUEST,
@@ -94,7 +98,7 @@ async fn responses(
     });
     let response = json!({
         "id":format!("resp_{}", Uuid::new_v4()),"status":"completed","object":"response",
-        "model":crate::job_model::PERSISTENT_MODEL,"output":[item],
+        "model":crate::job_model::ASTRA_MODEL,"output":[item],
         "usage":{"input_tokens":42,"output_tokens":12,"total_tokens":54}
     });
     let done = json!({"type":"response.output_item.done","output_index":0,"item":item});
@@ -393,7 +397,7 @@ async fn run_persistent_job() -> Result<()> {
     };
     assert_eq!(routing["reasoning"]["effort"], "high");
     assert!(!routing["input"].to_string().contains("<persistent_mode>"));
-    assert_eq!(main["model"], crate::job_model::PERSISTENT_MODEL);
+    assert_eq!(main["model"], crate::job_model::ASTRA_MODEL);
     assert_eq!(main["reasoning"]["effort"], "disabled");
     let input = main["input"].to_string();
     assert!(input.contains("<persistent_mode>"));
@@ -408,12 +412,173 @@ async fn run_persistent_job() -> Result<()> {
     Ok(())
 }
 
+fn support_settings() -> HashMap<String, String> {
+    HashMap::from([
+        ("CODEX_SUPPORT_SUBSCRIPTION_ONLY".into(), "1".into()),
+        ("CODEX_MODEL".into(), "gpt-6.3-astra".into()),
+        ("CODEX_MODEL_PROVIDER".into(), "openai".into()),
+        ("CODEX_AGENT_REASONING_EFFORT".into(), "ultra".into()),
+    ])
+}
+
+fn support_job(harness: &Harness) -> LeaseJob {
+    let mut job = harness.job_without_a_grant();
+    job.intent = Some("feature".into());
+    job.run_id = Some(Uuid::new_v4());
+    job.conversation_id = Some(Uuid::new_v4());
+    job.credential_id = Some(Uuid::new_v4());
+    job.payload = json!({"prompt_text":"What is two plus two?", "support_subscription_only":true});
+    job
+}
+
+#[tokio::test]
+async fn support_subscription_requires_its_own_audience_and_personal_job() {
+    let harness = Harness::start().await;
+    let allowed = |mut job: LeaseJob, audience: &str, search| {
+        job.proxy = Some(crate::job_proxy_auth::inert_grant_with_audience(
+            &job,
+            harness.registration.runtime_id,
+            search,
+            audience,
+        ));
+        crate::job_proxy_auth::JobProxyAuth::new(
+            harness.client.clone(),
+            &harness.registration,
+            &job,
+            None,
+        )
+        .is_ok()
+    };
+    let audience = "proxy-support-subscription";
+    let mut job = support_job(&harness);
+    assert!(allowed(job.clone(), audience, false));
+    assert!(!allowed(job.clone(), audience, true));
+    for other in ["proxy", "proxy-persistent"] {
+        assert!(!allowed(job.clone(), other, false));
+    }
+    let mut scoped = job.clone();
+    scoped.payload["metadata"] = json!({"multiAgentPlan":{"role":"worker"}});
+    assert!(!allowed(scoped, audience, false));
+    let mut local = job.clone();
+    local.engine = Some("claude-code".into());
+    assert!(!allowed(local, audience, false));
+    for id in [
+        None,
+        Some(Uuid::nil()),
+        Some(Uuid::parse_str("4d414e41-4745-4441-8949-4e5354414659").unwrap()),
+    ] {
+        let mut managed = job.clone();
+        managed.credential_id = id;
+        assert!(!allowed(managed, audience, false));
+    }
+    for marker in [json!("true"), json!(false), json!(null)] {
+        job.payload["support_subscription_only"] = marker;
+        assert!(!allowed(job.clone(), audience, false));
+        assert!(!allowed(job.clone(), "proxy", false));
+    }
+    job.payload = json!({"metadata":{"support_subscription_only":true}});
+    assert!(!allowed(job.clone(), audience, false));
+    assert!(allowed(job, "proxy", false));
+}
+
+#[test]
+fn support_subscription_refuses_incomplete_controller_settings_before_sampling() {
+    on_a_worker_stack(async {
+        let harness = Harness::start().await;
+        for key in support_settings().keys().map(Some).chain([None]) {
+            let mut env = support_settings();
+            if let Some(key) = key {
+                env.remove(key);
+            } else {
+                harness
+                    .stand_in
+                    .unavailable_settings
+                    .store(true, Ordering::SeqCst);
+            }
+            *harness.stand_in.job_env.lock() = env;
+            let mut job = support_job(&harness);
+            let mut grant = crate::job_proxy_auth::inert_grant_with_audience(
+                &job,
+                harness.registration.runtime_id,
+                false,
+                "proxy-support-subscription",
+            );
+            grant.url = harness.config.controller_base_url.to_string();
+            job.proxy = Some(grant);
+            RuntimeAgent::handle_job(
+                harness.client.clone(),
+                Arc::new(AgentExecutor::new(harness.config.clone())),
+                &harness.registration,
+                job,
+                0,
+                Arc::new(Mutex::new(HashSet::new())),
+            )
+            .await
+            .unwrap();
+            let mut requests = harness.stand_in.requests.lock();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0]["endpoint"], "complete");
+            assert_eq!(requests[0]["body"]["outcome"], "failed");
+            assert!(
+                requests[0]["body"]["error_message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Support subscription")
+            );
+            requests.clear();
+        }
+    });
+}
+
+#[tokio::test]
+async fn support_subscription_requires_unambiguous_scoped_settings() {
+    let harness = Harness::start().await;
+    let mut job = support_job(&harness);
+    let mut secrets = JobSecrets {
+        env: support_settings(),
+        inventory: Vec::new(),
+        inventory_complete: true,
+        runtime_settings: Default::default(),
+        research_budget: Default::default(),
+    };
+    let approved = initial_reasoning_grant(&job, Some(&secrets)).unwrap();
+    assert!(matches!(approved, Some(ReasoningGrant::SupportSubscription(id)) if id == job.id));
+    let env = process_job_environment(&secrets);
+    assert!(!env.contains_key("CODEX_SUPPORT_SUBSCRIPTION_ONLY"));
+    assert!(!env.contains_key("CODEX_AGENT_REASONING_EFFORT"));
+    for key in support_settings().keys() {
+        secrets.env.insert(key.clone(), "other".into());
+        assert!(initial_reasoning_grant(&job, Some(&secrets)).is_err());
+        secrets.env = support_settings();
+        secrets.inventory = vec![AgentSecretInventoryItem {
+            name: key.to_ascii_lowercase(),
+            description: None,
+        }];
+        assert!(initial_reasoning_grant(&job, Some(&secrets)).is_err());
+        secrets.inventory.clear();
+    }
+    secrets.research_budget = crate::research_budget::ResearchBudgetAccess::from_controller(
+        true,
+        "http://127.0.0.1:9",
+        Some("inert".into()),
+    );
+    assert!(initial_reasoning_grant(&job, Some(&secrets)).is_err());
+    secrets.research_budget = Default::default();
+    secrets.inventory_complete = false;
+    assert!(initial_reasoning_grant(&job, Some(&secrets)).is_err());
+    secrets.inventory_complete = true;
+    secrets
+        .env
+        .insert("CODEX_MANAGED_AI_REASONING_EFFORT".into(), "low".into());
+    assert!(initial_reasoning_grant(&job, Some(&secrets)).is_err());
+    job.payload = json!({"metadata":{"support_subscription_only":true}});
+    assert!(initial_reasoning_grant(&job, Some(&secrets)).is_err());
+    assert!(initial_reasoning_grant(&job, None).unwrap().is_none());
+}
+
 fn persistent_settings() -> HashMap<String, String> {
     HashMap::from([
-        (
-            "CODEX_MODEL".into(),
-            crate::job_model::PERSISTENT_MODEL.into(),
-        ),
+        ("CODEX_MODEL".into(), crate::job_model::ASTRA_MODEL.into()),
         ("CODEX_AGENT_REASONING_EFFORT".into(), "persistent".into()),
         (crate::job_model::PERSISTENT_ALLOWED.into(), "1".into()),
     ])
