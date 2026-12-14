@@ -1,4 +1,7 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ConversationState } from "../conversations/conversationState";
+import { isArtifactPath } from "./artifactPath";
+import { loadConversationLayout, saveConversationLayout } from "./workspaceTabPersistence";
 
 export type ConversationFileView = {
   id: string;
@@ -14,11 +17,13 @@ export type ConversationSitePreviewView = {
   id: string;
   previewId: string;
   title: string;
+  /** Display only, supplied by the current frame. Never saved. */
+  pageTitle?: string;
 };
 export type ConversationSurfaces = {
   activeId: string;
   resourceId: string;
-  /** null pauses context. Only an explicit pause survives reloading the views. */
+  /** null pauses context. Closing a target leaves the next view without a primary. */
   artifactId?: string | null;
   artifactPicked?: boolean;
   recentViews?: string[];
@@ -38,69 +43,168 @@ const SITE_PREVIEW_ID = /^[A-Za-z0-9-]{8,64}$/;
 export const isSitePreviewId = (value: unknown): value is string => typeof value === "string" && SITE_PREVIEW_ID.test(value);
 export const sitePreviewViewId = (previewId: string) => `preview:${previewId}`;
 const sitePreviewTitle = (value: string) => value.trim().slice(0, MAX_SITE_PREVIEW_TITLE);
+
+export function updatePreviewPageTitle(state: ConversationSurfaces, previewId: string, pageTitle: string | null): ConversationSurfaces {
+  const preview = state.previews.find(item => item.previewId === previewId);
+  if (!preview || preview.pageTitle === (pageTitle ?? undefined)) return state;
+  return { ...state, previews: state.previews.map(item =>
+    item === preview ? { ...item, pageTitle: pageTitle ?? undefined } : item) };
+}
 export function conversationSurfaceScope(userId: string | null, projectId: string | null, conversationId: string | null): string | null {
   return userId && projectId && conversationId ? JSON.stringify([userId, projectId, conversationId]) : null;
 }
 
 const storageKey = (scope: string) => `instafy:conversation-views:${scope}`;
 
-export function readConversationSurfaces(scope: string): ConversationSurfaces {
-  try {
-    const value = JSON.parse(sessionStorage.getItem(storageKey(scope)) ?? "null");
-    if (!value || !Array.isArray(value.files)) return DEFAULT_CONVERSATION_SURFACES;
-    const files: ConversationFileView[] = value.files.filter((file: ConversationFileView) =>
-      file && typeof file.path === "string" && file.path.length > 0 && file.id === `file:${file.path}`,
-    ).slice(0, MAX_FILES).map((file: ConversationFileView) => ({
+// Both reads and writes go through the same allowlist. The title on a
+// preview card is distinct from any text the current page sent to Studio.
+function layoutOf(value: ConversationSurfaces) {
+  const files: ConversationFileView[] = [];
+  const previews: ConversationSitePreviewView[] = [];
+  const ids = new Set<string>();
+  for (const file of value.files) {
+    if (!file || typeof file.path !== "string" || !isArtifactPath(file.path) ||
+        file.id !== `file:${file.path}` || ids.has(file.id)) continue;
+    ids.add(file.id);
+    files.push({
       id: file.id, path: file.path,
       ...(typeof file.line === "number" && Number.isFinite(file.line) ? { line: Math.max(1, Math.floor(file.line)) } : {}),
       ...(file.markdownView === "preview" || file.markdownView === "edit" ? { markdownView: file.markdownView } : {}),
-    }));
-    // Rebuilt field by field, so nothing but the id and title survives a reload.
-    const previews: ConversationSitePreviewView[] = (Array.isArray(value.previews) ? value.previews : []).filter((preview: ConversationSitePreviewView) =>
-      preview && isSitePreviewId(preview.previewId) && preview.id === sitePreviewViewId(preview.previewId)
-      && typeof preview.title === "string" && sitePreviewTitle(preview.title).length > 0,
-    ).slice(-MAX_SITE_PREVIEWS).map((preview: ConversationSitePreviewView) => ({
-      id: preview.id, previewId: preview.previewId, title: sitePreviewTitle(preview.title),
-    }));
-    const valid = (id: string) => id === "browser" || files.some(file => file.id === id) || previews.some(preview => preview.id === id);
-    const resourceId = valid(value.resourceId) ? value.resourceId : "browser";
-    return {
-      activeId: value.activeId === "chat" || valid(value.activeId) ? value.activeId : "chat",
-      resourceId,
-      artifactId: value.artifactId === null ? null : resourceId === "browser" ? undefined : resourceId,
-      split: value.split !== false,
-      ratio: typeof value.ratio === "number" && Number.isFinite(value.ratio) ? Math.min(0.7, Math.max(0.35, value.ratio)) : 0.55,
-      files,
-      previews,
-    };
-  } catch { return DEFAULT_CONVERSATION_SURFACES; }
+    });
+    if (files.length === MAX_FILES) break;
+  }
+  for (const preview of Array.isArray(value.previews) ? value.previews : []) {
+    if (!preview || !isSitePreviewId(preview.previewId) || preview.id !== sitePreviewViewId(preview.previewId) ||
+        ids.has(preview.id) || typeof preview.title !== "string" || !sitePreviewTitle(preview.title)) continue;
+    ids.add(preview.id);
+    const title = /:\/\/|\bp-[a-z0-9-]+--[a-z0-9-]+\.|[\p{Cc}\p{Cf}]/iu.test(preview.title) ? "Preview" : sitePreviewTitle(preview.title);
+    previews.push({ id: preview.id, previewId: preview.previewId, title });
+    if (previews.length === MAX_SITE_PREVIEWS) break;
+  }
+  const resourceId = ids.has(value.resourceId) ? value.resourceId : "browser";
+  return {
+    activeId: value.activeId === resourceId ? resourceId : "chat",
+    resourceId, files, previews,
+    split: value.split !== false,
+    ratio: typeof value.ratio === "number" && Number.isFinite(value.ratio) ? Math.min(0.7, Math.max(0.35, value.ratio)) : 0.55,
+  };
 }
 
-/** Owned by WorkspaceTabsProvider. Only view references/preferences are persisted. */
-export function useConversationSurfacesOwner() {
+function restoreLayout(raw: string | null, durable = false): ConversationSurfaces | null {
+  if (!raw || raw.length > 128_000) return null;
+  try {
+    const value = JSON.parse(raw);
+    if (!value || !Array.isArray(value.files)) return null;
+    const layout = layoutOf(value);
+    if (durable && layout.activeId === "browser") layout.activeId = "chat";
+    return {
+      ...layout,
+      artifactId: value.artifactId === null ? null
+        : layout.resourceId === "browser" || value.noPrimary === true ? undefined : layout.resourceId,
+    };
+  } catch { return null; }
+}
+
+export function readConversationSurfaces(scope: string, durable = false): ConversationSurfaces {
+  try {
+    const live = restoreLayout(sessionStorage.getItem(storageKey(scope)));
+    if (live) return live;
+  } catch { /* A blocked session store need not block the durable fallback. */ }
+  return (durable && restoreLayout(loadConversationLayout(scope), true)) || DEFAULT_CONVERSATION_SURFACES;
+}
+
+function saveLayout(scope: string, state: ConversationSurfaces, projectId?: string) {
+  const layout = {
+    ...layoutOf(state),
+    ...(state.artifactId === null ? { artifactId: null } : state.artifactId === undefined ? { noPrimary: true } : {}),
+  };
+  try { sessionStorage.setItem(storageKey(scope), JSON.stringify(layout)); } catch { /* In-memory fallback. */ }
+  if (!projectId) return;
+  // Only an already-open browser in this tab can resume its own view.
+  // Never opt a new window into browser control, even on a narrow screen.
+  if (layout.activeId === "browser") layout.activeId = "chat";
+  const empty = !layout.files.length && !layout.previews.length && state.artifactId !== null &&
+    layout.split && layout.ratio === DEFAULT_CONVERSATION_SURFACES.ratio;
+  saveConversationLayout(scope, projectId, empty ? null : JSON.stringify(layout));
+}
+
+type ChatHistory = {
+  userId: string;
+  projectId: string;
+  conversations: readonly Pick<ConversationState, "localId" | "controllerId" | "lifecycleStatus" | "remoteSummaryPending">[];
+};
+
+/** The layout follows the controller conversation even when a later login
+ * assigns a new local chat id. Draft-only chats stay in the current window. */
+export function useConversationSurfacesOwner(history?: ChatHistory | null) {
   const states = useRef(new Map<string, ConversationSurfaces>());
+  const pendingViews = useRef(new Set<string>());
   const [revision, setRevision] = useState(0);
+  const { userId, projectId, conversations } = history ?? {};
+  // A waiting prompt can foreground Chat before its tab is opened. Resolve
+  // those offscreen updates too, using only the current space's known chats.
+  const bindings = useMemo(() => {
+    const saved = new Map<string, string>();
+    if (userId && projectId && conversations) {
+      for (const chat of conversations) {
+        if (chat.lifecycleStatus === "deleted" || chat.remoteSummaryPending || !chat.controllerId) continue;
+        const local = conversationSurfaceScope(userId, projectId, chat.localId);
+        const remote = conversationSurfaceScope(userId, projectId, chat.controllerId);
+        if (local && remote) saved.set(local, "controller:" + remote);
+      }
+    }
+    return saved;
+  }, [userId, projectId, conversations]);
+  // Keep draft keys distinct from legacy session entries indexed by local
+  // id alone, which may have belonged to a different saved conversation.
+  const localKey = useCallback((scope: string) => projectId ? "draft:" + scope : scope, [projectId]);
+
   const read = useCallback((scope: string | null) => {
     if (!scope) return DEFAULT_CONVERSATION_SURFACES;
-    let state = states.current.get(scope);
+    const saved = bindings.get(scope);
+    const key = saved ?? localKey(scope);
+    let state = states.current.get(key);
     if (!state) {
-      state = readConversationSurfaces(scope);
-      states.current.set(scope, state);
+      state = readConversationSurfaces(key, Boolean(saved));
+      // A person may open a file before their first message creates a chat.
+      // An empty placeholder must never replace a recovered layout.
+      if (saved && state === DEFAULT_CONVERSATION_SURFACES && pendingViews.current.has(scope)) {
+        state = states.current.get(localKey(scope)) ?? state;
+      }
+      if (!saved && state !== DEFAULT_CONVERSATION_SURFACES) pendingViews.current.add(scope);
+      states.current.set(key, state);
     }
     return state;
-  }, []);
-  const update = useCallback((scope: string | null, change: (state: ConversationSurfaces) => ConversationSurfaces) => {
+  }, [bindings, localKey]);
+
+  useLayoutEffect(() => {
+    if (!projectId) return;
+    for (const scope of pendingViews.current) {
+      const saved = bindings.get(scope);
+      if (!saved) continue;
+      const key = localKey(scope);
+      const pending = states.current.get(key);
+      if (pending && read(scope) === pending) saveLayout(saved, pending, projectId);
+      pendingViews.current.delete(scope);
+      states.current.delete(key);
+      try { sessionStorage.removeItem(storageKey(key)); } catch { /* Storage unavailable. */ }
+    }
+  }, [bindings, localKey, projectId, read]);
+
+  const update = useCallback((scope: string | null, change: (state: ConversationSurfaces) => ConversationSurfaces, options?: { transient?: boolean }) => {
     if (!scope) return;
     const current = read(scope);
     const next = change(current);
     if (next === current) return;
-    states.current.set(scope, next);
-    // Restore the workspace layout, never a browser opt-in or browsing history.
-    const layout = { ...next, artifactId: next.artifactId === null ? null : undefined,
-      artifactPicked: undefined, recentViews: undefined };
-    try { sessionStorage.setItem(storageKey(scope), JSON.stringify(layout)); } catch { /* session-only fallback */ }
+    const saved = bindings.get(scope);
+    const key = saved ?? localKey(scope);
+    states.current.set(key, next);
+    if (!options?.transient) {
+      if (!saved) pendingViews.current.add(scope);
+      saveLayout(key, next, saved ? projectId : undefined);
+    }
     setRevision(value => value + 1);
-  }, [read]);
+  }, [bindings, localKey, projectId, read]);
   return useMemo(() => ({ read, update, revision }), [read, update, revision]);
 }
 
@@ -165,7 +269,7 @@ export function openConversationPreview(state: ConversationSurfaces, preview: { 
   return {
     ...selectConversationView(state, view.id),
     previews: state.previews.some(item => item.id === view.id)
-      ? state.previews.map(item => item.id === view.id ? view : item)
+      ? state.previews.map(item => item.id === view.id ? { ...item, ...view } : item)
       : [...state.previews, view].slice(-MAX_SITE_PREVIEWS),
   };
 }

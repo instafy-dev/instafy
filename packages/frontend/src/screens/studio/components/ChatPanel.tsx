@@ -427,7 +427,8 @@ import { browserViewTabDetails } from "../../../workspace/browserViewTab";
 import { ComposerArtifactPicker } from "./ComposerArtifactPicker";
 import { conversationArtifacts, workspaceArtifactMetadata } from "./composerArtifact";
 import type { FileArtifactDetails } from "./FilesPanel";
-import { chooseConversationArtifact, conversationSurfaceScope, closeConversationBrowser, closeConversationFile, closeConversationPreview, conversationFileLabel, conversationResourceId, openConversationFile, openConversationPreview, selectConversationView, visibleSitePreviewId } from "../../../workspace/conversationSurfaces";
+import { chooseConversationArtifact, conversationSurfaceScope, closeConversationBrowser, closeConversationFile, closeConversationPreview, conversationFileLabel, conversationResourceId, openConversationFile, openConversationPreview, selectConversationView, updatePreviewPageTitle, visibleSitePreviewId } from "../../../workspace/conversationSurfaces";
+import { previewDisplayTitle } from "./previewHost/hostMessages";
 import { SitePreviewPanel } from "./SitePreviewPanel";
 import { askOutcomesFromRuns, composerAskSender, siteAskAccess } from "./previewHost/siteAsks";
 import type { SiteAskHost } from "./previewHost/useSiteAsks";
@@ -837,6 +838,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // As with files: a run thread shares the task's views, so opening one leaves the transcript.
     if (conversationWorkspace && jobThread && activeConversationId) openSurfaceConversation(activeConversationId);
   }, [activeConversationId, conversationWorkspace, jobThread, openSurfaceConversation, surfaceScope, updateSurfaces]);
+  const onPageTitleChange = useCallback((previewId: string, pageTitle: string | null) => {
+    updateSurfaces(surfaceScope, state => updatePreviewPageTitle(state, previewId, pageTitle), { transient: true });
+  }, [surfaceScope, updateSurfaces]);
   const previewOpener = useMemo<ConversationPreviewOpener>(() => ({
     openPreview: openSurfacePreview,
     visiblePreviewId,
@@ -6745,7 +6749,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       onClose: () => updateSurfaces(surfaceScope, state => closeConversationFile(state, file.id, hasBrowserView)),
     })),
     ...surfaces.previews.map(preview => ({
-      id: preview.id, label: preview.title, title: preview.title,
+      id: preview.id, label: previewDisplayTitle(preview), title: previewDisplayTitle(preview),
       panelId: sitePreviewPanelId, icon: <WebWindow className="h-3.5 w-3.5" />,
       ...previewTabLocation(preview.previewId, preview.title),
       // Closing the tab ends a presentation this page runs for the site (switching views does not).
@@ -7190,7 +7194,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       <SitePreviewPanel id={sitePreviewPanelId} label={selectedPreview?.title ?? "Preview"} projectId={activeProjectId} scope={surfaceScope}
         spaceName={projectList.find(entry => entry.id === activeProjectId)?.name ?? null}
         previews={surfaces.previews} visiblePreviewId={visiblePreviewId} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}
-        asks={siteAskHost} />
+        onPageTitleChange={onPageTitleChange} asks={siteAskHost} />
     ) : null}
   </>;
 

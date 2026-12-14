@@ -1074,7 +1074,8 @@ export function AgentJobThreadPreviewLayout({
                     autoRetryPending={autoRetryPending}
                   />
                 ) : hasUsefulFinalSummary && finalSummaryMessage ? (
-                  <MessageContent content={finalSummaryDisplayContent} projectId={projectId ?? null} />
+                  <MessageContent isAssistantReply={finalSummaryMessage.role === "assistant"}
+                    content={finalSummaryDisplayContent} projectId={projectId ?? null} />
                 ) : hasUsefulPreview ? (
                   <MessageContent content={previewText} projectId={projectId ?? null} />
                 ) : null}

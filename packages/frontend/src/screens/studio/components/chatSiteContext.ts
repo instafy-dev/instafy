@@ -12,11 +12,8 @@ import { threadMessagesOf } from "./chatLaterChanges";
  */
 export type ChatSite = {
   /**
-   * When the chat's first change was made: the time of the newest files of
-   * the turn that changed files first, as that turn's row under its reply has
-   * it. Only that turn, or one that opened a card, made the site; any later
-   * one changed it, also when every file it made is new. Null when no row has
-   * files.
+   * Time of the first page change, using each turn's newest file report.
+   * Older sites outside sites/<name>/ use the first file change in the chat.
    */
   firstChangeAt: number | null;
   /**
@@ -142,12 +139,11 @@ export function pageFolderOf(workspacePath: string): string | null {
 /** The chat's site, from its rows and the turns inside them; null when no row carries a site's preview card. */
 export function conversationSite(messages: readonly ChatMessage[]): ChatSite | null {
   const cardTitles = new Set<string>();
-  // Each turn's row shows the newest of its messages with files.
-  const newestFilesByTurn = new Map<string, number>();
+  const folders = new Set<string>();
   // Each turn's card title, and the page its files are all in (null when they are not one page's), oldest first.
-  const turns = new Map<string, { title: string | null; folder: string | null | undefined }>();
+  const turns = new Map<string, { title: string | null; folder?: string | null; changedAt?: number }>();
   const visit = (message: ChatMessage, turn: string) => {
-    const entry = turns.get(turn) ?? { title: null, folder: undefined };
+    const entry = turns.get(turn) ?? { title: null };
     turns.set(turn, entry);
     const card = sitePreviewFromMessage(message);
     if (card !== null) {
@@ -155,9 +151,12 @@ export function conversationSite(messages: readonly ChatMessage[]): ChatSite | n
       entry.title = card.title;
     }
     if (!Array.isArray(message.files) || message.files.length === 0 || !Number.isFinite(message.timestamp)) return;
-    newestFilesByTurn.set(turn, Math.max(newestFilesByTurn.get(turn) ?? -Infinity, message.timestamp));
+    entry.changedAt = Math.max(entry.changedAt ?? -Infinity, message.timestamp);
     for (const file of message.files) {
       const folder = pageFolderOf(file.workspacePath || file.path || "");
+      // Count distinct pages even in mixed turns. Standalone files neither
+      // introduce a page nor make a single page's title ambiguous.
+      if (folder) folders.add(folder);
       entry.folder = entry.folder === undefined || entry.folder === folder ? folder : null;
     }
   };
@@ -171,16 +170,16 @@ export function conversationSite(messages: readonly ChatMessage[]): ChatSite | n
   }
   if (cardTitles.size === 0) return null;
   const pageTitles = new Map<string, string>();
-  for (const { title, folder } of turns.values()) {
+  let firstChangeAt: number | null = null;
+  for (const { title, folder, changedAt } of turns.values()) {
     if (title !== null && folder) pageTitles.set(folder, title);
+    if (changedAt !== undefined && (folder || !folders.size)) {
+      firstChangeAt = Math.min(firstChangeAt ?? Infinity, changedAt);
+    }
   }
-  const folders = new Set([...turns.values()].map(({ folder }) => folder).filter((folder) => folder !== undefined));
   const [onlyFolder] = folders;
   if (pageTitles.size === 0 && cardTitles.size === 1 && folders.size === 1 && onlyFolder) {
     pageTitles.set(onlyFolder, [...cardTitles][0]!);
   }
-  return {
-    firstChangeAt: newestFilesByTurn.size > 0 ? Math.min(...newestFilesByTurn.values()) : null,
-    pageTitles,
-  };
+  return { firstChangeAt, pageTitles };
 }

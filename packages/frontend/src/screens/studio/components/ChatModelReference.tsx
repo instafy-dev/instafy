@@ -8,16 +8,18 @@ import { useRuntime } from "../../../runtime/useRuntime";
 import { controllerClient } from "../../../sdk/instafy";
 import { useWorkspaceVersioningForProject } from "../../../workspace/useActiveWorkspaceVersioning";
 import { isVersionedFilesMode } from "./filesVersioning";
+import { ARTIFACT_ICON, ChatArtifactChevron, fileReferenceClass } from "./ChatArtifactCard";
 
 interface ModelReferenceProps {
   format: ModelFormat;
   path: string;
+  row?: boolean;
   previewProjectId?: string | null;
   onOpen: () => void;
 }
 
 // Binary models never use the text chip's hover or long-press file reader.
-export function ChatModelReference({ format, path, previewProjectId, onOpen }: ModelReferenceProps) {
+export function ChatModelReference({ format, path, row = false, previewProjectId, onOpen }: ModelReferenceProps) {
   const [available, setAvailable] = useState(false);
   useEffect(() => {
     if (!previewProjectId || (format !== "glb" && format !== previewFormat())) return;
@@ -28,16 +30,19 @@ export function ChatModelReference({ format, path, previewProjectId, onOpen }: M
     return () => { active = false; };
   }, [format, previewProjectId]);
 
-  return <span className="inline-flex max-w-full flex-wrap items-center gap-1 align-middle"
+  return <span className={row ? "flex min-w-0 flex-wrap items-center" : "inline-flex max-w-full flex-wrap items-baseline gap-1 align-baseline"}
     onPointerDown={event => event.stopPropagation()}>
-    <Button size="sm" variant="secondary" className="min-w-0 max-w-full"
+    <button type="button" className={fileReferenceClass(row, true)} title={path}
       aria-label={format === "glb" ? `Open ${path} in 3D` : `Open ${path}`}
-      data-workspace-path={path} onPress={onOpen}>
-      <CubeScan className="h-4 w-4 shrink-0" aria-hidden="true" />
+      data-workspace-path={path} onClick={onOpen}>
+      <CubeScan className={row ? ARTIFACT_ICON : "size-3.5 shrink-0"} aria-hidden="true" />
       <span className="truncate">{path}</span>
-    </Button>
+      {row && <ChatArtifactChevron />}
+    </button>
     {previewProjectId && available &&
-      <PreviewAction projectId={previewProjectId} path={path} format={format} />}
+      <span className={row ? "flex w-full flex-wrap gap-1 px-3 pb-2" : "contents"}>
+        <PreviewAction projectId={previewProjectId} path={path} format={format} />
+      </span>}
   </span>;
 }
 

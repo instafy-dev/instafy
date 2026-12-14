@@ -480,9 +480,8 @@ the workspace's open control. The composer opens the bottom-sheet presentation d
 
 Open reviews and runs are retained across chat and space switching for the lifetime of the
 Studio session, scoped to the signed-in user and space. Closing an active review or run returns
-to a view in the same chat. File references and layout preferences retain their existing
-account/project/conversation session storage; editor drafts remain workspace-owned. A reload
-can reopen a review or run via its URL, but does not yet restore the whole work-view set.
+to a view in the same chat. After a reload, a review or run can reopen via its URL. The saved
+conversation layout excludes reviews and runs.
 
 The expanded desktop navigation is 224px wide so the team/space picker remains readable,
 with a resizable Chats/Files/Changes pane
@@ -490,8 +489,8 @@ starting at 280px. Its saved pane width is separate from the existing navigation
 This changes how work is organized, not runtime ownership: it creates no isolated runtimes,
 Git branches or copies of files.
 
-Within a conversation, Browser and workspace files opened
-from messages share a resource pane. With at least 1024 CSS pixels available to the conversation,
+Within a conversation, Browser, files, 3D models and site previews share a resource pane.
+With at least 1024 CSS pixels available to the conversation,
 Chat and its existing composer stay alongside that pane. A keyboard-accessible divider adjusts
 the width; **Show one view** switches back to tabs. Narrow layouts use the same views as tabs,
 without remounting the browser or composer on a resize.
@@ -514,11 +513,16 @@ browser. While a browser is open, the composer's **Ask AI for a new tab** action
 next AI request to ask for another page; it does not immediately create a blank browser tab. A removable **New tab for the
 next message** token above the input makes that pending intent visible.
 
-The workspace tab owner remembers each conversation's selected resource, open file references,
-layout preference and divider width for this Studio tab, scoped by account and project. Closing
-a file view removes the view reference, not the file. Unsaved editor changes remain in the
-existing workspace draft store when switching resources or conversations. These view preferences
-do not store copies of files, pages, cookies or browser credentials.
+Returning to a saved chat restores its open documents, models and previews, the selected view,
+split preference and divider width. Each Studio tab keeps its own layout. A new window in the
+same browser can recover up to 50 recent layouts, scoped by account, space and conversation.
+If Browser was in front, a new window starts in Chat. Draft-only chats stay in the current tab.
+Closing a file view leaves the file and its workspace draft intact. The layout stores file
+references and preview IDs and names. It excludes file contents, viewer addresses and credentials.
+
+An open map or site can show its current page title alongside the preview name in the viewer,
+tab and [composer](Artifact-Context.md). The live title lasts only for that page. Changes to
+separate documents or models in the same chat keep their [file labels](Chat-Activity.md).
 
 Resource tabs use the workspace tab icon, dirty marker and close control, with a quieter
 underline to distinguish them from the outer workspace tabs. With a mouse, a view's close control

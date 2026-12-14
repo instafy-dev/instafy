@@ -1,3 +1,5 @@
+import { isArtifactPath } from "../../../workspace/artifactPath";
+import { previewDisplayTitle } from "./previewHost/hostMessages";
 import { modelFormat } from "../../../ar/modelFile";
 import { conversationFileLabel, isSitePreviewId, type ConversationSurfaces } from "../../../workspace/conversationSurfaces";
 import type { FileArtifactDetails } from "./FilesPanel";
@@ -29,13 +31,7 @@ export type ArtifactChoice = {
   target: Exclude<ComposerArtifact, { kind: "none" }>;
 };
 
-export function isArtifactPath(path: string) {
-  return path.length > 0 && path.length <= 1024 && path.trim() === path &&
-    new TextEncoder().encode(path).length <= 1024 &&
-    !/[\\:?#\p{Cc}\p{Cf}\u2028\u2029]/u.test(path) &&
-    !/(?:^|\/)(?:\.env|id_rsa|id_ed25519|id_ecdsa|\.(?:npmrc|pypirc|netrc|credentials\.json)$)|\.(?:pem|key)$/i.test(path) &&
-    path.split("/").every(part => part && !/^\.git\.instafy-hidden-/i.test(part) && !/^(?:\.{1,2}|\.(?:git|bind|instafy)[. ]*)$/i.test(part));
-}
+export { isArtifactPath };
 
 function fileChoice(path: string, label: string, details?: FileArtifactDetails | null): ArtifactChoice {
   const model = Boolean(modelFormat(path));
@@ -90,7 +86,7 @@ export function conversationArtifacts(
   if (browser) choices.push({ id: "browser", label: browser.label, target: { kind: "browser" } });
   for (const preview of surfaces.previews) {
     if (isSitePreviewId(preview.previewId)) {
-      choices.push({ id: preview.id, label: preview.title, target: { kind: "preview", previewId: preview.previewId } });
+      choices.push({ id: preview.id, label: previewDisplayTitle(preview), target: { kind: "preview", previewId: preview.previewId } });
     }
   }
   for (const file of surfaces.files) {

@@ -26,6 +26,11 @@ owner's session. Dispatch checks again when the message is sent. The receipt sho
 
 ## Reviewing a saved edit
 
+The row under the reply shows which files changed. A document or 3D model keeps its
+filename even in a chat with a map. Changes confined to one page under `sites/<name>/`
+use its preview title when known, or “a page” otherwise. A change that spans pages or
+includes separate files shows a file count. Expand the row to review individual files.
+
 1. After an agent saves files, choose a reviewer by **@handle** above the empty composer.
    For an earlier edit, open the reply menu and choose **Review saved change…**.
    Add another agent under **Your AI** if you have only one. Two agents can use the same
@@ -67,6 +72,11 @@ With a preamble, all recipients get the whole message and no success dependency.
 Block quotes and names in backticks are text. They do not select extra recipients.
 
 ## Reading and writing replies
+
+When an assistant returns files or 3D models on their own, each has the same
+open control as a site preview. Choose a row to open it beside the conversation.
+File links in sentences stay compact. On a supported phone, **View in AR** is
+a separate action.
 
 On narrow screens, a multiline draft gets the full width of the editor. Its controls
 move below the text. When the keyboard leaves less room, scroll inside the draft.

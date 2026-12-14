@@ -137,6 +137,8 @@ export function forgetWorkspaceTabsForProjects(projectIds: readonly string[]) {
     return;
   }
   const deleted = new Set(projectIds);
+  const layouts = savedLayouts();
+  if (layouts.some(item => deleted.has(item.projectId))) writeLayouts(layouts.filter(item => !deleted.has(item.projectId)));
   persistDeletedSpaceIds([...loadDeletedSpaceIds().filter((projectId) => !deleted.has(projectId)), ...deleted]);
   const persisted = loadPersistedWorkspaceTabs();
   if (persisted && projectIds.some((projectId) => persisted.projects[projectId] !== undefined)) {
@@ -205,4 +207,45 @@ export function persistWorkspaceGitReviewState(
   } catch (error) {
     console.warn("[workspace-tabs] failed to persist git review tabs:", error);
   }
+}
+
+// A small, device-local fallback for a new Studio window. Keep this separate
+// from the workspace tab list: closing a chat tab doesn't delete the chat.
+const CONVERSATION_LAYOUTS = "instafy.workspace.conversation-layouts.v1";
+const MAX_LAYOUTS = 50;
+const MAX_LAYOUT_CHARS = 512_000;
+type LayoutEntry = { scope: string; projectId: string; layout: string };
+
+function savedLayouts(): LayoutEntry[] {
+  try {
+    const raw = localStorage.getItem(CONVERSATION_LAYOUTS);
+    if (!raw || raw.length > MAX_LAYOUT_CHARS) return [];
+    const items: unknown = JSON.parse(raw);
+    return Array.isArray(items) ? items.slice(0, MAX_LAYOUTS).filter(item =>
+      typeof item?.scope === "string" && typeof item.projectId === "string" && typeof item.layout === "string") : [];
+  } catch { return []; }
+}
+
+function writeLayouts(items: LayoutEntry[]) {
+  try {
+    const recent = items.slice(0, MAX_LAYOUTS);
+    let serialized = JSON.stringify(recent);
+    while (serialized.length > MAX_LAYOUT_CHARS) {
+      recent.pop();
+      serialized = JSON.stringify(recent);
+    }
+    if (recent.length) localStorage.setItem(CONVERSATION_LAYOUTS, serialized);
+    else localStorage.removeItem(CONVERSATION_LAYOUTS);
+  } catch { /* A live window can still use its own session. */ }
+}
+
+export function loadConversationLayout(scope: string): string | null {
+  return savedLayouts().find(item => item.scope === scope)?.layout ?? null;
+}
+
+export function saveConversationLayout(scope: string, projectId: string, layout: string | null) {
+  if (loadDeletedSpaceIds().includes(projectId)) return;
+  const items = savedLayouts().filter(item => item.scope !== scope);
+  if (layout) items.unshift({ scope, projectId, layout });
+  writeLayouts(items);
 }

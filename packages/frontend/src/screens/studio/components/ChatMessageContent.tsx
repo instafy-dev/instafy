@@ -1,5 +1,6 @@
 import { modelFormat } from "../../../ar/modelFile";
 import { ChatModelReference } from "./ChatModelReference";
+import { ARTIFACT_ICON, ChatArtifactCard, ChatArtifactChevron, fileReferenceClass } from "./ChatArtifactCard";
 import { useConversationFileOpener } from "../../../workspace/ConversationFileContext";
 import { useConversationMessageOpener } from "../../../workspace/ConversationMessageContext";
 import {
@@ -16,7 +17,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { ChatBubble, GitBranch, QuoteMessage, Xmark } from "iconoir-react";
+import { ChatBubble, GitBranch, Page, QuoteMessage, Xmark } from "iconoir-react";
 import { createPortal } from "react-dom";
 import { Dialog, Link } from "react-aria-components";
 import { OwnMessageQuote, OwnMessageReferenceGroup } from "./ChatMessageReferences";
@@ -167,10 +168,6 @@ const PROSE_MEASURE_CLASS = "max-w-[70ch]";
 const GITHUB_REFERENCE_TOKEN_CLASS = [
   "inline-flex items-center gap-1 rounded-[0.34rem] bg-slate-950/[0.035] px-1.5 py-[0.08em] font-mono text-[0.92em] leading-[1.18] text-slate-700 no-underline ring-1 ring-inset ring-slate-900/10 shadow-[inset_0_-1px_0_rgba(15,23,42,0.07)] align-baseline transition hover:bg-slate-950/[0.06] hover:text-slate-900",
   "dark:bg-white/[0.055] dark:text-slate-200 dark:ring-white/[0.08] dark:shadow-[inset_0_-1px_0_rgba(255,255,255,0.045)] dark:hover:bg-white/[0.09] dark:hover:text-slate-50",
-].join(" ");
-const WORKSPACE_FILE_REFERENCE_TOKEN_CLASS = [
-  "inline-flex min-w-0 max-w-[14rem] items-center overflow-hidden rounded-[0.34rem] bg-primary-50/70 px-1.5 py-[0.08em] font-mono text-[0.92em] leading-[1.18] text-primary-700 ring-1 ring-inset ring-primary-200/80 shadow-[inset_0_-1px_0_rgba(0,122,204,0.08)] align-baseline sm:max-w-[24rem]",
-  "dark:bg-primary-300/10 dark:text-primary-200 dark:ring-primary-300/20 dark:shadow-[inset_0_-1px_0_rgba(255,255,255,0.035)]",
 ].join(" ");
 
 type WorkspaceFilePreviewIntentEvent = CustomEvent<{ previewKey: string }>;
@@ -753,11 +750,13 @@ function resolveCachedWorkspaceFilePreviewState(
 
 function WorkspaceFileReferenceChip({
   reference,
+  row,
   projectId,
   onOpen,
   previewCacheRef,
 }: {
   reference: WorkspaceFileReferenceDescriptor;
+  row: boolean;
   projectId?: string | null;
   onOpen: (reference: WorkspaceFileReferenceDescriptor) => void;
   previewCacheRef: WorkspaceFilePreviewCacheRef;
@@ -1236,7 +1235,7 @@ function WorkspaceFileReferenceChip({
 
   return (
     <span
-      className="relative inline-flex min-w-0 max-w-full align-baseline"
+      className={row ? "relative flex min-w-0" : "relative inline-flex min-w-0 max-w-full align-baseline"}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
       onPointerEnter={handlePointerEnter}
@@ -1265,14 +1264,9 @@ function WorkspaceFileReferenceChip({
         data-workspace-path={reference.path}
         title={presentation.title}
         aria-label={presentation.ariaLabel}
-        className={[
-          WORKSPACE_FILE_REFERENCE_TOKEN_CLASS,
-          "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500",
-          canNavigate
-            ? "group/file-ref cursor-pointer hover:bg-primary-100/80 hover:text-primary-800 dark:hover:bg-primary-300/15 dark:hover:text-primary-100"
-            : "cursor-default opacity-60",
-        ].join(" ")}
+        className={fileReferenceClass(row, canNavigate)}
       >
+        {row && <Page className={ARTIFACT_ICON} aria-hidden="true" />}
         {presentation.folderLabel ? (
           // The folder gives way first, so the name and its line stay readable.
           <span className="flex min-w-0 max-w-full items-baseline">
@@ -1291,6 +1285,7 @@ function WorkspaceFileReferenceChip({
             {presentation.nameLabel}
           </span>
         )}
+        {row && canNavigate && <ChatArtifactChevron />}
       </button>
       <StudioPopover isOpen={actionMenuOpen} onOpenChange={setActionMenuOpen} triggerRef={anchorRef} placement="bottom start" layout="menu">
         <StudioMenu
@@ -1350,7 +1345,7 @@ function GitHubReferenceGlyph({ kind }: { kind: "pull" | "issue" }) {
 export type MessageContentProps = {
   content: string;
   isOwnMessage?: boolean;
-  allowModelPreview?: boolean;
+  isAssistantReply?: boolean;
   /** The verified, unedited quote of the preceding agent reply, including its byline. */
   repeatedQuote?: string;
   className?: string;
@@ -1382,7 +1377,7 @@ export const MessageContent = memo(function MessageContent(props: MessageContent
 const MessageContentBody = memo(function MessageContentBody({
   content,
   isOwnMessage,
-  allowModelPreview,
+  isAssistantReply,
   repeatedQuote,
   className,
   metadata,
@@ -1608,6 +1603,7 @@ const MessageContentBody = memo(function MessageContentBody({
     tokenIndex: number,
     keyPrefix: string,
     inQuote: boolean,
+    row = false,
   ): ReactNode => {
       if (token.type === "text") {
         return token.value;
@@ -1730,14 +1726,16 @@ const MessageContentBody = memo(function MessageContentBody({
         return <ChatModelReference
           key={`${keyPrefix}-${projectId}-${reference.path}-${tokenIndex}`}
           format={format}
+          row={row}
           path={reference.path}
-          previewProjectId={allowModelPreview && !isOwnMessage && !inQuote ? projectId : null}
+          previewProjectId={isAssistantReply && !isOwnMessage && !inQuote ? projectId : null}
           onOpen={() => handleWorkspaceFileClick(reference)}
         />;
       }
       return (
         <WorkspaceFileReferenceChip
           key={`${keyPrefix}-${reference.path}-${tokenIndex}`}
+          row={row}
           reference={reference}
           projectId={projectId}
           onOpen={handleWorkspaceFileClick}
@@ -1751,8 +1749,7 @@ const MessageContentBody = memo(function MessageContentBody({
   // followed by punctuation renders with that punctuation. Text code may wrap
   // within the available width; long snippets share their block with trailing
   // punctuation, kept as a sibling outside the copyable code text.
-  const renderInlineTokens = (line: string, keyPrefix: string, inQuote = false): ReactNode[] => {
-    const tokens = tokenizeChatLine(line, agentMentionHandles);
+  const renderInlineTokens = (line: string, keyPrefix: string, inQuote = false, tokens = tokenizeChatLine(line, agentMentionHandles)): ReactNode[] => {
     const nodes: ReactNode[] = [];
     for (let tokenIndex = 0; tokenIndex < tokens.length; tokenIndex += 1) {
       const token = tokens[tokenIndex];
@@ -2051,6 +2048,26 @@ const MessageContentBody = memo(function MessageContentBody({
           );
         }
 
+        // A list of links delivered by the assistant can span soft breaks.
+        // Keep ordinary prose, quotes, lists and punctuated references inline.
+        const tokens = tokenizeChatLine(block.line, agentMentionHandles);
+        if (isAssistantReply && !isOwnMessage) {
+          const files = tokens.filter(token => token.type === "workspace-file");
+          if (files.length && tokens.every(token => token.type === "workspace-file" ||
+            (token.type === "text" && !token.value.trim()))) {
+            return (
+              <ul key={`artifacts-${blockIndex}`} className={`ml-[var(--thread-artifact-offset,0px)] space-y-2.5 ${blockSpacingClassName}`}>
+                {files.map((file, index) => (
+                  <li key={`${file.value.path}-${index}`}>
+                    <ChatArtifactCard testId="chat-artifact-file" pressable>
+                      {renderInlineToken(file, index, `artifact-${blockIndex}`, false, true)}
+                    </ChatArtifactCard>
+                  </li>
+                ))}
+              </ul>
+            );
+          }
+        }
         return (
           <Text
             as="p"
@@ -2065,7 +2082,7 @@ const MessageContentBody = memo(function MessageContentBody({
               .filter(Boolean)
               .join(" ")}
           >
-            {renderInlineTokens(block.line, `paragraph-${blockIndex}`)}
+            {renderInlineTokens(block.line, `paragraph-${blockIndex}`, false, tokens)}
           </Text>
         );
       })}

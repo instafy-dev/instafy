@@ -667,6 +667,36 @@ describe("ChatMessageContent", () => {
       getWorkspaceFileRawUrl.mockResolvedValue(signedUrl);
     });
 
+    it("presents a standalone document and model together, with AR separate from Open", async () => {
+      const reply = { ...message, content: "`walk.md`\n`marker.glb`" };
+      await act(async () => root.render(
+        <ConversationFileContext.Provider value={open}>
+          <AssistantMessageEntry message={reply} conversationMessages={[reply]} projectId="project-1" />
+        </ConversationFileContext.Provider>,
+      ));
+      const rows = container.querySelectorAll("ul > li > [data-testid='chat-artifact-file']");
+      expect(rows).toHaveLength(2);
+      expect(rows[0]?.querySelector("button")?.getAttribute("aria-label")).toBe("Open workspace file: walk.md");
+      expect(rows[1]?.querySelector("button")?.getAttribute("aria-label")).toBe("Open marker.glb in 3D");
+      expect(rows[1]?.querySelectorAll("button")).toHaveLength(2);
+      expect(rows[1]?.querySelector("button button")).toBeNull();
+      expect(button("View in AR")).toBeDefined();
+      await tap("marker.glb");
+      expect(open).toHaveBeenCalledWith(expect.objectContaining({ path: "marker.glb" }));
+      expect(getWorkspaceFileRawUrl).not.toHaveBeenCalled();
+    });
+
+    it("keeps artifact mentions compact in sentences, quotes and user messages", async () => {
+      await act(async () => root.render(<>
+        <MessageContent isAssistantReply content={"Inspect `walk.md` and `marker.glb`.\n\n> `walk.md`"} />
+        <MessageContent isOwnMessage content={"`walk.md`\n`marker.glb`"} />
+      </>));
+      expect(container.querySelector("[data-testid='chat-artifact-file']")).toBeNull();
+      const links = container.querySelectorAll("[data-workspace-path]");
+      expect(links).toHaveLength(5);
+      expect(links[0]?.className).toEqual(links[1]?.className);
+    });
+
     it("previews the active runtime's model only after tapping View in AR", async () => {
       await renderReply();
       expect(getWorkspaceFileRawUrl).not.toHaveBeenCalled();

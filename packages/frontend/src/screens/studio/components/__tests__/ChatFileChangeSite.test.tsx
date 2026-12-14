@@ -133,7 +133,7 @@ describe("the files a site turn created", () => {
   // A local test: the map's hand-back read "sights.geojson +5 −2 ·
   // map.config.json +22 −4" under its reply.
   it("reads Changed the site for a site's files that were there, with no names or line counts", async () => {
-    await show([created("site/index.html"), changed("README.md")], true);
+    await show([created("site/index.html"), changed("site/style.css")], true);
     expect(toggle()?.textContent).toBe("Changed the site");
     await show([changed("lisbon/sights.geojson"), changed("lisbon/map.config.json")], true);
     expect(toggle()?.textContent).toBe("Changed the site");
@@ -200,9 +200,36 @@ describe("the files a site turn created", () => {
     expect(toggle()?.textContent).toBe("Changed a page");
     await show(null, [changed("sites/framework-laptops/data.json")], 5_000);
     expect(toggle()?.textContent).toBe("Changed a page");
-    // Files that are no one page's keep the site's line.
+    // A turn that touches a page and a separate file must account for both.
     await show(seville, [changed("sites/seville-3-days/map.config.json"), changed("README.md")], 5_000);
-    expect(toggle()?.textContent).toBe("Changed the site");
+    expect(toggle()?.textContent).toContain("Edited 2 files");
+    expect(chips()).toHaveLength(2);
+  });
+
+  it("keeps notes and models visible by filename when the chat or this turn has a preview", async () => {
+    const site = { firstChangeAt: 1_000, pageTitles: new Map([["waterfront", "River walk"]]) };
+    const render = async (file: ChatMessageFileChange, madeSite: boolean) => {
+      await act(async () => root.render(
+        <ChatSiteContext.Provider value={site}>
+          <ChatFileChangeList files={[file]} projectId="project-1" messageTimestamp={5_000} madeSite={madeSite} />
+        </ChatSiteContext.Provider>,
+      ));
+      expect(toggle()).toBeNull();
+      expect(chips()[0]?.textContent).toContain(file.path.split("/").pop());
+    };
+    await render(changed("walk.md"), false);
+    await render(changed("exports/report.html"), false);
+    await render(created("models/marker-violet-tall.glb"), false);
+    await render(changed("models/marker-violet-tall.glb"), true);
+  });
+
+  it("keeps file names and counts for mixed changes even when this turn opened the preview", async () => {
+    await show([created("site/index.html"), changed("README.md")], true);
+    expect(toggle()?.textContent).toContain("Edited 2 files");
+    expect(chips()[0]?.textContent).toContain("index.html");
+    expect(chips()[1]?.textContent).toContain("README.md");
+    await show([changed("sites/a/index.html"), changed("sites/b/index.html")], true);
+    expect(toggle()?.textContent).toContain("Edited 2 files");
   });
 
   it("waits for the chat's history rather than name its page one way, then another", async () => {
@@ -609,10 +636,20 @@ describe("the chat's site", () => {
     expect([...site!.pageTitles]).toEqual([["seville-3-days", "Three days in Seville"]]);
     // The chat's one card names its one page, whichever turn opened it.
     const later = conversationSite([
+      pageFiles("notes", "notes-job", ["walk.md"], 500),
       pageFiles("made", "make-job", ["sites/lisbon/index.html"], 1_000),
       pageCard("card-1", "open-job", "Lisbon in 3 days", 2_000),
+      pageFiles("model", "model-job", ["marker.glb"], 3_000),
     ]);
     expect([...later!.pageTitles]).toEqual([["lisbon", "Lisbon in 3 days"]]);
+    expect(later!.firstChangeAt).toBe(1_000);
+    // Two different pages still make the association ambiguous, even if a single turn touched both.
+    const mixed = conversationSite([
+      pageFiles("made", "make-job", ["sites/lisbon/index.html"], 1_000),
+      pageCard("card-1", "open-job", "Lisbon in 3 days", 2_000),
+      pageFiles("both", "both-job", ["sites/lisbon/app.js", "sites/porto/data.json"], 3_000),
+    ]);
+    expect([...mixed!.pageTitles]).toEqual([]);
   });
 
   it("has none without a site's card, and dates its first change by that turn's newest files", () => {
