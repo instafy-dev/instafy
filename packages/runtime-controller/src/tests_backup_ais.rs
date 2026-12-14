@@ -2657,6 +2657,13 @@ async fn independent_review_checks_the_actual_backup_and_source_owner() -> anyho
             "select id from conversation_messages where role='assistant' and run_id=$1 limit 1",
             &[&lane.job(source).await?.run_id.unwrap()]).await?;
         let reviewer_id = lane.agent_of(lane.space().owner, CLAUDE).await?;
+        let editable = || json!({
+            "promptText": format!("@{CLAUDE} Review and fix totals.js"),
+            "intent": "feature",
+            "metadata": metadata_for(&[CLAUDE], json!({
+                "agentReview": { "mode": "request", "sourceMessageId": source_id, "targetAgentId": reviewer_id, "requireDifferentAi": true }
+            }))
+        });
         let review = || json!({
             "promptText": format!("@{CLAUDE} Review totals.js"),
             "intent": "feature",
@@ -2692,9 +2699,16 @@ async fn independent_review_checks_the_actual_backup_and_source_owner() -> anyho
         }
         let first = SignIn::Login(first_login_of(owner));
         limit(&lane, first, Some(60)).await?;
-        let (status, response) = lane.send(&lane.owner(), chat, &review()).await?;
+        for request in [review(), editable()] {
+            let (status, response) = lane.send(&lane.owner(), chat, &request).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+            assert!(response["message"].as_str().unwrap().contains("same provider"), "{response}");
+        }
+        let mut invalid = editable();
+        invalid["metadata"]["agentReview"]["requireDifferentAi"] = json!(false);
+        let (status, response) = lane.send(&lane.owner(), chat, &invalid).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
-        assert!(response["message"].as_str().unwrap().contains("same provider"), "{response}");
+        assert_eq!(response["code"], "agent_review_unavailable", "{response}");
         assert_eq!(lane.jobs_in(chat).await?, vec![source]);
         // Opting out allows this same-provider backup. Its job loop takes
         // only apply, with the read-only write scope doing the enforcement.
@@ -2723,6 +2737,12 @@ async fn independent_review_checks_the_actual_backup_and_source_owner() -> anyho
         assert!(leased["controller_token"].is_null());
         assert!(leased["workspace_token"].is_string());
         lane.end_job(job).await?;
+        let editor = lane.admitted(chat, &editable()).await?;
+        let actual = lane.job(editor).await?;
+        assert_eq!(actual.engine.as_deref(), Some("claude-code"));
+        assert_eq!(actual.payload["executionMode"], "shared_write");
+        assert!(crate::origins::job_allows_workspace_mutation(&actual.payload));
+        lane.end_job(editor).await?;
         Ok(())
     }).await
 }

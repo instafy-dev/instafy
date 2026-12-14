@@ -3,8 +3,9 @@
 //! change between turns. Never trust a client-supplied account or provider.
 use super::*;
 
-/// One reviewer, one read-only scope. Per-agent scopes otherwise take
-/// precedence over writeScope. A feedback request is an ordinary edit.
+/// The existing "review" mode always means read-only, even for older drafts
+/// and retries. Checking the provider alone ("request") leaves ordinary
+/// workspace permissions intact, as does a feedback request.
 pub(super) fn normalize(map: &mut JsonMap<String, JsonValue>) {
     if map
         .get("agentReview")
@@ -69,15 +70,15 @@ pub(super) async fn check(
     let Some(review) = metadata.get("agentReview") else {
         return Ok(());
     };
-    if !matches!(
+    // Ordinary messages without a provider requirement omit agentReview.
+    let require_different = match (
         review.get("mode").and_then(JsonValue::as_str),
-        Some("review" | "feedback")
-    ) || review
-        .get("requireDifferentAi")
-        .is_some_and(|value| !value.is_boolean())
-    {
-        return Err(refused("Choose the review settings again."));
-    }
+        review.get("requireDifferentAi"),
+    ) {
+        (Some("review" | "feedback" | "request"), Some(JsonValue::Bool(true))) => true,
+        (Some("review" | "feedback"), None | Some(JsonValue::Bool(false))) => false,
+        _ => return Err(refused("Choose the review settings again.")),
+    };
     // A missing custom handle normally resolves to the default AI. An
     // explicit handoff must never go to that fallback or to a new profile
     // reusing the handle of a deleted or renamed agent.
@@ -98,7 +99,7 @@ pub(super) async fn check(
             )),
         ));
     }
-    if review.get("requireDifferentAi") != Some(&JsonValue::Bool(true)) {
+    if !require_different {
         return Ok(());
     }
     let unavailable = || {
@@ -138,4 +139,26 @@ pub(super) async fn check(
         ));
     }
     Ok(())
+}
+
+#[test]
+fn only_review_mode_overrides_the_messages_write_permissions() {
+    let mut message = json!({
+        "writeIntent": true,
+        "agentWriteScopes": {"helper": {"mode": "owned", "ownedPaths": ["totals.js"]}},
+        "agentReview": {"mode": "request", "requireDifferentAi": true}
+    });
+    let (request, execution, workspace) = normalize_metadata(Some(message.clone()), None);
+    assert_eq!(execution, EXECUTION_MODE_APPLY);
+    assert_eq!(workspace, WORKSPACE_MODE_SHARED_WRITE);
+    assert_eq!(request["writeIntent"], true);
+    assert_eq!(request["agentWriteScopes"], message["agentWriteScopes"]);
+
+    message["agentReview"] = json!({"mode": "review"});
+    let (review, execution, workspace) = normalize_metadata(Some(message), None);
+    assert_eq!(execution, EXECUTION_MODE_PLAN_ONLY);
+    assert_eq!(workspace, WORKSPACE_MODE_SHARED_READ);
+    assert_eq!(review["writeIntent"], false);
+    assert_eq!(review["writeScope"]["mode"], "read_only");
+    assert!(review.get("agentWriteScopes").is_none());
 }

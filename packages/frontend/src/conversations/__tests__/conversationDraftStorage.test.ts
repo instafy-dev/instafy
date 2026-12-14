@@ -10,9 +10,9 @@ function state(projectKey = "space-a"): ConversationsState {
 beforeEach(() => { sessionStorage.clear(); vi.restoreAllMocks(); });
 
 describe("conversation draft reloads", () => {
-  it("keeps the private draft's review choice across a reload without persisting account details", () => {
+  it.each(["request", "review"])("keeps the private %s draft's choice across a reload without account details", (mode) => {
     const original = state();
-    const review = { mode: "review", requireDifferentAi: true,
+    const review = { mode, requireDifferentAi: true,
       sourceMessageId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" };
     Object.assign(original.conversations[0], { draft: "@sky review", reviewDraft: { ...review, accountLabel: "Work" } });
     saveConversationDrafts("user-a", original);

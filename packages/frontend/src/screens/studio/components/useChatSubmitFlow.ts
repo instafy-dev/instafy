@@ -1,8 +1,9 @@
 import { useCallback, useRef, useState, type MutableRefObject } from "react";
 import type { ResolvedPromptAgentSelection } from "../../../conversations/assistantMentions";
 import { agentSteps } from "../../../conversations/agentHandoff";
-import { readPromptAgentReview, type AgentReview } from "../../../conversations/agentReview";
+import { guardedReview, readPromptAgentReview, readReviewSourceId, type AgentReview } from "../../../conversations/agentReview";
 import { isChoiceAnswer } from "../../../conversations/choiceAnswer";
+import { readRunFailureRetryOf } from "../../../conversations/runFailurePresentation";
 import type {
   ConversationGroupParticipationPreflightInput,
   ConversationGroupParticipationPreflightResult,
@@ -409,8 +410,13 @@ export function useChatSubmitFlow({
     const allowWhileBusy = options?.allowWhileBusy ?? false;
     const requestedIntent = options?.intent ?? "send";
     const automatic = options?.automatic === true;
-    const reviewRetry = override && !options?.fromComposer ? readPromptAgentReview(override.metadata) : undefined;
-    const review = !override || options?.fromComposer ? reviewDraft : reviewRetry;
+    const fromComposer = !override || options?.fromComposer;
+    const draft = fromComposer ? reviewDraft : undefined;
+    const review = fromComposer ? guardedReview(draft) : readPromptAgentReview(override.metadata);
+    // A retry can carry the exact text of an unsent draft with different permissions.
+    const retry = !fromComposer && Boolean(
+      review || readReviewSourceId(override.metadata) || readRunFailureRetryOf({ metadata: override.metadata ?? null }),
+    );
     // A queued message, restored stash or site action is independent of the
     // current draft. A saved workspace target also wins over a now-open browser.
     const freshDraft = (!override || options?.voiceTranscript) && !automatic && !review && !skillSetupConversation &&
@@ -423,7 +429,7 @@ export function useChatSubmitFlow({
       ? { artifactContext, artifactAwareness } : undefined;
     const detachedStash = options?.fromComposer && override && !override.runtimeOverride &&
       !override.browserPageTarget && !override.browserLaunchMode;
-    const skipBrowser = detachedStash || Boolean(savedWorkspace) ||
+    const skipBrowser = detachedStash || retry || Boolean(savedWorkspace) ||
       (artifact != null && artifact.kind !== "browser");
     const transport = artifact?.kind === "browser" && browserSessionOpen ? composerBrowserTransport : null;
     const browserAllowed = !skillSetupConversation && !skipBrowser;
@@ -477,7 +483,7 @@ export function useChatSubmitFlow({
 
     const named = agentSelection.explicitMentionedHandles;
     if (review && !supportsReview) {
-      showStatus("Review settings are unavailable. Reload your agents or switch to a regular message.", "info", 4500);
+      showStatus("Review settings are unavailable. Reload your agents or clear the review settings.", "info", 4500);
       return false;
     }
     if (review && (requestedIntent !== "send" || sendingAttachment ||
@@ -488,7 +494,7 @@ export function useChatSubmitFlow({
     if (review && (named?.length !== 1 || agentSelection.targetHandles.length !== 1 ||
         messageToSend.match(/^@([a-z0-9_-]+)(?:\s|$)/i)?.[1]?.toLowerCase() !== named[0] ||
         agentSelection.targetHandles[0] !== named[0])) {
-      showStatus("Start with one agent’s @handle or switch to a regular message.", "info", 4500);
+      showStatus("Start with one agent’s @handle or clear the review settings.", "info", 4500);
       focusInput();
       return false;
     }
@@ -506,6 +512,10 @@ export function useChatSubmitFlow({
         withUserMentionMetadata(messageMetadata, submittedEditorState),
         automatic,
       );
+      if (!review && draft && named?.length === 1 && agentSelection.targetHandles.length === 1 &&
+          agentSelection.targetHandles[0] === named[0]) {
+        baseSubmitMetadata.reviewOfMessageId = draft.sourceMessageId;
+      }
       if (review) {
         baseSubmitMetadata.agentReview = review;
         if (review.mode === "review") {
@@ -876,7 +886,7 @@ export function useChatSubmitFlow({
       // else (a programmatic send like the conversational-undo request, whose
       // text never came from the composer).
       clearQueuedComposerDraft: () => {
-        if (!automatic && !reviewRetry && activeConversationId) {
+        if (!automatic && !retry && activeConversationId) {
           clearComposerAfterQueue(activeConversationId, messageToSend);
         }
       },
@@ -936,7 +946,7 @@ export function useChatSubmitFlow({
     const { editorState } = preflight;
     const controllerId = activeConversationEntry?.controllerId ?? null;
     // The person may still be typing their next message during an automatic send.
-    if (!automatic && !reviewRetry) {
+    if (!automatic && !retry) {
       pendingTypingBroadcastRef.current = null;
       if (localTypingStateRef.current.isTyping) {
         localTypingStateRef.current.isTyping = false;
@@ -987,7 +997,7 @@ export function useChatSubmitFlow({
       runtimeOverride: submitRuntimeOverride,
       expectedLaneIdle: !allowWhileBusy && !participationBypassesBusySerialization,
       automatic,
-      ...(reviewRetry ? { preserveComposer: true } : {}),
+      ...(retry ? { preserveComposer: true } : {}),
     });
     if (!sent) {
       // An attachment upload failed, or the controller refused it because a

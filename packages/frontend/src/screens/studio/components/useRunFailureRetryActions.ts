@@ -1,12 +1,13 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { agentPromptSegment } from "../../../conversations/agentHandoff";
-import { readPromptAgentReview, type AgentReview } from "../../../conversations/agentReview";
+import { readPromptAgentReview, readReviewSourceId, type AgentReview } from "../../../conversations/agentReview";
 import { extractAtMentionHandles } from "../../../conversations/assistantMentions";
 import { carriedChoiceAnswer, isChoiceAnswer } from "../../../conversations/choiceAnswer";
 import {
   buildRunFailureRetryMetadata,
   isRunFailurePromptSharedWithOtherRuns,
   messageAgentHandle,
+  promptMetadataRecords,
   promptTargetAgentHandles,
   retryInputRecovery,
   resolveRunFailurePresentation,
@@ -273,6 +274,11 @@ export function useRunFailureRetryActions({
     ) => {
       let queued = false;
       const { prompt: promptMessage, text: promptText, handle } = plan;
+      const sourceId = readReviewSourceId(promptMessage.metadata);
+      // Reuse the original resource, including its file revision or model transform.
+      // The current composer and its open browser belong to a different message.
+      const { artifactContext, artifactAwareness } = promptMetadataRecords(promptMessage.metadata)
+        .find(record => record.artifactContext != null || record.artifactAwareness != null) ?? {};
       const submitted = await submit(
         {
           message: promptText,
@@ -281,6 +287,9 @@ export function useRunFailureRetryActions({
           metadata: {
             ...buildRunFailureRetryMetadata(failureMessage, { automatic }),
             ...carriedChoiceAnswer(promptMessage?.metadata),
+            ...(sourceId ? { reviewOfMessageId: sourceId } : {}),
+            ...(artifactContext != null ? { artifactContext } : {}),
+            ...(artifactAwareness != null ? { artifactAwareness } : {}),
             ...(plan.review ? { agentReview: plan.review } : {}),
           },
         },

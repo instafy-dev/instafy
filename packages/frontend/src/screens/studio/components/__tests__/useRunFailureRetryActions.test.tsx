@@ -838,9 +838,58 @@ describe("useRunFailureRetryActions", () => {
     mode: "review", requireDifferentAi: true,
   } as const;
   const feedback = { sourceMessageId: review.sourceMessageId, targetAgentId: review.targetAgentId, mode: "feedback" };
+  const independent = { ...review, mode: "request" } as const;
+
+  it("keeps a placed review on the machine-specific recovery path", async () => {
+    const failed = failure("failure-1", MISSING_FINAL_MESSAGE, 2);
+    failed.metadata = { ...failed.metadata, agent: { id: review.targetAgentId, handle: "checker" } };
+    const prompt = { ...PROMPT, content: "@checker Review the patch.", metadata: {
+      runtimePlacementRequired: true, prompt_metadata: { agentReview: review },
+    } };
+    const submit = vi.fn<Submit>();
+    await render({ messages: [prompt, failed], submit });
+    expect(latest?.canRetryPrompt?.(failed)).toBe(false);
+    expect(latest?.retryInputOf?.(failed)).toEqual({
+      guidance: "Ask your agent to retry with the same machine requirements.", draft: undefined,
+    });
+    await act(async () => latest?.requestRetry(failed));
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("preserves the original resource on an editable retry (stored %s)", async stored => {
+    const failed = failure("failure-1", MISSING_FINAL_MESSAGE, 2);
+    failed.metadata = { ...failed.metadata, agent: { id: review.targetAgentId, handle: "checker" } };
+    const artifactContext = { kind: "model", path: "house.glb", yaw: 90, scalePercent: 120, blobOid: "a".repeat(40) };
+    const artifactAwareness = { mode: "auto", open: [{ kind: "file", path: "plan.md" }] };
+    const input = { reviewOfMessageId: review.sourceMessageId, artifactContext, artifactAwareness };
+    const prompt = { ...PROMPT, content: "@checker Review this model.", metadata: stored ? { prompt_metadata: input } : input };
+    const submit = vi.fn<Submit>().mockResolvedValue(true);
+    await render({ messages: [prompt, failed], submit });
+    await act(async () => latest?.requestRetry(failed));
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      message: prompt.content, targetAgentHandles: ["checker"], editorState: null,
+      metadata: { retryOfMessageId: failed.id, ...input },
+    }, expect.objectContaining({ automatic: false }));
+  });
+
+  it("retries ordinary editable review text with only its source link", async () => {
+    const failed = failure("failure-1", MISSING_FINAL_MESSAGE, 2);
+    failed.metadata = { ...failed.metadata, agent: { id: review.targetAgentId, handle: "checker" } };
+    const prompt = { ...PROMPT, content: "@checker Review and fix.", metadata: {
+      prompt_metadata: { reviewOfMessageId: review.sourceMessageId },
+    } };
+    const submit = vi.fn<Submit>().mockResolvedValue(true);
+    await render({ messages: [prompt, failed], submit });
+    await act(async () => latest?.requestRetry(failed));
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      message: prompt.content, targetAgentHandles: ["checker"], editorState: null,
+      metadata: { retryOfMessageId: failed.id, reviewOfMessageId: review.sourceMessageId },
+    }, expect.objectContaining({ automatic: false }));
+  });
 
   it.each([
     [{ agentReview: review }, review],
+    [{ agentReview: independent }, independent],
     [{ prompt_metadata: { agentReview: review, execution_mode: "plan_only", other: "private" } }, review],
     [{ promptMetadata: { agentReview: feedback } }, feedback],
   ] as const)("retries an intact, targeted review or feedback only when requested, preserving its requirements %j", async (metadata, expected) => {
@@ -861,6 +910,7 @@ describe("useRunFailureRetryActions", () => {
 
   it.each([
     { agentReview: { ...review, targetAgentId: undefined } },
+    { agentReview: { ...independent, requireDifferentAi: false } },
     { agentReview: { ...review, targetAgentId: "broken" } },
     { agentReview: { ...review, requireDifferentAi: "true" } },
     { agentReview: { ...review, targetAgentId: review.sourceMessageId } },
@@ -967,6 +1017,19 @@ describe("useRunFailureRetryActions", () => {
       submit: vi.fn().mockResolvedValue(true),
     });
     expect(latest?.isRetrySuperseded?.(failed)).toBe(false);
+  });
+
+  it("carries only the original open views for an automatic resend without a primary view", async () => {
+    const submit = sendingSubmit();
+    const artifactAwareness = { mode: "auto", open: [{ kind: "file", path: "instructions.md" }] };
+    const prompt = { ...PROMPT, metadata: { ...PROMPT.metadata, prompt_metadata: { artifactAwareness, unrelated: "private" } } };
+    await render({ messages: [prompt], submit });
+    const failed = failure("failure-1", MISSING_FINAL_MESSAGE, 2);
+    await render({ messages: [prompt, failed], submit });
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      message: prompt.content, editorState: null,
+      metadata: { retryOfMessageId: failed.id, retryAutomatic: true, artifactAwareness },
+    }, expect.objectContaining({ automatic: true }));
   });
 
   it("links an automatic resend to its failure too", async () => {

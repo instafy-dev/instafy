@@ -2,7 +2,11 @@
 
 ## Before sending to more than one agent
 
-Studio uses the send path's recipient selection to preview agents and their AIs. A follow-up
+Select an agent’s **@tag** in your draft to see its provider and account or include
+a previous reply. With a keyboard, focus the tag and press Enter or Space. Escape
+closes the menu. A single recipient at the start of the message can be changed here.
+Parallel mentions stay inline. Studio shows a separate hint for dependencies, a
+pending second draft or a problem with the selected AI. A follow-up
 with no name can still go to the last agent addressed. The **To** menu lets the sender change
 that recipient. If a primary AI is known to be at its limit, the agent's owner can see when
 it resets and which backup has room, including when both agents would use the same AI.
@@ -20,38 +24,44 @@ owner's session. Dispatch checks again when the message is sent. The receipt sho
   incomplete saves and shortens long replies. Quoted mentions cannot address more agents.
   Only send the quote if it is appropriate for the chat and the next AI. The two agents
   keep separate sessions.
-- An agent runs once per message. For `@build fix, then @review check, then @build summarize`,
-  splitting holds the last assignment as a separate draft. The unsent part uses the same
+- You can give one agent several steps in a single message. For example,
+  `@build fix the total, then @build test the edge cases` goes to that agent as one turn.
+  If another agent needs to work in between, as in
+  `@build fix, then @review check, then @build summarize`, splitting holds the last
+  assignment as a separate draft. The unsent part uses the same
   tab, account, space and chat as the composer draft. Nothing sends it automatically.
 
 ## Reviewing a saved edit
 
 1. After an agent saves files, choose a reviewer by **@handle** above the empty composer.
    For an earlier edit, open the reply menu and choose **Review saved change…**.
-   Add another agent under **Your AI** if you have only one. Two agents can use the same
-   connection. You can also add a separate account and name its agent.
-2. **Draft review** opens an editable request with the saved revision. It lists up to
-   twelve confirmed paths. For larger changes it asks for the whole revision.
-   When the save includes both Git revisions, the draft includes
-   `instafy git diff BASE HEAD` so the reviewer can inspect that exact change
-   from the space folder. Older saves can have only the revision to review.
-   The reviewer gets the original reply only if you
-   add it to the message. Check the draft before sending it to the chat. Instafy hides
-   this shortcut for partial saves. Resolve conflicts in the file card first.
-3. Use **Review options** to see the provider and account or to **Require a different
-   provider**. This option starts off. If you enable it, the controller compares the
-   provider that ran the original job with the one that would run the review, including
-   any backup. A second account with the same provider does not qualify. If the
-   providers match or the controller cannot verify the difference, the draft stays
-   open. Choose another reviewer or clear the option.
-4. When the review comes back, **Draft with feedback** quotes the visible review for the
-   original agent. You can change the recipient and edit the quote. Only sending that
-   message starts another turn. **Switch to regular message** removes the review settings.
+   You can ask the original agent to review its own work or choose a second agent.
+   To add an agent, open **Your AI**. Agents can share a connection or use separate accounts.
+2. **Draft review** puts an ordinary message in the composer. Edit it to say what
+   you want, for example “Review this change and fix any bugs you find.” The agent
+   has the usual chat permissions. Nothing runs until you send.
+3. The draft includes `instafy git diff BASE HEAD` when the save has both revisions.
+   For older saves with only the final revision, the draft names up to twelve saved
+   paths or asks for the whole revision. Resolve partial saves in the file
+   card first. Use **Add reply** if you also want to share the original answer.
+4. Select the recipient’s **@tag** to change the reviewer, inspect the account or
+   set either restriction below. Both start off and apply only to this request.
+   The tag shows a dot when a restriction is on.
+   - **Read only** asks the controller for a read-only workspace and prevents Instafy
+     from saving edits from the turn. Local tools can still affect files on the machine.
+     Editing the text does not change this setting. Turn it off to allow fixes.
+   - **Require a different provider** checks the actual provider against the one
+     that made the original change, including any backup. Another account with
+     the same provider does not qualify. If the check fails, the draft stays open.
+     This option works independently of **Read only**.
+5. After another agent comments, **Draft with feedback** quotes the review for the
+   original agent. This is also a regular editable message. You can ask for an opinion,
+   request a fix or change the recipient. If the reviewer saved a fix, you can review
+   that new change.
 
-The controller gives a review a read-only workspace scope and prevents publishing
-its edits. Local tools can still affect files on the machine. A manual retry keeps
-the reviewer and any requirement for a different provider. If the original inputs are
-missing, start from the saved edit and reattach them.
+Manual retries keep explicit restrictions and the selected reviewer. Older read-only
+drafts stay read-only. If the original inputs are missing, start from the saved edit
+and reattach them.
 
 If the reviewer’s login fails, the sender can use **Choose another login** to open
 that agent in **Your AI**, or **Manage logins** to add one. Save the choice and retry

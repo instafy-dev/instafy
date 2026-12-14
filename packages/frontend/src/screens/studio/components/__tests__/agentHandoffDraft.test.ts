@@ -98,7 +98,11 @@ describe("editable handoffs", () => {
     const later = { ...saved, metadata: { runId: "later" }, commitRange: { ...saved.commitRange!, base: head, head: "c".repeat(40) } };
     const handoff = selectedReplyHandoff(reply, [saved, reply, later], own)!;
     const draft = reviewRequest("review", handoff);
-    expect(draft).toBe("@review Review `totals.js` using `instafy git diff 123456789abc abcdef123456`. Report bugs and missing tests. Don’t edit files.");
+    expect(draft).toBe("@review Review this change. `instafy git diff 123456789abc abcdef123456`");
+    expect(repeatedHandoffQuote({
+      ...message, role: "user", metadata: { prompt_metadata: { reviewOfMessageId: reply.id } },
+      content: draft + "\n" + handoff.reply,
+    }, reply)).toBe(handoff.reply);
     expect(extractAtMentionHandles(draft)).toEqual(["review"]);
     expect(repeatedHandoffQuote({
       ...message, role: "user", metadata: { agentReview: { sourceMessageId: reply.id, mode: "review" } },
@@ -155,15 +159,28 @@ describe("editable handoffs", () => {
     const source = { ...message, id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" };
     const prompt = { ...message, id: "q", role: "user" as const, promptId: "p", authorId: "me",
       metadata: { prompt_metadata: { agentReview: { sourceMessageId: source.id, mode: "review" } } } };
-    const review = { ...message, id: "r", promptId: "p", content: "Check @org/ui",
+    const review = { ...message, id: "aaaaaaaa-bbbb-4ccc-8ddd-ffffffffffff", promptId: "p", content: "Check @org/ui",
       metadata: { agent: { id: "b", handle: "sky" }, runId: "other" } };
     const profiles = new Map(own).set("b", { handle: "sky" });
     const history = [source, prompt, review];
     const handoff = latestHandoff(history, profiles, "me")!;
     expect(handoff.feedbackTo).toBe("build");
-    expect(reviewRequest("build", handoff)).toContain("> Check @org/ui");
+    expect(reviewRequest("build", handoff)).toBe("@build Follow up on this feedback.\n> From sky\n> Check @org/ui");
     expect(latestHandoff(history, profiles, "other")?.feedbackTo).toBeNull();
     expect(latestHandoff([prompt, review], profiles, "me")?.feedbackTo).toBeNull();
+    const editable = { ...prompt, metadata: { prompt_metadata: { reviewOfMessageId: source.id } } };
+    expect(latestHandoff([source, editable, review], profiles, "me")?.feedbackTo).toBe("build");
+    const selfReview = { ...review, metadata: { ...review.metadata, agent: message.metadata!.agent } };
+    expect(latestHandoff([source, editable, selfReview], profiles, "me")?.feedbackTo).toBeNull();
+    const followUp = { ...editable, promptId: "follow", metadata: { prompt_metadata: { reviewOfMessageId: review.id } } };
+    const response = { ...message, promptId: "follow", metadata: { ...message.metadata, runId: "last" } };
+    const discussion = [source, editable, review, followUp, response];
+    expect(latestHandoff(discussion, profiles, "me")?.feedbackTo).toBeNull();
+    const fix = { ...saved, metadata: { runId: "other" } };
+    expect(latestHandoff([fix, ...discussion], profiles, "me")?.feedbackTo).toBe("sky");
+    expect(latestHandoff([source, editable, fix, review], profiles, "me")).toMatchObject({
+      feedbackTo: null, revision: head,
+    });
   });
 
   it("labels partial edits and omits unsaved paths", () => {

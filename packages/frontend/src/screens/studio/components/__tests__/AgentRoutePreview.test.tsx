@@ -1,10 +1,19 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolvePromptAgentSelection } from "../../../../conversations/assistantMentions";
 import { AgentRoutePreview } from "../AgentRoutePreview";
 import type { AgentRoute } from "../agentRoute";
+
+// The component tests in Chromium and WebKit exercise the real popover and Lexical tag.
+vi.mock("../../../../components/aria/StudioPopover", () => ({
+  StudioPopover: ({ children }: { children: ReactNode }) => <>{children}</>,
+}));
+
+function openTag(handle: string) {
+  return { target: { handle, anchor: document.createElement("span"), key: "draft", edit: vi.fn() }, close: vi.fn(), trigger: undefined };
+}
 
 const builder: AgentRoute = {
   handle: "build", primary: "Codex", provider: "Codex", engine: false, backup: false, resetsAt: null,
@@ -69,6 +78,7 @@ describe("agent routing before send", () => {
     act(() => root.render(<AgentRoutePreview {...props} selection={selection("")} draft="" />));
     const select = host.querySelector("select")!;
     expect(select.value).toBe("sky");
+    expect(Array.from(select.options, opt => opt.value)).toContain("honey");
     expect(host.textContent).not.toMatch(/Codex|Claude/);
     select.value = "sage";
     act(() => { select.dispatchEvent(new Event("change", { bubbles: true })); });
@@ -76,41 +86,56 @@ describe("agent routing before send", () => {
     const [draft, , reviewDraft] = onDraft.mock.calls[0];
     expect(draft).toContain("@sage Review `totals.js` at a1b2c3d4");
     expect(JSON.stringify(onDraft.mock.calls[0])).not.toMatch(/private|Work/);
-    expect(reviewDraft).toEqual({ mode: "review", sourceMessageId: handoff.id });
+    expect(reviewDraft).toEqual({ mode: "request", sourceMessageId: handoff.id });
+    expect(draft).not.toContain("Don’t edit");
     act(() => root.render(<AgentRoutePreview {...props} selection={selection(draft)} draft={draft} reviewDraft={reviewDraft}
       reviewRefusal="Choose another reviewer." />));
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("Choose another reviewer.");
-    expect(host.textContent).toContain("Work");
-    expect(host.textContent).toContain("Review only · No publishing");
-    expect(host.textContent).not.toMatch(/Codex|Different provider required|Switch to regular message/);
+    expect(host.textContent).not.toMatch(/Work|Codex|Review only|Read only|No publishing|Different provider required|Switch to regular message/);
     expect(host.querySelector("input")).toBeNull();
+    const menu = openTag("sage");
+    act(() => root.render(<AgentRoutePreview {...props} selection={selection(draft)} draft={draft} menu={menu}
+      reviewDraft={reviewDraft} />));
+    expect(host.querySelector('[data-testid="agent-route-preview"]')).toBeNull();
     press("Add @honey’s reply");
-    expect(onDraft.mock.calls.at(-1)?.[0]).toContain("> private reply");
-    press("Review options");
-    expect(host.textContent).toContain("@sage · Codex · Work");
+    expect(menu.close).toHaveBeenCalledOnce();
+    expect(menu.target.edit).toHaveBeenCalledWith({ quote: "> private reply" });
+    expect(host.textContent).toContain("Codex · Work");
     expect(host.textContent).not.toContain("private");
-    const check = host.querySelector("input")!;
+    const [readOnly, check] = host.querySelectorAll("input");
+    expect(readOnly.checked).toBe(false);
+    expect(readOnly.labels?.[0].textContent).toBe("Read only");
+    act(() => readOnly.click());
+    expect(onReviewChange).toHaveBeenLastCalledWith({ ...reviewDraft, mode: "review" });
     expect(check.checked).toBe(false);
     expect(check.labels?.[0].textContent).toBe("Require a different provider");
     expect(document.getElementById(check.getAttribute("aria-describedby")!)?.textContent).toContain("the draft stays open");
     act(() => check.click());
     expect(onReviewChange).toHaveBeenCalledWith({ ...reviewDraft, requireDifferentAi: true });
-    press("Switch to regular message");
-    expect(onReviewChange).toHaveBeenLastCalledWith();
     const feedback = { ...handoff, handle: "sky", feedbackTo: "honey", revision: null };
     act(() => root.render(<AgentRoutePreview {...props} handoff={feedback} selection={selection("")} draft="" />));
     expect(host.querySelector("select")?.value).toBe("honey");
     press("Draft with feedback");
     const [reply, , feedbackDraft] = onDraft.mock.calls.at(-1)!;
-    expect(reply).toContain("@honey Check this feedback");
+    expect(reply).toBe("@honey Follow up on this feedback.\n> private reply");
+    expect(feedbackDraft).toEqual({ mode: "request", sourceMessageId: handoff.id });
     act(() => root.render(<AgentRoutePreview {...props} handoff={feedback} selection={selection(reply)}
       draft={reply} reviewDraft={feedbackDraft} />));
-    expect(host.textContent).not.toMatch(/Review options|No publishing/);
+    expect(host.childElementCount).toBe(0);
+    expect(host.textContent).not.toMatch(/Switch to regular message|No publishing|Apply feedback/);
+    act(() => root.render(<AgentRoutePreview {...props} handoff={feedback} selection={selection(reply)}
+      draft={reply} menu={openTag("honey")} reviewDraft={{ ...feedbackDraft, mode: "feedback" }} />));
     press("Switch to regular message");
     expect(onReviewChange).toHaveBeenLastCalledWith();
+
+    act(() => root.render(<AgentRoutePreview {...props} routes={new Map([["honey", honey]])} selection={selection("")} draft="" />));
+    expect(host.querySelector("select")).toBeNull();
+    expect(host.textContent).toContain("@honey");
+    press("Draft review");
+    expect(onDraft.mock.calls.at(-1)?.[0]).toBe("@honey Review `totals.js` at a1b2c3d4.");
   });
 
-  it("keeps an active requirement, backup and warnings visible without opening options", () => {
+  it("keeps warnings visible, with account and restrictions on the tag", () => {
     const accountLabel = "Editorial".repeat(12);
     const routes = new Map<string, AgentRoute>([["build", builder], ["review", {
       ...reviewer, issue: "limited", backup: true, provider: "Alternative", accountLabel,
@@ -121,43 +146,43 @@ describe("agent routing before send", () => {
     });
     const reviewDraft = { mode: "review", sourceMessageId: "source", targetAgentId: "recipient", requireDifferentAi: true } as const;
     const onReviewChange = vi.fn();
-    const show = (sourceMessageId: string) => act(() => root.render(
+    const show = (sourceMessageId: string, menu?: ReturnType<typeof openTag>) => act(() => root.render(
       <AgentRoutePreview routes={routes} selection={selection} draft={draft} handoff={null} onDraft={onDraft}
-        onManage={onManage} canEdit disabled={false} busy={false} reviewDraft={{ ...reviewDraft, sourceMessageId }}
+        onManage={onManage} menu={menu} canEdit disabled={false} busy={false} reviewDraft={{ ...reviewDraft, sourceMessageId }}
         onReviewChange={onReviewChange} reviewRefusal="Choose another reviewer." />,
     ));
     show(reviewDraft.sourceMessageId);
-    const options = host.querySelector("button[aria-expanded]")!;
-    expect(options.getAttribute("aria-expanded")).toBe("false");
-    expect(host.textContent).toContain("Review only · No publishing · Different provider required · Backup");
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(host.textContent).not.toContain("Read only");
+    expect(host.textContent).not.toContain(accountLabel);
     expect(host.textContent).toContain("@review would use Alternative.");
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("Choose another reviewer.");
-    press("Review options");
-    expect(options.getAttribute("aria-expanded")).toBe("true");
-    const panel = document.getElementById(options.getAttribute("aria-controls")!)!;
-    expect(panel.textContent).toContain(`@review · Alternative (backup) · ${accountLabel}`);
-    const check = panel.querySelector("input")!;
+    const menu = openTag("review");
+    show(reviewDraft.sourceMessageId, menu);
+    const panel = host.querySelector('[role="dialog"]')!;
+    expect(panel.textContent).toContain(`Alternative (backup) · ${accountLabel}`);
+    const [readOnly, check] = panel.querySelectorAll("input");
+    expect(readOnly.checked).toBe(true);
+    act(() => readOnly.click());
+    expect(onReviewChange).toHaveBeenCalledWith({ ...reviewDraft, mode: "request" });
     expect(check.checked).toBe(true);
     act(() => check.click());
     expect(onReviewChange).toHaveBeenCalledWith({ ...reviewDraft, requireDifferentAi: false });
-    press("Review options");
-    expect(options.getAttribute("aria-expanded")).toBe("false");
-    expect(host.querySelector("input")).toBeNull();
-    expect(onReviewChange).toHaveBeenCalledOnce();
+    expect(onReviewChange).toHaveBeenCalledTimes(2);
     const select = host.querySelector<HTMLSelectElement>('select[aria-label="Change recipient"]')!;
     select.value = "build";
     act(() => { select.dispatchEvent(new Event("change", { bubbles: true })); });
-    expect(onDraft).toHaveBeenCalledWith("@build Review the saved edit.", undefined, reviewDraft);
+    expect(menu.target.edit).toHaveBeenCalledWith({ recipient: "build" });
+    expect(menu.close).toHaveBeenCalledOnce();
     press("Change AI");
     expect(onManage).toHaveBeenCalledWith("review");
-    press("Review options");
     show("another-source");
     expect(host.querySelector("input")).toBeNull();
   });
 
-  it("shows grouped checks side by side and only shows an arrow with a dependency", () => {
+  it("avoids a second row for parallel tags and only shows an arrow with a dependency", () => {
     render("@build and @review fix");
-    expect(host.textContent).not.toContain("→");
+    expect(host.childElementCount).toBe(0);
     render("Please @build fix, then @review test");
     expect(host.textContent).toContain("Each agent gets the whole message");
     expect(host.textContent).not.toContain("→");
@@ -185,6 +210,10 @@ describe("agent routing before send", () => {
   });
 
   it("leaves a normal prompt alone and lets a follow-up explicitly override its recipient", () => {
+    render("@build fix it, then @build test it");
+    expect(host.childElementCount).toBe(0);
+    render("@build fix, then @review ask @build about the change");
+    expect(host.textContent).not.toContain("runs once");
     render("what changed?");
     expect(host.childElementCount).toBe(0);
     render("what changed?", undefined, "review");

@@ -1,6 +1,6 @@
 import type { ChatMessage } from "../types";
 import { extractUnsavedPathsFromMetadata, isChatSaveRevision } from "../../../conversations/conversationMessageUtils";
-import { readPromptAgentReview } from "../../../conversations/agentReview";
+import { readPromptAgentReview, readReviewSourceId } from "../../../conversations/agentReview";
 import { agentSteps } from "../../../conversations/agentHandoff";
 import { extractAgentIdentityFromMetadata, extractRunIdFromMetadata } from "./chatAssistantIdentity";
 import { extractMessageDetails, getMessageType, isHiddenByPresentation } from "./chatMessageMetadata";
@@ -29,8 +29,8 @@ type Profiles = ReadonlyMap<string, { handle: string }>;
 // The link survives a reload. A typed “From …” or an older reply is not proof.
 export function repeatedHandoffQuote(message: ChatMessage, previous: ChatMessage | null): string | undefined {
   if (message.role !== "user" || previous?.role !== "assistant") return;
-  const review = readPromptAgentReview(message.metadata);
-  if (!review) return;
+  const sourceId = readPromptAgentReview(message.metadata)?.sourceMessageId ?? readReviewSourceId(message.metadata);
+  if (!sourceId) return;
 
   let source = previous;
   if (getMessageType(previous) === "agent_job_thread") {
@@ -42,7 +42,7 @@ export function repeatedHandoffQuote(message: ChatMessage, previous: ChatMessage
     if (!last) return;
     source = last;
   }
-  if (source.id !== review.sourceMessageId || !replyKinds.has(getMessageType(source) ?? "") ||
+  if (source.id !== sourceId || !replyKinds.has(getMessageType(source) ?? "") ||
       source.metadata?.replyDraft || isHiddenByPresentation(source)) return;
   const agent = extractAgentIdentityFromMetadata(source.metadata);
   const body = source.content.trimEnd();
@@ -93,14 +93,32 @@ export function readTurnSave(changes: ChatMessage[]) {
   return { paths, revision, ...(baseRevision ? { baseRevision } : {}), partial, savedLater: !!retry };
 }
 
-function feedbackRecipient(messages: readonly ChatMessage[], reply: ChatMessage, profiles: Profiles, viewer?: string | null) {
+function saveForReply(messages: readonly ChatMessage[], reply: ChatMessage) {
+  const runId = extractRunIdFromMetadata(reply.metadata);
+  return readTurnSave(runId ? messages.filter((row) =>
+    row.role === "assistant" && extractRunIdFromMetadata(row.metadata) === runId && !isHiddenByPresentation(row),
+  ) : [reply]);
+}
+
+function sourceOfRequest(messages: readonly ChatMessage[], reply: ChatMessage, viewer?: string | null) {
   const run = extractRunIdFromMetadata(reply.metadata);
   const prompt = messages.find((row) => row.role === "user" && (!viewer || row.authorId === viewer) &&
     (reply.promptId ? row.promptId === reply.promptId : run && extractRunIdFromMetadata(row.metadata) === run));
   const review = readPromptAgentReview(prompt?.metadata);
-  if (review?.mode !== "review") return null;
-  const original = messages.find((row) => row.id === review.sourceMessageId);
-  return original ? ownReply(original, profiles)?.handle ?? null : null;
+  if (review?.mode === "feedback") return null;
+  return review?.sourceMessageId ?? readReviewSourceId(prompt?.metadata);
+}
+
+function feedbackRecipient(messages: readonly ChatMessage[], reply: ChatMessage, profiles: Profiles, viewer?: string | null) {
+  const sourceId = sourceOfRequest(messages, reply, viewer);
+  if (!sourceId) return null;
+  const original = messages.find((row) => row.id === sourceId);
+  const author = original && ownReply(original, profiles);
+  if (!author || author.id === extractAgentIdentityFromMetadata(reply.metadata)?.id) return null;
+  // Only suggest sending a review back to another reviewer if that
+  // reviewer saved an actual fix. Don't bounce comments between agents.
+  if (sourceOfRequest(messages, original, viewer) && !saveForReply(messages, original).revision) return null;
+  return author.handle;
 }
 
 export function latestHandoff(messages: readonly ChatMessage[], ownIds: Profiles, viewer?: string | null, sourceId?: string) {
@@ -114,11 +132,7 @@ export function latestHandoff(messages: readonly ChatMessage[], ownIds: Profiles
     if (!replyKinds.has(type) || message.metadata?.replyDraft || !message.content.trim()) continue;
     const source = ownReply(message, ownIds);
     if (!source) return null;
-    const runId = extractRunIdFromMetadata(message.metadata);
-    const changes = runId ? messages.filter((row) =>
-      row.role === "assistant" && extractRunIdFromMetadata(row.metadata) === runId && !isHiddenByPresentation(row),
-    ) : [message];
-    const saved = readTurnSave(changes);
+    const saved = saveForReply(messages, message);
     const context = saved.revision ? `${saved.paths.slice(0, 12).join(", ")}${saved.paths.length > 12 ? " and more" : ""} at ${saved.revision.slice(0, 12)}` : "";
     const note = saved.partial ? "Some changes were not saved." : saved.savedLater ? "Saved later, possibly with newer edits." : "";
     const text = message.content.trimEnd();
@@ -126,7 +140,8 @@ export function latestHandoff(messages: readonly ChatMessage[], ownIds: Profiles
     const excerpt = shortened ? text.slice(0, QUOTED_REPLY_LIMIT).trimEnd() + "…" : text;
     return {
       ...saved, id: message.id, handle: source.handle, shortened,
-      feedbackTo: feedbackRecipient(messages, message, ownIds, viewer),
+      // If the reviewer also saved a fix, offer to review that new change.
+      feedbackTo: saved.revision ? null : feedbackRecipient(messages, message, ownIds, viewer),
       reply: replyQuote(source.handle, excerpt),
       quoted: quote([`From ${source.handle}`, context, note].filter(Boolean).join(" · ") + "\n" + excerpt),
     };
@@ -153,15 +168,15 @@ export function selectedReplyHandoff(
 
 export function reviewRequest(handle: string, handoff: AgentHandoff) {
   if (handoff.feedbackTo) {
-    return `@${handle} Check this feedback, address any issues you confirm and run the relevant tests.\n${handoff.quoted}`;
+    return `@${handle} Follow up on this feedback.\n${handoff.quoted}`;
+  }
+  const { baseRevision, revision } = handoff;
+  if (baseRevision && revision) {
+    const length = baseRevision.slice(0, 12).toLowerCase() === revision.slice(0, 12).toLowerCase() ? revision.length : 12;
+    return `@${handle} Review this change. \`instafy git diff ${baseRevision.slice(0, length)} ${revision.slice(0, length)}\``;
   }
   const files = handoff.paths.length > 12 ? `all ${handoff.paths.length} changed files`
     : handoff.paths.map((path) => "`" + path + "`").join(", ");
-  const { baseRevision, revision } = handoff;
-  let target = revision ? ` at ${revision.slice(0, 12)}` : "";
-  if (baseRevision && revision) {
-    const length = baseRevision.slice(0, 12).toLowerCase() === revision.slice(0, 12).toLowerCase() ? revision.length : 12;
-    target = ` using \`instafy git diff ${baseRevision.slice(0, length)} ${revision.slice(0, length)}\``;
-  }
-  return `@${handle} Review ${files}${target}. Report bugs and missing tests. Don’t edit files.`;
+  const target = revision ? ` at ${revision.slice(0, 12)}` : "";
+  return `@${handle} Review ${files}${target}.`;
 }

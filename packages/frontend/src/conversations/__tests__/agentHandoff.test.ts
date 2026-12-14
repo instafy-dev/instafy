@@ -23,6 +23,14 @@ describe("handoff routing", () => {
     expect(agentSteps("@build email dev@review.com and post: @octo", allowed)).toHaveLength(1);
   });
 
+  it("keeps all instructions together for a single recipient", () => {
+    const draft = "@build fix, then @Build test `@review`\n> ask @octo";
+    expect(agentSteps(draft, allowed)).toMatchObject([
+      { handle: "build", segment: draft, dependent: false, repeated: false, repeatedTask: false },
+    ]);
+    expect(agentSteps("@build fix, then @other review, then @build revise", allowed).at(-1)?.repeatedTask).toBe(true);
+  });
+
   it.each(["then", "and THEN", "after this", "when that's done", "once finished", "afterwards:"])(
     "recognizes an explicit dependency introduced by %s",
     (link) => {

@@ -171,7 +171,7 @@ const MENTION_MATCH_REGEX = new RegExp(
   `(^|\\s)((?:${getBuiltInAssistantMentionPatternSource()})\\b)`,
   "i",
 );
-const AGENT_MENTION_MATCH_REGEX = /(^|\s)(@[a-z0-9][a-z0-9_-]{0,19}\b)/i;
+const AGENT_MENTION_MATCH_REGEX = /(^|\s)(@[a-z0-9][a-z0-9_-]{0,19}\b)/gi;
 
 const USER_HANDLE_REGEX = /^[a-z0-9][a-z0-9_-]{0,19}$/;
 const MENTION_MENU_MAX_HEIGHT_PX = 320;
@@ -490,18 +490,15 @@ export function AssistantMentionsPlugin({ agentHandles, agentProfiles, mentionab
 
   const agentMentionMatcher = useCallback(
     (text: string): EntityMatch | null => {
-      const match = AGENT_MENTION_MATCH_REGEX.exec(text);
-      if (!match || match.index === undefined) {
-        return null;
+      // Lexical also tests the text joined with its preceding entity. A
+      // leading @octo or person must not hide a later custom agent.
+      for (const match of text.matchAll(AGENT_MENTION_MATCH_REGEX)) {
+        const handle = normalizeAgentHandle(match[2]);
+        if (!handle || resolveBuiltInAssistantHandle(handle) || !normalizedAgentHandleSet.has(handle)) continue;
+        const start = match.index + match[1].length;
+        return { start, end: start + match[2].length };
       }
-      const start = match.index + match[1].length;
-      const token = (match[2] ?? "").toLowerCase();
-      const handle = normalizeAgentHandle(token);
-      if (!handle || resolveBuiltInAssistantHandle(handle) || !normalizedAgentHandleSet.has(handle)) {
-        return null;
-      }
-      const end = start + token.length;
-      return { start, end };
+      return null;
     },
     [normalizedAgentHandleSet],
   );

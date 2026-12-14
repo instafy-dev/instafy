@@ -73,6 +73,7 @@ import { isRunActivelyProgressing } from "../../../conversations/runLiveness";
 import {
   newestTurnEngineStartingLine,
   newestWaitingTurnEngine,
+  readRunFailureRetryOf,
   showsTurnEngineSpeakerLine,
 } from "../../../conversations/runFailurePresentation";
 import { registeredTurnEngines, turnEngineAgentAiOf } from "../../../features/turnEngineRegistry";
@@ -379,9 +380,11 @@ import {
 } from "./chatHumanIdentity";
 import { ChatComposerSurface } from "./ChatComposerSurface";
 import { AgentRoutePreview, suggestedReviewer } from "./AgentRoutePreview";
+import { useComposerAgentOptions } from "./useComposerAgentOptions";
 import { useViewerSignIns } from "../../../conversations/aiSignIns";
 import { agentRoutes } from "./agentRoute";
 import { latestHandoff, reviewRequest, selectedReplyHandoff } from "./agentHandoffDraft";
+import { guardedReview } from "../../../conversations/agentReview";
 import { useWorkerQuestionReply, WorkerQuestionReplyContext, WorkerQuestionReplyStrip } from "./WorkerQuestionReply";
 import type { ControllerMessageStash } from "../../../services/runtimeController/messageStashes";
 import {
@@ -2302,7 +2305,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       const review = activeConversation?.reviewDraft;
       if (review && activeConversationId) {
         const recipient = nextValue.match(/^@([a-z0-9_-]+)\s/i)?.[1]?.toLowerCase();
-        if (recipient && !latestInputValueRef.current.toLowerCase().startsWith(`@${recipient} `)) {
+        if (!recipient && !guardedReview(review)) {
+          setReviewDraft(activeConversationId, undefined);
+        } else if (recipient && !latestInputValueRef.current.toLowerCase().startsWith(`@${recipient} `)) {
           const agent = availableAgents.find((candidate) => candidate.handle === recipient);
           if (agent) setReviewDraft(activeConversationId, { ...review, targetAgentId: agent.id });
         }
@@ -2393,7 +2398,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const [goalDetailsCollapseToken, setGoalDetailsCollapseToken] = useState(0);
 
   const reviewInProgress = useCallback(() => {
-    if (!activeConversation?.reviewDraft) return false;
+    if (!guardedReview(activeConversation?.reviewDraft)) return false;
     showStatus("Finish or clear your review draft first.", "info", 3500);
     return true;
   }, [activeConversation?.reviewDraft, showStatus]);
@@ -2501,7 +2506,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       // keep the recipients it was stashed with: the tray's images go with it.
       restoredStash && restoredEnvelope ? { ...nextOptions, fromComposer: true } : nextOptions,
     );
-    if (submitted && !automatic && pendingReplyContextRef.current === pendingReplyContext) {
+    if (submitted && !automatic && !readRunFailureRetryOf({ metadata: explicitMetadata ?? null }) &&
+        pendingReplyContextRef.current === pendingReplyContext) {
       pendingReplyContextRef.current = null;
     }
     if (
@@ -3330,7 +3336,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   ), [surfaces, browserSessionOpen, sentPageStaged, browserActivePageTitle, browserComposerShown, fileDetails, surfaceScope]);
   const showArtifactPicker = Boolean(surfaceScope && artifacts.choices.length && !normalizedJobThread &&
     !skillSetupConversation && !pendingBrowserLaunchMode && !projectWriteDisabled &&
-    !editingQueuedItem && !restoredMessageStash && !workerQuestionReply.active && !activeConversation?.reviewDraft &&
+    !editingQueuedItem && !restoredMessageStash && !workerQuestionReply.active && !guardedReview(activeConversation?.reviewDraft) &&
     !inputValue.trimStart().startsWith("/"));
   const composerArtifact = showArtifactPicker && surfaces.artifactId !== undefined ? artifacts.target : null;
   const composerAwareness = showArtifactPicker ? artifacts.awareness : null;
@@ -3375,7 +3381,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // than risk steering a replacement run on the same agent lane.
   // Steering only delivers text to the running job. An attached resource
   // needs a separate turn so its identity travels with the message.
-  const composerPrimaryActionMode = workerQuestionReply.active || activeConversation?.reviewDraft ||
+  const composerPrimaryActionMode = workerQuestionReply.active || guardedReview(activeConversation?.reviewDraft) ||
     composerArtifact?.kind === "browser" || composerAwareness
     ? "send" : requireExpectedJobForSteer(candidateComposerPrimaryActionMode, expectedActiveJobId);
   composerPrimaryActionRef.current = {
@@ -5452,8 +5458,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [browserHandoff, chatViewPageIds, chooseChatBrowserTab, declineBrowserAutoStart, sharedBrowserChromePages]);
 
   const handleStashDraft = useCallback(async (): Promise<boolean> => {
-    if (activeConversation?.reviewDraft) {
-      showStatus("This draft is saved here. Switch to a regular message to stash it without review settings.", "info", 4500);
+    if (guardedReview(activeConversation?.reviewDraft)) {
+      showStatus("Clear the review settings before stashing this draft.", "info", 4500);
       return false;
     }
     if (!ensureProjectWriteAccess()) {
@@ -6055,6 +6061,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     waitingForPreferredRuntime,
   });
   queuedEditSubmitRef.current = handleQueuedEditComposerSubmit;
+
+  const agentOptionsDisabled = Boolean(workerQuestionReply.active || editingQueuedItem || queueEditPending ||
+    restoredMessageStash || projectWriteDisabled || normalizedJobThread || browserComposerActive ||
+    onboardingInputLocked || composerPrimaryActionMode === "steer");
+  const agentMenu = useComposerAgentOptions(composerDraftKey, routes, activeConversation?.reviewDraft, agentOptionsDisabled);
 
   const dismissNotificationsNudge = useCallback(() => {
     setNotificationsNudgeOpen(false);
@@ -7255,7 +7266,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             if (!reviewer) return openAiManager();
             const value = reviewRequest(reviewer.handle, selectedHandoff);
             setReviewDraft(activeConversationId, {
-              mode: "review", sourceMessageId: selectedHandoff.id,
+              mode: "request", sourceMessageId: selectedHandoff.id,
               targetAgentId: availableAgents.find((agent) => agent.handle === reviewer.handle)?.id,
             });
             latestInputValueRef.current = value;
@@ -7305,9 +7316,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             routes={routes}
             selection={composerSelection}
             handoff={handoff}
-            disabled={Boolean(workerQuestionReply.active || editingQueuedItem || queueEditPending || restoredMessageStash ||
-              projectWriteDisabled || normalizedJobThread || browserComposerActive || onboardingInputLocked ||
-              composerPrimaryActionMode === "steer")}
+            disabled={agentOptionsDisabled}
+            menu={agentMenu}
             canEdit={!imageAttachments.length && !pendingReplyContextRef.current}
             busy={assistantTurnPending}
             onWait={activeConversationControllerId && !messageStashMutating && !imageAttachments.length && inputValue.trim()
@@ -7431,6 +7441,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           recordingIndicatorActive: false,
           recordingIndicatorLabel,
           agentHandles: mentionableAgentHandles,
+          agentMentionMenu: agentMenu.trigger,
           agentProfiles: mentionProfiles,
           mentionableUsers,
           placeholder: workerQuestionReply.active ? "Your reply…" : chatInputPlaceholder,
