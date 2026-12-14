@@ -13,8 +13,7 @@ import { Card } from "../../../components/Card";
 import { InlineNotice } from "../../../components/InlineNotice";
 import { LIST_ROW_SURFACE_BASE, LIST_ROW_FOCUS_RING, listRowSurfaceToneClassName } from "../../../components/listRowStyles";
 import type { MobilePageHeader } from "./MobileStudioNavigationHeader";
-import { StudioDialogHeader } from "../../../components/aria/StudioDialogLayout";
-import { StudioDialogModal } from "../../../components/aria/StudioModal";
+import { ARDialog } from "./ARDialog";
 import { modelFormat, type ModelFormat } from "../../../ar/modelFile";
 import type { ARWorkspaceProps, ModelEditorState, ModelRefresh } from "../../../ar/ARWorkspace";
 import type { ModelPartViewer } from "./useModelPartFocus";
@@ -2152,22 +2151,9 @@ export function FilesPanel({
         ) : null}
       </div>
 
-      {arDialog?.scope === arScope && (
-        <StudioDialogModal
-          isOpen
-          isDismissable
-          onOpenChange={open => { if (!open) setArDialog(null); }}
-          className="h-[100dvh] min-h-0 overflow-hidden"
-          modalClassName="min-h-0 max-h-full w-full max-w-2xl overflow-y-auto overscroll-contain"
-          dialogAriaLabel="3D & AR"
-        >
-          <StudioDialogHeader title="3D & AR" description={arDialog.directory || "Space files"}
-            onClose={() => setArDialog(null)} />
-          <Suspense fallback={<LoadingStatus>Loading 3D tools…</LoadingStatus>}>
-            <ARWorkspace key={arScope} saveCopy={arSave(arDialog.directory)} />
-          </Suspense>
-        </StudioDialogModal>
-      )}
+      {arDialog?.scope === arScope && <ARDialog key={arScope}
+        description={arDialog.directory || "Space files"} onClose={() => setArDialog(null)}
+        saveCopy={arSave(arDialog.directory)} />}
 
       {explorerMenu ? (
           <div

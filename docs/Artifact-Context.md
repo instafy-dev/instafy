@@ -25,6 +25,10 @@ A map needs a current engine that supports `map-selection` and a versioned works
 
 A stashed draft remembers the map and drops the selected place. After restoring the draft, tap the place again on that map. The label next to **Restored draft** shows which place will be sent. A pick from another map cannot replace it.
 
+## Bring a scan into chat
+
+Use **+ → Scan from photos** in a writable, versioned chat. [Capture eight views and set the scale](AR.md#scan-from-photos), then choose **Save copy → Use saved copy in chat**. The saved GLB becomes the current model. Ask “How wide is this?” or “Make this blue” with the AR skill installed. The original photos stay on the device. If another editor has unsaved work, save the scan and open it later from Files.
+
 ## Point to a model part
 
 Open a saved GLB in a versioned chat. Tap the part in the viewer or choose it in **Part**. On a table, for instance, select the pedestal and ask “Make this blue.” The highlighted mesh and the label beside the filename tell you what is selected. You can switch back to Chat on a phone. Choose **Whole model** in the viewer or **Use whole model** in the context menu to clear the pick.

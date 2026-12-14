@@ -7,10 +7,11 @@ interface SaveTarget {
   runtimeId: string | null;
   versioning: FilesVersioning;
   directory: string;
+  photoScan?: boolean;
 }
 
 export async function saveARCopy(
-  { projectId, runtimeId, versioning, directory }: SaveTarget,
+  { projectId, runtimeId, versioning, directory, photoScan }: SaveTarget,
   format: ModelFormat | "json",
   bytes: Uint8Array,
 ) {
@@ -18,7 +19,7 @@ export async function saveARCopy(
   if (directory && directory.split("/").some(part => !part || part === "." || part === ".." || part.includes("\\"))) {
     throw new Error("Invalid destination.");
   }
-  const name = `ar-${crypto.randomUUID()}.${format}`;
+  const name = photoScan && format === "glb" ? `scan-${crypto.randomUUID().slice(0, 8)}.glb` : `ar-${crypto.randomUUID()}.${format}`;
   const path = directory ? `${directory}/${name}` : name;
   const change = {
     projectId,
@@ -27,6 +28,7 @@ export async function saveARCopy(
   };
   if (isVersionedFilesMode(versioning)) {
     const result = await controllerClient.workspace.save.changes({ ...change, originId: versioning.originId });
+    if (!result.ok && result.applied && versioning.mode === "desktop") return { localPath: path };
     if (!result.ok || !result.saved.includes(path)) throw new Error("Could not save version.");
   } else {
     // Stay in the active runtime's draft. Do not publish unrelated edits.
