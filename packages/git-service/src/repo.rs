@@ -9,6 +9,9 @@ use anyhow::{Context, Result};
 use crate::config::GitShardConfig;
 use crate::error::ServiceError;
 
+mod publication;
+pub use publication::prepare_seed_root;
+
 /// The title History lists for a new space's first version. The runtime
 /// recognizes the seed by it, or by its earlier title `instafy: init`
 /// (runtime-agent `learn.rs`), with its author and its being the only commit.
@@ -129,8 +132,11 @@ pub fn ensure_repo_exists(
     // Push policy and `http.receivepack` come from the shard's shared hooks
     // directory and the `git http-backend` environment, so an existing
     // repository needs no per-request file writes or `git config` spawns.
+    if crate::routing::parse_repo_segment(repo_dir)?.0 != repo_dir {
+        return Err(ServiceError::bad_request("expected one repository name"));
+    }
     let repo_path = config.repo_root.join(repo_dir);
-    if repo_path.exists() {
+    if publication::exists(&repo_path).map_err(|e| ServiceError::internal(e.to_string()))? {
         return Ok(repo_path);
     }
 
@@ -145,9 +151,7 @@ pub fn ensure_repo_exists(
         ))
     })?;
 
-    init_bare_repo(&repo_path, &config.default_branch)
-        .map_err(|error| ServiceError::internal(error.to_string()))?;
-    seed_initial_commit(&repo_path, &config.default_branch)
+    publication::create(config, repo_dir)
         .map_err(|error| ServiceError::internal(error.to_string()))?;
 
     Ok(repo_path)
@@ -199,6 +203,8 @@ pub fn delete_bare_repo(config: &GitShardConfig, repo_dir: &str) -> Result<(), S
     let root_device = root_metadata.dev();
 
     let repo_path = config.repo_root.join(repo_dir);
+    let _guard = publication::lock_delete(config, repo_dir)
+        .map_err(|error| ServiceError::internal(error.to_string()))?;
     let repo_metadata = match std::fs::symlink_metadata(&repo_path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -342,7 +348,7 @@ fn ensure_bare_repo_marker(path: &Path, directory: bool) -> Result<(), ServiceEr
     Ok(())
 }
 
-fn write_git_object(
+fn run_object_command(
     repo_str: &str,
     args: &[&str],
     stdin_bytes: &[u8],
@@ -378,7 +384,17 @@ fn write_git_object(
         );
     }
 
-    let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    String::from_utf8(output.stdout).with_context(|| format!("{context}: invalid output"))
+}
+
+fn write_git_object(
+    repo_str: &str,
+    args: &[&str],
+    stdin_bytes: &[u8],
+    context: &str,
+) -> Result<String> {
+    let output = run_object_command(repo_str, args, stdin_bytes, context)?;
+    let value = output.trim().to_string();
     if value.is_empty() {
         anyhow::bail!("{context}: returned empty output");
     }
@@ -403,6 +419,79 @@ fn write_tree(repo_str: &str, entries: &[(&str, &str, &str, &str)]) -> Result<St
         .collect::<String>();
 
     write_git_object(repo_str, &["mktree"], input.as_bytes(), "git mktree failed")
+}
+
+const SINGLE_FILE_SKILLS: &[(&str, &str)] = &[
+    ("instafy-agent-collaboration", AGENT_COLLABORATION_TEMPLATE),
+    ("instafy-automations", AUTOMATIONS_TEMPLATE),
+    ("instafy-byoc-ai-credentials", BYOC_AI_CREDENTIALS_TEMPLATE),
+    ("instafy-frontend-previews", FRONTEND_PREVIEWS_TEMPLATE),
+    (
+        "instafy-git-canonical-conflicts",
+        GIT_CANONICAL_CONFLICTS_TEMPLATE,
+    ),
+    ("instafy-git-canonical-sync", GIT_CANONICAL_TEMPLATE),
+    ("instafy-group-participation", GROUP_PARTICIPATION_TEMPLATE),
+    (
+        "instafy-integration-onboarding",
+        INTEGRATION_ONBOARDING_TEMPLATE,
+    ),
+    ("instafy-learning-policy", LEARNING_POLICY_TEMPLATE),
+    ("instafy-persistent-contexts", PERSISTENT_CONTEXTS_TEMPLATE),
+    ("instafy-runtime-flavors", RUNTIME_FLAVORS_TEMPLATE),
+    ("instafy-secrets", SECRETS_TEMPLATE),
+    ("instafy-skill-import-compat", SKILL_IMPORT_COMPAT_TEMPLATE),
+];
+
+/// One newline-terminated tree ID per input, in order, in the same object
+/// format as the blobs. Never let a short batch shift or omit a skill.
+fn leaf_tree_ids(output: &str, width: usize) -> Result<Vec<&str>> {
+    let ids: Vec<_> = output.split_terminator('\n').collect();
+    anyhow::ensure!(
+        output.ends_with('\n')
+            && ids.len() == SINGLE_FILE_SKILLS.len() + 1
+            && matches!(width, 40 | 64)
+            && ids.iter().all(|id| {
+                id.len() == width
+                    && id.bytes().all(|b| b.is_ascii_hexdigit())
+                    && id.bytes().any(|b| b != b'0')
+            }),
+        "git mktree --batch returned invalid tree IDs"
+    );
+    Ok(ids)
+}
+
+fn write_skills_tree(repo_str: &str) -> Result<String> {
+    // All leaves are independent. Diagnostics needs its agents/ tree
+    // before we can build the skill itself, so put that leaf first.
+    let openai = write_blob(repo_str, DIAGNOSTICS_OPENAI_TEMPLATE)?;
+    let mut batch = format!("100644 blob {openai}\topenai.yaml\n\n");
+    for &(_, contents) in SINGLE_FILE_SKILLS {
+        let blob = write_blob(repo_str, contents)?;
+        batch.push_str(&format!("100644 blob {blob}\tSKILL.md\n\n"));
+    }
+    let output = run_object_command(
+        repo_str,
+        &["mktree", "--batch"],
+        batch.as_bytes(),
+        "git mktree --batch failed",
+    )?;
+    let leaves = leaf_tree_ids(&output, openai.len())?;
+    let diagnostics = write_blob(repo_str, DIAGNOSTICS_TEMPLATE)?;
+    let diagnostics_tree = write_tree(
+        repo_str,
+        &[
+            ("100644", "blob", &diagnostics, "SKILL.md"),
+            ("040000", "tree", leaves[0], "agents"),
+        ],
+    )?;
+    let mut entries: Vec<_> = SINGLE_FILE_SKILLS
+        .iter()
+        .zip(&leaves[1..])
+        .map(|(&(name, _), &tree)| ("040000", "tree", tree, name))
+        .collect();
+    entries.push(("040000", "tree", &diagnostics_tree, "instafy-diagnostics"));
+    write_tree(repo_str, &entries)
 }
 
 fn init_bare_repo(repo_path: &Path, default_branch: &str) -> Result<()> {
@@ -440,166 +529,7 @@ fn seed_initial_commit(repo_path: &Path, default_branch: &str) -> Result<()> {
     let agents_doc_blob = write_blob(repo_str, AGENTS_DOC_TEMPLATE)?;
     let claude_doc_blob = write_blob(repo_str, CLAUDE_DOC_TEMPLATE)?;
     let agents_script_blob = write_blob(repo_str, AGENTS_SCRIPT_TEMPLATE)?;
-    let policy_blob = write_blob(repo_str, LEARNING_POLICY_TEMPLATE)?;
-    let git_canonical_blob = write_blob(repo_str, GIT_CANONICAL_TEMPLATE)?;
-    let git_conflicts_blob = write_blob(repo_str, GIT_CANONICAL_CONFLICTS_TEMPLATE)?;
-    let runtime_flavors_blob = write_blob(repo_str, RUNTIME_FLAVORS_TEMPLATE)?;
-    let secrets_blob = write_blob(repo_str, SECRETS_TEMPLATE)?;
-    let frontend_previews_blob = write_blob(repo_str, FRONTEND_PREVIEWS_TEMPLATE)?;
-    let integration_onboarding_blob = write_blob(repo_str, INTEGRATION_ONBOARDING_TEMPLATE)?;
-    let byoc_ai_credentials_blob = write_blob(repo_str, BYOC_AI_CREDENTIALS_TEMPLATE)?;
-    let agent_collaboration_blob = write_blob(repo_str, AGENT_COLLABORATION_TEMPLATE)?;
-    let diagnostics_blob = write_blob(repo_str, DIAGNOSTICS_TEMPLATE)?;
-    let diagnostics_openai_blob = write_blob(repo_str, DIAGNOSTICS_OPENAI_TEMPLATE)?;
-    let group_participation_blob = write_blob(repo_str, GROUP_PARTICIPATION_TEMPLATE)?;
-    let automations_blob = write_blob(repo_str, AUTOMATIONS_TEMPLATE)?;
-    let persistent_contexts_blob = write_blob(repo_str, PERSISTENT_CONTEXTS_TEMPLATE)?;
-    let skill_import_compat_blob = write_blob(repo_str, SKILL_IMPORT_COMPAT_TEMPLATE)?;
-
-    let policy_skill_tree = write_tree(repo_str, &[("100644", "blob", &policy_blob, "SKILL.md")])?;
-    let git_canonical_skill_tree = write_tree(
-        repo_str,
-        &[("100644", "blob", &git_canonical_blob, "SKILL.md")],
-    )?;
-    let git_conflicts_skill_tree = write_tree(
-        repo_str,
-        &[("100644", "blob", &git_conflicts_blob, "SKILL.md")],
-    )?;
-    let runtime_flavors_skill_tree = write_tree(
-        repo_str,
-        &[("100644", "blob", &runtime_flavors_blob, "SKILL.md")],
-    )?;
-    let secrets_skill_tree =
-        write_tree(repo_str, &[("100644", "blob", &secrets_blob, "SKILL.md")])?;
-    let frontend_previews_skill_tree = write_tree(
-        repo_str,
-        &[("100644", "blob", &frontend_previews_blob, "SKILL.md")],
-    )?;
-    let integration_onboarding_skill_tree = write_tree(
-        repo_str,
-        &[("100644", "blob", &integration_onboarding_blob, "SKILL.md")],
-    )?;
-    let byoc_ai_credentials_skill_tree = write_tree(
-        repo_str,
-        &[("100644", "blob", &byoc_ai_credentials_blob, "SKILL.md")],
-    )?;
-    let agent_collaboration_skill_tree = write_tree(
-        repo_str,
-        &[("100644", "blob", &agent_collaboration_blob, "SKILL.md")],
-    )?;
-    let diagnostics_agents_tree = write_tree(
-        repo_str,
-        &[("100644", "blob", &diagnostics_openai_blob, "openai.yaml")],
-    )?;
-    let diagnostics_skill_tree = write_tree(
-        repo_str,
-        &[
-            ("100644", "blob", &diagnostics_blob, "SKILL.md"),
-            ("040000", "tree", &diagnostics_agents_tree, "agents"),
-        ],
-    )?;
-    let group_participation_skill_tree = write_tree(
-        repo_str,
-        &[("100644", "blob", &group_participation_blob, "SKILL.md")],
-    )?;
-    let automations_skill_tree = write_tree(
-        repo_str,
-        &[("100644", "blob", &automations_blob, "SKILL.md")],
-    )?;
-    let persistent_contexts_skill_tree = write_tree(
-        repo_str,
-        &[("100644", "blob", &persistent_contexts_blob, "SKILL.md")],
-    )?;
-    let skill_import_compat_skill_tree = write_tree(
-        repo_str,
-        &[("100644", "blob", &skill_import_compat_blob, "SKILL.md")],
-    )?;
-
-    let skills_tree = write_tree(
-        repo_str,
-        &[
-            (
-                "040000",
-                "tree",
-                &agent_collaboration_skill_tree,
-                "instafy-agent-collaboration",
-            ),
-            (
-                "040000",
-                "tree",
-                &automations_skill_tree,
-                "instafy-automations",
-            ),
-            (
-                "040000",
-                "tree",
-                &byoc_ai_credentials_skill_tree,
-                "instafy-byoc-ai-credentials",
-            ),
-            (
-                "040000",
-                "tree",
-                &diagnostics_skill_tree,
-                "instafy-diagnostics",
-            ),
-            (
-                "040000",
-                "tree",
-                &frontend_previews_skill_tree,
-                "instafy-frontend-previews",
-            ),
-            (
-                "040000",
-                "tree",
-                &git_conflicts_skill_tree,
-                "instafy-git-canonical-conflicts",
-            ),
-            (
-                "040000",
-                "tree",
-                &git_canonical_skill_tree,
-                "instafy-git-canonical-sync",
-            ),
-            (
-                "040000",
-                "tree",
-                &group_participation_skill_tree,
-                "instafy-group-participation",
-            ),
-            (
-                "040000",
-                "tree",
-                &integration_onboarding_skill_tree,
-                "instafy-integration-onboarding",
-            ),
-            (
-                "040000",
-                "tree",
-                &persistent_contexts_skill_tree,
-                "instafy-persistent-contexts",
-            ),
-            (
-                "040000",
-                "tree",
-                &policy_skill_tree,
-                "instafy-learning-policy",
-            ),
-            (
-                "040000",
-                "tree",
-                &runtime_flavors_skill_tree,
-                "instafy-runtime-flavors",
-            ),
-            (
-                "040000",
-                "tree",
-                &skill_import_compat_skill_tree,
-                "instafy-skill-import-compat",
-            ),
-            ("040000", "tree", &secrets_skill_tree, "instafy-secrets"),
-        ],
-    )?;
-
+    let skills_tree = write_skills_tree(repo_str)?;
     let agents_tree = write_tree(repo_str, &[("040000", "tree", &skills_tree, "skills")])?;
 
     let root_tree = write_tree(
@@ -655,9 +585,11 @@ fn seed_initial_commit(repo_path: &Path, default_branch: &str) -> Result<()> {
     }
 
     // Ensure HEAD points to the default branch.
-    let _ = git()
+    let head = git()
         .args(["-C", repo_str, "symbolic-ref", "HEAD", &ref_name])
-        .output();
+        .output()
+        .context("git symbolic-ref failed")?;
+    anyhow::ensure!(head.status.success(), "git symbolic-ref failed");
 
     Ok(())
 }
@@ -695,11 +627,12 @@ mod tests {
         Ok(output.stdout)
     }
 
-    fn test_config(repo_root: PathBuf, auto_init: bool) -> GitShardConfig {
+    pub(super) fn test_config(repo_root: PathBuf, auto_init: bool) -> GitShardConfig {
         GitShardConfig {
             bind_host: "127.0.0.1".to_string(),
             bind_port: 0,
             repo_root,
+            seed_root: None,
             auto_init,
             default_branch: "main".to_string(),
             max_push_bytes: crate::config::DEFAULT_GIT_MAX_PUSH_BYTES,
@@ -707,6 +640,51 @@ mod tests {
             audience: "git".to_string(),
             events_webhook: None,
         }
+    }
+
+    #[test]
+    fn leaf_batch_requires_one_complete_tree_id_per_input() -> Result<()> {
+        let count = SINGLE_FILE_SKILLS.len() + 1;
+        for (width, other_width) in [(40, 64), (64, 40)] {
+            let id = "a".repeat(width);
+            let line = format!("{id}\n");
+            let valid = line.repeat(count);
+            assert_eq!(leaf_tree_ids(&valid, width)?, vec![id.as_str(); count]);
+            for malformed in [
+                line.repeat(count - 1),
+                line.repeat(count + 1),
+                valid.trim_end().to_owned(),
+                format!("{valid}\n"),
+                valid.replacen('a', "g", 1),
+                valid.replacen('a', "", 1),
+                valid.replacen(&id, &"0".repeat(width), 1),
+                valid.replacen(&id, &"a".repeat(other_width), 1),
+            ] {
+                assert!(leaf_tree_ids(&malformed, width).is_err());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_batch_does_not_return_partial_output() -> Result<()> {
+        let repo = unique_temp_dir("instafy-failed-tree-batch");
+        init_bare_repo(&repo, "main")?;
+        let dir = repo.to_str().unwrap();
+        let blob = write_blob(dir, "test")?;
+        let input = format!("100644 blob {blob}\tSKILL.md\n\ninvalid\n");
+        assert!(run_object_command(
+            dir,
+            &["mktree", "--batch"],
+            input.as_bytes(),
+            "git mktree --batch failed",
+        )
+        .is_err());
+        assert!(!run_git(dir, &["rev-parse", "--verify", "HEAD"])?
+            .status
+            .success());
+        std::fs::remove_dir_all(repo)?;
+        Ok(())
     }
 
     #[test]
@@ -726,12 +704,26 @@ mod tests {
         let subject = String::from_utf8(run_git_stdout(repo_str, &["log", "-1", "--format=%s"])?)?;
         assert_eq!(subject.trim(), "Space created");
 
-        let names = String::from_utf8(run_git_stdout(
+        let identity = String::from_utf8(run_git_stdout(
             repo_str,
-            &["ls-tree", "-r", "--name-only", "HEAD"],
+            &["log", "-1", "--format=%P|%an|%ae|%cn|%ce"],
         )?)?;
+        assert_eq!(
+            identity.trim(),
+            "|Instafy|service-runtime@instafy.dev|Instafy|service-runtime@instafy.dev"
+        );
+        let listing = String::from_utf8(run_git_stdout(repo_str, &["ls-tree", "-r", "HEAD"])?)?;
 
-        let expected_paths = [
+        // Tie each expected path to the exact bundled bytes, independently
+        // of the ordering used for the batch.
+        macro_rules! assets {
+            ($($path:literal),+ $(,)?) => {
+                [$(($path, include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"), "/../runtime-agent/assets/instafy/", $path
+                )))),+]
+            };
+        }
+        let expected = assets![
             ".agents/skills/instafy-agent-collaboration/SKILL.md",
             ".agents/skills/instafy-automations/SKILL.md",
             ".agents/skills/instafy-byoc-ai-credentials/SKILL.md",
@@ -753,72 +745,20 @@ mod tests {
             "INSTAFY.md",
         ];
 
-        for path in expected_paths {
+        assert_eq!(listing.lines().count(), expected.len());
+        for (path, contents) in expected {
             assert!(
-                names.lines().any(|line| line.trim() == path),
-                "expected {path} to be tracked, got:\n{names}"
+                listing.lines().any(|entry| {
+                    entry.starts_with("100644 blob ")
+                        && entry.split_once('\t').is_some_and(|(_, name)| name == path)
+                }),
+                "expected a regular file at {path}, got:\n{listing}"
             );
+            let actual = run_git_stdout(repo_str, &["show", &format!("HEAD:{path}")])?;
+            assert_eq!(actual, contents.as_bytes(), "{path}");
         }
-
-        let agents_doc = String::from_utf8(run_git_stdout(repo_str, &["show", "HEAD:AGENTS.md"])?)?;
-        assert_eq!(agents_doc, AGENTS_DOC_TEMPLATE);
-
-        let claude_doc = String::from_utf8(run_git_stdout(repo_str, &["show", "HEAD:CLAUDE.md"])?)?;
-        assert_eq!(claude_doc, CLAUDE_DOC_TEMPLATE);
-
-        let instafy_doc =
-            String::from_utf8(run_git_stdout(repo_str, &["show", "HEAD:INSTAFY.md"])?)?;
-        assert_eq!(instafy_doc, INSTAFY_TEMPLATE);
-
-        let secrets = String::from_utf8(run_git_stdout(
-            repo_str,
-            &["show", "HEAD:.agents/skills/instafy-secrets/SKILL.md"],
-        )?)?;
-        assert_eq!(secrets, SECRETS_TEMPLATE);
-
-        let integration_onboarding = String::from_utf8(run_git_stdout(
-            repo_str,
-            &[
-                "show",
-                "HEAD:.agents/skills/instafy-integration-onboarding/SKILL.md",
-            ],
-        )?)?;
-        assert_eq!(integration_onboarding, INTEGRATION_ONBOARDING_TEMPLATE);
-
-        let agent_collaboration = String::from_utf8(run_git_stdout(
-            repo_str,
-            &[
-                "show",
-                "HEAD:.agents/skills/instafy-agent-collaboration/SKILL.md",
-            ],
-        )?)?;
-        assert_eq!(agent_collaboration, AGENT_COLLABORATION_TEMPLATE);
-
-        let group_participation = String::from_utf8(run_git_stdout(
-            repo_str,
-            &[
-                "show",
-                "HEAD:.agents/skills/instafy-group-participation/SKILL.md",
-            ],
-        )?)?;
-        assert_eq!(group_participation, GROUP_PARTICIPATION_TEMPLATE);
-        assert!(group_participation.contains("targetMessageId"));
-
-        let diagnostics = String::from_utf8(run_git_stdout(
-            repo_str,
-            &["show", "HEAD:.agents/skills/instafy-diagnostics/SKILL.md"],
-        )?)?;
-        assert_eq!(diagnostics, DIAGNOSTICS_TEMPLATE);
-        assert!(diagnostics.contains("instafy-diagnostics-v1"));
-
-        let diagnostics_openai = String::from_utf8(run_git_stdout(
-            repo_str,
-            &[
-                "show",
-                "HEAD:.agents/skills/instafy-diagnostics/agents/openai.yaml",
-            ],
-        )?)?;
-        assert_eq!(diagnostics_openai, DIAGNOSTICS_OPENAI_TEMPLATE);
+        assert!(GROUP_PARTICIPATION_TEMPLATE.contains("targetMessageId"));
+        assert!(DIAGNOSTICS_TEMPLATE.contains("instafy-diagnostics-v1"));
 
         let _ = std::fs::remove_dir_all(&temp_root);
         Ok(())

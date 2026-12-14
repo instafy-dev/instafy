@@ -460,8 +460,10 @@ dependencies = [
  "jsonwebtoken",
  "reqwest",
  "runtime-contracts",
+ "rustix",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-stream",
@@ -471,6 +473,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
