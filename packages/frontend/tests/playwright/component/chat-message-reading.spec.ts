@@ -60,7 +60,6 @@ async function mountFixture(page: Page, dark: boolean, ownMessage?: { content: s
   await page.route("**/src/status/useStatus.tsx*", (route) => route.fulfill(js(
     "export function useStatus() { return { showStatus() {} }; }",
   )));
-  await page.route("**/src/sdk/instafy/index.ts*", (route) => route.fulfill(js("export const controllerClient = {};")));
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(FIXTURE_PATH);
@@ -110,6 +109,33 @@ async function expectAttachedPunctuation(code: Locator, expectedText: string, pu
   expect(result.sameLine, "punctuation stays on the last code line").toBe(true);
   expect(result.punctuationFollowsCode).toBe(true);
 }
+
+test("inline 3D and document references share the text baseline", async ({ page }) => {
+  await mountFixture(page, false, {
+    content: "See `marker.glb`, `walk.md` and `a.usdz`.",
+    repeatedQuote: "",
+  });
+  for (const width of [1120, 360]) {
+    await page.setViewportSize({ width, height: 720 });
+    const model = page.locator('button[data-workspace-path="marker.glb"]');
+    await expect(model).toBeVisible();
+    const positions = await model.evaluate((button) => {
+      const paragraph = button.closest("p")!;
+      return [...paragraph.querySelectorAll("button[data-workspace-path]")].map((link) => {
+        const range = document.createRange();
+        range.selectNodeContents(link.querySelector("span")!);
+        const label = range.getBoundingClientRect();
+        return { top: label.top, bottom: label.bottom, chip: link.getBoundingClientRect().top };
+      });
+    });
+    expect(positions).toHaveLength(3);
+    for (const index of [0, 2]) {
+      expect(Math.abs(positions[index].top - positions[1].top)).toBeLessThan(1);
+      expect(Math.abs(positions[index].bottom - positions[1].bottom)).toBeLessThan(1);
+      expect(Math.abs(positions[index].chip - positions[1].chip)).toBeLessThan(1);
+    }
+  }
+});
 
 test("own references expand in a narrow chat and stay visible when the pane grows", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
