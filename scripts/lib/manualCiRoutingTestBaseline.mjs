@@ -61,8 +61,9 @@ export const MANUAL_CI_BASELINES = {
   // its check lanes, and runtime-agent's check lane denies them with clippy,
   // which it installs (check-rust-ci binds that too). The contracts lane checks a pull
   // request's or merge group's added migrations against its base, which its checkout
-  // keeps by fetching two commits deep.
-  "build.yml": { sha256: "05f98417b6a32672d657fb62a98b2a867a7bee2eefb41914279f1aa101c8ca18" },
+  // keeps by fetching two commits deep. Among Rust jobs, only runtime-agent
+  // sets up pnpm, caches the store and installs workspace packages.
+  "build.yml": { sha256: "c24de672c7016bf09adeb376b3d1cd09a83374242682bbc1b8637816a2adfd15" },
   "browser-e2e.yml": { sha256: "5a227820568dfe71f344bd816f77fe41c4d1d8980041937792de09ab956c121b" },
   // The reviewed Auth and Controller DB baselines additionally trigger on the
   // GHCR image-mirror helper (and its lock/test for Auth, the serial-pull helper

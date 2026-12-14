@@ -1228,19 +1228,23 @@ pub(crate) fn dismissed_markers(
     git: &WorkspaceGit<'_>,
     origin_id: Uuid,
 ) -> Result<Vec<(String, String)>> {
-    let mirrored: BTreeMap<String, String> = git
-        .refs_under(git_service::policy::RECOVERY_REF_ROOT)?
-        .into_iter()
-        .collect();
+    // List both namespaces together. A marker can sort before its mirror,
+    // so collect all names before checking canonical refs.
+    let refs = git.refs_under_any(&[
+        git_service::policy::RECOVERY_REF_ROOT,
+        LOCAL_RECOVERY_PUSHED_ROOT,
+    ])?;
+    let names: BTreeSet<_> = refs.iter().map(|(name, _)| name.as_str()).collect();
+    let prefix = format!("{LOCAL_RECOVERY_PUSHED_ROOT}/");
     let mut dismissed = Vec::new();
-    for (reference, rev) in git.refs_under(LOCAL_RECOVERY_PUSHED_ROOT)? {
-        let Some(name) = reference.strip_prefix(&format!("{LOCAL_RECOVERY_PUSHED_ROOT}/")) else {
+    for (reference, rev) in &refs {
+        let Some(name) = reference.strip_prefix(&prefix) else {
             continue;
         };
-        if mirrored.contains_key(&canonical_ref(origin_of(git, &rev, origin_id), name)) {
+        if names.contains(canonical_ref(origin_of(git, rev, origin_id), name).as_str()) {
             continue;
         }
-        dismissed.push((name.to_string(), rev));
+        dismissed.push((name.to_string(), rev.clone()));
     }
     Ok(dismissed)
 }

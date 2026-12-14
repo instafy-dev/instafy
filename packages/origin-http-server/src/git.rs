@@ -353,7 +353,7 @@ fn trusted_git_config_entry(key: &str, value: &str) -> Option<TrustedGitConfigEn
             return None;
         }
         let value = match name {
-            // Remote URLs are replaced from trusted ServerConfig before every
+            // Remote URLs are checked against trusted ServerConfig before every
             // network operation. Protocol allowlisting on the command is a
             // second boundary against URL rewrites or remote helpers.
             "url" => value.to_string(),
@@ -1459,9 +1459,103 @@ impl Drop for EmbeddedGitDirGuard {
     }
 }
 
+/// A turn must still be able to use a checkout with work parked offline.
+pub(crate) fn allow_existing_checkout(
+    config: &ServerConfig,
+    checkout: Result<(), OriginError>,
+) -> Result<(), OriginError> {
+    match checkout {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let has_checkout =
+                std::fs::symlink_metadata(config.workspace_root.join(".instafy").join(".git"))
+                    .map(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+                    .unwrap_or(false);
+            if has_checkout {
+                tracing::warn!(
+                    ?error,
+                    "git checkout refresh failed; publishing from the existing checkout"
+                );
+                Ok(())
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
 pub fn ensure_git_checkout(
     config: &ServerConfig,
     bearer_token: Option<&str>,
+) -> Result<(), OriginError> {
+    ensure_git_checkout_with_fetch(config, bearer_token, || {
+        fetch_checkout(config, bearer_token)
+    })
+}
+
+fn fetch_checkout(config: &ServerConfig, token: Option<&str>) -> Result<()> {
+    run_git_ok(
+        &config.workspace_root,
+        &["fetch", "--prune", &config.git_remote_name],
+        token,
+    )?;
+    Ok(())
+}
+
+pub(crate) fn fetch_refspecs(remote: &str) -> [String; 2] {
+    [
+        format!("+refs/heads/*:refs/remotes/{remote}/*"),
+        format!(
+            "+{root}/*:{root}/*",
+            root = git_service::policy::RECOVERY_REF_ROOT
+        ),
+    ]
+}
+
+pub(crate) enum RefreshFetch {
+    Pending,
+    Complete,
+    Failed(anyhow::Error),
+}
+
+/// Fetch heads and recovery refs together for a warm turn, retaining
+/// checkout's tag following and FETCH_HEAD update. Return a result only
+/// when the publisher can count the recovery attempt under the same locks.
+pub(crate) fn checkout_for_refresh(
+    config: &ServerConfig,
+    token: Option<&str>,
+) -> Result<RefreshFetch, OriginError> {
+    let mut fetched = RefreshFetch::Pending;
+    let checkout = ensure_git_checkout_with_fetch(config, token, || {
+        let remote = &config.git_remote_name;
+        let [heads, recovery] = fetch_refspecs(remote);
+        match run_git_ok(
+            &config.workspace_root,
+            &["fetch", "--prune", remote, &heads, &recovery],
+            token,
+        ) {
+            Ok(_) => {
+                fetched = RefreshFetch::Complete;
+                Ok(())
+            }
+            // If heads alone work, retry recovery even if a later checkout
+            // step fails. Count both attempts only on a complete outage.
+            Err(error) => {
+                fetch_checkout(config, token).inspect_err(|_| fetched = RefreshFetch::Failed(error))
+            }
+        }
+    });
+    if checkout.is_err() && matches!(fetched, RefreshFetch::Complete) {
+        fetched = RefreshFetch::Pending;
+    }
+    allow_existing_checkout(config, checkout)?;
+    Ok(fetched)
+}
+
+fn ensure_git_checkout_with_fetch(
+    config: &ServerConfig,
+    bearer_token: Option<&str>,
+    fetch_existing: impl FnOnce() -> Result<()>,
 ) -> Result<(), OriginError> {
     let Some(remote_url) = config.git_remote_url.as_deref() else {
         return Ok(());
@@ -1474,56 +1568,24 @@ pub fn ensure_git_checkout(
     let instafy_git_dir_exists = WorkspaceDir::open(workspace_root)
         .and_then(|workspace| workspace.entry_kind(".instafy/.git"))
         .is_ok_and(|kind| kind == WorkspaceEntryKind::Directory);
-    if instafy_git_dir_exists && !instafy_git_dir_has_config(workspace_root) {
+    let configured = instafy_git_dir_exists && instafy_git_dir_has_config(workspace_root);
+    if instafy_git_dir_exists && !configured {
         if let Err(error) = remove_instafy_git_dir(workspace_root) {
             stale_cleanup_error = Some(error);
         }
     }
-    if is_git_repo(workspace_root) {
-        // Ensure the expected remote exists and always points at the configured URL.
-        //
-        // Hosted runtimes can reuse a persisted `.instafy/.git` across restarts while the
-        // controller-side git service endpoint changes (e.g. `git-edge` → `host.docker.internal`).
-        // If we only check that the remote *name* exists, `git fetch` can keep hitting a stale URL
-        // forever, preventing the origin server from starting.
-        let has_remote =
-            remote_exists(workspace_root, &config.git_remote_name, bearer_token).unwrap_or(false);
-        if has_remote {
-            run_git_ok(
-                workspace_root,
-                &["remote", "set-url", &config.git_remote_name, remote_url],
-                bearer_token,
-            )
-            .map_err(|error| OriginError::internal(error.to_string()))?;
-        } else {
-            match run_git_ok(
-                workspace_root,
-                &["remote", "add", &config.git_remote_name, remote_url],
-                bearer_token,
-            ) {
-                Ok(_) => {}
-                Err(error) => {
-                    let message = error.to_string().to_ascii_lowercase();
-                    if message.contains("already exists") && message.contains("remote") {
-                        run_git_ok(
-                            workspace_root,
-                            &["remote", "set-url", &config.git_remote_name, remote_url],
-                            bearer_token,
-                        )
-                        .map_err(|error| OriginError::internal(error.to_string()))?;
-                    } else {
-                        return Err(OriginError::internal(error.to_string()));
-                    }
-                }
-            }
+    // Git requires a repository for --local. An exact match from the
+    // pinned gitdir also answers the repo probe. A miss or error proves
+    // nothing, so still check the repo before choosing repair or init.
+    let remote_matches = configured && checkout_remote_matches(config, remote_url);
+    let existing_repo = remote_matches || is_git_repo(workspace_root);
+    if existing_repo {
+        if !remote_matches {
+            repair_checkout_remote(config, remote_url, bearer_token)
+                .map_err(|error| OriginError::internal(error.to_string()))?;
         }
 
-        run_git_ok(
-            workspace_root,
-            &["fetch", "--prune", &config.git_remote_name],
-            bearer_token,
-        )
-        .map_err(|error| OriginError::internal(error.to_string()))?;
+        fetch_existing().map_err(|error| OriginError::internal(error.to_string()))?;
 
         // Ensure the branch is checked out (or created from the remote tracking ref).
         let local_branch_ref = format!("refs/heads/{}", config.git_branch);
@@ -1543,19 +1605,13 @@ pub fn ensure_git_checkout(
 
             let remote_branch = format!("{}/{}", config.git_remote_name, config.git_branch);
             let remote_branch_ref = format!("refs/remotes/{}", remote_branch);
-            let has_remote_branch = git_status_success(
-                workspace_root,
-                &["show-ref", "--verify", "--quiet", &remote_branch_ref],
-            )
-            .unwrap_or(false);
+            let (head, remote_tip) = checkout_tips(workspace_root, &remote_branch_ref)?;
 
             // If the branch exists but is still "unborn" (no commits yet), and the remote
             // branch now has commits, reset to the remote tip so later operations (rebase/push)
             // have a valid HEAD.
-            let has_head = git_status_success(workspace_root, &["rev-parse", "--verify", "HEAD"])
-                .unwrap_or(false);
-            if !has_head {
-                if has_remote_branch {
+            if head.is_none() {
+                if remote_tip.is_some() {
                     run_git_ok(
                         workspace_root,
                         &["checkout", "-B", &config.git_branch, &remote_branch],
@@ -1563,7 +1619,9 @@ pub fn ensure_git_checkout(
                     )
                     .map_err(|error| OriginError::internal(error.to_string()))?;
                 }
-            } else if has_remote_branch
+            } else if remote_tip.is_some()
+                // Equal tips need no merge checks or merge, which would rewrite ORIG_HEAD.
+                && remote_tip != head
                 && !has_tracked_worktree_changes(workspace_root, bearer_token)
                     .map_err(|error| OriginError::internal(error.to_string()))?
                 && crate::publish::move_would_lose_files(
@@ -1577,9 +1635,10 @@ pub fn ensure_git_checkout(
                 // Keep read/list calls in sync with remote updates (for example, external pushes).
                 // We only fast-forward when tracked workspace files are clean, and when that
                 // deletes no ignored file that took another path's place.
+                // Skip the unused diffstat, which can reread every changed blob.
                 let ff_merge = run_git(
                     workspace_root,
-                    &["merge", "--ff-only", &remote_branch],
+                    &["merge", "--ff-only", "--no-stat", &remote_branch],
                     bearer_token,
                 )
                 .map_err(|error| OriginError::internal(error.to_string()))?;
@@ -1680,12 +1739,8 @@ pub fn ensure_git_checkout(
             }
         }
 
-        run_git_ok(
-            workspace_root,
-            &["fetch", "--prune", &config.git_remote_name],
-            bearer_token,
-        )
-        .map_err(|error| OriginError::internal(error.to_string()))?;
+        fetch_checkout(config, bearer_token)
+            .map_err(|error| OriginError::internal(error.to_string()))?;
 
         let remote_branch = format!("{}/{}", config.git_remote_name, config.git_branch);
         let remote_branch_ref = format!("refs/remotes/{}", remote_branch);
@@ -1695,9 +1750,17 @@ pub fn ensure_git_checkout(
         )
         .unwrap_or(false);
         if has_remote_branch {
+            // The protected config drops branch settings before the next Git
+            // command. Avoid writing an upstream only to remove it again.
             run_git_ok(
                 workspace_root,
-                &["checkout", "-B", &config.git_branch, &remote_branch],
+                &[
+                    "checkout",
+                    "--no-track",
+                    "-B",
+                    &config.git_branch,
+                    &remote_branch,
+                ],
                 bearer_token,
             )
             .map_err(|error| OriginError::internal(error.to_string()))?;
@@ -1712,21 +1775,135 @@ pub fn ensure_git_checkout(
         }
     }
 
-    // Ensure author identity is configured (repo-local) so `git commit` is stable.
-    let _ = run_git_ok(
-        workspace_root,
-        &["config", "user.name", &config.git_author_name],
-        bearer_token,
-    );
-    let _ = run_git_ok(
-        workspace_root,
-        &["config", "user.email", &config.git_author_email],
-        bearer_token,
-    );
+    // Rewriting even identical settings invalidates the reduced config and
+    // forces another parse and durable replacement before the next command.
+    if !existing_repo || !checkout_author_matches(config) {
+        let _ = run_git_ok(
+            workspace_root,
+            &["config", "user.name", &config.git_author_name],
+            None,
+        );
+        let _ = run_git_ok(
+            workspace_root,
+            &["config", "user.email", &config.git_author_email],
+            None,
+        );
+    }
 
     let _ = ensure_instafy_info_exclude(workspace_root);
 
     Ok(())
+}
+
+// Read both exact refs after checkout, under the same lock as the old
+// remote probe. A missing ref, unsupported Git or ambiguous result still
+// needs the individual probes to distinguish a missing remote, an unborn
+// branch and a failure to resolve HEAD.
+fn checkout_tips(
+    root: &Path,
+    remote_ref: &str,
+) -> Result<(Option<String>, Option<String>), OriginError> {
+    if let Ok(output) = run_git_ok(root, &["show-ref", "--verify", "HEAD", remote_ref], None) {
+        if let Some((head, remote)) = parse_checkout_tips(&output.stdout, remote_ref) {
+            return Ok((Some(head.into()), Some(remote.into())));
+        }
+    }
+
+    let remote = git_stdout(root, &["show-ref", "--verify", "--hash", remote_ref], None).ok();
+    Ok((optional_head_rev(root)?, remote))
+}
+
+fn parse_checkout_tips<'a>(output: &'a [u8], remote_ref: &str) -> Option<(&'a str, &'a str)> {
+    let output = std::str::from_utf8(output).ok()?.strip_suffix('\n')?;
+    let (head, remote) = output.split_once('\n')?;
+    let head = head.strip_suffix(" HEAD")?;
+    let (remote, name) = remote.split_once(' ')?;
+    (name == remote_ref
+        && matches!(head.len(), 40 | 64)
+        && remote.len() == head.len()
+        && is_safe_git_rev(head)
+        && is_safe_git_rev(remote))
+    .then_some((head, remote))
+}
+
+// A persisted checkout may still point at an earlier endpoint. Only skip
+// the rewrite for one exact, local URL after the usual config reduction.
+fn checkout_remote_matches(config: &ServerConfig, remote_url: &str) -> bool {
+    let remote = &config.git_remote_name;
+    if remote.is_empty()
+        || remote.starts_with('-')
+        || remote_url.is_empty()
+        || remote_url.starts_with('-')
+        || remote_url.contains('\0')
+    {
+        return false;
+    }
+    let root = &config.workspace_root;
+    let lock = workspace_git_lock(root);
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let key = format!("remote.{remote}.url");
+    let Ok(result) = run_git(
+        root,
+        &["config", "--local", "--null", "--get-all", &key],
+        None,
+    ) else {
+        return false;
+    };
+    result.status.success()
+        && result.stdout.strip_suffix(&[0]) == Some(remote_url.as_bytes())
+        // A writer may have a replacement in progress. Retain the normal
+        // set-url lock retries and failure path in that case.
+        && WorkspaceDir::open(root)
+            .and_then(|workspace| workspace.entry_kind(".instafy/.git/config.lock"))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn repair_checkout_remote(
+    config: &ServerConfig,
+    remote_url: &str,
+    bearer_token: Option<&str>,
+) -> Result<()> {
+    let root = &config.workspace_root;
+    let remote = &config.git_remote_name;
+    if !remote_exists(root, remote, bearer_token).unwrap_or(false) {
+        match run_git_ok(root, &["remote", "add", remote, remote_url], bearer_token) {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                let message = error.to_string().to_ascii_lowercase();
+                if !(message.contains("already exists") && message.contains("remote")) {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    run_git_ok(
+        root,
+        &["remote", "set-url", remote, remote_url],
+        bearer_token,
+    )?;
+    Ok(())
+}
+
+fn checkout_author_matches(config: &ServerConfig) -> bool {
+    let Ok(output) = git_stdout(
+        &config.workspace_root,
+        &[
+            "config",
+            "--local",
+            "--null",
+            "--get-regexp",
+            r"^user\.(name|email)$",
+        ],
+        None,
+    ) else {
+        return false;
+    };
+    // Git separates key and value with a newline and terminates each pair
+    // with NUL. Require exactly one match for each key, in either order.
+    let name = format!("user.name\n{}", config.git_author_name);
+    let email = format!("user.email\n{}", config.git_author_email);
+    let entries = output.split_terminator('\0');
+    entries.clone().eq([&name, &email]) || entries.eq([&email, &name])
 }
 
 fn ensure_instafy_info_exclude(workspace_root: &Path) -> Result<()> {
@@ -5311,6 +5488,275 @@ mod tests {
         let readme = fs::read_to_string(workspace_dir.join("README.md"))?;
         assert_eq!(readme, "hello\n");
 
+        assert!(super::checkout_author_matches(&config));
+        let mut changed = config.clone();
+        changed.git_author_name = "Different Author".into();
+        assert!(!super::checkout_author_matches(&changed));
+        ensure_git_checkout(&changed, None)?;
+        assert!(super::checkout_author_matches(&changed));
+        changed.git_author_email = "different@example.invalid".into();
+        assert!(!super::checkout_author_matches(&changed));
+        ensure_git_checkout(&changed, None)?;
+        assert!(super::checkout_author_matches(&changed));
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fresh_checkout_does_not_write_discarded_upstream_config() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        // Inspect the checkout itself. The next Git command would already
+        // have removed any branch configuration from the protected config.
+        let _wrapper = crate::test_support::GitWrapper::install(
+            sandbox.path(),
+            r#"case " $* " in
+                *' checkout '*)
+                    before=$(cat .instafy/.git/config) || exit 1
+                    git "$@" || exit $?
+                    after=$(cat .instafy/.git/config) || exit 1
+                    test "$before" = "$after" || { echo "unexpected config rewrite" >&2; exit 1; }
+                    exit 0 ;;
+            esac"#,
+        );
+        let (workspace, config) = checked_out_workspace(sandbox.path())?;
+        assert_eq!(fs::read_to_string(workspace.join("README.md"))?, "hello\n");
+        assert_eq!(
+            super::git_stdout(&workspace, &["symbolic-ref", "HEAD"], None)?,
+            "refs/heads/main"
+        );
+        assert_eq!(
+            optional_head_rev(&workspace)?.unwrap(),
+            super::git_stdout(&workspace, &["rev-parse", "refs/remotes/origin/main"], None)?
+        );
+        assert!(super::checkout_author_matches(&config));
+        Ok(())
+    }
+
+    #[test]
+    fn checkout_tips_require_exact_names_and_full_hashes() {
+        let name = "refs/remotes/origin/work/item";
+        for len in [40, 64] {
+            let head = "f".repeat(len);
+            let remote = "1".repeat(len);
+            let valid = format!("{head} HEAD\n{remote} {name}\n");
+            assert_eq!(
+                parse_checkout_tips(valid.as_bytes(), name),
+                Some((head.as_str(), remote.as_str()))
+            );
+            for malformed in [
+                valid.trim_end().to_string(),
+                format!("{valid}{valid}"),
+                valid.replace("HEAD", "refs/heads/HEAD"),
+                valid.replace(name, "refs/remotes/other/work/item"),
+                valid.replace(&head, "abc"),
+                valid.replacen('1', "g", 1),
+            ] {
+                assert!(parse_checkout_tips(malformed.as_bytes(), name).is_none());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checkout_tips_fall_back_without_hiding_head_errors() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let root = sandbox.path();
+        let (workspace, _) = checked_out_workspace(root)?;
+        let name = "refs/remotes/origin/main";
+        let head = optional_head_rev(&workspace)?.unwrap();
+        for (status, line) in [(0, "other"), (1, name)] {
+            let _wrapper = crate::test_support::GitWrapper::install(
+                root,
+                &format!(
+                    r#"case " $* " in
+                        *' show-ref --verify HEAD {name} '*)
+                            printf '{head} HEAD\n{head} {line}\n'; exit {status} ;;
+                        *' rev-parse --verify HEAD '*) echo 'broken HEAD' >&2; exit 1 ;;
+                    esac"#
+                ),
+            );
+            let error = checkout_tips(&workspace, name).unwrap_err();
+            assert!(error.to_string().contains("broken HEAD"));
+        }
+        let (local, remote) = checkout_tips(&workspace, "refs/remotes/origin/missing")?;
+        assert_eq!(local, Some(head));
+        assert_eq!(remote, None);
+        Ok(())
+    }
+
+    #[test]
+    fn checkout_remote_needs_a_valid_repo_even_with_matching_config() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let (workspace, config) = checked_out_workspace(sandbox.path())?;
+        fs::remove_file(workspace.join(".instafy/.git/HEAD"))?;
+        assert!(!checkout_remote_matches(
+            &config,
+            config.git_remote_url.as_deref().unwrap()
+        ));
+        let error = ensure_git_checkout(&config, None).unwrap_err();
+        assert!(error.to_string().contains("workspace root is not empty"));
+        assert_eq!(fs::read_to_string(workspace.join("README.md"))?, "hello\n");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checkout_fast_forward_omits_diffstat_but_propagates_merge_errors() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let root = sandbox.path();
+        let (workspace, config) = checked_out_workspace(root)?;
+        let seed = root.join("seed");
+        fs::write(seed.join("README.md"), "changed\n")?;
+        run_git(&seed, &["commit", "-am", "move remote"])?;
+        run_git(&seed, &["push", "origin", "main"])?;
+
+        {
+            let _wrapper = crate::test_support::GitWrapper::install(
+                root,
+                r#"case " $* " in
+                    *' merge --ff-only '*) echo 'test refusal' >&2; exit 128 ;;
+                esac"#,
+            );
+            let error = ensure_git_checkout(&config, None).unwrap_err();
+            assert!(error.to_string().contains("test refusal"));
+            assert_eq!(fs::read_to_string(workspace.join("README.md"))?, "hello\n");
+        }
+
+        let log = root.join("merge.log");
+        let _wrapper = crate::test_support::GitWrapper::install(
+            root,
+            &format!(
+                r#"case " $* " in
+                    *' merge --ff-only '*) exec git "$@" > '{}' ;;
+                esac"#,
+                log.display()
+            ),
+        );
+        ensure_git_checkout(&config, None)?;
+        assert_eq!(
+            fs::read_to_string(workspace.join("README.md"))?,
+            "changed\n"
+        );
+        assert!(!fs::read_to_string(log)?.contains("README.md"));
+        Ok(())
+    }
+
+    #[test]
+    fn checkout_fetches_again_after_a_push_during_checkout() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let (workspace, config) = checked_out_workspace(sandbox.path())?;
+        let seed = sandbox.path().join("seed");
+        fs::write(seed.join("README.md"), "changed\n")?;
+        run_git(&seed, &["commit", "-am", "move remote"])?;
+        ensure_git_checkout_with_fetch(&config, None, || {
+            fetch_checkout(&config, None)?;
+            // Another writer moves the remote after our fetch, while the
+            // local branch and fetched tip are still equal.
+            run_git(&seed, &["push", "origin", "main"])
+        })?;
+        assert_eq!(fs::read_to_string(workspace.join("README.md"))?, "hello\n");
+        ensure_git_checkout(&config, None)?;
+        assert_eq!(
+            fs::read_to_string(workspace.join("README.md"))?,
+            "changed\n"
+        );
+        assert_eq!(
+            optional_head_rev(&workspace)?.unwrap(),
+            git_stdout(&seed, &["rev-parse", "HEAD"])?
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checkout_remote_match_skips_rewrite_but_still_fetches() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let root = sandbox.path();
+        let (workspace, config) = checked_out_workspace(root)?;
+        let log = root.join("remote.log");
+        let _wrapper = crate::test_support::GitWrapper::install(
+            root,
+            &format!(
+                r#"case " $* " in
+                    *' config --local --null --get-all remote.origin.url '*) echo "read ${{GIT_CONFIG_COUNT:-0}}" ;;
+                    *' rev-parse --git-dir '*) echo separate-repo-check ;;
+                    *' show-ref --verify HEAD refs/remotes/origin/main '*) echo "tips ${{GIT_CONFIG_COUNT:-0}}" ;;
+                    *' remote '*) echo rewrite ;;
+                    *' fetch --prune origin '*) echo fetch ;;
+                esac >> '{}'"#,
+                log.display()
+            ),
+        );
+        ensure_git_checkout(&config, Some("test-only"))?;
+        assert_eq!(fs::read_to_string(&log)?, "read 0\nfetch\ntips 0\n");
+
+        // A pending config replacement must still take the lock/retry path.
+        let lock = workspace.join(".instafy/.git/config.lock");
+        fs::write(&lock, "busy")?;
+        assert!(ensure_git_checkout(&config, None).is_err());
+        assert_eq!(fs::read_to_string(lock)?, "busy");
+        let calls = fs::read_to_string(log)?;
+        assert!(calls.contains("rewrite"));
+        assert_eq!(calls.matches("fetch").count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn checkout_remote_repairs_missing_and_stale_urls_after_reduction() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let (workspace, config) = checked_out_workspace(sandbox.path())?;
+        let url = config.git_remote_url.as_deref().unwrap();
+        for args in [
+            &["config", "--unset-all", "remote.origin.url"][..],
+            &["remote", "remove", "origin"],
+            &["remote", "set-url", "origin", &format!("{url} ")],
+        ] {
+            run_git_ok(&workspace, args, None)?;
+            assert!(!checkout_remote_matches(&config, url));
+            ensure_git_checkout(&config, None)?;
+            assert!(checkout_remote_matches(&config, url));
+        }
+
+        // A second URL or rewrite rule must not survive the normal sanitizer.
+        let path = workspace.join(".instafy/.git/config");
+        let mut contents = fs::read_to_string(&path)?;
+        contents.push_str(&format!(
+            "[remote \"origin\"]\n url = /!stale\n[url \"/unused\"]\n insteadOf = \"{url}\"\n"
+        ));
+        fs::write(&path, contents)?;
+        ensure_git_checkout(&config, None)?;
+        assert!(checkout_remote_matches(&config, url));
+        let cleaned = fs::read_to_string(path)?;
+        assert!(!cleaned.contains("/!stale") && !cleaned.contains("insteadOf"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checkout_remote_ambiguous_or_failed_probe_requires_repair() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let root = sandbox.path();
+        let (_, config) = checked_out_workspace(root)?;
+        let url = config.git_remote_url.as_deref().unwrap();
+        let log = root.join("remote.log");
+        for (suffix, status) in [("", 0), ("\\0extra\\0", 0), ("\\0", 1)] {
+            let _wrapper = crate::test_support::GitWrapper::install(
+                root,
+                &format!(
+                    r#"case " $* " in
+                        *' config --local --null --get-all remote.origin.url '*)
+                            printf '%s{suffix}' '{url}'; exit {status} ;;
+                        *' remote set-url '*) echo repair >> '{0}'; exit 1 ;;
+                        *' fetch '*) echo fetch >> '{0}' ;;
+                    esac"#,
+                    log.display()
+                ),
+            );
+            fs::write(&log, "")?;
+            assert!(ensure_git_checkout(&config, None).is_err());
+            assert_eq!(fs::read_to_string(&log)?, "repair\n");
+        }
         Ok(())
     }
 
@@ -5402,6 +5848,39 @@ mod tests {
         .to_string();
         let remote_head = git_stdout(&updater_dir, &["rev-parse", "HEAD"])?;
         assert_eq!(workspace_head, remote_head);
+
+        // A no-op merge would overwrite the recovery point from the fast-forward.
+        let previous = super::git_stdout(&workspace_dir, &["rev-parse", "ORIG_HEAD"], None)?;
+        assert_ne!(previous, workspace_head);
+        ensure_git_checkout(&config, None)?;
+        assert_eq!(
+            super::git_stdout(&workspace_dir, &["rev-parse", "ORIG_HEAD"], None)?,
+            previous
+        );
+
+        fs::write(workspace_dir.join("README.md"), "unsaved\n")?;
+        ensure_git_checkout(&config, None)?;
+        assert_eq!(
+            fs::read_to_string(workspace_dir.join("README.md"))?,
+            "unsaved\n"
+        );
+
+        fs::write(updater_dir.join("README.md"), "competing update\n")?;
+        run_git(&updater_dir, &["commit", "-am", "edit README"])?;
+        run_git(&updater_dir, &["push", "origin", "main"])?;
+        ensure_git_checkout(&config, None)?;
+        assert_eq!(
+            super::git_stdout(&workspace_dir, &["rev-parse", "origin/main"], None)?,
+            git_stdout(&updater_dir, &["rev-parse", "HEAD"])?
+        );
+        assert_eq!(
+            super::git_stdout(&workspace_dir, &["rev-parse", "HEAD"], None)?,
+            workspace_head
+        );
+        assert_eq!(
+            fs::read_to_string(workspace_dir.join("README.md"))?,
+            "unsaved\n"
+        );
 
         Ok(())
     }

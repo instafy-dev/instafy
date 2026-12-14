@@ -126,21 +126,27 @@ function strategy(section) {
   return block.split("\n").filter((line) => line && !/^\s+#/u.test(line));
 }
 
-// The source paths, relative to the repository, of every dependency manifest
-// or lockfile a Dockerfile copies from its build context.
-const dependencyManifest = /^(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum)$/u;
-function copiedManifests(dockerfile, context) {
+// Resolve local COPY inputs relative to the repository. In particular the
+// tunnel broker copies "." from its package, not the repository root.
+function copiedSources(dockerfile, context) {
   const sources = [];
-  for (const line of read(dockerfile).split("\n")) {
-    if (!/^(?:COPY|ADD)\s/u.test(line) || /--from=/u.test(line)) continue;
-    assert.doesNotMatch(line, /^\S+\s+\[/u, `${dockerfile}: JSON-form ${line} is not parsed here`);
+  for (const rawLine of read(dockerfile).split("\n")) {
+    const line = rawLine.trim();
+    if (!/^(?:COPY|ADD)\s/iu.test(line) || /--from=/u.test(line)) continue;
+    assert.doesNotMatch(line, /^\S+\s+\[|\\$/u, `${dockerfile}: unsupported copy syntax in ${line}`);
     const words = line.split(/\s+/u).slice(1).filter((word) => !word.startsWith("--"));
     for (const source of words.slice(0, -1)) {
-      const file = path.posix.join(context, source.replace(/\*$/u, ""));
-      if (dependencyManifest.test(path.posix.basename(file))) sources.push(file);
+      sources.push(path.posix.join(context, source));
     }
   }
   return sources;
+}
+
+const dependencyManifest = /^(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum)$/u;
+function copiedManifests(dockerfile, context) {
+  return copiedSources(dockerfile, context)
+    .map((source) => source.replace(/\*$/u, ""))
+    .filter((file) => dependencyManifest.test(path.posix.basename(file)));
 }
 
 // The trivy command with its image argument normalized; the rest is compared
@@ -180,12 +186,12 @@ function filtered(file) {
 }
 
 // Evaluates a job condition the way Actions does for the operators used here.
-function evaluate(expression, github, cancelled = false) {
+function evaluate(expression, github, cancelled = false, matrix = {}) {
   const js = expression.trim().replace(/^\$\{\{\s*|\s*\}\}$/gu, "")
-    .replace(/(github\.[\w.]+) (==|!=) ('[^']*')/gu,
+    .replace(/((?:github|matrix)\.[\w.]+) (==|!=) ('[^']*')/gu,
       (_, left, operator, right) => `${operator === "!=" ? "!" : ""}actionsEqual(${left}, ${right})`);
   assert.doesNotMatch(js, /[!=]=/u);
-  return vm.runInNewContext(js, { github, cancelled: () => cancelled,
+  return vm.runInNewContext(js, { github, matrix, cancelled: () => cancelled,
     actionsEqual: (a, b) => typeof a === "string" && typeof b === "string" ? a.toLowerCase() === b.toLowerCase() : a === b,
   }, { timeout: 1000 });
 }
@@ -336,6 +342,33 @@ test("cells equal the publishers' matrices and run on the same hosted runners", 
   assert.equal(timeout(scan.services), timeout(publisher.services));
 });
 
+test("scan and publication fetch Codex for every runtime and only the services that copy it", () => {
+  assert.deepEqual([...read(".gitmodules").matchAll(/^\s*path\s*=\s*(\S+)$/gmu)].map((m) => m[1]), ["codex"]);
+  const serviceCheckout = "${{ matrix.key == 'proxy' && 'recursive' || 'false' }}";
+  for (const section of [scan.runtime, scan.services, ...runtimePublishers, publisher.services]) {
+    const scanning = section === scan.runtime || section === scan.services;
+    const service = section === scan.services || section === publisher.services;
+    const checkout = withInputs(step(section, scanning ? "Checkout" : "Checkout exact protected-main commit"));
+    assert.deepEqual(checkout, {
+      "fetch-depth": "1",
+      "persist-credentials": "false",
+      ref: scanning ? "${{ github.sha }}" : "${{ needs.authorize.outputs.commit_sha }}",
+      submodules: service ? serviceCheckout : "recursive",
+    });
+    if (!service) continue;
+    for (const cell of matrix(section)) {
+      const inputs = copiedSources(cell.dockerfile, cell.context);
+      assert.ok(inputs.length > 0, cell.key);
+      // Revisit the dependency check if a build mounts the context directly,
+      // or uses a wildcard, variable or the whole tree as a top-level input.
+      assert.doesNotMatch(read(cell.dockerfile), /--mount=(?!type=cache,)/u, cell.key);
+      for (const input of inputs) assert.match(input, /^[a-z0-9][a-z0-9._-]*(?:\/|$)/iu, input);
+      const needsCodex = inputs.some((input) => /^codex(?:\/|$)/u.test(input));
+      assert.equal(evaluate(checkout.submodules, context(), false, cell), needsCodex ? "recursive" : "false", cell.key);
+    }
+  }
+});
+
 test("the same pinned Trivy runs the same blocking scan as each publisher", () => {
   const runtimeInstall = step(scan.runtime, "Install pinned Trivy");
   const publisherInstall = step(publisher.runtime, "Install pinned Trivy");
@@ -461,8 +494,6 @@ test("steps run in the publisher's order and every action is a publisher's exact
   assert.deepEqual(names(scan.services), ["Checkout", "Resolve the BuildKit image", "Set up Docker Buildx", "Install pinned Trivy", "Build amd64 image",
     "Scan amd64 image", "List the findings that failed the scan", "Summarize this image", "Upload the failure record"]);
   for (const section of [scan.runtime, scan.services]) {
-    const checkout = withInputs(step(section, "Checkout"));
-    assert.deepEqual(checkout, { "fetch-depth": "1", "persist-credentials": "false", ref: "${{ github.sha }}", submodules: "recursive" });
     for (const name of ["Summarize this image", "Upload the failure record"]) {
       assert.match(step(section, name), /^        if: always\(\)$/mu, name);
     }

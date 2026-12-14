@@ -21,7 +21,7 @@ use git_service::git_http_backend::{
     run_git_http_backend, verify_backend_config, GitHttpBackendOptions, GitHttpBackendResponse,
 };
 use git_service::policy::{install_shared_hooks, verify_shared_hooks};
-use git_service::repo::{delete_bare_repo, ensure_repo_exists};
+use git_service::repo::{delete_bare_repo, ensure_repo_exists, prepare_seed_root};
 use git_service::routing::{
     is_exact_repo_root_delete, parse_repo_segment, GIT_DELETE_RESULT_ABSENT,
     GIT_DELETE_RESULT_DELETED, GIT_DELETE_RESULT_HEADER, GIT_DELETE_SCOPE, GIT_PUSH_SCOPE_HEADER,
@@ -51,6 +51,9 @@ async fn main() -> anyhow::Result<()> {
 
     let config = Arc::new(GitShardConfig::from_env()?);
     tokio::fs::create_dir_all(&config.repo_root).await?;
+    if config.auto_init || config.seed_root.is_some() {
+        prepare_seed_root(&config)?;
+    }
     // Push policy is installed once per process. Requests only point
     // `git http-backend` at it, and hooks inside repositories are ignored.
     // Refuse to start if git would skip the hooks or ignore the command-scope
@@ -362,6 +365,7 @@ mod tests {
             bind_host: "127.0.0.1".to_string(),
             bind_port: 0,
             repo_root,
+            seed_root: None,
             auto_init,
             default_branch: "main".to_string(),
             max_push_bytes: git_service::config::DEFAULT_GIT_MAX_PUSH_BYTES,

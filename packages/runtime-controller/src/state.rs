@@ -594,10 +594,9 @@ impl EventHub {
         self.project_watchers.claim(project_id)
     }
 
-    /// Wakes when a run event of `project_id` reaches this node, from here or
-    /// over the bus: a queued run is new work, and a run that ends can queue
-    /// more. Lease polls wait on it instead of on the shared broadcast, which
-    /// would hand each of them a copy of every event on the node.
+    /// Wakes for run events and job retargeting in this project, from
+    /// here or over the bus. Lease polls wait on this waker so they
+    /// don't receive a copy of every event on the node.
     pub(crate) fn lease_waker(&self, project_id: Uuid) -> Arc<tokio::sync::Notify> {
         let mut wakers = lock_unpoisoned(&self.lease_wakers);
         if let Some(waker) = wakers.get(&project_id).and_then(std::sync::Weak::upgrade) {
@@ -627,7 +626,16 @@ impl EventHub {
     /// broadcast. The bus still carries them: other nodes apply the same check
     /// to their own streams in `publish_local`.
     fn send_local(&self, event: ControllerEvent) {
-        if event.kind.starts_with("run.") && event.kind != REPLY_DRAFT_EVENT {
+        // A peer may have already seen run.queued while the job was
+        // still pinned to the unavailable runtime. Only a fresh poll
+        // can actually lease it, after checking the new target.
+        let retargeted = event.kind == "runtime.unavailable"
+            && event
+                .data
+                .get("retargetedJobIds")
+                .and_then(JsonValue::as_array)
+                .is_some_and(|ids| !ids.is_empty());
+        if retargeted || (event.kind.starts_with("run.") && event.kind != REPLY_DRAFT_EVENT) {
             if let Some(waker) = event.project_id.and_then(|project_id| {
                 lock_unpoisoned(&self.lease_wakers)
                     .get(&project_id)
@@ -1085,8 +1093,8 @@ mod tests {
         assert!(preferences.being_started().is_empty());
     }
 
-    /// A held lease poll wakes for a run event of its own project, whether
-    /// published here or arriving over the bus, and for nothing else.
+    /// A held lease poll wakes for a run event or job retargeting in
+    /// its own project, whether published here or arriving over the bus.
     #[tokio::test]
     async fn a_lease_waker_wakes_only_on_its_projects_run_events() {
         let hub = EventHub::new();
@@ -1126,12 +1134,31 @@ mod tests {
                 None,
                 JsonValue::Null,
             );
+            let moved = serde_json::json!({"retargetedJobIds": [Uuid::new_v4()]});
+            for (project, data) in [
+                (other_project, moved.clone()),
+                (Some(project_id), JsonValue::Null),
+                (
+                    Some(project_id),
+                    serde_json::json!({"retargetedJobIds": []}),
+                ),
+            ] {
+                publish_controller_event(
+                    &hub,
+                    "runtime.unavailable",
+                    project,
+                    None,
+                    None,
+                    None,
+                    data,
+                );
+            }
             assert!(tokio::time::timeout(quick, notified.as_mut())
                 .await
                 .is_err());
 
             // An event from another node arrives through `publish_local`.
-            hub.publish_local(ControllerEvent {
+            let event = ControllerEvent {
                 kind: "run.completed".to_string(),
                 project_id: Some(project_id),
                 session_id: None,
@@ -1143,6 +1170,15 @@ mod tests {
                 target_user_id: None,
                 data: JsonValue::Null,
                 timestamp: Utc::now(),
+            };
+            hub.publish_local(event.clone());
+            assert!(tokio::time::timeout(quick, notified.as_mut()).await.is_ok());
+            notified.set(waker.notified());
+            notified.as_mut().enable();
+            hub.publish_local(ControllerEvent {
+                kind: "runtime.unavailable".to_string(),
+                data: moved,
+                ..event
             });
             assert!(tokio::time::timeout(quick, notified.as_mut()).await.is_ok());
         }

@@ -26,6 +26,31 @@ missing, the runtime's origin has no remote: files are written only to the node'
 after a turn is recorded as failed ("git remote is not configured for this project"), and the
 files are lost when the node is replaced. See [Hosted Runtime Machines](Runtime-Machines.md#workspace-durability).
 
+## Creating the first commit
+
+With `GIT_AUTO_INIT` enabled, a shard builds a new repository in a private directory and
+publishes it only after the initial commit, branch and HEAD succeed. An overlapping first
+request for that repository can wait up to two seconds. Retry a failed request. The shard
+never replaces an existing repository, including an intentionally empty one. Deletion while
+another writer owns the creation lock returns an error without a deletion acknowledgement.
+The lock coordinates creation and deletion only. It does not drain requests or fence Git
+processes that already started.
+
+By default the shard uses `GIT_REPO_ROOT/.instafy-seed-work` for temporary directories and
+locks. If backups require a strict list of entries, set `GIT_SEED_ROOT` **before startup**
+to an absolute sibling directory on the same filesystem, outside `GIT_REPO_ROOT`. Its parent
+must already exist. The shard creates the final directory if absent. Use a real directory
+owned by the shard user with mode `0700` on Unix. Keep both roots under trusted control.
+The filesystem must support advisory file locks and atomic directory moves that refuse to
+replace existing entries. Unsupported publication fails the request.
+
+All shard processes for a volume must share the same lock directory. Stop writers before
+upgrading, changing the directory or rolling back. Check for any earlier in-root staging
+directory before relying on a strict backup. Changing the setting leaves old files in place.
+Budget one empty lock file per repository name, including deleted projects. A crash can also
+leave unpublished scratch directories. Inspect them only with writers stopped and never
+promote them to repositories. Monitor free space and inodes.
+
 ## What code a “git node” runs
 We implement git transport as **Git Smart HTTP** by wrapping git’s own backend (see `packages/git-service`):
 
@@ -83,6 +108,10 @@ The hook checks every pushed ref:
   or delete a working slot, and refuses every other ref update (`a rolling save may not change
   '<ref>'`): no branch, `main`, tag or other ref, and no delete of any other recovery ref, whatever
   old value the request names. This check also runs before `GIT_POLICY_DISABLED`.
+  Before the origin has confirmed a save, the runtime goes straight to the
+  usual grant request and locked save. It skips the preliminary scan because
+  there is no previous fingerprint to compare. Subsequent saves check for
+  changes as before. Stop checks still read the working folder.
 - **Recovery refs** are named after the work they hold, so a push may create or delete one but
   never move it (`is a recovery ref; it may be created or deleted, not moved`). The one exception
   is a working folder's rolling save, `refs/instafy/recovery/<working-set id>/working`, which
@@ -182,6 +211,21 @@ Browsers should not speak git for normal editing. The “phone UI” flow is:
 - On the Workspace Gateway each `POST /apply` is one commit on canonical `main`; there is no
   separate sync step (see [Hosted workspace gateway](#hosted-workspace-gateway)).
 - On a workspace runtime or Desktop origin, `POST /apply` writes files into the checkout, and persisting them to the canonical remote is an explicit sync step via `POST /git/sync` so agents can choose commit boundaries/messages and handle conflicts intentionally.
+- A fresh checkout starts its local branch at the configured remote tip when available.
+  The origin fetches remote refs explicitly and skips writing upstream settings that
+  the protected Git configuration would immediately discard.
+- When reusing a checkout, the origin checks the local remote URL after reducing the Git
+  configuration to trusted settings. It skips rewriting a single exact match and repairs a
+  missing or stale URL before fetching. The fetch still runs on every refresh. If the selected
+  branch already matches the fetched tip, it skips the merge and its safety scans. This
+  preserves local edits and the previous fast-forward's recovery point in `ORIG_HEAD`.
+  When a branch advances, the origin keeps the tracked and ignored file checks and
+  asks Git to omit the unused per-file change summary during the fast-forward.
+- Before a turn, an existing checkout fetches branch tips and recovery refs together
+  under the workspace locks. The fetch still follows tags and updates `FETCH_HEAD`,
+  which can now include recovery refs. Each turn gets a fresh view. A new checkout
+  still initializes first, then refreshes recovery refs. If the combined fetch fails,
+  the origin tries the ordinary checkout fetch and retries recovery when that succeeds.
 - Every git command an origin runs against the remote (fetch, push, ls-remote) is bounded. On a workspace runtime or Desktop origin it runs while the space's apply lock is held. Each command carries curl's low-speed check: a transfer that stays under 1000 bytes/s for 300 seconds fails with `Operation too slow`. This covers a remote that accepts the connection and never answers, one that sends headers and then goes quiet, and one that stops mid-transfer. One 300 second window applies to every command because the longest quiet phase of a healthy exchange is a push waiting for the remote, which replies only after its update hook has checked every changed path; that takes longer for large commits. The speed check does not run while curl is still connecting; an unanswered connect ends at curl's default 300 second connect timeout, sooner where the OS stops retrying. A remote that stops responding fails the current command after one window (about five minutes) instead of holding the lock indefinitely, and the sync returns that error. The bound is on silence, not on total duration: a remote that keeps sending faster than 1000 bytes/s, or that goes quiet for less than 300 seconds at a time, is not cut off. A failed background refresh releases the lock and keeps the existing checkout until the next sync. The Workspace Gateway's git commands carry the same speed check; it also stops a fetch of `main` after five minutes, and a read waits on one for at most ten seconds. A read of a recovery ref, a restore's fetch and removal of one, a dismissal and the `GET /git/recovery` list instead run their git commands for those refs against canonical inside the request, for at most 60 seconds.
 
 Native environments can choose:
@@ -381,7 +425,9 @@ only costs a fetch.
   exceed `ORIGIN_CACHE_MAX_BYTES` (default 20 GiB), the least recently used mirror that nobody
   has used for an hour. The cap is soft: mirrors in use are never removed for it. When the cache's
   disk has less than 2 GiB free, the sweep removes mirrors nobody holds, however recently used,
-  until it has that much again. The sweep also packs a mirror past git's own `gc --auto` limits
+  to cover the estimated shortfall. If a request still holds a mirror at eviction time, the sweep
+  skips it and tries the next only if the disk still reports low space. This low-space step tries
+  each candidate at most once. The sweep also packs a mirror past git's own `gc --auto` limits
   (about 6,700 loose objects or 50 packs); git never runs maintenance in a mirror on its own.
 
 The 503 answers (`fetch_pending`, `mirror_reset`, `disk_full`, and `writes_busy` below) carry

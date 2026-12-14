@@ -249,6 +249,20 @@ pub trait RuntimeAllocator: Send + Sync {
         Ok(None)
     }
 
+    /// Inspect only the requested generation. An allocator that cannot
+    /// verify a lease may still answer older, unscoped requests.
+    async fn runtime_oom_killed_if_lease(
+        &self,
+        project_id: Uuid,
+        runtime_id: Uuid,
+        lease_id: Option<Uuid>,
+    ) -> anyhow::Result<Option<bool>> {
+        if lease_id.is_some() {
+            return Ok(None);
+        }
+        self.runtime_oom_killed(project_id, runtime_id).await
+    }
+
     /// Evict stopped workspace checkouts this allocator keeps on its node's
     /// disk, as its eviction policy allows (idle TTL or disk budget; never a
     /// checkout with a runtime or a start in progress, or whose last stop

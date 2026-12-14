@@ -275,6 +275,7 @@ impl JobProcessor {
                     job,
                     project_id,
                     Some(workspace_token.as_str()),
+                    None,
                 ))
                 .await,
             )

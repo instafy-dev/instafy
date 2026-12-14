@@ -36,7 +36,7 @@ export function ChatModelReference({ format, path, row = false, previewProjectId
       aria-label={format === "glb" ? `Open ${path} in 3D` : `Open ${path}`}
       data-workspace-path={path} onClick={onOpen}>
       <CubeScan className={row ? ARTIFACT_ICON : "size-3.5 shrink-0"} aria-hidden="true" />
-      <span className="truncate">{path}</span>
+      <span className={row ? "truncate" : "truncate self-baseline"}>{path}</span>
       {row && <ChatArtifactChevron />}
     </button>
     {previewProjectId && available &&

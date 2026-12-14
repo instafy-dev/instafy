@@ -476,9 +476,14 @@ jobs:
           go-version: "1.26.x"
           cache: false
       - name: Set up Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
       - name: Free space on the disposable hosted runner
         if: runner.environment == 'github-hosted'
         run: |
@@ -537,7 +542,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: shared-browser-cargo-v2-${{ runner.os }}-${{ runner.arch }}-public-shared-browser-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: shared-browser-cargo-v2-${{ runner.os }}-${{ runner.arch }}-public-shared-browser-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore architecture-specific compiler cache
         if: runner.environment == 'github-hosted'
@@ -548,7 +553,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: shared-browser-cargo-v2-${{ runner.os }}-${{ runner.arch }}-public-shared-browser-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: shared-browser-cargo-v2-${{ runner.os }}-${{ runner.arch }}-public-shared-browser-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
       - name: Start disposable migrated Supabase and local authentication
         env:
           SUPABASE_BROWSER_TEST: "1"
@@ -649,9 +654,14 @@ jobs:
           go-version: "1.26.x"
           cache: false
       - name: Set up Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
       - name: Free space on the disposable hosted runner
         if: runner.environment == 'github-hosted'
         run: |
@@ -710,7 +720,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: shared-browser-cargo-v2-${{ runner.os }}-${{ runner.arch }}-public-shared-browser-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: shared-browser-cargo-v2-${{ runner.os }}-${{ runner.arch }}-public-shared-browser-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore architecture-specific compiler cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -721,7 +731,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: shared-browser-cargo-v2-${{ runner.os }}-${{ runner.arch }}-public-shared-browser-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: shared-browser-cargo-v2-${{ runner.os }}-${{ runner.arch }}-public-shared-browser-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
       - name: Start disposable migrated Supabase and local authentication
         env:
           SUPABASE_BROWSER_TEST: "1"

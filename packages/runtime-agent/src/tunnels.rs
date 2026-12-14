@@ -298,6 +298,8 @@ impl TunnelLifecycle {
         })
     }
 
+    /// The lease loop is the only consumer. Expiry and unexpected exit
+    /// use notify_one so a request made during a job survives until it waits.
     pub fn refresh_notifier(&self) -> Arc<Notify> {
         self.refresh_notify.clone()
     }
@@ -428,7 +430,7 @@ fn spawn_refresh_task(
             let mut guard = assignment.lock().await;
             guard.status = "refreshing".to_string();
         }
-        notify.notify_waiters();
+        notify.notify_one();
     })
 }
 
@@ -459,7 +461,7 @@ fn spawn_monitor_task(
                         "tunnel process exited unexpectedly; requesting tunnel refresh"
                     );
                     status_emitter.mark_degraded().await;
-                    notify.notify_waiters();
+                    notify.notify_one();
                 }
                 break;
             }
@@ -911,6 +913,70 @@ fn tunnel_status_reporter(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_emitter() -> Arc<TunnelStatusEmitter> {
+        let now = Utc::now();
+        let assignment = Arc::new(Mutex::new(TunnelAssignment {
+            provider: "self_hosted".to_owned(),
+            tunnel_id: "example".to_owned(),
+            hostname: "example.invalid".to_owned(),
+            url: "https://example.invalid".to_owned(),
+            status: "active".to_owned(),
+            expires_at: now,
+            credentials: JsonValue::Null,
+            metadata: None,
+            last_rotation_at: now,
+        }));
+        Arc::new(TunnelStatusEmitter::new(assignment, None, None))
+    }
+
+    #[tokio::test]
+    async fn tunnel_expiry_during_a_job_still_wakes_the_next_lease_wait() {
+        use futures_util::FutureExt;
+        let emitter = test_emitter();
+        let notify = Arc::new(Notify::new());
+        spawn_refresh_task(
+            emitter.assignment.clone(),
+            Utc::now(),
+            StdDuration::ZERO,
+            notify.clone(),
+            emitter.clone(),
+        )
+        .await
+        .unwrap();
+
+        // No listener existed until after the refresh task finished.
+        assert_eq!(emitter.assignment.lock().await.status, "refreshing");
+        assert!(notify.notified().now_or_never().is_some());
+        assert!(notify.notified().now_or_never().is_none());
+    }
+
+    #[tokio::test]
+    async fn only_unexpected_tunnel_exit_leaves_a_pending_refresh() {
+        use futures_util::FutureExt;
+        for stopping in [true, false] {
+            let emitter = test_emitter();
+            let notify = Arc::new(Notify::new());
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .arg("--help")
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            child.wait().await.unwrap();
+            spawn_monitor_task(
+                Arc::new(Mutex::new(child)),
+                notify.clone(),
+                Arc::new(AtomicBool::new(stopping)),
+                emitter.clone(),
+            )
+            .await
+            .unwrap();
+
+            let status = if stopping { "active" } else { "degraded" };
+            assert_eq!(emitter.assignment.lock().await.status, status);
+            assert_eq!(notify.notified().now_or_never().is_some(), !stopping);
+        }
+    }
 
     #[test]
     fn private_runtime_tunnel_request_omits_allocator_lease() {

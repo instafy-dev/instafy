@@ -160,8 +160,12 @@ pub struct AgentExecutor {
 
 impl AgentExecutor {
     pub fn new(config: Arc<Config>) -> Self {
+        Self::with_processor(JobProcessor::new(config))
+    }
+
+    pub(crate) fn with_processor(processor: JobProcessor) -> Self {
         Self {
-            processor: Arc::new(JobProcessor::new(config)),
+            processor: Arc::new(processor),
             turns: Arc::new(Mutex::new(TurnTracker::default())),
         }
     }
@@ -277,13 +281,14 @@ impl AgentExecutor {
             .map(rolling_saves::RollingSaves::start_ticker);
         let mut result = crate::job_proxy_auth::scope(
             proxy_auth,
-            self.processor.run_apply_job(
+            self.processor.run_apply_job_with_saves(
                 registration,
                 job,
                 true,
                 Some(progress_handle),
                 lease_lost_signal.clone(),
                 active_turn_input,
+                saves.as_ref(),
             ),
         )
         .await;

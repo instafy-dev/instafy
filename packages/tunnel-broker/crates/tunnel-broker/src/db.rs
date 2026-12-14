@@ -362,57 +362,85 @@ async fn ensure_pdns_zone_records(
         .map(|node| format!("{}.{}", node.hostname, zone))
         .collect();
 
-    sqlx::query("DELETE FROM records WHERE domain_id = $1 AND name = $2 AND type = 'NS'")
-        .bind(domain_id)
-        .bind(zone)
-        .execute(&mut **tx)
-        .await?;
-
-    for ns in &ns_values {
-        sqlx::query(
-            r#"
-            INSERT INTO records (domain_id, name, type, content, ttl, prio, change_date, disabled, auth)
-            VALUES ($1, $2, 'NS', $3, 60, 0, EXTRACT(EPOCH FROM NOW())::int, false, true)
-            "#,
-        )
-        .bind(domain_id)
-        .bind(zone)
-        .bind(ns)
-        .execute(&mut **tx)
-        .await?;
-    }
-
-    sqlx::query("DELETE FROM records WHERE domain_id = $1 AND name = $2 AND type = 'SOA'")
-        .bind(domain_id)
-        .bind(zone)
-        .execute(&mut **tx)
-        .await?;
-
+    let nameservers = ns_values.iter().map(String::as_str).collect::<Vec<_>>();
+    ensure_zone_rrset(tx, domain_id, zone, "NS", &nameservers).await?;
     let soa = format!("{}.{} admin.{} 1 120 60 86400 30", primary, zone, zone);
-    sqlx::query(
-        r#"
-        INSERT INTO records (domain_id, name, type, content, ttl, prio, change_date, disabled, auth)
-        VALUES ($1, $2, 'SOA', $3, 60, 0, EXTRACT(EPOCH FROM NOW())::int, false, true)
-        "#,
-    )
-    .bind(domain_id)
-    .bind(zone)
-    .bind(soa)
-    .execute(&mut **tx)
-    .await?;
+    ensure_zone_rrset(tx, domain_id, zone, "SOA", &[&soa]).await?;
 
-    for node in &nodes {
-        let fqdn = format!("{}.{}", node.hostname, zone);
-
+    for (node, fqdn) in nodes.iter().zip(&ns_values) {
         if let Some(ipv4) = node.ipv4.as_deref().filter(|value| !value.is_empty()) {
-            replace_record(tx, domain_id, &fqdn, "A", ipv4, 60).await?;
+            ensure_zone_rrset(tx, domain_id, fqdn, "A", &[ipv4]).await?;
         }
         if let Some(ipv6) = node.ipv6.as_deref().filter(|value| !value.is_empty()) {
-            replace_record(tx, domain_id, &fqdn, "AAAA", ipv6, 60).await?;
+            ensure_zone_rrset(tx, domain_id, fqdn, "AAAA", &[ipv6]).await?;
         }
     }
 
     Ok(())
+}
+
+// The domain upsert already serializes broker writers for this zone. Read
+// PowerDNS on every tick so a concurrent external edit is repaired by the
+// next pass, even when the configured DNS nodes haven't changed.
+async fn ensure_zone_rrset(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    domain_id: i32,
+    name: &str,
+    record_type: &str,
+    values: &[&str],
+) -> Result<()> {
+    let current = sqlx::query_as::<_, (String, bool)>(
+        r#"
+        SELECT content, (ttl = 60 AND prio = 0 AND NOT disabled AND auth
+                         AND ordername IS NULL AND change_date > 0) IS TRUE
+        FROM records WHERE domain_id = $1 AND name = $2 AND type = $3
+        "#,
+    )
+    .bind(domain_id)
+    .bind(name)
+    .bind(record_type)
+    .fetch_all(&mut **tx)
+    .await?;
+    if zone_rrset_matches(&current, values) {
+        return Ok(());
+    }
+
+    sqlx::query("DELETE FROM records WHERE domain_id = $1 AND name = $2 AND type = $3")
+        .bind(domain_id)
+        .bind(name)
+        .bind(record_type)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(
+        r#"
+        INSERT INTO records (domain_id, name, type, content, ttl, prio, change_date, disabled, auth)
+        SELECT $1, $2, $3, value, 60, 0, EXTRACT(EPOCH FROM NOW())::int, false, true
+        FROM unnest($4::text[]) AS desired(value)
+        "#,
+    )
+    .bind(domain_id)
+    .bind(name)
+    .bind(record_type)
+    .bind(values)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+fn zone_rrset_matches(current: &[(String, bool)], values: &[&str]) -> bool {
+    if current.len() != values.len() || current.iter().any(|(_, valid)| !valid) {
+        return false;
+    }
+    // Neither row order nor the database collation should affect equality.
+    // Preserve multiplicity so a duplicate cannot hide a missing nameserver.
+    let mut actual = current
+        .iter()
+        .map(|(value, _)| value.as_str())
+        .collect::<Vec<_>>();
+    let mut expected = values.to_vec();
+    actual.sort_unstable();
+    expected.sort_unstable();
+    actual == expected
 }
 
 async fn replace_record(
@@ -494,7 +522,7 @@ pub async fn ensure_ingress(pool: &DbPool, cfg: &BrokerConfig) -> Result<Ingress
             ipv4 = COALESCE(EXCLUDED.ipv4, ingress_nodes.ipv4),
             ipv6 = COALESCE(EXCLUDED.ipv6, ingress_nodes.ipv6),
             updated_at = NOW()
-        RETURNING *
+        RETURNING id, host, port, ipv4, ipv6
         "#,
     )
     .bind(id)
@@ -1134,27 +1162,32 @@ pub async fn record_tunnel_listening(
         .iter()
         .map(|seen| seen.status.map(i32::from))
         .collect();
-    let promoted: Vec<(Uuid, bool)> = sqlx::query_as(
+    // Refresh every matching observation, including misses. Only transitions
+    // to active need to travel back to the sidecar on each polling round.
+    let promoted = sqlx::query_scalar(
         r#"
-        update tunnels t
-        set listening_checked_at = now(),
-            listening_status = seen.status,
-            status = case when seen.promote then 'active' else t.status end,
-            updated_at = case when seen.promote then now() else t.updated_at end
-        from (
-            select observed.id,
-                   observed.port,
-                   observed.status,
-                   observed.status is not null
-                       and live.status in ('requested', 'refreshing') as promote
-            from unnest($2::uuid[], $3::int4[], $4::int4[]) as observed(id, port, status)
-            join tunnels live on live.id = observed.id
-        ) as seen
-        where t.id = seen.id
-          and t.ingress_id = $1
-          and t.rathole_port = seen.port
-          and t.status <> 'revoked'
-        returning t.id, seen.promote
+        with updated as (
+            update tunnels t
+            set listening_checked_at = now(),
+                listening_status = seen.status,
+                status = case when seen.promote then 'active' else t.status end,
+                updated_at = case when seen.promote then now() else t.updated_at end
+            from (
+                select observed.id,
+                       observed.port,
+                       observed.status,
+                       observed.status is not null
+                           and live.status in ('requested', 'refreshing') as promote
+                from unnest($2::uuid[], $3::int4[], $4::int4[]) as observed(id, port, status)
+                join tunnels live on live.id = observed.id
+            ) as seen
+            where t.id = seen.id
+              and t.ingress_id = $1
+              and t.rathole_port = seen.port
+              and t.status <> 'revoked'
+            returning t.id, seen.promote
+        )
+        select id from updated where promote
         "#,
     )
     .bind(ingress_id)
@@ -1163,10 +1196,7 @@ pub async fn record_tunnel_listening(
     .bind(&statuses)
     .fetch_all(pool)
     .await?;
-    Ok(promoted
-        .into_iter()
-        .filter_map(|(id, promoted)| promoted.then_some(id))
-        .collect())
+    Ok(promoted)
 }
 
 fn status_to_str(status: &TunnelStatus) -> &'static str {
@@ -1198,6 +1228,129 @@ pub fn not_found(id: Uuid) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zone_comparison_ignores_order_but_checks_metadata_and_multiplicity() {
+        let expected = ["ns1", "ns2"];
+        let ns1 = || ("ns1".to_string(), true);
+        let ns2 = || ("ns2".to_string(), true);
+        assert!(zone_rrset_matches(&[ns2(), ns1()], &expected));
+        assert!(!zone_rrset_matches(&[ns1(), ns1()], &expected));
+        assert!(!zone_rrset_matches(&[ns1()], &expected));
+        assert!(!zone_rrset_matches(&[ns1(), ns2(), ns2()], &expected));
+        assert!(!zone_rrset_matches(
+            &[ns1(), ("ns2".into(), false)],
+            &expected
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs TUNNEL_BROKER_TEST_DATABASE_URL"]
+    async fn zone_refresh_preserves_matching_rows_and_repairs_only_managed_drift() -> Result<()> {
+        let url = std::env::var("TUNNEL_BROKER_TEST_DATABASE_URL")
+            .expect("TUNNEL_BROKER_TEST_DATABASE_URL must name a disposable database");
+        let pool = connect_pool(&url, 3).await?;
+        run_migrations(&pool).await?;
+        let mut cfg = crate::config::test_broker_config();
+        let suffix = Uuid::new_v4().simple().to_string();
+        cfg.tunnel_domain = format!("{suffix}.test");
+        let first = format!("ns1-{suffix}");
+        let second = format!("ns2-{suffix}");
+        let name = format!("{first}.{}", cfg.tunnel_domain);
+        ensure_dns_node(
+            &pool,
+            &first,
+            Some("192.0.2.1".into()),
+            Some("2001:db8::1".into()),
+        )
+        .await?;
+        ensure_dns_node(&pool, &second, Some("192.0.2.2".into()), None).await?;
+        let domain = ensure_pdns_domain(&pool, &cfg).await?;
+
+        // Record an old change time to catch rewrites within the same second.
+        sqlx::query("UPDATE records SET change_date = 1 WHERE domain_id = $1")
+            .bind(domain)
+            .execute(&pool)
+            .await?;
+        #[derive(Debug, PartialEq, FromRow)]
+        struct Record {
+            name: String,
+            kind: String,
+            content: String,
+            id: i32,
+            change_date: i32,
+        }
+        let snapshot = || {
+            sqlx::query_as::<_, Record>(
+                "SELECT name, type AS kind, content, id, change_date FROM records
+                 WHERE domain_id = $1 AND type <> 'TXT' ORDER BY name, type, content",
+            )
+            .bind(domain)
+            .fetch_all(&pool)
+        };
+        let original = snapshot().await?;
+        assert!(original
+            .iter()
+            .any(|r| r.name == name && r.kind == "AAAA" && r.content == "2001:db8::1"));
+        ensure_pdns_domain(&pool, &cfg).await?;
+        assert_eq!(snapshot().await?, original);
+
+        // Simulate external changes, including two NS rows with the same value.
+        sqlx::query("UPDATE records SET content = $2 WHERE domain_id = $1 AND type = 'NS'")
+            .bind(domain)
+            .bind(&name)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE records SET prio = NULL WHERE domain_id = $1 AND type = 'SOA'")
+            .bind(domain)
+            .execute(&pool)
+            .await?;
+        sqlx::query("DELETE FROM records WHERE domain_id = $1 AND name = $2 AND type = 'AAAA'")
+            .bind(domain)
+            .bind(&name)
+            .execute(&pool)
+            .await?;
+        let txt: i32 = sqlx::query_scalar(
+            "INSERT INTO records (domain_id, name, type, content)
+             VALUES ($1, $2, 'TXT', 'keep') RETURNING id",
+        )
+        .bind(domain)
+        .bind(&cfg.tunnel_domain)
+        .fetch_one(&pool)
+        .await?;
+        tokio::try_join!(
+            ensure_pdns_domain(&pool, &cfg),
+            ensure_pdns_domain(&pool, &cfg)
+        )?;
+        let repaired = snapshot().await?;
+        assert_eq!(repaired.len(), original.len());
+        for (old, new) in original.iter().zip(&repaired) {
+            assert_eq!(old.name, new.name);
+            assert_eq!(old.kind, new.kind);
+            assert_eq!(old.content, new.content);
+            if old.kind == "NS" || old.kind == "SOA" || (old.name == name && old.kind == "AAAA") {
+                assert_ne!(old.id, new.id);
+                assert!(new.change_date > 1);
+            } else {
+                assert_eq!(old, new);
+            }
+        }
+        ensure_pdns_domain(&pool, &cfg).await?;
+        assert_eq!(snapshot().await?, repaired);
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT content FROM records WHERE id = $1")
+                .bind(txt)
+                .fetch_one(&pool)
+                .await?,
+            "keep"
+        );
+        sqlx::query("DELETE FROM dns_nodes WHERE hostname IN ($1, $2)")
+            .bind(first)
+            .bind(second)
+            .execute(&pool)
+            .await?;
+        Ok(())
+    }
 
     #[test]
     fn status_round_trips() {

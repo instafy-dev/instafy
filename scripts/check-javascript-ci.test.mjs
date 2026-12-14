@@ -4,7 +4,7 @@ import { cacheStepRuns, CACHE_REFS, withoutMainOnlyCaches } from "./lib/mainOnly
 import { withoutMergeQueue } from "./lib/mergeQueueTestBaseline.mjs";
 import { withoutSharedPrerequisiteTimeout } from "./lib/sharedBrowserPrerequisitesTestBaseline.mjs";
 import { withoutBrowserUiJobBudget } from "./lib/browserUiBudgetTestBaseline.mjs";
-import { withoutRustAgentTestBudget } from "./lib/rustAgentTestBudgetTestBaseline.mjs";
+import { withoutRustAgentTestChanges } from "./lib/rustAgentTestBudgetTestBaseline.mjs";
 import { withoutCargoCacheCompilerKey } from "./lib/cargoCacheCompilerKeyTestBaseline.mjs";
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -76,12 +76,13 @@ const cancellationWorkflows = [
   // runtime-agent's, --all-targets in their check lanes, and runtime-agent's
   // clippy check with its clippy component), also bound by check-rust-ci, and the contracts
   // lane's migration ordering check against a pull request's or merge group's base, with the
-  // two-deep checkout that keeps it, bound below; other commands and authority are exact.
+  // two-deep checkout that keeps it, bound below. Only runtime-agent retains the
+  // pnpm workspace install among Rust jobs. Other commands and authority are exact.
   // Both hashes are taken after reversing the main-only cache change exactly.
   // Build's also reverses the compiler fingerprint in the Rust cargo cache keys,
   // which check-rust-ci binds.
   { file: 'build.yml', text: source, keys: ['javascript', 'rust', 'rust-tests'],
-    previousHash: '103bb08556b3b3ca677b9fbe9c8aa82b719dc1e223c9d25c1cf97c90d48f4fa7' },
+    previousHash: '7978fa36c37b11a42263602d1f1eb9c53f199a94144fda313e703e4cf2aa765b' },
   // The Browser UI rendering aggregate came with the lane's split into parts;
   // reversing that split exactly (inside withoutBrowserUiJobBudget) removes it.
   { file: 'browser-e2e.yml', text: withoutManualCiRouting('browser-e2e.yml', fs.readFileSync(path.join(root, '.github/workflows/browser-e2e.yml'), 'utf8')),
@@ -152,7 +153,7 @@ test('only the aggregates\' job if lines differ from the complete reviewed workf
     }
     // The old guard is reconstructed literally; all routes, needs, inline gates,
     // permissions, concurrency, timeouts and step-level always cleanup stay exact.
-    const budgetBaseline = withoutRustAgentTestBudget(workflow.file, withoutBrowserUiJobBudget(workflow.file, workflow.text));
+    const budgetBaseline = withoutRustAgentTestChanges(workflow.file, withoutBrowserUiJobBudget(workflow.file, workflow.text));
     const original = withoutSharedPrerequisiteTimeout(workflow.file, withoutMainOnlyCaches(workflow.file, withoutCargoCacheCompilerKey(workflow.file, budgetBaseline))).replaceAll(aggregateIf, '    if: ${{ always() }}');
     assert.equal(createHash('sha256').update(original).digest('hex'), workflow.previousHash, workflow.file);
   }

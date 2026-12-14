@@ -10,6 +10,14 @@ The build is incremental. A one-file runtime-agent change recompiles only
 runtime-agent and rebuilds the image in under a minute. This page explains how
 that works, what makes a build slow again and how to force a clean build.
 
+The runtime publishers and [image scan](Testing.md#nightly-image-scan) fetch
+the pinned Codex submodule for every runtime flavor. In the seven-service
+matrix, only the proxy copies Codex into its build. Both workflows skip
+submodule checkout for the other six services. If another service starts
+using Codex, update the checkout condition in both `image-scan.yml` and
+`publish-production-services.yml` and run
+`node --test scripts/check-image-scan-workflow.test.mjs scripts/check-image-build-routing.test.mjs`.
+
 ## Stages and layer order
 
 | stage | what it does | rebuilt when |

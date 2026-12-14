@@ -60,6 +60,8 @@ mod claude_code_turn;
 #[cfg(test)]
 mod claude_code_turn_tests;
 #[cfg(test)]
+mod context_lookup_tests;
+#[cfg(test)]
 mod granted_turn_tests;
 pub(crate) use chat_attachments::TurnAttachments;
 mod conversation_context;
@@ -1301,9 +1303,28 @@ struct TerminalSession {
     session_id: String,
     stdin: Arc<AsyncMutex<tokio::process::ChildStdin>>,
     child: Arc<AsyncMutex<tokio::process::Child>>,
-    output: Arc<AsyncMutex<String>>,
+    output: Arc<AsyncMutex<TerminalOutput>>,
     command_lock: Arc<AsyncMutex<()>>,
     workspace_dir: PathBuf,
+}
+
+#[derive(Default)]
+struct TerminalOutput {
+    text: String,
+    char_count: usize,
+    // The command lock serializes runs and writes.
+    input_start: usize,
+    // At most a marker and its leading newline per pipe. End positions are
+    // relative to retained history, with zero denoting an evicted ASCII byte.
+    pending: [Vec<usize>; 2],
+    leading_lf: [bool; 2],
+    status: [Option<String>; 2],
+    skip_lf: [bool; 2],
+    // The status must survive history eviction between polls. A terminated
+    // but invalid status is distinct from a line that is still in flight.
+    completion: Option<Option<i32>>,
+    // The command owns the marker. It expires on success, failure or cancellation.
+    marker: std::sync::Weak<String>,
 }
 
 enum TerminalCommandAction {
@@ -4290,68 +4311,185 @@ fn terminal_command_timeout_seconds() -> Option<u64> {
     )
 }
 
-fn slice_from_char_offset(value: &str, start_char_offset: usize) -> String {
-    value.chars().skip(start_char_offset).collect()
-}
+impl TerminalOutput {
+    const MARKER_PREFIX: &'static str = "__INSTAFY_DONE_";
 
-fn extract_terminal_marker(output: &str, marker: &str) -> (String, Option<i32>, bool) {
-    let Some(marker_index) = output.find(marker) else {
-        return (output.to_string(), None, false);
-    };
+    fn begin_input(&mut self, marker: Option<&Arc<String>>) {
+        self.marker = marker.map(Arc::downgrade).unwrap_or_default();
+        self.input_start = self.text.len();
+        self.skip_lf = [false; 2];
+        self.pending = Default::default();
+        self.leading_lf = [false; 2];
+        self.status = [None, None];
+        self.completion = None;
+    }
 
-    let before = &output[..marker_index];
-    let after_marker = &output[marker_index + marker.len()..];
-    let after_marker = after_marker.strip_prefix(':').unwrap_or(after_marker);
+    fn current_output(&self) -> &str {
+        &self.text[self.input_start..]
+    }
 
-    let mut line_end = after_marker.len();
-    for (idx, ch) in after_marker.char_indices() {
-        if ch == '\n' || ch == '\r' {
-            line_end = idx;
-            break;
+    fn visible_output(&self, start: usize) -> String {
+        let mut visible = self.text[start..].to_owned();
+        // Keep a tentative nonce private without reordering ordinary prefixes
+        // if the next read turns out not to match.
+        let mut hidden: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|positions| positions.len() >= Self::MARKER_PREFIX.len())
+            .flatten()
+            .copied()
+            .filter(|&end| end > start)
+            .collect();
+        hidden.sort_unstable();
+        for end in hidden.into_iter().rev() {
+            visible.remove(end - start - 1);
+        }
+        visible
+    }
+
+    fn command_result(&self) -> (String, Option<i32>, bool) {
+        (
+            self.visible_output(self.input_start),
+            self.completion.flatten(),
+            self.completion.is_some(),
+        )
+    }
+
+    fn append(&mut self, chunk: &str, stderr: bool) {
+        if let Some(marker) = self.marker.upgrade() {
+            let stream = usize::from(stderr);
+            let pending = &mut self.pending[stream];
+            let mut rest = chunk;
+            // Bulk-copy ordinary reads. A partial prefix can only start in the
+            // last prefix-length bytes (including a possible leading newline).
+            let continuation = !pending.is_empty()
+                && Self::MARKER_PREFIX
+                    .get(pending.len() - usize::from(self.leading_lf[stream])..)
+                    .is_none_or(|next| chunk.starts_with(next) || next.starts_with(chunk));
+            if !continuation
+                && self.status[stream].is_none()
+                && !self.skip_lf[stream]
+                && !chunk.contains(Self::MARKER_PREFIX)
+            {
+                pending.clear();
+                self.leading_lf[stream] = false;
+                let split = chunk
+                    .floor_char_boundary(chunk.len().saturating_sub(Self::MARKER_PREFIX.len()));
+                let (ordinary, suffix) = chunk.split_at(split);
+                self.text.push_str(ordinary);
+                self.char_count += ordinary.chars().count();
+                rest = suffix;
+            }
+            for ch in rest.chars() {
+                if std::mem::take(&mut self.skip_lf[stream]) && ch == '\n' {
+                    continue;
+                }
+                if let Some(status) = self.status[stream].as_mut() {
+                    if matches!(ch, '\r' | '\n') {
+                        // A persistent `exec >&2` sends the real status line
+                        // to stderr. Require Bash's exact :digits format there
+                        // so a traced printf format cannot finish the job.
+                        let code = if stderr {
+                            status
+                                .strip_prefix(':')
+                                .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+                                .and_then(|s| s.parse::<u8>().ok())
+                                .map(i32::from)
+                        } else {
+                            status
+                                .trim_matches(|c: char| c == ':' || c.is_whitespace())
+                                .parse()
+                                .ok()
+                        };
+                        if self.completion.is_none() && (!stderr || code.is_some()) {
+                            self.completion = Some(code);
+                        }
+                        self.status[stream] = None;
+                        self.skip_lf[stream] = ch == '\r';
+                        self.text.push('\n');
+                        self.char_count += 1;
+                    } else if status.len() < 16 {
+                        status.push(ch);
+                    } else {
+                        // A corrupt line must neither grow forever nor parse as success.
+                        status.clear();
+                        status.push('?');
+                    }
+                    continue;
+                }
+                self.text.push(ch);
+                self.char_count += 1;
+                self.match_marker(ch, stderr, &marker);
+            }
+        } else {
+            self.text.push_str(chunk);
+            self.char_count += chunk.chars().count();
+        }
+        if self.char_count > TERMINAL_SESSION_OUTPUT_MAX_CHARS {
+            let drop_chars = self.char_count - TERMINAL_SESSION_OUTPUT_MAX_CHARS;
+            let drop_bytes = self
+                .text
+                .char_indices()
+                .nth(drop_chars)
+                .map_or(self.text.len(), |(byte, _)| byte);
+            self.text.drain(..drop_bytes);
+            self.char_count -= drop_chars;
+            self.input_start = self.input_start.saturating_sub(drop_bytes);
+            for end in self.pending.iter_mut().flatten() {
+                *end = end.saturating_sub(drop_bytes);
+            }
         }
     }
 
-    let code_segment =
-        after_marker[..line_end].trim_matches(|ch: char| ch == ':' || ch.is_whitespace());
-    let exit_code = code_segment.parse::<i32>().ok();
-    let remainder = if line_end < after_marker.len() {
-        after_marker[line_end..]
-            .trim_start_matches(|ch: char| ch == '\n' || ch == '\r')
-            .to_string()
-    } else {
-        String::new()
-    };
-
-    let mut cleaned = before.to_string();
-    if !remainder.is_empty() {
-        if !cleaned.is_empty() && !cleaned.ends_with('\n') {
-            cleaned.push('\n');
+    fn match_marker(&mut self, ch: char, stderr: bool, marker: &str) {
+        let stream = usize::from(stderr);
+        let pending = &mut self.pending[stream];
+        // Both pipes can carry a real line or Bash's trace of the printf.
+        // Redact the nonce in either case. Only a literal LF starts a status.
+        if ch == '\n' {
+            pending.clear();
+            self.leading_lf[stream] = true;
+            pending.push(self.text.len());
+            return;
         }
-        cleaned.push_str(&remainder);
-    }
+        let leading_lf = usize::from(self.leading_lf[stream]);
+        if ch != char::from(marker.as_bytes()[pending.len() - leading_lf]) {
+            pending.clear();
+            self.leading_lf[stream] = false;
+            if ch == '_' {
+                pending.push(self.text.len());
+            }
+            return;
+        }
+        pending.push(self.text.len());
+        if pending.len() != marker.len() + leading_lf {
+            return;
+        }
 
-    (cleaned, exit_code, true)
+        // Remove only confirmed marker bytes. Interleaved text from the
+        // other pipe stays in the same position relative to user output.
+        while let Some(end) = self.pending[stream].pop() {
+            if end != 0 {
+                self.text.remove(end - 1);
+                self.char_count -= 1;
+                for other in &mut self.pending[1 - stream] {
+                    if *other > end {
+                        *other -= 1;
+                    }
+                }
+            }
+        }
+        if std::mem::take(&mut self.leading_lf[stream]) && self.completion.is_none() {
+            self.status[stream] = Some(String::new());
+        }
+    }
 }
 
-async fn append_terminal_session_output(buffer: &Arc<AsyncMutex<String>>, chunk: &str) {
-    if chunk.is_empty() {
-        return;
-    }
-
-    let mut guard = buffer.lock().await;
-    guard.push_str(chunk);
-
-    let total_chars = guard.chars().count();
-    if total_chars <= TERMINAL_SESSION_OUTPUT_MAX_CHARS {
-        return;
-    }
-
-    let drop_chars = total_chars - TERMINAL_SESSION_OUTPUT_MAX_CHARS;
-    *guard = guard.chars().skip(drop_chars).collect();
-}
-
-async fn pump_terminal_reader<R>(mut reader: R, buffer: Arc<AsyncMutex<String>>)
-where
+async fn pump_terminal_reader<R>(
+    mut reader: R,
+    buffer: Arc<AsyncMutex<TerminalOutput>>,
+    stderr: bool,
+) where
     R: AsyncRead + Unpin,
 {
     let mut chunk = vec![0_u8; 4096];
@@ -4360,7 +4498,7 @@ where
             Ok(0) => break,
             Ok(bytes_read) => {
                 let text = String::from_utf8_lossy(&chunk[..bytes_read]).to_string();
-                append_terminal_session_output(&buffer, text.as_str()).await;
+                buffer.lock().await.append(&text, stderr);
             }
             Err(error) => {
                 warn!(?error, "terminal reader failed");
@@ -6802,6 +6940,13 @@ fn should_retry_team_planning_missing_final_on_provider_thread(
 impl JobProcessor {
     pub fn new(config: Arc<Config>) -> Self {
         let controller_tokens = ControllerTokenVerifier::new(config.controller_jwks_url.clone());
+        Self::with_controller_tokens(config, controller_tokens)
+    }
+
+    pub(crate) fn with_controller_tokens(
+        config: Arc<Config>,
+        controller_tokens: ControllerTokenVerifier,
+    ) -> Self {
         Self {
             config,
             codex_cache: Mutex::new(HashMap::new()),
@@ -7512,6 +7657,22 @@ impl JobProcessor {
             }
         }
 
+        // A terminal job with explicit read-only intent still needs its
+        // controller token and a fresh checkout. Its verified fallback has
+        // no write capability, so skip the doomed lease and rolling save.
+        // Leave ambiguous intent and older write-capable tokens alone.
+        if legacy
+            && crate::job_proxy_auth::is_terminal_command(job)
+            && job.payload.get("writeIntent").and_then(JsonValue::as_bool) == Some(false)
+            && !claims.scopes.iter().any(|scope| {
+                matches!(
+                    scope.as_str(),
+                    "fs.write" | WORKSPACE_LEASE_WRITE_SCOPE | ORIGIN_TOKEN_MINT_SCOPE
+                )
+            })
+        {
+            return Ok(None);
+        }
         Ok(Some(token.to_string()))
     }
 
@@ -7530,21 +7691,28 @@ impl JobProcessor {
         };
 
         let agent_query = project_context_card_agent_query(job);
+        // Keep the connection pool local to this lookup. A failed client
+        // construction for one scope can still be retried for the next.
+        let http = once_cell::sync::OnceCell::new();
         let mut cards = Vec::new();
         for scope in context_card_scope_requests(project_id, job.conversation_id) {
             match fetch_agent_context_cards_for_scope(
+                &http,
                 &self.config.controller_base_url,
                 controller_token,
                 project_id,
-                None,
-                Some(scope.scope_kind),
-                Some(scope.scope_id.as_str()),
-                12,
+                &scope,
                 &terms,
             )
             .await
             {
-                Ok(scoped_cards) => append_unique_context_cards(&mut cards, scoped_cards),
+                Ok(scoped_cards) => {
+                    append_unique_context_cards(&mut cards, scoped_cards);
+                    // Later scopes can only append after this ordered prefix.
+                    if cards.len() >= AGENT_CONTEXT_CARD_LIMIT {
+                        break;
+                    }
+                }
                 Err(error) => {
                     warn!(
                         project_id = %project_id,
@@ -7607,6 +7775,7 @@ impl JobProcessor {
         job: &LeaseJob,
         project_id: Uuid,
         workspace_token: Option<&str>,
+        refresh_client: Option<&reqwest::Client>,
     ) -> workspace_commit::PreTurnRefreshOutcome {
         let has_git_remote = self
             .config
@@ -7615,6 +7784,7 @@ impl JobProcessor {
             .and_then(|origin| origin.git_remote_url.as_deref())
             .is_some_and(|url| !url.trim().is_empty());
         let refresh = workspace_commit::PreTurnRefresh {
+            refresh_client,
             controller_base_url: &self.config.controller_base_url,
             workspace_token,
             project_id,
@@ -7776,9 +7946,9 @@ impl JobProcessor {
             .take()
             .ok_or_else(|| anyhow!("bash terminal session missing stderr"))?;
 
-        let output = Arc::new(AsyncMutex::new(String::new()));
-        tokio::spawn(pump_terminal_reader(stdout, output.clone()));
-        tokio::spawn(pump_terminal_reader(stderr, output.clone()));
+        let output = Arc::new(AsyncMutex::new(TerminalOutput::default()));
+        tokio::spawn(pump_terminal_reader(stdout, output.clone(), false));
+        tokio::spawn(pump_terminal_reader(stderr, output.clone(), true));
 
         Ok(TerminalSession {
             session_id: Uuid::new_v4().to_string(),
@@ -7887,12 +8057,12 @@ impl JobProcessor {
             }
         }
 
-        let start_char_offset = {
-            let guard = session.output.lock().await;
-            guard.chars().count()
-        };
-
-        let marker = format!("__INSTAFY_DONE_{}__", Uuid::new_v4().simple());
+        let marker = Arc::new(format!(
+            "{}{}__",
+            TerminalOutput::MARKER_PREFIX,
+            Uuid::new_v4().simple()
+        ));
+        session.output.lock().await.begin_input(Some(&marker));
         {
             let mut stdin = session.stdin.lock().await;
             stdin
@@ -7940,9 +8110,7 @@ impl JobProcessor {
                 .await;
             }
 
-            let snapshot = { session.output.lock().await.clone() };
-            let incremental = slice_from_char_offset(snapshot.as_str(), start_char_offset);
-            let (cleaned, exit_code, done) = extract_terminal_marker(&incremental, marker.as_str());
+            let (cleaned, exit_code, done) = session.output.lock().await.command_result();
 
             let (aggregated_output, truncated) =
                 command_output_window(cleaned.as_str(), TERMINAL_OUTPUT_MAX_CHARS);
@@ -8182,7 +8350,7 @@ impl JobProcessor {
                     });
                 };
 
-                let output = session.output.lock().await.clone();
+                let output = session.output.lock().await.visible_output(0);
                 let preview = summarize_terminal_output(output.as_str(), 300);
                 let summary = if let Some(snippet) = preview {
                     format!(
@@ -8267,10 +8435,7 @@ impl JobProcessor {
                     .ensure_terminal_session(scope_key.as_str(), workspace_dir)
                     .await?;
                 let _command_guard = session.command_lock.lock().await;
-                let start_char_offset = {
-                    let guard = session.output.lock().await;
-                    guard.chars().count()
-                };
+                session.output.lock().await.begin_input(None);
 
                 let mut payload = input.replace("\\n", "\n");
                 if !payload.ends_with('\n') {
@@ -8289,8 +8454,7 @@ impl JobProcessor {
                 }
 
                 tokio::time::sleep(tokio::time::Duration::from_millis(350)).await;
-                let snapshot = { session.output.lock().await.clone() };
-                let incremental = slice_from_char_offset(snapshot.as_str(), start_char_offset);
+                let incremental = session.output.lock().await.current_output().to_owned();
                 let (aggregated_output, _truncated) =
                     command_output_window(incremental.as_str(), TERMINAL_OUTPUT_MAX_CHARS);
 
@@ -8390,6 +8554,28 @@ impl JobProcessor {
         cancel_signal: Option<JobCancelSignal>,
         active_turn_input: Option<ActiveTurnInputReceiver>,
     ) -> Result<JobExecution> {
+        self.run_apply_job_with_saves(
+            registration,
+            job,
+            commit_to_workspace,
+            progress,
+            cancel_signal,
+            active_turn_input,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn run_apply_job_with_saves(
+        &self,
+        registration: &Registration,
+        job: &LeaseJob,
+        commit_to_workspace: bool,
+        progress: Option<JobProgress>,
+        cancel_signal: Option<JobCancelSignal>,
+        active_turn_input: Option<ActiveTurnInputReceiver>,
+        saves: Option<&rolling_saves::RollingSaves>,
+    ) -> Result<JobExecution> {
         if self.isolated_workers.enabled
             && is_multi_agent_worker_job(job)
             && metadata_requests_write_scoped_workspace(job.payload.get("metadata"))
@@ -8420,6 +8606,7 @@ impl JobProcessor {
                     progress,
                     cancel_signal,
                     active_turn_input,
+                    saves.and_then(|s| s.refresh_client(job.id)),
                     &task_usage,
                     &turn_files,
                     &turn_start,
@@ -8472,6 +8659,7 @@ impl JobProcessor {
         progress: Option<JobProgress>,
         cancel_signal: Option<JobCancelSignal>,
         active_turn_input: Option<ActiveTurnInputReceiver>,
+        refresh_client: Option<&reqwest::Client>,
         task_usage: &TaskUsage,
         turn_files: &turn_continuation::TurnFiles,
         turn_start: &stopped_turn::TurnStart,
@@ -8550,6 +8738,7 @@ impl JobProcessor {
                     job,
                     project_id,
                     workspace_token.as_deref(),
+                    refresh_client,
                 ))
                 .await,
             )
@@ -21878,13 +22067,11 @@ fn context_card_identity(card: &PromptContextCard) -> (String, String, String, S
 }
 
 async fn fetch_agent_context_cards_for_scope(
+    http: &once_cell::sync::OnceCell<reqwest::Client>,
     controller_base_url: &reqwest::Url,
     controller_token: &str,
     project_id: Uuid,
-    agent_query: Option<&str>,
-    scope_kind: Option<&str>,
-    scope_id: Option<&str>,
-    limit: usize,
+    scope: &ContextCardScopeRequest,
     terms: &[String],
 ) -> Result<Vec<PromptContextCard>> {
     #[derive(serde::Deserialize)]
@@ -21903,27 +22090,19 @@ async fn fetch_agent_context_cards_for_scope(
         context: String,
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .context("failed to build context card client")?;
-
+    let client = http.get_or_try_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .context("failed to build context card client")
+    })?;
     let mut url = controller_base_url
         .join(format!("/projects/{project_id}/agent-contexts").as_str())
         .context("controller base URL invalid for context card list")?;
-    {
-        let mut query = url.query_pairs_mut();
-        if let Some(agent_query) = agent_query {
-            query.append_pair("agent", agent_query);
-        }
-        if let Some(scope_kind) = scope_kind {
-            query.append_pair("scopeKind", scope_kind);
-        }
-        if let Some(scope_id) = scope_id {
-            query.append_pair("scopeId", scope_id);
-        }
-        query.append_pair("limit", &limit.to_string());
-    }
+    url.query_pairs_mut()
+        .append_pair("scopeKind", scope.scope_kind)
+        .append_pair("scopeId", &scope.scope_id)
+        .append_pair("limit", "12");
 
     let response = client
         .get(url)
@@ -26767,6 +26946,14 @@ pub(crate) mod tests {
         );
     }
 
+    fn extract_terminal_marker(output: &str, marker: &str) -> (String, Option<i32>, bool) {
+        let marker = Arc::new(marker.to_string());
+        let mut buffer = TerminalOutput::default();
+        buffer.begin_input(Some(&marker));
+        buffer.append(output, false);
+        buffer.command_result()
+    }
+
     #[test]
     fn extract_terminal_marker_splits_output_and_exit_code() {
         let marker = "__INSTAFY_DONE_TEST__";
@@ -26777,6 +26964,247 @@ pub(crate) mod tests {
         assert!(done);
         assert_eq!(exit_code, Some(1));
         assert_eq!(cleaned, "before\nafter\n");
+    }
+
+    #[test]
+    fn extract_terminal_marker_waits_for_the_whole_exit_status_line() {
+        let marker = "__INSTAFY_DONE_TEST__";
+        // The 4096-byte reader can end a chunk exactly after the 12 of 127.
+        let before = format!("{}\n", "x".repeat(4096 - 1 - marker.len() - 3));
+        let output = format!("{before}{marker}:127\r\ntail\n");
+        assert!(output[..4096].ends_with(":12"));
+        for end in before.len()..=output.find('\r').unwrap() {
+            let (visible, code, done) = extract_terminal_marker(&output[..end], marker);
+            assert!(!done);
+            assert_eq!(code, None);
+            if end >= before.len() + marker.len() {
+                assert_eq!(visible, before.trim_end());
+            }
+        }
+        let (visible, code, done) = extract_terminal_marker(&output, marker);
+        assert!(done);
+        assert_eq!(code, Some(127));
+        assert_eq!(visible, format!("{before}tail\n"));
+    }
+
+    #[test]
+    fn extract_terminal_marker_ends_on_a_complete_invalid_status() {
+        let marker = "__INSTAFY_DONE_TEST__";
+        let output = format!("before\n{marker}:invalid\nafter\n");
+        let (visible, code, done) = extract_terminal_marker(&output, marker);
+        assert!(done);
+        assert_eq!(code, None);
+        assert_eq!(visible, "before\nafter\n");
+    }
+
+    #[test]
+    fn terminal_stderr_cannot_split_a_marker_or_its_exit_code() {
+        let marker = Arc::new("__INSTAFY_DONE_TEST__".to_string());
+        let line = format!("{marker}:127\n");
+        for split in 1..line.len() {
+            let mut output = TerminalOutput::default();
+            output.begin_input(Some(&marker));
+            output.append("before\n", false);
+            output.append(&line[..split], false);
+            output.append("error", true);
+            output.append(" details\n", true);
+            output.append(&line[split..], false);
+            output.append("after", true);
+            let (visible, code, done) = output.command_result();
+            assert!(done);
+            assert_eq!(code, Some(127));
+            assert_eq!(visible, "beforeerror details\n\nafter");
+        }
+    }
+
+    #[test]
+    fn terminal_stderr_respects_the_current_command_boundary() {
+        let mut output = TerminalOutput::default();
+        output.append("history\n__", false);
+        let marker = Arc::new("__INSTAFY_DONE_TEST__".to_string());
+        output.begin_input(Some(&marker));
+        output.append("first", true);
+        output.append("\n_", false);
+        output.append("normal", true);
+        output.append("\n__INSTAFY_DONE_OTHER__:1", false);
+        output.append("second", true);
+        output.append("\n__INSTAFY_DONE_TEST__:12", false);
+        drop(marker);
+        output.append("third", true);
+        assert_eq!(
+            output.text,
+            "history\n__first\n_normal\n__INSTAFY_DONE_OTHER__:1secondthird"
+        );
+    }
+
+    #[test]
+    fn terminal_output_trims_on_character_boundaries_during_a_split_status() {
+        let marker = Arc::new("__INSTAFY_DONE_TEST__".to_string());
+        let mut output = TerminalOutput::default();
+        output.begin_input(Some(&marker));
+        output.append(&"é".repeat(TERMINAL_SESSION_OUTPUT_MAX_CHARS), false);
+        output.append(&format!("\n{marker}:12"), false);
+        output.append("ошибка", true);
+        output.append("7\n", false);
+        assert_eq!(
+            output.text.chars().count(),
+            TERMINAL_SESSION_OUTPUT_MAX_CHARS
+        );
+        let (visible, code, done) = output.command_result();
+        assert!(done);
+        assert_eq!(code, Some(127));
+        assert!(visible.ends_with("ошибка\n"));
+    }
+
+    #[test]
+    fn terminal_command_keeps_its_output_when_full_history_rolls() {
+        let marker = Arc::new("__INSTAFY_DONE_TEST__".to_string());
+        let mut output = TerminalOutput::default();
+        output.append(&"é".repeat(TERMINAL_SESSION_OUTPUT_MAX_CHARS), false);
+        output.begin_input(Some(&marker));
+        output.append("next\n__", false);
+        output.append("🙂", true);
+        output.append("INSTAFY_DONE_TEST__:12", false);
+        output.append("error", true);
+        output.append("7\n", false);
+        let (visible, code, done) = output.command_result();
+        assert!(done);
+        assert_eq!(code, Some(127));
+        assert_eq!(visible, "next🙂error\n");
+        assert_eq!(
+            output.text.chars().count(),
+            TERMINAL_SESSION_OUTPUT_MAX_CHARS
+        );
+    }
+
+    #[test]
+    fn terminal_writes_only_include_new_output_across_trims() {
+        let mut output = TerminalOutput::default();
+        output.append(&"x".repeat(TERMINAL_SESSION_OUTPUT_MAX_CHARS - 1), false);
+        output.begin_input(None);
+        output.append("é🙂", false);
+        assert_eq!(output.current_output(), "é🙂");
+        output.begin_input(None);
+        assert!(output.current_output().is_empty());
+        output.append("next", true);
+        assert_eq!(output.current_output(), "next");
+
+        output.begin_input(None);
+        output.append(&"漢".repeat(TERMINAL_SESSION_OUTPUT_MAX_CHARS), false);
+        output.append("end", false);
+        assert_eq!(output.current_output(), output.text);
+        assert_eq!(
+            output.text.chars().count(),
+            TERMINAL_SESSION_OUTPUT_MAX_CHARS
+        );
+        assert!(output.current_output().ends_with("漢end"));
+    }
+
+    #[test]
+    fn terminal_trace_cannot_complete_a_command_across_multiple_fragments() {
+        let marker = Arc::new("__INSTAFY_DONE_TEST__".to_string());
+        let mut output = TerminalOutput::default();
+        output.begin_input(Some(&marker));
+        output.append("\n__IN", false);
+        output.append("error", true);
+        output.append("STAF", false);
+        output.append("Y_DONE_TEST__:0\n", false);
+        assert_eq!(output.command_result(), ("error\n".into(), Some(0), true));
+
+        output.begin_input(Some(&marker));
+        for (out, err) in format!("\n{marker}:127\n")
+            .chars()
+            .zip(format!("+{marker}:%s\n!").chars())
+        {
+            output.append(&err.to_string(), true);
+            assert!(!output.command_result().2);
+            output.append(&out.to_string(), false);
+            assert!(!output.visible_output(0).contains(marker.as_str()));
+        }
+        let (visible, code, done) = output.command_result();
+        assert!(done);
+        assert_eq!(code, Some(127));
+        assert_eq!(visible, "+:%s\n!\n");
+    }
+
+    #[test]
+    fn terminal_accepts_redirected_completion_only_on_a_real_status_line() {
+        let marker = Arc::new("__INSTAFY_DONE_TEST__".to_string());
+        let line = format!("\n{marker}:127\n");
+        let mut output = TerminalOutput::default();
+        for split in 1..line.len() {
+            output.begin_input(Some(&marker));
+            output.append(&format!("+ printf '\\n{marker}:%s\\n' 0\n"), true);
+            for invalid in [":%s", "0", ":+0", ":256"] {
+                output.append(&format!("\n{marker}{invalid}\n"), true);
+            }
+            output.append(&line[..split], true);
+            output.append("other pipe", false);
+            assert!(!output.command_result().2);
+            output.append(&line[split..], true);
+            let (visible, code, done) = output.command_result();
+            assert!(done);
+            assert_eq!(code, Some(127));
+            assert!(visible.contains("other pipe"));
+            assert!(!visible.contains(marker.as_str()));
+        }
+    }
+
+    #[test]
+    fn terminal_completion_survives_history_eviction_and_resets() {
+        let marker = Arc::new("__INSTAFY_DONE_TEST__".to_string());
+        let mut output = TerminalOutput::default();
+        output.begin_input(Some(&marker));
+        output.append("\n__INSTAFY_DONE_", false);
+        output.append(&"é".repeat(TERMINAL_SESSION_OUTPUT_MAX_CHARS), true);
+        output.append("TEST__:1", false);
+        assert!(!output.command_result().2);
+        output.append("2\n", false);
+        output.append(&"🙂".repeat(TERMINAL_SESSION_OUTPUT_MAX_CHARS), false);
+        let (visible, code, done) = output.command_result();
+        assert!(done);
+        assert_eq!(code, Some(12));
+        assert_eq!(visible.chars().count(), TERMINAL_SESSION_OUTPUT_MAX_CHARS);
+        output.begin_input(Some(&marker));
+        assert_eq!(output.command_result(), (String::new(), None, false));
+    }
+
+    #[test]
+    fn terminal_bulk_reads_keep_a_partial_prefix_at_the_utf8_boundary() {
+        let marker = Arc::new("__INSTAFY_DONE_TEST__".to_string());
+        let ordinary = "漢__init__🙂".repeat(200);
+        let mut output = TerminalOutput::default();
+        for split in 0..=TerminalOutput::MARKER_PREFIX.len() {
+            output.begin_input(Some(&marker));
+            output.append(&format!("{ordinary}\n{}", &marker[..split]), false);
+            output.append("stderr", true);
+            output.append(&format!("{}:0\n", &marker[split..]), false);
+            assert_eq!(
+                output.command_result(),
+                (format!("{ordinary}stderr\n"), Some(0), true)
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_keeps_ordinary_interleaved_prefixes_and_bounds_a_corrupt_status() {
+        let marker = Arc::new("__INSTAFY_DONE_TEST__".to_string());
+        let mut output = TerminalOutput::default();
+        output.begin_input(Some(&marker));
+        output.append("\n__IN", false);
+        output.append("one", true);
+        output.append("STAF", false);
+        output.append("two", true);
+        output.append("F", false);
+        assert_eq!(output.current_output(), "\n__INoneSTAFtwoF");
+        output.append(&format!("\n{marker}:0"), false);
+        output.append(&" ".repeat(1000), false);
+        assert!(!output.command_result().2);
+        output.append("\n", false);
+        assert_eq!(
+            output.command_result(),
+            ("\n__INoneSTAFtwoF\n".into(), None, true)
+        );
     }
 
     #[test]
@@ -27380,6 +27808,7 @@ pub(crate) mod tests {
                     &test_registration_with_proxy(),
                     &job,
                     project_id,
+                    None,
                     None,
                 )
                 .await;

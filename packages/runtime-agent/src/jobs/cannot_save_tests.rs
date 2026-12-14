@@ -23,6 +23,7 @@ const KEY_ID: &str = "cannot-save-test";
 /// What the controller and the model were asked.
 #[derive(Default)]
 struct Asked {
+    key_requests: StdMutex<Vec<std::net::SocketAddr>>,
     leases: StdMutex<Vec<String>>,
     others: StdMutex<Vec<String>>,
 }
@@ -52,10 +53,18 @@ impl RefusingController {
         let app = Router::new()
             .route(
                 "/.well-known/jwks.json",
-                get(move || {
-                    let jwks = jwks.clone();
-                    async move { Json(jwks) }
-                }),
+                get(
+                    move |State(asked): State<Arc<Asked>>,
+                          axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<
+                        std::net::SocketAddr,
+                    >| {
+                        let jwks = jwks.clone();
+                        async move {
+                            asked.key_requests.lock().unwrap().push(peer);
+                            Json(jwks)
+                        }
+                    },
+                ),
             )
             .route(
                 "/lease/acquire",
@@ -85,9 +94,12 @@ impl RefusingController {
             .expect("bind the disposable controller");
         let address = listener.local_addr().expect("controller address");
         let server = tokio::spawn(async move {
-            axum::serve(listener, app)
-                .await
-                .expect("serve the controller");
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .expect("serve the controller");
         });
         Self {
             encoding_key: EncodingKey::from_ed_der(pkcs8.as_ref()),
@@ -100,6 +112,15 @@ impl RefusingController {
     /// A workspace token for `run` of `project` on `runtime`, with the scopes
     /// a job that may write is leased with.
     fn workspace_token(&self, project: Uuid, runtime: Uuid, run: Uuid) -> String {
+        self.job_token(
+            project,
+            runtime,
+            run,
+            &[WORKSPACE_LEASE_WRITE_SCOPE, ORIGIN_TOKEN_MINT_SCOPE],
+        )
+    }
+
+    fn job_token(&self, project: Uuid, runtime: Uuid, run: Uuid, scopes: &[&str]) -> String {
         let issued_at = Utc::now().timestamp();
         let claims = AccessTokenClaims {
             aud: runtime.to_string(),
@@ -108,10 +129,7 @@ impl RefusingController {
             origin_id: None,
             runtime_id: Some(runtime.to_string()),
             protocol: None,
-            scopes: vec![
-                WORKSPACE_LEASE_WRITE_SCOPE.to_string(),
-                ORIGIN_TOKEN_MINT_SCOPE.to_string(),
-            ],
+            scopes: scopes.iter().map(|s| s.to_string()).collect(),
             lease_id: None,
             runtime_generation: None,
             run_id: Some(run.to_string()),
@@ -133,6 +151,44 @@ impl Drop for RefusingController {
     fn drop(&mut self) {
         self.server.abort();
     }
+}
+
+#[tokio::test]
+async fn the_two_verifiers_reuse_one_connection_and_cache_keys_independently() {
+    let server = RefusingController::start().await;
+    let verifier = crate::agent_tokens::AgentTokenVerifier::new(
+        server.url.join("/.well-known/jwks.json").unwrap(),
+    );
+    let jobs = verifier.job_verifier();
+    let project = Uuid::new_v4();
+    let runtime = Uuid::new_v4();
+    let agent = server.job_token(project, runtime, Uuid::new_v4(), &["agent.lease"]);
+    let job = server.job_token(project, runtime, Uuid::new_v4(), &["prompt.execute"]);
+    let audience = runtime.to_string();
+    for _ in 0..2 {
+        verifier
+            .verify(&agent, &project, Some(&runtime), &["agent.lease"])
+            .await
+            .unwrap();
+        jobs.verify(&job, Some(&audience)).await.unwrap();
+    }
+    assert!(jobs.verify(&job, Some("other-runtime")).await.is_err());
+    assert!(
+        verifier
+            .verify(&job, &project, Some(&runtime), &["agent.lease"])
+            .await
+            .is_err()
+    );
+    let peers = server.asked.key_requests.lock().unwrap();
+    assert_eq!(
+        peers.len(),
+        2,
+        "one key request from each independent verifier"
+    );
+    assert_eq!(
+        peers[0], peers[1],
+        "the second request reuses the first connection"
+    );
 }
 
 /// A hand-back builds what the person asked, so it must write the space's
@@ -249,4 +305,59 @@ async fn hand_back_whose_lease_is_refused() {
         Vec::<String>::new(),
         "nothing reached the model"
     );
+}
+
+#[tokio::test]
+async fn read_only_terminal_skips_only_a_verified_nonwriting_fallback() {
+    let controller = RefusingController::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = (*test_job_processor(tmp.path()).config).clone();
+    config.controller_jwks_url = controller.url.join("/.well-known/jwks.json").unwrap();
+    config.controller_base_url = controller.url.clone();
+    let processor = JobProcessor::new(Arc::new(config));
+    let registration = super::tests::test_registration_with_proxy();
+    let mut job = test_lease_job(Some("terminal_command"), json!({"writeIntent": false}));
+    let project = job.project_id.unwrap();
+    let runtime = registration.runtime_id;
+    let run = Uuid::new_v4();
+    job.run_id = Some(run);
+    let issue = |scopes: &[&str]| controller.job_token(project, runtime, run, scopes);
+    let read = issue(&["prompt.execute", "git.token.mint.job"]);
+    job.controller_token = Some(read.clone());
+    let verify =
+        async |job: &LeaseJob| processor.verified_workspace_token(&registration, job).await;
+    assert!(verify(&job).await.unwrap().is_none());
+
+    // Check the binding and separation promise even on that path.
+    job.run_id = Some(Uuid::new_v4());
+    assert!(verify(&job).await.is_err());
+    job.run_id = Some(run);
+    job.controller_token = Some(issue(&["prompt.execute", WORKSPACE_TOKEN_SEPARATED_SCOPE]));
+    assert!(verify(&job).await.is_err());
+    let separate = controller.workspace_token(project, runtime, run);
+    job.workspace_token = Some(separate.clone());
+    assert!(verify(&job).await.unwrap() == Some(separate));
+    job.workspace_token = None;
+
+    for scope in [
+        "fs.write",
+        WORKSPACE_LEASE_WRITE_SCOPE,
+        ORIGIN_TOKEN_MINT_SCOPE,
+    ] {
+        let token = issue(&["prompt.execute", scope]);
+        job.controller_token = Some(token.clone());
+        assert!(verify(&job).await.unwrap() == Some(token));
+    }
+    job.controller_token = Some(read.clone());
+    for payload in [
+        json!({}),
+        json!({"writeIntent":true}),
+        json!({"writeIntent":"false"}),
+    ] {
+        job.payload = payload;
+        assert!(verify(&job).await.unwrap() == Some(read.clone()));
+    }
+    job.intent = Some("feature".to_owned());
+    job.payload = json!({"writeIntent":false});
+    assert!(verify(&job).await.unwrap() == Some(read));
 }

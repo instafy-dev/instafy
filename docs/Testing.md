@@ -696,6 +696,10 @@ pull requests and manual runs retain always-run, fail-closed aggregation.
 | Rust test git service | Complete git-service suite | `public-rust-test-git` |
 | Rust test tunnel broker | Complete tunnel-broker workspace suite, `--locked` | `public-rust-test-broker` |
 
+The runtime-agent job requires a successful `scripts/fetch-rusty-v8.sh` before
+building the code-mode host. A failed transfer or checksum check stops the
+step even if a cached host is present.
+
 After `--no-run` compiles all targets, the library and client tests share their
 runner with the isolated retry tests. The retry process runs the default model,
 then `INSTAFY_TEST_CODEX_MODEL=own-ai-default` (`OWN_AI_DEFAULT_MODEL_ID`) and
@@ -763,8 +767,10 @@ turn does not send it again.
 All eleven original Cargo commands keep their repository-root working
 directory. The check children now check all targets, runtime-agent's through
 the clippy dead-code gate above, and the test children keep their arguments.
-Test children also retain the full frozen Node20/pnpm
-installation, including the pinned Playwright fixture required by agent tests.
+The contracts, proxy, origin and Git test jobs use Node 20 for the workflow
+checks without installing workspace packages. The origin browser fixture
+also runs JavaScript directly with Node. Only the runtime agent Rust tests
+need the frozen pnpm install for their pinned Playwright fixture.
 The later tunnel broker test child runs one `cargo test --locked` over the
 broker workspace and, like the check children, needs no pnpm install or hosted
 disk cleanup.
@@ -848,7 +854,10 @@ introduced by this lane.
 The same compiler-cache policy applies to the Shared Browser children and
 Controller database tests: self-hosted runs and refs other than `main` restore
 only, and only hosted `main` runs save; the Shared Browser profile child never
-saves (see below). Their pnpm caches are unchanged. Shared Browser no longer
+saves (see below). Both workflows include the installed `rustc -vV`
+fingerprint in their Cargo cache keys. A stable Rust update therefore allows
+a new entry even when the lockfiles are unchanged. The first run with a new
+key must still build cold. Their pnpm caches are unchanged. Shared Browser no longer
 restores the standalone migration-image cache (see below). Cache restoration
 is an optimization, not evidence that a cold workload has passed.
 
@@ -1106,6 +1115,16 @@ that the entries for the tar copies npm and pnpm vendor last only while
 `docker/runtime/Dockerfile` still installs the tar version they cover.
 `node --test scripts/check-runtime-multiarch-workflow.test.mjs` runs the
 publishers' scan steps against a stub `trivy`, with and without the file.
+
+## Building both Git service images
+
+`pnpm run build:images` and the aggregate push command request both Git
+binaries from one locked Cargo invocation. The second Dockerfile can reuse
+the resulting layer on the same builder, platform and source revision.
+Each final image still takes only its own executable. Individual commands
+such as `pnpm run build:image:git-edge` keep their single-binary builds.
+There is no shared registry cache. The release and nightly jobs have separate
+builders and continue to build and check each image independently.
 
 ## Runtime image layer cache
 
@@ -1544,8 +1563,8 @@ migrated loopback database; the signed-in Studio journey needs real local
 GoTrue. No fixture command, scenario, receipt, cleanup or safety check is
 replaced by the aggregate. Only the same fixed credential-free receipt paths
 are uploaded, separately per child. Both children use one compiler cache key,
-which includes the operating system, architecture and every workspace Cargo
-lockfile, with no old-lock or cross-architecture fallback. Only the Studio child
+which includes the operating system, architecture, every workspace Cargo
+lockfile and the compiler fingerprint, with no fallback keys. Only the Studio child
 saves it, from hosted `main`; the profile child restores that entry and never
 saves.
 

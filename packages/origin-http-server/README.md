@@ -8,6 +8,7 @@ Rust implementation of the workspace origin service that now ships inside the ru
 - EdDSA token validation through the controller JWKS (Ed25519 public keys).
 - Safe path handling + staging writes via temporary files before atomic promotion.
 - Optional commit receipt + presence heartbeat back to the controller when `ORIGIN_INTERNAL_TOKEN` is provided.
+  Presence sends an immediate online heartbeat. After a successful startup beat with unchanged metadata, the next beat follows the configured interval. An initial failure or an in-flight metadata change still triggers an immediate follow-up.
 - Optional **git-canonical** mode: clone/fetch a remote repo into the workspace, apply changes via `POST /apply`, then persist to the canonical remote via an explicit `POST /git/sync` step (commit, then publish by merge).
 
 ## Running Locally

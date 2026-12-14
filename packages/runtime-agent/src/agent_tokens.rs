@@ -17,11 +17,24 @@ pub struct AgentTokenVerifier {
 
 impl AgentTokenVerifier {
     pub fn new(jwks_url: Url) -> Self {
+        Self::with_client(jwks_url, Client::new())
+    }
+
+    pub(crate) fn with_client(jwks_url: Url, client: Client) -> Self {
         Self {
-            client: Client::new(),
+            client,
             jwks_url,
             jwks: RwLock::new(None),
         }
+    }
+
+    /// Reuse the connection pool to this runtime's public key endpoint.
+    /// Each verifier still fetches, caches and refreshes its own key set.
+    pub(crate) fn job_verifier(&self) -> crate::controller_tokens::ControllerTokenVerifier {
+        crate::controller_tokens::ControllerTokenVerifier::with_client(
+            self.jwks_url.clone(),
+            self.client.clone(),
+        )
     }
 
     pub async fn verify(

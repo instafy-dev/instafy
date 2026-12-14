@@ -257,10 +257,17 @@ async fn a_deleted_space_lease_poll_is_gone() -> anyhow::Result<()> {
 
         let mut connection = pool.get().await?;
         let transaction = connection.transaction().await?;
-        let leasing =
-            ensure_runtime_can_lease(&state, &transaction, &project_id, &runtime_id, None, None)
-                .await
-                .map(|_| ());
+        let leasing = ensure_runtime_can_lease(
+            &state,
+            &transaction,
+            &project_id,
+            &runtime_id,
+            None,
+            None,
+            ReportingLock::Check,
+        )
+        .await
+        .map(|_| ());
         transaction.rollback().await?;
         assert_refusal_is_space_deleted(leasing, StatusCode::GONE, "leasing transaction");
         Ok(())
@@ -307,7 +314,11 @@ async fn a_deleted_space_heartbeat_conflicts() -> anyhow::Result<()> {
         )
         .await;
         transaction.rollback().await?;
-        assert_refusal_is_space_deleted(checked, StatusCode::CONFLICT, "heartbeat check");
+        assert_refusal_is_space_deleted(
+            checked.map(|_| ()),
+            StatusCode::CONFLICT,
+            "heartbeat check",
+        );
         Ok(())
     })
     .await
@@ -502,4 +513,88 @@ async fn a_deleted_space_still_takes_a_planning_receipt() -> anyhow::Result<()> 
         Ok(())
     })
     .await
+}
+
+/// A due lease or heartbeat must recheck the runtime under its writer
+/// lock. Hold a shared lock across the initial read, change the runtime
+/// while the writer waits and verify that it uses the new state.
+#[tokio::test]
+async fn due_reports_recheck_the_runtime_before_writing() -> anyhow::Result<()> {
+    use std::time::Duration;
+    let pool = require_origin_test_pool("due-runtime-reports").await?;
+    for path in ["/agent/lease", "/agent/heartbeat"] {
+        for rotate in [false, true] {
+            let project = Uuid::new_v4();
+            let fixture = SharedDbFixture {
+                projects: vec![project],
+                ..SharedDbFixture::default()
+            };
+            with_shared_db_fixture(fixture, async {
+                let runtime = seed_space_with_runtime(&pool, &project).await?;
+                let job = add_job(&pool, &project, &runtime, "leased", None).await?;
+                let expires = job_lease_expires_at(&pool, &job).await?;
+                let state = test_state(&pool, "due-runtime-reports");
+                let bearer = agent_bearer(&state, &project, &runtime, None)?;
+                let body = if path == "/agent/lease" {
+                    json!({"max": 1, "lease_seconds": 120})
+                } else {
+                    json!({"job_id": job, "extend_seconds": 600})
+                };
+                let mut holder = pool.get().await?;
+                holder.execute("update runtimes set last_seen_at = null where id = $1", &[&runtime]).await?;
+                let observer = pool.get().await?;
+                let reader = holder.transaction().await?;
+                let pid: i32 = reader.query_one(
+                    "select pg_backend_pid() from runtimes where id = $1 for share", &[&runtime],
+                ).await?.get(0);
+                let mut reporting = tokio::spawn(async move {
+                    post(&state, path, &bearer, body).await
+                });
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    loop {
+                        let blocked: bool = observer.query_one(
+                            "select exists(select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))",
+                            &[&pid],
+                        ).await?.get(0);
+                        if blocked {
+                            break;
+                        }
+                        anyhow::ensure!(!reporting.is_finished(), "{path} skipped the writer lock");
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Ok::<_, anyhow::Error>(())
+                }).await??;
+                let expected_seen: Option<DateTime<Utc>> = if rotate {
+                    let replacement = Uuid::new_v4();
+                    reader.execute(
+                        "insert into runtime_leases (id, project_id, runtime_id, status, launched_at)
+                         values ($1, $2, $3, 'active', now())", &[&replacement, &project, &runtime],
+                    ).await?;
+                    reader.execute("update runtimes set active_lease_id = $2 where id = $1", &[&runtime, &replacement]).await?;
+                    None
+                } else {
+                    // Another reporter refreshed it while this one waited.
+                    reader.query_one(
+                        "update runtimes set last_seen_at = now() where id = $1 returning last_seen_at", &[&runtime],
+                    ).await?.get(0)
+                };
+                reader.commit().await?;
+                let (status, body) = tokio::time::timeout(Duration::from_secs(10), &mut reporting).await???;
+                let seen: Option<DateTime<Utc>> = observer.query_one(
+                    "select last_seen_at from runtimes where id = $1", &[&runtime],
+                ).await?.get(0);
+                assert_eq!(seen, expected_seen, "{path} changed the newer runtime");
+                let renewed = job_lease_expires_at(&pool, &job).await?;
+                if rotate {
+                    assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {body}");
+                    assert_eq!(renewed, expires);
+                } else {
+                    assert_eq!(status, StatusCode::OK, "{path}: {body}");
+                    assert_eq!(renewed > expires, path == "/agent/heartbeat");
+                }
+                Ok(())
+            }).await?;
+        }
+    }
+    Ok(())
 }

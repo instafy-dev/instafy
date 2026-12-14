@@ -86,14 +86,14 @@ Setting `PREVIEW_DOMAIN` to the same value as `TUNNEL_DOMAIN` puts public tunnel
 - DNSSEC: the tunnel zone is unsigned by default. Keep DNSSEC disabled in PowerDNS (`gpgsql-dnssec=no`) unless you also provision signing keys + DS records; enabling DNSSEC without signing can cause `SERVFAIL` for resolvers that request DNSSEC.
 
 ### Dedicated DNS nodes (recommended at scale)
-If you run DNS separately from ingress, populate `dns_nodes` with the authoritative nameserver labels + IPs (e.g. `ns1`, `ns2`). The broker-generated `pdns_records` view will emit NS + glue records for these nodes at the zone apex.
+If you run DNS separately from ingress, populate `dns_nodes` with the authoritative nameserver labels and IPs (e.g. `ns1`, `ns2`). On every refresh the sidecar updates the node heartbeat and checks the apex NS and SOA records and each configured nameserver address in `records`. Matching record sets retain their IDs and `change_date`. Missing, duplicate or altered sets are replaced within the zone transaction. Use `dns_nodes.updated_at` for the node heartbeat.
 
 The simplest way to keep this up to date is to run `dns_sidecar` on each DNS node with:
 - `DNS_NODE_HOSTNAME=ns<N>` (e.g. `ns1`)
 - `DNS_NODE_IPV4`/`DNS_NODE_IPV6` set to the public IPs
 - `DATABASE_URL` set to the shared Postgres
 
-If `dns_nodes` is empty, the view falls back to a single `ns1.<zone>` pointing at the most recently updated ingress node (dev convenience).
+If `dns_nodes` has no addresses, the broker falls back to a single `ns1.<zone>` pointing at the most recently updated ingress node with an address (dev convenience).
 
 ## Local smoke
 Run `pnpm test:pdns` from `packages/tunnel-broker` to bring up Postgres + broker + PDNS, issue a tunnel, and resolve it via `dig @127.0.0.1 -p1053 <hostname> A`.

@@ -1,3 +1,4 @@
+import { withoutCargoCacheCompilerKey } from "./lib/cargoCacheCompilerKeyTestBaseline.mjs";
 import { withoutManualCiRouting } from "./lib/manualCiRoutingTestBaseline.mjs";
 import { assertMainOnlySave, assertNoPullRequestCacheSave, withoutMainOnlyCaches } from "./lib/mainOnlyCacheTestBaseline.mjs";
 import { CONTROLLER_DB_GATE, CONTROLLER_DB_PATHS, MERGE_GROUP_TRIGGER, withoutMergeQueue } from "./lib/mergeQueueTestBaseline.mjs";
@@ -119,7 +120,9 @@ test('all original workload commands retain exact bytes, full test coverage and 
       'Run auth email smoke (signup -> email -> activate)': '8a9431ec0d2a8f1e46471aac749a077c9bf08345fa3b25f421d53c11939d0a52', 'Stop local Supabase': down },
   ];
   for (const [index, inventory] of inventories.entries()) for (const [name, expected] of Object.entries(inventory)) {
-    const text = step(jobs[index], name), tail = text.slice(text.indexOf('\n        run:'));
+    const job = jobs[index];
+    const text = step(job, name, withoutCargoCacheCompilerKey(job.file, source(job)));
+    const tail = text.slice(text.indexOf('\n        run:'));
     const run = tail.split('\n').filter((line, n) => n === 0 || line.startsWith('        run:') || line.startsWith('          ')).join('\n').trim();
     assert.equal(createHash('sha256').update(run).digest('hex'), expected, `${jobs[index].key}/${name}`);
   }
@@ -376,10 +379,12 @@ test('native preflight checks actual template tools and the real ARM Docker engi
   assert.doesNotMatch(source(jobs[0]), /command -v (?:clang|lld|cmake|protoc)|apt-get/u);
 });
 
-test('controller resource/cache settings are bounded and never shared across OS, architecture or lockfiles', () => {
+test('controller Cargo cache keys include OS, architecture, lockfile and installed compiler', () => {
   const cache = step(jobs[0], 'Cache controller Cargo dependencies and build');
   assert.match(cache, /actions\/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9/u);
-  assert.match(cache, /controller-db-\$\{\{ runner.os \}\}-\$\{\{ runner.arch \}\}-\$\{\{ hashFiles\('packages\/runtime-controller\/Cargo.lock'\) \}\}/u);
+  assert.deepEqual(cache.match(/^          key: .*$/gmu), [
+    "          key: controller-db-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/runtime-controller/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}",
+  ]);
   assert.doesNotMatch(cache.replace("        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'\n", ''),
     /restore-keys:|enableCrossOsArchive|\.env|credentials/u);
   assert.ok(cache.includes('          path: |\n            ~/.cargo/registry/index\n            ~/.cargo/registry/cache\n'
@@ -402,8 +407,8 @@ test('controller compiler cache saves only from hosted main, restores only elsew
   assert.equal((text.match(/uses: actions\/cache(?:\/\w+)?@/gu) ?? []).length, 2);
   assert.doesNotMatch(text, /actions\/cache\/save@|continue-on-error|save-always|lookup-only/u);
   assert.equal(assertNoPullRequestCacheSave(text, jobs[0].file), 1);
-  // Reverse the exact main-only cache change first, then the restore-only split.
-  const reviewed = withoutMainOnlyCaches(jobs[0].file, text);
+  // Reverse the compiler key, main-only saves and restore-only split in order.
+  const reviewed = withoutMainOnlyCaches(jobs[0].file, withoutCargoCacheCompilerKey(jobs[0].file, text));
   const previousRestore = step(jobs[0], 'Restore compiler cache without saving', reviewed);
   const previousHosted = step(jobs[0], 'Cache controller Cargo dependencies and build', reviewed);
   const normalized = reviewed.replace(previousRestore + '\n', '').replace(previousHosted,

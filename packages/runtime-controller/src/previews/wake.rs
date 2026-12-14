@@ -36,7 +36,7 @@ use crate::agent::{
     ensure_runtime_can_heartbeat, extract_agent_token, verify_agent_token_with_scopes,
 };
 use crate::auth::authenticate_request;
-use crate::config::PgPool;
+use crate::config::{PgConnectionManager, PgPool};
 use crate::runtime::{ensure_runtime_for_dispatch_reconnect, RuntimeRecord};
 use crate::state::publish_controller_event_with_conversation;
 use crate::tunnels::{
@@ -45,6 +45,7 @@ use crate::tunnels::{
     request_runtime_tunnel_with_overrides, RuntimeTunnelGenerationState,
     ACTIVE_JOB_TUNNEL_METADATA_KEY, PREVIEW_TUNNEL_METADATA_KEY,
 };
+use crate::typed_sql::typed;
 use crate::{bad_request, forbidden, internal_error, not_found, unauthorized, ApiError, AppState};
 
 /// A wake the runtime has not claimed within this long failed: the runtime
@@ -645,12 +646,20 @@ pub(super) struct PreviewRestartClaimResponse {
     restarts: Vec<PreviewRestartItem>,
 }
 
-/// The agent token's project, runtime and lease, after checking that runtime
-/// is still the live generation the token was minted for.
-async fn authorize_restart_agent(
-    state: &AppState,
+/// Keep the connection for the caller's first query, but commit the
+/// runtime check before touching the wake rows, as before.
+struct RestartAgent<'a> {
+    project_id: Uuid,
+    runtime_id: Uuid,
+    lease_id: Option<Uuid>,
+    connection: bb8::PooledConnection<'a, PgConnectionManager>,
+}
+
+/// Check that the token still belongs to the live runtime generation.
+async fn authorize_restart_agent<'a>(
+    state: &'a AppState,
     headers: &HeaderMap,
-) -> ApiResult<(Uuid, Uuid, Option<Uuid>)> {
+) -> ApiResult<RestartAgent<'a>> {
     let token = extract_agent_token(headers)?;
     let claims =
         verify_agent_token_with_scopes(&state.config, token, &[AGENT_PREVIEW_RESTART_SCOPE])?;
@@ -679,7 +688,12 @@ async fn authorize_restart_agent(
         .commit()
         .await
         .map_err(|error| db_error("finish runtime check", error))?;
-    Ok((claims.project_id, runtime_id, claims.lease_id))
+    Ok(RestartAgent {
+        project_id: claims.project_id,
+        runtime_id,
+        lease_id: claims.lease_id,
+        connection,
+    })
 }
 
 /// The grant metadata a wake reconnects with: what the preview had (its
@@ -783,14 +797,14 @@ pub(super) async fn post_agent_preview_restarts_claim(
     if super::sessions::PreviewOrigin::from_settings(&state.config.previews).is_none() {
         return Err(not_found("preview restarts are not offered on this server"));
     }
-    let (project_id, runtime_id, lease_id) = authorize_restart_agent(&state, &headers).await?;
-    let connection = state
-        .pool
-        .get()
-        .await
-        .map_err(|error| db_error("acquire connection", error))?;
+    let RestartAgent {
+        project_id,
+        runtime_id,
+        lease_id,
+        connection,
+    } = authorize_restart_agent(&state, &headers).await?;
     let rows = connection
-        .query(
+        .query_typed(
             "update runtime_preview_wakes w
              set state = 'claimed', claimed_at = now(), claim_count = w.claim_count + 1
              where w.id in (
@@ -807,7 +821,7 @@ pub(super) async fn post_agent_preview_restarts_claim(
                for update skip locked
              )
              returning w.id, w.tunnel_id",
-            &[
+            typed![
                 &project_id,
                 &runtime_id,
                 &(WAKE_PENDING_TIMEOUT_SECONDS as f64),
@@ -878,17 +892,17 @@ pub(super) async fn post_agent_preview_restart_result(
 ) -> ApiResult<Json<WakeView>> {
     let wake_id = Uuid::parse_str(params.wake_id.trim())
         .map_err(|_| bad_request("wakeId must be a valid UUID"))?;
-    let (project_id, runtime_id, _) = authorize_restart_agent(&state, &headers).await?;
-    let connection = state
-        .pool
-        .get()
-        .await
-        .map_err(|error| db_error("acquire connection", error))?;
+    let RestartAgent {
+        project_id,
+        runtime_id,
+        connection,
+        ..
+    } = authorize_restart_agent(&state, &headers).await?;
     let row = connection
-        .query_opt(
+        .query_typed_opt(
             "select state, tunnel_id from runtime_preview_wakes
              where id = $1 and project_id = $2 and runtime_id = $3",
-            &[&wake_id, &project_id, &runtime_id],
+            typed![&wake_id, &project_id, &runtime_id],
         )
         .await
         .map_err(|error| db_error("load preview wake", error))?

@@ -934,6 +934,32 @@ function composeConfig(root, composeFile, variables) {
     : { error: result.stderr || String(result.error) };
 }
 
+test(
+  "the provider checks proxy readiness early and still gates the runtime on a healthy proxy",
+  { skip: !composeAvailable && "Docker Compose v2 unavailable" },
+  () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-proxy-start-"));
+    try {
+      const empty = path.join(root, "empty.env");
+      fs.writeFileSync(empty, "");
+      const { config, error } = composeConfig(root, path.join(REPO_ROOT, PROVIDER_COMPOSE_FILE), {
+        PROXY_CREDENTIAL_LEASE_ENV_FILE: empty,
+        RUNTIME_PROXY_IMAGE: "runtime-proxy:fixture",
+        RUNTIME_AGENT_IMAGE: "runtime-agent:fixture",
+      });
+      assert.ok(config, error);
+      const { proxy, runtime } = config.services;
+      assert.equal(runtime.depends_on.proxy.condition, "service_healthy");
+      assert.ok(proxy.healthcheck.test.includes("http://127.0.0.1:8789/readyz"));
+      assert.equal(proxy.healthcheck.start_interval, "250ms");
+      assert.equal(proxy.healthcheck.start_period, "2s");
+      assert.equal(proxy.healthcheck.interval, "2s");
+    } finally {
+      fs.rmSync(root, { force: true, recursive: true });
+    }
+  },
+);
+
 // Where Compose's reading of a file with more of a request's variables set
 // (`after`) takes something from them, compared with its reading with fewer
 // (`before`): every difference outside the runtime container's `environment:`

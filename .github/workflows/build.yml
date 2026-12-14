@@ -1721,21 +1721,10 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          run_install: false
-
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "20"
-          cache: "pnpm"
-
-      # Preserve the full locked install: runtime-agent tests use the workspace's
-      # pinned Playwright fixture. Every suite keeps the original prerequisite.
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
 
       - name: Verify Rust CI coverage and routing
         run: node --test scripts/check-rust-ci.test.mjs
@@ -1877,7 +1866,7 @@ jobs:
           cache: "pnpm"
 
       # Preserve the full locked install: runtime-agent tests use the workspace's
-      # pinned Playwright fixture. Every suite keeps the original prerequisite.
+      # pinned Playwright fixture.
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -1952,7 +1941,9 @@ jobs:
         # gpt-6-luna by default, the own-AI default (own-ai-default resolves it from
         # runtime-contracts) and gpt-5.5 for the classic tool path.
         run: |
-          eval "$(scripts/fetch-rusty-v8.sh "$(rustc -vV | sed -n 's/^host: //p')" "$RUNNER_TEMP/rusty-v8" | sed 's/^/export /')"
+          scripts/fetch-rusty-v8.sh "$(rustc -vV | sed -n 's/^host: //p')" "$RUNNER_TEMP/rusty-v8" >/dev/null
+          export RUSTY_V8_ARCHIVE="$RUNNER_TEMP/rusty-v8/rusty_v8_archive"
+          export RUSTY_V8_SRC_BINDING_PATH="$RUNNER_TEMP/rusty-v8/src_binding.rs"
           cargo build --manifest-path packages/runtime-agent/Cargo.toml --features code-mode-host -p runtime-agent -p codex-code-mode-host
           test -x "$CARGO_TARGET_DIR/debug/codex-code-mode-host"
 
@@ -2060,21 +2051,10 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          run_install: false
-
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "20"
-          cache: "pnpm"
-
-      # Preserve the full locked install: runtime-agent tests use the workspace's
-      # pinned Playwright fixture. Every suite keeps the original prerequisite.
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
 
       - name: Verify Rust CI coverage and routing
         run: node --test scripts/check-rust-ci.test.mjs
@@ -2203,21 +2183,10 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          run_install: false
-
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "20"
-          cache: "pnpm"
-
-      # Preserve the full locked install: runtime-agent tests use the workspace's
-      # pinned Playwright fixture. Every suite keeps the original prerequisite.
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
 
       - name: Verify Rust CI coverage and routing
         run: node --test scripts/check-rust-ci.test.mjs
@@ -2346,21 +2315,10 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          run_install: false
-
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "20"
-          cache: "pnpm"
-
-      # Preserve the full locked install: runtime-agent tests use the workspace's
-      # pinned Playwright fixture. Every suite keeps the original prerequisite.
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
 
       - name: Verify Rust CI coverage and routing
         run: node --test scripts/check-rust-ci.test.mjs
