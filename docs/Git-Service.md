@@ -184,6 +184,12 @@ branches and tags, so pushes that overlap in time never show up in each other's 
 update carries `refName`, `oldRev` (absent for a created ref), `newRev` (absent for a deleted ref)
 and `deleted`. A refused push updates no ref and sends no event.
 
+On a default-branch update, the controller sends a `workspace.commit` notification
+for the project's hosted origin. Readers receive the source, project ID, origin
+ID and new revision. The repository name and other ref updates stay in the
+webhook. The normal project and hosted origin checks apply to the event stream.
+Clients still use their authorized workspace reader to fetch changed content.
+
 ## Load balancing + sharding (how it actually scales)
 ### Load balancing
 - Put **Git Edge** behind a normal L7 load balancer (`<git-host>` → many `git-edge`).
