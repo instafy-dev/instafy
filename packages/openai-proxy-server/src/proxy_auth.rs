@@ -8,6 +8,17 @@ use serde::{Deserialize, Serialize};
 /// Older proxies accept only "proxy". A separate audience makes them reject
 /// Persistent jobs before sending any unmetered helper or main requests.
 pub(crate) const PERSISTENT_AUDIENCE: &str = "proxy-persistent";
+const SUPPORT_SUBSCRIPTION_AUDIENCE: &str = "proxy-support-subscription";
+
+// Keep iat optional and opaque on legacy grants. Only subscription-only
+// jobs require a live issuance interval in addition to JWT verification.
+#[derive(Deserialize)]
+struct SignedGrant {
+    #[serde(flatten)]
+    claims: ProxyClaims,
+    #[serde(default)]
+    iat: serde_json::Value,
+}
 
 #[derive(Clone)]
 pub struct ProxyTokenValidator {
@@ -52,6 +63,40 @@ impl ProxyClaims {
     pub(crate) fn is_persistent(&self) -> bool {
         self._aud.as_deref() == Some(PERSISTENT_AUDIENCE)
     }
+
+    pub(crate) fn is_support_subscription(&self) -> bool {
+        self._aud.as_deref() == Some(SUPPORT_SUBSCRIPTION_AUDIENCE)
+    }
+
+    fn validate_support_subscription(&self, issued_at: Option<i64>) -> Result<()> {
+        let now = chrono::Utc::now().timestamp();
+        let ids = [
+            Some(self.project_id.as_str()),
+            self.runtime_id.as_deref(),
+            self.run_id.as_deref(),
+            self.job_id.as_deref(),
+            self.credential_id.as_deref(),
+        ];
+        if self._iss.as_deref() != Some("runtime-controller")
+            || !issued_at.is_some_and(|time| time > 0 && time <= now)
+            || !self.exp.is_some_and(|time| time > now)
+            || self.native_web_search
+            || self
+                .credential_id
+                .as_deref()
+                .is_some_and(crate::proxy::is_reserved_credential_id)
+            || !self
+                .lease_attempt
+                .is_some_and(|n| (1..=i32::MAX as i64).contains(&n))
+            || !ids.into_iter().all(|raw| {
+                raw.and_then(|id| uuid::Uuid::parse_str(id).ok())
+                    .is_some_and(|id| !id.is_nil())
+            })
+        {
+            return Err(anyhow!("invalid Support subscription job grant"));
+        }
+        Ok(())
+    }
 }
 
 impl ProxyTokenValidator {
@@ -75,7 +120,7 @@ impl ProxyTokenValidator {
 
     fn from_secret(secret: &str) -> Self {
         let mut validation = Validation::new(Algorithm::HS256);
-        validation.set_audience(&["proxy", PERSISTENT_AUDIENCE]);
+        validation.set_audience(&["proxy", PERSISTENT_AUDIENCE, SUPPORT_SUBSCRIPTION_AUDIENCE]);
 
         Self {
             decoding_key: DecodingKey::from_secret(secret.as_bytes()),
@@ -97,10 +142,14 @@ impl ProxyTokenValidator {
             .filter(|value| !value.is_empty())
             .ok_or_else(|| anyhow!("invalid Authorization header"))?;
 
-        let claims = decode::<ProxyClaims>(token, &self.decoding_key, &self.validation)
-            .map_err(|error| anyhow!("invalid proxy token: {error}"))?
-            .claims;
+        let SignedGrant { claims, iat } =
+            decode::<SignedGrant>(token, &self.decoding_key, &self.validation)
+                .map_err(|error| anyhow!("invalid proxy token: {error}"))?
+                .claims;
 
+        if claims.is_support_subscription() {
+            claims.validate_support_subscription(iat.as_i64())?;
+        }
         if claims.is_persistent() && claims._iss.as_deref() != Some("runtime-controller") {
             return Err(anyhow!("invalid Persistent proxy token issuer"));
         }
@@ -186,6 +235,34 @@ mod tests {
         );
         ordinary["aud"] = json!("other");
         assert!(validator.authenticate(&bearer(&ordinary)).is_err());
+    }
+
+    #[test]
+    fn support_subscription_requires_an_upgraded_proxy_and_a_signed_audience() {
+        let validator = ProxyTokenValidator::from_secret(SECRET);
+        let mut previous = ProxyTokenValidator::from_secret(SECRET);
+        previous
+            .validation
+            .set_audience(&["proxy", PERSISTENT_AUDIENCE]);
+        let mut token = controller_claims();
+        token["job_id"] = json!("44444444-4444-4444-8444-444444444444");
+        token["credential_id"] = json!("55555555-5555-4555-8555-555555555555");
+        token["lease_attempt"] = json!(1);
+        token["support_subscription_only"] = json!(true);
+        assert!(
+            !validator
+                .authenticate(&bearer(&token))
+                .unwrap()
+                .is_support_subscription()
+        );
+        token["aud"] = json!("proxy-support-subscription");
+        let headers = bearer(&token);
+        let claims = validator.authenticate(&headers).unwrap();
+        assert!(claims.is_support_subscription());
+        assert!(!claims.is_persistent());
+        assert!(previous.authenticate(&headers).is_err());
+        token.as_object_mut().unwrap().remove("iat");
+        assert!(validator.authenticate(&bearer(&token)).is_err());
     }
 
     #[test]

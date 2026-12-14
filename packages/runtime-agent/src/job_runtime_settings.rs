@@ -10,8 +10,14 @@ use std::pin::Pin;
 use runtime_contracts::multi_agent::AgentRuntimeSettings;
 use uuid::Uuid;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReasoningGrant {
+    Persistent(Uuid),
+    SupportSubscription(Uuid),
+}
+
 tokio::task_local! {
-    static JOB_SETTINGS: (AgentRuntimeSettings, Option<Uuid>);
+    static JOB_SETTINGS: (AgentRuntimeSettings, Option<ReasoningGrant>);
 }
 
 /// Keep the large executor future on the heap before entering Tokio's task-local
@@ -19,10 +25,10 @@ tokio::task_local! {
 /// inline, doubling that state and adding large moves to Codex startup's stack.
 pub(crate) fn scope<F: Future>(
     settings: AgentRuntimeSettings,
-    persistent_job: Option<Uuid>,
+    grant: Option<ReasoningGrant>,
     future: Pin<Box<F>>,
 ) -> impl Future<Output = F::Output> {
-    JOB_SETTINGS.scope((settings, persistent_job), future)
+    JOB_SETTINGS.scope((settings, grant), future)
 }
 
 pub(crate) fn current() -> Option<AgentRuntimeSettings> {
@@ -32,8 +38,18 @@ pub(crate) fn current() -> Option<AgentRuntimeSettings> {
 /// Only the initial secrets response for this lease can authorize a Persistent turn.
 pub(crate) fn persistent_for(job_id: Uuid) -> bool {
     JOB_SETTINGS
-        .try_with(|(_, authorized)| *authorized == Some(job_id))
+        .try_with(|(_, authorized)| *authorized == Some(ReasoningGrant::Persistent(job_id)))
         .unwrap_or(false)
+}
+
+pub(crate) fn support_subscription_job() -> Option<Uuid> {
+    JOB_SETTINGS
+        .try_with(|(_, grant)| match grant {
+            Some(ReasoningGrant::SupportSubscription(id)) => Some(*id),
+            _ => None,
+        })
+        .ok()
+        .flatten()
 }
 
 #[cfg(test)]
@@ -93,7 +109,7 @@ mod tests {
         let job_id = Uuid::new_v4();
         scope(
             settings(10),
-            Some(job_id),
+            Some(ReasoningGrant::Persistent(job_id)),
             Box::pin(async {
                 // An unrelated spawned job receives no authority from its parent's task.
                 assert_eq!(tokio::spawn(async { current() }).await.unwrap(), None);
