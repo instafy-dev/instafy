@@ -4,7 +4,7 @@ import { RUN_STOP_FIXTURE_STUBS } from "../../fixtures/run-stop-control/dataStub
 const FIXTURE = "/tests/fixtures/run-stop-control/index.html";
 const OCTO_JOB = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const SCRIBE_JOB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
-const REVIEW_PROMPT = "@engineering-reviewer Review this change. `instafy git diff 4e7a81d2f694 31dd283c4d5c`";
+const REVIEW_PROMPT = "@engineering-reviewer What would you improve? (Versions 4e7a81d2f694 → 31dd283c4d5c)";
 
 function agentTag(page: Page) {
   return page.getByTestId("chat-input").getByRole("button", { name: /^Options for @/ });
@@ -31,10 +31,10 @@ async function openFixture(page: Page, scenario = "thinking") {
     await page.goto(`${FIXTURE}?navigation=compact&review${feedback ? "&feedback" : scenario === "solo" ? "&solo" : ""}`);
     await expect(page.getByTestId("chat-input")).toBeVisible();
     if (scenario === "ordinary" || scenario === "solo") return errors;
-    const picker = page.getByLabel(feedback ? "Choose who follows up" : "Choose reviewer");
+    const picker = page.getByLabel(feedback ? "Choose who follows up" : "Choose agent");
     await expect(picker).toHaveValue(feedback ? "alpha" : "engineering-reviewer");
     if (scenario === "self-review") await picker.selectOption("alpha");
-    const action = page.getByRole("button", { name: feedback ? "Draft with feedback" : "Draft review" });
+    const action = page.getByRole("button", { name: feedback ? "Draft with feedback" : "Ask for feedback…" });
     if (feedback) {
       // Other agents' long handles shouldn't push the action below @alpha.
       await expect.poll(async () => {
@@ -119,17 +119,17 @@ test("wide review drafts keep their side controls", async ({ page }) => {
 test.describe("compact review composer", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
-  test("adds a second reviewer without replacing the draft or sending it", async ({ page }) => {
+  test("adds another agent without replacing the draft or sending it", async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 640 });
     const errors = await openFixture(page, "solo");
     const input = page.getByTestId("chat-input");
-    const action = page.getByRole("button", { name: "Draft review" });
+    const action = page.getByRole("button", { name: "Ask for feedback…" });
     await expect(action).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Draft for @alpha" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Ask @alpha…" })).toBeVisible();
     // The fixture returns an additional handle in place of opening account settings.
-    await page.getByRole("button", { name: "Add reviewer" }).tap();
+    await page.getByRole("button", { name: "Add agent" }).tap();
     await expect(input).toHaveText("");
-    await expect(page.getByLabel("Choose reviewer")).toHaveValue("reader1");
+    await expect(page.getByLabel("Choose agent")).toHaveValue("reader1");
     await action.tap();
     const draft = REVIEW_PROMPT.replace("@engineering-reviewer", "@reader1");
     await expect(input).toHaveText(draft);
@@ -141,7 +141,7 @@ test.describe("compact review composer", () => {
     await expect(readOnly).not.toBeChecked();
     await readOnly.check();
     const picker = dialog.getByLabel("Change recipient");
-    await picker.selectOption({ label: "Add reviewer…" });
+    await picker.selectOption({ label: "Add agent…" });
     await expect(dialog).toHaveCount(0);
     await expect(input).toHaveText(edited);
     await agentTag(page).tap();

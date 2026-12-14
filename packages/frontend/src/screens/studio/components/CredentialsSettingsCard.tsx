@@ -985,7 +985,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   const editingAgent = agents.find(agent => agent.id === agentProfileModal?.agentId);
   const proposedHandle = normalizeAgentHandle(agentHandleDraft);
   const handleError = agentProfileModal?.mode === "octo" || !agentHandleDraft.trim() ? undefined
-    : isReservedBuiltInAgentHandle(agentHandleDraft) ? "This handle is reserved. Choose another, like @reviewer."
+    : isReservedBuiltInAgentHandle(agentHandleDraft) ? "This handle is reserved. Choose another, like @nova."
     : !proposedHandle ? "Start with a letter or number. Use up to 20 letters, numbers, hyphens or underscores."
     : agents.some((agent) => agent.id !== editingAgent?.id && agent.handle.toLowerCase() === proposedHandle)
       ? `You already use @${proposedHandle}. Choose another handle.`
@@ -1222,7 +1222,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         return;
       }
       if (!credentialId && !handleNormalized) {
-        showStatus("Choose a handle for this agent, such as @reviewer.", "error", 4500);
+        showStatus("Choose a handle for this agent, such as @nova.", "error", 4500);
         return;
       }
       const handleForRequest = handleNormalized ?? undefined;
@@ -1818,7 +1818,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         handleRequired={agentProfileModalMode === "edit" ||
           (agentProfileModalMode === "create" && (!agentCredentialDraft || chosenAgentAiEngine !== null))}
         handlePlaceholder={
-          agentProfileModalMode === "create" && agentCredentialDraft && !chosenAgentAiEngine ? "@bot (optional)" : "@reviewer"
+          agentProfileModalMode === "create" && agentCredentialDraft && !chosenAgentAiEngine ? "@nova (optional)" : "@nova"
         }
         handleHelpText={
           agentProfileModalMode === "create"

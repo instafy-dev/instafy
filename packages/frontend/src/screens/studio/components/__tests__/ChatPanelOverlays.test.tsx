@@ -261,8 +261,8 @@ describe("ChatPanelOverlays", () => {
   it("names a deliberate self-review on the selected older message", async () => {
     const onReviewChange = vi.fn();
     await act(async () => root.render(<ChatMessageMenuOverlay {...emptyActions()} messageMenu={actionsMenu}
-      reviewLabel="Draft for @build" onReviewChange={onReviewChange} />));
-    const action = Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Draft for @build");
+      reviewLabel="Ask @build…" onReviewChange={onReviewChange} />));
+    const action = Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Ask @build…");
     expect(action).toBeDefined();
     await act(async () => action!.click());
     expect(onReviewChange).toHaveBeenCalledOnce();

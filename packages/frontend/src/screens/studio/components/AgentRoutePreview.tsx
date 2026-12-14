@@ -50,11 +50,11 @@ export function suggestedReviewer(routes: PreviewProps["routes"], handoff: Agent
 // Name the author explicitly when that is the only draft we can offer.
 export function savedChangeAction(routes: PreviewProps["routes"], handoff: AgentHandoff) {
   const reviewer = suggestedReviewer(routes, handoff);
-  if (reviewer) return { handle: reviewer.handle, label: "Review saved change…" };
+  if (reviewer) return { handle: reviewer.handle, label: `Ask @${reviewer.handle} for feedback…` };
   const author = routes.get(handoff.handle);
   return author ? {
     handle: author.handle,
-    label: `Draft for @${author.handle}${canReview(author) ? "" : " (unavailable)"}`,
+    label: `Ask @${author.handle}${canReview(author) ? "…" : " (unavailable)"}`,
   } : null;
 }
 
@@ -83,26 +83,26 @@ function ReviewAction({ handoff, routes, onAddAgent, onDraft }: Pick<PreviewProp
     <>
       {!solo && Array.from(routes.values()).some(canReview) ? (
         <select className="field-sizing-content min-w-0 max-w-full cursor-pointer text-ellipsis bg-transparent py-1 font-medium pointer-coarse:min-h-11"
-          aria-label={feedback ? "Choose who follows up" : "Choose reviewer"}
+          aria-label={feedback ? "Choose who follows up" : "Choose agent"}
           value={recipient?.handle ?? ""} onChange={(event) => {
             if (event.target.value === NEW_AGENT) onAddAgent?.();
             else setPicked(event.target.value);
           }}>
-          {!recipient ? <option value="" disabled>{feedback ? "Choose recipient" : "Choose reviewer"}</option> : null}
+          {!recipient ? <option value="" disabled>{feedback ? "Choose recipient" : "Choose agent"}</option> : null}
           {Array.from(routes.values(), route => reviewerOption(route, feedback ? undefined : handoff.handle))}
-          {recipient && onAddAgent ? <option value={NEW_AGENT}>Add reviewer…</option> : null}
+          {recipient && onAddAgent ? <option value={NEW_AGENT}>Add agent…</option> : null}
         </select>
       ) : null}
       {recipient ? (
         <Button type="button" variant="text" size="xs" tone="accent" onPress={() => draftFor(recipient.handle)}>
-          {feedback ? handoff.shortened ? "Draft with excerpt" : "Draft with feedback" : "Draft review"}
+          {feedback ? handoff.shortened ? "Draft with excerpt" : "Draft with feedback" : "Ask for feedback…"}
         </Button>
       ) : onAddAgent ? (
-        <Button type="button" variant="text" size="xs" tone="accent" onPress={onAddAgent}>Add reviewer</Button>
+        <Button type="button" variant="text" size="xs" tone="accent" onPress={onAddAgent}>Add agent</Button>
       ) : null}
       {solo ? (
         <Button type="button" variant="text" size="xs" className="min-w-0 max-w-full" onPress={() => draftFor(author.handle)}>
-          <span className="truncate">Draft for @{author.handle}</span>
+          <span className="truncate">Ask @{author.handle}…</span>
         </Button>
       ) : null}
       {handoff.savedLater ? <span>Saved later, possibly with newer edits.</span> : null}
@@ -205,7 +205,7 @@ export function AgentRoutePreview({
       {reviewDraft
         ? Array.from(routes.values(), route => reviewerOption(route))
         : Array.from(routes.keys(), name => <option key={name} value={name}>@{name}</option>)}
-      {onAddAgent ? <option value={NEW_AGENT}>{reviewDraft ? "Add reviewer…" : "New agent…"}</option> : null}
+      {onAddAgent ? <option value={NEW_AGENT}>Add agent…</option> : null}
     </Select>
   ) : null;
   const addReply = handoffButton ? (
@@ -214,7 +214,7 @@ export function AgentRoutePreview({
       if (menu?.target) menu.target.edit({ quote });
       else onDraft(`${draft.trimEnd()}\n${quote}`, nextDraft);
     }}>
-      Add @{handoff.handle}’s {handoff.shortened ? "excerpt" : "reply"}{handoff.revision && !reviewDraft ? " + revision" : ""}
+      Add @{handoff.handle}’s {handoff.shortened ? "excerpt" : "reply"}{handoff.revision && !reviewDraft ? " + saved version" : ""}
     </Button>
   ) : null;
   const options = selected && menu ? (
@@ -255,7 +255,7 @@ export function AgentRoutePreview({
       ) : null}
       {sticky && addReply}
       {missingRecipient && (
-        <Button type="button" size="xs" variant="text" onPress={() => onReviewChange?.()}>Clear review settings</Button>
+        <Button type="button" size="xs" variant="text" onPress={() => onReviewChange?.()}>Clear message options</Button>
       )}
       {reviewRefusal && <span role="alert" className="w-full py-1 text-amber-900 dark:text-amber-200">{reviewRefusal}</span>}
       {limited && warning && showRoute ? (

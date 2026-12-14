@@ -497,7 +497,7 @@ describe("CredentialsSettingsCard", () => {
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="bots-create"]')!.click());
     await saveProfile();
     expect(mocks.createAgent).not.toHaveBeenCalled();
-    expect(mocks.showStatus).toHaveBeenLastCalledWith("Choose a handle for this agent, such as @reviewer.", "error", 4500);
+    expect(mocks.showStatus).toHaveBeenLastCalledWith("Choose a handle for this agent, such as @nova.", "error", 4500);
     await act(async () => mocks.agentProfileProps!.onDisplayNameChange("Cancelled draft"));
     await act(async () => mocks.agentProfileProps!.onClose());
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="bots-create"]')!.click());
@@ -505,7 +505,7 @@ describe("CredentialsSettingsCard", () => {
     expect(mocks.createAgent).not.toHaveBeenCalled();
   });
 
-  it("opens New agent from Add reviewer once, after loading the existing default, without changing it", async () => {
+  it("opens New agent from Add agent once, after loading the existing default, without changing it", async () => {
     const builder = { ...inheritedAgent, handle: "builder", credentialId: oldCredential.id };
     mocks.listAgents.mockResolvedValue({ success: true, agents: [builder] });
     setPendingNewAgentProfile();

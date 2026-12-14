@@ -2430,7 +2430,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
   const reviewInProgress = useCallback(() => {
     if (!guardedReview(activeConversation?.reviewDraft)) return false;
-    showStatus("Finish or clear your review draft first.", "info", 3500);
+    showStatus("Finish or clear your draft first.", "info", 3500);
     return true;
   }, [activeConversation?.reviewDraft, showStatus]);
 
@@ -5508,7 +5508,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
   const handleStashDraft = useCallback(async (): Promise<boolean> => {
     if (guardedReview(activeConversation?.reviewDraft)) {
-      showStatus("Clear the review settings before stashing this draft.", "info", 4500);
+      showStatus("Clear the message options before stashing this draft.", "info", 4500);
       return false;
     }
     if (!ensureProjectWriteAccess()) {
@@ -7343,7 +7343,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           !assistantTurnPending && !messageTargetActive && !activeConversation?.nextDraft ? () => {
             if (!activeConversationId || !ensureProjectWriteAccess()) return;
             if (latestInputValueRef.current.trim() || pendingReplyContextRef.current || imageAttachments.length) {
-              showStatus("Finish or stash your draft before starting a review.", "info", 3500);
+              showStatus("Finish or stash your draft before asking for feedback.", "info", 3500);
               return;
             }
             const value = reviewRequest(selectedReview.handle, selectedHandoff);

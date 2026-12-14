@@ -188,7 +188,7 @@ export function ChatMessageMenuOverlay({
             </> : null}
             {messageMenu.kind === "message" && onReviewChange ? (
               <StudioMenuAction onPress={() => { onReviewChange(); onClose(); }}>
-                <MenuItemContent>{reviewLabel ?? "Review saved change…"}</MenuItemContent>
+                <MenuItemContent>{reviewLabel ?? "Ask for feedback…"}</MenuItemContent>
               </StudioMenuAction>
             ) : null}
             {messageMenu.kind === "message" && onOpenThread ? <StudioMenuAction onPress={() => { onOpenThread(); onClose(); }}>
