@@ -1107,6 +1107,16 @@ that the entries for the tar copies npm and pnpm vendor last only while
 `node --test scripts/check-runtime-multiarch-workflow.test.mjs` runs the
 publishers' scan steps against a stub `trivy`, with and without the file.
 
+## Building both Git service images
+
+`pnpm run build:images` and the aggregate push command request both Git
+binaries from one locked Cargo invocation. The second Dockerfile can reuse
+the resulting layer on the same builder, platform and source revision.
+Each final image still takes only its own executable. Individual commands
+such as `pnpm run build:image:git-edge` keep their single-binary builds.
+There is no shared registry cache. The release and nightly jobs have separate
+builders and continue to build and check each image independently.
+
 ## Runtime image layer cache
 
 The runtime-agent publishers keep one BuildKit layer cache per flavor and

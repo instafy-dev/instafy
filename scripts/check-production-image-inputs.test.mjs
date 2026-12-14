@@ -680,6 +680,51 @@ test("cargo-chef installation is version-locked", () => {
   }
 });
 
+test("full Git image builds share compilation and keep separate final stages", () => {
+  const { scripts } = JSON.parse(read("package.json"));
+  const builders = ["git-edge", "git-shard"].map((binary) => {
+    const source = read(`docker/${binary}/Dockerfile`);
+    const builder = dockerfileStage(source, "builder");
+    const runtime = dockerfileStage(source, "runtime");
+    assert.equal(argumentDefaults(builder).get("GIT_SERVICE_BUILD"), binary);
+    assert.deepEqual(runtime.match(/^COPY --from=builder .*$/gmu), [
+      `COPY --from=builder /src/packages/git-service/target/\${BUILD_ARTIFACT_DIR}/${binary} /usr/local/bin/${binary}`,
+    ]);
+    assert.ok(runtime.includes(`ENTRYPOINT ["/usr/local/bin/${binary}"]`));
+    for (const suffix of ["", ":push"]) {
+      const command = `build:image:${binary}${suffix}`;
+      const all = scripts[`build:images${suffix}`].split(" && ");
+      assert.deepEqual(all.filter((step) => step.startsWith(`pnpm run ${command} `)), [
+        `pnpm run ${command} --build-arg GIT_SERVICE_BUILD=both`,
+      ]);
+      assert.ok(scripts[command].includes(`-f docker/${binary}/Dockerfile`));
+      assert.ok(!scripts[command].includes("GIT_SERVICE_BUILD"));
+    }
+    // With the aggregate override, the complete builder inputs must match.
+    return source.slice(0, source.indexOf(runtime)).replace(`ARG GIT_SERVICE_BUILD=${binary}\n`, "ARG GIT_SERVICE_BUILD=both\n");
+  });
+  assert.equal(builders[0], builders[1]);
+
+  const command = builders[0].slice(builders[0].indexOf('case "$GIT_SERVICE_BUILD"'));
+  for (const mode of ["git-edge", "git-shard", "both", "other"]) {
+    const run = spawnSync("sh", ["-ec", `cargo() { printf '%s\\n' "$@"; }\n${command}`], {
+      encoding: "utf8",
+      env: { BUILD_PROFILE: "release", GIT_SERVICE_BUILD: mode },
+    });
+    if (mode === "other") {
+      assert.equal(run.status, 2);
+      assert.equal(run.stdout, "");
+      continue;
+    }
+    assert.equal(run.status, 0, run.stderr);
+    const targets = mode === "both" ? ["git-edge", "git-shard"] : [mode];
+    assert.deepEqual(run.stdout.trimEnd().split("\n"), [
+      "build", "--profile", "release", "--manifest-path", "packages/git-service/Cargo.toml",
+      "--locked", ...targets.flatMap((name) => ["--bin", name]),
+    ]);
+  }
+});
+
 test("runtime Rust builds share one persistent target mount and release cooks also fill a layer", () => {
   const source = read("docker/runtime/Dockerfile");
   const instructions = (stage) =>

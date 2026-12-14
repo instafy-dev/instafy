@@ -206,7 +206,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
           ref: ${{ needs.authorize.outputs.commit_sha }}
-          submodules: recursive
+          submodules: ${{ matrix.key == 'proxy' && 'recursive' || 'false' }}
 
       # dockerd pulls the BuildKit image itself, outside BuildKit's registry
       # mirror; take the pinned digest from the GHCR mirror when it serves it.
