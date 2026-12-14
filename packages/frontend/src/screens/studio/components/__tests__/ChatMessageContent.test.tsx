@@ -2683,7 +2683,11 @@ describe("ChatMessageContent", () => {
     expect(container.querySelector('[data-testid="multi-agent-plan-card"]')).toBeNull();
     expect(container.querySelector('[data-testid="thread-spine"]')).not.toBeNull();
     expect(container.textContent).toContain("I'm splitting this into workstreams.");
-    expect(statusStrip?.getAttribute("aria-label")).toBe("Lead ready · 1/2 workstreams done");
+    expect(statusStrip?.getAttribute("aria-label")).toBe("Lead ready · 1 queued · 1/2 tasks done");
+    const progress = statusStrip!.querySelector<HTMLButtonElement>('[data-testid="multi-agent-progress"]')!;
+    expect(progress.textContent).toBe("1 queued · 1 done");
+    expect(container.textContent).not.toContain("Frontend review");
+    await act(async () => progress.click());
     expect(container.textContent).not.toContain("Explicit team workflow");
     expect(container.textContent).toContain("Frontend review");
     expect(container.textContent).not.toContain("Auth/session UI");
@@ -2696,7 +2700,7 @@ describe("ChatMessageContent", () => {
     expect(container.textContent).not.toContain("read-only");
     expect(container.textContent).not.toContain("read only");
     expect(container.textContent).not.toContain("Evidence");
-    expect(container.textContent).not.toContain("done");
+    expect(container.textContent?.replace(progress.textContent ?? "", "")).not.toContain("done");
 
     const frontRow = container.querySelector(
       '[data-testid="multi-agent-evidence-row"][data-agent-handle="@front"]',

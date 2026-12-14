@@ -185,6 +185,10 @@ fn runtime_placement_guidance_reaches_executing_turns_and_planners_separately() 
         "the full delegation choice must fit"
     );
     for instruction in [
+        "Run independent tools together",
+        "setup and synthesis",
+        "share the original evidence",
+        "relevant context or expertise",
         "Keep handoffs in this chat by default",
         "without adding requirements",
         "Use workspace-relative paths for shared files",
@@ -192,6 +196,7 @@ fn runtime_placement_guidance_reaches_executing_turns_and_planners_separately() 
         "instafy agents capacity --json",
         "currentPlacement",
         "instafy agents list --json",
+        "in the same tool call",
         "instafy chat \"@agent Run tests\" --runtime separate --no-wait --json",
         "--runtime current --no-wait",
         "end your turn",
