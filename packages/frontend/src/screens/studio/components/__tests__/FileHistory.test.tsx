@@ -112,6 +112,9 @@ describe("File history", () => {
     }
     await renderMap(false);
     await click("Map history");
+    // The preview is a separate chunk and may still be loading after the
+    // data request settles, particularly during a cold full-suite run.
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(api.list.mock.calls[0][0]).toEqual({ projectId: "space", originId: "origin", path, kind: "map" });
     expect(action()).toBeNull();
     await renderMap(true, [{ ...file, path: layer, modified: "draft" }]);
