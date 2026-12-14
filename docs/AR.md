@@ -44,6 +44,11 @@ It checks the source bytes and writes a new GLB, preserving sibling
 instances even if they share a mesh or material. If the file changed or
 the installed skill lacks this operation, stop and ask for a fresh
 selection or an updated skill. Never substitute whole-model recoloring.
+
+The agent uses `inspect` with the same two flags to check the part’s name
+before replying. It uses a neutral filename for the copy. If an older skill
+can edit a part but cannot inspect it, the agent says “the selected part”
+instead of guessing from a note about another part.
 See [Point to a model part](Artifact-Context.md#point-to-a-model-part).
 
 ## Compare saved models
