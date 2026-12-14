@@ -10,7 +10,7 @@ import { withoutMainOnlyCaches } from './lib/mainOnlyCacheTestBaseline.mjs';
 import { withoutSharedPrerequisiteTimeout } from './lib/sharedBrowserPrerequisitesTestBaseline.mjs';
 import { withoutBrowserUiJobBudget } from './lib/browserUiBudgetTestBaseline.mjs';
 import { withoutMergeQueue } from "./lib/mergeQueueTestBaseline.mjs";
-import { withoutRustAgentTestBudget } from "./lib/rustAgentTestBudgetTestBaseline.mjs";
+import { withoutRustAgentTestChanges } from "./lib/rustAgentTestBudgetTestBaseline.mjs";
 import { withoutCargoCacheCompilerKey } from "./lib/cargoCacheCompilerKeyTestBaseline.mjs";
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -49,7 +49,7 @@ for (const [file, { sha256: hash }] of Object.entries(MANUAL_CI_BASELINES)) test
   for (const job of MANUAL_CI_JOBS.filter(item => item.file === file)) assert.equal(source.split(manualCiBranch(job)).length, 2);
   // The main-only cache change has its own exact inverse; the baselines predate it.
   // So does the compiler fingerprint in Build's Rust cargo cache keys.
-  const queued = withoutRustAgentTestBudget(file, withoutBrowserUiJobBudget(file, withoutMergeQueue(file, source)));
+  const queued = withoutRustAgentTestChanges(file, withoutBrowserUiJobBudget(file, withoutMergeQueue(file, source)));
   const reviewed = withoutSharedPrerequisiteTimeout(file, withoutMainOnlyCaches(file,
     withoutCargoCacheCompilerKey(file, file === 'build.yml' ? withoutAddedBuildContractTests(queued) : queued)));
   assert.equal(createHash('sha256').update(withoutManualCiRouting(file, reviewed)).digest('hex'), hash);

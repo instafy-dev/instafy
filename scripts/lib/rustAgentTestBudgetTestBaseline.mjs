@@ -10,9 +10,16 @@ export const RUST_AGENT_TEST_BUDGET = [
 ].join("");
 const previousBudget = "    timeout-minutes: 30\n";
 
-// Test-only inverse for historical whole-workflow hashes. check-rust-ci asserts
-// every Rust child's current limit directly.
-export function withoutRustAgentTestBudget(file, source) {
+// Exact inverse for historical whole-workflow hashes. check-rust-ci verifies
+// the job's budget and runs the current V8 setup with a local stand-in.
+const previousFetch = `          eval "$(scripts/fetch-rusty-v8.sh "$(rustc -vV | sed -n 's/^host: //p')" "$RUNNER_TEMP/rusty-v8" | sed 's/^/export /')"
+`;
+const checkedFetch = `          scripts/fetch-rusty-v8.sh "$(rustc -vV | sed -n 's/^host: //p')" "$RUNNER_TEMP/rusty-v8" >/dev/null
+          export RUSTY_V8_ARCHIVE="$RUNNER_TEMP/rusty-v8/rusty_v8_archive"
+          export RUSTY_V8_SRC_BINDING_PATH="$RUNNER_TEMP/rusty-v8/src_binding.rs"
+`;
+
+export function withoutRustAgentTestChanges(file, source) {
   if (file !== "build.yml") return source;
   const marker = "\n  rust-test-agent:\n";
   const parts = source.split(marker);
@@ -21,5 +28,8 @@ export function withoutRustAgentTestBudget(file, source) {
   assert.deepEqual(job.match(/^    timeout-minutes: .*$/gmu),
     ["    timeout-minutes: 45"], "the runtime agent's Rust tests must retain their reviewed 45-minute budget");
   assert.equal(job.split(RUST_AGENT_TEST_BUDGET).length, 2, "the 45-minute budget keeps its reason");
-  return source.replace(marker + job, () => marker + job.replace(RUST_AGENT_TEST_BUDGET, () => previousBudget));
+  assert.equal(job.split(checkedFetch).length, 2, "one checked V8 fetch is required");
+  return source.replace(marker + job, () => marker + job
+    .replace(RUST_AGENT_TEST_BUDGET, () => previousBudget)
+    .replace(checkedFetch, () => previousFetch));
 }
