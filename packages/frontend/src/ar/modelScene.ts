@@ -6,6 +6,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { parseGlb, type Edit } from "./glb";
 import { checkSize } from "./modelFile";
+import { collectParts, mountPartPicker, type PartPick } from "./modelParts";
 
 // Only indexed vertices participate in an indexed draw. Unused positions
 // must not affect framing, scale readouts or the floor plane.
@@ -36,7 +37,7 @@ export async function loadScene(bytes: Uint8Array<ArrayBuffer>) {
     if (!url.startsWith("blob:")) throw new Error("External assets are disabled.");
     return url;
   });
-  const { scene } = await new GLTFLoader(manager).parseAsync(bytes.buffer, "");
+  const { scene, parser } = await new GLTFLoader(manager).parseAsync(bytes.buffer, "");
   const model = new Group();
   model.add(scene);
   let radius: number;
@@ -48,7 +49,8 @@ export async function loadScene(bytes: Uint8Array<ArrayBuffer>) {
     throw error;
   }
   const notes = doc.nodes.flatMap(node => typeof node.extras?.note === "string" ? [node.extras.note] : []);
-  return { model, radius, notes };
+  const parts = collectParts(model, doc.nodes, parser.associations);
+  return { model, radius, notes, parts };
 }
 
 export type ModelScene = Awaited<ReturnType<typeof loadScene>>;
@@ -93,7 +95,7 @@ export type ModelCameraView = {
 
 // Render on input and resize only. Keep the studio grid and camera outside
 // the export hierarchy so they never become part of a saved or placed model.
-export function mountView(canvas: HTMLCanvasElement, { model, radius }: ModelScene, initialCamera?: ModelCameraView | null) {
+export function mountView(canvas: HTMLCanvasElement, { model, radius, parts }: ModelScene, initialCamera?: ModelCameraView | null) {
   const renderer = new WebGLRenderer({ canvas, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   const scene = new Scene();
@@ -108,6 +110,7 @@ export function mountView(canvas: HTMLCanvasElement, { model, radius }: ModelSce
   const pivot = new Group();
   pivot.add(model);
   scene.add(pivot, grid, light, new HemisphereLight(0xffffff, 0xdbeafe, 2.2));
+  let picker: ReturnType<typeof mountPartPicker> | undefined;
   let sized = false;
   let pendingCamera = initialCamera ?? null;
   const render = () => { if (sized) renderer.render(scene, camera); };
@@ -159,6 +162,17 @@ export function mountView(canvas: HTMLCanvasElement, { model, radius }: ModelSce
   return {
     reset,
     captureCamera,
+    setPartPicker(onPick?: (part: PartPick) => void) {
+      if (!picker && !onPick) return;
+      picker?.dispose();
+      picker = onPick && mountPartPicker(canvas, camera, model, parts, onPick);
+      if (picker) scene.add(picker.overlay);
+      else render();
+    },
+    selectPart(index: number | null) {
+      picker?.select(index);
+      render();
+    },
     // History frames both versions against the larger one. Only the camera
     // and grid change, so the geometry and measurements stay in model units.
     setFramingRadius(value: number) {
@@ -187,10 +201,12 @@ export function mountView(canvas: HTMLCanvasElement, { model, radius }: ModelSce
       box.getCenter(pivot.position).negate();
       const size = box.getSize(new Vector3());
       grid.position.y = -size.y / 2;
+      picker?.sync();
       render();
       return size.toArray().map(value => Math.round(value * 10000) / 10).join(" × ");
     },
     dispose() {
+      picker?.dispose();
       controls.removeEventListener("change", render);
       controls.dispose();
       observer.disconnect();

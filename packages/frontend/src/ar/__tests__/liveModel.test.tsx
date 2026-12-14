@@ -12,6 +12,7 @@ vi.mock("../modelScene", async original => ({
   ...await original<typeof import("../modelScene")>(),
   mountView: vi.fn(() => ({
     update: () => "1 × 1 × 1", dispose: vi.fn(), reset: vi.fn(), captureCamera: () => camera,
+    setPartPicker: vi.fn(), selectPart: vi.fn(),
   })),
 }));
 vi.mock("../modelFile", async original => ({
@@ -66,6 +67,37 @@ it("keeps the mounted canvas and passes the camera to the new scene", async () =
   expect(mountView).toHaveBeenLastCalledWith(canvas, expect.anything(), camera);
   expect(onTransform).toHaveBeenLastCalledWith({ blobOid: "b", scalePercent: 100, yaw: 0 });
   expect(onEditorState).toHaveBeenLastCalledWith({ blobOid: "b", byteLength: second.byteLength, dirty: false, busy: false });
+});
+
+it("keeps a pick through an unrelated save and restores only the camera when the GLB changes", async () => {
+  const part = { nodeIndex: 0, label: "Part 1" };
+  const onPick = vi.fn();
+  // Keep the old selection in props until the parent learns of the change.
+  const show = (refresh?: ModelRefresh) => act(async () => root.render(
+    <ARWorkspace source={{ format: "glb", url: "a" }} refresh={refresh} selectedPart={part}
+      selectedPartBlobOid="a" onPickPart={onPick} onEditorState={onEditorState} />,
+  ));
+  await show();
+  const menu = host.querySelector<HTMLSelectElement>('select[aria-label="Model part"]')!;
+  const original = vi.mocked(mountView).mock.results[0].value;
+  const oldPick = vi.mocked(original.setPartPicker).mock.calls.at(-1)![0]!;
+  expect(menu.value).toBe("0");
+  expect(original.selectPart).toHaveBeenLastCalledWith(0);
+  const unrelated = refresh("a");
+  await show(unrelated);
+  expect(unrelated.getUrl).not.toHaveBeenCalled();
+  expect(mountView).toHaveBeenCalledOnce();
+  expect(menu.value).toBe("0");
+  expect(original.reset).not.toHaveBeenCalled();
+  await show(refresh("b"));
+  expect(mountView).toHaveBeenLastCalledWith(host.querySelector("canvas"), expect.anything(), camera);
+  const replacement = vi.mocked(mountView).mock.results[1].value;
+  expect(replacement.selectPart).toHaveBeenCalledExactlyOnceWith(null);
+  expect(menu.value).toBe("");
+  oldPick(part);
+  expect(onPick).not.toHaveBeenCalled();
+  vi.mocked(replacement.setPartPicker).mock.calls.at(-1)![0]!(part);
+  expect(onPick).toHaveBeenCalledExactlyOnceWith(part, "b");
 });
 
 it("waits for comparison to close and uses only the latest of two changes", async () => {

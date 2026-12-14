@@ -12,10 +12,10 @@ export interface FileVersionModel {
 
 const READ_ERROR = "Couldn’t verify this model version. Refresh and try again.";
 
-async function modelEntry(scope: FileHistoryScope, commit?: string) {
+async function modelEntry(scope: FileHistoryScope, commit?: string, sync = false) {
   if (modelFormat(scope.path) !== "glb") throw new Error(READ_ERROR);
   const request = { ...pinnedOrigin(scope), path: scope.path, ...(commit ? { rev: commit } : {}) };
-  const listing = await controllerClient.workspace.files.listAt(request);
+  const listing = await controllerClient.workspace.files.listAt(sync ? { ...request, syncMode: "blocking" } : request);
   if (!listing?.ok || listing.originId !== scope.originId || listing.entries.length !== 1) {
     throw new Error(READ_ERROR);
   }
@@ -74,10 +74,32 @@ export async function readModelVersion(
   return { rev: commit, bytes, blobOid };
 }
 
-export async function readCurrentModelIdentity(scope: FileHistoryScope) {
-  const entry = await modelEntry(scope);
+export async function readCurrentModelIdentity(scope: FileHistoryScope, signal?: AbortSignal) {
+  const entry = await modelEntry(scope, undefined, !!signal);
   // Desktop omits blob IDs on working files over 2 MiB. Hash a bounded
   // read of the live file and still require the same ID at restore time.
-  const blobOid = entry.blobOid ?? (await downloadModel(entry, new AbortController().signal)).blobOid;
+  const blobOid = entry.blobOid ?? (await downloadModel(entry, signal ?? new AbortController().signal)).blobOid;
   return { blobOid, rev: entry.rev };
+}
+
+/** Match both the live file and the saved revision to the bytes the viewer
+ * hashed. A Desktop working file can differ from its latest commit. */
+export async function verifiedModelRevision(scope: FileHistoryScope, rendered: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (!OBJECT_ID.test(rendered)) throw new Error(READ_ERROR);
+  const current = await readCurrentModelIdentity(scope, signal);
+  signal.throwIfAborted();
+  if (current.blobOid !== rendered) throw new Error(READ_ERROR);
+  let revision = current.rev;
+  if (!revision) {
+    const history = await controllerClient.workspace.git.fetchHistory({ ...pinnedOrigin(scope), skip: 0, limit: 1 });
+    signal.throwIfAborted();
+    if (!history?.supported || history.busy || history.error) throw new Error(READ_ERROR);
+    revision = history.entries[0]?.commit;
+  }
+  if (!revision || !OBJECT_ID.test(revision)) throw new Error(READ_ERROR);
+  const saved = await modelEntry(scope, revision);
+  signal.throwIfAborted();
+  if (saved.blobOid !== rendered) throw new Error(READ_ERROR);
+  return revision;
 }

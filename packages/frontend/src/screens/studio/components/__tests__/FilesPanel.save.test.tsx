@@ -66,11 +66,15 @@ vi.mock("../../../../ar/ModelVersionPreview", async () => {
 });
 
 vi.mock("../../../../ar/ARWorkspace", () => ({
-  default: ({ source, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange, refresh }: ARWorkspaceProps) => (
+  default: ({ source, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange, refresh,
+    onPickPart, selectedPart, selectedPartBlobOid }: ARWorkspaceProps) => (
     <div data-testid="model-viewer">
       {source?.format ?? "import"} {saveCopy ? "writable" : "read-only"}
       {refresh && <button data-testid="model-update" data-blob={refresh.blobOid} onClick={() => void refresh.getUrl()} />}
       {onTransform && <button data-testid="transform" onClick={() => onTransform({ scalePercent: 120, yaw: 30, blobOid: BLOB_A })} />}
+      {onPickPart && <button data-testid="model-part" data-blob={selectedPartBlobOid} onClick={() => onPickPart({ label: "Foot", nodeIndex: 2 }, BLOB_A)}>
+        {selectedPart?.label}
+      </button>}
       {onUseSavedCopy && <button data-testid="use-copy" onClick={() => onUseSavedCopy("saved.glb")} />}
       {onViewProtectionChange && <>
         <button data-testid="adjust" onClick={() => onViewProtectionChange(true)} />
@@ -79,6 +83,7 @@ vi.mock("../../../../ar/ARWorkspace", () => ({
       {onEditorState && <>
         <button data-testid="model-dirty" onClick={() => onEditorState({ blobOid: BLOB_A, dirty: true, busy: false })} />
         <button data-testid="model-clean" onClick={() => onEditorState({ blobOid: BLOB_A, dirty: false, busy: false })} />
+        <button data-testid="model-replaced" onClick={() => onEditorState({ blobOid: "b".repeat(40), dirty: false, busy: false })} />
       </>}
     </div>
   ),
@@ -452,6 +457,38 @@ describe("FilesPanel one Save", () => {
     await show(false);
     expect(report).toHaveBeenLastCalledWith(null);
     expect(JSON.stringify(report.mock.calls)).not.toContain("private");
+  });
+
+  it.each(["model-dirty", "model-replaced"])("uses only the active clean GLB and clears the highlight on %s", async event => {
+    const change = vi.fn();
+    const request = { path: "table.glb", projectId: "space-a" };
+    const pick = { path: request.path, originId: "origin-1", blobOid: BLOB_A, part: { label: "Foot", nodeIndex: 2 } };
+    mocks.getRawUrl.mockResolvedValue("https://origin.test/raw/table.glb?private");
+    mocks.listAt.mockResolvedValue({
+      ok: true, entries: [{ path: request.path, name: request.path, kind: "file", blobOid: BLOB_A }],
+      rev: REV_1, originId: "origin-1", originMode: "hosted",
+    });
+    const render = (path: string, selected = false) => act(async () => root.render(
+      <TestCodeProvider initial={{ files: [], activeFileId: null }}>
+        <FilesPanel previewOwnerId={null} embeddedOpenRequest={request}
+          modelPartViewer={{ path, change, pick: selected ? pick : undefined }} />
+      </TestCodeProvider>,
+    ));
+    await render("other.glb");
+    await settle();
+    expect(query("model-part")).toBeNull();
+    await act(async () => query("model-clean")!.click());
+    await render(request.path);
+    await act(async () => query("model-part")!.click());
+    expect(change).toHaveBeenLastCalledWith(request.path, pick);
+    await render(request.path, true);
+    expect(query("model-part")?.textContent).toBe("Foot");
+    expect(query("model-part")?.getAttribute("data-blob")).toBe(BLOB_A);
+    await act(async () => query(event)!.click());
+    expect(query("model-part")?.textContent).toBe("");
+    expect(change).toHaveBeenLastCalledWith(request.path, "invalidate");
+    await act(async () => query("model-part")!.click());
+    expect(change).toHaveBeenLastCalledWith(request.path, "reselect");
   });
 
   it("shares only model transforms and opens the saved copy in the same conversation on request", async () => {

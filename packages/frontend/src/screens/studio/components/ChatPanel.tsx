@@ -12,7 +12,8 @@ import {
   useId,
   type JSX,
 } from "react";
-import { Globe, Page, WebWindow } from "iconoir-react";
+import { CubeScan, Globe, Page, WebWindow } from "iconoir-react";
+import { modelFormat } from "../../../ar/modelFile";
 import { useWorkspaceStore } from "../../../store";
 import { useLocation } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -393,7 +394,7 @@ import {
   sendConversationIntent,
 } from "../../../services/runtimeController/sendIntents";
 import { ControllerApiError } from "../../../services/runtimeController/core";
-import { draftMapContext, normalizeChatMessageStashEnvelope } from "./chatMessageStashEnvelope";
+import { acceptsDraftPick, draftArtifactContext, normalizeChatMessageStashEnvelope } from "./chatMessageStashEnvelope";
 import { describeSendIntentError } from "./sendIntentErrorMessage";
 import {
   messageWaitsForBusyAgents,
@@ -431,6 +432,7 @@ import { browserViewTabDetails } from "../../../workspace/browserViewTab";
 import { ComposerArtifactPicker } from "./ComposerArtifactPicker";
 import { artifactVersionLabel, conversationArtifacts, workspaceArtifactMetadata } from "./composerArtifact";
 import { useMapFeatureFocus } from "./useMapFeatureFocus";
+import { useModelPartFocus } from "./useModelPartFocus";
 import type { FileArtifactDetails } from "./FilesPanel";
 import {
   type ArtifactVersion, chooseConversationArtifact, chooseConversationVersion, conversationSurfaceScope,
@@ -855,11 +857,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [selectedFile, dirtyFiles, hasBrowserView, surfaceScope, updateSurfaces]);
   const selectedPreview = surfaces.previews.find(preview => preview.id === resourceId);
   const savedScope = conversationSurfaces.savedScope?.(surfaceScope) ?? null;
-  const { details: mapFeature, change: onMapFeature, clear: clearMapFeature } = useMapFeatureFocus(
-    activeProjectId ?? null, savedScope,
-    selectedPreview && surfaces.artifactId === selectedPreview.id && !surfaces.artifactVersion ? selectedPreview.previewId : null,
-    dirtyFiles,
-  );
   const visiblePreviewId = visibleSitePreviewId(surfaces, { resourceId, activeId: activeSurfaceId, split: splitSurfaces });
   const openSurfacePreview = useCallback((preview: { previewId: string; title: string }) => {
     updateSurfaces(surfaceScope, state => openConversationPreview(state, preview));
@@ -1052,10 +1049,27 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   });
   const [restoredMessageStash, setRestoredMessageStash] =
     useState<ControllerMessageStash | null>(null);
-  const restoredContext = useMemo(() => draftMapContext(
-    restoredMessageStash ? normalizeChatMessageStashEnvelope(restoredMessageStash.composerEnvelope).metadata : null,
+  const restoredMetadata = useMemo(() => restoredMessageStash
+    ? normalizeChatMessageStashEnvelope(restoredMessageStash.composerEnvelope).metadata
+    : null, [restoredMessageStash]);
+  const canPick = !editingQueuedItem && !surfaces.artifactVersion;
+  const { target: modelPart, viewer: modelPartViewer, clear: clearModelPart } = useModelPartFocus(
+    activeProjectId ?? null, savedScope,
+    canPick && selectedFile && surfaces.artifactId === selectedFile.id &&
+      (!restoredMessageStash || acceptsDraftPick(restoredMetadata, "model", selectedFile.path)) ? selectedFile.path : null,
+    dirtyFiles,
+  );
+  const { details: mapFeature, change: onMapFeature, clear: clearMapFeature } = useMapFeatureFocus(
+    activeProjectId ?? null, savedScope,
+    canPick && selectedPreview && surfaces.artifactId === selectedPreview.id &&
+      (!restoredMessageStash || acceptsDraftPick(restoredMetadata, "preview", selectedPreview.previewId)) ? selectedPreview.previewId : null,
+    dirtyFiles,
+  );
+  const restoredContext = useMemo(() => draftArtifactContext(
+    restoredMetadata,
     mapFeature && selectedPreview ? { previewId: selectedPreview.previewId, details: mapFeature } : undefined,
-  ), [restoredMessageStash, mapFeature, selectedPreview]);
+    modelPart,
+  ), [restoredMetadata, mapFeature, selectedPreview, modelPart]);
   useEffect(() => {
     setRestoredMessageStash(null);
   }, [activeConversationEntry?.controllerId]);
@@ -3373,7 +3387,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     browserSessionOpen && !sentPageStaged ? { label: browserActivePageTitle || "Browser", active: browserComposerShown } : null,
     fileDetails?.scope === surfaceScope ? fileDetails.details : null,
     mapFeature && selectedPreview ? { previewId: selectedPreview.previewId, details: mapFeature } : undefined,
-  ), [surfaces, browserSessionOpen, sentPageStaged, browserActivePageTitle, browserComposerShown, fileDetails, surfaceScope, mapFeature, selectedPreview]);
+    modelPart,
+  ), [surfaces, browserSessionOpen, sentPageStaged, browserActivePageTitle, browserComposerShown, fileDetails, surfaceScope, mapFeature, selectedPreview, modelPart]);
   const showArtifactPicker = Boolean(surfaceScope && artifacts.choices.length && !normalizedJobThread &&
     !skillSetupConversation && !pendingBrowserLaunchMode && !projectWriteDisabled &&
     !editingQueuedItem && !restoredMessageStash && !workerQuestionReply.active && !guardedReview(activeConversation?.reviewDraft) &&
@@ -3386,8 +3401,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const browserComposerActive = composerArtifact ? composerArtifact.kind === "browser" : browserComposerShown;
   const chooseArtifact = useCallback((id: string | null) => {
     clearMapFeature();
+    clearModelPart();
     updateSurfaces(surfaceScope, state => chooseConversationArtifact(state, id));
-  }, [clearMapFeature, surfaceScope, updateSurfaces]);
+  }, [clearMapFeature, clearModelPart, surfaceScope, updateSurfaces]);
   // Only an open view in this conversation may hand off a saved version.
   // The dialog supplies two identifiers. Leave the draft and live editor alone.
   const canChooseVersion = showArtifactPicker && artifacts.choices.some(choice => choice.id === resourceId);
@@ -5590,7 +5606,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           targetAgentHandles,
           browserPageTarget,
           browserLaunchMode,
-          metadata: draftMapContext(metadata).metadata,
+          metadata: draftArtifactContext(metadata).metadata,
           runtimeOverride,
         },
       });
@@ -5675,7 +5691,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       latestInputEditorStateRef.current = editorState;
       onInputChange(activeConversationId, stash.text, editorState);
       setPendingBrowserLaunchMode(envelope.browserLaunchMode);
-      if (draftMapContext(envelope.metadata).label) clearMapFeature();
+      if (draftArtifactContext(envelope.metadata).label) {
+        clearMapFeature();
+        clearModelPart();
+      }
       setRestoredMessageStash(stash);
       // Focusing the still-empty Lexical editor here emits a clear before
       // the restored text arrives and detaches the draft's targeting.
@@ -5685,6 +5704,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     [
       activeConversationId,
       clearMapFeature,
+      clearModelPart,
       focusInput,
       imageAttachments.length,
       onInputChange,
@@ -6548,7 +6568,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       !projectAccessPending && !projectAccessBlocked && !projectAccessUnavailable && projectCapabilitiesResolved &&
       remoteConversationHistoryResolved && !remoteConversationHistoryError && !isInitialHistoryLoading &&
       !initialHistoryError && activeConversation?.lifecycleStatus === "active" && !activeConversation.remoteSummaryPending),
-    protectedView: Boolean(protectedViewer || previewHistoryOpen || mapFeature || dirtyFilePaths || surfaces.artifactPicked || hasBrowserView ||
+    protectedView: Boolean(protectedViewer || previewHistoryOpen || mapFeature || modelPart || dirtyFilePaths || surfaces.artifactPicked || hasBrowserView ||
       browserApprovalAttention || pendingBrowserLaunchMode || workerQuestionReply.active || editingQueuedItem ||
       queueEditPending || restoredMessageStash || inputValue || imageAttachments.length || activeConversation?.draft ||
       activeConversation?.nextDraft || activeConversation?.reviewDraft),
@@ -6834,7 +6854,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }] : []),
     ...surfaces.files.map(file => ({
       id: file.id, label: conversationFileLabel(file, surfaces.files), title: file.path,
-      panelId: conversationWorkspace ? "conversation-workspace-file" : `${chatPanelId}-file`, icon: <Page className="h-3.5 w-3.5" />, dirty: dirtyFiles.has(file.path),
+      panelId: conversationWorkspace ? "conversation-workspace-file" : `${chatPanelId}-file`,
+      icon: modelFormat(file.path) ? <CubeScan className="h-3.5 w-3.5" /> : <Page className="h-3.5 w-3.5" />,
+      dirty: dirtyFiles.has(file.path),
       onClose: () => updateSurfaces(surfaceScope, state => closeConversationFile(state, file.id, hasBrowserView)),
     })),
     ...surfaces.previews.map(preview => ({
@@ -7277,6 +7299,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     {surfaces.files.length > 0 ? (
       <div id={conversationWorkspace ? "conversation-workspace-file" : `${chatPanelId}-file`} role="tabpanel" aria-label={selectedFile?.path ?? "File"} hidden={!selectedFile} className={selectedFile ? "h-full min-h-0" : "hidden"} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}>
         <FilesPanel key={surfaceScope} onArtifactDetails={onArtifactDetails} onViewProtectionChange={setProtectedViewer}
+          modelPartViewer={modelPartViewer}
           onMissingFile={onMissingFile}
           onUseVersion={canChooseVersion && selectedFile ? chooseFileVersion : undefined}
           previewOwnerId={`conversation:${surfaceScope}`} showExplorer={false} mobileView="viewer" embeddedOpenRequest={fileRequest} />

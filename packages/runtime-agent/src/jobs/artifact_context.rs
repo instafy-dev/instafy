@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 mod map_selection;
+mod model_selection;
 
 const MAX_OPEN: usize = 10;
 const MAX_OPEN_BYTES: usize = 4096;
@@ -76,8 +77,8 @@ enum Artifact<'a> {
     },
 }
 
-// Check only the named path and its ancestors. A live map selection also
-// checks the two bounded files locally, without adding their contents.
+// Check only the named path and its ancestors. Live selections also
+// check bounded files locally, without adding their contents.
 fn valid_reference(workspace: &Path, path: &str, oid: Option<&str>) -> bool {
     static UNSAFE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"[\\:?#\p{Cc}\p{Cf}\p{Zl}\p{Zp}]").expect("path control characters")
@@ -270,9 +271,17 @@ pub(super) fn section(workspace: &Path, metadata: Option<&Value>, routing: bool)
     let mut guidance = Vec::new();
     let mut primary = String::from("null");
     let mut pinned = false;
+    let mut model_part = false;
     // A malformed primary must never promote a different tab to the target.
     if let Some(raw) = metadata.get("artifactContext") {
-        if raw.get("mapSelection").is_some() {
+        if raw.get("modelSelection").is_some() {
+            let Some(path) = model_selection::verified_model(workspace, raw) else {
+                return Some(model_selection::RESELECT.to_owned());
+            };
+            keys.push(Key::Path(path));
+            model_part = true;
+            guidance.push(model_selection::EDIT);
+        } else if raw.get("mapSelection").is_some() {
             let Some(id) = map_selection::verified_preview(workspace, raw) else {
                 // A stale selection must never silently become a request to
                 // edit the whole site, a nearby view or a previous target.
@@ -348,6 +357,9 @@ pub(super) fn section(workspace: &Path, metadata: Option<&Value>, routing: bool)
          Other open views are most recent first. Use named or matching views together as requested.\n\
          ```json\n{{\"mode\":\"{mode}\",\"primary\":{primary},\"open\":[{others}]}}\n```\n"
     );
+    if model_part {
+        section.push_str(model_selection::VERIFY);
+    }
     if !routing {
         if !pinned && keys.iter().any(|key| !matches!(key, Key::Browser)) {
             guidance.push(PREVIOUS);

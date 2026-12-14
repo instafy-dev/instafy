@@ -1,6 +1,7 @@
 import { checkSize } from "./modelFile";
 
 interface Node {
+  name?: string;
   mesh?: number;
   children?: number[];
   scale?: number[];

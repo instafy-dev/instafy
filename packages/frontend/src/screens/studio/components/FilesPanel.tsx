@@ -16,7 +16,8 @@ import type { MobilePageHeader } from "./MobileStudioNavigationHeader";
 import { StudioDialogHeader } from "../../../components/aria/StudioDialogLayout";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { modelFormat, type ModelFormat } from "../../../ar/modelFile";
-import type { ModelEditorState, ModelRefresh } from "../../../ar/ARWorkspace";
+import type { ARWorkspaceProps, ModelEditorState, ModelRefresh } from "../../../ar/ARWorkspace";
+import type { ModelPartViewer } from "./useModelPartFocus";
 import { saveARCopy } from "./arWorkspaceSave";
 import { FilesExplorerToolbar } from "./FilesExplorerToolbar";
 import { ContentHeader } from "../../../components/ContentHeader";
@@ -122,6 +123,7 @@ interface FilesPanelProps {
   /** The selected conversation file is gone or has become a directory. */
   onMissingFile?: (path: string) => void;
   onArtifactDetails?: (details: FileArtifactDetails | null) => void;
+  modelPartViewer?: ModelPartViewer;
   onUseVersion?: UseFileVersion;
   /** A conversation owns selection; suppress global file-tab navigation. */
   embeddedOpenRequest?: OpenWorkspaceFileEventDetail | null;
@@ -480,6 +482,7 @@ export function FilesPanel({
   onMissingFile,
   embeddedOpenRequest,
   onArtifactDetails,
+  modelPartViewer,
   onUseVersion,
   initialRootPath,
   tabsSlot = null,
@@ -1838,6 +1841,24 @@ export function FilesPanel({
     activePath && modelFormat(activePath) === "glb" && (embeddedOpenRequest === undefined || modelPath === activePath)
     ? activePath : null;
   const [modelEditor, setModelEditor] = useState<ModelEditorState | null>(null);
+  const partPath = historyModelPath && modelPartViewer?.path === historyModelPath ? historyModelPath : null;
+  const partOrigin = filesVersioning.originId;
+  const activePick = modelPartViewer?.pick;
+  const changePart = modelPartViewer?.change;
+  const readyBlob = modelEditor && !modelEditor.busy && !modelEditor.dirty ? modelEditor.blobOid : null;
+  // Keep the stale marker in chat through a reload. Only the exact clean
+  // viewer that supplied a pick may keep highlighting that part.
+  const selectedPart = activePick && activePick.path === partPath && activePick.originId === partOrigin &&
+    activePick.blobOid === readyBlob ? activePick.part : null;
+  useLayoutEffect(() => {
+    if (activePick && !selectedPart) changePart?.(activePick.path, "invalidate");
+  }, [activePick, changePart, selectedPart]);
+  const pickPart = useCallback<NonNullable<ARWorkspaceProps["onPickPart"]>>((part, blob) => {
+    if (!partPath || !partOrigin || !changePart) return;
+    if (part === null) changePart(partPath, null);
+    else if (part === "reselect" || !blob || blob !== readyBlob) changePart(partPath, "reselect");
+    else changePart(partPath, { path: partPath, originId: partOrigin, part, blobOid: blob });
+  }, [changePart, partOrigin, partPath, readyBlob]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [modelProtected, setModelProtected] = useState(false);
   const reportHistory = onViewProtectionChange ? setHistoryOpen : undefined;
@@ -2651,6 +2672,9 @@ export function FilesPanel({
                 refresh={historyModelPath ? modelRefresh : undefined} comparing={comparingModel}
                 onViewProtectionChange={reportModelProtection}
                 onEditorState={historyModelPath ? setModelEditor : undefined}
+                selectedPart={selectedPart}
+                selectedPartBlobOid={activePick?.blobOid}
+                onPickPart={partPath && partOrigin ? pickPart : undefined}
                 onTransform={modelPath && onArtifactDetails ? reportTransform : undefined}
                 onUseSavedCopy={modelPath && openConversationFile && onArtifactDetails ? handleUseSavedCopy : undefined}
                 source={{ format, url: viewerState.rawUrl }} saveCopy={arSave(getParentPath(path) ?? "")} />
@@ -2727,7 +2751,8 @@ export function FilesPanel({
         );
     }
   }, [arSave, arScope, embeddedOpenRequest, focusDirectory, handleSelectEntry, historyModelPath, modelPath, normalizedRootPath, onArtifactDetails,
-    comparingModel, modelRefresh, openConversationFile, renderTextViewer, reportModelProtection, reportTransform, handleUseSavedCopy, viewerState]);
+    comparingModel, modelRefresh, openConversationFile, partPath, partOrigin, pickPart, selectedPart, activePick?.blobOid, renderTextViewer,
+    reportModelProtection, reportTransform, handleUseSavedCopy, viewerState]);
 
   // The model editor can now show newer bytes than the original directory entry.
   const viewedModel = historyModelPath ? modelEditor : null;
