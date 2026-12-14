@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Clock } from "iconoir-react";
 import { Button, IconButton } from "../../../components/Button";
 import { InlineNotice } from "../../../components/InlineNotice";
@@ -10,22 +10,34 @@ import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { useStatus } from "../../../status/useStatus";
 import type { CodeFile } from "../../../types";
 import { isFileBufferDirty, sameSavedBufferIds, savedBufferIds } from "./filesVersioning";
-import type { RestoreFileRequest } from "./useFilesPanelSave";
+import type { ModelEditorState } from "../../../ar/ARWorkspace";
+import type { RestoreFileRequest, RestoreModelRequest } from "./useFilesPanelSave";
+import { readModelVersion, type FileVersionModel } from "./modelVersionHistory";
 import {
   listFileVersions, readFileVersion, type FileHistoryScope, type FileVersion, type FileVersionText,
 } from "./fileVersionHistory";
 
-interface DocumentHistoryProps {
+const ModelVersionPreview = lazy(() => import("../../../ar/ModelVersionPreview"));
+
+type FileHistoryProps = {
   projectId: string;
   originId: string;
-  file: CodeFile;
   compact: boolean;
   readOnly: boolean;
   saving: boolean;
+} & ({
+  kind: "document";
+  file: CodeFile;
   restore: (request: RestoreFileRequest) => Promise<string | null>;
-}
+} | {
+  kind: "model";
+  file: ModelEditorState & { path: string };
+  onViewing?: (open: boolean) => void;
+  restore: (request: RestoreModelRequest) => Promise<string | null>;
+  reload: (version: FileVersionModel) => void;
+});
 
-export function DocumentHistory(props: DocumentHistoryProps) {
+export function FileHistory(props: FileHistoryProps) {
   const [open, setOpen] = useState(false);
   const Action = props.compact ? IconButton : Button;
   return (
@@ -35,7 +47,7 @@ export function DocumentHistory(props: DocumentHistoryProps) {
         <Clock className="h-4 w-4" aria-hidden="true" />
         {!props.compact && "History"}
       </Action>
-      {open && <DocumentHistoryDialog {...props} close={() => setOpen(false)} />}
+      {open && <FileHistoryDialog {...props} close={() => setOpen(false)} />}
     </>
   );
 }
@@ -70,27 +82,32 @@ function useFileVersions(scope: FileHistoryScope) {
   return { versions, loading, error, next, load: () => setPage({ skip: error ? page.skip : next ?? 0 }) };
 }
 
-type Comparison = { source: FileVersionText; other: FileVersionText | null };
+type SavedVersion = FileVersionText | FileVersionModel;
+type Comparison = { source: SavedVersion; other: SavedVersion | null };
 
-function useComparison(scope: FileHistoryScope, source: string | undefined, other: string | undefined) {
+function useComparison(scope: FileHistoryScope, kind: FileHistoryProps["kind"], source?: string, other?: string) {
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!source) return;
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const get = (commit: string) => kind === "model"
+      ? readModelVersion(scope, commit, signal) : readFileVersion(scope, commit);
+    setComparison(null);
     setFailure(null);
     async function read(commit: string) {
-      const first = await readFileVersion(scope, commit);
-      if (cancelled) return;
-      const second = other ? await readFileVersion(scope, other) : null;
-      if (!cancelled) setComparison({ source: first, other: second });
+      const first = await get(commit);
+      if (signal.aborted) return;
+      const second = other ? await get(other) : null;
+      if (!signal.aborted) setComparison({ source: first, other: second });
     }
     void read(source).catch(error => {
-      if (!cancelled) setFailure(error instanceof Error ? error.message : "Couldn’t open this version.");
+      if (!signal.aborted) setFailure(error instanceof Error ? error.message : "Couldn’t open this version.");
     });
-    return () => { cancelled = true; };
-  }, [scope, source, other, attempt]);
+    return () => controller.abort();
+  }, [scope, kind, source, other, attempt]);
   // Never show or restore the previous response under a newly selected label.
   const current = comparison?.source.rev === source && comparison?.other?.rev === other ? comparison : null;
   return { current, failure, retry: () => setAttempt(n => n + 1) };
@@ -126,39 +143,68 @@ function highlightedText(text: string, other: string | undefined, source: boolea
     : "bg-emerald-100 text-inherit dark:bg-emerald-500/20"}>{text.slice(start, end)}</mark>{text.slice(end)}</>;
 }
 
-function DocumentHistoryDialog({
-  projectId, originId, file, readOnly, saving, restore, close,
-}: DocumentHistoryProps & { close: () => void }) {
+function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
+  const { projectId, originId, file, readOnly, saving, close } = props;
   // The keyed toolbar unmounts the entire comparison on a file or space switch.
   const [snapshot] = useState(file);
+  const onViewing = props.kind === "model" ? props.onViewing : undefined;
   const mounted = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
+    onViewing?.(true);
+    return () => {
+      mounted.current = false;
+      onViewing?.(false);
+    };
+  }, [onViewing]);
   const scope = useMemo(() => ({ projectId, originId, path: snapshot.path }), [projectId, originId, snapshot]);
   const { showStatus } = useStatus();
   const { versions, loading, error, next, load } = useFileVersions(scope);
   const [selection, setSelection] = useState<{ source: string; other: string } | null>(null);
   const source = selection?.source ?? versions[1]?.commit ?? versions[0]?.commit;
   const other = selection?.other ?? (versions.length > 1 ? versions[0].commit : undefined);
-  const { current, failure, retry } = useComparison(scope, source, other);
+  const { current, failure, retry } = useComparison(scope, props.kind, source, other);
+  const [sourceRadius, setSourceRadius] = useState<number | null>(null);
+  const [otherRadius, setOtherRadius] = useState<number | null>(null);
+  const framingRadius = Math.max(sourceRadius ?? 0, otherRadius ?? 0);
   const [pendingRevision, setPendingRevision] = useState<string | null>(null);
   const confirming = pendingRevision !== null && pendingRevision === current?.source.rev;
   const [restoring, setRestoring] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
-  const changed = !sameSavedBufferIds(savedBufferIds(snapshot), savedBufferIds(file));
+  const documentChanged = props.kind === "document" && "generated" in snapshot &&
+    !sameSavedBufferIds(savedBufferIds(snapshot), savedBufferIds(props.file));
   const blocked = readOnly ? "This file is read-only." :
-    isFileBufferDirty(file) ? "Save your edits before restoring. This comparison shows saved versions only." :
-    changed ? "The open file has changed. Reopen history to compare it again." :
+    props.kind === "document" && isFileBufferDirty(props.file) ?
+      "Save your edits before restoring. This comparison shows saved versions only." :
+    props.kind === "model" && props.file.dirty ?
+      "Keep your adjustments with Save copy, then reset scale and rotation and clear the note before restoring." :
+    props.kind === "model" && props.file.busy ? "Wait for the current model operation to finish." :
+    documentChanged || snapshot.blobOid !== file.blobOid ? "The open file has changed. Reopen history to compare it again." :
     !snapshot.blobOid ? "Reopen the file to check its saved version before restoring." :
+    props.kind === "model" && (!sourceRadius || (other && !otherRadius)) ?
+      "Wait for the model previews before restoring." :
     current?.source.blobOid === snapshot.blobOid ? "This version already matches the open file." : null;
+
+  const ready = useRef(false);
+  useLayoutEffect(() => {
+    ready.current = !blocked && !!current && confirming;
+  }, [blocked, current, confirming]);
 
   async function apply() {
     if (!current || blocked || saving || restoring || !confirming) return;
     setRestoring(true);
     try {
-      const message = await restore({ projectId, file: snapshot, ...current.source });
+      const chosen = current.source;
+      let message: string | null;
+      if (props.kind === "model" && "bytes" in chosen && snapshot.blobOid) {
+        const isCurrent = () => mounted.current && ready.current;
+        message = await props.restore({ ...scope, ...chosen, expectedBlobOid: snapshot.blobOid, isCurrent });
+        if (!message && isCurrent()) props.reload(chosen);
+      } else if (props.kind === "document" && "text" in chosen && "generated" in snapshot) {
+        message = await props.restore({ projectId, file: snapshot, ...chosen });
+      } else {
+        message = "Reopen history to check this file again.";
+      }
       if (!mounted.current) return;
       if (message) {
         setRestoreError(message);
@@ -198,12 +244,17 @@ function DocumentHistoryDialog({
             <option key={item.commit} value={item.commit}>{index === 0 ? "Latest · " : ""}{versionLabel(item)}</option>
           ))}
         </Select>
-        {value && (
+        {value && ("bytes" in value ? (
+          <Suspense fallback={<LoadingStatus>Opening model…</LoadingStatus>}>
+            <ModelVersionPreview key={version} bytes={value.bytes} label={label} framingRadius={framingRadius}
+              onReady={isSource ? setSourceRadius : setOtherRadius} />
+          </Suspense>
+        ) : (
           <pre key={version} tabIndex={0} aria-label={label + " text"}
             className="min-h-32 max-h-[28dvh] flex-1 overflow-auto overscroll-contain whitespace-pre-wrap rounded-xl border border-slate-200/80 bg-slate-50 p-4 font-mono text-sm leading-6 text-midnight [overflow-wrap:anywhere] sm:min-h-56 sm:max-h-[50dvh] dark:border-[color:var(--color-studio-dark-divider)] dark:bg-[var(--color-studio-dark-active)] dark:text-slate-100">
-            {highlightedText(value.text, opposite?.text, isSource)}
+            {highlightedText(value.text, opposite && "text" in opposite ? opposite.text : undefined, isSource)}
           </pre>
-        )}
+        ))}
       </section>
     );
   }

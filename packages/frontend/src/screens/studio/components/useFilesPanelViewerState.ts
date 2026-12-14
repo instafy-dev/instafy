@@ -812,7 +812,7 @@ export function useFilesPanelViewerState({
   );
 
   const openUnsupportedFile = useCallback(
-    async (entry: ControllerWorkspaceEntry, request = beginOpenRequest()) => {
+    async (entry: ControllerWorkspaceEntry, request = beginOpenRequest(), rev?: string) => {
       if (!activeProjectId || !request.isCurrent()) {
         return;
       }
@@ -824,7 +824,7 @@ export function useFilesPanelViewerState({
       let rawUrl: string | null;
       try {
         rawUrl = await controllerClient.workspace.files.getRawUrl(
-          rawUrlRequest(activeProjectId, entry.path),
+          rawUrlRequest(activeProjectId, entry.path, rev),
         );
         if (!request.isCurrent()) return;
         if (!rawUrl) {

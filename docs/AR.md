@@ -29,6 +29,21 @@ Ask for a table 80 cm wide, 45 cm high and 50 cm deep. The skill creates a metri
 3. **Save copy** creates a new file beside the opened file, or in the selected folder for imports and scans. Reopen it to check dimensions and notes. A reopened copy starts at 100% of its new size. Saving uses the space's usual versioned origin or the active legacy draft. A read-only space cannot save a copy.
 4. On a supported phone, **View in AR** opens placement at the edited size. Moving the object around the room does not save a world anchor. Use **Save copy** for edits in the 3D viewer.
 
+## Compare saved models
+
+Open a saved GLB in chat or Files and choose **History**. In a versioned space
+Studio compares the previous and latest saves of that path. Choose any two saves
+to see their width, height and depth in millimetres. The two cameras start at
+the same scale. Drag or zoom either side independently and use **Reset view** to
+return it to the common frame. These previews leave the live editor alone.
+
+**Restore selected version** saves the selected GLB bytes as a new version after
+confirmation. Reopen History to restore the prior version again. If you have local
+adjustments, keep them with **Save copy**, then reset scale and rotation and clear
+the local note before restoring. A copy has its own file path and history. Studio
+checks the open model against the stored file before saving. A newer edit stops
+the restore. Read-only members can compare without saving.
+
 ## Availability and data
 
 | Feature | Web and desktop | Native iOS | Native Android |

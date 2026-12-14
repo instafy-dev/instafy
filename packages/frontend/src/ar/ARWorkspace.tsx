@@ -10,8 +10,12 @@ import { disposeModel, mountView, type ModelScene } from "./modelScene";
 import { modelCopy, prepare, previewAsset, type Asset } from "./modelPreview";
 import { capabilities, measure, NO_AR, previewFormat, scan } from "./nativeAR";
 
+export type ModelEditorState = { blobOid: string; dirty: boolean; busy: boolean };
+
 export interface ARWorkspaceProps {
   source?: { format: ModelFormat; url: string };
+  /** Local save guard. Never publish notes or editor state to the chat. */
+  onEditorState?: (state: ModelEditorState | null) => void;
   /** The conversation may reference the viewed transform, never notes or model bytes. */
   onTransform?: (transform: { scalePercent: number; yaw: number; blobOid?: string } | null) => void;
   onUseSavedCopy?: (path: string) => void;
@@ -90,7 +94,7 @@ function download(file: ModelFile) {
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-export default function ARWorkspace({ source, saveCopy, onTransform, onUseSavedCopy }: ARWorkspaceProps) {
+export default function ARWorkspace({ source, saveCopy, onTransform, onUseSavedCopy, onEditorState }: ARWorkspaceProps) {
   const [status, setStatus] = useState(NO_AR);
   const [asset, setAsset] = useState<Asset>();
   const [distance, setDistance] = useState<number>();
@@ -127,7 +131,7 @@ export default function ARWorkspace({ source, saveCopy, onTransform, onUseSavedC
   // Hash exactly what was opened. A later directory listing can name a different
   // revision, and adjustments to the preview do not change the source bytes.
   const [hash, setHash] = useState<{ asset: Asset; oid: string | null }>();
-  const trackSource = Boolean(onTransform);
+  const trackSource = Boolean(onTransform || onEditorState);
   useEffect(() => {
     if (!asset || !trackSource) return;
     let active = true;
@@ -135,6 +139,11 @@ export default function ARWorkspace({ source, saveCopy, onTransform, onUseSavedC
     return () => { active = false; };
   }, [asset, trackSource]);
   const { percent, yaw } = edit;
+  const dirty = percent !== initialEdit.percent || yaw !== initialEdit.yaw || edit.note !== initialEdit.note;
+  useLayoutEffect(() => {
+    onEditorState?.(asset && hash?.asset === asset && hash.oid ? { blobOid: hash.oid, dirty, busy } : null);
+    return () => onEditorState?.(null);
+  }, [asset, busy, dirty, hash, onEditorState]);
   useLayoutEffect(() => {
     onTransform?.(asset && hash?.asset === asset
       ? { scalePercent: percent, yaw, blobOid: hash.oid ?? undefined } : null);

@@ -3,10 +3,22 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodeFile } from "../../../../types";
-import { DocumentHistory } from "../DocumentHistory";
+import { FileHistory } from "../FileHistory";
 
-const api = vi.hoisted(() => ({ list: vi.fn(), read: vi.fn(), restore: vi.fn(), status: vi.fn() }));
+const api = vi.hoisted(() => ({
+  list: vi.fn(), read: vi.fn(), model: vi.fn(), reload: vi.fn(), restore: vi.fn(), status: vi.fn(),
+}));
 vi.mock("../fileVersionHistory", () => ({ listFileVersions: api.list, readFileVersion: api.read }));
+vi.mock("../modelVersionHistory", () => ({ readModelVersion: api.model }));
+vi.mock("../../../../ar/ModelVersionPreview", () => ({
+  default: ({ label, onReady, framingRadius }: {
+    label: string; onReady: (radius: number) => void; framingRadius: number;
+  }) => (
+    <button data-radius={framingRadius} onClick={() => onReady(label === "Selected version" ? 1 : 2)}>
+      {label} ready
+    </button>
+  ),
+}));
 vi.mock("../../../../status/useStatus", () => ({ useStatus: () => ({ showStatus: api.status }) }));
 vi.mock("../../../../components/aria/StudioModal", () => ({
   StudioDialogModal: ({ children }: { children: ReactNode }) => <div role="dialog">{children}</div>,
@@ -26,7 +38,7 @@ const content = (rev: string) => ({
   rev, blobOid: "blob-" + rev, text: rev === newest ? "market" : rev === previous ? "lighthouse" : "harbor",
 });
 
-describe("Document history", () => {
+describe("File history", () => {
   let root: Root;
   let container: HTMLDivElement;
   beforeEach(() => {
@@ -34,6 +46,9 @@ describe("Document history", () => {
     vi.resetAllMocks();
     api.list.mockResolvedValue({ versions: [newest, previous, original].map(version), nextSkip: null });
     api.read.mockImplementation(async (_, rev) => content(rev));
+    api.model.mockImplementation(async (_, rev) => ({
+      rev, blobOid: "blob-" + rev, bytes: Uint8Array.of(Number(rev[0])),
+    }));
     api.restore.mockResolvedValue(null);
     container = document.createElement("div");
     document.body.append(container);
@@ -47,8 +62,14 @@ describe("Document history", () => {
 
   async function render(current = file, readOnly = false) {
     await act(async () => root.render(
-      <DocumentHistory projectId="space" originId="origin" file={current} compact={false} readOnly={readOnly}
+      <FileHistory kind="document" projectId="space" originId="origin" file={current} compact={false} readOnly={readOnly}
         saving={false} restore={api.restore} />,
+    ));
+  }
+  async function renderModel(dirty = false, busy = false, blobOid = "blob-" + newest) {
+    await act(async () => root.render(
+      <FileHistory kind="model" projectId="space" originId="origin" compact={false} readOnly={false}
+        file={{ path: "marker.glb", blobOid, dirty, busy }} saving={false} restore={api.restore} reload={api.reload} />,
     ));
   }
   const action = () => container.querySelector<HTMLButtonElement>('[data-testid="file-version-restore"]');
@@ -65,6 +86,47 @@ describe("Document history", () => {
       select.dispatchEvent(new Event("change", { bubbles: true }));
     });
   }
+
+  it("requires both model previews and a clean, idle viewer before restoring just the selected bytes", async () => {
+    await renderModel();
+    await click("History");
+    expect(api.read).not.toHaveBeenCalled();
+    await click("Selected version ready");
+    expect(action()?.disabled).toBe(true);
+    await click("Compare with ready");
+    expect(container.querySelectorAll('[data-radius="2"]')).toHaveLength(2);
+    await renderModel(true);
+    expect(action()?.disabled).toBe(true);
+    expect(container.textContent).toContain("Save copy");
+    await renderModel(false, true);
+    expect(action()?.disabled).toBe(true);
+    await renderModel();
+    await click("Restore selected version");
+    await click("Confirm restore");
+    const chosen = { rev: previous, blobOid: "blob-" + previous, bytes: Uint8Array.of(2) };
+    expect(api.restore).toHaveBeenCalledExactlyOnceWith({
+      projectId: "space", originId: "origin", path: "marker.glb",
+      expectedBlobOid: "blob-" + newest, isCurrent: expect.any(Function), ...chosen,
+    });
+    expect(api.reload).toHaveBeenCalledExactlyOnceWith(chosen);
+  });
+
+  it("does not reload over changes made while a model restore is in flight", async () => {
+    await renderModel();
+    await click("History");
+    await click("Selected version ready");
+    await click("Compare with ready");
+    let finish!: () => void;
+    api.restore.mockImplementation(() => new Promise(resolve => { finish = () => resolve(null); }));
+    await click("Restore selected version");
+    await click("Confirm restore");
+    const { isCurrent } = api.restore.mock.calls[0][0];
+    expect(isCurrent()).toBe(true);
+    await renderModel(true);
+    expect(isCurrent()).toBe(false);
+    await act(async () => finish());
+    expect(api.reload).not.toHaveBeenCalled();
+  });
 
   it("compares the two latest saves and confirms only the selected revision", async () => {
     await render();

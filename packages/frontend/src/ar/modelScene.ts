@@ -105,9 +105,10 @@ export function mountView(canvas: HTMLCanvasElement, { model, radius }: ModelSce
   const render = () => renderer.render(scene, camera);
   controls.addEventListener("change", render);
   let framing = 1;
+  let framingRadius = radius;
   const reset = () => {
     controls.target.set(0, 0, 0);
-    camera.position.set(1, 0.72, 1.6).normalize().multiplyScalar(3.6 * framing * radius / Math.min(1, camera.aspect));
+    camera.position.set(1, 0.72, 1.6).normalize().multiplyScalar(3.6 * framing * framingRadius / Math.min(1, camera.aspect));
     controls.update();
     render();
   };
@@ -124,6 +125,19 @@ export function mountView(canvas: HTMLCanvasElement, { model, radius }: ModelSce
   resize();
   return {
     reset,
+    // History frames both versions against the larger one. Only the camera
+    // and grid change, so the geometry and measurements stay in model units.
+    setFramingRadius(value: number) {
+      const next = Number.isFinite(value) ? Math.max(value, radius) : radius;
+      if (next === framingRadius) return;
+      framingRadius = next;
+      grid.scale.setScalar(next / radius);
+      camera.near = next / 100;
+      camera.far = next * 100;
+      camera.updateProjectionMatrix();
+      controls.maxDistance = next * 50;
+      reset();
+    },
     update(edit: Edit) {
       // Keep user orbit and zoom while stepping back for a larger model.
       const fit = Math.max(1, edit.percent / 100);

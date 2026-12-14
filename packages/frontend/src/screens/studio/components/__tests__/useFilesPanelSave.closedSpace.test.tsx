@@ -3,18 +3,19 @@
 import { act, useLayoutEffect, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { triangle } from "../../../../ar/__tests__/triangle";
 import { CodeProvider, useCode } from "../../../../code/useCode";
 import { createDefaultCodeWorkspace } from "../../../../code/defaults";
 import { useWorkspaceStore } from "../../../../store";
 import type { CodeFile, CodeWorkspace } from "../../../../types";
 import { gitBlobOid } from "../../../../utils/gitBlobOid";
 import { createOwnRevisions, type OwnRevisions } from "../filesVersioning";
-import { useFilesPanelSave, type RestoreFileRequest } from "../useFilesPanelSave";
+import { useFilesPanelSave, type RestoreFileRequest, type RestoreModelRequest } from "../useFilesPanelSave";
 
-const mocks = vi.hoisted(() => ({ saveChanges: vi.fn(), readAt: vi.fn(), fetchStatus: vi.fn() }));
+const mocks = vi.hoisted(() => ({ saveChanges: vi.fn(), readAt: vi.fn(), listAt: vi.fn(), fetchStatus: vi.fn() }));
 vi.mock("../../../../sdk/instafy", () => ({
   controllerClient: { workspace: {
-    files: { readAt: mocks.readAt }, save: { changes: mocks.saveChanges }, git: { fetchStatus: mocks.fetchStatus },
+    files: { readAt: mocks.readAt, listAt: mocks.listAt }, save: { changes: mocks.saveChanges }, git: { fetchStatus: mocks.fetchStatus },
   } },
 }));
 
@@ -55,6 +56,7 @@ describe("a save that outlives its space or Studio", () => {
   let own: OwnRevisions;
   let save: () => Promise<void>;
   let restore: ReturnType<typeof useFilesPanelSave>["restore"];
+  let restoreModel: ReturnType<typeof useFilesPanelSave>["restoreModel"];
   let mode: "desktop" | "stateless";
   let pendingText: string | null;
   let code: ReturnType<typeof useCode>;
@@ -86,6 +88,7 @@ describe("a save that outlives its space or Studio", () => {
     });
     save = panel.save;
     restore = panel.restore;
+    restoreModel = panel.restoreModel;
     return null;
   }
 
@@ -146,6 +149,7 @@ describe("a save that outlives its space or Studio", () => {
     vi.clearAllMocks();
     mocks.saveChanges.mockReset();
     mocks.readAt.mockReset();
+    mocks.listAt.mockReset();
     mocks.fetchStatus.mockReset();
     mode = "stateless";
     pendingText = null;
@@ -287,6 +291,99 @@ describe("a save that outlives its space or Studio", () => {
       expect(mocks.saveChanges.mock.calls[0][0]).toMatchObject({ expected: { "README.md": BLOB_A } });
       expect(mocks.saveChanges.mock.calls[0][0]).not.toHaveProperty("baseRev");
       expect(code.workspace.files).toEqual([request.file, neighbor]);
+    });
+  });
+
+  describe("restoring a GLB from History", () => {
+    const path = "models/marker.glb";
+    const scope = { projectId: "space-a", originId: "origin-1", path };
+    const neighbor = buffer({ modified: "unrelated draft" });
+    const listing = (blobOid = BLOB_A) => ({
+      ok: true, originId: scope.originId, rev: mode === "desktop" ? null : REV_1,
+      originMode: mode === "desktop" ? "desktop" : "hosted",
+      entries: [{ path, kind: "file", size: 540, blobOid }],
+    });
+    let request: RestoreModelRequest;
+    async function open(files = [neighbor]) {
+      const bytes = triangle();
+      request = {
+        ...scope, bytes, blobOid: (await gitBlobOid(bytes))!, rev: REV_3,
+        expectedBlobOid: BLOB_A, isCurrent: () => true,
+      };
+      openSpaces({ "space-a": codeWith(files) }, "space-a");
+      await renderStudio();
+    }
+    async function confirm(patch: Partial<RestoreModelRequest> = {}) {
+      let result: string | null = null;
+      await act(async () => { result = await restoreModel({ ...request, ...patch }); });
+      return result;
+    }
+
+    it("writes exactly the verified bytes using the live base without creating a text buffer", async () => {
+      await open();
+      const onCommit = vi.fn();
+      own.subscribe(onCommit);
+      mocks.listAt.mockImplementationOnce(async () => {
+        // The viewer's copy can be released or reused while checking the live model.
+        request.bytes.fill(0);
+        return listing();
+      });
+      mocks.saveChanges.mockResolvedValueOnce({ ...saved(REV_2), saved: [path] });
+      expect(await confirm()).toBeNull();
+      expect(mocks.listAt).toHaveBeenCalledExactlyOnceWith({ ...scope, routing: "default" });
+      expect(mocks.saveChanges).toHaveBeenCalledExactlyOnceWith({
+        projectId: scope.projectId, originId: scope.originId, baseRev: REV_1, expected: { [path]: BLOB_A },
+        files: [{ path, encoding: "binary", bytes: triangle() }], commitMessage: "Restore models/marker.glb from 33333333",
+      });
+      expect(onCommit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        parentRev: REV_1, rev: REV_2, deletes: [],
+        writes: [expect.objectContaining({ path, blobOid: request.blobOid, size: triangle().length })],
+      }));
+      expect(own.hasWrite(path, request.blobOid)).toBe(false);
+      expect(code.workspace.files).toEqual([neighbor]);
+    });
+
+    it("refuses a stale, mismatched or dirty model before sending the write", async () => {
+      await open();
+      expect(await confirm({ path: "other.md" })).toMatch(/GLB/);
+      expect(await confirm({ originId: "other-origin" })).toMatch(/changed/);
+      expect(await confirm({ blobOid: "b".repeat(40) })).toMatch(/verify/);
+      expect(await confirm({ isCurrent: () => false })).toMatch(/model changed/);
+      expect(mocks.listAt).not.toHaveBeenCalled();
+      mocks.listAt.mockResolvedValueOnce(listing("b".repeat(40)));
+      expect(await confirm()).toMatch(/changed/);
+      let stillClean = true;
+      mocks.listAt.mockImplementationOnce(async () => {
+        stillClean = false;
+        return listing();
+      });
+      expect(await confirm({ isCurrent: () => stillClean })).toMatch(/model changed/);
+      expect(mocks.saveChanges).not.toHaveBeenCalled();
+    });
+
+    it("leaves an existing draft at the same path untouched", async () => {
+      const draft = buffer({ id: path, path, modified: "work in progress" });
+      await open([neighbor, draft]);
+      expect(await confirm()).toMatch(/Save your edits/);
+      expect(mocks.saveChanges).not.toHaveBeenCalled();
+      expect(code.workspace.files).toEqual([neighbor, draft]);
+    });
+
+    it("checks desktop folder edits and rejects a raced write without touching other buffers", async () => {
+      mode = "desktop";
+      await open();
+      mocks.listAt.mockResolvedValue(listing());
+      mocks.readAt.mockResolvedValue({ ok: true, file: { blobOid: BLOB_A } });
+      mocks.fetchStatus.mockResolvedValueOnce({ supported: true, dirtyPaths: [{ path }] });
+      expect(await confirm()).toMatch(/Save them first/);
+      expect(mocks.saveChanges).not.toHaveBeenCalled();
+      mocks.fetchStatus.mockResolvedValueOnce({ supported: true, dirtyPaths: [] });
+      mocks.saveChanges.mockResolvedValueOnce({ ok: false, error: { code: "head_moved" } });
+      expect(await confirm()).toMatch(/changed in the space/);
+      expect(mocks.saveChanges).toHaveBeenCalledTimes(1);
+      expect(mocks.saveChanges.mock.calls[0][0]).not.toHaveProperty("baseRev");
+      expect(own.hasWrite(path, request.blobOid)).toBe(false);
+      expect(code.workspace.files).toEqual([neighbor]);
     });
   });
 
