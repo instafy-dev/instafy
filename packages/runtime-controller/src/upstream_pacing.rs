@@ -45,6 +45,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::config::PgPool;
+use crate::typed_sql::typed;
 use crate::{internal_error, ApiError};
 
 /// The upstream of a job row: its own credential, else the platform's model proxy. Used as
@@ -111,7 +112,7 @@ pub(crate) async fn closed_upstreams(
     project_id: &Uuid,
 ) -> Result<Vec<String>, (StatusCode, Json<ApiError>)> {
     let waiting = transaction
-        .query_one(
+        .query_typed_one(
             &format!(
                 "select coalesce(array_agg(distinct {key}), '{{}}'::text[]) as keys,
                         to_regclass('upstream_pacing') is not null as migrated
@@ -119,7 +120,7 @@ pub(crate) async fn closed_upstreams(
                  where aj.project_id = $1 and aj.status = 'queued' and {PLAN_AGENT_SQL}",
                 key = upstream_key_sql("aj"),
             ),
-            &[project_id],
+            typed![project_id],
         )
         .await
         .map_err(|error| {
