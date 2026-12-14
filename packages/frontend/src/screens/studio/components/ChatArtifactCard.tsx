@@ -3,10 +3,10 @@ import { NavArrowRight } from "iconoir-react";
 import { Surface } from "../../../components/Surface";
 
 /** Standalone attachments share one footprint. Each keeps its own controls. */
-export function ChatArtifactCard({ children, pressable, testId }: {
+export function ChatArtifactCard({ children, pressable, "data-testid": testId }: {
   children: ReactNode;
   pressable: boolean;
-  testId: string;
+  "data-testid": string;
 }) {
   return (
     <Surface

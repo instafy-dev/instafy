@@ -78,7 +78,7 @@ export function SitePreviewCardView({
   const [pictureShown, setPictureShown] = useState(false);
   const name = `Open ${title}${status ? `, ${spokenStatus(status.text)}` : ""}`;
   return (
-    <ChatArtifactCard testId="preview-ready-card" pressable={pressable}>
+    <ChatArtifactCard data-testid="preview-ready-card" pressable={pressable}>
       {picture ? (
         <div
           ref={pictureRef}

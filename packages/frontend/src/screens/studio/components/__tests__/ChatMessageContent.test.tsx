@@ -2177,10 +2177,12 @@ describe("ChatMessageContent", () => {
     expect(document.activeElement?.textContent).toBe("Open");
     await act(async () => {
       document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-      await new Promise((resolve) => window.setTimeout(resolve, 30));
     });
-    expect(document.querySelector('[data-testid="chat-message-file-reference-menu"]')).toBeNull();
-    expect(document.activeElement).toBe(chip);
+    // The popover restores focus on a later frame, which can exceed 30 ms.
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="chat-message-file-reference-menu"]')).toBeNull();
+      expect(document.activeElement).toBe(chip);
+    });
     expect(openPanelTab).not.toHaveBeenCalled();
   });
 

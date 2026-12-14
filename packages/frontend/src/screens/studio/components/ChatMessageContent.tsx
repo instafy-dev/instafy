@@ -2059,7 +2059,7 @@ const MessageContentBody = memo(function MessageContentBody({
               <ul key={`artifacts-${blockIndex}`} className={`ml-[var(--thread-artifact-offset,0px)] space-y-2.5 ${blockSpacingClassName}`}>
                 {files.map((file, index) => (
                   <li key={`${file.value.path}-${index}`}>
-                    <ChatArtifactCard testId="chat-artifact-file" pressable>
+                    <ChatArtifactCard data-testid="chat-artifact-file" pressable>
                       {renderInlineToken(file, index, `artifact-${blockIndex}`, false, true)}
                     </ChatArtifactCard>
                   </li>
