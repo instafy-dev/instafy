@@ -50,7 +50,7 @@ function duration(start, end) {
 
 // Match Studio's parseUsage. The local engine separates cache reads and writes
 // from other input. Prefer the normal receipt if both formats are present.
-function jobUsage(job) {
+export function jobUsage(job) {
   const ordinary = usageOf([job]);
   if (ordinary.reported) return ordinary;
   const local = artifactsOf(job, "claude-code/usage")[0]?.usage;

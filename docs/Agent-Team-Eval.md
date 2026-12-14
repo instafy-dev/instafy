@@ -14,6 +14,56 @@ read-only setting, conversation and default agent before and after the detour. F
 login, return to the phone after setup and wait for the intended agent's reply. Include a signed-out
 and an unavailable login. Report simulated steps separately from a live account journey.
 
+## Observe delegation without prompting for it
+
+Start with the unmodified request. The [case set](../scripts/agent-choice-cases.mjs)
+includes an invitation, a trip with a service change, a mobile layout comparison,
+a small billing fix and an event launch decision with ten source files. Every
+case works offline. The checks measure facts, constraints and saved work.
+They cannot rate writing style or the quality of a design beyond the supplied brief.
+
+```sh
+node --test scripts/agent-choice*.test.mjs scripts/agent-team-eval.test.mjs
+node scripts/agent-choice-eval.mjs plan launch
+node scripts/agent-choice-eval.mjs plan launch solo
+node scripts/agent-choice-eval.mjs plan launch assisted
+node scripts/agent-choice-eval.mjs grade < attempt.json
+```
+
+The commands generate fixtures and score results locally. Only an authorized
+person running the prompt in Instafy incurs model usage. For each of
+`writing`, `planning`, `design`, `coding` and `launch`, start a fresh test chat
+from the same input tree for each condition. Keep the case definitions and
+answer keys outside the workspace. Copy only `files`, then send `prompt` to
+the same lead. Keep model, tool access, runtimes and budget fixed. Rotate
+condition order on repeats. Pick a time limit and a maximum number of sends
+ahead of time. Stop on an account error and record that attempt.
+
+- `auto` leaves the decision to the agent. Count what actually happened.
+- `solo` requests no delegation and permits parallel tools.
+- `assisted` requests one native helper for an independent check. Only run
+  this comparison where the tool is supported. Preserve instruction misses.
+
+Use the capture format below for `jobs`, plus `id`, `agentRole` and `parentJobId`
+from the job records. Include all related jobs through the final answer in
+creation order. Use `leadJobId` when more than one job has no parent. In `attempt.json` supply `task`, `condition`, `jobs` and a
+complete `saved` map of final file contents, including unexpected files.
+Check file modes, the starting tree and account separately. For each job,
+set `nativeHelpers` from observed child-thread or tool records. Use an empty
+array only with evidence of no helpers. Leave the field out if unknown.
+For each verified helper include a unique `id` and optionally its incremental
+`usage` of `input`, `cachedInput` and `output` tokens. Deduplicate inherited
+parent calls and count each child once. Missing usage keeps the total unknown.
+
+The grader reports the router's choice separately from observed work.
+A direct turn can use native helpers. A team plan can end before any worker
+starts. A single job can issue simultaneous tools. Grade the lead's answer,
+include failures and compare end-to-end time, retries and usage only alongside
+correctness. A faster wrong answer is a failure. Record elapsed time to a
+correct result only on successful trials. Never infer a saved profile or a
+different AI account from a native helper. Owner-directed cross-account turns
+are a separate experiment.
+
 ## Compare coding outcomes
 
 The [planner and grader](../scripts/agent-team-eval.mjs) run offline. Sending the resulting
