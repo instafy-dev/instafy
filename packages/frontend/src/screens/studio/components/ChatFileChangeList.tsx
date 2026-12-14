@@ -52,6 +52,7 @@ import { REQUEST_MESSAGE_UNDO_EVENT, type MessageUndoRequestDetail } from "./mes
 import { pageFolderOf, useChatSite, useChatSiteSettled, useChatSiteSoFar, type ChatSite } from "./chatSiteContext";
 import { normalizeUndonePath, useChatLaterChanges } from "./chatLaterChanges";
 import { isFolderRevertablePath, runtimeFolderOriginId, undoFolderRuntimeId } from "./unsavedChangeRevert";
+import { followSavedRevision } from "./followSavedRevision";
 
 const {
   fetchDiff: fetchWorkspaceGitDiffFromController,
@@ -1520,19 +1521,11 @@ export function ChatFileChangeList({
   const savedFolderOriginId =
     versioning.mode === "desktop" ? null : runtimeFolderOriginId(runtimeStatuses, savedFolderRuntimeId);
   const followSavedRevertInFolder = useCallback(
-    async (saved: string | null | undefined, paths: readonly string[]) => {
-      if (!projectId || !saved || !savedFolderOriginId || savedFolderOriginId === versioning.originId) {
+    (saved: string | null | undefined) => {
+      if (!projectId || !saved || !savedFolderRuntimeId || !savedFolderOriginId || savedFolderOriginId === versioning.originId) {
         return;
       }
-      await revertWorkspaceGitPathsFromController({
-        projectId,
-        paths: [...paths],
-        runtimeId: savedFolderRuntimeId,
-        originId: savedFolderOriginId,
-        routing: "default",
-        leaseConflictRetryDelayMs: WORKSPACE_SAVE_LEASE_RETRY_DELAY_MS,
-        saved,
-      }).catch(() => null);
+      void followSavedRevision({ projectId, runtimeId: savedFolderRuntimeId, originId: savedFolderOriginId, saved });
     },
     [projectId, savedFolderOriginId, savedFolderRuntimeId, versioning.originId],
   );
@@ -1592,7 +1585,7 @@ export function ChatFileChangeList({
       // Then the page the machine serves follows the new saved version. The
       // card and the chat's history already say the change is undone; this
       // never holds them back.
-      if (result?.ok) void followSavedRevertInFolder(result.rev, [...revertedVersionPaths]);
+      if (result?.ok) followSavedRevertInFolder(result.rev);
     });
     runningRevertRef.current = running;
     setRevertWaitingAgain(false);

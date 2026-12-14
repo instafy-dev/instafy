@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SiteMapHistory } from "../SiteMapHistory";
 import type { MapCheckpoint } from "../LiveMapUpdate";
 import { filesOwnRevisions } from "../filesVersioning";
+import { followSavedRevision } from "../followSavedRevision";
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
@@ -49,6 +50,7 @@ describe("Site map history", () => {
       runtimeId={runtimeId} checkpoint={checkpoint} onUpdateMessage={mocks.feedback} />));
   };
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -70,12 +72,15 @@ describe("Site map history", () => {
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    await vi.runOnlyPendingTimersAsync();
+    vi.useRealTimers();
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
   const a = "a".repeat(40);
   const b = "b".repeat(40);
+  const target = { projectId: "space", runtimeId: "host", originId: "host-folder", saved: a };
   function push(rev = a, originId = "origin", projectId = "space", source = "git-service-hook") {
     window.dispatchEvent(new CustomEvent("instafy:workspace-commit", {
       detail: { projectId, kind: "workspace.commit", data: { originId, projectId, rev, source } },
@@ -269,6 +274,44 @@ describe("Site map history", () => {
     mocks.list.mockResolvedValueOnce(layers(a, b)).mockResolvedValueOnce({ ...listing, entries: [] });
     await act(async () => push());
     expect(mocks.follow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ saved: a }));
+  });
+
+  it("shares the pending checkout with chat Undo when the map receives the Git event first", async () => {
+    let finish!: () => void;
+    mocks.follow.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ ok: true, moved: true, originId: target.originId });
+    }));
+    await render();
+    await act(async () => push());
+    const fromChat = followSavedRevision(target);
+    expect(mocks.follow).toHaveBeenCalledOnce();
+    await act(async () => finish());
+    await expect(fromChat).resolves.toBe("current");
+    expect(container.querySelector('[aria-label="Updating map"]')).toBeNull();
+  });
+
+  it("shares a confirmed Undo with a late map event only on the exact checkout and revision", async () => {
+    await render();
+    await followSavedRevision(target);
+    await act(async () => push());
+    expect(mocks.follow).toHaveBeenCalledOnce();
+    await followSavedRevision({ ...target, projectId: "other-space" });
+    await followSavedRevision({ ...target, runtimeId: "other-runtime" });
+    await followSavedRevision({ ...target, originId: "other-origin" });
+    await followSavedRevision({ ...target, saved: b });
+    expect(mocks.follow).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(5_001);
+    await followSavedRevision(target);
+    expect(mocks.follow).toHaveBeenCalledTimes(6);
+  });
+
+  it("does not reuse a failed or unconfirmed checkout on retry", async () => {
+    mocks.follow.mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ ok: true, moved: true, originId: "other" })
+      .mockResolvedValueOnce({ ok: true, originId: target.originId });
+    for (let i = 0; i < 3; i++) await expect(followSavedRevision(target)).resolves.toBe("failed");
+    await expect(followSavedRevision(target)).resolves.toBe("current");
+    expect(mocks.follow).toHaveBeenCalledTimes(4);
   });
 
   it("rechecks the map on workspace recovery if the initial read failed", async () => {

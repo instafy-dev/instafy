@@ -219,6 +219,11 @@ saved form of `/git/revert` with an empty path list. It creates no commit.
 The map renderer handles the site reload and restores its own camera and
 layer preferences. An open history comparison keeps its two selections.
 
+Chat Undo and an open map can both observe the same new version. In one
+Studio tab they share an in-flight checkout request and reuse a confirmed
+result for five seconds. The project, serving machine, folder origin and
+revision must all match. A failed or blocked request can retry immediately.
+
 If a local edit blocks the update, save it and use **Retry map update**.
 Studio also offers retry when it cannot verify a saved layer. A successful
 checkout update confirms the revision on the machine. The renderer can

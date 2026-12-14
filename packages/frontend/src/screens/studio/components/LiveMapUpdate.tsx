@@ -2,9 +2,8 @@ import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Refresh } from "iconoir-react";
 import { IconButton } from "../../../components/Button";
 import { Spinner } from "../../../components/Spinner";
-import { controllerClient } from "../../../sdk/instafy";
-import { WORKSPACE_SAVE_LEASE_RETRY_DELAY_MS } from "../../../services/runtimeController/workspaceSave";
 import { OBJECT_ID } from "./fileVersionHistory";
+import { followSavedRevision } from "./followSavedRevision";
 import { filesOwnRevisions } from "./filesVersioning";
 import { savedMapInputs } from "./savedMapInputs";
 
@@ -58,21 +57,13 @@ export function LiveMapUpdate({ projectId, originId, path, runtimeId, folderOrig
         }
         setPending(true);
         message = "The map was saved, but this view couldn’t update.";
-        // The saved form follows main under the checkout lock. It preserves
-        // local work and reloads changed sites through their own renderer.
-        // Never supply paths for an older machine to revert.
-        const result = await controllerClient.workspace.git.revertPaths({
-          projectId, runtimeId, originId: folderOrigin, routing: "default",
-          paths: [], saved: rev, leaseConflictRetryDelayMs: WORKSPACE_SAVE_LEASE_RETRY_DELAY_MS,
-        });
+        const result = await followSavedRevision({ projectId, runtimeId, originId: folderOrigin, saved: rev });
         if (signal.aborted) return;
-        if (result?.ok && result.originId === folderOrigin) {
-          if (result.moved === true) {
-            checkpoint.current = { key, rev, inputs };
-            return;
-          }
-          if (result.moved === false) message = "This map has local changes. Save them before retrying the update.";
+        if (result === "current") {
+          checkpoint.current = { key, rev, inputs };
+          return;
         }
+        if (result === "blocked") message = "This map has local changes. Save them before retrying the update.";
       } catch {
         // Leave the last view and both History selections in place.
       } finally {
