@@ -12,12 +12,14 @@ import { NO_MOUNTED_SITE_PREVIEWS, SitePreviewPane, nextMountedSitePreviews, typ
  * polls. Closing the tab, or moving to another conversation (`scope`), unmounts
  * the pane, which revokes its viewer session.
  */
-export function SitePreviewPanel({ id, label, projectId, scope, previews, visiblePreviewId, style, spaceName = null, asks = null, onPageTitleChange, onUseVersion }: {
+export function SitePreviewPanel({ id, label, projectId, scope, savedScope, previews, visiblePreviewId, style, spaceName = null, asks = null, onPageTitleChange, onUseVersion }: {
   /** The id the preview tabs name in `aria-controls`. */
   id: string;
   label: string;
   projectId: string;
   scope: string | null;
+  /** Available only after the signed-in person's chat history resolves. */
+  savedScope?: string | null;
   previews: readonly ConversationSitePreviewView[];
   visiblePreviewId: string | null;
   onPageTitleChange?: (previewId: string, pageTitle: string | null) => void;
@@ -43,6 +45,7 @@ export function SitePreviewPanel({ id, label, projectId, scope, previews, visibl
         return (
           <div key={`${scope}:${preview.previewId}`} className={shown ? "h-full min-h-0" : "hidden"} hidden={!shown} data-testid="site-preview-slot">
             <SitePreviewPane projectId={projectId} previewId={preview.previewId} title={preview.title} visible={shown} spaceName={spaceName} asks={asks}
+              savedScope={savedScope}
               onPageTitleChange={onPageTitleChange} onUseVersion={shown ? onUseVersion : undefined} />
           </div>
         );

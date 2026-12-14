@@ -7268,6 +7268,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     {surfaces.previews.length > 0 && activeProjectId ? (
       <FileHistoryOpenContext.Provider value={setPreviewHistoryOpen}>
         <SitePreviewPanel id={sitePreviewPanelId} label={selectedPreview?.title ?? "Preview"} projectId={activeProjectId} scope={surfaceScope}
+          savedScope={conversationSurfaces.savedScope?.(surfaceScope)}
           spaceName={projectList.find(entry => entry.id === activeProjectId)?.name ?? null}
           previews={surfaces.previews} visiblePreviewId={visiblePreviewId} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}
           onUseVersion={canChooseVersion && selectedPreview ? choosePreviewVersion : undefined}

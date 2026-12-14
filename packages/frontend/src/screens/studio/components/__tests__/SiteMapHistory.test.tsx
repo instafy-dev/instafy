@@ -9,7 +9,7 @@ import { followSavedRevision } from "../followSavedRevision";
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
-  read: vi.fn(), follow: vi.fn(), feedback: vi.fn(),
+  read: vi.fn(), follow: vi.fn(), feedback: vi.fn(), verified: vi.fn(),
   project: { activeProjectId: "space", canWriteProject: true, projectCapabilitiesResolved: true },
   availability: { issue: null as { kind: string } | null, recoveryVersion: 0 },
   versioning: { projectId: "space", originId: "origin", historyReady: true, mode: "stateless" },
@@ -47,7 +47,7 @@ describe("Site map history", () => {
   const history = () => container.querySelector("button");
   const render = async (folder = "sites/walk", runtimeId = "host") => {
     await act(async () => root.render(<SiteMapHistory projectId="space" pageFolder={folder}
-      runtimeId={runtimeId} checkpoint={checkpoint} onUpdateMessage={mocks.feedback} />));
+      runtimeId={runtimeId} checkpoint={checkpoint} onUpdateMessage={mocks.feedback} onMapVerified={mocks.verified} />));
   };
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout"] });
@@ -62,6 +62,7 @@ describe("Site map history", () => {
     }));
     mocks.follow.mockReset().mockResolvedValue({ ok: true, moved: true, originId: "host-folder" });
     mocks.feedback.mockClear();
+    mocks.verified.mockClear();
     mocks.versioning.mode = "stateless";
     mocks.availability.issue = null;
     mocks.availability.recoveryVersion = 0;
@@ -76,6 +77,18 @@ describe("Site map history", () => {
     vi.useRealTimers();
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it("allows view restoration only for an exact map file while it remains accessible", async () => {
+    mocks.list.mockResolvedValueOnce({ ...listing, entries: [{ path: config, kind: "directory" }] });
+    await render();
+    expect(mocks.verified).not.toHaveBeenCalled();
+    mocks.availability.recoveryVersion++;
+    await render();
+    expect(mocks.verified.mock.calls).toEqual([[true]]);
+    mocks.availability.issue = { kind: "access" };
+    await render();
+    expect(mocks.verified.mock.calls).toEqual([[true], [false]]);
   });
 
   const a = "a".repeat(40);

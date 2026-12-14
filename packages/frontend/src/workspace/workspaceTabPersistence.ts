@@ -226,6 +226,7 @@ export function conversationLayoutKey(scope: string): string {
 }
 
 const pendingKey = (key: string) => `instafy:unsent-views:${key}`;
+export const mapViewSessionKey = (layoutKey: string) => `instafy:map-views:${layoutKey}`;
 
 export function pendingConversationLayoutKey(scope: string): string {
   return pendingKey(conversationLayoutKey(scope));
@@ -265,6 +266,7 @@ function forgetLayoutKeys(keys: ReadonlySet<string>, layouts: LayoutEntry[]) {
     try {
       sessionStorage.removeItem(`instafy:conversation-views:${key}`);
       sessionStorage.removeItem(pendingKey(key));
+      sessionStorage.removeItem(mapViewSessionKey(key));
     } catch { /* Storage unavailable. */ }
   }
   const kept = layouts.filter(item => !keys.has(item.key));

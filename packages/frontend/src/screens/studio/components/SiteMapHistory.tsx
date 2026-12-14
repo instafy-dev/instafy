@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { useProject } from "../../../projects/useProject";
 import { useRuntime } from "../../../runtime/useRuntime";
 import { controllerClient } from "../../../sdk/instafy";
@@ -13,12 +13,13 @@ import { LiveMapUpdate, type MapMachine } from "./LiveMapUpdate";
 import { OBJECT_ID } from "./fileVersionHistory";
 
 /** A controller-provided page folder could be any site. Check only its exact map configuration. */
-export function SiteMapHistory({ projectId, pageFolder, runtimeId, checkpoint, onUpdateMessage, onUseVersion }: {
+export function SiteMapHistory({ projectId, pageFolder, runtimeId, checkpoint, onUpdateMessage, onUseVersion, onMapVerified }: {
   projectId: string;
   pageFolder: string;
   runtimeId: string | null;
   checkpoint: MapMachine["checkpoint"];
   onUpdateMessage: (message: string | null) => void;
+  onMapVerified?: (verified: boolean) => void;
   onUseVersion?: UseFileVersion;
 }) {
   const { activeProjectId, projectAccessDeleted, projectAccessUnavailable, projectCapabilitiesResolved, canWriteProject } = useProject();
@@ -35,17 +36,18 @@ export function SiteMapHistory({ projectId, pageFolder, runtimeId, checkpoint, o
   const folderOrigin = !readOnly && mode === "stateless" && runtimeEntryIsReady(machine)
     ? runtimeFolderOriginId(runtimeStatuses, runtimeId) : null;
   return <ListedMapHistory key={JSON.stringify([projectId, originId, path, mode, recoveryVersion])} projectId={projectId}
-    originId={originId} path={path} readOnly={readOnly} onUseVersion={onUseVersion}
+    originId={originId} path={path} readOnly={readOnly} onUseVersion={onUseVersion} onMapVerified={onMapVerified}
     machine={runtimeId && folderOrigin && folderOrigin !== originId
       ? { runtimeId, folderOrigin, checkpoint, onMessage: onUpdateMessage } : null} />;
 }
 
-function ListedMapHistory({ projectId, originId, path, readOnly, onUseVersion, machine }: {
+function ListedMapHistory({ projectId, originId, path, readOnly, onUseVersion, onMapVerified, machine }: {
   projectId: string;
   originId: string;
   path: string;
   readOnly: boolean;
   machine: MapMachine | null;
+  onMapVerified?: (verified: boolean) => void;
   onUseVersion?: UseFileVersion;
 }) {
   const machineKey = machine ? JSON.stringify([machine.runtimeId, machine.folderOrigin]) : null;
@@ -66,6 +68,13 @@ function ListedMapHistory({ projectId, originId, path, readOnly, onUseVersion, m
     }).catch(() => undefined);
     return () => { current = false; };
   }, [originId, path, projectId, machineKey, found]);
+
+  const verified = found?.machineKey === machineKey;
+  useLayoutEffect(() => {
+    if (!verified || !onMapVerified) return;
+    onMapVerified(true);
+    return () => onMapVerified(false);
+  }, [verified, onMapVerified]);
 
   return <>
     {found && <MapHistory projectId={projectId} originId={originId} path={path} compact readOnly={readOnly}
