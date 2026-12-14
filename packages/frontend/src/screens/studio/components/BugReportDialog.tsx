@@ -122,13 +122,15 @@ export function BugReportDialog({
   initialMessage,
   initialDetails,
   initialScreenshots,
-  activeProjectId,
+  activeProjectId: studioProjectId,
   activeConversationId,
   activeConversationLocalId,
   activeRuntimeId,
   controllerProjectMissing,
   appLogs,
 }: BugReportDialogProps) {
+  // Studio stores an empty string when no space is open. Support expects null.
+  const activeProjectId = studioProjectId === "" ? null : studioProjectId;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const submissionAttemptsRef = useRef(new Map<string, BugReportSubmissionAttempt>());
   const submissionInFlightRef = useRef(false);

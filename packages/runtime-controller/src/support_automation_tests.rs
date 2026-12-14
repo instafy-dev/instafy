@@ -148,6 +148,33 @@ impl SupportAutomation {
         .await
     }
 
+    async fn source_space(&self) -> anyhow::Result<Uuid> {
+        let project = Uuid::new_v4();
+        sql(
+            &self.pool,
+            "insert into projects(id, org_id, name, owner_user_id, project_type, status)
+             values ($1,$2,$3,$4,'customer','active')",
+            &[
+                &project,
+                &self.org_id,
+                &format!("source-{project}"),
+                &self.reporter_id,
+            ],
+        )
+        .await?;
+        Ok(project)
+    }
+
+    async fn set_all_sources(&self, enabled: bool) -> anyhow::Result<()> {
+        sql(
+            &self.pool,
+            "update support_automation_routes set all_source_projects=$2 where id=$1",
+            &[&self.route_id, &enabled],
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn report(&self) -> anyhow::Result<Uuid> {
         let (status, body) = self
             .submit(self.reporter_id, &self.reporter_token, Uuid::new_v4())
@@ -156,6 +183,16 @@ impl SupportAutomation {
         Ok(Uuid::parse_str(
             body["id"].as_str().context("missing report")?,
         )?)
+    }
+
+    async fn elapse_report_cooldown(&self, report: Uuid) -> anyhow::Result<()> {
+        sql(
+            &self.pool,
+            "update bug_reports set created_at=created_at-interval '1 minute' where id=$1",
+            &[&report],
+        )
+        .await?;
+        Ok(())
     }
 
     async fn follow_up(&self, report: Uuid, request: Uuid) -> anyhow::Result<(StatusCode, Value)> {
@@ -365,6 +402,7 @@ async fn only_customer_messages_enqueue_follow_up_and_reopen_once() -> anyhow::R
 #[tokio::test]
 async fn support_enrollment_requires_the_exact_reporter_and_source() -> anyhow::Result<()> {
     with_fixture("support-excluded", async |case| {
+        case.prepare_dispatch().await?;
         // Even a member of the destination project cannot activate the route.
         let (status, _) = case
             .submit(case.operator_id, &case.operator_token, Uuid::new_v4())
@@ -386,9 +424,107 @@ async fn support_enrollment_requires_the_exact_reporter_and_source() -> anyhow::
             &[&case.route_id, &Uuid::new_v4()],
         )
         .await?;
+        case.elapse_report_cooldown(report).await?;
+        let outside_space = case.report().await?;
+        let (status, _) = case.follow_up(outside_space, Uuid::new_v4()).await?;
+        assert_eq!(status, StatusCode::CREATED);
+
+        // Enrolling this reporter later must not turn a reply on an old case into AI work.
+        sql(
+            &case.pool,
+            "update support_automation_routes set source_project_id=null where id=$1",
+            &[&case.route_id],
+        )
+        .await?;
         let (status, _) = case.follow_up(report, Uuid::new_v4()).await?;
         assert_eq!(status, StatusCode::CREATED);
+        case.tick().await?;
         assert_eq!(case.event_count().await?, 0);
+        assert_eq!(case.jobs().await?, 0);
+
+        // The same active automation should pick up a new report from the enrolled account.
+        case.elapse_report_cooldown(outside_space).await?;
+        case.report().await?;
+        case.tick().await?;
+        assert_eq!(case.event_count().await?, 1);
+        assert_eq!(case.jobs().await?, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn account_scope_follows_one_reporter_across_spaces() -> anyhow::Result<()> {
+    with_fixture("support-account", async |case| {
+        let first = case.source_space().await?;
+        let second = case.source_space().await?;
+        let available = async |source: Option<Uuid>| -> anyhow::Result<bool> {
+            let mut path = format!(
+                "/support/automation-availability?expectedUserId={}",
+                case.reporter_id
+            );
+            if let Some(id) = source {
+                path.push_str(&format!("&projectId={id}"));
+            }
+            let (status, body) =
+                automation_json_request(&case.app, "GET", &path, &case.reporter_token, Value::Null)
+                    .await?;
+            assert_eq!(status, StatusCode::OK);
+            body["available"].as_bool().context("missing availability")
+        };
+        // Existing NULL sources remain limited to reports without a space.
+        assert!(available(None).await?);
+        assert!(!available(Some(first)).await?);
+        case.set_all_sources(true).await?;
+        assert!(available(Some(first)).await?);
+        assert!(available(Some(second)).await?);
+        assert!(available(None).await?);
+        assert!(!available(Some(case.project_id)).await?);
+        assert!(sql(
+            &case.pool,
+            "update support_automation_routes set source_project_id=$2 where id=$1",
+            &[&case.route_id, &first],
+        )
+        .await
+        .is_err());
+
+        // Another person can file a regular report in the very same space.
+        sql(
+            &case.pool,
+            "insert into project_memberships(project_id,user_id,role) values ($1,$2,'builder')",
+            &[&first, &case.operator_id],
+        )
+        .await?;
+        let submit = async |user: Uuid, token: &str, project: Uuid| {
+            automation_json_request(
+                &case.app,
+                "POST",
+                "/support/reports",
+                token,
+                json!({"expectedUserId":user, "clientRequestId":Uuid::new_v4(),
+                       "message":"Private support", "projectId":project}),
+            )
+            .await
+        };
+        assert_eq!(
+            submit(case.operator_id, &case.operator_token, first)
+                .await?
+                .0,
+            StatusCode::CREATED
+        );
+        assert_eq!(case.event_count().await?, 0);
+        for project in [first, second] {
+            let (status, body) = submit(case.reporter_id, &case.reporter_token, project).await?;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            case.elapse_report_cooldown(serde_json::from_value(body["id"].clone())?)
+                .await?;
+        }
+        assert_eq!(case.event_count().await?, 2);
+        // Narrowing the route before dispatch must make pending cross-space work ineligible.
+        case.prepare_dispatch().await?;
+        case.set_all_sources(false).await?;
+        case.tick().await?;
+        assert_eq!(case.jobs().await?, 0);
         Ok(())
     })
     .await
@@ -575,12 +711,7 @@ async fn refusing_the_run_binding_rolls_back_the_job_and_retains_the_event() -> 
 
         // The caller lost the successful response. A second case queues
         // independently and must survive the first job finishing.
-        sql(
-            &case.pool,
-            "update bug_reports set created_at=created_at-interval '1 minute' where id=$1",
-            &[&first],
-        )
-        .await?;
+        case.elapse_report_cooldown(first).await?;
         let second = case.report().await?;
         case.tick().await?;
         assert_eq!(case.jobs().await?, 1);
@@ -756,7 +887,12 @@ async fn reproduction_text_validation_precedes_storage() -> anyhow::Result<()> {
 // Exercise the scoped job API against the real dispatch row, without a worker.
 #[tokio::test]
 async fn only_the_current_leased_support_job_can_claim_an_event_once() -> anyhow::Result<()> {
-    exercise_job_claim(None).await
+    exercise_job_claim(None, false).await
+}
+
+#[tokio::test]
+async fn account_scope_rechecks_the_space_on_claim_and_follow_up() -> anyhow::Result<()> {
+    exercise_job_claim(None, true).await
 }
 
 #[tokio::test]
@@ -764,12 +900,18 @@ async fn only_the_current_leased_support_job_can_claim_an_event_once() -> anyhow
 async fn built_cli_replays_the_same_support_claim() -> anyhow::Result<()> {
     let cli =
         std::env::var("INSTAFY_SUPPORT_TEST_CLI").context("provide the built CLI entry point")?;
-    exercise_job_claim(Some(cli)).await
+    exercise_job_claim(Some(cli), false).await
 }
 
-async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
+async fn exercise_job_claim(cli: Option<String>, all_sources: bool) -> anyhow::Result<()> {
     with_fixture("support-job-claim", async |case| {
         case.prepare_dispatch().await?;
+        let source = if all_sources {
+            case.set_all_sources(true).await?;
+            Some(case.source_space().await?)
+        } else {
+            None
+        };
         let (created, response) = automation_json_request(
             &case.app,
             "POST",
@@ -778,6 +920,7 @@ async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
             json!({
                 "expectedUserId": case.reporter_id,
                 "clientRequestId": Uuid::new_v4(),
+                "projectId": source,
                 "message": "PRIVATE-SUPPORT-SUMMARY",
                 "details": "PRIVATE-SUPPORT-DETAILS",
                 "automationReproduction": SHARED_STEPS,
@@ -1104,6 +1247,19 @@ async fn exercise_job_claim(cli: Option<String>) -> anyhow::Result<()> {
                 "untrustedSteps": SHARED_STEPS,
             })
         );
+        if all_sources {
+            case.set_all_sources(false).await?;
+            assert_eq!(
+                claim(next.get("id"), &next_token).await?.0,
+                StatusCode::NOT_FOUND
+            );
+            assert_eq!(
+                read(next.get("id"), &next_token).await?.0,
+                StatusCode::NOT_FOUND
+            );
+            case.set_all_sources(true).await?;
+            assert_eq!(read(next.get("id"), &next_token).await?.0, StatusCode::OK);
+        }
         // A claim without any shared text must never fall back to the
         // customer's private report, even when the owner and lease match.
         sql(
