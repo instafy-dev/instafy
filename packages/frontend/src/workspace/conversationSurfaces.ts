@@ -1,6 +1,8 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { modelFormat } from "../ar/modelFile";
 import type { ConversationState } from "../conversations/conversationState";
-import { isArtifactPath } from "./artifactPath";
+import { isRecord } from "../utils/isRecord";
+import { isArtifactPath, isMapConfigPath } from "./artifactPath";
 import { conversationLayoutKey, forgetConversationLayouts, loadConversationLayout, saveConversationLayout } from "./workspaceTabPersistence";
 
 export type ConversationFileView = {
@@ -20,12 +22,26 @@ export type ConversationSitePreviewView = {
   /** Display only, supplied by the current frame. Never saved. */
   pageTitle?: string;
 };
+/** Only historical map previews need a path. A preview's web route is not its workspace folder. */
+export type ArtifactVersion = { revision: string; blobOid: string; mapConfigPath?: string };
+const GIT_OID = /^[0-9a-f]{40}$/;
+export function isArtifactVersion(value: unknown, isPreview?: boolean): value is ArtifactVersion {
+  if (!isRecord(value)) return false;
+  const preview = isPreview ?? value.kind === "preview";
+  return typeof value.revision === "string" && GIT_OID.test(value.revision)
+    && typeof value.blobOid === "string" && GIT_OID.test(value.blobOid)
+    && (preview ? typeof value.mapConfigPath === "string" && isMapConfigPath(value.mapConfigPath)
+      && isArtifactPath(value.mapConfigPath) : !("mapConfigPath" in value));
+}
+
 export type ConversationSurfaces = {
   activeId: string;
   resourceId: string;
   /** null pauses context. Closing a target leaves the next view without a primary. */
   artifactId?: string | null;
   artifactPicked?: boolean;
+  /** Explicit History choice scoped to one open view. Never restored with the layout. */
+  artifactVersion?: ArtifactVersion & { id: string };
   recentViews?: string[];
   split: boolean;
   ratio: number;
@@ -274,19 +290,32 @@ export function selectConversationView(state: ConversationSurfaces, id: string):
   // must not opt a split-view chat into browser control.
   const artifactId = id === "browser" ? (state.artifactId === null ? null : undefined) : id;
   if (state.activeId === id && state.artifactId === artifactId && !state.artifactPicked) return state;
-  return { ...state, activeId: id, resourceId: id, artifactId, artifactPicked: false, recentViews: rememberView(state, id) };
+  return { ...state, activeId: id, resourceId: id, artifactId, artifactPicked: false,
+    artifactVersion: undefined, recentViews: rememberView(state, id) };
 }
 
 /** Choose a target without covering the transcript on a small screen. */
 export function chooseConversationArtifact(state: ConversationSurfaces, id: string | null): ConversationSurfaces {
   if (id === null || id === "auto") {
     const artifactId = id === null ? null : state.resourceId === "browser" ? undefined : state.resourceId;
-    return { ...state, artifactId, artifactPicked: false };
+    return { ...state, artifactId, artifactPicked: false, artifactVersion: undefined };
   }
   if (id !== "browser" && !state.files.some(file => file.id === id) &&
       !state.previews.some(preview => preview.id === id)) return state;
   return { ...state, activeId: state.activeId === "chat" ? "chat" : id, resourceId: id,
-    artifactId: id, artifactPicked: true, recentViews: rememberView(state, id) };
+    artifactId: id, artifactPicked: true, artifactVersion: undefined, recentViews: rememberView(state, id) };
+}
+
+/** Use the chosen revision as chat context without changing the open file or preview. */
+export function chooseConversationVersion(state: ConversationSurfaces, id: string, version: ArtifactVersion): ConversationSurfaces {
+  const file = state.files.some(item => item.id === id && id === `file:${item.path}`
+    && isArtifactPath(item.path) && modelFormat(item.path) !== "usdz");
+  const site = state.previews.some(item => item.id === id && isSitePreviewId(item.previewId)
+    && id === sitePreviewViewId(item.previewId));
+  if ((!file && !site) || !isArtifactVersion(version, site)) return state;
+  return { ...chooseConversationArtifact(state, id), activeId: "chat",
+    artifactVersion: { id, revision: version.revision, blobOid: version.blobOid,
+      ...(site && { mapConfigPath: version.mapConfigPath }) } };
 }
 
 /** A browser prompt shows in Chat and in Browser: either stays in front, anything else gives way to Chat. */
@@ -315,6 +344,7 @@ export function closeConversationFile(state: ConversationSurfaces, id: string, h
     resourceId: state.resourceId === id ? nextId : state.resourceId,
     artifactPicked: state.artifactId === id ? false : state.artifactPicked,
     artifactId: state.artifactId === id ? undefined : state.artifactId,
+    artifactVersion: state.artifactVersion?.id === id ? undefined : state.artifactVersion,
   };
 }
 
@@ -343,6 +373,7 @@ export function closeConversationPreview(state: ConversationSurfaces, id: string
     resourceId: state.resourceId === id ? nextId : state.resourceId,
     artifactPicked: state.artifactId === id ? false : state.artifactPicked,
     artifactId: state.artifactId === id ? undefined : state.artifactId,
+    artifactVersion: state.artifactVersion?.id === id ? undefined : state.artifactVersion,
   };
 }
 

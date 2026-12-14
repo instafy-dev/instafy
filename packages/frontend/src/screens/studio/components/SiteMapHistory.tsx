@@ -5,10 +5,15 @@ import { controllerClient } from "../../../sdk/instafy";
 import { useActiveWorkspaceVersioning } from "../../../workspace/useActiveWorkspaceVersioning";
 import { useWorkspaceAvailability } from "../../../workspace/WorkspaceAvailabilityProvider";
 import { MapHistory } from "./MapHistory";
+import type { UseFileVersion } from "./FileHistory";
 import { isMapConfigPath } from "./mapVersionHistory";
 
 /** A controller-provided page folder could be any site. Check only its exact map configuration. */
-export function SiteMapHistory({ projectId, pageFolder }: { projectId: string; pageFolder: string }) {
+export function SiteMapHistory({ projectId, pageFolder, onUseVersion }: {
+  projectId: string;
+  pageFolder: string;
+  onUseVersion?: UseFileVersion;
+}) {
   const { activeProjectId, projectAccessDeleted, projectAccessUnavailable, projectCapabilitiesResolved, canWriteProject } = useProject();
   const { desktopOrigin } = useRuntime();
   const { issue, recoveryVersion } = useWorkspaceAvailability();
@@ -19,14 +24,15 @@ export function SiteMapHistory({ projectId, pageFolder }: { projectId: string; p
       !desktopOrigin?.endpoint || desktopOrigin.presence?.status === "offline") return null;
 
   return <ListedMapHistory key={JSON.stringify([projectId, originId, path, mode, recoveryVersion])} projectId={projectId}
-    originId={originId} path={path} readOnly={!canWriteProject || issue !== null} />;
+    originId={originId} path={path} readOnly={!canWriteProject || issue !== null} onUseVersion={onUseVersion} />;
 }
 
-function ListedMapHistory({ projectId, originId, path, readOnly }: {
+function ListedMapHistory({ projectId, originId, path, readOnly, onUseVersion }: {
   projectId: string;
   originId: string;
   path: string;
   readOnly: boolean;
+  onUseVersion?: UseFileVersion;
 }) {
   const [found, setFound] = useState(false);
   useEffect(() => {
@@ -39,5 +45,6 @@ function ListedMapHistory({ projectId, originId, path, readOnly }: {
     return () => { current = false; };
   }, [originId, path, projectId]);
 
-  return found ? <MapHistory projectId={projectId} originId={originId} path={path} compact readOnly={readOnly} saving={false} /> : null;
+  return found ? <MapHistory projectId={projectId} originId={originId} path={path} compact readOnly={readOnly}
+    saving={false} onUseVersion={onUseVersion} /> : null;
 }

@@ -3,7 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodeFile } from "../../../../types";
-import { FileHistory } from "../FileHistory";
+import { FileHistory, type UseFileVersion } from "../FileHistory";
 
 const api = vi.hoisted(() => ({
   list: vi.fn(), read: vi.fn(), model: vi.fn(), reload: vi.fn(), restore: vi.fn(), status: vi.fn(),
@@ -66,10 +66,10 @@ describe("File history", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  async function render(current = file, readOnly = false) {
+  async function render(current = file, readOnly = false, onUseVersion?: UseFileVersion) {
     await act(async () => root.render(
       <FileHistory kind="document" projectId="space" originId="origin" file={current} compact={false} readOnly={readOnly}
-        saving={false} restore={api.restore} />,
+        saving={false} restore={api.restore} onUseVersion={onUseVersion} />,
     ));
   }
   async function renderModel(dirty = false, busy = false, blobOid = "blob-" + newest) {
@@ -79,6 +79,7 @@ describe("File history", () => {
     ));
   }
   const action = () => container.querySelector<HTMLButtonElement>('[data-testid="file-version-restore"]');
+  const useInChat = () => container.querySelector<HTMLButtonElement>('[data-testid="file-version-use-in-chat"]');
   const previews = () => Array.from(container.querySelectorAll("pre"), element => element.textContent);
   async function click(label: string) {
     const button = Array.from(container.querySelectorAll("button")).find(item => item.textContent === label);
@@ -92,6 +93,63 @@ describe("File history", () => {
       select.dispatchEvent(new Event("change", { bubbles: true }));
     });
   }
+
+  it("references the chosen save from a read-only document, leaving the draft alone", async () => {
+    const useVersion = vi.fn();
+    const draft = { ...file, modified: "private draft" };
+    await render(draft, true, useVersion);
+    await click("History");
+    await choose("Selected version", original);
+    await choose("Compare with", previous);
+    expect(action()).toBeNull();
+    await click("Use in chat");
+    expect(useVersion).toHaveBeenCalledExactlyOnceWith(file.path, { revision: original, blobOid: content(original).blobOid });
+    expect(draft.modified).toBe("private draft");
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(api.restore).not.toHaveBeenCalled();
+  });
+
+  it("waits for the saved model to render and references it independently of live adjustments", async () => {
+    const useVersion = vi.fn();
+    await act(async () => root.render(
+      <FileHistory kind="model" projectId="space" originId="origin" compact={false} readOnly={false}
+        file={{ path: "marker.glb", blobOid: "blob-" + newest, dirty: true, busy: false }} saving={false}
+        restore={api.restore} reload={api.reload} onUseVersion={useVersion} />,
+    ));
+    await click("History");
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await choose("Selected version", original);
+    await click("Compare with ready");
+    expect(useInChat()?.disabled).toBe(true);
+    await click("Selected version ready");
+    expect(action()?.disabled).toBe(true);
+    await click("Use in chat");
+    expect(useVersion).toHaveBeenCalledExactlyOnceWith("marker.glb", { revision: original, blobOid: "blob-" + original });
+    expect(api.restore).not.toHaveBeenCalled();
+    expect(api.reload).not.toHaveBeenCalled();
+  });
+
+  it("only references a complete map and sends the selected configuration blob and revision", async () => {
+    const useVersion = vi.fn();
+    const path = "sites/walk/map.config.json";
+    const blobOid = "a".repeat(40);
+    api.map.mockImplementation(async (_, rev) => ({
+      rev, blobOid, title: "Walk " + rev[0], features: [], notes: [], attribution: [], files: [],
+      warnings: rev === previous ? ["Unsupported layer"] : [],
+    }));
+    await act(async () => root.render(
+      <FileHistory kind="map" projectId="space" originId="origin" compact readOnly={false}
+        file={{ path }} saving={false} atomic={false} buffers={[]} onRestored={api.reload} onUseVersion={useVersion} />,
+    ));
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Map history"]')!.click());
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(useInChat()?.disabled).toBe(true);
+    await choose("Selected version", original);
+    await click("Use in chat");
+    expect(useVersion).toHaveBeenCalledExactlyOnceWith(path, { revision: original, blobOid });
+    expect(api.save).not.toHaveBeenCalled();
+    expect(api.reload).not.toHaveBeenCalled();
+  });
 
   it("compares whole maps and guards against the newest map even when neither side shows it", async () => {
     const path = "sites/walk/map.config.json";
@@ -180,6 +238,7 @@ describe("File history", () => {
     await render();
     expect(api.list).not.toHaveBeenCalled();
     await click("History");
+    expect(useInChat()).toBeNull();
     expect(previews()).toEqual(["lighthouse", "market"]);
     await click("Restore selected version");
     await click("Cancel");
@@ -211,17 +270,21 @@ describe("File history", () => {
   });
 
   it("discards late reads and swaps the two sides without offering to restore identical bytes", async () => {
-    await render();
+    const useVersion = vi.fn();
+    await render(file, false, useVersion);
     await click("History");
     let finish!: () => void;
     api.read.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(content(original)); }));
     await choose("Selected version", original);
     expect(action()).toBeNull();
+    expect(useInChat()).toBeNull();
     expect(previews()).toEqual([]);
     await choose("Selected version", newest);
     await act(async () => finish());
     expect(previews()).toEqual(["market", "harbor"]);
     expect(action()?.disabled).toBe(true);
+    await click("Use in chat");
+    expect(useVersion).toHaveBeenCalledExactlyOnceWith(file.path, { revision: newest, blobOid: content(newest).blobOid });
   });
 
   it("paginates across unrelated commits, deduplicates results and keeps the dialog on failure", async () => {

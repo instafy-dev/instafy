@@ -74,6 +74,25 @@ describe("ChatPanel chat attachments", () => {
     );
   });
 
+  it("shows a restored revision independently of the current context picker", () => {
+    expect(chatPanel).toContain("normalizeChatMessageStashEnvelope(restoredMessageStash.composerEnvelope).metadata?.artifactContext");
+    const toolbar = jsxProps(chatPanel, "ChatComposerSurface");
+    expect(toolbar).toMatch(/artifactControl=\{showArtifactPicker[\s\S]*?: isArtifactVersion\(restoredArtifact\)[\s\S]*?\{artifactVersionLabel\(restoredArtifact\)\} · Restored draft/);
+  });
+
+  it("drops the local restore on a person's clear, retaining it during the send's own temporary clear", () => {
+    const start = chatPanel.indexOf("const handleChatInputChange = useCallback(");
+    const body = chatPanel.slice(start, chatPanel.indexOf("latestInputValueRef.current = nextValue;", start));
+    expect(body).toMatch(/if \(!nextValue\.trim\(\)\) \{[\s\S]*?if \(latestInputValueRef\.current\.trim\(\)\) setRestoredMessageStash\(null\);/);
+    expect(body).not.toContain("removeServerMessageStash");
+  });
+
+  it("releases the submitted draft before cleanup can fail, preserving any newer restore", () => {
+    const start = chatPanel.indexOf("shouldDeleteRestoredMessageStashAfterAction({");
+    const body = chatPanel.slice(start, chatPanel.indexOf("return submitted;", start));
+    expect(body).toMatch(/setRestoredMessageStash\(current => current === restoredStash \? null : current\);\s*try \{\s*await removeServerMessageStash\(restoredStash\.id\);/);
+  });
+
   it("gives a failed send's restored draft its reply context back", () => {
     const start = chatPanel.indexOf("const invokeSubmitMessage = useCallback<SubmitMessageFn>");
     const body = chatPanel.slice(start, chatPanel.indexOf("return submitted;", start));

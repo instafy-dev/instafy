@@ -1,14 +1,15 @@
 import { isArtifactPath } from "../../../workspace/artifactPath";
 import { previewDisplayTitle } from "./previewHost/hostMessages";
 import { modelFormat } from "../../../ar/modelFile";
-import { conversationFileLabel, isSitePreviewId, type ConversationSurfaces } from "../../../workspace/conversationSurfaces";
+import { conversationFileLabel, isArtifactVersion, isSitePreviewId, type ArtifactVersion, type ConversationSurfaces } from "../../../workspace/conversationSurfaces";
 import type { FileArtifactDetails } from "./FilesPanel";
 
 // Only the data portion of a reference travels with a workspace turn. Browser
 // messages use the existing page binding, transport and approval protocol.
 export type WorkspaceArtifact =
   | { kind: "file" | "model"; path: string; blobOid?: string; startLine?: number; endLine?: number; scalePercent?: number; yaw?: number }
-  | { kind: "preview"; previewId: string };
+  | { kind: "preview"; previewId: string }
+  | (Exclude<OpenArtifact, { kind: "browser" }> & ArtifactVersion);
 export type ComposerArtifact = WorkspaceArtifact | { kind: "browser" } | { kind: "none" };
 type OpenArtifact =
   | { kind: "file" | "model"; path: string }
@@ -32,6 +33,7 @@ export type ArtifactChoice = {
 };
 
 export { isArtifactPath };
+export const artifactVersionLabel = (version: ArtifactVersion) => `Version ${version.revision.slice(0, 8)}`;
 
 function fileChoice(path: string, label: string, details?: FileArtifactDetails | null): ArtifactChoice {
   const model = Boolean(modelFormat(path));
@@ -96,9 +98,21 @@ export function conversationArtifacts(
   // browser can no longer be the target, but open workspace views still apply.
   const id = surfaces.artifactId === undefined && browser?.active ? "browser"
     : surfaces.artifactId === "browser" && !browser ? undefined : surfaces.artifactId;
-  const selected = choices.find(choice => choice.id === id);
-  const target: ComposerArtifact | null = selected?.target ?? (id !== undefined ? { kind: "none" } : null);
+  let selected = choices.find(choice => choice.id === id);
   const picked = Boolean(selected && surfaces.artifactPicked && surfaces.artifactId === selected.id);
+  const version = surfaces.artifactVersion;
+  // Keep the menu choices live. Lines and transforms describe the open editor
+  // and have no meaning for the earlier revision selected in History.
+  if (picked && selected && version?.id === selected.id && selected.target.kind !== "browser") {
+    const { revision, blobOid, mapConfigPath } = version;
+    const current = selected.target;
+    // Never silently switch a damaged historical reference to the current view.
+    selected = !isArtifactVersion(version, current.kind === "preview") ? undefined :
+      { ...selected, detail: artifactVersionLabel(version), target: current.kind === "preview"
+        ? { kind: "preview", previewId: current.previewId, revision, blobOid, mapConfigPath }
+        : { kind: current.kind, path: current.path, revision, blobOid } };
+  }
+  const target: ComposerArtifact | null = selected?.target ?? (id !== undefined ? { kind: "none" } : null);
   // The browser's own composer has a different tool set. A browser sitting
   // beside Chat contributes only a presence hint on a workspace turn.
   const awareness: ArtifactAwareness | null = choices.length && target?.kind !== "browser" && target?.kind !== "none"

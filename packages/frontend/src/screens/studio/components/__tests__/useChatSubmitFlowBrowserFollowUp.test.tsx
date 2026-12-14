@@ -17,6 +17,7 @@ import { BROWSER_CONTINUES_RUN_METADATA_KEY } from "../useChatBrowserHandoff";
 import { useChatSubmitFlow } from "../useChatSubmitFlow";
 import { DEFAULT_CONVERSATION_SURFACES, openConversationFile, openConversationPreview, selectConversationView } from "../../../../workspace/conversationSurfaces";
 import { conversationArtifacts, type ArtifactAwareness } from "../composerArtifact";
+import { normalizeChatMessageStashEnvelope } from "../chatMessageStashEnvelope";
 
 type HookOptions = Parameters<typeof useChatSubmitFlow>[0];
 type HookResult = ReturnType<typeof useChatSubmitFlow>;
@@ -370,6 +371,23 @@ describe("a message from the chat right after a browser turn", () => {
     expect(payload(replay).metadata.artifactContext).toEqual(artifact);
     expect(payload(replay).metadata.artifactAwareness).toEqual(awareness);
     expect(payload(replay).runtimeOverride).toBeNull();
+  });
+
+  it.each(["send", "queue"] as const)("keeps a restored revision through %s with automatic context paused", async intent => {
+    const saved = {
+      artifactContext: { kind: "model", path: "cube.glb", revision: "cd".repeat(20), blobOid: "ab".repeat(20) },
+      artifactAwareness: { mode: "picked", open: [] },
+    };
+    const envelope = normalizeChatMessageStashEnvelope({ targetAgentHandles: ["octo"], metadata: saved });
+    const options = createOptions({ composerArtifact: { kind: "none" }, sharedBrowserActive: true });
+    const restored = { ...envelope, message: "Make the earlier cube red.", editorState: null };
+    expect(await submit(options, restored, { intent, fromComposer: true })).toBe(true);
+    const sent = intent === "send" ? payload(options) : vi.mocked(options.submitSendIntent).mock.calls[0]![0].request;
+    expect(sent.metadata).toMatchObject(saved);
+    expect(sent.metadata).not.toHaveProperty("browserTransport");
+    const next = createOptions({ composerArtifact: { kind: "none" } });
+    expect(await submit(next)).toBe(true);
+    expect(payload(next).metadata).not.toHaveProperty("artifactContext");
   });
 
   it("does not retarget site actions, restored drafts or automatic retries", async () => {
