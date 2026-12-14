@@ -72,7 +72,7 @@ import {
 import { resolveViewerStateWithoutActiveFile } from "./filesPanelViewerSync";
 import { describeFileViewerFacts } from "./filesViewerFooter";
 import { FileDetailsFooter } from "./FileDetailsFooter";
-import { FileHistory } from "./FileHistory";
+import { FileHistory, type UseFileVersion } from "./FileHistory";
 import { MapHistory } from "./MapHistory";
 import { isMapConfigPath } from "./mapVersionPaths";
 import { FilesExplorerTree } from "./FilesExplorerTree";
@@ -115,6 +115,7 @@ type SelectionEditor = Pick<Parameters<OnMount>[0], "getSelection" | "onDidChang
 
 interface FilesPanelProps {
   onArtifactDetails?: (details: FileArtifactDetails | null) => void;
+  onUseVersion?: UseFileVersion;
   /** A conversation owns selection; suppress global file-tab navigation. */
   embeddedOpenRequest?: OpenWorkspaceFileEventDetail | null;
   initialRootPath?: string;
@@ -470,6 +471,7 @@ function isInstafyManagedPath(path: string): boolean {
 export function FilesPanel({
   embeddedOpenRequest,
   onArtifactDetails,
+  onUseVersion,
   initialRootPath,
   tabsSlot = null,
   renderMode = "workspace",
@@ -2306,6 +2308,7 @@ export function FilesPanel({
               file={{ path: historyModelPath, ...modelEditor }}
               compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady}
               saving={versionedSaving} restore={restoreModel} onViewing={onViewingModelHistory}
+              onUseVersion={onUseVersion}
               reload={version => {
                 const entry = viewerStateRef.current.entry;
                 if (entry?.path === historyModelPath) {
@@ -2323,14 +2326,15 @@ export function FilesPanel({
                 <>
                   {isMapConfigPath(activeFile.path) && (
                     <MapHistory projectId={activeProjectId} originId={filesVersioning.originId} path={activeFile.path}
-                      compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady} saving={versionedSaving} />
+                      compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady} saving={versionedSaving}
+                      onUseVersion={onUseVersion} />
                   )}
                   <FileHistory
                     kind="document"
                     key={JSON.stringify([activeProjectId, filesVersioning.originId, activeFile.id, rawPath])}
                     projectId={activeProjectId} originId={filesVersioning.originId} file={activeFile}
                     compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady}
-                    saving={versionedSaving} restore={restoreVersion}
+                    saving={versionedSaving} restore={restoreVersion} onUseVersion={onUseVersion}
                   />
                 </>
               ) : null}
@@ -2435,6 +2439,7 @@ export function FilesPanel({
       filesVersioning.originId,
       historyModelPath,
       modelEditor,
+      onUseVersion,
       onViewingModelHistory,
       openUnsupportedFile,
       restoreModel,

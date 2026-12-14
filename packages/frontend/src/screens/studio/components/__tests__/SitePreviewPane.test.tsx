@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ControllerApiError } from "../../../../services/runtimeController/core";
+import { SitePreviewPanel } from "../SitePreviewPanel";
+import type { UseFileVersion } from "../FileHistory";
 import { NO_MOUNTED_SITE_PREVIEWS, SITE_PREVIEW_HEALTH_POLL_MS, SITE_PREVIEW_HEARTBEAT_MS, SitePreviewPane, nextMountedSitePreviews } from "../SitePreviewPane";
 import { withHostQuery } from "../previewHost/hostMessages";
 import { SITE_LAYOUT_ANSWER_WAIT_MS } from "../previewHost/useSiteHost";
@@ -36,8 +38,14 @@ vi.mock("../../../../services/runtimeController/previews", async (importOriginal
 });
 vi.mock("../../../../utils/openExternalUrl", () => ({ reserveExternalWindow: mocks.reserveExternalWindow }));
 vi.mock("../SiteMapHistory", () => ({
-  SiteMapHistory: ({ projectId, pageFolder }: { projectId: string; pageFolder: string }) =>
-    <button data-testid="map-history" data-project={projectId} data-page={pageFolder}>History</button>,
+  SiteMapHistory: ({ projectId, pageFolder, onUseVersion }: {
+    projectId: string; pageFolder: string; onUseVersion?: UseFileVersion;
+  }) => (
+    <button data-testid="map-history" data-project={projectId} data-page={pageFolder}
+      onClick={() => onUseVersion?.(pageFolder + "/map.config.json", { revision: "a".repeat(40), blobOid: "b".repeat(40) })}>
+      History
+    </button>
+  ),
 }));
 
 function record(overrides: Record<string, unknown> = {}) {
@@ -132,6 +140,21 @@ describe("SitePreviewPane", () => {
     mocks.getSitePreview.mockResolvedValue(record());
     await render(true);
     expect(history()).toBeNull();
+  });
+
+  it("identifies a saved map by visible preview ID and validated map configuration without a viewer URL", async () => {
+    const useVersion = vi.fn();
+    mocks.getSitePreview.mockResolvedValue(record({ pageFolder: "sites/harbor" }));
+    await act(async () => root.render(
+      <SitePreviewPanel id="panel" label="Map" projectId="project-1" scope="chat-1" visiblePreviewId={PREVIEW_ID}
+        previews={[{ id: "site", title: "Harbor", previewId: PREVIEW_ID }]} onUseVersion={useVersion} />,
+    ));
+    await flush();
+    expect(useVersion).not.toHaveBeenCalled();
+    await click("[data-testid=map-history]");
+    expect(useVersion).toHaveBeenCalledExactlyOnceWith(PREVIEW_ID, {
+      revision: "a".repeat(40), blobOid: "b".repeat(40), mapConfigPath: "sites/harbor/map.config.json",
+    });
   });
 
   it("ignores an older map response after access was revoked", async () => {

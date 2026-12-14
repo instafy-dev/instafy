@@ -1,8 +1,6 @@
 import { isRecord } from "../../../utils/isRecord";
 
-export function isMapConfigPath(path: string) {
-  return /^sites\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/map\.config\.json$/.test(path);
-}
+export { isMapConfigPath } from "../../../workspace/artifactPath";
 
 export function localLayerPath(data: string): string | null {
   const relative = data.replace(/^\.\//, "");

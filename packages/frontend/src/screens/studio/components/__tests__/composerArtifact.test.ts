@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  DEFAULT_CONVERSATION_SURFACES as empty, chooseConversationArtifact as choose,
+  DEFAULT_CONVERSATION_SURFACES as empty, chooseConversationArtifact as choose, chooseConversationVersion as pin,
   closeConversationBrowser, closeConversationFile, closeConversationPreview, openConversationFile,
   openConversationPreview, selectConversationView as view, updatePreviewPageTitle,
 } from "../../../../workspace/conversationSurfaces";
@@ -13,8 +13,90 @@ const map = { previewId: "12345678-9abc-4def-bcde-123456789abc", title: "Lisbon 
 const files = openConversationFile(openConversationFile(empty, notes), cube);
 const views = openConversationPreview(files, map);
 const oid = "ab".repeat(20);
+const version = { revision: "cd".repeat(20), blobOid: "ef".repeat(20) };
+const mapVersion = { ...version, mapConfigPath: "sites/Lisbon-1_walk/map.config.json" };
 
 describe("conversation artifact context", () => {
+  it("uses only the chosen revision and blob for the primary, without changing editor details", () => {
+    for (const [file, kind] of [[cube, "model"], [notes, "file"]] as const) {
+      const current = { path: file.path, blobOid: oid, startLine: 3, endLine: 8, scalePercent: 140, yaw: 20 };
+      const chosen = pin(views, file.id, version);
+      expect(chosen).toMatchObject({ activeId: "chat", resourceId: file.id, artifactId: file.id, artifactPicked: true });
+      const { selected, target, awareness, choices } = context(chosen, browser, current);
+      expect(selected?.detail).toBe("Version cdcdcdcd");
+      expect(target).toStrictEqual({ kind, path: file.path, ...version });
+      expect(awareness?.mode).toBe("picked");
+      expect(choices.find(item => item.id === file.id)?.target).toEqual(context(view(views, file.id), browser, current).target);
+      expect(context(chosen, browser, { ...current, dirty: true }).target).toEqual(target);
+      expect(context(choose(chosen, file.id), browser, current).target).toEqual(context(view(views, file.id), browser, current).target);
+    }
+  });
+
+  it("keeps historical maps scoped to their preview and keeps every secondary identity-only", () => {
+    const details = { path: cube.path, blobOid: oid, scalePercent: 140, yaw: 20 };
+    const extra = { ...mapVersion, path: "sites/private/map.config.json", title: "hidden", url: "private" };
+    const chosen = pin(views, views.activeId, extra);
+    expect(chosen.artifactVersion).toStrictEqual({ ...mapVersion, id: views.activeId });
+    const { target, awareness } = context(chosen, browser, details);
+    expect(workspaceArtifactMetadata(target, awareness)).toStrictEqual({
+      artifactContext: { kind: "preview", previewId: map.previewId, ...mapVersion },
+      artifactAwareness: { mode: "picked", open: [
+        { kind: "model", path: cube.path }, { kind: "file", path: notes.path }, { kind: "browser" },
+      ] },
+    });
+    expect(context(choose(chosen, "auto"), null).target).toStrictEqual({ kind: "preview", previewId: map.previewId });
+    expect(context(choose(chosen, notes.id), null).awareness?.open[0]).toStrictEqual({ kind: "preview", previewId: map.previewId });
+    expect(closeConversationPreview(chosen, views.activeId, true).artifactVersion).toBeUndefined();
+  });
+
+  it("only accepts exact workspace map configuration paths on saved preview references", () => {
+    expect(pin(views, notes.id, mapVersion)).toBe(views);
+    expect(pin(views, cube.id, mapVersion)).toBe(views);
+    expect(pin(views, views.activeId, version)).toBe(views);
+    const chosen = pin(views, views.activeId, mapVersion);
+    for (const mapConfigPath of ["", "https://preview.example/map.config.json", "/sites/walk/map.config.json",
+      "sites/walk/map.config.json?token=hidden", "sites/walk/map.config.json\n", "sites/../map.config.json",
+      "sites/walk/other/map.config.json", "sites/a/data.json", "sites/id_rsa/map.config.json",
+      "sites/" + "a".repeat(129) + "/map.config.json"]) {
+      expect(pin(views, views.activeId, { ...version, mapConfigPath })).toBe(views);
+      const damaged = { ...chosen, artifactVersion: { ...version, id: views.activeId, mapConfigPath } };
+      expect(context(damaged, browser)).toMatchObject({ target: { kind: "none" }, awareness: null });
+    }
+    const file = { id: "file:" + mapVersion.mapConfigPath, path: mapVersion.mapConfigPath };
+    const fromFile = pin(openConversationFile(views, file), file.id, version);
+    expect(context(fromFile, null).target).toStrictEqual({ kind: "file", path: file.path, ...version });
+  });
+
+  it("releases a revision on explicit context changes or closing its view, never by just focusing chat", () => {
+    const chosen = pin(views, cube.id, version);
+    for (const state of [view(chosen, "chat"), closeConversationFile(chosen, notes.id, true),
+      closeConversationPreview(chosen, views.activeId, true)]) {
+      expect(context(state, browser).target).toStrictEqual({ kind: "model", path: cube.path, ...version });
+    }
+    for (const state of [choose(chosen, "auto"), choose(chosen, null), choose(chosen, notes.id), choose(chosen, cube.id),
+      view(chosen, "browser"), view(chosen, cube.id), view(chosen, notes.id), closeConversationFile(chosen, cube.id, true)]) {
+      expect(state.artifactVersion).toBeUndefined();
+      expect(JSON.stringify(context(state, browser))).not.toContain(version.revision);
+    }
+    expect(context({ ...chosen, artifactPicked: false }, null).target).toEqual({ kind: "model", path: cube.path });
+    expect(context({ ...chosen, artifactId: notes.id }, null).target).toEqual({ kind: "file", path: notes.path });
+  });
+
+  it("rejects malformed revisions, hidden or closed resources, unsupported models and mismatched view ids", () => {
+    for (const invalid of ["", "HEAD", oid.toUpperCase(), oid.slice(1), oid + "0", "a".repeat(64)]) {
+      expect(pin(views, notes.id, { ...version, revision: invalid })).toBe(views);
+      expect(pin(views, cube.id, { ...version, blobOid: invalid })).toBe(views);
+    }
+    for (const id of ["browser", "file:missing.md", "preview:missing-site"]) expect(pin(views, id, version)).toBe(views);
+    for (const file of [{ id: "file:.envrc", path: ".envrc" }, { id: "file:copy.md", path: notes.path },
+      { id: "file:asset.USDZ", path: "asset.USDZ" }]) {
+      const state = openConversationFile(views, file);
+      expect(pin(state, file.id, version)).toBe(state);
+    }
+    const mismatch = { ...views, previews: [{ ...map, id: "preview:wrong-site" }] };
+    expect(pin(mismatch, "preview:wrong-site", mapVersion)).toBe(mismatch);
+  });
+
   it("uses the current preview title for display only", () => {
     const current = updatePreviewPageTitle(views, map.previewId, "Lisbon in bloom");
     const { selected, target, awareness } = context(current, null);

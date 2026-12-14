@@ -37,6 +37,13 @@ to see their width, height and depth in millimetres. The two cameras start at
 the same scale. Drag or zoom either side independently and use **Reset view** to
 return it to the common frame. These previews leave the live editor alone.
 
+In a conversation, choose **Use in chat** and ask “Keep the earlier shape and
+make a red copy.” The composer shows the selected revision. The current model
+stays open. The [Instafy AR skill](https://github.com/instafy-dev/ar-skill-pack)
+supports whole-model recoloring for opaque, solid GLBs. Models with textures,
+vertex colors, transparency or emission need a different editing workflow.
+See [Work from a saved version](Artifact-Context.md#work-from-a-saved-version).
+
 **Restore selected version** saves the selected GLB bytes as a new version after
 confirmation. Reopen History to restore the prior version again. If you have local
 adjustments, keep them with **Save copy**, then reset scale and rotation and clear

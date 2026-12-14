@@ -2,7 +2,9 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_CONVERSATION_SURFACES, closeConversationBrowser, closeConversationFile, closeConversationPreview, conversationFileLabel, conversationResourceId, openConversationFile, openConversationPreview, readConversationSurfaces, selectConversationView, useConversationSurfacesOwner, visibleSitePreviewId } from "../conversationSurfaces";
+import { DEFAULT_CONVERSATION_SURFACES, chooseConversationVersion, closeConversationBrowser, closeConversationFile, closeConversationPreview, conversationFileLabel, conversationResourceId, openConversationFile, openConversationPreview, readConversationSurfaces, selectConversationView, useConversationSurfacesOwner, visibleSitePreviewId } from "../conversationSurfaces";
+
+const version = { revision: "cd".repeat(20), blobOid: "ab".repeat(20), mapConfigPath: "sites/docs/map.config.json" };
 
 describe("conversation surface ownership", () => {
   beforeEach(() => { sessionStorage.clear(); });
@@ -52,12 +54,14 @@ describe("conversation surface ownership", () => {
     const restore = (resourceId: string, artifactId: string | null) => {
       sessionStorage.setItem("instafy:conversation-views:test", JSON.stringify({
         activeId: "chat", resourceId, files: [file], artifactId, artifactPicked: true, recentViews: ["file:hidden.md"],
+        artifactVersion: { id: file.id, ...version },
       }));
       return readConversationSurfaces("test");
     };
     const workspace = restore(file.id, "browser");
     expect(workspace.artifactId).toBe(file.id);
     expect(workspace.artifactPicked).toBeUndefined();
+    expect(workspace.artifactVersion).toBeUndefined();
     expect(workspace.recentViews).toBeUndefined();
     expect(restore("browser", "browser").artifactId).toBeUndefined();
     const paused = restore(file.id, null);
@@ -167,10 +171,15 @@ describe("conversation surface ownership", () => {
     const scope = JSON.stringify(["user1", "project1", "chat1"]);
     const extra = { previewId, title: "Docs site", viewerUrl: "https://p-abc--def.preview.test/" };
     await act(async () => owner.update(scope, state => openConversationPreview(state, extra)));
+    await act(async () => owner.update(scope, state => chooseConversationVersion(state, `preview:${previewId}`, version)));
+    expect(owner.read(scope).artifactVersion).toEqual({ id: `preview:${previewId}`, ...version });
     await act(async () => root.unmount());
     const written = sessionStorage.getItem(`instafy:conversation-views:${scope}`) ?? "";
     expect(JSON.parse(written).previews).toEqual([{ id: `preview:${previewId}`, previewId, title: "Docs site" }]);
     expect(written).not.toContain("p-abc");
+    expect(written).not.toContain(version.revision);
+    expect(written).not.toContain(version.blobOid);
+    expect(written).not.toContain(version.mapConfigPath);
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 

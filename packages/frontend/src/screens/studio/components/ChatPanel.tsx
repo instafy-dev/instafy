@@ -428,9 +428,14 @@ import { useConversationMessageMetadata } from "../../../conversations/Conversat
 import { ConversationPreviewContext, type ConversationPreviewOpener } from "../../../workspace/ConversationPreviewContext";
 import { browserViewTabDetails } from "../../../workspace/browserViewTab";
 import { ComposerArtifactPicker } from "./ComposerArtifactPicker";
-import { conversationArtifacts, workspaceArtifactMetadata } from "./composerArtifact";
+import { artifactVersionLabel, conversationArtifacts, workspaceArtifactMetadata } from "./composerArtifact";
 import type { FileArtifactDetails } from "./FilesPanel";
-import { chooseConversationArtifact, conversationSurfaceScope, closeConversationBrowser, closeConversationFile, closeConversationPreview, conversationFileLabel, conversationResourceId, openConversationFile, openConversationPreview, selectConversationView, updatePreviewPageTitle, visibleSitePreviewId } from "../../../workspace/conversationSurfaces";
+import {
+  type ArtifactVersion, chooseConversationArtifact, chooseConversationVersion, conversationSurfaceScope,
+  closeConversationBrowser, closeConversationFile, closeConversationPreview, conversationFileLabel,
+  conversationResourceId, isArtifactVersion, openConversationFile, openConversationPreview, selectConversationView,
+  sitePreviewViewId, updatePreviewPageTitle, visibleSitePreviewId,
+} from "../../../workspace/conversationSurfaces";
 import { previewDisplayTitle } from "./previewHost/hostMessages";
 import { SitePreviewPanel } from "./SitePreviewPanel";
 import { askOutcomesFromRuns, composerAskSender, siteAskAccess } from "./previewHost/siteAsks";
@@ -2316,10 +2321,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           if (agent) setReviewDraft(activeConversationId, { ...review, targetAgentId: agent.id });
         }
       }
-      latestInputValueRef.current = nextValue;
       if (!nextValue.trim()) {
         pendingReplyContextRef.current = null;
+        // A send clears the ref before it clears the editor, and can still
+        // fail and restore the draft. Only detach on a person's own clear.
+        if (latestInputValueRef.current.trim()) setRestoredMessageStash(null);
       }
+      latestInputValueRef.current = nextValue;
       onInputChange(activeConversationId, nextValue, nextEditorState);
 
       const isTypingNow = nextValue.trim().length > 0;
@@ -2532,13 +2540,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         action: options?.intent ?? "send",
       })
     ) {
+      // The next message has its own context even if cleanup fails or stalls.
+      setRestoredMessageStash(current => current === restoredStash ? null : current);
       try {
-        const removed = await removeServerMessageStash(restoredStash.id);
-        if (removed) {
-          setRestoredMessageStash((current) =>
-            current?.id === restoredStash.id ? null : current,
-          );
-        }
+        await removeServerMessageStash(restoredStash.id);
       } catch (error) {
         console.warn("[chat] sent restored stash but could not delete it:", error);
       }
@@ -3342,12 +3347,29 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     !skillSetupConversation && !pendingBrowserLaunchMode && !projectWriteDisabled &&
     !editingQueuedItem && !restoredMessageStash && !workerQuestionReply.active && !guardedReview(activeConversation?.reviewDraft) &&
     !inputValue.trimStart().startsWith("/"));
+  const restoredArtifact = restoredMessageStash && !editingQueuedItem &&
+    normalizeChatMessageStashEnvelope(restoredMessageStash.composerEnvelope).metadata?.artifactContext;
   const composerArtifact = showArtifactPicker && surfaces.artifactId !== undefined ? artifacts.target : null;
   const composerAwareness = showArtifactPicker ? artifacts.awareness : null;
   const browserComposerActive = composerArtifact ? composerArtifact.kind === "browser" : browserComposerShown;
   const chooseArtifact = useCallback((id: string | null) => {
     updateSurfaces(surfaceScope, state => chooseConversationArtifact(state, id));
   }, [surfaceScope, updateSurfaces]);
+  // Only an open view in this conversation may hand off a saved version.
+  // The dialog supplies two identifiers. Leave the draft and live editor alone.
+  const canChooseVersion = showArtifactPicker && artifacts.choices.some(choice => choice.id === resourceId);
+  const pendingVersionFocus = useRef<string | null>(null);
+  const chooseVersion = useCallback((id: string, version: ArtifactVersion) => {
+    pendingVersionFocus.current = surfaceScope;
+    updateSurfaces(surfaceScope, state =>
+      conversationResourceId(state, hasBrowserView) === id ? chooseConversationVersion(state, id, version) : state);
+  }, [hasBrowserView, surfaceScope, updateSurfaces]);
+  const chooseFileVersion = useCallback((path: string, version: ArtifactVersion) => {
+    chooseVersion(`file:${path}`, version);
+  }, [chooseVersion]);
+  const choosePreviewVersion = useCallback((previewId: string, version: ArtifactVersion) => {
+    chooseVersion(sitePreviewViewId(previewId), version);
+  }, [chooseVersion]);
 
   const candidateComposerPrimaryActionMode = resolveComposerPrimaryActionMode({
     // Queue-dispatched and cross-device runs can become active without going
@@ -4536,9 +4558,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     [activeConversationId, closeConnectSheet, onInputChange, reviewInProgress],
   );
   useEffect(() => {
-    if (!pendingComposerFocusRef.current || connectSheetOpen) {
-      return;
-    }
+    // History and the setup sheet both restore focus to the old trigger on
+    // dismissal. Let that finish, then place the cursor in this chat's draft.
+    const fromHistory = pendingVersionFocus.current !== null && pendingVersionFocus.current === surfaceScope &&
+      !!surfaces.artifactVersion;
+    pendingVersionFocus.current = null;
+    if ((!pendingComposerFocusRef.current && !fromHistory) || connectSheetOpen) return;
     pendingComposerFocusRef.current = false;
     let inner = 0;
     const outer = requestAnimationFrame(() => {
@@ -4548,7 +4573,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       cancelAnimationFrame(outer);
       cancelAnimationFrame(inner);
     };
-  }, [connectSheetOpen, focusInput]);
+  }, [connectSheetOpen, focusInput, surfaceScope, surfaces.artifactVersion]);
   const {
     managedAiOffer: gettingStartedManagedAiOffer,
     selectedAi: gettingStartedSelectedAi,
@@ -7198,13 +7223,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       ) : null}
     {surfaces.files.length > 0 ? (
       <div id={conversationWorkspace ? "conversation-workspace-file" : `${chatPanelId}-file`} role="tabpanel" aria-label={selectedFile?.path ?? "File"} hidden={!selectedFile} className={selectedFile ? "h-full min-h-0" : "hidden"} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}>
-        <FilesPanel key={surfaceScope} onArtifactDetails={onArtifactDetails} previewOwnerId={`conversation:${surfaceScope}`} showExplorer={false} mobileView="viewer" embeddedOpenRequest={fileRequest} />
+        <FilesPanel key={surfaceScope} onArtifactDetails={onArtifactDetails}
+          onUseVersion={canChooseVersion && selectedFile ? chooseFileVersion : undefined}
+          previewOwnerId={`conversation:${surfaceScope}`} showExplorer={false} mobileView="viewer" embeddedOpenRequest={fileRequest} />
       </div>
     ) : null}
     {surfaces.previews.length > 0 && activeProjectId ? (
       <SitePreviewPanel id={sitePreviewPanelId} label={selectedPreview?.title ?? "Preview"} projectId={activeProjectId} scope={surfaceScope}
         spaceName={projectList.find(entry => entry.id === activeProjectId)?.name ?? null}
         previews={surfaces.previews} visiblePreviewId={visiblePreviewId} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}
+        onUseVersion={canChooseVersion && selectedPreview ? choosePreviewVersion : undefined}
         onPageTitleChange={onPageTitleChange} asks={siteAskHost} />
     ) : null}
   </>;
@@ -7347,7 +7375,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         artifactControl={showArtifactPicker
           ? <ComposerArtifactPicker key={surfaceScope} choices={artifacts.choices} selected={artifacts.selected}
               awareness={composerAwareness} onChoose={chooseArtifact} />
-          : null}
+          : isArtifactVersion(restoredArtifact) ? (
+            <span role="status" className="rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-medium tabular-nums text-slate-700 dark:bg-[var(--color-studio-dark-active)] dark:text-slate-200">
+              {artifactVersionLabel(restoredArtifact)} · Restored draft
+            </span>
+          ) : null}
         viewNavigation={hasComposerViewNavigation ? conversationWorkspace ? <ConversationWorkspaceViews placement="composer" /> : <ConversationSurfaceTabs
           presentation="composer" chatPanelId={chatPanelId} resources={resourceTabs}
           activeId={activeSurfaceId} resourceId={resourceId} split={false} wide={false} ratio={surfaces.ratio}

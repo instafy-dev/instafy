@@ -16,6 +16,8 @@ import {
   type SitePreviewShownState,
 } from "../../../services/runtimeController/previews";
 import { useBreakpoint } from "../../../hooks/useBreakpoint";
+import { isArtifactPath, isMapConfigPath } from "../../../workspace/artifactPath";
+import type { ArtifactVersion } from "../../../workspace/conversationSurfaces";
 import { reserveExternalWindow } from "../../../utils/openExternalUrl";
 import { BrowserChromeShell, BrowserStatusPill } from "./BrowserChromeShell";
 import { SiteMapHistory } from "./SiteMapHistory";
@@ -129,11 +131,12 @@ const PILL_DETAIL: Partial<Record<SitePreviewPaneState, string>> = { opening: "O
  * heartbeat each mint one new session; a second loss in a row ends it, so a
  * removed member never loops. Showing the pane again allows one more.
  */
-export function SitePreviewPane({ projectId, previewId, title, visible, spaceName = null, asks = null, onPageTitleChange }: {
+export function SitePreviewPane({ projectId, previewId, title, visible, spaceName = null, asks = null, onPageTitleChange, onUseVersion }: {
   projectId: string;
   previewId: string;
   title: string;
   onPageTitleChange?: (previewId: string, pageTitle: string | null) => void;
+  onUseVersion?: (previewId: string, version: ArtifactVersion) => void;
   /** On screen now: health polls and heartbeats run only while it is. */
   visible: boolean;
   /** The space's name, for the list of sites that received the person's location. */
@@ -538,7 +541,12 @@ export function SitePreviewPane({ projectId, previewId, title, visible, spaceNam
         actions={<>
           {frameOnScreen && pageFolder ? (
             <SiteMapHistory key={JSON.stringify([projectId, previewId, pageFolder, frameKey])}
-              projectId={projectId} pageFolder={pageFolder} />
+              projectId={projectId} pageFolder={pageFolder}
+              onUseVersion={onUseVersion && isArtifactPath(pageFolder) ? ((mapConfigPath, { revision, blobOid }) => {
+                if (mapConfigPath === pageFolder + "/map.config.json" && isMapConfigPath(mapConfigPath)) {
+                  onUseVersion(previewId, { revision, blobOid, mapConfigPath });
+                }
+              }) : undefined} />
           ) : null}
           <IconButton aria-label="Open in new tab" title="Open in new tab" className="max-[540px]:h-10 max-[540px]:w-10" data-testid="site-preview-open-tab"
             isDisabled={session !== "ready" || openingTab} onPress={openInNewTab} radius="full" size="sm" variant="ghost">
