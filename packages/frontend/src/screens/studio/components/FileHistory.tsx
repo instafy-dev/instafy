@@ -40,6 +40,7 @@ type FileHistoryProps = {
 } | {
   kind: "model";
   file: ModelEditorState & { path: string };
+  changed?: boolean;
   onViewing?: (open: boolean) => void;
   restore: (request: RestoreModelRequest) => Promise<string | null>;
   reload: (version: FileVersionModel) => void;
@@ -226,6 +227,7 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
     props.kind === "model" && props.file.dirty ?
       "Keep your adjustments with Save copy, then reset scale and rotation and clear the note before restoring." :
     props.kind === "model" && props.file.busy ? "Wait for the current model operation to finish." :
+    props.kind === "model" && props.changed ? "A new model is available. Close history to update the viewer." :
     documentChanged || snapshot.blobOid !== file.blobOid ? "The open file has changed. Reopen history to compare it again." :
     !snapshot.blobOid ? "Reopen the file to check its saved version before restoring." :
     props.kind === "model" && (!sourceRadius || (other && !otherRadius)) ?

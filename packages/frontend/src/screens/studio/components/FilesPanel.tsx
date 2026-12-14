@@ -16,7 +16,7 @@ import type { MobilePageHeader } from "./MobileStudioNavigationHeader";
 import { StudioDialogHeader } from "../../../components/aria/StudioDialogLayout";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { modelFormat, type ModelFormat } from "../../../ar/modelFile";
-import type { ModelEditorState } from "../../../ar/ARWorkspace";
+import type { ModelEditorState, ModelRefresh } from "../../../ar/ARWorkspace";
 import { saveARCopy } from "./arWorkspaceSave";
 import { FilesExplorerToolbar } from "./FilesExplorerToolbar";
 import { ContentHeader } from "../../../components/ContentHeader";
@@ -81,6 +81,7 @@ import { FilesExplorerTree } from "./FilesExplorerTree";
 import {
   type DirectoryEntries,
   type FilesTreeVersionedOptions,
+  type ViewerActionHandlers,
   useFilesPanelWorkspaceTree,
 } from "./useFilesPanelWorkspaceTree";
 import type { FilesPanelMobileView } from "../../studioFilesMobileView";
@@ -566,14 +567,7 @@ export function FilesPanel({
   const setViewerStateBridgeRef = useRef<
     (nextState: SetStateAction<ViewerState>) => void
   >(() => undefined);
-  const viewerActionsRef = useRef<{
-    openImageFile: (entry: ControllerWorkspaceEntry) => Promise<void>;
-    openTextFile: (
-      entry: ControllerWorkspaceEntry,
-      options?: { forceFetch?: boolean },
-    ) => Promise<void>;
-    openUnsupportedFile: (entry: ControllerWorkspaceEntry) => Promise<void>;
-  } | null>(null);
+  const viewerActionsRef = useRef<ViewerActionHandlers | null>(null);
 
   const [uncontrolledMobileView, setUncontrolledMobileView] =
     useState<FilesPanelMobileView>("tree");
@@ -594,6 +588,11 @@ export function FilesPanel({
   );
   const handOffPortalPreview = useCallback(
     (entry: ControllerWorkspaceEntry): boolean => {
+      if (renderMode === "portal" && isLargeScreen && activeProjectId && modelFormat(entry.path)) {
+        requestUrlPush();
+        openFileTab({ id: entry.path, path: entry.path, label: entry.name });
+        return true;
+      }
       if (
         renderMode !== "portal" ||
         isLargeScreen ||
@@ -641,6 +640,7 @@ export function FilesPanel({
     [
       activeProjectId,
       isLargeScreen,
+      openFileTab,
       openPanelTab,
       renderMode,
       requestUrlPush,
@@ -1217,7 +1217,7 @@ export function FilesPanel({
     if (justResolved && (mode === "loading" || mode === "error")) retryEmbedded.current?.();
   }, [originReady, viewerStateRef]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     viewerStateBridgeRef.current = viewerState;
   }, [viewerState]);
 
@@ -1853,25 +1853,49 @@ export function FilesPanel({
   useLayoutEffect(() => {
     onViewProtectionChange?.(protectedView);
   }, [onViewProtectionChange, protectedView]);
-  const comparingModel = useRef(false);
-  const onViewingModelHistory = useCallback((open: boolean) => { comparingModel.current = open; }, []);
+  const [comparingModel, setComparingModel] = useState(false);
+  const [incoming, setIncoming] = useState<{
+    scope: string; viewer: ViewerState; request: ModelRefresh;
+  }>();
+  const modelRefresh = incoming?.scope === arScope && incoming.viewer === viewerState
+    ? incoming.request : undefined;
+  useEffect(() => {
+    // Drop the previous viewer and its temporary URL when the file or space changes.
+    setIncoming(current => current?.scope === arScope && current.viewer === viewerState ? current : undefined);
+  }, [arScope, viewerState]);
+  const queueModelRefresh = useCallback((blobOid: string | null | undefined, signal: AbortSignal, rev?: string | null) => {
+    const originId = filesVersioning.originId;
+    if (!activeProjectId || !historyModelPath || !originId || signal.aborted) return;
+    // Keep the live editor mounted. The editor requests a short-lived URL
+    // only once the user has finished adjusting or comparing this model.
+    setIncoming({
+      scope: arScope, viewer: viewerState, request: {
+        blobOid, signal,
+        getUrl: () => controllerClient.workspace.files.getRawUrl({
+          projectId: activeProjectId, originId, path: historyModelPath, routing: "default", ...(rev ? { rev } : {}),
+        }),
+      },
+    });
+  }, [activeProjectId, arScope, filesVersioning.originId, historyModelPath, viewerState]);
   useLayoutEffect(() => {
     // The explorer portal refreshes its tree. Only the mounted viewer
     // should read the document and report a conflict for the same commit.
     viewerActionsRef.current = renderMode === "portal" ? null : {
       openImageFile,
       openTextFile,
-      // The tree also refreshes on unrelated commits. Reopening its binary
-      // viewer would discard the live note, adjustments and selected versions.
-      openUnsupportedFile: async entry => {
-        if (entry.path === historyModelPath && modelEditor && (
-          modelEditor.dirty || modelEditor.busy || comparingModel.current ||
-          modelEditor.blobOid === entry.blobOid || ownRevisions.hasWrite(entry.path, entry.blobOid)
-        )) return;
+      openUnsupportedFile: async (entry, signal, rev) => {
+        if (entry.path === historyModelPath) {
+          if ((entry.blobOid && modelEditor?.blobOid === entry.blobOid) || ownRevisions.hasWrite(entry.path, entry.blobOid)) {
+            setIncoming(undefined);
+          } else {
+            queueModelRefresh(entry.blobOid, signal, rev);
+          }
+          return;
+        }
         await openUnsupportedFile(entry);
       },
     };
-  }, [historyModelPath, modelEditor, openImageFile, openTextFile, openUnsupportedFile, ownRevisions, renderMode]);
+  }, [historyModelPath, modelEditor, openImageFile, openTextFile, openUnsupportedFile, ownRevisions, queueModelRefresh, renderMode]);
   const [arDialog, setArDialog] = useState<{ scope: string; directory: string } | null>(null);
   const arSave = useCallback((directory: string) => {
     if (!activeProjectId || !writeReady || projectWriteDisabled) return undefined;
@@ -2356,13 +2380,15 @@ export function FilesPanel({
               projectId={activeProjectId} originId={filesVersioning.originId}
               file={{ path: historyModelPath, ...modelEditor }}
               compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady}
-              saving={versionedSaving} restore={restoreModel} onViewing={onViewingModelHistory}
+              saving={versionedSaving} restore={restoreModel} onViewing={setComparingModel}
+              changed={!!modelRefresh?.blobOid && !modelRefresh.signal.aborted && modelRefresh.blobOid !== modelEditor.blobOid}
               onUseVersion={onUseVersion}
-              reload={version => {
+              reload={() => {
                 const entry = viewerStateRef.current.entry;
                 if (entry?.path === historyModelPath) {
-                  void openUnsupportedFile({ ...entry, blobOid: version.blobOid, size: version.bytes.length },
-                    undefined, version.rev);
+                  // A peer may have saved again before our restore response
+                  // arrived. Read the current file instead of the old commit.
+                  void refreshFromWorkspaceCommit(activeProjectId);
                 }
               }}
             />
@@ -2489,8 +2515,8 @@ export function FilesPanel({
       historyModelPath,
       modelEditor,
       onUseVersion,
-      onViewingModelHistory,
-      openUnsupportedFile,
+      modelRefresh,
+      refreshFromWorkspaceCommit,
       restoreModel,
       restoreVersion,
       textPath,
@@ -2622,6 +2648,7 @@ export function FilesPanel({
           return (
             <Suspense fallback={<LoadingStatus>Loading 3D tools…</LoadingStatus>}>
               <ARWorkspace key={JSON.stringify([arScope, path, viewerState.entry?.modified, viewerState.entry?.blobOid])}
+                refresh={historyModelPath ? modelRefresh : undefined} comparing={comparingModel}
                 onViewProtectionChange={reportModelProtection}
                 onEditorState={historyModelPath ? setModelEditor : undefined}
                 onTransform={modelPath && onArtifactDetails ? reportTransform : undefined}
@@ -2700,9 +2727,14 @@ export function FilesPanel({
         );
     }
   }, [arSave, arScope, embeddedOpenRequest, focusDirectory, handleSelectEntry, historyModelPath, modelPath, normalizedRootPath, onArtifactDetails,
-    openConversationFile, renderTextViewer, reportModelProtection, reportTransform, handleUseSavedCopy, viewerState]);
+    comparingModel, modelRefresh, openConversationFile, renderTextViewer, reportModelProtection, reportTransform, handleUseSavedCopy, viewerState]);
 
-  const viewerModifiedAt = viewerState.entry?.modified ?? activeFile?.modifiedAt ?? null;
+  // The model editor can now show newer bytes than the original directory entry.
+  const viewedModel = historyModelPath ? modelEditor : null;
+  const viewerSize = viewedModel?.byteLength ?? viewerState.entry?.size ?? activeFile?.size ?? null;
+  const viewerModifiedAt = viewedModel && viewedModel.blobOid !== viewerState.entry?.blobOid
+    ? null : viewerState.entry?.modified ?? activeFile?.modifiedAt ?? null;
+  const modelStatus = viewedModel?.busy ? "Working…" : viewedModel?.dirty ? "Unsaved adjustments" : null;
   const viewerPanel = useMemo(
     () => (
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
@@ -2714,9 +2746,9 @@ export function FilesPanel({
             status={viewerState.mode === "text" && activeFile && !projectWriteDisabled
               ? versionedSaving || saveMode ? "Saving…" : isFileBufferDirty(activeFile) ? "Unsaved changes" :
                 !versioned && activeFileHasVersionChanges ? "Draft saved · version pending" : "Saved"
-              : null}
+              : modelStatus}
             facts={describeFileViewerFacts({
-              size: viewerState.entry.size ?? activeFile?.size ?? null,
+              size: viewerSize,
               modified: viewerModifiedAt,
               mimeType: viewerState.entry.mimeType,
             })}
@@ -2724,7 +2756,7 @@ export function FilesPanel({
         ) : null}
       </div>
     ),
-    [activeFile, viewerBody, viewerHeader, viewerModifiedAt, viewerState.entry, viewerState.mode, projectWriteDisabled, reportHistory, versionedSaving, saveMode, versioned, activeFileHasVersionChanges]
+    [activeFile, viewerBody, viewerHeader, modelStatus, viewerSize, viewerModifiedAt, viewerState.entry, viewerState.mode, projectWriteDisabled, reportHistory, versionedSaving, saveMode, versioned, activeFileHasVersionChanges]
   );
 
   useEffect(() => {
