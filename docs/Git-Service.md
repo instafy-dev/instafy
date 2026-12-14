@@ -396,7 +396,9 @@ only costs a fetch.
   exceed `ORIGIN_CACHE_MAX_BYTES` (default 20 GiB), the least recently used mirror that nobody
   has used for an hour. The cap is soft: mirrors in use are never removed for it. When the cache's
   disk has less than 2 GiB free, the sweep removes mirrors nobody holds, however recently used,
-  until it has that much again. The sweep also packs a mirror past git's own `gc --auto` limits
+  to cover the estimated shortfall. If a request still holds a mirror at eviction time, the sweep
+  skips it and tries the next only if the disk still reports low space. This low-space step tries
+  each candidate at most once. The sweep also packs a mirror past git's own `gc --auto` limits
   (about 6,700 loose objects or 50 packs); git never runs maintenance in a mirror on its own.
 
 The 503 answers (`fetch_pending`, `mirror_reset`, `disk_full`, and `writes_busy` below) carry

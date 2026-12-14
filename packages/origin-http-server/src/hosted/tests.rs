@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 
 use super::cache::{
-    plan_eviction, plan_space_eviction, Freshness, MirrorCache, MirrorStat, EVICT_IDLE_AFTER,
+    evict_for_space, plan_eviction, Freshness, MirrorCache, MirrorStat, EVICT_IDLE_AFTER,
 };
 use crate::config::ServerConfig;
 use crate::test_support::git_in;
@@ -1810,14 +1810,58 @@ fn a_disk_short_of_space_removes_unheld_mirrors_until_enough_is_free() {
         stat(2, 40, 600, 1),
         stat(3, 40, 30, 0),
     ];
-    assert_eq!(plan_space_eviction(&stats, 50), vec![ids[1], ids[0]]);
-    assert_eq!(plan_space_eviction(&stats, 1), vec![ids[1]]);
-    assert!(plan_space_eviction(&stats, 0).is_empty());
+    let remove = |needed| evict_for_space(&stats, needed, |_| true, || unreachable!());
+    assert_eq!(remove(50), vec![ids[1], ids[0]]);
+    assert_eq!(remove(1), vec![ids[1]]);
+    assert!(remove(0).is_empty());
     // Not enough to free: every mirror nobody holds, the held one stays.
+    assert_eq!(remove(1_000), vec![ids[1], ids[0], ids[3]]);
+    // A refusal cannot expand the original deficit, even if the disk gets busier.
     assert_eq!(
-        plan_space_eviction(&stats, 1_000),
-        vec![ids[1], ids[0], ids[3]]
+        evict_for_space(&stats, 1, |id| id != ids[1], || Some(1_000)),
+        vec![ids[0]]
     );
+}
+
+/// The first disk reading comes after the sweep counted each mirror's leases.
+/// A request arriving there must keep its mirror without hiding the next one.
+#[test]
+fn low_disk_sweep_skips_a_new_lease_and_rechecks_pressure() {
+    for remaining_free in [Some(0), Some(1), None] {
+        let sc = HostedScenario::new();
+        let [first, second, third] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        let cache = Arc::new_cyclic(|weak: &std::sync::Weak<MirrorCache>| {
+            let weak = weak.clone();
+            let held = std::sync::OnceLock::new();
+            sc.open_cache().with_free_space(1, move |_| {
+                if held.get().is_some() {
+                    return remaining_free;
+                }
+                held.get_or_init(|| weak.upgrade().unwrap().lease(first));
+                Some(0)
+            })
+        });
+        let now = SystemTime::now();
+        let mirror = |id: Uuid| sc.root.join(".git-cache").join(format!("{id}.git"));
+        for (project, age) in [(first, 30), (second, 20), (third, 10)] {
+            let dir = mirror(project);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("data"), b"keep").unwrap();
+            set_last_use(&dir, now - Duration::from_secs(age));
+        }
+
+        let report = cache.sweep(now);
+        if remaining_free == Some(0) {
+            assert_eq!(report.evicted, vec![second]);
+            assert!(!mirror(second).exists());
+        } else {
+            assert!(report.evicted.is_empty());
+            assert!(mirror(second).is_dir());
+        }
+        for kept in [first, third] {
+            assert_eq!(std::fs::read(mirror(kept).join("data")).unwrap(), b"keep");
+        }
+    }
 }
 
 /// The sweeper keeps free space on the cache's disk, not only the cap: with

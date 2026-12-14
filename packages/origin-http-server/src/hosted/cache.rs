@@ -1411,13 +1411,17 @@ impl MirrorCache {
                 .filter(|stat| !evicted.contains(&stat.project))
                 .cloned()
                 .collect();
-            let mut freed = 0;
-            for project in plan_space_eviction(&left, self.min_free_bytes - free) {
-                if self.evict(project, now, false) {
-                    freed += 1;
-                    evicted.push(project);
-                }
-            }
+            let removed = evict_for_space(
+                &left,
+                self.min_free_bytes - free,
+                |project| self.evict(project, now, false),
+                || {
+                    (self.free_space)(&self.root)
+                        .map(|free| self.min_free_bytes.saturating_sub(free))
+                },
+            );
+            let freed = removed.len();
+            evicted.extend(removed);
             warn!(
                 free,
                 floor = self.min_free_bytes,
@@ -2207,22 +2211,30 @@ pub(crate) struct SweepReport {
     pub total_bytes: u64,
 }
 
-/// The mirrors to remove to free `needed` bytes on a disk short of space:
-/// least recently used first, any that nobody holds. When those are not
-/// enough, all of them.
-pub(crate) fn plan_space_eviction(stats: &[MirrorStat], needed: u64) -> Vec<Uuid> {
+/// Try each unheld mirror at most once, least recently used first.
+/// A request may have leased it since the snapshot. Count only successful
+/// removals and check that the disk is still short before going further.
+pub(crate) fn evict_for_space(
+    stats: &[MirrorStat],
+    mut needed: u64,
+    mut evict: impl FnMut(Uuid) -> bool,
+    mut shortfall: impl FnMut() -> Option<u64>,
+) -> Vec<Uuid> {
     let mut unheld: Vec<&MirrorStat> = stats.iter().filter(|stat| stat.leases == 0).collect();
     unheld.sort_by_key(|stat| (stat.last_use, stat.project));
-    let mut freed = 0u64;
-    let mut evict = Vec::new();
+    let mut removed = Vec::new();
     for stat in unheld {
-        if freed >= needed {
+        if needed == 0 {
             break;
         }
-        freed = freed.saturating_add(stat.bytes);
-        evict.push(stat.project);
+        if evict(stat.project) {
+            needed = needed.saturating_sub(stat.bytes);
+            removed.push(stat.project);
+        } else {
+            needed = needed.min(shortfall().unwrap_or_default());
+        }
     }
-    evict
+    removed
 }
 
 /// The free space on the disk of `path` for the server's user.
