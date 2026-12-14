@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useState } from "react";
 import { filesOwnRevisions } from "./filesVersioning";
+import { onWorkspaceReconnect } from "./workspaceReconnect";
 
 /** A selection belongs to a chat and its active resource. It survives the
  * phone's switch to Chat, but never becomes part of the persisted layout. */
@@ -56,9 +57,11 @@ export function useVerifiedSelection<P extends { path: string; originId: string 
       const detail = (event as CustomEvent).detail;
       if (detail?.kind === "workspace.commit" && detail.projectId === projectId && detail.data?.originId === originId) check();
     }
+    const unsubscribeReconnect = onWorkspaceReconnect(projectId, check);
     window.addEventListener("instafy:workspace-commit", received);
     return () => {
       controller?.abort();
+      unsubscribeReconnect();
       unsubscribe();
       window.removeEventListener("instafy:workspace-commit", received);
     };

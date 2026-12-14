@@ -75,6 +75,20 @@ describe("a map feature in chat", () => {
     expect(focus.details).toBeUndefined();
   });
 
+  it("cannot revive a stale place after a reconnect supersedes an earlier verification", async () => {
+    await render();
+    let finish!: (value: MapFeatureDetails) => void;
+    verify.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await select();
+    verify.mockRejectedValueOnce(new Error("the selected layer changed"));
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("instafy:controller-stream-reconnected", { detail: { projectId: "project" } }));
+    });
+    expect(focus.details).toEqual(stale);
+    await act(async () => finish(details));
+    expect(focus.details).toEqual(stale);
+  });
+
   it.each([pick.path, details.layerPath!])("protects the draft at %s until the person reselects", async path => {
     await render();
     await select();

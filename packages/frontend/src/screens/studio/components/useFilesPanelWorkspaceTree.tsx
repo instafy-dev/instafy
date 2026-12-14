@@ -7,6 +7,7 @@ import {
   clampFloatingSurfacePositionToStudioViewport,
 } from "../../../utils/floatingSurfacePosition";
 import { raiseWorkspaceFileStaleNotice } from "./workspaceFileStaleNoticeStore";
+import { onWorkspaceReconnect } from "./workspaceReconnect";
 import { findEntryByPath, type OpenTextFileOptions, type ViewerState } from "./useFilesPanelViewerState";
 import type { StudioDirectoryListingListener } from "../useStudioKnownFiles";
 import type { CodeFile } from "../../../types";
@@ -920,14 +921,20 @@ export function useFilesPanelWorkspaceTree({
       scheduleWorkspaceRefresh(projectIdFromEvent, { forceSync: true });
     };
 
+    const unsubscribeReconnect = onWorkspaceReconnect(activeProjectId, () => {
+      if (!viewerStateRef.current?.entry) return;
+      clearPendingWorkspaceRefresh();
+      void refreshFromWorkspaceCommit(activeProjectId, { forceSync: true });
+    });
     window.addEventListener("instafy:workspace-commit", commitHandler as EventListener);
     window.addEventListener("instafy:workspace-change", workspaceChangeHandler as EventListener);
     return () => {
       clearPendingWorkspaceRefresh();
+      unsubscribeReconnect();
       window.removeEventListener("instafy:workspace-commit", commitHandler as EventListener);
       window.removeEventListener("instafy:workspace-change", workspaceChangeHandler as EventListener);
     };
-  }, [lastLocalCommitRef, pinnedOriginId, refreshFromWorkspaceCommit, versioned]);
+  }, [activeProjectId, lastLocalCommitRef, pinnedOriginId, refreshFromWorkspaceCommit, versioned, viewerStateRef]);
 
   const openExplorerMenu = useCallback(
     (params: {

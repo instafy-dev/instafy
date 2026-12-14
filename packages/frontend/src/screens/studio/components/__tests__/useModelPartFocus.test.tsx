@@ -82,6 +82,54 @@ describe("useModelPartFocus", () => {
     expect(focus.target?.details.selection).toEqual(verified);
   });
 
+  it("hides an unverified part on reconnect, then requires a new pick if the source changed", async () => {
+    const reconnect = (projectId: string) => act(async () => {
+      window.dispatchEvent(new CustomEvent("instafy:controller-stream-reconnected", { detail: { projectId } }));
+    });
+    await select();
+    await reconnect("another");
+    expect(verify).toHaveBeenCalledTimes(1);
+    let finish!: (value: string) => void;
+    verify.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await reconnect("project");
+    expect(focus.target?.details).toEqual({ selection: { state: "reselect" }, label: "Checking part…" });
+    await act(async () => finish("f".repeat(40)));
+    expect(focus.target?.details.selection).toEqual({ ...verified, revision: "f".repeat(40) });
+    verify.mockRejectedValueOnce(new Error("source was replaced"));
+    await reconnect("project");
+    expect(focus.viewer?.pick).toBeUndefined();
+    expect(focus.target?.details.label).toBe("Select again");
+    await reconnect("project");
+    expect(verify).toHaveBeenCalledTimes(3);
+  });
+
+  it("rechecks a suspended selection on visible resume and after coming back online", async () => {
+    await select();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    const resume = () => act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    try {
+      await resume();
+      expect(verify).toHaveBeenCalledTimes(1);
+      visibility.mockReturnValue("visible");
+      await resume();
+      expect(verify).toHaveBeenCalledTimes(2);
+      expect(focus.target?.details.selection).toEqual(verified);
+      online.mockReturnValue(false);
+      await resume();
+      expect(verify).toHaveBeenCalledTimes(2);
+      online.mockReturnValue(true);
+      verify.mockRejectedValueOnce(new Error("changed while offline"));
+      await act(async () => { window.dispatchEvent(new Event("online")); });
+      expect(focus.target?.details.label).toBe("Select again");
+      await resume();
+      expect(verify).toHaveBeenCalledTimes(3);
+    } finally {
+      visibility.mockRestore();
+      online.mockRestore();
+    }
+  });
+
   it.each([-1, 1.5, 2048])("requires a fresh pick for an invalid index %s", async index => {
     await select(index);
     expect(focus.target?.details.selection).toEqual({ state: "reselect" });
