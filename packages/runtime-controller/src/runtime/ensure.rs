@@ -1673,7 +1673,8 @@ pub(super) async fn ensure_runtime_for_requeued_jobs(
     runtime: &RuntimeDetails,
     source: &str,
 ) -> Result<RuntimeEnsureResponse, (StatusCode, Json<ApiError>)> {
-    let existing_metadata = load_runtime_requeue_metadata(state, runtime).await?;
+    let (existing_metadata, worker_group_id) =
+        load_runtime_requeue_metadata(state, runtime).await?;
     let metadata = build_requeued_runtime_metadata(existing_metadata.as_ref(), runtime.id, source);
 
     ensure_runtime_launch_recording_limit_wait(
@@ -1687,7 +1688,7 @@ pub(super) async fn ensure_runtime_for_requeued_jobs(
         Some(metadata),
         RuntimeLeaseScope::Exclusive,
         OriginEnsureOptions::new(None, None, None),
-        ReusedLeaseMetadata::Requested,
+        ReusedLeaseMetadata::recovery(worker_group_id),
         StalledLaunch::Reuse,
     )
     .await
@@ -1994,11 +1995,11 @@ pub(super) async fn start_again_after_a_stop(
     runtime: &RuntimeDetails,
     reason: &str,
 ) -> LimitWaitEnsureRequest {
-    let metadata = load_runtime_requeue_metadata(state, runtime)
+    let (metadata, worker_group_id) = load_runtime_requeue_metadata(state, runtime)
         .await
-        .ok()
-        .flatten();
+        .unwrap_or_default();
     LimitWaitEnsureRequest {
+        worker_group_id,
         provider: runtime.provider.clone(),
         runtime_id: Some(runtime.id),
         idle_ttl_seconds: coerce_idle_ttl(Some(runtime.idle_ttl_seconds.max(0) as u32)),
@@ -2014,10 +2015,12 @@ pub(super) async fn start_again_after_a_stop(
     }
 }
 
+/// Only the stopped generation's own managed worker binding can follow
+/// recovery. The fallback settings may belong to a newer generation.
 async fn load_runtime_requeue_metadata(
     state: &AppState,
     runtime: &RuntimeDetails,
-) -> Result<Option<JsonValue>, (StatusCode, Json<ApiError>)> {
+) -> Result<(Option<JsonValue>, Option<Uuid>), (StatusCode, Json<ApiError>)> {
     let conn = state
         .pool
         .get()
@@ -2027,8 +2030,10 @@ async fn load_runtime_requeue_metadata(
     if let Some(active_lease_id) = runtime.active_lease_id {
         if let Some(row) = conn
             .query_opt(
-                "select metadata from runtime_leases where id = $1",
-                &[&active_lease_id],
+                "select metadata, (runtime_id = $2 and project_id = $3
+                    and scope = 'exclusive' and parent_lease_id is null) as own
+                 from runtime_leases where id = $1",
+                &[&active_lease_id, &runtime.id, &runtime.project_id],
             )
             .await
             .map_err(|error| {
@@ -2038,8 +2043,21 @@ async fn load_runtime_requeue_metadata(
             })?
         {
             let metadata: Option<JsonValue> = row.get("metadata");
-            if metadata.is_some() {
-                return Ok(metadata);
+            if let Some(meta) = metadata {
+                let worker_group = if row.get::<_, bool>("own")
+                    && crate::provider_identifiers::is_trusted_instafy_cloud_provider_id(
+                        &runtime.provider,
+                    )
+                    && meta.get("source").and_then(JsonValue::as_str)
+                        == Some(super::managed::MULTI_AGENT_WORKER_LEASE_SOURCE)
+                {
+                    meta.get("groupId")
+                        .and_then(JsonValue::as_str)
+                        .and_then(|id| Uuid::parse_str(id).ok())
+                } else {
+                    None
+                };
+                return Ok((Some(meta), worker_group));
             }
         }
     }
@@ -2065,7 +2083,10 @@ async fn load_runtime_requeue_metadata(
                 "failed to load fallback runtime lease metadata: {error}"
             ))
         })?;
-    Ok(row.and_then(|record| record.get::<_, Option<JsonValue>>("metadata")))
+    Ok((
+        row.and_then(|record| record.get::<_, Option<JsonValue>>("metadata")),
+        None,
+    ))
 }
 
 fn build_requeued_runtime_metadata(
@@ -2095,9 +2116,45 @@ fn build_requeued_runtime_metadata(
     JsonValue::Object(metadata)
 }
 
-/// A start the controller asks for on its own: an automation's run, which
-/// names no runtime, or a team worker of a multi-agent plan, which names its
-/// own new one.
+const PLAN_WORK_ENDED: &str = "plan_work_ended";
+
+/// Only the planner can bind a new managed slot to a team. Keep the UUID
+/// separate from caller-selected metadata, even on a delayed retry.
+pub(crate) async fn ensure_runtime_for_plan_worker(
+    state: &AppState,
+    project_id: Uuid,
+    provider: String,
+    runtime_id: Uuid,
+    group_id: Uuid,
+    display_name: String,
+    metadata: JsonValue,
+) -> Result<Option<RuntimeEnsureResponse>, (StatusCode, Json<ApiError>)> {
+    match ensure_runtime_launch_recording_limit_wait(
+        state,
+        LimitWaitSource::Server,
+        project_id,
+        Some(runtime_id),
+        provider,
+        coerce_idle_ttl(None),
+        Some(display_name),
+        Some(metadata),
+        RuntimeLeaseScope::Exclusive,
+        OriginEnsureOptions::new(None, None, None),
+        ReusedLeaseMetadata::PlanWorker(group_id),
+        StalledLaunch::Reuse,
+    )
+    .await
+    {
+        Err((StatusCode::CONFLICT, Json(error)))
+            if error.code.as_deref() == Some(PLAN_WORK_ENDED) =>
+        {
+            Ok(None)
+        }
+        result => result.map(Some),
+    }
+}
+
+/// A start the controller asks for on behalf of an automation.
 ///
 /// One that names none takes a runtime of the space that is up or starting,
 /// else starts the one that a message in the space would
@@ -2284,9 +2341,70 @@ pub(super) enum ReusedLeaseMetadata {
     /// read before the allocation transaction. Only that same lease takes them
     /// on reuse. `None`: they are for a new launch only.
     CarriedFrom(Option<Uuid>),
+    /// Assign this group to a new slot only. Never retag a live lease.
+    PlanWorker(Uuid),
+    /// Restore the binding on a replacement generation. Other requeued
+    /// work may also use this machine, even if the group has finished.
+    RecoveredWorker(Uuid),
 }
 
 impl ReusedLeaseMetadata {
+    fn recovery(group: Option<Uuid>) -> Self {
+        group.map_or(Self::Requested, Self::RecoveredWorker)
+    }
+
+    fn worker_group(self) -> Option<Uuid> {
+        match self {
+            Self::PlanWorker(id) | Self::RecoveredWorker(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    // A previous launch, provider admission or reclaim can outlive
+    // the plan. A continuation pinned to the previous machine does
+    // not need a new slot. Recheck after the organization lock on each pass.
+    async fn check_worker_demand(
+        self,
+        transaction: &tokio_postgres::Transaction<'_>,
+        project: Uuid,
+        runtime: Uuid,
+    ) -> Result<(), (StatusCode, Json<ApiError>)> {
+        let Self::PlanWorker(group) = self else {
+            return Ok(());
+        };
+        let demand = transaction
+            .query_typed_opt(
+                &format!(
+                    "select 1 from agent_jobs aj
+                     where project_id = $1 and plan_group_id = $2
+                       and status = 'queued' and agent_role = 'worker'
+                       and not (aj.payload ? 'required_runtime_id')
+                       and {} and {} limit 1",
+                    super::limit_waits::can_still_start!("$3"),
+                    super::limit_waits::targets_machine("$4", "$2::uuid::text"),
+                ),
+                crate::typed_sql::typed![
+                    &project,
+                    &group,
+                    &crate::device_grants::GRANTED_TURN_START_WITHIN_SECONDS,
+                    &runtime
+                ],
+            )
+            .await
+            .map_err(|error| internal_error(format!("failed to check plan workers: {error}")))?;
+        if demand.is_none() {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(ApiError::with_details(
+                    "The plan has no workers waiting for a machine.",
+                    PLAN_WORK_ENDED,
+                    json!({}),
+                )),
+            ));
+        }
+        Ok(())
+    }
+
     /// Whether reusing `lease_id` writes the request's metadata onto it.
     ///
     /// Carried settings are read outside the allocation transaction, so a
@@ -2300,6 +2418,7 @@ impl ReusedLeaseMetadata {
         match self {
             Self::Requested => true,
             Self::CarriedFrom(source) => source == Some(lease_id),
+            Self::PlanWorker(_) | Self::RecoveredWorker(_) => false,
         }
     }
 }
@@ -2356,6 +2475,7 @@ pub(super) async fn ensure_runtime_launch_recording_limit_wait(
     stalled_launch: StalledLaunch,
 ) -> Result<RuntimeEnsureResponse, (StatusCode, Json<ApiError>)> {
     let wait_request = LimitWaitEnsureRequest {
+        worker_group_id: reused_lease_metadata.worker_group(),
         provider: provider.clone(),
         runtime_id,
         idle_ttl_seconds,
@@ -2407,7 +2527,7 @@ pub(super) async fn ensure_runtime_launch_recording_limit_wait(
 /// Not recorded again; the sweep keeps its own bookkeeping.
 pub(super) async fn ensure_runtime_for_limit_wait(
     state: &AppState,
-    claim: &super::limit_waits::ClaimedWait,
+    claim: &mut super::limit_waits::ClaimedWait,
     request: &LimitWaitEnsureRequest,
 ) -> Result<RuntimeEnsureResponse, (StatusCode, Json<ApiError>)> {
     ensure_runtime_launch_inner(
@@ -2424,7 +2544,7 @@ pub(super) async fn ensure_runtime_for_limit_wait(
             Some(request.origin_protocols.clone()),
             None,
         ),
-        ReusedLeaseMetadata::Requested,
+        ReusedLeaseMetadata::recovery(request.worker_group_id),
         StalledLaunch::Reuse,
         Some(claim),
         #[cfg(test)]
@@ -2874,7 +2994,7 @@ async fn ensure_runtime_launch_inner(
     origin_options: OriginEnsureOptions,
     reused_lease_metadata: ReusedLeaseMetadata,
     stalled_launch: StalledLaunch,
-    limit_wait: Option<&super::limit_waits::ClaimedWait>,
+    mut limit_wait: Option<&mut super::limit_waits::ClaimedWait>,
     #[cfg(test)] admission_test_hook: Option<ProviderLaunchAdmissionTestHook>,
 ) -> Result<RuntimeEnsureResponse, (StatusCode, Json<ApiError>)> {
     // A controller being retired starts nothing on its node.
@@ -2904,12 +3024,28 @@ async fn ensure_runtime_launch_inner(
 
     let metadata = super::managed::sanitize_managed_runtime_request_metadata(&provider, metadata)
         .map_err(bad_request)?;
-    let (metadata, runtime_size) = normalize_runtime_size_metadata(metadata);
+    let (mut metadata, runtime_size) = normalize_runtime_size_metadata(metadata);
+    if reused_lease_metadata.worker_group().is_some() {
+        // Recovery stamps its own source. A worker must still be excluded
+        // from browser hosting on the next generation.
+        if let Some(JsonValue::Object(root)) = &mut metadata {
+            root.insert(
+                "source".into(),
+                json!(super::managed::MULTI_AGENT_WORKER_LEASE_SOURCE),
+            );
+        }
+    }
     // One reclaim per request. The retry re-runs the whole allocation, and a
     // second refusal means the slot was taken by someone else; looping on it
     // would stop one machine after another on a single prompt.
     let mut hosted_slot_reclaim_attempted = false;
     let (runtime, lease, origin_info, origin_instance_id, provider_cfg, launch_metadata) = 'allocation: loop {
+        // A named request can resolve to a different machine on each
+        // pass. An error before resolution must not reuse the previous ID.
+        if let Some(wait) = limit_wait.as_deref_mut() {
+            wait.resolved_runtime = None;
+            wait.resolved_group = None;
+        }
         let provider_cfg = if crate::provider_identifiers::is_self_hosted_provider_id(&provider) {
             None
         } else {
@@ -2969,6 +3105,17 @@ async fn ensure_runtime_launch_inner(
         )
         .await?;
 
+        if let Some(wait) = limit_wait.as_deref_mut() {
+            wait.resolved_runtime = Some(runtime.id);
+            wait.resolved_group = match reused_lease_metadata.worker_group() {
+                Some(id) => Some(id.to_string()),
+                _ => metadata
+                    .as_ref()
+                    .and_then(|m| m.get("groupId"))
+                    .and_then(JsonValue::as_str)
+                    .map(str::to_owned),
+            };
+        }
         let mut reusable_lease: Option<RuntimeLeaseDetails> = None;
         if let Some(active_lease_id) = runtime.active_lease_id {
             let existing = fetch_runtime_lease_for_update(&transaction, &active_lease_id).await?;
@@ -3025,9 +3172,24 @@ async fn ensure_runtime_launch_inner(
             // A foreground request may have started this lease while a
             // scheduled retry waited. Roll back stale changes to the runtime,
             // lease and origin just as we would before a new launch.
-            if let Some(wait) = limit_wait {
-                wait.check_before_launch(&transaction, original_project.org_id, project.org_id)
-                    .await?;
+            if let Some(wait) = limit_wait.as_deref_mut() {
+                if crate::provider_identifiers::is_trusted_instafy_cloud_provider_id(&provider)
+                    || !reused_lease_metadata.applies_to_reused_lease(existing.id)
+                {
+                    wait.resolved_group = existing
+                        .metadata
+                        .as_ref()
+                        .and_then(|m| m.get("groupId"))
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_owned);
+                }
+                wait.check_before_launch(
+                    &transaction,
+                    original_project.org_id,
+                    project.org_id,
+                    runtime.id,
+                )
+                .await?;
             }
             if reused_lease_metadata.applies_to_reused_lease(existing.id) {
                 let reusable_metadata = super::managed::reconcile_reused_managed_runtime_metadata(
@@ -3212,10 +3374,18 @@ async fn ensure_runtime_launch_inner(
             // rollback before a reclaim's provider stop, so it only ever
             // covers database work.
             lock_hosted_runtime_admission(&transaction, &org_id).await?;
+            reused_lease_metadata
+                .check_worker_demand(&transaction, project_id, runtime.id)
+                .await?;
 
-            if let Some(wait) = limit_wait {
-                wait.check_before_launch(&transaction, original_project.org_id, project.org_id)
-                    .await?;
+            if let Some(wait) = limit_wait.as_deref() {
+                wait.check_before_launch(
+                    &transaction,
+                    original_project.org_id,
+                    project.org_id,
+                    runtime.id,
+                )
+                .await?;
             }
 
             let limits = org_limits::resolve_org_resource_limits(&transaction, &org_id).await?;
@@ -3383,8 +3553,17 @@ async fn ensure_runtime_launch_inner(
                     Some(&candidate),
                 ));
             }
-        } else if let Some(wait) = limit_wait {
-            wait.check_before_launch(&transaction, original_project.org_id, project.org_id)
+        } else if let Some(wait) = limit_wait.as_deref() {
+            wait.check_before_launch(
+                &transaction,
+                original_project.org_id,
+                project.org_id,
+                runtime.id,
+            )
+            .await?;
+        } else {
+            reused_lease_metadata
+                .check_worker_demand(&transaction, project_id, runtime.id)
                 .await?;
         }
 
@@ -3409,10 +3588,20 @@ async fn ensure_runtime_launch_inner(
             lease.id,
             browser_host,
         );
+        // The allocator receives only the sanitized launch. Group membership
+        // belongs to the lease that the controller's job selector will read.
+        let mut worker_metadata;
+        let lease_metadata = if let Some(group) = reused_lease_metadata.worker_group() {
+            worker_metadata = launch_metadata.clone().unwrap_or_else(|| json!({}));
+            worker_metadata["groupId"] = json!(group);
+            Some(&worker_metadata)
+        } else {
+            launch_metadata.as_ref()
+        };
         transaction
             .execute(
                 "update runtime_leases set metadata = $2::jsonb, updated_at = now() where id = $1",
-                &[&lease.id, &launch_metadata],
+                &[&lease.id, &lease_metadata],
             )
             .await
             .map_err(|error| {

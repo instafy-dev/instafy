@@ -608,15 +608,19 @@ pub(super) async fn periodic_idle_activity(
 }
 
 /// Someone came back to the space after `since`: a new workspace lease this
-/// runtime serves, or a user's activity ping.
+/// runtime serves, or a user's activity ping. A reclaim also yields to
+/// a Shared Browser turn or placed message queued on this exact machine.
+/// Stopping it would fail that work instead of moving it to another slot.
 async fn workspace_reopened_since(
     transaction: &Transaction<'_>,
     runtime: &RuntimeDetails,
     since: DateTime<Utc>,
+    reclaim_idle_seconds: Option<i64>,
 ) -> Result<bool, (StatusCode, Json<ApiError>)> {
-    let leased: bool = transaction
+    let reopened: bool = transaction
         .query_one(
-            "select exists(
+            &format!(
+                "select exists(
                 select 1
                 from workspace_leases
                 where project_id = $1
@@ -624,13 +628,25 @@ async fn workspace_reopened_since(
                   and expires_at > now()
                   and acquired_at > $2
                   and (runtime_id is null or runtime_id = $3)
-             )",
-            &[&runtime.project_id, &since, &runtime.id],
+             ) or ($4 and exists (
+                select 1 from agent_jobs
+                where project_id = $1 and target_runtime_id = $3
+                  and status = 'queued'
+                  and ({BROWSER_TRANSPORT_SQL} = 'shared'
+                       or payload ->> 'required_runtime_id' = target_runtime_id::text)
+             ))"
+            ),
+            &[
+                &runtime.project_id,
+                &since,
+                &runtime.id,
+                &reclaim_idle_seconds.is_some(),
+            ],
         )
         .await
         .map_err(|error| internal_error(format!("failed to check workspace leases: {error}")))?
         .get(0);
-    if leased {
+    if reopened {
         return Ok(true);
     }
     // A missing activity table (schema lag) counts as no activity.
@@ -651,9 +667,16 @@ async fn workspace_reopened_since(
                 select 1
                 from project_user_activity
                 where project_id = $1
-                  and last_active_at > $2
+                  and last_active_at > $2::timestamptz - $3 * interval '1 second'
              )",
-            &[&runtime.project_id, &since],
+            // A ping uses its transaction start time. It can commit after
+            // selection with an earlier timestamp. Use the same cutoff the
+            // selector used, even after a slow flush.
+            &[
+                &runtime.project_id,
+                &since,
+                &(reclaim_idle_seconds.unwrap_or(0) as f64),
+            ],
         )
         .await
         .map(|row| row.get(0))
@@ -1443,7 +1466,15 @@ async fn stop_after_flush(
                                 ))
                             })?
                         } else {
-                            workspace_reopened_since(&transaction, &runtime, since).await?
+                            let reclaim =
+                                options.source == super::ensure::RUNTIME_LIMIT_RECLAIM_STOP_REASON;
+                            workspace_reopened_since(
+                                &transaction,
+                                &runtime,
+                                since,
+                                reclaim.then_some(state.config.runtime_limit_reclaim_idle_seconds),
+                            )
+                            .await?
                         };
                     if reopened {
                         info!(

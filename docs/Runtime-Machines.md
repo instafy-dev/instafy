@@ -209,6 +209,25 @@ picked for the space, the Studio's start names that one, as each message does.
 Only the browser dock's request never names a picked browser session: Instafy's
 browser opens on the space's own machine.
 
+When a plan requests extra machines for parallel work, the controller
+checks that the group has a queued worker eligible for the new machine.
+A continuation pinned to a different machine cannot trigger a new slot
+unless its routing allows it to spread. A message requiring an exact
+machine can never justify an additional slot.
+A worker with less than three minutes left on its team clock cannot
+trigger an allocation or retry. The lead can still finish its report.
+The controller checks demand again after waiting for organization
+capacity or releasing a slot. Stopping a plan can prevent later requests.
+A launch that has already passed this check may still complete and
+incur usage.
+
+A managed worker's group comes from the planner. The controller records
+it on the new lease and in a server retry request, outside the settings
+a caller can supply. The managed allocator does not receive the group.
+Reusing the same lease preserves its group. Recovery of a stopped
+worker can carry the binding from that specific generation. Older
+managed requests and leases without a binding do not gain one.
+
 When Octo asks for Instafy's browser, Studio never opens the hosted browser
 by itself (see [Browser Profiles](Browser-Profiles.md)). It never starts a
 machine, never switches the space's own machine to the browser and never
@@ -685,6 +704,26 @@ presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
   checks its claim and outstanding demand before reusing the lease. A stale
   retry leaves the user's idle timeout, browser settings and origin intact.
   A user can still update settings on a running machine.
+- A job that has lost its AI connection, missed its one-minute grant
+  deadline or already used its single lease cannot trigger a retry. The
+  controller checks when claiming a wait and again at admission, including
+  after reclaim. A release already in progress can still finish. If other
+  work gets a launch refusal, these jobs keep their own failure reasons
+  from idle cleanup. The 30-minute give-up still applies if it runs first.
+- A retry checks the machine selected by the request, including a request
+  by name. A job pinned to a different hosted machine only counts toward
+  starting this one if it allows spread. Unless pinned here, a spread
+  worker with a group also needs its parent or a slot for that group.
+  Shared and Personal Browser turns still require the exact machine.
+  If only other machines have work, the controller checks again after
+  30 seconds without counting a provider failure. When work holds
+  device grants, its wait stays due behind
+  earlier requests because those turns have only a minute to start. A
+  locked matching job also stays due. Cleanup can free an ordinary pin
+  after its machine has been off for ten minutes. A new launch may then
+  need a cold start. A matching job that arrives during the delay can
+  wait for the next due sweep. A successful launch still ends the
+  project wait, including when some jobs need another machine.
 - Retries back off per space: 30 s after the refusal, then 60 s, 120 s,
   240 s and every 5 minutes. At most 5 spaces are handled per tick per
   controller, each at most once, and each retry is one ensure bounded by the
@@ -705,14 +744,19 @@ presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
   replicas launching for two spaces at once cannot both take the last slot.
   The lock lasts only for that database transaction; it is released before a
   reclaim stops another machine and is never held across a provider call.
-  The stop checks the lease that was idle and looks for user activity or a
-  new workspace lease since that check, even when there is no origin to
-  flush. If someone returned or another controller relaunched the machine,
-  it keeps running and the waiting space stays in the queue.
+  Before stopping the machine, the controller checks the lease again,
+  even without an origin to flush. It checks for new workspace leases
+  and repeats the activity check using the original idle cutoff. This
+  catches a ping that committed late. A newly queued Shared Browser
+  turn or a message placed on that exact machine also keeps it running.
+  Ordinary work arriving after selection can still move back to the queue.
+  An explicit Stop still disconnects the browser.
 - A launch refused for a reason waiting cannot fix (credits, access, a deleted
-  space, a provider this controller no longer offers) ends the wait and fails
-  the waiting work at once, through the same path as the give-up below
-  (failed run, conversation message, refund of an unused managed-AI reserve).
+  space, a provider this controller no longer offers) fails the affected
+  work at once through the same path as the give-up below (failed run,
+  conversation message, refund of an unused managed-AI reserve). Once a
+  retry selects a machine, its refusal leaves work pinned exclusively to
+  another machine queued. That work keeps the wait and the usual deadline.
   The conversation gets the refusal's own message only when it is one the
   studio already shows people (out of credits); any other refusal's text is
   operator detail, so it gets a plain "Instafy couldn't start a hosted machine

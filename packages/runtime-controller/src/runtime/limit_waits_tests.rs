@@ -1528,6 +1528,298 @@ async fn the_give_up_clock_starts_when_the_space_began_waiting_on_the_limit() ->
     .await
 }
 
+/// Only the planner can bind a managed slot to a group. The allocator
+/// receives no binding and a later ensure cannot change the active group.
+#[tokio::test]
+async fn managed_spread_slots_keep_their_group_through_replay_and_reuse() -> anyhow::Result<()> {
+    check_managed_worker_slots(2, &[(2, false), (1, false)], None).await
+}
+
+#[tokio::test]
+async fn a_managed_worker_that_never_registered_can_retry_for_its_group() -> anyhow::Result<()> {
+    check_managed_worker_slots(2, &[(2, false)], Some("launch_timeout")).await
+}
+
+#[tokio::test]
+async fn a_managed_worker_requeued_after_a_lost_heartbeat_can_lease_its_group() -> anyhow::Result<()>
+{
+    check_managed_worker_slots(2, &[(2, false)], Some("heartbeat_timeout_recovery")).await
+}
+
+/// A stopped plan may have room for a second launch or only a capacity
+/// wait. Neither should be requested once the first provider call returns.
+#[tokio::test]
+async fn a_stopped_parallel_plan_requests_no_more_worker_slots() -> anyhow::Result<()> {
+    check_managed_worker_slots(3, &[(3, false), (3, true), (2, true)], None).await
+}
+
+async fn check_managed_worker_slots(
+    slots: usize,
+    cases: &[(i64, bool)],
+    recovery: Option<&str>,
+) -> anyhow::Result<()> {
+    use crate::tests::{sql, sql_one, with_empty_keyed_tables};
+    let route = crate::provider_identifiers::PROVIDER_ID_INSTAFY_CLOUD;
+    for &(cap, stop) in cases {
+        let replay = cap == 1;
+        let mut f = setup("managed-spread", 1, 10).await?;
+        crate::tests::with_shared_db_fixture(f.shared_db_fixture(), with_empty_keyed_tables(
+            &["runtime_providers", "hosted_runtime_limit_waits"],
+            |pool| async move {
+                // Capture only the assertions about worker routing on the wire.
+                f.pool = pool;
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+                let mut config = f.state.config.clone();
+                config.runtime_providers[0].id = route.to_owned();
+                config.runtime_providers[0].endpoint = Some(format!("http://{}", listener.local_addr()?));
+                f.state = crate::tests::build_test_state(f.pool.clone(), config);
+                let (p, parent, group) = (f.blocker_project_id, f.blocker_runtime_id, Uuid::new_v4());
+                let db = f.pool.clone();
+                let events = f.provider_events.clone();
+                let launch = axum::routing::post(move |Json(body): Json<JsonValue>| {
+                    let db = db.clone();
+                    let events = events.clone();
+                    async move {
+                        let first = {
+                            let mut events = events.lock().await;
+                            events.push("launch");
+                            events.len() == 1
+                        };
+                        let meta = &body["metadata"];
+                        assert_eq!(meta["source"], "skill_multi_agent_plan");
+                        assert!(meta.get("groupId").is_none() && meta.get("workerGroupId").is_none());
+                        // Commit the last worker's cancellation before returning to the planner.
+                        if first && stop {
+                            sql(&db, "update agent_jobs set status='canceled', completed_at=now()
+                                      where project_id=$1 and plan_group_id=$2 and status='queued'",
+                                &[&p, &group]).await.unwrap();
+                        }
+                        Json(json!({"message":"runtime ensured"}))
+                    }
+                });
+                let app = axum::Router::new().route("/runtime/ensure", launch);
+                let _server = crate::tests::spawn_aborting(async move { axum::serve(listener, app).await });
+                set_reclaim_balance(&f, 100_000).await?;
+                sql(&f.pool, "update runtimes set provider=$2 where id=$1", &[&parent, &route]).await?;
+                if !replay {
+                    sql(&f.pool, "insert into org_resource_limits(org_id, max_active_hosted_runtimes)
+                                  values ($1, $2)", &[&f.org_id, &cap]).await?;
+                }
+                if slots == 3 {
+                    f.queue_job(p).await?; // Unrelated demand cannot keep this plan alive.
+                }
+                let request = crate::multi_agent_plan::request_test_worker_slot(&f.state, p, parent, group, slots, None);
+                let job = tokio::time::timeout(std::time::Duration::from_secs(8), request).await??;
+                if slots == 3 {
+                    let status: String = sql_one(&f.pool, "select status from agent_jobs where id=$1", &[&job]).await?;
+                    assert_eq!(status, if stop { "canceled" } else { "queued" });
+                    assert_eq!(f.provider_events().await.len(), if stop { 1 } else { 2 });
+                    assert!(f.wait_row(p).await?.is_none());
+                    return Ok(());
+                }
+                if replay {
+                    let wait = f.wait_row(p).await?.expect("second slot refused");
+                    assert_eq!(wait.request_source, "server");
+                    assert_eq!(wait.ensure_request["workerGroupId"], json!(group));
+                    let meta = &wait.ensure_request["metadata"];
+                    assert!(meta.get("groupId").is_none() && meta.get("workerGroupId").is_none());
+                    // The parent left before the first sweep.
+                    sql(&f.pool, "update runtime_leases set status='released', released_at=now()
+                                  where id=$1", &[&f.blocker_lease_id]).await?;
+                    sql(&f.pool, "update runtimes set status='stopped', active_lease_id=null,
+                                  last_seen_at=null where id=$1", &[&parent]).await?;
+                    // Another group's unpinned worker cannot use this slot.
+                    let move_group = "update agent_jobs set plan_group_id=$2,
+                        payload=jsonb_set(payload,'{metadata,multiAgentPlan,groupId}',to_jsonb($2::uuid))
+                        where id=$1";
+                    sql(&f.pool, move_group, &[&job, &Uuid::new_v4()]).await?;
+                    f.make_due(p).await?;
+                    assert_eq!(sweep_hosted_runtime_limit_waits(&f.state, &policy()).await?.launched, 0);
+                    assert!(f.provider_events().await.is_empty());
+                    assert!(!f.wait_row(p).await?.unwrap().claimed);
+                    sql(&f.pool, move_group, &[&job, &group]).await?;
+                    f.make_due(p).await?;
+                    assert_eq!(sweep_hosted_runtime_limit_waits(&f.state, &policy()).await?.launched, 1);
+                }
+                assert!(f.wait_row(p).await?.is_none());
+                let child: Uuid = sql_one(&f.pool,
+                    "select id from runtimes where project_id=$1 and id<>$2 and active_lease_id is not null",
+                    &[&p, &parent]).await?;
+                if let Some(source) = recovery {
+                    // The stop returns the old generation even after clearing its
+                    // lease. The parent has also left, so only this slot can help.
+                    let timed_out = {
+                        let mut db = f.pool.get().await?;
+                        let tx = db.transaction().await?;
+                        let slot = crate::runtime::db::fetch_runtime_for_update(&tx, &child)
+                            .await.map_err(|(status, _)| anyhow::anyhow!("slot: {status}"))?;
+                        tx.rollback().await?;
+                        slot
+                    };
+                    let prior = timed_out.active_lease_id.expect("accepted launch");
+                    sql(&f.pool, "update runtime_leases set status='released', released_at=now()
+                                  where id in ($1,$2)", &[&prior, &f.blocker_lease_id]).await?;
+                    sql(&f.pool, "update runtimes set status='stopped', active_lease_id=null,
+                                  last_seen_at=null where id in ($1,$2)", &[&child, &parent]).await?;
+                    if source == "launch_timeout" {
+                        let retry = crate::runtime::ensure::start_again_after_a_stop(
+                            &f.state, &timed_out, source,
+                        ).await;
+                        wait_again_after_a_start_that_never_came_up(&f.state, p, &retry).await;
+                        f.make_due(p).await?;
+                        assert_eq!(sweep_hosted_runtime_limit_waits(&f.state, &policy()).await?.launched, 1);
+                    } else {
+                        crate::runtime::ensure::ensure_runtime_for_requeued_jobs(
+                            &f.state, &timed_out, source,
+                        ).await.map_err(|(status, _)| anyhow::anyhow!("requeue: {status}"))?;
+                    }
+                    assert_eq!(f.provider_events().await.len(), 2);
+                    assert!(f.wait_row(p).await?.is_none());
+                    let live: Uuid = sql_one(&f.pool, "select active_lease_id from runtimes where id=$1",
+                        &[&child]).await?;
+                    assert_ne!(live, prior);
+                }
+                let lease: Uuid = sql_one(&f.pool, "select active_lease_id from runtimes where id=$1",
+                    &[&child]).await?;
+                sql(&f.pool, "update runtime_leases set status='active', launched_at=now()
+                              where id=$1", &[&lease]).await?;
+                sql(&f.pool, "update runtimes set status='ready', last_seen_at=now() where id=$1",
+                    &[&child]).await?;
+
+                let other = Uuid::new_v4();
+                let supplied = Some(json!({
+                    "source":"skill_multi_agent_plan", "groupId":other, "workerGroupId":other
+                }));
+                let filtered = crate::runtime::managed::sanitize_managed_runtime_request_metadata(
+                    route, supplied.clone(),
+                ).unwrap().unwrap();
+                assert!(filtered.get("groupId").is_none() && filtered.get("workerGroupId").is_none());
+                for reuse in [false, true] {
+                    if reuse {
+                        let live = crate::runtime::ensure_runtime_for_automation(
+                            &f.state, p, Some(route.to_string()), Some(child), None, None, supplied.clone(),
+                        ).await.map_err(|(status, _)| anyhow::anyhow!("reuse: {status}"))?;
+                        assert_eq!(live.lease_id, lease.to_string());
+                    }
+                    let recorded: Option<String> = sql_one(&f.pool,
+                        "select metadata->>'groupId' from runtime_leases where id=$1", &[&lease]).await?;
+                    assert_eq!(recorded, Some(group.to_string()));
+                    let mut db = f.pool.get().await?;
+                    let tx = db.transaction().await?;
+                    let picked = crate::agent::lease_next_agent_job(
+                        &tx, &p, Some(&child), 120, false, false, false, false, None, None, false,
+                    ).await.map_err(|(status, _)| anyhow::anyhow!("selector: {status}"))?;
+                    assert_eq!(picked.map(|j| j.id), Some(job));
+                    tx.rollback().await?;
+                }
+                Ok(())
+            },
+        )).await?;
+    }
+    Ok(())
+}
+
+/// A continuation usually returns to its last machine. Another worker
+/// allowed to spread can still justify asking for the same extra slot.
+#[tokio::test]
+async fn a_worker_pinned_to_its_parent_cannot_request_another_slot() -> anyhow::Result<()> {
+    use crate::tests::sql;
+    let f = setup("spread-pin", 1, 10).await?;
+    crate::tests::with_shared_db_fixture(f.shared_db_fixture(), async {
+        let p = f.blocker_project_id;
+        let group = Uuid::new_v4();
+        set_reclaim_balance(&f, 100_000).await?;
+        for case in ["reuse", "placed", "spread"] {
+            let job = f.queue_job(p).await?;
+            let strategy = if case == "reuse" { "reuse" } else { "spread" };
+            let mut payload = json!({"metadata":{
+                "multiAgentPlan":{"groupId":group, "parentRuntimeId":f.blocker_runtime_id},
+                "runtimeRouting":{"strategy":strategy}
+            }});
+            if case == "placed" {
+                payload["required_runtime_id"] = json!(f.blocker_runtime_id);
+            }
+            sql(
+                &f.pool,
+                "update agent_jobs set target_runtime_id=$1, plan_group_id=$2,
+                 agent_role='worker', payload=$3 where id=$4",
+                &[&f.blocker_runtime_id, &group, &PgJson(payload), &job],
+            )
+            .await?;
+            let result = crate::runtime::ensure_runtime_for_plan_worker(
+                &f.state,
+                p,
+                PROVIDER_ID.to_owned(),
+                Uuid::new_v4(),
+                group,
+                "Team worker 2".to_owned(),
+                json!({"source":"skill_multi_agent_plan"}),
+            )
+            .await;
+            if case != "spread" {
+                assert!(matches!(result, Ok(None)), "{case}");
+                assert!(f.wait_row(p).await?.is_none());
+            } else {
+                assert!(result.is_err());
+                assert_eq!(
+                    f.wait_row(p).await?.unwrap().ensure_request["workerGroupId"],
+                    json!(group)
+                );
+            }
+            assert_eq!(f.job_state(job).await?.0, "queued");
+            assert!(f.provider_events().await.is_empty());
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A short team budget permanently excludes workers. The idle sweep
+/// settles them. Their lead can still run or receive its own refusal.
+#[tokio::test]
+async fn workers_out_of_team_time_cannot_start_a_machine() -> anyhow::Result<()> {
+    use crate::multi_agent_plan::request_test_worker_slot;
+    use crate::tests::sql;
+    let mut f = setup("spread-clock", 1, 10).await?;
+    let mut config = f.state.config.clone();
+    config.hosted_runtime_credit_burn_amount = 2;
+    f.state = crate::tests::build_test_state(f.pool.clone(), config);
+    crate::tests::with_shared_db_fixture(f.shared_db_fixture(), async {
+        let p = f.blocker_project_id;
+        let parent = f.blocker_runtime_id;
+        let group = Uuid::new_v4();
+        set_reclaim_balance(&f, 20).await?;
+        // At capacity, only a worker with time left may create a wait.
+        let short = request_test_worker_slot(&f.state, p, parent, group, 2, Some(120)).await?;
+        assert!(f.wait_row(p).await?.is_none());
+        let job = request_test_worker_slot(&f.state, p, parent, group, 2, Some(600)).await?;
+        assert!(f.wait_row(p).await?.is_some());
+
+        sql(&f.pool, "update runtime_leases set status='released',released_at=now() where id=$1",
+            &[&f.blocker_lease_id]).await?;
+        sql(&f.pool, "update runtimes set status='stopped',active_lease_id=null,last_seen_at=null where id=$1",
+            &[&parent]).await?;
+        sql(&f.pool, "update agent_jobs set payload=(select payload from agent_jobs where id=$2)
+                      where id=$1", &[&job, &short]).await?;
+        f.make_due(p).await?;
+        let report = sweep_hosted_runtime_limit_waits(&f.state, &policy()).await?;
+        assert_eq!(report.claimed, 0);
+        assert!(f.provider_events().await.is_empty());
+
+        // The column takes precedence over the original worker role in
+        // the payload, exactly as in the lease selector.
+        sql(&f.pool, "update agent_jobs set agent_role='lead_continuation' where id=$1",
+            &[&job]).await?;
+        set_reclaim_balance(&f, 1).await?;
+        let report = sweep_hosted_runtime_limit_waits(&f.state, &policy()).await?;
+        assert_eq!(report.refused_jobs, 1);
+        assert_eq!(f.job_state(job).await?.0, "failed");
+        assert_eq!(f.job_state(short).await?.0, "queued");
+        assert!(f.provider_events().await.is_empty());
+        Ok(())
+    }).await
+}
+
 #[tokio::test]
 async fn a_quarantined_generation_does_not_end_the_wait() -> anyhow::Result<()> {
     let fixture = setup("limit-wait-quarantined", 1, 10).await?;
@@ -3599,6 +3891,219 @@ async fn a_limit_wait_rechecks_work_and_claim_after_provider_release() -> anyhow
     Ok(())
 }
 
+/// The idle sweep settles these jobs with the reason they can no longer
+/// start. In the meantime they must not cost another space its machine.
+#[tokio::test]
+async fn a_limit_wait_needs_work_that_can_still_start() -> anyhow::Result<()> {
+    for case in [
+        "expired",
+        "interrupted",
+        "removed",
+        "during_release",
+        "mixed_credit",
+    ] {
+        let during = case == "during_release";
+        let gate = Arc::new(tokio::sync::Barrier::new(2));
+        let mut f =
+            setup_with_release_gate("limit-wait-expiry", 1, 10, during.then(|| gate.clone()))
+                .await?;
+        let mut config = f.state.config.clone();
+        config.hosted_runtime_credit_burn_amount = 2;
+        f.state = crate::tests::build_test_state(f.pool.clone(), config);
+        crate::tests::with_shared_db_fixture(f.shared_db_fixture(), async {
+            let w = f.waiting();
+            let short = case == "mixed_credit";
+            set_reclaim_balance(&f, if short { 2 } else { 4 }).await?;
+            f.refuse(w).await?;
+            let job = f.queue_job(w).await?;
+            if case == "removed" {
+                // A deleted connection clears credential_id, leaving the
+                // dispatch stamp. A platform turn has no such stamp.
+                f.pool
+                    .get()
+                    .await?
+                    .execute(
+                        "update agent_jobs set payload = $2 where id = $1",
+                        &[
+                            &job,
+                            &PgJson(json!({
+                                "metadata": {"aiSignIn": {"credentialId": Uuid::new_v4()}}
+                            })),
+                        ],
+                    )
+                    .await?;
+            } else {
+                let attempts = i32::from(case == "interrupted");
+                let age = if during || attempts > 0 {
+                    0.0_f64
+                } else {
+                    61.0
+                };
+                f.pool
+                    .get()
+                    .await?
+                    .execute(
+                        "update agent_jobs set grant_ids = array[$2::uuid], lease_attempts = $3,
+                         trigger_received_at = now() - $4::double precision * interval '1 second'
+                     where id = $1",
+                        &[&job, &Uuid::new_v4(), &attempts, &age],
+                    )
+                    .await?;
+            }
+            let valid = if short {
+                Some(f.queue_job(w).await?)
+            } else {
+                None
+            };
+            f.set_blocker_idle_for(3_600).await?;
+            f.make_due(w).await?;
+            let expire = async {
+                if during {
+                    gate.wait().await;
+                    f.pool.get().await?.execute(
+                        "update agent_jobs set trigger_received_at = now() - interval '61 seconds'
+                         where id = $1", &[&job],
+                    ).await?;
+                    gate.wait().await;
+                }
+                anyhow::Ok(())
+            };
+            let policy = policy();
+            let (report, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::try_join!(sweep_hosted_runtime_limit_waits(&f.state, &policy), expire)
+            })
+            .await??;
+            assert_eq!(report.launched, 0, "{case}");
+            assert_eq!(report.refused_jobs, usize::from(short), "{case}");
+            assert_eq!(f.job_state(job).await?.0, "queued", "{case}");
+            assert!(!f.has_launched_runtime(w).await?);
+            if during {
+                assert_eq!(f.provider_events().await, ["release"]);
+            } else {
+                assert!(f.provider_events().await.is_empty(), "{case}");
+                assert_eq!(f.blocker_status().await?, "ready");
+            }
+            if let Some(valid) = valid {
+                assert_eq!(f.job_state(valid).await?.0, "failed");
+            } else {
+                let wait = f.wait_row(w).await?.expect("fresh refusal");
+                assert!(!wait.claimed);
+                assert_eq!(wait.attempts, 0);
+                // New ordinary demand still gets the slot.
+                f.queue_job(w).await?;
+                f.make_due(w).await?;
+                assert_eq!(
+                    sweep_hosted_runtime_limit_waits(&f.state, &policy)
+                        .await?
+                        .launched,
+                    1
+                );
+                assert_eq!(f.provider_events().await, ["release", "launch"]);
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// A turn may still be pinned to another hosted machine after its launch
+/// failed. Only matching work can justify reclaiming another space's slot.
+#[tokio::test]
+async fn a_limit_wait_leaves_work_pinned_to_a_peer_alone() -> anyhow::Result<()> {
+    for case in ["credit", "locked", "browser", "spread", "grant"] {
+        let mut f = setup("limit-wait-peer-pin", 1, 10).await?;
+        let mut config = f.state.config.clone();
+        config.hosted_runtime_credit_burn_amount = 2;
+        f.state = crate::tests::build_test_state(f.pool.clone(), config);
+        crate::tests::with_shared_db_fixture(f.shared_db_fixture(), async {
+            let w = f.waiting();
+            set_reclaim_balance(&f, if case == "credit" { 2 } else { 4 }).await?;
+            f.refuse(w).await?;
+            let peer = Uuid::new_v4();
+            let job = f.queue_job(w).await?;
+            let payload = match case {
+                "browser" => json!({"metadata":{"browserTransport":"shared", "runtimeRouting":{"strategy":"spread"}}}),
+                "spread" => json!({"metadata":{"runtime_routing":{"allow_runtime_spread":true}}}),
+                _ => json!({}),
+            };
+            let mut db = f.pool.get().await?;
+            db.execute(
+                "insert into runtimes (id, project_id, provider, display_name, status, idle_ttl_seconds)
+                 values ($1, $2, $3, 'Other machine', 'stopped', 600)",
+                &[&peer, &w, &PROVIDER_ID],
+            ).await?;
+            db.execute(
+                "update agent_jobs set target_runtime_id = $1, payload = $2 where id = $3",
+                &[&peer, &PgJson(payload), &job],
+            ).await?;
+            f.set_blocker_idle_for(3_600).await?;
+            f.make_due(w).await?;
+            let policy = policy();
+            if case == "spread" {
+                assert_eq!(sweep_hosted_runtime_limit_waits(&f.state, &policy).await?.launched, 1);
+                assert_eq!(f.provider_events().await, ["release", "launch"]);
+                return Ok(());
+            }
+
+            if case == "grant" {
+                db.execute(
+                    "update agent_jobs set trigger_received_at = now() - interval '35 seconds',
+                       grant_ids = array[$2::uuid] where id = $1", &[&job, &Uuid::new_v4()],
+                ).await?;
+            }
+            let lock = db.transaction().await?;
+            if case == "locked" {
+                let matching = f.queue_job(w).await?;
+                lock.query_one("select id from agent_jobs where id = $1 for update", &[&matching]).await?;
+            }
+            let first = tokio::time::timeout(
+                Duration::from_secs(10), sweep_hosted_runtime_limit_waits(&f.state, &policy),
+            ).await??;
+            lock.rollback().await?;
+            drop(db);
+            assert_eq!((first.launched, first.refused_jobs), (0, 0), "{case}");
+            assert!(f.provider_events().await.is_empty());
+            assert_eq!(f.blocker_status().await?, "ready");
+            assert_eq!(f.job_state(job).await?.0, "queued");
+            let wait = f.wait_row(w).await?.expect("waiting on peer");
+            assert_eq!(wait.attempts, 0);
+            assert!(!wait.claimed);
+            assert_eq!(wait.last_error_code.as_deref(), Some(RUNTIME_LIMIT_REACHED_CODE));
+            if case == "grant" {
+                // A stop frees the pin with less than one retry delay left
+                // for this turn to start. It must still be due next tick.
+                f.pool.get().await?.execute(
+                    "update agent_jobs set target_runtime_id=null where id=$1", &[&job],
+                ).await?;
+            }
+            let next = sweep_hosted_runtime_limit_waits(&f.state, &policy).await?;
+            if matches!(case, "locked" | "grant") {
+                assert_eq!(next.launched, 1);
+                assert_eq!(f.provider_events().await, ["release", "launch"]);
+                return Ok(());
+            }
+            assert!(wait.next_attempt_in > 0.0);
+            assert_eq!(next.claimed, 0);
+            if case == "credit" {
+                // A mixed queue can start a retry. The Boost credit refusal
+                // only settles the job which could run on that machine.
+                let matching = f.queue_job(w).await?;
+                f.make_due(w).await?;
+                let mixed = sweep_hosted_runtime_limit_waits(&f.state, &policy).await?;
+                assert_eq!(mixed.refused_jobs, 1);
+                assert_eq!(f.job_state(matching).await?.0, "failed");
+                assert_eq!(f.job_state(job).await?.0, "queued");
+                assert!(f.provider_events().await.is_empty());
+                let waiting = f.wait_row(w).await?.expect("peer still waiting");
+                assert!(!waiting.claimed && waiting.next_attempt_in > 0.0);
+            }
+            Ok(())
+        }).await?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_limit_wait_skips_busy_jobs_before_reclaiming_a_slot() -> anyhow::Result<()> {
     let fixture = setup("limit-wait-busy-job", 1, 10).await?;
@@ -3666,6 +4171,7 @@ async fn a_superseded_refusal_leaves_the_prompt_and_its_reserve_alone() -> anyho
             .expect("prompt due");
         assert_eq!(claim.project_id, f.project_id);
         let replacement = LimitWaitEnsureRequest {
+            worker_group_id: None,
             provider: "instafy_cloud_gone".into(),
             runtime_id: None,
             idle_ttl_seconds: 600,

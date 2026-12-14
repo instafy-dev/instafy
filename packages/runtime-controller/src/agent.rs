@@ -1615,7 +1615,7 @@ macro_rules! placement_allows_lease {
     };
 }
 
-// Both queries name the job aj. A different target can run here only
+// These queries name the job aj. A different target can run here only
 // when this condition holds. The lease still checks team membership,
 // device and owner restrictions, capacity and whether a peer goes first.
 macro_rules! job_allows_spread {
@@ -1635,6 +1635,8 @@ macro_rules! job_allows_spread {
           )) in ('true', '1', 'yes', 'on'))"
     };
 }
+
+pub(crate) use job_allows_spread;
 
 // Both the idle check and the locked selector compare provider holds to
 // the database statement clock. A missing or non-numeric hold is absent.

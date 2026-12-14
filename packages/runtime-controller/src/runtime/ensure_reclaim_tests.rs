@@ -574,6 +574,83 @@ async fn studio_activity_after_idle_selection_prevents_reclaim_without_an_origin
     .await
 }
 
+/// A ping may commit after selection even though its transaction
+/// started earlier. A Shared Browser turn or placed message would
+/// fail on reclaim because it cannot leave its selected machine.
+#[tokio::test]
+async fn demand_reclaim_spares_late_activity_and_exact_machine_work() -> anyhow::Result<()> {
+    for case in ["ping", "browser", "placed", "at_cutoff"] {
+        let f = require_setup_at_hosted_runtime_limit("reclaim-returning", 15, 3_600).await?;
+        let project = f.blocker_project_id;
+        let runtime = f.blocker_runtime_id;
+        let cleanup = crate::tests::SharedDbFixture {
+            organizations: vec![f.org_id],
+            projects: vec![project, f.waiting_project_id],
+        };
+        crate::tests::with_shared_db_fixture(cleanup, async {
+            let blocker = if case == "ping" {
+                let mut db = f.pool.get().await?;
+                let ping = db.transaction().await?;
+                ping.execute(
+                    "update project_user_activity set last_active_at = now() where project_id = $1",
+                    &[&project],
+                )
+                .await?;
+                let selected = f.idle_blocker().await?;
+                ping.commit().await?;
+                selected
+            } else {
+                f.idle_blocker().await?
+            };
+            if matches!(case, "browser" | "placed") {
+                let payload = if case == "placed" {
+                    json!({"required_runtime_id":runtime})
+                } else {
+                    json!({"metadata":{"browserTransport":"shared"}})
+                };
+                crate::tests::sql(
+                    &f.pool,
+                    "insert into agent_jobs (project_id, status, target_runtime_id, payload)
+                     values ($1, 'queued', $2, $3)",
+                    &[&project, &runtime, &tokio_postgres::types::Json(payload)],
+                )
+                .await?;
+            } else if case == "at_cutoff" {
+                crate::tests::sql(
+                    &f.pool,
+                    "update project_user_activity
+                     set last_active_at = $2::timestamptz - interval '15 seconds'
+                     where project_id = $1",
+                    &[&project, &blocker.checked_at],
+                )
+                .await?;
+            }
+            let reclaimed = reclaim_idle_hosted_runtime_blocker(&f.state, &blocker).await;
+            assert_eq!(reclaimed, case == "at_cutoff", "{case}");
+            if reclaimed {
+                assert_eq!(*f.provider_events.lock().await, ["release"]);
+            } else {
+                assert_eq!(f.blocker_status().await?, "ready");
+                assert!(f.provider_events.lock().await.is_empty());
+            }
+            if matches!(case, "browser" | "placed") {
+                assert!(
+                    crate::tests::sql_one::<bool>(
+                        &f.pool,
+                        "select status = 'queued' and target_runtime_id = $2
+                     from agent_jobs where project_id = $1",
+                        &[&project, &runtime],
+                    )
+                    .await?
+                );
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn busy_hosted_blocker_is_never_reclaimed() -> anyhow::Result<()> {
     let Some(fixture) = setup_at_hosted_runtime_limit("hosted-reclaim-busy", 120, 3_600).await?

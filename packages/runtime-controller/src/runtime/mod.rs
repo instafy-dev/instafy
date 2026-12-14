@@ -48,7 +48,7 @@ pub(crate) use deleted_project_stop::{
 pub(crate) use drain::RuntimeDrainState;
 pub(crate) use ensure::{
     announce_requested_runtime, ensure_error_committed_lease_id, ensure_runtime_for_automation,
-    ensure_runtime_for_dispatch_reconnect,
+    ensure_runtime_for_dispatch_reconnect, ensure_runtime_for_plan_worker,
 };
 pub(crate) use limit_waits::{spawn_hosted_runtime_limit_wait_sweep, RUNTIME_LIMIT_REACHED_CODE};
 pub(crate) use managed::{
