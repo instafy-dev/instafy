@@ -75,7 +75,7 @@ import { resolveViewerStateWithoutActiveFile } from "./filesPanelViewerSync";
 import { describeFileViewerFacts } from "./filesViewerFooter";
 import { FileDetailsFooter } from "./FileDetailsFooter";
 import { FileHistory, type UseFileVersion } from "./FileHistory";
-import { SavedModelActions } from "./SavedModelActions";
+import { ModelLinkReceivers, SavedModelActions, type ModelTabs } from "./SavedModelActions";
 import { MapHistory } from "./MapHistory";
 import { isMapConfigPath } from "./mapVersionPaths";
 import { FileHistoryOpenContext } from "./fileHistoryOpen";
@@ -125,6 +125,7 @@ interface FilesPanelProps {
   onMissingFile?: (path: string) => void;
   onArtifactDetails?: (details: FileArtifactDetails | null) => void;
   modelPartViewer?: ModelPartViewer;
+  modelTabs?: ModelTabs;
   onUseVersion?: UseFileVersion;
   /** A conversation owns selection; suppress global file-tab navigation. */
   embeddedOpenRequest?: OpenWorkspaceFileEventDetail | null;
@@ -484,6 +485,7 @@ export function FilesPanel({
   embeddedOpenRequest,
   onArtifactDetails,
   modelPartViewer,
+  modelTabs,
   onUseVersion,
   initialRootPath,
   tabsSlot = null,
@@ -1881,6 +1883,7 @@ export function FilesPanel({
   }>();
   const modelRefresh = incoming?.scope === arScope && incoming.viewer === viewerState
     ? incoming.request : undefined;
+  const modelChanged = !!modelRefresh?.blobOid && !modelRefresh.signal.aborted && modelRefresh.blobOid !== modelEditor?.blobOid;
   useEffect(() => {
     // Drop the previous viewer and its temporary URL when the file or space changes.
     setIncoming(current => current?.scope === arScope && current.viewer === viewerState ? current : undefined);
@@ -2335,7 +2338,6 @@ export function FilesPanel({
       const modeLabel = previewingMarkdown ? (projectWriteDisabled ? "View source" : "Edit") : "Preview markdown";
       const ModeIcon = previewingMarkdown ? (projectWriteDisabled ? Code : EditPencil) : Eye;
       const ToolbarAction = isLargeScreen ? Button : IconButton;
-      const modelChanged = !!modelRefresh?.blobOid && !modelRefresh.signal.aborted && modelRefresh.blobOid !== modelEditor?.blobOid;
       const draftDisabled = projectWriteDisabled || workspaceWritesBlocked || !activeFile || activeFile.modified === activeFile.generated;
       // Unknown version status still permits saving, but only known changes
       // earn primary emphasis. Keep that emphasis stable through the save.
@@ -2543,7 +2545,7 @@ export function FilesPanel({
       historyModelPath,
       modelEditor,
       onUseVersion,
-      modelRefresh,
+      modelChanged,
       refreshFromWorkspaceCommit,
       restoreModel,
       restoreVersion,
@@ -2939,6 +2941,13 @@ export function FilesPanel({
     <>
       {explorerPortal}
       {mainContent}
+      {modelTabs && activeProjectId && filesVersioning.originId && versioningState.historyReady &&
+        !projectWriteDisabled && writeReady && !versionedSaving && !historyOpen && !comparingModel &&
+        !modelProtected && !modelEditor?.dirty && !modelEditor?.busy && !modelChanged && (
+        <ModelLinkReceivers key={JSON.stringify([arScope, modelTabs.conversationId])}
+          tabs={modelTabs} projectId={activeProjectId} originId={filesVersioning.originId}
+          activePath={embeddedOpenRequest?.path ?? null} activeBlob={historyModelPath ? readyBlob : null} />
+      )}
     </>
   );
 }

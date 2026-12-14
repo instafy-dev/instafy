@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ControllerApiError } from "../../services/runtimeController/core";
-import { getSitePreview } from "../../services/runtimeController/previews";
+import { getSitePreview, type ControllerSitePreview } from "../../services/runtimeController/previews";
 import { requestConversationLayout as request, type ConversationLayoutResult } from "../../services/runtimeController/conversationLayouts";
 import {
   DEFAULT_CONVERSATION_SURFACES as empty, openConversationFile, openConversationPreview, chooseConversationArtifact,
@@ -44,13 +44,14 @@ function deferred() {
 describe("personal chat views on another device", () => {
   let root: Root;
   let owner: ReturnType<typeof useConversationSurfacesOwner>;
-  let notice: ReturnType<typeof useConversationLayoutSync>;
+  let notice: ReturnType<typeof useConversationLayoutSync>["notice"];
+  let ready: boolean;
   function Client({ chat = first, protect = false, enabled = true }) {
     owner = useConversationSurfacesOwner(account);
-    notice = useConversationLayoutSync({
+    ({ notice, ready } = useConversationLayoutSync({
       owner, userId, projectId, conversationId: chat.controllerId, enabled, protectedView: protect,
       scope: conversationSurfaceScope(userId, projectId, chat.localId),
-    });
+    }));
     return null;
   }
   const render = (props = {}) => act(async () => root.render(<Client {...props} />));
@@ -60,6 +61,7 @@ describe("personal chat views on another device", () => {
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     api.mockReset().mockResolvedValue({ kind: "unavailable" });
+    vi.mocked(getSitePreview).mockReset();
     root = createRoot(document.createElement("div"));
   });
   afterEach(() => {
@@ -67,6 +69,71 @@ describe("personal chat views on another device", () => {
     vi.unstubAllGlobals();
     sessionStorage.clear();
     localStorage.clear();
+  });
+
+  it("waits for the current visit before trusting cached files, even when returning to the same chat", async () => {
+    queue(ok("a", model));
+    await render();
+    expect(ready).toBe(true);
+    await render({ enabled: false });
+    expect(ready).toBe(false);
+    const reply = deferred();
+    await render();
+    expect(read().files).toEqual(model.files);
+    expect(ready).toBe(false);
+    await reply(ok("b", doc));
+    expect(read().files).toEqual(doc.files);
+    expect(ready).toBe(true);
+    await render({ chat: { ...first, controllerId: other.controllerId } });
+    expect(ready).toBe(false);
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not settle until the layout's preview access checks finish", async () => {
+    const previewId = "22222222-1234-4222-8222-222222222222";
+    const map = openConversationPreview(model, { previewId, title: "Harbor" });
+    let deny!: () => void;
+    vi.mocked(getSitePreview).mockImplementationOnce(() => new Promise((_, reject) => {
+      deny = () => reject(new ControllerApiError({ status: 403, code: null, details: null, message: "Denied" }));
+    }));
+    queue(ok("a", map));
+    await render();
+    expect(getSitePreview).toHaveBeenCalledTimes(1);
+    expect(ready).toBe(false);
+    await act(async () => deny());
+    expect(read()).toMatchObject({ files: model.files, previews: [] });
+    expect(ready).toBe(true);
+  });
+
+  it("stays ready while a background refresh rechecks a map alongside the open model", async () => {
+    const preview: ControllerSitePreview = {
+      previewId: "22222222-1234-4222-8222-222222222222", title: "Harbor", status: "active",
+      visibility: "private", health: null, path: "/private", port: 4000, messageId: "message",
+      runtimeId: "runtime", createdAt: null, pageDescription: null,
+    };
+    const map = openConversationPreview(model, { previewId: preview.previewId, title: preview.title });
+    let finish!: () => void;
+    vi.mocked(getSitePreview).mockResolvedValueOnce(preview).mockImplementationOnce(() =>
+      new Promise(resolve => { finish = () => resolve(preview); }));
+    queue(ok("a", map), ok("a", map));
+    await render();
+    expect(ready).toBe(true);
+    await reconnect();
+    expect(getSitePreview).toHaveBeenCalledTimes(2);
+    expect(ready).toBe(true);
+    await act(async () => finish());
+    expect(ready).toBe(true);
+    expect(read()).toMatchObject({ files: model.files, previews: map.previews, activeId: map.activeId });
+  });
+
+  it("recovers from an unavailable entry on reconnect without writing cached tabs", async () => {
+    queue({ kind: "unavailable" }, ok(null));
+    await render();
+    expect(ready).toBe(false);
+    expect(notice).toBeNull();
+    await reconnect();
+    expect(ready).toBe(true);
+    expect(api.mock.calls.map(([r]) => r.method)).toEqual(["GET", "GET"]);
   });
 
   it("hydrates a fresh session without writing back, including paused context", async () => {
@@ -179,11 +246,14 @@ describe("personal chat views on another device", () => {
     const reply = deferred();
     await render();
     const { signal } = api.mock.calls[0][0];
-    queue(ok("b", doc));
+    const second = deferred();
     await render({ chat: other });
     expect(signal.aborted).toBe(true);
     await reply(ok("a", model));
     expect(read()).toBe(empty);
+    expect(ready).toBe(false);
+    await second(ok("b", doc));
+    expect(ready).toBe(true);
     expect(owner.read(conversationSurfaceScope(userId, projectId, other.localId)).files).toEqual(doc.files);
   });
 
@@ -210,7 +280,9 @@ describe("personal chat views on another device", () => {
     expect(read()).toEqual(model);
     expect(notice?.kind).toBe("choose");
     queue({ kind: "revoked" });
+    expect(ready).toBe(true);
     await reconnect();
+    expect(ready).toBe(false);
     expect(read()).toBe(empty);
     expect(owner.savedScope(scope)).toBeNull();
     expect(JSON.stringify(localStorage)).not.toContain("marker.glb");
@@ -223,6 +295,7 @@ describe("personal chat views on another device", () => {
     await change(model);
     await reconnect();
     expect(read()).toEqual(model);
+    expect(ready).toBe(true);
     expect(api).toHaveBeenCalledTimes(1);
     expect(notice).toBeNull();
   });

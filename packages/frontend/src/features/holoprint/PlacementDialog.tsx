@@ -10,6 +10,7 @@ import { buildNativeStudioDeepLink } from "../../native/nativeDeepLinks";
 import { writeClipboardText } from "../../runtime/runtimeMenuShared";
 import type { SavedModelActionProps } from "../frontendFeatureModule";
 import { PerspectiveScene } from "./PerspectiveScene";
+import { placementHint } from "./placementCode";
 import {
   openPlacement, PlacementSourceError, resolvePlacement, type PlacementReview, type Provided, type Size,
 } from "./placementReview";
@@ -35,6 +36,7 @@ export default function PlacementDialog(props: Props) {
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState("");
   const [copied, setCopied] = useState(false);
+  const [link, setLink] = useState<string | null>(null);
   const session = useRef<AbortController | null>(null);
   const incoming = typeof request === "string";
   const changed = viewer.blobOid !== props.viewer.blobOid ||
@@ -49,19 +51,27 @@ export default function PlacementDialog(props: Props) {
     setReview(undefined);
     setSize(null);
     setCopied(false);
+    setLink(null);
     setNotice("");
     setFailure(blocked ?? "");
     if (blocked) return () => controller.abort();
     void capabilities().then(status => { if (!signal.aborted) setCanPlace(status.preview); });
-    void resolvePlacement(viewer, request, signal).then(ready => {
-      if (!signal.aborted) setReview(ready);
+    void resolvePlacement(viewer, request, signal).then(async ready => {
+      if (signal.aborted) return;
+      setReview(ready);
+      if (conversation && !incoming) {
+        const hint = await placementHint(ready.text, viewer, conversation).catch(() => null);
+        if (hint && !signal.aborted) setLink(buildNativeStudioDeepLink({
+          projectId: viewer.projectId, conversationControllerId: conversation, panel: "chat",
+        }) + "#model-placement=" + hint);
+      }
     }).catch(() => {
       if (!signal.aborted) setFailure(incoming
         ? "This code expired or doesn’t match the saved model. Open the same file and get a new code."
         : "Couldn’t verify this saved model. Reopen it and try again.");
     });
     return () => controller.abort();
-  }, [blocked, viewer, request, incoming]);
+  }, [blocked, viewer, request, incoming, conversation]);
 
   useEffect(() => {
     if (!review) return;
@@ -94,9 +104,6 @@ export default function PlacementDialog(props: Props) {
     }
   }
 
-  const link = review && conversation && buildNativeStudioDeepLink({
-    projectId: viewer.projectId, conversationControllerId: conversation, panel: "chat",
-  }) + "#model-placement=" + review.text;
   const placement = review?.code.placement;
   const title = "Preview at scale";
 
@@ -131,7 +138,7 @@ export default function PlacementDialog(props: Props) {
                 {link && <div className="mx-auto w-fit rounded-xl bg-white p-3" data-testid="model-placement-qr">
                   <QRCode title="Open this preview in Instafy" value={link} size={188} />
                 </div>}
-                <p className={muted}>{link && "Scan to open this chat in Instafy. "}On the same saved file, choose AR and paste the code if needed.</p>
+                <p className={muted}>{link && "Keep this tab open and scan to preview on your phone. "}On the same saved file, choose AR and paste the code if needed.</p>
                 <Button size="sm" variant="outline" isDisabled={!size} onPress={() => {
                   void writeClipboardText(review.text).then(() => setCopied(true))
                     .catch(() => setNotice("Couldn’t copy the code. Check clipboard access."));
