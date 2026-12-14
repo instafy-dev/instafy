@@ -27,6 +27,7 @@ Defaults:
 ## Frontend
 - Install deps: `pnpm install`
 - Run Studio: `pnpm dev`
+- For Linux print preparation, try the optional [Holoprint dry-run provider](../packages/frontend/scripts/providers/holoprint/README.md). It has no printer connection.
 
 ## Local production preview
 Use this when you want to dogfood production-mode frontend behavior locally without redeploying every UI change.

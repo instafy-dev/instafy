@@ -1,0 +1,71 @@
+# Holoprint dry-run provider
+
+This opt-in Linux station checks a saved GLB, creates a temporary slice and asks an operator to review one exact job. It has no printer driver, dispatch tool or G-code download. The standard provider host and Studio viewer are unchanged.
+
+## Try a complete review
+
+Use an unprivileged, isolated Linux account with Node 20+, workspace dependencies installed, PrusaSlicer **2.9.2** at `/usr/bin/prusa-slicer` and `/usr/bin/prlimit`. The native slicer processes local files. Limit CPU, memory and temporary storage outside the process. The test environment used Debian 13 ARM64, 2 CPUs, 1.3 GB of memory and a 256 MiB private temporary filesystem with networking disabled. No device access is needed.
+
+In an interactive terminal, from `packages/frontend`, start a single-project station.
+
+```sh
+node scripts/holoprint-station.mjs --project demo --printer bench-01 --port 8797
+```
+
+In a second terminal in the same directory, run `node` and enter these lines. This example uses a synthetic tetrahedron and test revision. It exercises the real worker, station, client and slicer.
+
+```js
+const { createProviderHostClient } = await import("@instafy/provider-client")
+const { request, fixture } = await import("./scripts/providers/holoprint/fixtures.mjs")
+const client = createProviderHostClient({ baseUrl: "http://127.0.0.1:8797" })
+const call = async (tool, args) => (await client.callProviderTool("holoprint", "instafy.holoprint." + tool, args, { initialization: { projectId: "demo" } })).value
+const input = request(fixture())
+input.source.path = "demo.glb"
+Object.assign(input.settings, { orientation: "on-back", scalePermille: 300 })
+const { jobId } = await call("prepare", input)
+await call("status", { jobId })
+```
+
+Expect a 30 × 24 × 6 mm part. When the station displays the job, check the source, dimensions, settings and estimates. In the first terminal, type `approve` or `reject`, a space, then the full decision SHA-256. Use `review` to redisplay the details, `cancel` to discard the current job or `quit` to stop the host. A piped command cannot approve a job.
+
+Once approved, finish in the second terminal.
+
+```js
+const { digest } = await call("status", { jobId })
+await call("finish", { jobId, digest, request: input })
+```
+
+Expect `completed` and `dryRun: true`. Repeating the last line must fail. To test invalidation, prepare and approve a fresh job, then change the scale before finishing. To cancel from a client, call `await call("cancel", { jobId })`.
+
+## Connecting an authorized client
+
+The host binds to IPv4 loopback. Browser requests need one exact opt-in origin, for example `--origin http://127.0.0.1:5173`. Use a separate port if another provider host is running. Local Studio can target that port with `VITE_LOCAL_PROVIDER_HOST_URL`. Originless local clients can call the API. Project IDs guard against accidental routing mistakes. They do not authenticate users. Keep this on a trusted single-user machine.
+
+Read the simulated profile from `instafy://holoprint/profile`. Send the following data with `prepare` and re-read it for `finish` after the operator decides.
+
+| Field | Accepted value |
+| --- | --- |
+| `source` | `originId`, relative GLB `path`, full Git `revision` and `blobOid` for the selected file |
+| `printerId` | The station's configured simulation target |
+| `settings` | Integer `scalePermille` from 100 to 3000 (1000 means 100%), `orientation` of `upright` or `on-back`, `layerMicrons` of 150 or 200, `infillPercent` of 15 or 25, Boolean `supports` and `quantity` of 1 |
+| `glbBase64` | Canonical Base64 of the saved binary GLB, up to 12 MiB before encoding |
+
+The client must verify workspace access, the live model against the displayed revision, the saved bytes and current settings. Cancel on access loss, unsaved edits or selection changes. Send no signed URLs, login data, local paths or printer instructions. The station checks the Git blob hash and matches every supplied field. It cannot independently observe remote edits or prove a caller sent the latest revision.
+
+Each new accepted preparation invalidates the previous active review. A decision binds the job ID, ten-minute deadline, project and source, model and STL hashes, simulated printer profile, settings, estimates and exact slice hash. The station retains that slice in memory until a terminal state. It never re-slices an approved job. Only the local terminal can decide. Closing the station discards all records. The last 32 receipts can be queried by job ID while it runs.
+
+## What the checks cover
+
+- Static, embedded, opaque, single-scene triangle geometry with float32 positions, optional normals and optional unsigned indices. Up to 400,000 expanded triangles. Textured, animated, compressed and multi-shell jobs are unsupported.
+- The worker converts metres to millimetres, applies the scene transforms, checks topology, winding, nonzero volume and STL precision, centers XY and grounds Z. Upright maps model Y up to bed Z up. On-back keeps the model's XYZ axes.
+- The synthetic PLA profile has a 250 × 210 × 220 mm bed, 5 mm XY margin, 0.4 mm nozzle and 1.75 mm filament. Reported mass and time are estimates. Warnings, missing or incomplete output and settings mismatches prevent review. Geometry has a 30 s limit and slicing a 120 s limit with 64 MiB maximum output.
+- Passing does not establish wall thickness, freedom from self-intersections, support adequacy, real material behavior, machine compatibility or physical safety.
+
+## Regression tests
+
+Run from `packages/frontend`. The first command works without a slicer. The second explicitly requires both native tests to run.
+
+```sh
+node --test scripts/local-provider-*.test.mjs scripts/providers/holoprint/*.test.mjs
+INSTAFY_TEST_PRUSA=1 node --test scripts/providers/holoprint/*.test.mjs
+```

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import http from "node:http";
 import test from "node:test";
 import { startLocalProviderHost } from "./local-provider-host-server.mjs";
 
-async function listenForTest(provider) {
+async function listenForTest(provider, maxRequestBytes) {
   const server = startLocalProviderHost({
     providers: [provider],
+    maxRequestBytes,
     defaultProviderId: provider.id,
     host: "127.0.0.1",
     port: 0,
@@ -27,6 +29,64 @@ async function closeServer(server) {
     server.close((error) => (error ? reject(error) : resolve()));
   });
 }
+
+test("the optional byte limit rejects declared and streamed bodies before dispatch", async (t) => {
+  let calls = 0;
+  const record = () => {
+    calls += 1;
+    return { ok: true };
+  };
+  const body = JSON.stringify({ name: "test", uri: "example://café" });
+  const limit = Buffer.byteLength(body);
+  const { server, baseUrl } = await listenForTest({
+    id: "example", callTool: record, readResource: record, transportProbe: record,
+  }, limit);
+  t.after(() => closeServer(server));
+
+  // Leave the upload open. A declared oversize request needs no body, and
+  // streamed bytes must be counted before the final chunk or JSON parsing.
+  function oversized(path, declared) {
+    return new Promise((resolve, reject) => {
+      const request = http.request(baseUrl + path, {
+        method: "POST",
+        headers: declared ? { "content-length": limit + 1 } : {},
+        agent: false,
+        timeout: 3000,
+      }, (response) => {
+        let text = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk) => { text += chunk; });
+        response.on("end", () => {
+          request.destroy();
+          resolve({ status: response.statusCode, text });
+        });
+      });
+      request.on("error", reject);
+      request.on("timeout", () => request.destroy(new Error("host waited for the rest of the upload")));
+      if (declared) request.flushHeaders();
+      else {
+        request.write(body);
+        request.write(" ");
+      }
+    });
+  }
+
+  for (const path of [
+    "/providers/example/tools/call", "/providers/example/resources/read",
+    "/providers/example/transport/probe", "/provider/tools/call", "/provider/resources/read",
+  ]) {
+    for (const declared of [true, false]) {
+      const response = await oversized(path, declared);
+      assert.equal(response.status, 413);
+      assert.deepEqual(JSON.parse(response.text), { ok: false, error: "request body too large" });
+    }
+  }
+  assert.equal(calls, 0);
+  const accepted = await fetch(baseUrl + "/providers/example/tools/call", { method: "POST", body });
+  assert.equal(accepted.status, 200);
+  assert.equal((await accepted.json()).ok, true);
+  assert.equal(calls, 1);
+});
 
 test("the host passes a sanitized initialization context separately to callTool", async () => {
   const calls = [];
