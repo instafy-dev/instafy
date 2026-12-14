@@ -8,7 +8,7 @@ import { resolveViteReactDependencies } from "./viteComponentDependencies.js";
  * chips"): the production MultiAgentPlanEntry and stylesheet, in a copy of the
  * chat bubble's classes around a plan message.
  *
- * On a touch screen Workstreams and Cancel group keep the chips' 24px look and
+ * On a touch screen the row's buttons keep the chips' 24px look and
  * take Button's 44px target from an invisible ::after that reaches 10px into
  * the row's gaps, which open to 12px there. So no tap meant for a chip, an
  * open details panel, a rerun notice or the message lands on Cancel group,
@@ -246,7 +246,7 @@ const recorded = (page: Page, name: "__opened" | "__cancels") =>
 function stolenTaps(page: Page) {
   return page.evaluate(() => {
     const byTestId = (id: string) => [...document.querySelectorAll(`[data-testid="${id}"]`)];
-    const thieves = [...byTestId("multi-agent-cancel-group"), ...byTestId("multi-agent-team-chip")];
+    const thieves = [...byTestId("multi-agent-cancel-group"), ...byTestId("multi-agent-team-chip"), ...byTestId("multi-agent-progress")];
     const victims = [
       ...byTestId("plan-message-text"), ...byTestId("multi-agent-chip-shell"), ...byTestId("multi-agent-lead-status"),
       ...byTestId("multi-agent-evidence-detail"), ...byTestId("plan-rerun-notice"), ...thieves,
@@ -275,9 +275,83 @@ function stolenTaps(page: Page) {
   });
 }
 
+async function mountDetails(page: Page, scenario: Scenario = {}) {
+  await mount(page, scenario);
+  const progress = page.getByTestId("multi-agent-progress");
+  if (scenario.lanes?.length === 1) {
+    await expect(progress).toHaveCount(0);
+    return;
+  }
+  await expect(progress).toHaveAttribute("aria-expanded", scenario.expanded ? "true" : "false");
+  if (!scenario.expanded) await progress.click();
+  await expect(progress).toHaveAttribute("aria-expanded", "true");
+}
+
 test.describe("touch", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
+  test("a wider system font leaves both the status and cancel action on one line", async ({ page }) => {
+    const errors = await mountFixture(page);
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.addStyleTag({ content: '[data-testid="multi-agent-inline-status"] button { font-family: monospace !important }' });
+    const cancel = page.getByTestId("multi-agent-cancel-group");
+    for (const [lanes, label] of [
+      [["help_text", "notes", "meeting_note", "reading_list"], "2 active · 1 queued"],
+      [["survey", "release_note", "notes", "pia"], "1 failed · 2 waiting"],
+      [["survey", "notes"], "1 awaiting approval"],
+      [["meeting_note", "old_draft"], "1 queued · 1 canceled"],
+    ] as const) {
+      await mount(page, { lanes: [...lanes] });
+      await expect(page.getByTestId("multi-agent-progress")).toHaveText(label);
+      await expect(cancel).toHaveText("Cancel");
+      await expect(cancel).toHaveAccessibleName("Cancel group");
+      expect((await box(page.getByTestId("multi-agent-inline-status"))).height, label).toBeCloseTo(24, 0);
+      expect(await stolenTaps(page)).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test("one narrow row opens the actual tasks and leaves failure and cancellation reachable", async ({ page }) => {
+    const errors = await mountFixture(page);
+    await page.setViewportSize({ width: 320, height: 640 });
+    const progress = page.getByTestId("multi-agent-progress");
+    const tasks = page.getByTestId("multi-agent-evidence-row");
+    await mount(page, { trace: true, lanes: ["help_text", "notes", "meeting_note", "reading_list"] });
+    await expect(progress).toHaveText("2 active · 1 queued");
+    await expect(progress).toHaveAttribute("aria-expanded", "false");
+    await expect(tasks).toHaveCount(0);
+    expect((await box(page.getByTestId("multi-agent-inline-status"))).height).toBeCloseTo(24, 0);
+    expect(await stolenTaps(page)).toEqual([]);
+    await progress.tap();
+    await expect(tasks).toHaveCount(4);
+    await page.getByTestId("multi-agent-team-chip").tap();
+    await expect(page.getByTestId("multi-agent-team-menu")).toBeVisible();
+    await page.touchscreen.tap(310, 610);
+    await expect(page.getByTestId("multi-agent-team-menu")).toHaveCount(0);
+    await tasks.nth(1).tap();
+    expect(await recorded(page, "__opened")).toEqual(["notes-job"]);
+    await progress.tap();
+    await expect(tasks).toHaveCount(0);
+    expect(await recorded(page, "__cancels")).toEqual([]);
+    await mount(page, { lanes: ["survey", "release_note", "notes", "pia"] });
+    await expect(progress).toHaveText("1 failed · 2 waiting");
+    expect((await box(page.getByTestId("multi-agent-inline-status"))).height).toBeCloseTo(24, 0);
+    expect(await stolenTaps(page)).toEqual([]);
+    await progress.tap();
+    await expect(tasks.nth(0)).toHaveAccessibleName(/waiting for approval/);
+    await expect(tasks.nth(1)).toHaveAccessibleName(/failed/);
+    await expect(tasks.nth(3)).toHaveAccessibleName(/waiting for input/);
+    await tasks.nth(1).tap();
+    await expect(page.getByTestId("multi-agent-evidence-detail")).toBeVisible();
+    await progress.tap();
+    await page.getByTestId("multi-agent-cancel-group").tap();
+    expect(await recorded(page, "__cancels")).toEqual(["group-1"]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    expect(errors).toEqual([]);
+  });
+
+  // Keep the original case name for required-browser-reporter. The machine menu now lives inside progress.
   test("on a touch screen nothing you can see in a plan's row sits under Workstreams' or Cancel group's touch targets", async ({ page }) => {
     test.setTimeout(60_000);
     const errors = await mountFixture(page);
@@ -285,11 +359,11 @@ test.describe("touch", () => {
     const team = page.getByTestId("multi-agent-team-chip");
     const cancel = page.getByTestId("multi-agent-cancel-group");
 
-    // Both keep the chips' 24px box; the 44px target is the ::after, 10px
+    // All keep the chips' 24px box; the 44px target is the ::after, 10px
     // above and below it.
-    await mount(page);
-    for (const control of [team, cancel]) {
-      expect((await box(control)).height).toBe(24);
+    await mountDetails(page);
+    for (const control of [page.getByTestId("multi-agent-progress"), team, cancel]) {
+      expect((await box(control)).height).toBeCloseTo(24, 0);
       expect(await control.evaluate((element) => {
         const after = getComputedStyle(element, "::after");
         return [after.position, after.top, after.bottom];
@@ -314,14 +388,14 @@ test.describe("touch", () => {
     expect(await stolenTaps(page)).toEqual([]);
 
     // One lane on a phone: Cancel group wraps alone, directly under
-    // Workstreams, whose last 4px stay its own.
-    await mount(page, { lanes: ["notes"] });
+    // Machine, whose last 4px stay its own.
+    await mountDetails(page, { lanes: ["notes"] });
     let teamBox = await box(team);
     let wrapped = await box(cancel);
     expect(wrapped.y - (teamBox.y + teamBox.height), "Cancel group wraps to the next line").toBeCloseTo(12, 0);
     const left = Math.max(teamBox.x, wrapped.x);
     const right = Math.min(teamBox.x + teamBox.width, wrapped.x + wrapped.width);
-    expect(right - left, "Cancel group sits under Workstreams").toBeGreaterThan(40);
+    expect(right - left, "Cancel group sits under Machine").toBeGreaterThan(40);
     for (const up of [0.5, 1.5, 2.5, 3.5]) {
       for (const share of [0.2, 0.5, 0.8]) {
         expect(await landsIn(page, left + (right - left) * share, teamBox.y + teamBox.height - up, "multi-agent-team-chip")).toBe(true);
@@ -332,7 +406,7 @@ test.describe("touch", () => {
     // One lane on a touch tablet: Cancel group is on the first line, and the
     // message's last 2px stay the message's, over both Buttons.
     await page.setViewportSize({ width: 768, height: 1024 });
-    await mount(page, { lanes: ["notes"] });
+    await mountDetails(page, { lanes: ["notes"] });
     expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
     teamBox = await box(team);
     wrapped = await box(cancel);
@@ -359,7 +433,7 @@ test.describe("touch", () => {
       { width: 320, scenario: { lanes: ["notes", "survey"] } },
     ] satisfies Array<{ width: number; scenario: Scenario }>) {
       await page.setViewportSize({ width, height: 1024 });
-      await mount(page, scenario);
+      await mountDetails(page, scenario);
       await expect(page.getByTestId("multi-agent-evidence-detail")).toHaveCount(scenario.expanded ? 8 : 0);
       await expect(page.getByTestId("plan-rerun-notice")).toHaveCount(scenario.rerun ? 1 : 0);
       expect(await stolenTaps(page), `${width}px ${JSON.stringify(scenario)}`).toEqual([]);
@@ -368,7 +442,7 @@ test.describe("touch", () => {
     // A tap 8px above Cancel group's box presses it; 13px above, past its
     // reach, it does not.
     await page.setViewportSize({ width: 390, height: 844 });
-    await mount(page, { trace: true });
+    await mountDetails(page, { trace: true });
     const pill = await box(cancel);
     await page.touchscreen.tap(pill.x + pill.width / 2, pill.y - 13);
     expect(await recorded(page, "__cancels")).toEqual([]);
@@ -378,10 +452,10 @@ test.describe("touch", () => {
     expect(errors, errors.join("; ")).toEqual([]);
   });
 
-  test("on a touch screen a tap anywhere on a plan chip opens its run trace and a long-press opens its menu", async ({ page }) => {
+  test("on a touch screen a tap anywhere on a plan chip opens its run trace and a long-press opens its menu", async ({ page, browserName }) => {
     test.setTimeout(60_000);
     const errors = await mountFixture(page);
-    await mount(page, { trace: true });
+    await mountDetails(page, { trace: true });
     const lanes = page.getByTestId("multi-agent-evidence-row");
     await expect(lanes).toHaveCount(8);
 
@@ -412,10 +486,25 @@ test.describe("touch", () => {
     const releaseNote = page.locator('[data-agent-handle="@release_note"]');
     const target = await box(releaseNote);
     const point = { x: target.x + target.width / 2, y: target.y + target.height / 2 };
-    const cdp = await page.context().newCDPSession(page);
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
-    await page.waitForTimeout(700);
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    const longPress = async () => {
+      if (browserName === "chromium") {
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+        await page.waitForTimeout(700);
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await cdp.detach();
+        return;
+      }
+      // Playwright's touchscreen has only tap outside Chromium. Check the
+      // hit, then exercise the chip's touch handlers including the trailing click.
+      expect(await releaseNote.evaluate((chip, { x, y }) => chip.contains(document.elementFromPoint(x, y)), point)).toBe(true);
+      const pointer = { pointerType: "touch", pointerId: 1, isPrimary: true, clientX: point.x, clientY: point.y };
+      await releaseNote.dispatchEvent("pointerdown", { ...pointer, buttons: 1 });
+      await page.waitForTimeout(700);
+      await releaseNote.dispatchEvent("pointerup", pointer);
+      await releaseNote.dispatchEvent("click", pointer);
+    };
+    await longPress();
     const menu = page.getByTestId("multi-agent-chip-menu");
     await expect(menu).toBeVisible();
     await expect(menu).toHaveAttribute("aria-label", "Actions for Release note");
@@ -450,9 +539,7 @@ test.describe("touch", () => {
       document.body.append(field);
       field.focus();
     });
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
-    await page.waitForTimeout(700);
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await longPress();
     await expect(menu).toBeVisible();
     await page.touchscreen.tap(380, 800);
     await expect(menu).toHaveCount(0);
@@ -468,7 +555,7 @@ test.describe("mouse and keyboard", () => {
 
   test("with a mouse or keyboard a plan chip's menu button takes its status slot without moving anything", async ({ page }) => {
     const errors = await mountFixture(page);
-    await mount(page, { trace: true });
+    await mountDetails(page, { trace: true });
     expect(await page.evaluate(() => matchMedia("(pointer: fine) and (hover: hover)").matches)).toBe(true);
     const lane = page.locator('[data-agent-handle="@help_text"]');
     const slot = lane.locator("[data-chip-status]");
@@ -537,6 +624,14 @@ test.describe("job-thread preview", () => {
     const lanes = ["reading_list", "onboarding", "help_text", "release_note"];
     const errors = await mountFixture(page, { preview: true });
     await mount(page, { preview: true, lanes });
+    const progress = page.getByTestId("multi-agent-progress");
+    await progress.focus();
+    await page.keyboard.press("Enter");
+    await expect(progress).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Space");
+    await expect(progress).toHaveAttribute("aria-expanded", "false");
+    await page.keyboard.press("Enter");
+    await expect(progress).toHaveAttribute("aria-expanded", "true");
     const edges = await page.evaluate(() => {
       const right = (element: Element | null) => element!.getBoundingClientRect().right;
       const row = document.querySelector('[data-testid="multi-agent-inline-status"]')!;
@@ -554,7 +649,7 @@ test.describe("job-thread preview", () => {
     await page.mouse.move(1, 1);
     const stops: string[] = [];
     for (let step = 0; step < 40; step += 1) {
-      await page.keyboard.press("Tab");
+      if (step) await page.keyboard.press("Tab");
       const stop = await page.evaluate(async () => {
         const element = document.activeElement as HTMLElement | null;
         if (!element?.closest('[data-testid="multi-agent-inline-status"]')) return null;
@@ -577,19 +672,19 @@ test.describe("job-thread preview", () => {
       expect(stop.cut, stop.name).toEqual([]);
       stops.push(stop.name);
     }
-    // Workstreams, each lane and its "…", Cancel group.
-    expect(stops).toHaveLength(2 + lanes.length * 2);
+    // Progress, Machines, each lane and its "…", Cancel group.
+    expect(stops).toHaveLength(3 + lanes.length * 2);
     expect(errors, errors.join("; ")).toEqual([]);
 
-    // On touch, Workstreams' and Cancel group's 44px targets are whole too,
+    // On touch, progress, Machines and Cancel group have whole 44px targets too,
     // and nothing visible sits under them.
     const touch = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     try {
       const touchPage = await touch.newPage();
       const touchErrors = await mountFixture(touchPage, { preview: true });
-      await mount(touchPage, { preview: true, lanes });
+      await mountDetails(touchPage, { preview: true, lanes });
       const targets = await touchPage.evaluate(() =>
-        [...document.querySelectorAll('button[data-testid="multi-agent-team-chip"], [data-testid="multi-agent-cancel-group"]')].map((button) => {
+        [...document.querySelectorAll('button[data-testid="multi-agent-progress"], button[data-testid="multi-agent-team-chip"], [data-testid="multi-agent-cancel-group"]')].map((button) => {
           const box = button.getBoundingClientRect();
           const after = getComputedStyle(button, "::after");
           const clip = (window as unknown as { __clipOf: (element: Element) => Clip }).__clipOf(button);
@@ -597,7 +692,7 @@ test.describe("job-thread preview", () => {
           const bottom = box.bottom - parseFloat(after.bottom);
           return { name: button.getAttribute("aria-label") ?? "", height: bottom - top, inside: top >= clip.top - 0.5 && bottom <= clip.bottom + 0.5 };
         }));
-      expect(targets.map(({ name }) => name.split(";")[0])).toEqual(["Workstreams", "Cancel group"]);
+      expect(targets.map(({ name }) => name.split(";")[0])).toEqual(["2 failed, agent activity", "Machines", "Cancel group"]);
       for (const target of targets) {
         expect(target.height, target.name).toBeCloseTo(44, 1);
         expect(target.inside, target.name).toBe(true);

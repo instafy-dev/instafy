@@ -39,7 +39,7 @@ describe("multi-agent lifecycle from persisted runs", () => {
     await act(async () => root.unmount()); container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
-  async function render(runs: RunRecord[], messages: ChatMessage[] = [], planMessage = plan, scopeKey = "viewer-project-conversation", planDetails: Record<string, unknown> = details) {
+  async function mount(runs: RunRecord[], messages: ChatMessage[] = [], planMessage = plan, scopeKey = "viewer-project-conversation", planDetails: Record<string, unknown> = details) {
     await act(async () => root.render(
       <MultiAgentRunsContext.Provider value={{ runs: Object.fromEntries(runs.map(value => [value.id, value])), scopeKey }}>
         <MultiAgentPlanEntry details={planDetails} planMessage={planMessage} conversationMessages={messages}
@@ -47,7 +47,92 @@ describe("multi-agent lifecycle from persisted runs", () => {
       </MultiAgentRunsContext.Provider>,
     ));
   }
+  const progress = () => container.querySelector<HTMLButtonElement>('[data-testid="multi-agent-progress"]')!;
+  async function showTasks() {
+    if (progress()?.getAttribute("aria-expanded") === "false") await act(async () => progress().click());
+  }
+  async function render(...args: Parameters<typeof mount>) {
+    await mount(...args);
+    await showTasks();
+  }
   const status = (handle: string) => container.querySelector(`[data-agent-handle="@${handle}"]`)?.getAttribute("aria-label");
+
+  it("only counts working tasks from this plan, and preserves disclosure through updates", async () => {
+    await mount([]);
+    expect(progress().textContent).toBe("2 agents queued");
+    expect(progress().getAttribute("aria-expanded")).toBe("false");
+    expect(status("poet09")).toBeUndefined();
+    const helper = run("poet10", "in_progress", "worker", "unrelated");
+    helper.metadata = { agent: { handle: "poet10" } };
+    await mount([run("poet09", "in_progress"), run("poet10", "in_progress", "worker", "other-plan"), helper]);
+    expect(progress().textContent).toBe("1 active · 1 queued");
+    expect(container.querySelector('[data-testid="multi-agent-cancel-group"]')).not.toBeNull();
+    await showTasks();
+    await mount([run("poet09", "in_progress"), run("poet10", "in_progress")]);
+    expect(progress().textContent).toBe("2 agents working");
+    expect(progress().getAttribute("aria-expanded")).toBe("true");
+    expect(status("poet10")).toContain("active");
+    await act(async () => progress().click());
+    await mount([run("poet09", "success"), run("poet10", "success"), run("octo", "in_progress", "lead_continuation")]);
+    expect(progress().textContent).toBe("Lead working");
+    expect(status("poet10")).toBeUndefined();
+    await mount([run("poet09", "success"), run("poet10", "success"), run("octo", "success", "lead_continuation")]);
+    expect(progress().textContent).toBe("2 tasks done");
+    expect(container.querySelector('[data-testid="multi-agent-cancel-group"]')).toBeNull();
+    await showTasks();
+    await mount([], [], { ...plan, id: "another" });
+    expect(progress().getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("distinguishes a queued lead from a plan with no lead job", async () => {
+    const workers = [run("poet09", "success"), run("poet10", "success")];
+    await mount(workers);
+    expect(progress().textContent).toBe("2 tasks done");
+    expect(container.querySelector('[data-testid="multi-agent-cancel-group"]')).toBeNull();
+    await mount([...workers, run("octo", "queued", "lead_continuation")]);
+    expect(progress().textContent).toBe("Lead queued");
+    expect(progress().title).toContain("Lead queued");
+    expect(container.querySelector('[data-testid="multi-agent-cancel-group"]')).not.toBeNull();
+  });
+
+  it("keeps a failure, pending input or approval visible before opening the tasks", async () => {
+    const asking = run("poet10", "success");
+    asking.metadata = { ...asking.metadata, userInputRequest: { requestId: "question", status: "pending" } };
+    await mount([run("poet09", "failed"), asking]);
+    expect(progress().textContent).toBe("1 failed · 1 waiting");
+    await mount([run("poet09", "success"), asking]);
+    expect(progress().textContent).toBe("1 awaiting input");
+    await mount([run("poet09", "awaiting_approval"), run("poet10", "queued")]);
+    expect(progress().textContent).toBe("1 awaiting approval");
+    await mount([run("poet09", "success"), run("poet10", "success"), run("octo", "failed", "lead_continuation")]);
+    expect(progress().textContent).toBe("1 failed");
+    expect(progress().title).toContain("Lead failed");
+    expect(progress().getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("leaves a single task directly accessible and respects an explicitly expanded plan", async () => {
+    await mount([run("poet09", "in_progress")], [], plan, undefined, { ...details, agents: details.agents.slice(0, 1) });
+    expect(progress()).toBeNull();
+    expect(container.querySelector('[data-testid="multi-agent-inline-status"]')?.getAttribute("aria-label")).toBe("1 active · 0/1 task done");
+    expect(status("poet09")).toContain("active");
+    await mount([], [], { ...plan, id: "expanded" }, undefined, {
+      ...details, presentation: { workerEvidenceVisibility: "expanded" },
+    });
+    expect(progress().getAttribute("aria-expanded")).toBe("true");
+    expect(status("poet09")).toContain("queued");
+  });
+
+  it("keeps actionable chips in WebKit’s tab order and leaves unavailable tasks disabled", async () => {
+    await render([run("poet09", "success")], [], plan, undefined, {
+      ...details, presentation: { workerEvidenceVisibility: "hidden" },
+    });
+    const trace = container.querySelector<HTMLButtonElement>('[data-agent-handle="@poet09"]')!;
+    const noTrace = container.querySelector<HTMLButtonElement>('[data-agent-handle="@poet10"]')!;
+    expect(trace.disabled).toBe(false);
+    expect(trace.getAttribute("tabindex")).toBe("0");
+    expect(noTrace.disabled).toBe(true);
+    expect(noTrace.hasAttribute("tabindex")).toBe(false);
+  });
 
   it("shows task labels while preserving worker identity and the exact run behind each chip", async () => {
     const completed = run("poet09", "success");
@@ -254,6 +339,7 @@ describe("multi-agent lifecycle from persisted runs", () => {
             conversationLocalId="local" onOpenWorkerRunTrace={(value) => opened.push(value)} />
         </MultiAgentRunsContext.Provider>,
       ));
+      await showTasks();
       expect(status("poet10")).toBe("Open run trace for @poet10; status active");
       expect(container.querySelector('[data-testid="multi-agent-inline-status"]')?.getAttribute("aria-label")).not.toContain("need attention");
       expect(container.querySelectorAll('[data-testid="plan-rerun-notice"]')).toHaveLength(1);
@@ -267,7 +353,7 @@ describe("multi-agent lifecycle from persisted runs", () => {
     it("reads the continuation's own run over the stopped one whatever order the feed holds them in", async () => {
       await render([continuation("success"), run("poet09", "success"), stopped()]);
       expect(status("poet10")).toContain("status done");
-      expect(container.querySelector('[data-testid="multi-agent-inline-status"]')?.getAttribute("aria-label")).toContain("2/2 workstreams done");
+      expect(container.querySelector('[data-testid="multi-agent-inline-status"]')?.getAttribute("aria-label")).toContain("2/2 tasks done");
       expect(notice()?.getAttribute("data-rerun-reason")).toBe("turn_continuation");
     });
 
@@ -368,6 +454,7 @@ describe("multi-agent lifecycle from persisted runs", () => {
           </MultiAgentRunsContext.Provider>
         </ViewerAgentsContext.Provider>,
       ));
+      await showTasks();
       expect(controller.fetchPlanGroupStatus).toHaveBeenCalled();
       expect(expectHatchling(face("poet09"))).toBe("7");
       // A helper is no one's saved agent: its status seed.
@@ -439,6 +526,7 @@ describe("multi-agent lifecycle from persisted runs", () => {
       const rowFace = () => container.querySelector('[data-testid="chat-avatar-assistant"]');
       // To a viewer she does not belong to, she wears her stamp.
       await renderFor(new Map());
+      await showTasks();
       expect(expectHatchling(leadFace())).toBe("5");
       expect(expectHatchling(rowFace())).toBe("5");
       await renderFor(new Map([["own-pia", { avatarSeed: picture, handle: "pia" }]]));
@@ -496,7 +584,7 @@ describe("multi-agent lifecycle from persisted runs", () => {
       expect(glyphs.size).toBe(Object.keys(statuses).length);
     });
 
-    it("keeps Workstreams' and Cancel group's touch targets inside the gaps the row opens on touch", async () => {
+    it("keeps the plan buttons' touch targets inside the gaps the row opens on touch", async () => {
       // Their 44px targets reach 10px above and below their 24px boxes; the
       // row's touch gaps are 12px, so nothing visible is ever under them
       // (docs/Brand.md, "A plan's helper chips").
@@ -510,7 +598,7 @@ describe("multi-agent lifecycle from persisted runs", () => {
       const cancel = container.querySelector('[data-testid="multi-agent-cancel-group"]');
       expect(team?.tagName).toBe("BUTTON");
       expect(cancel?.tagName).toBe("BUTTON");
-      for (const control of [team, cancel]) {
+      for (const control of [progress(), team, cancel]) {
         const tokens = classTokens(control);
         expect(tokens).toEqual(expect.arrayContaining(["relative", "pointer-coarse:!min-h-0", "pointer-coarse:after:-inset-y-2.5"]));
         // A negative margin would hang the box itself into the gaps.
@@ -564,6 +652,7 @@ describe("multi-agent lifecycle from persisted runs", () => {
           </MultiAgentRunsContext.Provider>
         </div>,
       ));
+      await showTasks();
     }
     beforeEach(() => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
