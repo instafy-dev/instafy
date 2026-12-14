@@ -24,6 +24,7 @@ import { SiteMapHistory } from "./SiteMapHistory";
 import type { MapCheckpoint } from "./LiveMapUpdate";
 import { previewDisplayTitle, withHostQuery } from "./previewHost/hostMessages";
 import { useSiteHost, type SiteMessageEvent, type SiteRecord } from "./previewHost/useSiteHost";
+import { useMapViewSession } from "./previewHost/useMapViewSession";
 import { setLocationStopped } from "./previewHost/locationSites";
 import { LocationBarControl } from "./previewHost/PreviewLocation";
 import { followLabels } from "./previewHost/followMode";
@@ -132,7 +133,8 @@ const PILL_DETAIL: Partial<Record<SitePreviewPaneState, string>> = { opening: "O
  * heartbeat each mint one new session; a second loss in a row ends it, so a
  * removed member never loops. Showing the pane again allows one more.
  */
-export function SitePreviewPane({ projectId, previewId, title, visible, spaceName = null, asks = null, onPageTitleChange, onUseVersion }: {
+export function SitePreviewPane({ projectId, previewId, title, visible, savedScope = null, spaceName = null, asks = null, onPageTitleChange, onUseVersion }: {
+  savedScope?: string | null;
   projectId: string;
   previewId: string;
   title: string;
@@ -391,7 +393,19 @@ export function SitePreviewPane({ projectId, previewId, title, visible, spaceNam
     frame, viewerUrl: frameShown ? viewerUrl : null, frameKey, projectId, previewId, frameOnScreen, record, title, spaceName, asks,
     onError: message => { if (mounted.current) setFeedback(message); },
   });
-  siteMessage.current = host.handleSiteMessage;
+  const [verifiedPage, setVerifiedPage] = useState<typeof page>(null);
+  const onMapVerified = useCallback((verified: boolean) => setVerifiedPage(verified ? page : null), [page]);
+  const mapSession = useMapViewSession({
+    chat: savedScope, previewId, frameKey, post: host.postToFrame,
+    folder: frameOnScreen && shown === "live" && page === verifiedPage ? pageFolder : null,
+    revoked: shown === "missing" || shown === "no_access",
+    solo: host.follow.state.role === "none" && !host.follow.state.rejoin,
+    hasPositions: host.location.hasPositions,
+  });
+  siteMessage.current = event => {
+    mapSession.onMessage(event.data);
+    return host.handleSiteMessage(event);
+  };
   const pageTitle = frameShown && host.pageTitle !== title ? host.pageTitle : null;
   const displayTitle = previewDisplayTitle({ title, pageTitle });
   useEffect(() => {
@@ -490,6 +504,7 @@ export function SitePreviewPane({ projectId, previewId, title, visible, spaceNam
   const onFrameLoad = () => {
     setLoadedFrame(frameIdentity);
     setPageLoadedOnce(true);
+    mapSession.onFrameLoad();
     host.onFrameLoad();
   };
   // A page that says it draws itself after it loads is empty until it says it
@@ -546,7 +561,7 @@ export function SitePreviewPane({ projectId, previewId, title, visible, spaceNam
           {frameOnScreen && pageFolder ? (
             <SiteMapHistory key={JSON.stringify([projectId, previewId, pageFolder, frameKey])}
               projectId={projectId} pageFolder={pageFolder} runtimeId={page?.runtimeId ?? null}
-              checkpoint={mapCheckpoint} onUpdateMessage={setMapUpdateMessage}
+              checkpoint={mapCheckpoint} onUpdateMessage={setMapUpdateMessage} onMapVerified={onMapVerified}
               onUseVersion={onUseVersion && isArtifactPath(pageFolder) ? ((mapConfigPath, { revision, blobOid }) => {
                 if (mapConfigPath === pageFolder + "/map.config.json" && isMapConfigPath(mapConfigPath)) {
                   onUseVersion(previewId, { revision, blobOid, mapConfigPath });

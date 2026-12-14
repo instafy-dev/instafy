@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ControllerApiError } from "../../../../services/runtimeController/core";
+import { readMapView } from "../../../../workspace/mapViewSession";
 import { SitePreviewPanel } from "../SitePreviewPanel";
 import type { UseFileVersion } from "../FileHistory";
 import { NO_MOUNTED_SITE_PREVIEWS, SITE_PREVIEW_HEALTH_POLL_MS, SITE_PREVIEW_HEARTBEAT_MS, SitePreviewPane, nextMountedSitePreviews } from "../SitePreviewPane";
@@ -38,10 +39,12 @@ vi.mock("../../../../services/runtimeController/previews", async (importOriginal
 });
 vi.mock("../../../../utils/openExternalUrl", () => ({ reserveExternalWindow: mocks.reserveExternalWindow }));
 vi.mock("../SiteMapHistory", () => ({
-  SiteMapHistory: ({ projectId, pageFolder, runtimeId, onUseVersion }: {
+  SiteMapHistory: ({ projectId, pageFolder, runtimeId, onUseVersion, onMapVerified }: {
+    onMapVerified?: (verified: boolean) => void;
     projectId: string; pageFolder: string; runtimeId?: string; onUseVersion?: UseFileVersion;
   }) => (
     <button data-testid="map-history" data-project={projectId} data-page={pageFolder} data-machine={runtimeId}
+      onFocus={() => onMapVerified?.(true)}
       onClick={() => onUseVersion?.(pageFolder + "/map.config.json", { revision: "a".repeat(40), blobOid: "b".repeat(40) })}>
       History
     </button>
@@ -159,6 +162,62 @@ describe("SitePreviewPane", () => {
     expect(useVersion).toHaveBeenCalledExactlyOnceWith(PREVIEW_ID, {
       revision: "a".repeat(40), blobOid: "b".repeat(40), mapConfigPath: "sites/harbor/map.config.json",
     });
+  });
+
+  it("resumes a verified chat map on a fresh viewer only and forgets it on loss of access", async () => {
+    const scope = { chat: 'controller:["me","project-1","chat"]', folder: "sites/harbor", previewId: PREVIEW_ID };
+    const view = { camera: [-8.615, 41.148, 14.5, 24, 32], off: [1594549985], on: [] };
+    const ack = { source: "instafy-map", v: 1, type: "layout-ack", payload: { supports: ["ready", "map-resume"] } };
+    const ready = { source: "instafy-map", v: 1, type: "ready" };
+    const update = (session: string, value = view) => ({ source: "instafy-map", v: 1, type: "map-view", payload: { session, view: value } });
+    const show = async (visible: boolean) => {
+      await act(async () => root.render(<SitePreviewPane projectId="project-1" previewId={PREVIEW_ID} title="Trip"
+        visible={visible} savedScope={scope.chat} />));
+      await flush();
+    };
+    const verify = async () => act(async () => container.querySelector<HTMLElement>("[data-testid=map-history]")!.focus());
+    const first = new URL(FIRST).origin;
+    const second = new URL(SECOND).origin;
+    mocks.getSitePreview.mockResolvedValue(record({ pageFolder: scope.folder }));
+    await show(true);
+    const target = frame()!.contentWindow!;
+    const send = vi.spyOn(target, "postMessage");
+    const resumes = () => send.mock.calls.filter(([message]) => message.type === "map-resume");
+    await post(ready, first, target);
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    await post(ack, first, target);
+    expect(resumes()).toEqual([]);
+    await verify();
+    await post(ack, first, target);
+    expect(resumes()).toEqual([[{ source: "instafy-host", v: 1, type: "map-resume", session: expect.any(String), view: null }, first]]);
+    const session = resumes()[0][0].session;
+    await post(update(session), second, target);
+    await post(update(session), first, window);
+    await post(update("stale"), first, target);
+    expect(readMapView(scope)).toBeNull();
+    await post(update(session), first, target);
+    expect(readMapView(scope)).toEqual(view);
+    await show(false);
+    await post(update(session, { ...view, off: [] }), first, target);
+    expect(readMapView(scope)).toEqual(view);
+    await show(true);
+    await post({ type: "instafy-preview", status: 401 }, first, target);
+    const fresh = frame()!.contentWindow!;
+    const next = vi.spyOn(fresh, "postMessage");
+    await verify();
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    await post(ack, second, fresh);
+    await post(ready, first, fresh);
+    expect(next.mock.calls.some(([m]) => m.type === "map-resume")).toBe(false);
+    await post(ready, second, fresh);
+    expect(next).toHaveBeenCalledWith({ source: "instafy-host", v: 1, type: "map-resume", session: expect.any(String), view }, second);
+    await post(update(session, { ...view, off: [] }), second, fresh);
+    expect(readMapView(scope)).toEqual(view);
+    expect(JSON.stringify(localStorage)).not.toContain("-8.615");
+    expect(JSON.stringify(sessionStorage)).not.toContain("preview.localhost");
+    mocks.getSitePreview.mockRejectedValueOnce(apiError(403));
+    await advance(SITE_PREVIEW_HEALTH_POLL_MS);
+    expect(readMapView(scope)).toBeNull();
   });
 
   it("ignores an older map response after access was revoked", async () => {

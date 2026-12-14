@@ -229,6 +229,27 @@ Studio also offers retry when it cannot verify a saved layer. A successful
 checkout update confirms the revision on the machine. The renderer can
 still report a separate loading error.
 
+### Returning to a map
+
+After a Studio reload the map gets a fresh viewer address. In a versioned
+workspace, Studio can restore the camera and explicit layer switches in
+the same browser tab. It waits for the signed-in chat, live preview and
+exact map file checks above. Each saved view belongs to one chat, preview
+and folder. It stays in tab session storage, outside the synced layout
+and the agent's context. Losing chat access or a missing or denied preview
+clears the corresponding view.
+
+The map kit opts in with `map-resume` in its `layout-ack`. After the first
+draw, Studio sends one `map-resume` with a fresh document ID and either
+the saved view or null. A `map-view` reply must come from that document,
+frame and origin. Only the five camera numbers and up to 24 numeric layer
+keys are saved. Links, pins, selections and device permissions stay out.
+Using location or follow mode disables this exchange for the viewer.
+An explicit link or an interaction during opening takes priority.
+
+Older sites still open. To check which kit files an upgrade would replace,
+run `uw upgrade sites/<name> --dry-run` with a kit supporting this exchange.
+
 ## Which chat made a page
 
 A page made for a person (a comparison, a map, a page to share) belongs to the chat that made it: another chat's turn
