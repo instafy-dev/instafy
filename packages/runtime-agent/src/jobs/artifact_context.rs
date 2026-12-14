@@ -13,9 +13,12 @@ const MAX_OPEN_BYTES: usize = 4096;
 
 pub(super) const DISCOVERY: &str = "\nFind files via `rg --files`, sites via `instafy preview list --json`, older versions in chat, copies or `instafy git log`.\n";
 
-const PREVIOUS: &str = "For “previous version”, find this artifact's preceding distinct save with \
-    `instafy git --literal-pathspecs log --first-parent origin/main -- <paths>`, including referenced map layers. \
-    Verify the exact paths and blobs. Preserve drafts and unrelated files.";
+const PREVIOUS: &str = "For version comparisons, build a separate pair of saves for EACH requested artifact. \
+    Run `instafy git --literal-pathspecs log --first-parent --diff-filter=ACMRT --format=%H -n 2 origin/main -- <one-path>` \
+    separately for each file. For a map alone, group its config and declared local layer paths in that map's lookup. \
+    Use literal argv. First result = current save, second = previous save for that item. Never reuse another item's \
+    commit or its parent. Verify regular paths and compare blob IDs per item (all layers for a map). Skip missing \
+    or identical snapshots. Ask if a replacement is ambiguous. Report missing history. Preserve drafts and unrelated files.";
 
 const HISTORY: &str = "The picked revision is a historical source. Use read-only `instafy git` here with literal argv, \
     never shell interpolation. Verify the full revision in `rev-list --first-parent origin/main` and the exact regular \
@@ -594,6 +597,68 @@ mod tests {
             data(&turn),
             json!({"mode":"auto","primary":model,"open":[]})
         );
+    }
+
+    #[test]
+    fn previous_saves_follow_each_artifact_across_unrelated_and_layer_only_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let metadata = json!({
+            "artifactContext":{"kind":"model","path":"marker.glb"},
+            "artifactAwareness":{"mode":"auto","open":[
+                {"kind":"file","path":"walk.md"},
+                {"kind":"file","path":"sites/port/map.config.json"}
+            ]}
+        });
+        let turn = section(dir, Some(&metadata), false).unwrap();
+        assert!(turn.contains("separately for each file") && turn.contains("local layer paths"));
+        let (_, lookup) = turn
+            .split_once("`instafy git --literal-pathspecs log ")
+            .unwrap();
+        let (options, _) = lookup.split_once(" <one-path>`").unwrap();
+        let git = |args: &[&str]| {
+            let result = std::process::Command::new("git")
+                .current_dir(dir)
+                .args([
+                    "-c",
+                    "user.name=Studio",
+                    "-c",
+                    "user.email=studio@example.test",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{:?}", result.stderr);
+            String::from_utf8(result.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        let save = |paths: &[&str], value: &str| {
+            for path in paths {
+                std::fs::write(dir.join(path), value).unwrap();
+            }
+            git(&["add", "."]);
+            git(&["commit", "-q", "--no-gpg-sign", "-m", value]);
+            git(&["rev-parse", "HEAD"])
+        };
+        std::fs::create_dir_all(dir.join("sites/port/data")).unwrap();
+        let map = "sites/port/map.config.json";
+        let layer = "sites/port/data/stops.geojson";
+        let original = save(&["walk.md", "marker.glb", map, layer], "first");
+        git(&["rm", "walk.md"]);
+        git(&["commit", "-q", "--no-gpg-sign", "-m", "remove itinerary"]);
+        let text = save(&["walk.md"], "itinerary");
+        let scene = save(&["marker.glb", layer], "harbor");
+        save(&["notes.md"], "unrelated");
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let pair = |paths: &[&str]| {
+            let mut args = vec!["--literal-pathspecs", "log"];
+            args.extend(options.split_whitespace());
+            args.extend_from_slice(paths);
+            git(&args)
+        };
+        assert_eq!(pair(&["walk.md"]), format!("{text}\n{original}"));
+        assert_eq!(pair(&["marker.glb"]), format!("{scene}\n{original}"));
+        assert_eq!(pair(&[map, layer]), format!("{scene}\n{original}"));
     }
 
     #[test]

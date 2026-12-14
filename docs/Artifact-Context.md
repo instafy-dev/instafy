@@ -23,6 +23,8 @@ Tap the label to choose a specific view without losing your draft. Pick **Automa
 
 Ask “What changed since the previous version?” with a document, map or model open. If you have a particular version in mind, open **History** or **Map history**, compare the two sides and choose **Use in chat** on the selected version. The composer shows the short revision and keeps your draft. The open viewer stays on the current file. Choosing a version neither restores it nor sends a message.
 
+When comparing several items, “previous” follows each item's own saves. An itinerary can have changed before a model, even if they are open together. A local map layer can change while the map configuration stays the same. In that case the layer edit counts as a map save.
+
 For example, select the earlier cube and ask “Keep this shape, make it red and save a new copy.” The selection stays in effect for follow-ups. Open the picker and choose **Use current version** for that item, switch views, choose **Automatic** or pause context to leave it. A sent message labels the revision and links to the current resource. Reopening the chat restores the layout without pinning an old revision.
 
 An explicit saved version includes the commit and blob IDs for the document, GLB or map configuration. A historical map preview also carries its relative configuration path. The agent checks the version against this space’s history and reads the map’s local layers at that same commit. Live text selections, model transforms and other open views cannot supply a historical selection. If the agent cannot verify a version, it should stop and ask. [Restoring a version](Git-Service.md) is a separate action that creates a new save.
