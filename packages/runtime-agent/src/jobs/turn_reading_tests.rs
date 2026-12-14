@@ -186,6 +186,9 @@ fn runtime_placement_guidance_reaches_executing_turns_and_planners_separately() 
     );
     for instruction in [
         "Run independent tools together",
+        "setup and synthesis",
+        "share the original evidence",
+        "relevant context or expertise",
         "Keep handoffs in this chat by default",
         "without adding requirements",
         "Use workspace-relative paths for shared files",
