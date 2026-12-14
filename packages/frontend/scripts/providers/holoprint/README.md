@@ -53,6 +53,20 @@ node scripts/holoprint-station.mjs --project "$SPACE_ID" --printer bench-01 --or
 
 The action depends on discovery of the matching local station, Web Crypto and WebGL 2. A remote phone cannot reach a desktop station via loopback. The hosted app uses a separate build manifest.
 
+## Preview from one viewpoint
+
+In the public Studio build, open **Perspective** on a saved GLB or on the selected version in **History**. This works without a station. Inside **Print review**, the same action previews the reviewed bytes, scale and orientation. It never prepares or approves a job. Close it to return to the ordinary rotating view.
+
+1. Drag or use arrow keys to move the viewpoint. **Center** or Home resets it. **Fit to view** uses a virtual screen. The dimensions below the model describe the part, independent of how large it appears.
+2. For a scale estimate, measure the full line on your display, enter its length in millimeters and choose **Apply**. The calibrated scale holds at the plane of the display. Perspective changes the apparent size of features in front of or behind it. Recheck after moving the window, changing zoom or switching screens.
+3. Optional tracking requires a fixed, level camera facing one viewer. Choose **Download marker**, print the SVG at actual size, check that the black square measures 60 mm across and retain the white border. Wear it flat above the eyes. Keep the screen and marker parallel. Use steady lighting.
+4. Choose **Start camera**, allow video and face the center of the preview. Set your measured eye-to-screen distance (300–1400 mm), then choose **Set center** once the marker is detected. Move sideways slowly, keeping the marker facing the display. Return to the neutral pose before recentering.
+5. If the marker disappears or two are visible, manual control takes over. Tracking resumes when a single valid marker returns. **Stop camera**, closing the preview or hiding the page stops capture. Frames and tracking coordinates stay in memory on this device.
+
+While camera access is pending or active, Studio also checks the live source on opening and six seconds after each successful check. If the file changes or verification fails or takes over 12 seconds, the preview closes its camera and asks you to reopen. The check uses workspace metadata when possible. A desktop working file without a blob ID can require a local reread and hash.
+
+The pose assumes a centered camera lens and estimates head translation from the marker relative to its starting position. A tilted head, a distant or obscured marker, lens distortion and digital zoom can introduce drift or drop tracking. This is a single-view display experiment. Use actual measurements to judge fit. Physical display, camera and projection alignment still need a bench check.
+
 ## Connecting an authorized client
 
 The host binds to IPv4 loopback. Browser requests need one exact opt-in origin, for example `--origin http://127.0.0.1:5173`. Use a separate port if another provider host is running. Local Studio can target that port with `VITE_LOCAL_PROVIDER_HOST_URL`. Originless local clients can call the API. Project IDs guard against accidental routing mistakes. They do not authenticate users. Keep this on a trusted single-user machine.
