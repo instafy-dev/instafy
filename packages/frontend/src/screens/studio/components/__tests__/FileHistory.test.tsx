@@ -7,8 +7,14 @@ import { FileHistory } from "../FileHistory";
 
 const api = vi.hoisted(() => ({
   list: vi.fn(), read: vi.fn(), model: vi.fn(), reload: vi.fn(), restore: vi.fn(), status: vi.fn(),
+  map: vi.fn(), save: vi.fn(),
 }));
-vi.mock("../fileVersionHistory", () => ({ listFileVersions: api.list, readFileVersion: api.read }));
+vi.mock("../fileVersionHistory", () => ({
+  listFileVersions: api.list, readFileVersion: api.read, OBJECT_ID: /^[a-f0-9]{40}$/,
+  pinnedOrigin: (scope: unknown) => scope,
+}));
+vi.mock("../../../../sdk/instafy", () => ({ controllerClient: { workspace: { save: { changes: api.save } } } }));
+vi.mock("../mapVersionHistory", () => ({ readMapVersion: api.map }));
 vi.mock("../modelVersionHistory", () => ({ readModelVersion: api.model }));
 vi.mock("../../../../ar/ModelVersionPreview", () => ({
   default: ({ label, onReady, framingRadius }: {
@@ -86,6 +92,48 @@ describe("File history", () => {
       select.dispatchEvent(new Event("change", { bubbles: true }));
     });
   }
+
+  it("compares whole maps and guards against the newest map even when neither side shows it", async () => {
+    const path = "sites/walk/map.config.json";
+    const layer = "sites/walk/data/stops.json";
+    const config = JSON.stringify({ layers: [{ data: "data/stops.json" }] });
+    const blobOid = "a".repeat(40);
+    api.map.mockImplementation(async (_, rev) => ({
+      rev, blobOid, title: "Walk " + rev[0], features: [], notes: [], warnings: [], attribution: [],
+      files: [{ path, rev, blobOid, text: config }, { path: layer, rev, blobOid: rev, text: rev }],
+    }));
+    api.save.mockResolvedValue({ ok: true, originId: "origin", saved: [layer], via: "apply", committed: true,
+      rev: "4".repeat(40), rejected: [], conflicted: [] });
+    async function renderMap(atomic: boolean, buffers: CodeFile[] = []) {
+      await act(async () => root.render(
+        <FileHistory kind="map" projectId="space" originId="origin" compact={false} readOnly={false}
+          file={{ path }} saving={false} atomic={atomic} buffers={buffers} onRestored={api.reload} />,
+      ));
+    }
+    await renderMap(false);
+    await click("Map history");
+    // The preview is a separate chunk and may still be loading after the
+    // data request settles, particularly during a cold full-suite run.
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(api.list.mock.calls[0][0]).toEqual({ projectId: "space", originId: "origin", path, kind: "map" });
+    expect(action()).toBeNull();
+    await renderMap(true, [{ ...file, path: layer, modified: "draft" }]);
+    expect(action()?.disabled).toBe(true);
+    await renderMap(true);
+    await choose("Compare with", original);
+    expect(container.textContent).toContain("Walk 1");
+    expect(container.textContent).toContain("Walk 2");
+    await click("Restore selected version");
+    expect(container.textContent).toContain(layer);
+    expect(api.save).not.toHaveBeenCalled();
+    await click("Confirm restore");
+    expect(api.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      baseRev: newest, expected: { [path]: blobOid, [layer]: newest },
+      files: [{ path: layer, content: previous, encoding: "utf8" }],
+    }));
+    expect(api.reload).toHaveBeenCalledOnce();
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  });
 
   it("requires both model previews and a clean, idle viewer before restoring just the selected bytes", async () => {
     await renderModel();

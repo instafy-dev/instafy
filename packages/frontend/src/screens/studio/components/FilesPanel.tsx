@@ -73,6 +73,8 @@ import { resolveViewerStateWithoutActiveFile } from "./filesPanelViewerSync";
 import { describeFileViewerFacts } from "./filesViewerFooter";
 import { FileDetailsFooter } from "./FileDetailsFooter";
 import { FileHistory } from "./FileHistory";
+import { MapHistory } from "./MapHistory";
+import { isMapConfigPath } from "./mapVersionPaths";
 import { FilesExplorerTree } from "./FilesExplorerTree";
 import {
   type DirectoryEntries,
@@ -2318,13 +2320,19 @@ export function FilesPanel({
               {versioned && activeProjectId && filesVersioning.originId && !activeFile.isNew &&
                 (embeddedOpenRequest === undefined || textPath === rawPath) &&
                 activeFile.path === rawPath && activeFile.originId === filesVersioning.originId ? (
-                <FileHistory
-                  kind="document"
-                  key={JSON.stringify([activeProjectId, filesVersioning.originId, activeFile.id, rawPath])}
-                  projectId={activeProjectId} originId={filesVersioning.originId} file={activeFile}
-                  compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady}
-                  saving={versionedSaving} restore={restoreVersion}
-                />
+                <>
+                  {isMapConfigPath(activeFile.path) && (
+                    <MapHistory projectId={activeProjectId} originId={filesVersioning.originId} path={activeFile.path}
+                      compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady} saving={versionedSaving} />
+                  )}
+                  <FileHistory
+                    kind="document"
+                    key={JSON.stringify([activeProjectId, filesVersioning.originId, activeFile.id, rawPath])}
+                    projectId={activeProjectId} originId={filesVersioning.originId} file={activeFile}
+                    compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady}
+                    saving={versionedSaving} restore={restoreVersion}
+                  />
+                </>
               ) : null}
               {isMarkdownWorkspacePath(activeFile.path) ? (
                 <ToolbarAction

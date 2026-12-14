@@ -35,6 +35,10 @@ vi.mock("../../../../services/runtimeController/previews", async (importOriginal
   };
 });
 vi.mock("../../../../utils/openExternalUrl", () => ({ reserveExternalWindow: mocks.reserveExternalWindow }));
+vi.mock("../SiteMapHistory", () => ({
+  SiteMapHistory: ({ projectId, pageFolder }: { projectId: string; pageFolder: string }) =>
+    <button data-testid="map-history" data-project={projectId} data-page={pageFolder}>History</button>,
+}));
 
 function record(overrides: Record<string, unknown> = {}) {
   return { previewId: PREVIEW_ID, title: "Docs site", port: 4173, path: "/", runtimeId: "runtime-1",
@@ -107,6 +111,44 @@ describe("SitePreviewPane", () => {
     expect(pane().dataset.state).toBe("live");
     expect(JSON.stringify({ ...sessionStorage })).not.toContain("p-aaaa");
     expect(JSON.stringify({ ...localStorage })).not.toContain("p-aaaa");
+  });
+
+  it("uses only the matching preview record for map history and keeps its folder out of the frame", async () => {
+    const history = () => container.querySelector<HTMLElement>("[data-testid=map-history]");
+    mocks.getSitePreview.mockResolvedValue(record({ title: "sites/fake", path: "/sites/fake" }));
+    await render();
+    expect(history()).toBeNull();
+    mocks.getSitePreview.mockResolvedValue(record({ previewId: "another-preview", pageFolder: "sites/wrong" }));
+    await advance(SITE_PREVIEW_HEALTH_POLL_MS);
+    expect(history()).toBeNull();
+    mocks.getSitePreview.mockResolvedValue(record({ pageFolder: "sites/harbor" }));
+    await advance(SITE_PREVIEW_HEALTH_POLL_MS);
+    expect(history()?.dataset.project).toBe("project-1");
+    expect(history()?.dataset.page).toBe("sites/harbor");
+    expect(history()?.nextElementSibling?.getAttribute("aria-label")).toBe("Open in new tab");
+    expect(frame()?.getAttribute("src")).toBe(withHostQuery(FIRST));
+    await render(false);
+    expect(history()).toBeNull();
+    mocks.getSitePreview.mockResolvedValue(record());
+    await render(true);
+    expect(history()).toBeNull();
+  });
+
+  it("ignores an older map response after access was revoked", async () => {
+    const history = () => container.querySelector("[data-testid=map-history]");
+    const map = record({ pageFolder: "sites/harbor" });
+    mocks.getSitePreview.mockResolvedValue(map);
+    await render();
+    expect(history()).not.toBeNull();
+    let resolve!: (value: typeof map) => void;
+    mocks.getSitePreview.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    await click("[data-testid=site-preview-reload]");
+    mocks.getSitePreview.mockRejectedValueOnce(apiError(403));
+    await advance(SITE_PREVIEW_HEALTH_POLL_MS);
+    expect(history()).toBeNull();
+    await act(async () => resolve(map));
+    expect(history()).toBeNull();
+    expect(pane().dataset.state).toBe("no_access");
   });
 
   it("is one row on a phone: Present and Open in new tab sit beside the title, never on a row of their own", async () => {

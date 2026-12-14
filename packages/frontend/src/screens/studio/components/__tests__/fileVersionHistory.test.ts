@@ -86,6 +86,56 @@ describe("listFileVersions", () => {
   );
 });
 
+describe("map history", () => {
+  const map = { ...scope, path: "sites/walk/map.config.json", kind: "map" as const };
+  const layer = { path: "sites/walk/data/stops.geojson", code: "M" };
+
+  it("counts config changes and layer-only saves using each commit’s own configuration", async () => {
+    history.mockResolvedValue({ supported: true, entries: ["a", "b", "c", "d", "e", "f"].map(entry), hasMore: true });
+    const files = [
+      [{ path: map.path, code: "M" }, layer],
+      [layer, { path: "sites/walk/data/version.json", code: "M" }],
+      [{ ...layer, code: "R" }],
+      [layer], // A spare layer at this revision.
+      [{ path: map.path, code: "D" }, layer],
+      [{ path: "sites/walk/data/version.json", code: "M" }, { path: "sites/walk-2/data/stops.geojson", code: "M" }],
+    ];
+    review.mockImplementation(async ({ commit }) => ({ supported: true, commit, entries: files.shift()! }));
+    read.mockImplementation(async ({ rev }) => {
+      const data = rev === entry("d").commit ? "data/places.geojson" : "./data/stops.geojson";
+      const config = JSON.stringify({ version: 2, layers: [{ type: "points", id: "pins", data }] });
+      return { ok: true, file: { ...await saved(new TextEncoder().encode(config)), rev, path: map.path } };
+    });
+
+    const page = await listFileVersions(map);
+    expect(page.versions.map(row => row.commit)).toEqual(["a", "b", "c"].map(id => entry(id).commit));
+    expect(page.nextSkip).toBe(6);
+    expect(read.mock.calls.map(([request]) => request)).toEqual(["b", "c", "d"].map(id => ({
+      ...origin, path: map.path, rev: entry(id).commit,
+    })));
+  });
+
+  it("skips a dataset saved before the map existed, but reports an unverifiable read", async () => {
+    history.mockResolvedValue({ supported: true, entries: [entry("a")] });
+    review.mockResolvedValue({ supported: true, commit, entries: [layer] });
+    read.mockResolvedValueOnce({
+      ok: false, notFound: true, originId: map.originId, originMode: "hosted",
+      error: { status: 404, code: "not_found", message: "Missing", routeUnavailable: false },
+    }).mockResolvedValueOnce(null);
+    await expect(listFileVersions(map)).resolves.toEqual({ versions: [], nextSkip: null });
+    await expect(listFileVersions(map)).rejects.toThrow("verify");
+  });
+
+  it("requires a canonical map path and leaves ordinary config file history unchanged", async () => {
+    await expect(listFileVersions({ ...map, path: "sites/map.config.json" })).rejects.toThrow();
+    expect(history).not.toHaveBeenCalled();
+    history.mockResolvedValue({ supported: true, entries: [entry("a")] });
+    review.mockResolvedValue({ supported: true, commit, entries: [layer] });
+    expect(await listFileVersions({ ...scope, path: map.path })).toEqual({ versions: [], nextSkip: null });
+    expect(read).not.toHaveBeenCalled();
+  });
+});
+
 describe("readFileVersion", () => {
   it.each(["", "\uFEFFLisboa · café\r\n  \n"])("preserves the original UTF-8 bytes of %j", async text => {
     const file = await saved(new TextEncoder().encode(text));
