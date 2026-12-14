@@ -87,19 +87,25 @@ export interface Edit {
 
 export const initialEdit: Edit = { percent: 100, yaw: 0, note: "" };
 
-// Preserve the source mesh, materials, annotations and original binary chunk.
-// A new parent node expresses the same edit as the preview, in metres.
 export function editedGlb(bytes: Uint8Array<ArrayBuffer>, edit: Edit) {
-  const { doc, binary } = parseGlb(bytes);
-  if (edit.percent === 100 && !edit.yaw && !edit.note.trim()) return bytes;
   const half = edit.yaw * Math.PI / 360;
+  return transformedGlb(bytes, edit.percent / 100, [0, Math.sin(half), 0, Math.cos(half)], edit.note.trim());
+}
+
+// One parent in metres preserves the original scene hierarchy, materials,
+// annotations and binary chunk. A no-op still validates the input.
+export function transformedGlb(
+  bytes: Uint8Array<ArrayBuffer>, scale: number, rotation: [number, number, number, number], note = "",
+) {
+  const { doc, binary } = parseGlb(bytes);
+  if (scale === 1 && !note && rotation.every((value, i) => value === (i === 3 ? 1 : 0))) return bytes;
   const roots = doc.scenes[0].nodes;
   doc.scenes[0].nodes = [doc.nodes.length];
   doc.nodes.push({
     children: roots,
-    scale: Array(3).fill(edit.percent / 100),
-    rotation: [0, Math.sin(half), 0, Math.cos(half)],
-    ...(edit.note.trim() && { extras: { note: edit.note.trim() } }),
+    scale: [scale, scale, scale],
+    rotation,
+    ...(note && { extras: { note } }),
   });
   const json = new TextEncoder().encode(JSON.stringify(doc));
   const length = Math.ceil(json.byteLength / 4) * 4;

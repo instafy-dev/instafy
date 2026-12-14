@@ -131,6 +131,22 @@ describe("implicit chat route rendered-tab reconciliation", () => {
     expect(new URLSearchParams(window.location.search).has("chatView")).toBe(false);
   });
 
+  it("retains a bounded model fragment through hydration only for the target chat", async () => {
+    window.history.replaceState(window.history.state, "", `/studio?projectId=${PROJECT}&conversationControllerId=${CONTROLLER}#model-action=abc_123`);
+    await render();
+    expect(new URLSearchParams(window.location.search).get("conversationId")).toBe(LOCAL);
+    expect(window.location.hash).toBe("#model-action=abc_123");
+    pendingIntent = "push";
+    await act(async () => restoreTab(projectsTab, "projects"));
+    expect(window.location.hash).toBe("");
+  });
+
+  it("drops unrelated fragments when normalizing a conversation link", async () => {
+    window.history.replaceState(window.history.state, "", `/studio?projectId=${PROJECT}&conversationControllerId=${CONTROLLER}#model-action=https://example.com/`);
+    await render();
+    expect(window.location.hash).toBe("");
+  });
+
   it("retains an exact message through canonical hydration and clears it for a normal chat-tab visit", async () => {
     window.history.replaceState(window.history.state, "", `/studio?projectId=${PROJECT}&conversationControllerId=${CONTROLLER}&messageId=target-message`);
     await render();

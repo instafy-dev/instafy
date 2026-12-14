@@ -3,6 +3,7 @@ import { getModelActions } from "../../../features/modelActionRegistry";
 import type { SavedModelActionProps } from "../../../features/frontendFeatureModule";
 import type { ModelEditorState } from "../../../ar/ARWorkspace";
 import { readModelVersion, verifiedModelRevision, type FileVersionModel } from "./modelVersionHistory";
+import { OBJECT_ID } from "./fileVersionHistory";
 
 interface Props {
   projectId: string;
@@ -39,7 +40,18 @@ export function SavedModelActions({ projectId, originId, path, editor, unavailab
       if (file.rev !== expected || file.blobOid !== blobOid) throw new Error("The selected model changed.");
       return { bytes: file.bytes, revision: expected };
     }
-    return { ...scope, blobOid, blockedReason, verifySaved, readSaved };
+    async function readVersion(commit: string, signal: AbortSignal) {
+      if (!OBJECT_ID.test(commit) || (revision && commit !== revision)) throw new Error("Choose this version in History.");
+      await verifySaved(signal);
+      const file = await readModelVersion(scope, commit, signal);
+      signal.throwIfAborted();
+      if (file.rev !== commit || (revision && file.blobOid !== blobOid)) throw new Error("The selected model changed.");
+      return { bytes: file.bytes, revision: commit };
+    }
+    return {
+      ...scope, blobOid, blockedReason, verifySaved, readSaved,
+      history: { liveBlobOid: live, selectedRevision: revision, read: readVersion },
+    };
   }, [projectId, originId, path, live, revision, blobOid, blockedReason]);
   return <>{getModelActions().map(({ id, Action }) => (
     <Suspense key={JSON.stringify([id, projectId, originId, path, revision])} fallback={null}>

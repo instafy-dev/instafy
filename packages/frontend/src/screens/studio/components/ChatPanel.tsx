@@ -443,6 +443,7 @@ import {
 import { previewDisplayTitle } from "./previewHost/hostMessages";
 import { SitePreviewPanel } from "./SitePreviewPanel";
 import { FileHistoryOpenContext } from "./fileHistoryOpen";
+import { ModelConversation } from "../../../features/modelActionRegistry";
 import { askOutcomesFromRuns, composerAskSender, siteAskAccess } from "./previewHost/siteAsks";
 import type { SiteAskHost } from "./previewHost/useSiteAsks";
 import { endOwnPresentation } from "./previewHost/followStore";
@@ -7298,11 +7299,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       ) : null}
     {surfaces.files.length > 0 ? (
       <div id={conversationWorkspace ? "conversation-workspace-file" : `${chatPanelId}-file`} role="tabpanel" aria-label={selectedFile?.path ?? "File"} hidden={!selectedFile} className={selectedFile ? "h-full min-h-0" : "hidden"} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}>
-        <FilesPanel key={surfaceScope} onArtifactDetails={onArtifactDetails} onViewProtectionChange={setProtectedViewer}
-          modelPartViewer={modelPartViewer}
-          onMissingFile={onMissingFile}
-          onUseVersion={canChooseVersion && selectedFile ? chooseFileVersion : undefined}
-          previewOwnerId={`conversation:${surfaceScope}`} showExplorer={false} mobileView="viewer" embeddedOpenRequest={fileRequest} />
+        <ModelConversation.Provider value={selectedFile ? activeConversationControllerId : null}>
+          <FilesPanel key={surfaceScope} onArtifactDetails={onArtifactDetails} onViewProtectionChange={setProtectedViewer}
+            modelPartViewer={modelPartViewer}
+            onMissingFile={onMissingFile}
+            onUseVersion={canChooseVersion && selectedFile ? chooseFileVersion : undefined}
+            previewOwnerId={`conversation:${surfaceScope}`} showExplorer={false} mobileView="viewer" embeddedOpenRequest={fileRequest} />
+        </ModelConversation.Provider>
       </div>
     ) : null}
     {surfaces.previews.length > 0 && activeProjectId ? (

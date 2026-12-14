@@ -7,6 +7,7 @@ import { StudioDialogBody, StudioDialogFooter, StudioDialogHeader } from "../../
 import { StudioDialogModal } from "../../components/aria/StudioModal";
 import BedPreview from "./BedPreview";
 import { PerspectiveButton } from "./PerspectiveAction";
+import { PlacementButton } from "./PlacementAction";
 import { attachment, connect, loadSnapshot, type ReviewInput, type Snapshot } from "./reviewAccess";
 import type { Receipt, Settings } from "./station";
 import { usePrintReview, type Dimensions } from "./usePrintReview";
@@ -130,6 +131,8 @@ function Review({ viewer, snapshot, onFinishing }: {
           <div className="flex flex-wrap items-center gap-2 font-medium">
             {printer.id} · {printer.material}
             {size && !finishing && <PerspectiveButton viewer={viewer} review={{ snapshot, settings }} />}
+            {size && !finishing && <PlacementButton viewer={viewer}
+              provided={{ saved: { bytes: snapshot.bytes, revision: snapshot.source.revision }, placement: settings }} />}
           </div>
           <span className={muted}>{printer.bedMm.join(" × ")} mm bed · {printer.nozzleMicrons / 1000} mm nozzle</span>
         </div>

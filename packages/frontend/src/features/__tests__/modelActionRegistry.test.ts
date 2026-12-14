@@ -35,7 +35,7 @@ describe("saved model actions", () => {
 
   it("includes the independent perspective and print review actions in the public build", () => {
     const { modelActions } = createFrontendFeatureComposition(APPLICATION_FRONTEND_FEATURE_MODULES);
-    expect(modelActions.map((action) => action.id)).toEqual(["holoprint.perspective", "holoprint.review"]);
+    expect(modelActions.map((action) => action.id)).toEqual(["holoprint.perspective", "holoprint.placement", "holoprint.review"]);
   });
 
   it("starts empty and exposes the actions registered by this build", async () => {
