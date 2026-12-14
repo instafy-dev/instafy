@@ -63,6 +63,8 @@ In the public Studio build, open **Perspective** on a saved GLB or on the select
 4. Choose **Start camera**, allow video and face the center of the preview. Set your measured eye-to-screen distance (300–1400 mm), then choose **Set center** once the marker is detected. Move sideways slowly, keeping the marker facing the display. Return to the neutral pose before recentering.
 5. If the marker disappears or two are visible, manual control takes over. Tracking resumes when a single valid marker returns. **Stop camera**, closing the preview or hiding the page stops capture. Frames and tracking coordinates stay in memory on this device.
 
+While camera access is pending or active, Studio also checks the live source on opening and six seconds after each successful check. If the file changes or verification fails or takes over 12 seconds, the preview closes its camera and asks you to reopen. The check uses workspace metadata when possible. A desktop working file without a blob ID can require a local reread and hash.
+
 The pose assumes a centered camera lens and estimates head translation from the marker relative to its starting position. A tilted head, a distant or obscured marker, lens distortion and digital zoom can introduce drift or drop tracking. This is a single-view display experiment. Use actual measurements to judge fit. Physical display, camera and projection alignment still need a bench check.
 
 ## Connecting an authorized client

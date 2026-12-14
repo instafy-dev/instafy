@@ -11,13 +11,14 @@ import { centered, manualPose, viewerPose, type Eye, type Sample } from "./viewe
 type Size = { width: number; height: number; depth: number; clipped: boolean };
 type Props = {
   bytes: Uint8Array<ArrayBuffer>;
+  onCapture: (active: boolean) => void;
   placement?: Pick<Settings, "orientation" | "scalePermille">;
 };
 const muted = "text-xs leading-relaxed text-slate-600 dark:text-slate-300";
 const targetLink = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(targetSvg);
 const rule = 180;
 
-export function PerspectivePreview({ bytes, placement }: Props) {
+export function PerspectivePreview({ bytes, placement, onCapture }: Props) {
   const { scalePermille, orientation } = placement ?? { scalePermille: 1000, orientation: "upright" };
   const [size, setSize] = useState<Size | null>(null);
   const [distance, setDistance] = useState(600);
@@ -31,6 +32,8 @@ export function PerspectivePreview({ bytes, placement }: Props) {
   const live = state === "live";
   const running = live || state === "starting";
   const eye = live && reference && target && tracked ? tracked : null;
+
+  useEffect(() => { onCapture(running); }, [onCapture, running]);
 
   useEffect(() => {
     if (!live || !size) setReference(null);

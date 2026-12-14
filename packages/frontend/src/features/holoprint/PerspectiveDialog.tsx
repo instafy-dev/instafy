@@ -15,6 +15,7 @@ export default function PerspectiveDialog(props: Props) {
   // Never resume the camera after a blocked or changed model becomes available.
   const [{ viewer, review }] = useState(props);
   const [saved, setSaved] = useState<Saved>();
+  const [capturing, setCapturing] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const blocked = props.viewer.blockedReason ?? (props.viewer.blobOid !== viewer.blobOid
     ? "The model changed. Reopen Perspective." : null);
@@ -42,13 +43,43 @@ export default function PerspectiveDialog(props: Props) {
     return () => controller.abort();
   }, [blocked, failure, viewer, review]);
 
+  // A direct workspace save can bypass the editor's live notifications.
+  // Only watch while camera access is pending or active. Reuse the pinned
+  // viewer's access and live blob check, including for a historical preview.
+  useEffect(() => {
+    if (!capturing || blocked || failure || !saved) return;
+    const request = new AbortController();
+    const { signal } = request;
+    let timer: number;
+    const invalidate = () => {
+      if (signal.aborted) return;
+      request.abort();
+      setFailure("The model changed or its saved version couldn’t be verified. Reopen Perspective.");
+    };
+    async function check() {
+      timer = window.setTimeout(invalidate, 12_000);
+      try {
+        await viewer.verifySaved(signal);
+        window.clearTimeout(timer);
+        if (!signal.aborted) timer = window.setTimeout(check, 6_000);
+      } catch {
+        invalidate();
+      }
+    }
+    void check();
+    return () => {
+      request.abort();
+      window.clearTimeout(timer);
+    };
+  }, [capturing, blocked, failure, saved, viewer]);
+
   return <StudioDialogModal isOpen size="media" layout="media" dialogAriaLabel="Perspective"
     modalStyle={{ maxWidth: "68rem" }} onOpenChange={open => { if (!open) props.close(); }}>
     <StudioDialogHeader title="Perspective" onClose={props.close} descriptionClassName="truncate"
       description={<>{viewer.path}{saved && <span className="font-mono text-xs"> · {saved.revision.slice(0, 8)}</span>}</>} />
     <StudioDialogBody scrollable>
       {blocked || failure ? <InlineNotice tone="warning" role="alert">{blocked || failure}</InlineNotice>
-        : saved ? <PerspectivePreview bytes={saved.bytes} placement={review?.settings} />
+        : saved ? <PerspectivePreview bytes={saved.bytes} placement={review?.settings} onCapture={setCapturing} />
         : <LoadingStatus>Checking the saved version…</LoadingStatus>}
     </StudioDialogBody>
   </StudioDialogModal>;
