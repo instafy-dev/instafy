@@ -1535,6 +1535,35 @@ async fn giving_up_refunds_the_managed_ai_reserve_of_a_message_that_never_ran() 
     }
 }
 
+/// Count the idle tick's statements on the same connection that owns the
+/// temporary table. Other tests may have live waits in the shared table.
+#[tokio::test]
+async fn an_idle_limit_wait_tick_needs_no_separate_prepares() -> anyhow::Result<()> {
+    use crate::tests_round_trips::{counting_hop, pool_through, test_database_address, Tally};
+
+    drop(crate::tests::require_origin_test_pool("limit wait round trips").await?);
+    let tally = Arc::new(Tally::default());
+    let hop = counting_hop(test_database_address().await?, tally.clone()).await?;
+    let pool = pool_through(hop).await?;
+    let mut tick = TickConnection::new(&pool);
+    tick.client("limit wait test connection")
+        .await?
+        .batch_execute(
+            "create temporary table hosted_runtime_limit_waits
+             (like public.hosted_runtime_limit_waits including defaults)",
+        )
+        .await?;
+
+    let policy = policy();
+    tally.reset();
+    assert_eq!(prune_finished_waits(&mut tick, &policy).await?, 0);
+    assert!(claim_due_waits(&mut tick, &policy, 1, &[], &[])
+        .await?
+        .is_empty());
+    assert_eq!(tally.named_parses(), 0, "idle tick prepared separately");
+    Ok(())
+}
+
 /// A tick with no wait to prune or claim runs the prune and the claim on one
 /// pool checkout, where each took its own.
 #[tokio::test]

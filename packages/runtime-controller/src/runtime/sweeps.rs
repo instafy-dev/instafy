@@ -21,13 +21,13 @@ use super::deleted_project_stop::{
 };
 use super::ensure::ensure_runtime_for_requeued_jobs;
 use super::provider::{
-    call_provider_endpoint, select_provider_config, ProviderReleaseRequest,
-    RUNTIME_PROVIDER_INSPECT_TIMEOUT, RUNTIME_PROVIDER_RELEASE_TIMEOUT,
+    call_provider_endpoint_json, ProviderReleaseRequest, RUNTIME_PROVIDER_INSPECT_TIMEOUT,
+    RUNTIME_PROVIDER_RELEASE_TIMEOUT,
 };
 use super::status::{release_leases_for_project, IdleRelease};
 use super::stop::{
-    notify_a_persons_stop, stop_runtime_safely, RuntimeIdentityExpectation, SafeRuntimeStop,
-    StopOptions, TERMINAL_RUNTIME_CLEANUP_SOURCE,
+    notify_a_persons_stop, stop_if_unchanged, stop_runtime_safely, RuntimeIdentityExpectation,
+    SafeRuntimeStop, StopObservation, StopOptions, TERMINAL_RUNTIME_CLEANUP_SOURCE,
 };
 
 const TERMINAL_RUNTIME_RETENTION_SECONDS: i64 = 10 * 60;
@@ -41,7 +41,7 @@ pub(crate) const REQUESTED_RUNTIME_LAUNCH_TIMEOUT_SECONDS: i64 = 15 * 60;
 /// quarantine older than that is a release that failed or timed out, which
 /// the sweep retries, since the quarantined runtime still counts toward the
 /// organization's hosted limit.
-const QUARANTINE_RELEASE_GRACE_SECONDS: i64 =
+pub(super) const QUARANTINE_RELEASE_GRACE_SECONDS: i64 =
     RUNTIME_PROVIDER_RELEASE_TIMEOUT.as_secs() as i64 + 60;
 /// How long after a space is deleted `stop_runtimes_of_deleted_projects`
 /// leaves it to the stop its delete started.
@@ -93,18 +93,24 @@ pub(crate) const DRAIN_RECOVERY_HEARTBEAT_WINDOW_SECONDS: i64 = 70;
 /// `stop_runtimes_of_deleted_projects`, as in the launch-timeout and idle
 /// sweeps. One without, a Desktop or self-hosted runtime, is still stopped
 /// here once its heartbeat stops, as that step may also do.
-const AUTO_STOP_STALE_RUNTIMES_QUERY: &str = "select id from runtimes
-     where status not in ('stopped', 'offline', 'removed')
-       and idle_ttl_seconds > 0
-       and last_seen_at is not null
-       and (last_seen_at + interval '1 second' * idle_ttl_seconds) < now()
-       and not (
-         active_lease_id is not null
-         and exists (
-           select 1 from projects p
-           where p.id = runtimes.project_id and p.status = 'deleted'
-         )
-       )";
+const AUTO_STOP_STALE_RUNTIMES_QUERY: &str =
+    "select r.id, r.project_id, r.provider, r.active_lease_id, r.status,
+            r.last_seen_at, r.idle_ttl_seconds,
+            (select coalesce(rp.endpoint, '') from runtime_providers rp
+             where btrim(lower(regexp_replace(btrim(rp.id), '[-_[:space:]]+', '_', 'g')), '_')
+                 = btrim(lower(regexp_replace(btrim(r.provider), '[-_[:space:]]+', '_', 'g')), '_')
+            ) as registered_endpoint
+     from runtimes r
+     where r.status not in ('stopped', 'offline', 'removed')
+       and r.idle_ttl_seconds > 0
+       and r.last_seen_at is not null
+       and (r.last_seen_at + interval '1 second' * r.idle_ttl_seconds) < now()
+       and (r.active_lease_id is null or exists (
+           select 1 from runtime_leases l join projects p on p.id = l.project_id
+           where l.id = r.active_lease_id and l.runtime_id = r.id
+             and p.id = r.project_id and p.status <> 'deleted'
+             and l.status = 'active' and l.released_at is null
+       ))";
 /// How long a stop-requeued job may wait for a runtime before it expires
 /// instead of silently re-running whenever a runtime next appears.
 pub(super) const REQUEUED_JOB_EXPIRY_SECONDS: i64 = 15 * 60;
@@ -2449,56 +2455,86 @@ pub(super) fn notify_runtime_stopped_with_extra(
     );
 }
 
-/// Asks the runtime's provider whether the container died to the OOM killer.
-/// Best-effort and read-only: any failure just means "unknown".
-async fn inspect_runtime_oom(state: &AppState, runtime_id: &Uuid) -> Option<bool> {
-    // The pool slot is returned at the end of this block, before the provider
-    // round trip: this sweep runs every tick, and one slow provider must not
-    // pin a connection the rest of the controller needs.
-    let row = {
-        let connection = state.pool.get().await.ok()?;
-        connection
-            .query_opt(
-                "select project_id, provider from runtimes where id = $1",
-                &[runtime_id],
-            )
-            .await
-            .ok()??
-    };
-    let project_id: Uuid = row.get("project_id");
-    let provider: String = row.get("provider");
-    inspect_runtime_oom_via_provider(state, &provider, &project_id, runtime_id).await
-}
-
-/// The provider half of [`inspect_runtime_oom`]. It runs with no pool slot
-/// checked out and gives up at `RUNTIME_PROVIDER_INSPECT_TIMEOUT`.
+/// Best-effort post-mortem on the provider selected by the sweep. No
+/// database checkout spans this call. Unknown after the inspection timeout.
 async fn inspect_runtime_oom_via_provider(
     state: &AppState,
     provider: &str,
+    registered_endpoint: Option<&str>,
     project_id: &Uuid,
     runtime_id: &Uuid,
+    lease_id: Option<&Uuid>,
 ) -> Option<bool> {
     if !crate::provider_identifiers::is_instafy_cloud_provider_id(provider) {
         return None;
     }
-    let provider_cfg = select_provider_config(state, provider)?;
-    let body = call_provider_endpoint(
+    // Never send a lease to the default route or a stale registry
+    // endpoint. Environment-only routes have no database row.
+    let provider_cfg = state.provider_registry.provider_config(provider)?;
+    if let Some(endpoint) = registered_endpoint {
+        if endpoint.is_empty() || provider_cfg.endpoint.as_deref() != Some(endpoint) {
+            return None;
+        }
+    }
+    let body = call_provider_endpoint_json(
         state,
         &provider_cfg,
         "/runtime/inspect",
         &ProviderReleaseRequest {
             project_id,
             runtime_id,
-            lease_id: None,
+            lease_id,
         },
         RUNTIME_PROVIDER_INSPECT_TIMEOUT,
     )
     .await
     .ok()??;
-    let parsed: serde_json::Value = serde_json::from_str(&body).ok()?;
-    parsed
-        .get("oom_killed")
-        .and_then(serde_json::Value::as_bool)
+    inspected_oom(&body, lease_id)
+}
+
+fn inspected_oom(body: &serde_json::Value, lease_id: Option<&Uuid>) -> Option<bool> {
+    // Older providers look up only the runtime id. Only a provider
+    // attesting to this exact lease can suppress recovery for it.
+    if let Some(expected) = lease_id {
+        let inspected = Uuid::parse_str(body.get("lease_id")?.as_str()?).ok()?;
+        if inspected != *expected {
+            return None;
+        }
+        return body.get("oom_killed")?.as_bool();
+    }
+    // The provider returns a top-level boolean or null. Only fall back
+    // to the old JSON-in-message form if that field is absent.
+    if let Some(value) = body.get("oom_killed") {
+        return value.as_bool();
+    }
+    let legacy: serde_json::Value = serde_json::from_str(body.get("message")?.as_str()?).ok()?;
+    legacy.get("oom_killed")?.as_bool()
+}
+
+/// A held stop can finish in the launch sweep after a failed provider
+/// release. Report the same cause and OOM history on both paths.
+async fn notify_timeout_or_hold(
+    state: &AppState,
+    project_id: Uuid,
+    runtime_id: Uuid,
+    reason: &str,
+    source: &str,
+) {
+    if reason == "oom_killed" {
+        let count = count_recent_oom_events(state, &project_id)
+            .await
+            .unwrap_or(1);
+        notify_runtime_stopped_with_extra(
+            state,
+            project_id,
+            runtime_id,
+            reason,
+            source,
+            json!({ "oomCount": count }),
+        );
+    } else {
+        notify_runtime_stopped(state, project_id, runtime_id, reason, source);
+    }
 }
 
 /// How many times this project's runtimes were OOM-killed in the last week —
@@ -2525,9 +2561,10 @@ async fn count_recent_oom_events(state: &AppState, project_id: &Uuid) -> Option<
 // can rule out a runtime before probing its project's completed job history.
 const IDLE_STOP_CANDIDATES: &str = r#"
     with candidates as materialized (
-        select r.id, r.project_id, r.provider from runtimes r
+        select r.id, r.project_id, r.provider, r.active_lease_id, rl.scope from runtimes r
         left join runtime_leases rl on rl.id = r.active_lease_id
         where r.status not in ('stopped', 'offline', 'removed')
+          and rl.status is distinct from 'cleanup_pending'
           and r.provider collate "C" not in ('self-hosted', 'self_hosted')
           and coalesce(rl.launched_at, rl.requested_at, r.created_at)
               < now() - interval '1 second' * $1
@@ -2545,7 +2582,7 @@ const IDLE_STOP_CANDIDATES: &str = r#"
               and a.last_active_at > now() - interval '1 second' * $1
           )
     )
-    select r.id, r.project_id, r.provider from candidates r
+    select r.*, now() as checked_at from candidates r
     where not exists (
         select 1 from agent_jobs j
         where j.project_id = r.project_id
@@ -2599,6 +2636,15 @@ async fn auto_stop_idle_hosted_runtimes(
         }
     };
 
+    stop_idle_candidates(state, tick, rows).await
+}
+
+async fn stop_idle_candidates(
+    state: &AppState,
+    tick: &mut TickConnection<'_>,
+    rows: Vec<tokio_postgres::Row>,
+) -> AnyResult<()> {
+    let idle_stop_seconds = state.config.runtime_idle_stop_seconds;
     for row in rows {
         let runtime_id: Uuid = row.get("id");
         let provider: String = row.get("provider");
@@ -2607,6 +2653,30 @@ async fn auto_stop_idle_hosted_runtimes(
         // and costs the platform nothing while idle.
         if !crate::provider_identifiers::is_instafy_cloud_provider_id(&provider) {
             continue;
+        }
+        let project_id = row.get("project_id");
+        let lease_id = row.get("active_lease_id");
+        let checked_at = row.get("checked_at");
+        // Even a refused stop can briefly fence the origin's saves. Keep
+        // an active tenant out of flush planning on every idle tick. The
+        // stop still checks for new activity under the row locks.
+        if row.get::<_, Option<&str>>("scope") == Some("shared") {
+            let client = tick
+                .client("failed to check shared runtime activity")
+                .await?;
+            if super::stop::periodic_idle_activity(
+                &*client,
+                project_id,
+                runtime_id,
+                lease_id,
+                checked_at,
+                idle_stop_seconds,
+            )
+            .await
+            .context("failed to check shared runtime activity")?
+            {
+                continue;
+            }
         }
         // Safe stop acquires its own connection; give the tick's back first
         // so DATABASE_POOL_SIZE=1 remains viable.
@@ -2618,14 +2688,23 @@ async fn auto_stop_idle_hosted_runtimes(
             skip_if_active_jobs: true,
             require_idle_timeout: false,
             allow_cleanup_pending_release: false,
-            expected_identity: None,
+            // The previous stop may have waited on a provider. The same
+            // runtime id can already belong to a different launch.
+            expected_identity: Some(RuntimeIdentityExpectation {
+                project_id: Some(project_id),
+                provider: Some(provider),
+                display_name: None,
+                lease_id,
+            }),
         };
         let stop_reason_label = stop_options
             .reason
             .clone()
             .unwrap_or_else(|| stop_options.source.to_string());
 
-        match stop_runtime_safely(state, &runtime_id, stop_options).await {
+        match super::stop::stop_runtime_safely_since(state, &runtime_id, stop_options, checked_at)
+            .await
+        {
             Ok(SafeRuntimeStop {
                 runtime, outcome, ..
             }) => {
@@ -2713,12 +2792,10 @@ fn should_request_runtime_recovery(requeued_jobs: usize) -> bool {
 }
 
 fn should_recover_stuck_queued_runtime(
-    stale_queued_jobs: i64,
     recent_registered_events: i64,
     runtime_heartbeat_stale: bool,
 ) -> bool {
-    stale_queued_jobs > 0
-        && (runtime_heartbeat_stale || recent_registered_events >= STUCK_REGISTERED_EVENT_THRESHOLD)
+    runtime_heartbeat_stale || recent_registered_events >= STUCK_REGISTERED_EVENT_THRESHOLD
 }
 
 fn runtime_status_allows_stale_heartbeat_recovery(status: &str) -> bool {
@@ -3056,10 +3133,14 @@ async fn auto_stop_stale_runtimes(
         .await
         .context("failed to select stale runtimes")?;
     if !rows.is_empty() {
-        // OOM inspection and safe stop both acquire their own pool slot.
+        // No pool slot across provider inspection. Safe stop uses its own.
         tick.release();
     }
 
+    stop_stale_candidates(state, rows).await
+}
+
+async fn stop_stale_candidates(state: &AppState, rows: Vec<tokio_postgres::Row>) -> AnyResult<()> {
     for row in rows {
         let runtime_id: Uuid = row.get("id");
 
@@ -3067,27 +3148,35 @@ async fn auto_stop_stale_runtimes(
         // never hold a DB transaction across HTTP): a heartbeat timeout whose
         // container was OOM-killed is a memory-wall death, not a network blip,
         // and the user deserves to know which.
-        let oom_attribution = inspect_runtime_oom(state, &runtime_id).await;
+        let project_id = row.get("project_id");
+        let provider: String = row.get("provider");
+        let lease_id: Option<Uuid> = row.get("active_lease_id");
+        let oom_attribution = inspect_runtime_oom_via_provider(
+            state,
+            &provider,
+            row.get("registered_endpoint"),
+            &project_id,
+            &runtime_id,
+            lease_id.as_ref(),
+        )
+        .await;
 
         let stop_reason = if oom_attribution == Some(true) {
             "oom_killed"
         } else {
             "heartbeat_timeout"
         };
-        let stop_options = StopOptions {
-            source: "heartbeat_timeout",
-            reason: Some(stop_reason.to_string()),
-            skip_if_active_jobs: true,
-            require_idle_timeout: true,
-            allow_cleanup_pending_release: false,
-            expected_identity: None,
+        let observed = super::stop::StaleHeartbeat {
+            project_id,
+            provider,
+            lease_id,
+            status: row.get("status"),
+            last_seen_at: row.get("last_seen_at"),
+            idle_ttl_seconds: row.get("idle_ttl_seconds"),
         };
-        let stop_reason_label = stop_options
-            .reason
-            .clone()
-            .unwrap_or_else(|| stop_options.source.to_string());
-
-        match stop_runtime_safely(state, &runtime_id, stop_options).await {
+        match super::stop::stop_after_heartbeat_timeout(state, &runtime_id, observed, stop_reason)
+            .await
+        {
             Ok(SafeRuntimeStop {
                 runtime, outcome, ..
             }) => {
@@ -3097,7 +3186,7 @@ async fn auto_stop_stale_runtimes(
                         &runtime.project_id,
                         Some(&runtime.id),
                         outcome.released_runtime_lease_id.as_ref(),
-                        &stop_reason_label,
+                        stop_reason,
                     )
                     .await
                     {
@@ -3109,27 +3198,14 @@ async fn auto_stop_stale_runtimes(
                             "failed to auto-revoke tunnels during heartbeat timeout stop"
                         );
                     }
-                    if stop_reason == "oom_killed" {
-                        let oom_count = count_recent_oom_events(state, &runtime.project_id)
-                            .await
-                            .unwrap_or(1);
-                        notify_runtime_stopped_with_extra(
-                            state,
-                            runtime.project_id,
-                            runtime.id,
-                            "oom_killed",
-                            "heartbeat_timeout",
-                            json!({ "oomCount": oom_count }),
-                        );
-                    } else {
-                        notify_runtime_stopped(
-                            state,
-                            runtime.project_id,
-                            runtime.id,
-                            stop_reason,
-                            "heartbeat_timeout",
-                        );
-                    }
+                    notify_timeout_or_hold(
+                        state,
+                        runtime.project_id,
+                        runtime.id,
+                        stop_reason,
+                        "heartbeat_timeout",
+                    )
+                    .await;
                     // An OOM-killed runtime must not be auto-recovered into the
                     // same wall; the frontend offers Boost / your-own-machine.
                     if stop_reason != "oom_killed"
@@ -3178,6 +3254,74 @@ async fn auto_stop_stale_runtimes(
     Ok(())
 }
 
+// Keep the same bounded slice of runtimes. Only look up registration
+// history for machines with old targeted work. One job suffices and
+// gives the locked checks a specific request to verify.
+const STALLED_QUEUE_QUERY: &str =
+    "select r.id as runtime_id, r.project_id, r.provider, r.active_lease_id,
+            r.status as runtime_status, r.last_seen_at, r.idle_ttl_seconds, job.job_id,
+            (select count(*) from runtime_events e
+              where e.runtime_id = r.id and e.kind = 'registered'
+                and e.created_at > now() - ($2::bigint * interval '1 second')
+            ) as recent_registered_events
+       from (
+           select id, project_id, provider, active_lease_id, status, last_seen_at,
+                  idle_ttl_seconds, updated_at
+             from runtimes where status not in ('stopped','offline','removed')
+            order by updated_at desc limit $3
+       ) r
+       cross join lateral (
+           select j.id as job_id from agent_jobs j
+            where j.project_id = r.project_id and j.target_runtime_id = r.id
+              and j.status = 'queued' and j.lease_attempts = 0
+              and not (j.payload ? 'required_runtime_id')
+              and j.created_at < now() - ($1::bigint * interval '1 second')
+            limit 1
+       ) job
+       order by r.updated_at desc";
+
+/// The runtime and any active lease are locked. Check the original job
+/// and the current registration window again after waiting or saving.
+pub(super) async fn queue_still_stalled(
+    transaction: &tokio_postgres::Transaction<'_>,
+    runtime: &super::db::RuntimeDetails,
+    job_id: &Uuid,
+) -> AnyResult<bool> {
+    let stale = runtime_heartbeat_stale_for_queued_recovery(
+        &runtime.provider,
+        &runtime.status,
+        runtime.last_seen_at,
+        Utc::now(),
+    );
+    let row = transaction
+        .query_typed_opt(
+            "select 1 from agent_jobs j join projects p on p.id = j.project_id
+          where j.id = $1 and j.project_id = $2 and j.target_runtime_id = $3
+            and p.status <> 'deleted' and j.status = 'queued' and j.lease_attempts = 0
+            and not (j.payload ? 'required_runtime_id')
+            and j.created_at < now() - ($4 * interval '1 second')
+            and ($5 or (select count(*) from runtime_events e where e.runtime_id = $3
+                          and e.kind = 'registered'
+                          and e.created_at > statement_timestamp() - ($6 * interval '1 second')) >= $7)
+            and not exists (select 1 from runtime_leases
+                             where parent_lease_id = $8 and scope = 'tenant'
+                               and released_at is null)
+          for update of j skip locked",
+            crate::typed_sql::typed![
+                job_id,
+                &runtime.project_id,
+                &runtime.id,
+                &STUCK_QUEUED_JOB_MAX_AGE_SECONDS,
+                &stale,
+                &STUCK_REGISTERED_LOOP_WINDOW_SECONDS,
+                &STUCK_REGISTERED_EVENT_THRESHOLD,
+                &runtime.active_lease_id
+            ],
+        )
+        .await?;
+    Ok(row.is_some())
+}
+
 async fn auto_recover_stuck_queued_runtimes(
     state: &AppState,
     tick: &mut TickConnection<'_>,
@@ -3186,31 +3330,7 @@ async fn auto_recover_stuck_queued_runtimes(
         .client("failed to acquire connection for stuck queued runtime recovery")
         .await?
         .query(
-            "select r.id as runtime_id,
-                    r.provider,
-                    r.status as runtime_status,
-                    r.last_seen_at,
-                    (
-                      select count(*)
-                      from agent_jobs j
-                      where j.project_id = r.project_id
-                        and j.status = 'queued'
-                        and j.lease_attempts = 0
-                        and j.target_runtime_id = r.id
-                        and not (j.payload ? 'required_runtime_id')
-                        and j.created_at < now() - ($1::bigint * interval '1 second')
-                    ) as stale_queued_jobs,
-                    (
-                      select count(*)
-                      from runtime_events e
-                      where e.runtime_id = r.id
-                        and e.kind = 'registered'
-                        and e.created_at > now() - ($2::bigint * interval '1 second')
-                    ) as recent_registered_events
-             from runtimes r
-             where r.status not in ('stopped', 'offline', 'removed')
-             order by r.updated_at desc
-             limit $3",
+            STALLED_QUEUE_QUERY,
             &[
                 &STUCK_QUEUED_JOB_MAX_AGE_SECONDS,
                 &STUCK_REGISTERED_LOOP_WINDOW_SECONDS,
@@ -3225,7 +3345,7 @@ async fn auto_recover_stuck_queued_runtimes(
         let provider: String = row.get("provider");
         let runtime_status: String = row.get("runtime_status");
         let last_seen_at: Option<DateTime<Utc>> = row.get("last_seen_at");
-        let stale_queued_jobs: i64 = row.get("stale_queued_jobs");
+        let job_id: Uuid = row.get("job_id");
         let recent_registered_events: i64 = row.get("recent_registered_events");
         let runtime_heartbeat_stale = runtime_heartbeat_stale_for_queued_recovery(
             provider.as_str(),
@@ -3233,11 +3353,7 @@ async fn auto_recover_stuck_queued_runtimes(
             last_seen_at,
             Utc::now(),
         );
-        if !should_recover_stuck_queued_runtime(
-            stale_queued_jobs,
-            recent_registered_events,
-            runtime_heartbeat_stale,
-        ) {
+        if !should_recover_stuck_queued_runtime(recent_registered_events, runtime_heartbeat_stale) {
             continue;
         }
         // Safe stop acquires its own connection; do not pin the query slot.
@@ -3256,7 +3372,18 @@ async fn auto_recover_stuck_queued_runtimes(
             .clone()
             .unwrap_or_else(|| stop_options.source.to_string());
 
-        match stop_runtime_safely(state, &runtime_id, stop_options).await {
+        let observed = StopObservation::StalledQueue {
+            selected: super::stop::StaleHeartbeat {
+                project_id: row.get("project_id"),
+                provider,
+                lease_id: row.get("active_lease_id"),
+                status: runtime_status,
+                last_seen_at,
+                idle_ttl_seconds: row.get("idle_ttl_seconds"),
+            },
+            job_id,
+        };
+        match stop_if_unchanged(state, &runtime_id, stop_options, observed).await {
             Ok(SafeRuntimeStop {
                 runtime, outcome, ..
             }) => {
@@ -3291,7 +3418,7 @@ async fn auto_recover_stuck_queued_runtimes(
                                     project_id = %runtime.project_id,
                                     runtime_id = %response.runtime_id,
                                     lease_id = %response.lease_id,
-                                    stale_queued_jobs,
+                                    %job_id,
                                     recent_registered_events,
                                     runtime_heartbeat_stale,
                                     "requested runtime recovery after queued stall detection"
@@ -3301,7 +3428,7 @@ async fn auto_recover_stuck_queued_runtimes(
                                 warn!(
                                     runtime_id = %runtime.id,
                                     project_id = %runtime.project_id,
-                                    stale_queued_jobs,
+                                    %job_id,
                                     recent_registered_events,
                                     runtime_heartbeat_stale,
                                     status = status.as_u16(),
@@ -3316,7 +3443,7 @@ async fn auto_recover_stuck_queued_runtimes(
             Err((status, body)) => {
                 warn!(
                     runtime_id = %runtime_id,
-                    stale_queued_jobs,
+                    %job_id,
                     recent_registered_events,
                     runtime_heartbeat_stale,
                     %status,
@@ -3349,7 +3476,9 @@ async fn auto_stop_stuck_requested_runtimes(
     // would otherwise retry that step's failed release as a launch timeout.
     let rows = connection
         .query(
-            "select r.id, r.active_lease_id, quarantine.reason as quarantine_reason
+            "select r.id, r.project_id, r.provider, r.active_lease_id,
+                    r.updated_at, rl.status = 'cleanup_pending' as cleanup,
+                    quarantine.reason as quarantine_reason
              from runtimes r
              join runtime_leases rl on rl.id = r.active_lease_id
              -- The reason of the stop that first quarantined the lease, as
@@ -3394,17 +3523,18 @@ async fn auto_stop_stuck_requested_runtimes(
     for row in rows {
         let runtime_id: Uuid = row.get("id");
         let lease_id: Uuid = row.get("active_lease_id");
-        // A person's Stop, Remove or takeover whose provider release failed
-        // is no launch: the sweep finishes that stop, under its reason.
-        let persons_stop = row
+        // A failed release can leave a requested row indistinguishable
+        // from a stalled launch. Keep manual and platform holds intact.
+        let held_stop = row
             .get::<_, Option<String>>("quarantine_reason")
-            .filter(|reason| REQUEUE_REASONS_OF_A_PERSON.contains(&reason.as_str()));
-
-        // Avoid permanently blocking org runtime limits on records that never came online.
+            .filter(|reason| {
+                REQUEUE_REASONS_OF_A_PERSON.contains(&reason.as_str())
+                    || matches!(reason.as_str(), "idle" | "oom_killed" | "credits_exhausted")
+            });
         let stop_options = StopOptions {
             source: "launch_timeout",
             reason: Some(
-                persons_stop
+                held_stop
                     .clone()
                     .unwrap_or_else(|| "launch_timeout".to_string()),
             ),
@@ -3414,8 +3544,8 @@ async fn auto_stop_stuck_requested_runtimes(
             // Only the generation found above. A launch that replaced it
             // meanwhile has neither timed out nor been stopped.
             expected_identity: Some(RuntimeIdentityExpectation {
-                project_id: None,
-                provider: None,
+                project_id: Some(row.get("project_id")),
+                provider: Some(row.get("provider")),
                 display_name: None,
                 lease_id: Some(lease_id),
             }),
@@ -3425,7 +3555,11 @@ async fn auto_stop_stuck_requested_runtimes(
             .clone()
             .unwrap_or_else(|| stop_options.source.to_string());
 
-        match stop_runtime_safely(state, &runtime_id, stop_options).await {
+        let observed = StopObservation::LaunchTimeout {
+            cleanup: row.get("cleanup"),
+            updated_at: row.get("updated_at"),
+        };
+        match stop_if_unchanged(state, &runtime_id, stop_options, observed).await {
             Ok(SafeRuntimeStop {
                 runtime, outcome, ..
             }) => {
@@ -3447,11 +3581,21 @@ async fn auto_stop_stuck_requested_runtimes(
                             "failed to auto-revoke tunnels during launch timeout stop"
                         );
                     }
-                    if let Some(reason) = persons_stop.as_deref() {
-                        // Published as the stop published it when it
-                        // committed, for a tab opened since. Nothing timed
-                        // out, so no bug report.
-                        notify_a_persons_stop(state, &runtime, reason, "launch_timeout").await;
+                    if let Some(reason) = held_stop.as_deref() {
+                        if REQUEUE_REASONS_OF_A_PERSON.contains(&reason) {
+                            notify_a_persons_stop(state, &runtime, reason, "launch_timeout").await;
+                        } else {
+                            notify_timeout_or_hold(
+                                state,
+                                runtime.project_id,
+                                runtime.id,
+                                reason,
+                                "launch_timeout",
+                            )
+                            .await;
+                        }
+                        // Nothing timed out. A launch wait could start a
+                        // machine again despite the hold.
                         continue;
                     }
                     notify_runtime_stopped(
@@ -3561,7 +3705,7 @@ async fn auto_stop_orphan_requested_runtimes(
         .client("failed to acquire connection for orphan requested runtime sweep")
         .await?
         .query(
-            "select id
+            "select id, project_id, provider, updated_at
              from runtimes
              where status = 'requested'
                and active_lease_id is null
@@ -3589,14 +3733,22 @@ async fn auto_stop_orphan_requested_runtimes(
             skip_if_active_jobs: true,
             require_idle_timeout: false,
             allow_cleanup_pending_release: false,
-            expected_identity: None,
+            expected_identity: Some(RuntimeIdentityExpectation {
+                project_id: Some(row.get("project_id")),
+                provider: Some(row.get("provider")),
+                display_name: None,
+                lease_id: None,
+            }),
         };
         let stop_reason_label = stop_options
             .reason
             .clone()
             .unwrap_or_else(|| stop_options.source.to_string());
 
-        match stop_runtime_safely(state, &runtime_id, stop_options).await {
+        let observed = StopObservation::Orphan {
+            updated_at: row.get("updated_at"),
+        };
+        match stop_if_unchanged(state, &runtime_id, stop_options, observed).await {
             Ok(SafeRuntimeStop {
                 runtime, outcome, ..
             }) => {
@@ -4261,6 +4413,35 @@ mod tests {
         assert!(!STOP_AND_SWEEP_FAILURE_CODES.contains(&super::START_BY_PASSED_CODE));
     }
 
+    #[test]
+    fn oom_inspection_prefers_the_providers_structured_result() {
+        use super::inspected_oom;
+        let message = serde_json::json!({"oom_killed": true}).to_string();
+        for (body, expected) in [
+            (serde_json::json!({"oom_killed": true}), Some(true)),
+            (
+                serde_json::json!({"oom_killed": false, "message": message}),
+                Some(false),
+            ),
+            (
+                serde_json::json!({"oom_killed": null, "message": message}),
+                None,
+            ),
+            (serde_json::json!({"oom_killed": "true"}), None),
+            (serde_json::json!({"message": message}), Some(true)),
+            (serde_json::json!({"message": "unknown"}), None),
+            (serde_json::Value::Null, None),
+        ] {
+            assert_eq!(inspected_oom(&body, None), expected, "{body}");
+            assert_eq!(inspected_oom(&body, Some(&uuid::Uuid::new_v4())), None);
+        }
+        let lease = uuid::Uuid::new_v4();
+        let other = uuid::Uuid::new_v4();
+        let result = serde_json::json!({"oom_killed": true, "lease_id": lease});
+        assert_eq!(inspected_oom(&result, Some(&lease)), Some(true));
+        assert_eq!(inspected_oom(&result, Some(&other)), None);
+    }
+
     #[tokio::test]
     async fn stale_runtime_selector_excludes_removed_rows() -> anyhow::Result<()> {
         let Some(pool) = crate::tests::setup_origin_test_pool().await? else {
@@ -4444,15 +4625,14 @@ mod tests {
 
     #[test]
     fn stuck_queued_recovery_requires_registered_loop_threshold() {
-        assert!(should_recover_stuck_queued_runtime(1, 8, false));
-        assert!(should_recover_stuck_queued_runtime(3, 20, false));
-        assert!(!should_recover_stuck_queued_runtime(0, 20, true));
-        assert!(!should_recover_stuck_queued_runtime(2, 7, false));
+        assert!(should_recover_stuck_queued_runtime(8, false));
+        assert!(should_recover_stuck_queued_runtime(20, false));
+        assert!(!should_recover_stuck_queued_runtime(7, false));
     }
 
     #[test]
     fn stuck_queued_recovery_allows_stale_hosted_heartbeat() {
-        assert!(should_recover_stuck_queued_runtime(1, 0, true));
+        assert!(should_recover_stuck_queued_runtime(0, true));
     }
 
     #[test]
@@ -5239,9 +5419,30 @@ mod tests {
             }];
             let state = crate::tests::build_test_state(pool.clone(), config);
 
+            // The slow provider is the only route and the default. Neither
+            // a missing route nor an outdated endpoint may contact it.
+            let lease_id = Uuid::new_v4();
+            for (route, registered) in [
+                ("instafy_cloud_missing", None),
+                (provider_id, Some("http://127.0.0.1:1")),
+                (provider_id, Some("")),
+            ] {
+                tokio::select! {
+                    result = super::inspect_runtime_oom_via_provider(
+                        &state, route, registered, &project_id, &runtime_id, Some(&lease_id)
+                    ) => assert_eq!(result, None),
+                    _ = inspect_reached.notified() => panic!("sent inspection to the wrong route"),
+                }
+            }
+
+            let rows = pool.get().await?.query(
+                &format!("select * from ({AUTO_STOP_STALE_RUNTIMES_QUERY}) c where id = $1"),
+                &[&runtime_id],
+            ).await?;
+            assert_eq!(rows.len(), 1);
             let inspection = crate::tests::spawn_aborting({
                 let state = state.clone();
-                async move { super::inspect_runtime_oom(&state, &runtime_id).await }
+                async move { super::stop_stale_candidates(&state, rows).await }
             });
             tokio::time::timeout(Duration::from_secs(5), inspect_reached.notified())
                 .await
@@ -5262,7 +5463,7 @@ mod tests {
             inspect_respond.notify_one();
             tokio::time::timeout(Duration::from_secs(5), inspection)
                 .await
-                .expect("OOM inspection did not finish after the provider answered")?;
+                .expect("OOM inspection did not finish after the provider answered")??;
             Ok(())
         })
         .await
@@ -5308,8 +5509,10 @@ mod tests {
         let attribution = super::inspect_runtime_oom_via_provider(
             &state,
             provider_id,
+            None,
             &Uuid::new_v4(),
             &Uuid::new_v4(),
+            None,
         )
         .await;
         let waited = started.elapsed();
@@ -6539,6 +6742,15 @@ mod tests {
         let (status, body) = turn.stop("user_stop").await?;
         assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
         assert_eq!(turn.releases(), 1);
+        age_quarantine(turn, quarantined_seconds).await?;
+        turn.answer_releases_with(StatusCode::NO_CONTENT);
+        Ok(())
+    }
+
+    async fn age_quarantine(
+        turn: &crate::runtime::run_interruptions::db_tests::RunningTurn,
+        quarantined_seconds: i64,
+    ) -> anyhow::Result<()> {
         // The lease's last change dates the quarantine. Its trigger stamps
         // every update with the current time, so this one runs without it,
         // in a transaction no other session sees the trigger off in.
@@ -6552,8 +6764,10 @@ mod tests {
         transaction
             .execute(
                 "update runtime_leases
-                 set updated_at = now() - ($2::bigint * interval '1 second')
-                 where id = $1",
+                 set requested_at = now() - interval '2 hours',
+                     launched_at = now() - interval '2 hours',
+                     updated_at = now() - ($2::bigint * interval '1 second')
+                 where id = $1 and status = 'cleanup_pending'",
                 &[&turn.runtime_lease_id, &quarantined_seconds],
             )
             .await?;
@@ -6563,7 +6777,6 @@ mod tests {
             )
             .await?;
         transaction.commit().await?;
-        turn.answer_releases_with(StatusCode::NO_CONTENT);
         Ok(())
     }
 
@@ -6632,6 +6845,143 @@ mod tests {
             )
             .await?;
         Ok((row.get("status"), row.get("lease_status")))
+    }
+
+    /// A retry of a failed release finishes the original platform stop. A
+    /// launch-timeout announcement wakes Studio, and a launch wait restarts
+    /// the machine even with every tab closed.
+    #[tokio::test]
+    async fn a_platform_stop_holds_after_the_launch_timeout_sweep_retries_its_release(
+    ) -> anyhow::Result<()> {
+        use crate::runtime::run_interruptions::db_tests::{drain, RunningTurn, RuntimeShape};
+
+        let pool = crate::tests::require_origin_test_pool("platform stop retry").await?;
+        for (reason, source) in [
+            ("oom_killed", "heartbeat_timeout"),
+            ("credits_exhausted", "credit_billing"),
+            ("idle", "idle_stop"),
+        ] {
+            let project_id = Uuid::new_v4();
+            let fixture = crate::tests::SharedDbFixture {
+                projects: vec![project_id],
+                ..Default::default()
+            };
+            crate::tests::with_shared_db_fixture(fixture, async {
+                let turn = RunningTurn::start(
+                    pool.clone(),
+                    project_id,
+                    RuntimeShape::Hosted,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                )
+                .await?;
+                turn.let_the_runtime_go_quiet().await?;
+                let failure = super::stop_runtime_safely(
+                    &turn.state,
+                    &turn.runtime_id,
+                    super::StopOptions {
+                        source,
+                        reason: Some(reason.to_string()),
+                        skip_if_active_jobs: source != "credit_billing",
+                        require_idle_timeout: source == "heartbeat_timeout",
+                        allow_cleanup_pending_release: false,
+                        expected_identity: None,
+                    },
+                )
+                .await
+                .expect_err("the provider refused the first release");
+                assert_eq!(failure.0, StatusCode::BAD_GATEWAY);
+                assert_eq!(turn.releases_of(turn.runtime_id), 1);
+                let interrupted = turn.assert_interrupted(reason).await?;
+
+                age_quarantine(&turn, 5 * 60).await?;
+                // Two sweeps see the same old quarantine. A retry updates
+                // the runtime even when the provider fails again.
+                let observed = super::StopObservation::LaunchTimeout {
+                    cleanup: true,
+                    updated_at: pool
+                        .get()
+                        .await?
+                        .query_one(
+                            "select updated_at from runtimes where id = $1",
+                            &[&turn.runtime_id],
+                        )
+                        .await?
+                        .get(0),
+                };
+                super::auto_stop_stuck_requested_runtimes(
+                    &turn.state,
+                    &mut super::TickConnection::new(&turn.state.pool),
+                )
+                .await?;
+                assert_eq!(turn.releases_of(turn.runtime_id), 2);
+                let stale = super::stop_if_unchanged(
+                    &turn.state,
+                    &turn.runtime_id,
+                    super::StopOptions {
+                        source: "launch_timeout",
+                        reason: Some(reason.to_string()),
+                        skip_if_active_jobs: true,
+                        require_idle_timeout: false,
+                        allow_cleanup_pending_release: false,
+                        expected_identity: Some(super::RuntimeIdentityExpectation {
+                            project_id: Some(project_id),
+                            provider: None,
+                            display_name: None,
+                            lease_id: Some(turn.runtime_lease_id),
+                        }),
+                    },
+                    observed,
+                )
+                .await
+                .map_err(|(status, _)| anyhow::anyhow!("stale retry: {status}"))?;
+                assert_eq!(stale.outcome.skip_reason.as_deref(), Some("launch_changed"));
+                assert_eq!(turn.releases_of(turn.runtime_id), 2);
+                // A fresh sweep can still free the slot promptly.
+                turn.answer_releases_with(StatusCode::NO_CONTENT);
+                let mut events = turn.state.events.subscribe();
+                super::auto_stop_stuck_requested_runtimes(
+                    &turn.state,
+                    &mut super::TickConnection::new(&turn.state.pool),
+                )
+                .await?;
+
+                assert_eq!(turn.releases_of(turn.runtime_id), 3);
+                assert_eq!(
+                    runtime_and_lease_status(&turn).await?,
+                    ("stopped".to_string(), "released".to_string())
+                );
+                assert_eq!(turn.assert_interrupted(reason).await?, interrupted);
+                let waiting: bool = pool
+                    .get()
+                    .await?
+                    .query_one(
+                        "select exists(select 1 from hosted_runtime_limit_waits where project_id = $1)",
+                        &[&project_id],
+                    )
+                    .await?
+                    .get(0);
+                let published: Vec<_> = drain(&mut events)
+                    .into_iter()
+                    .filter(|event| event.project_id == Some(project_id))
+                    .collect();
+                let stopped: Vec<_> = published
+                    .iter()
+                    .filter(|event| event.kind == "runtime.stopped")
+                    .collect();
+                assert_eq!(stopped.len(), 1, "{published:?}");
+                assert_eq!(
+                    (stopped[0].data["reason"].as_str(), waiting),
+                    (Some(reason), false),
+                    "{published:?}"
+                );
+                assert!(!published
+                    .iter()
+                    .any(|event| event.kind.starts_with("telemetry.system_issue")));
+                Ok(())
+            })
+            .await?;
+        }
+        Ok(())
     }
 
     /// A stop's quarantine is the stop's for as long as its provider release

@@ -2673,7 +2673,7 @@ async fn replace_stalled_launch_before_ensure(
     runtime_id: Uuid,
     lease_id: Uuid,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let stopped = stop_runtime_safely(
+    let stopped = super::stop::stop_if_unchanged(
         state,
         &runtime_id,
         StopOptions {
@@ -2689,6 +2689,7 @@ async fn replace_stalled_launch_before_ensure(
                 lease_id: Some(lease_id),
             }),
         },
+        super::stop::StopObservation::LaunchRetry,
     )
     .await?;
 

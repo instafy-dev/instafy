@@ -56,6 +56,7 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::background_loops::TickConnection;
+use crate::typed_sql::typed;
 use crate::{ApiError, AppState};
 
 use super::lease::RuntimeLeaseScope;
@@ -795,7 +796,7 @@ async fn prune_finished_waits(
         .await?;
     let waiting = waiting_job_predicate("j", "w.project_id");
     let deleted = client
-        .execute(
+        .execute_typed(
             &format!(
                 "delete from hosted_runtime_limit_waits w
                  where (w.claimed_until is null or w.claimed_until < now())
@@ -809,11 +810,11 @@ async fn prune_finished_waits(
                 over = wait_is_over("w.project_id"),
                 quiet = wait_is_quiet("$1"),
             ),
-            &[&policy.give_up_after.as_secs_f64()],
+            typed![&policy.give_up_after.as_secs_f64()],
         )
         .await?;
     client
-        .execute(
+        .execute_typed(
             &format!(
                 "update hosted_runtime_limit_waits w
                  set first_refused_at = now(),
@@ -829,7 +830,7 @@ async fn prune_finished_waits(
                    and not exists (select 1 from agent_jobs j where {unserved})",
                 unserved = unserved_job_predicate("j", "w.project_id"),
             ),
-            &[],
+            typed![],
         )
         .await?;
     Ok(deleted as usize)
@@ -856,7 +857,7 @@ async fn claim_due_waits(
     let rows = tick
         .client("failed to acquire connection for hosted runtime limit waits")
         .await?
-        .query(
+        .query_typed(
             &format!(
                 "with candidates as (
                    select w.project_id,
@@ -897,7 +898,7 @@ async fn claim_due_waits(
                 unserved = unserved_job_predicate("j", "w.project_id"),
                 since = waiting_on_limit_since("j", "w.first_refused_at"),
             ),
-            &[
+            typed![
                 &limit.max(0),
                 &policy.give_up_after.as_secs_f64(),
                 &policy.claim_ttl.as_secs_f64(),

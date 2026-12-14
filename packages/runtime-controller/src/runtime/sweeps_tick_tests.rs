@@ -913,3 +913,548 @@ async fn a_sweep_tick_on_a_pool_of_one_acts_on_every_step_with_work() -> anyhow:
     })
     .await
 }
+
+/// The release of an earlier candidate can outlive a new launch or activity
+/// on a later one. Exercise the exact selected rows, without sweeping other
+/// projects on a shared test database.
+#[tokio::test]
+async fn idle_stops_recheck_the_selected_generation_and_its_users() -> anyhow::Result<()> {
+    let pool = crate::tests::require_origin_test_pool_with_max_size("idle selection", 1).await?;
+    let projects = (0..10).map(|_| Uuid::new_v4()).collect::<Vec<_>>();
+    let fixture = SharedDbFixture {
+        projects: projects.clone(),
+        ..Default::default()
+    };
+    with_shared_db_fixture(fixture, async {
+        let released = Arc::new(Mutex::new(Vec::new()));
+        let calls = released.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let app = axum::Router::new().route("/runtime/release", axum::routing::post(
+            move |Json(body): Json<serde_json::Value>| {
+                let calls = calls.clone();
+                async move {
+                    calls.lock().unwrap().push(body["runtime_id"].clone());
+                    StatusCode::NO_CONTENT
+                }
+            },
+        ));
+        let _provider = spawn_aborting(async move { axum::serve(listener, app).await.unwrap() });
+        let mut config = build_app_config(test_origin_private_key(), test_origin_public_key(), "idle-selection");
+        config.runtime_providers.push(RuntimeProviderConfig {
+            id: HOSTED_TEST_PROVIDER.to_string(),
+            display_name: "Test provider".to_string(),
+            kind: "test".to_string(),
+            owner_org_id: None,
+            allowed_org_ids: vec![],
+            endpoint: Some(format!("http://{address}")),
+            auth_token: None,
+            metadata: None,
+        });
+        let state = build_test_state(pool.clone(), config);
+        let conn = pool.get().await?;
+        let db = &*conn;
+        let mut ids = Vec::new();
+        for (index, &project) in projects.iter().enumerate() {
+            db.execute(
+                "insert into projects(id, project_type, status) values ($1,'customer','active')",
+                &[&project],
+            ).await?;
+            if index < 8 {
+                let id = insert_runtime(db, project, HOSTED_TEST_PROVIDER, "ready", 600, Some(5), 7200).await?;
+                ids.push(id);
+                if index != 2 {
+                    attach_lease(db, project, id, "active", 7200).await?;
+                }
+            }
+        }
+        // Both parents are idle. Only one tenant is active.
+        for (owner, child) in [(6, 8), (7, 9)] {
+            db.execute(
+                "with parent as (
+                 update runtime_leases set scope='shared' where runtime_id=$1 returning id
+              ) insert into runtime_leases(project_id, runtime_id, scope, status, parent_lease_id, requested_at, launched_at)
+                select $2, $1, 'tenant', 'active', id, now()-interval '2 hours', now()-interval '2 hours' from parent",
+                &[&ids[owner], &projects[child]],
+            ).await?;
+        }
+        db.execute(
+            "insert into project_user_activity(project_id, last_active_at) values ($1, now())",
+            &[&projects[8]],
+        ).await?;
+        let rows = db.query(
+            &format!("select * from ({}) c where id = any($2)", super::IDLE_STOP_CANDIDATES),
+            &[&1800.0_f64, &ids],
+        ).await?;
+        assert_eq!(rows.len(), ids.len());
+        // A replacement, an initially unleased runtime that acquired a
+        // lease, an editor, new work, and an in-flight provider release.
+        db.execute(
+            "update runtime_leases set status='released', released_at=now() where runtime_id=$1",
+            &[&ids[1]],
+        ).await?;
+        for index in [1, 2] {
+            attach_lease(db, projects[index], ids[index], "active", 0).await?;
+        }
+        db.execute(
+            "insert into project_user_activity(project_id, last_active_at) values ($1, now())",
+            &[&projects[3]],
+        ).await?;
+        let queued = insert_job(
+            db, projects[4], "queued", "terminal_command", None, Some(ids[4]), json!({}), 0,
+        ).await?;
+        db.execute(
+            "update runtime_leases set status='cleanup_pending' where runtime_id=$1",
+            &[&ids[5]],
+        ).await?;
+        db.execute(
+            "update runtimes set status='requested' where id=$1",
+            &[&ids[5]],
+        ).await?;
+        drop(conn);
+        // The active tenant rules its host out before the stop plans
+        // a workspace flush. Only the tenant check borrows the pool.
+        let (active, rest): (Vec<_>, Vec<_>) = rows.into_iter()
+            .partition(|row| row.get::<_, Uuid>("id") == ids[6]);
+        assert_eq!(active.len(), 1);
+        let before = pool_gets(&pool);
+        super::stop_idle_candidates(&state, &mut super::TickConnection::new(&pool), active).await?;
+        assert_eq!(pool_gets(&pool) - before, 1);
+        super::stop_idle_candidates(&state, &mut super::TickConnection::new(&pool), rest).await?;
+        let conn = pool.get().await?;
+        let mut statuses = Vec::new();
+        for id in &ids {
+            statuses.push(runtime_status(&conn, *id).await?);
+        }
+        assert_eq!(statuses, ["stopped", "ready", "ready", "ready", "ready", "requested", "ready", "stopped"]);
+        assert_eq!(job_status(&conn, queued).await?.0, "queued");
+        let calls = released.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls.contains(&json!(ids[0])) && calls.contains(&json!(ids[7])));
+        Ok(())
+    }).await
+}
+
+/// A provider post-mortem can outlive a launch or a different stop.
+/// Only the observation that still matches may release its machine.
+#[tokio::test]
+async fn stale_heartbeat_rechecks_the_observed_runtime_after_inspection() -> anyhow::Result<()> {
+    use tokio::sync::Notify;
+    let pool = crate::tests::require_origin_test_pool_with_max_size("stale inspection", 1).await?;
+    let project = Uuid::new_v4();
+    let fixture = SharedDbFixture {
+        projects: vec![project],
+        ..Default::default()
+    };
+    with_shared_db_fixture(fixture, async {
+        let entered = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let app = axum::Router::new()
+            .route(
+                "/runtime/inspect",
+                axum::routing::post({
+                    let entered = entered.clone();
+                    let resume = resume.clone();
+                    move |Json(body): Json<serde_json::Value>| {
+                        let entered = entered.clone();
+                        let resume = resume.clone();
+                        async move {
+                            entered.notify_one();
+                            resume.notified().await;
+                            Json(json!({"oom_killed": true, "lease_id": body["lease_id"]}))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/runtime/release",
+                axum::routing::post({
+                    let calls = calls.clone();
+                    move |Json(body): Json<serde_json::Value>| {
+                        let calls = calls.clone();
+                        async move {
+                            calls.lock().unwrap().push(body["runtime_id"].clone());
+                            StatusCode::NO_CONTENT
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let _server = spawn_aborting(async move { axum::serve(listener, app).await.unwrap() });
+        let mut config = build_app_config(
+            test_origin_private_key(),
+            test_origin_public_key(),
+            "stale-inspection",
+        );
+        config.runtime_providers.push(RuntimeProviderConfig {
+            id: HOSTED_TEST_PROVIDER.to_string(),
+            display_name: "Test provider".to_string(),
+            kind: "test".to_string(),
+            owner_org_id: None,
+            allowed_org_ids: vec![],
+            endpoint: Some(format!("http://{address}")),
+            auth_token: None,
+            metadata: None,
+        });
+        let state = build_test_state(pool.clone(), config);
+        pool.get()
+            .await?
+            .execute(
+                "insert into projects(id, project_type, status) values ($1, 'customer', 'active')",
+                &[&project],
+            )
+            .await?;
+
+        for case in [
+            "unchanged",
+            "new_lease",
+            "first_lease",
+            "later_beat",
+            "launching",
+            "pending",
+        ] {
+            let db = pool.get().await?;
+            let id = insert_runtime(
+                &db,
+                project,
+                HOSTED_TEST_PROVIDER,
+                "ready",
+                60,
+                Some(3600),
+                7200,
+            )
+            .await?;
+            if case != "first_lease" {
+                attach_lease(&db, project, id, "active", 7200).await?;
+            }
+            let select = format!(
+                "select * from ({}) c where id = $1",
+                super::AUTO_STOP_STALE_RUNTIMES_QUERY,
+            );
+            let rows = db.query(&select, &[&id]).await?;
+            assert_eq!(rows.len(), 1);
+            drop(db);
+            let change = async {
+                tokio::time::timeout(Duration::from_secs(3), entered.notified()).await?;
+                // This is the only pool slot. Inspection cannot hold it.
+                let db = tokio::time::timeout(Duration::from_secs(2), pool.get()).await??;
+                match case {
+                    "first_lease" | "new_lease" => {
+                        db.execute(
+                            "update runtime_leases set status = 'released', released_at = now()
+                             where runtime_id = $1",
+                            &[&id],
+                        )
+                        .await?;
+                        attach_lease(&db, project, id, "active", 0).await?;
+                    }
+                    "later_beat" => {
+                        // A newer heartbeat could itself already be stale.
+                        db.execute(
+                            "update runtimes set last_seen_at = now() - interval '2 minutes'
+                             where id = $1",
+                            &[&id],
+                        )
+                        .await?;
+                    }
+                    "pending" | "launching" => {
+                        let status = if case == "pending" {
+                            "cleanup_pending"
+                        } else {
+                            "launching"
+                        };
+                        db.execute(
+                            "update runtime_leases set status = $2 where runtime_id = $1",
+                            &[&id, &status],
+                        )
+                        .await?;
+                        assert!(db.query(&select, &[&id]).await?.is_empty());
+                    }
+                    _ => {}
+                }
+                resume.notify_one();
+                anyhow::Ok(())
+            };
+            tokio::try_join!(super::stop_stale_candidates(&state, rows), change)?;
+            let db = pool.get().await?;
+            let expected = if case == "unchanged" {
+                "stopped"
+            } else {
+                "ready"
+            };
+            assert_eq!(runtime_status(&db, id).await?, expected, "{case}");
+            let oom: i64 = db
+                .query_one(
+                    "select count(*) from runtime_events where runtime_id = $1
+                   and kind = 'stopped' and data->>'reason' = 'oom_killed'",
+                    &[&id],
+                )
+                .await?
+                .get(0);
+            assert_eq!(oom, i64::from(case == "unchanged"), "{case}");
+            let releases = std::mem::take(&mut *calls.lock().unwrap());
+            let expected_calls = if case == "unchanged" {
+                vec![json!(id)]
+            } else {
+                vec![]
+            };
+            assert_eq!(releases, expected_calls, "{case}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Registration and quarantine can both keep the lease the selector saw.
+/// An orphan can also acquire its first lease while we wait for its lock.
+#[tokio::test]
+async fn launch_timeout_only_stops_the_unseen_request_it_selected() -> anyhow::Result<()> {
+    use super::{RuntimeIdentityExpectation, StopObservation, StopOptions};
+
+    let pool = require_origin_test_pool("launch timeout selection").await?;
+    let project = Uuid::new_v4();
+    let fixture = SharedDbFixture {
+        projects: vec![project],
+        ..Default::default()
+    };
+    with_shared_db_fixture(fixture, async {
+        let state = build_test_state(
+            pool.clone(),
+            build_app_config(
+                test_origin_private_key(),
+                test_origin_public_key(),
+                "launch timeout selection",
+            ),
+        );
+        let db = pool.get().await?;
+        db.execute(
+            "insert into projects(id,project_type,status) values($1,'customer','active')",
+            &[&project],
+        )
+        .await?;
+
+        for case in ["registered", "releasing", "first_lease", "renewed"] {
+            let orphan = matches!(case, "first_lease" | "renewed");
+            let id = insert_runtime(
+                &db,
+                project,
+                MACHINE_TEST_PROVIDER,
+                "requested",
+                600,
+                None,
+                7200,
+            )
+            .await?;
+            if !orphan {
+                attach_lease(&db, project, id, "launching", 7200).await?;
+            }
+            let selected = db
+                .query_one(
+                    "select active_lease_id, updated_at from runtimes where id = $1",
+                    &[&id],
+                )
+                .await?;
+            let lease_id: Option<Uuid> = selected.get(0);
+            let observed = if orphan {
+                StopObservation::Orphan {
+                    updated_at: selected.get(1),
+                }
+            } else {
+                StopObservation::LaunchTimeout {
+                    cleanup: false,
+                    updated_at: selected.get(1),
+                }
+            };
+            match case {
+                "registered" => {
+                    db.execute(
+                        "update runtime_leases set status='active' where id=$1",
+                        &[&lease_id],
+                    )
+                    .await?;
+                    db.execute(
+                        "update runtimes set status='ready', last_seen_at=now() where id=$1",
+                        &[&id],
+                    )
+                    .await?;
+                }
+                "releasing" => {
+                    db.execute(
+                        "update runtime_leases set status='cleanup_pending' where id=$1",
+                        &[&lease_id],
+                    )
+                    .await?;
+                }
+                "first_lease" => attach_lease(&db, project, id, "launching", 0).await?,
+                "renewed" => {
+                    db.execute("update runtimes set updated_at=now() where id=$1", &[&id])
+                        .await?;
+                }
+                _ => unreachable!(),
+            }
+            let options = StopOptions {
+                source: if orphan {
+                    "launch_timeout_orphan"
+                } else {
+                    "launch_timeout"
+                },
+                reason: Some("launch_timeout".to_string()),
+                skip_if_active_jobs: true,
+                require_idle_timeout: false,
+                allow_cleanup_pending_release: false,
+                expected_identity: Some(RuntimeIdentityExpectation {
+                    project_id: Some(project),
+                    provider: Some(MACHINE_TEST_PROVIDER.to_string()),
+                    display_name: None,
+                    lease_id,
+                }),
+            };
+            let stop = super::stop_if_unchanged(&state, &id, options, observed)
+                .await
+                .map_err(|(status, _)| anyhow::anyhow!("{case}: {status}"))?;
+            assert_eq!(
+                stop.outcome.skip_reason.as_deref(),
+                Some("launch_changed"),
+                "{case}"
+            );
+            assert_ne!(runtime_status(&db, id).await?, "stopped");
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A job can move or be cancelled while the sweep is saving the workspace.
+/// A row locked by an in-flight cancellation also waits for a new sweep.
+#[tokio::test]
+async fn stalled_queue_needs_the_same_unclaimed_job_and_heartbeat() -> anyhow::Result<()> {
+    use super::{StopObservation, StopOptions};
+    let pool = require_origin_test_pool("stalled queue check").await?;
+    let project = Uuid::new_v4();
+    let fixture = SharedDbFixture {
+        projects: vec![project],
+        ..Default::default()
+    };
+    with_shared_db_fixture(fixture, async {
+        let state = build_test_state(
+            pool.clone(),
+            build_app_config(
+                test_origin_private_key(),
+                test_origin_public_key(),
+                "stalled queue check",
+            ),
+        );
+        let mut db = pool.get().await?;
+        db.execute(
+            "insert into projects(id,project_type,status) values($1,'customer','active')",
+            &[&project],
+        )
+        .await?;
+        for case in ["fresh", "cancelled", "moved", "locked", "placed"] {
+            let id = insert_runtime(
+                &db,
+                project,
+                HOSTED_TEST_PROVIDER,
+                "ready",
+                600,
+                Some(120),
+                3600,
+            )
+            .await?;
+            attach_lease(&db, project, id, "active", 3600).await?;
+            let job = insert_job(
+                &db,
+                project,
+                "queued",
+                "terminal_command",
+                None,
+                Some(id),
+                json!({}),
+                300,
+            )
+            .await?;
+            let row = db
+                .query_one(
+                    "select active_lease_id, last_seen_at from runtimes where id=$1",
+                    &[&id],
+                )
+                .await?;
+            let observed = StopObservation::StalledQueue {
+                selected: super::super::stop::StaleHeartbeat {
+                    project_id: project,
+                    provider: HOSTED_TEST_PROVIDER.to_string(),
+                    lease_id: row.get(0),
+                    last_seen_at: row.get(1),
+                    status: "ready".to_string(),
+                    idle_ttl_seconds: 600,
+                },
+                job_id: job,
+            };
+            let tx = db.transaction().await?;
+            let action = match case {
+                "fresh" => "update runtimes set last_seen_at=now() where id=$1",
+                "cancelled" => "update agent_jobs set status='canceled' where id=$1",
+                "moved" => "update agent_jobs set target_runtime_id=null where id=$1",
+                "locked" => "select id from agent_jobs where id=$1 for update",
+                "placed" => {
+                    "update agent_jobs set payload = jsonb_build_object(
+                    'required_runtime_id', target_runtime_id) where id=$1"
+                }
+                _ => unreachable!(),
+            };
+            tx.execute(action, &[if case == "fresh" { &id } else { &job }])
+                .await?;
+            // Scope discovery to this fixture. A locked ordinary job may still
+            // be selected, but a placed job cannot recover on another runtime.
+            if matches!(case, "locked" | "placed") {
+                let query = format!(
+                    "with runtimes as (select * from runtimes where id=$4) {}",
+                    super::STALLED_QUEUE_QUERY
+                );
+                let selected = tx
+                    .query_opt(
+                        &query,
+                        &[
+                            &super::STUCK_QUEUED_JOB_MAX_AGE_SECONDS,
+                            &super::STUCK_REGISTERED_LOOP_WINDOW_SECONDS,
+                            &super::STUCK_QUEUED_RECOVERY_BATCH_SIZE,
+                            &id,
+                        ],
+                    )
+                    .await?;
+                assert_eq!(selected.is_some(), case == "locked", "{case}");
+            }
+            let lock = if case == "locked" {
+                Some(tx)
+            } else {
+                tx.commit().await?;
+                None
+            };
+            let options = StopOptions {
+                source: "queued_stall_recovery",
+                reason: Some("queued_stall_recovery".to_string()),
+                skip_if_active_jobs: true,
+                require_idle_timeout: false,
+                allow_cleanup_pending_release: false,
+                expected_identity: None,
+            };
+            let stop = tokio::time::timeout(
+                Duration::from_secs(5),
+                super::stop_if_unchanged(&state, &id, options, observed),
+            )
+            .await?
+            .map_err(|(status, _)| anyhow::anyhow!("{case}: {status}"))?;
+            assert_eq!(
+                stop.outcome.skip_reason.as_deref(),
+                Some("queue_changed"),
+                "{case}"
+            );
+            drop(lock);
+            assert_eq!(runtime_status(&db, id).await?, "ready");
+        }
+        Ok(())
+    })
+    .await
+}

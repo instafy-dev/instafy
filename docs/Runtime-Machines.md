@@ -158,6 +158,13 @@ The in-memory tracker is deliberately NOT consulted (it is refreshed
 by sweep bookkeeping and dies on restart). If `project_user_activity` is not
 migrated yet the sweep skips entirely — fail safe, never stop blind.
 
+A periodic stop checks that it still has the selected project, provider and
+lease before releasing a hosted runtime. It checks recent activity again,
+including attached tenant projects on shared hosts. Requeuing expired work
+in one project cannot by itself stop a host serving another project. When
+a provider release is already pending, periodic cleanup and slot reclamation
+leave it to the original stop and the existing recovery sweep.
+
 Pause semantics: on every idle stop, not only the first one a tab sees, the
 frontend marks the project idle-paused (`runtime/idlePauseRegistry.ts`) and
 shows the paused notice. The pause gates auto-ensure. Otherwise the
@@ -303,6 +310,17 @@ Sweep stops publish `runtime.stopped` with a `reason`, once the stop is
 done. A person's Stop, Remove or takeover publishes it as soon as its
 quarantine commits (see "Starting a machine on intent" above).
 
+Before saving a workspace and again before stopping it for a missed heartbeat,
+the controller checks that the heartbeat, timeout, runtime state, project,
+provider and lease still match the sweep's observation. A change leaves the
+decision to a later sweep. A hosted lease must still be active. A release
+already in progress stays with its original caller or the cleanup sweep.
+
+For a leased machine the controller accepts an out-of-memory diagnosis only
+when the provider confirms the same lease in its reply. An older provider
+or one that cannot verify the lease leaves the cause unknown. A timeout then
+uses `heartbeat_timeout`.
+
 - `idle` — pause; explained toast; wakes when someone writes in the chat.
 - `credits_exhausted` — no auto-restart (held like an idle pause); toast
   links to credits. The ensure precheck (402 `insufficient_credits`) prevents
@@ -313,14 +331,15 @@ quarantine commits (see "Starting a machine on intent" above).
   toast offers **Boost** (sets the size preference) or your-own-machine,
   escalating when the project has ≥2 OOM stops in 7 days (`runtime_events`
   query).
-- `heartbeat_timeout` — genuine agent death; auto-recovery unchanged.
+- `heartbeat_timeout` — no heartbeat within the configured timeout and no
+  confirmed out-of-memory diagnosis.
 - `launch_timeout` — the launch never registered within 15 minutes (see "A
   launch that does not come up" below). The Studio handles it like
   `heartbeat_timeout`: a tab that had the space running starts it again. If
   the provider never brings the runtime up, such a tab therefore relaunches
   it about every 15 minutes while it stays open. The sweep's retry of a
-  person's stop whose provider release failed is not a launch timeout: it
-  publishes that stop's reason (see "Cleanup after a failed release (502)").
+  person's stop or a pause for idleness, credits or memory pressure preserves
+  the original stop reason (see "Cleanup after a failed release (502)").
 - `runtime_limit_reclaim` — the machine was idle and another space in the
   organization was waiting for the hosted runtime slot (see "Waiting on the
   runtime limit" below). The event carries `queuedJobCount`, the work left
@@ -414,6 +433,22 @@ its own, so neither the drain nor its recovery sweep picks them up; the owner
 can send one now or remove it. A message queued after the stop asks again and
 goes out as usual, which can start the machine.
 
+## Recovery of a stalled queue
+
+The sweep checks the 20 most recently updated runtimes outside the
+`stopped`, `offline` and `removed` states. It looks for a job targeted at
+the runtime that has been queued for over 90 seconds since creation with
+no lease attempts. A message requiring that exact machine cannot trigger
+recovery on its own. Only then does the sweep count recent registrations. Recovery
+requires at least eight registrations in 90 seconds or a hosted runtime
+in a serving state with a missing heartbeat or one over 60 seconds old.
+
+Before planning a workspace save and again before stopping, the controller
+rechecks the machine, lease and selected job under lock. A changed heartbeat,
+a live tenant, a deleted project or a job that moved, was cancelled or is
+locked by another writer causes it to defer. A later sweep can select the
+machine again. This check does not change how jobs are retried.
+
 ## A launch that does not come up
 
 Until a launched runtime registers, it stays `requested` with a `launching`
@@ -426,14 +461,17 @@ on the same launch. Three things end a launch that never comes up:
   was never seen, its lease is still launching, and that lease was requested
   at least 5 minutes ago (`STALLED_LAUNCH_REPLACE_AFTER_SECONDS`, measured by
   the database clock). The old allocation is released through the provider
-  (stop reason `launch_retry`) before a new lease launches. If a job was
-  leased meanwhile, or another retry already replaced the lease, the stop is
-  skipped and the current launch is reused. A younger launch, or a request
+  (stop reason `launch_retry`) before a new lease launches. If the machine
+  registered on that same lease, a job was leased or another retry replaced
+  the lease, the stop is skipped. A younger launch, or a request
   without the flag, is reused as before. Ensures the controller starts on its
   own (dispatch reconnect, limit-wait replays, requeue recovery, automations)
   never replace a launch.
 - The launch-timeout sweep. After 15 minutes
-  (`REQUESTED_RUNTIME_LAUNCH_TIMEOUT_SECONDS`) it stops the launch, files a
+  (`REQUESTED_RUNTIME_LAUNCH_TIMEOUT_SECONDS`) it checks again that the same
+  launch is still requested and unseen, before planning a workspace save
+  and again before stopping. A request without a lease must still have no
+  lease and the same last update. For a stalled lease it stops the launch, files a
   bug report, and publishes `runtime.stopped` with reason `launch_timeout` so
   open tabs refresh at once. Work of the space that waits for a hosted machine
   then [waits as after a failed start](#waiting-on-the-runtime-limit), for
@@ -767,16 +805,19 @@ retry the stop") and the quarantine stays in place:
   own release still runs. The wait is sized to the release, not to a launch,
   because the quarantined runtime still counts toward the organization's
   hosted limit, so another space waiting on that limit waits on the retry
-  too.
+  too. If another stop changes the runtime after selection, the sweep
+  defers to a fresh observation. Retrying an existing quarantine leaves its
+  original grace period unchanged.
 - When the quarantine it retries is a person's stop (`user_stop`,
   `user_remove`, `runtime_limit_takeover` or
-  `browser_session_runtime_limit_takeover` recorded on the lease's latest
-  `provider_release_cleanup_pending`), the sweep finishes that stop: it
-  quarantines and stops the runtime under the same reason, publishes
-  `runtime.stopped` with it and `queuedJobCount` as the stop did when it
-  committed, and files no launch-timeout bug report. Any other quarantine it
-  retries ends as a `launch_timeout`. It retries only the lease generation it
-  found, so a launch that replaced it meanwhile is left alone.
+  `browser_session_runtime_limit_takeover` recorded on the lease's first
+  `provider_release_cleanup_pending`), the sweep finishes that stop and
+  publishes `runtime.stopped` with its reason and `queuedJobCount`.
+  It also preserves `idle`, `credits_exhausted` and `oom_killed` pauses,
+  including the recent OOM count for a memory stop. None of these stops
+  creates a launch wait or a launch-timeout bug report. Other quarantines
+  it retries end as `launch_timeout`. The sweep checks the lease generation,
+  cleanup state and grace period again under lock.
 - Once the provider acknowledges a release, the stop finalizes: the lease is
   `released`, the runtime `stopped`, and a `provider_release_acknowledged`
   event is recorded.

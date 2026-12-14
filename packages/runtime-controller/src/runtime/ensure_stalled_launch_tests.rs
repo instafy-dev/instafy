@@ -718,3 +718,56 @@ async fn runtime_status_reports_when_the_active_launch_was_requested() -> anyhow
     })
     .await
 }
+
+#[tokio::test]
+async fn late_registration_keeps_the_same_lease_during_an_explicit_retry() -> anyhow::Result<()> {
+    let fixture = setup("late-retry", STALLED_LAUNCH_AGE_SECONDS, None).await?;
+    crate::tests::with_shared_db_fixture(fixture.shared_db_fixture(), async {
+        let mut connection = fixture.pool.get().await?;
+        // Simulate the original launch registering after the retry chose it.
+        let transaction = connection.transaction().await?;
+        transaction
+            .execute(
+                "update runtimes set status = 'ready', last_seen_at = now()
+                 where id = $1 and active_lease_id = $2",
+                &[&fixture.runtime_id, &fixture.lease_id],
+            )
+            .await?;
+        transaction
+            .execute(
+                "update runtime_leases set status = 'active', launched_at = now() where id = $1",
+                &[&fixture.lease_id],
+            )
+            .await?;
+        transaction.commit().await?;
+        drop(connection);
+
+        replace_stalled_launch_before_ensure(
+            &fixture.state,
+            &fixture.project_id,
+            fixture.runtime_id,
+            fixture.lease_id,
+        )
+        .await
+        .map_err(|(status, _)| anyhow::anyhow!("replacement returned {status}"))?;
+
+        let intact: bool = fixture
+            .pool
+            .get()
+            .await?
+            .query_one(
+                "select exists(
+                    select 1 from runtimes r join runtime_leases l on l.id = r.active_lease_id
+                     where r.id = $1 and r.status = 'ready' and l.id = $2
+                       and l.status = 'active' and l.released_at is null
+                 )",
+                &[&fixture.runtime_id, &fixture.lease_id],
+            )
+            .await?
+            .get(0);
+        assert!(intact);
+        assert!(fixture.provider_events().await.is_empty());
+        Ok(())
+    })
+    .await
+}

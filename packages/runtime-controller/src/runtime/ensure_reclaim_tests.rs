@@ -470,6 +470,16 @@ async fn reclaim_never_releases_a_replacement_lease() -> anyhow::Result<()> {
         assert_eq!(quarantined, 1);
         assert!(!reclaim_idle_hosted_runtime_blocker(&fixture.state, &blocker).await);
         assert!(fixture.provider_events.lock().await.is_empty());
+
+        // Even a claimant of this exact generation must let the first
+        // provider release finish and acknowledge its own stop.
+        let same_generation = ActiveHostedRuntimeBlocker {
+            active_lease_id: replacement,
+            ..blocker
+        };
+        assert!(!reclaim_idle_hosted_runtime_blocker(&fixture.state, &same_generation).await);
+        assert!(fixture.provider_events.lock().await.is_empty());
+        assert_eq!(fixture.blocker_status().await?, "requested");
         anyhow::Ok(())
     })
     .await
@@ -1071,6 +1081,53 @@ async fn demand_reclaim_leaves_shared_machines_and_their_tenants_running() -> an
             "select status from runtime_leases where id = $1", &[&child],
         ).await?;
         assert_eq!(row.get::<_, String>("status"), "active");
+        Ok(())
+    }).await
+}
+
+/// A tenant can have work on a runtime belonging to another project.
+/// Requeue only its expired work. The host and its other users stay live.
+#[tokio::test]
+async fn expired_work_does_not_stop_a_different_projects_runtime() -> anyhow::Result<()> {
+    let f = require_setup_at_hosted_runtime_limit("expired-foreign-job", 120, 3600).await?;
+    let cleanup = crate::tests::SharedDbFixture {
+        projects: vec![f.blocker_project_id, f.waiting_project_id],
+        organizations: vec![f.org_id],
+    };
+    crate::tests::with_shared_db_fixture(cleanup, async {
+        let db = f.pool.get().await?;
+        db.execute(
+            "with parent as (
+                 update runtime_leases set scope = 'shared' where runtime_id = $1 returning id
+             ) insert into runtime_leases(project_id, runtime_id, scope, status, parent_lease_id)
+               select $2, $1, 'tenant', 'active', id from parent",
+            &[&f.blocker_runtime_id, &f.waiting_project_id],
+        ).await?;
+        db.execute(
+            "insert into project_user_activity(project_id, last_active_at) values ($1,now())",
+            &[&f.waiting_project_id],
+        ).await?;
+        drop(db);
+        // The inverse also matters. An expired job of the owner does not
+        // prove the tenants are idle. The periodic sweep checks them all.
+        for project in [f.waiting_project_id, f.blocker_project_id] {
+            let job: Uuid = f.pool.get().await?.query_one(
+                "insert into agent_jobs(project_id,status,leased_by_runtime_id,leased_at,lease_expires_at)
+                 values ($1,'leased',$2,now()-interval '10 minutes',now()-interval '1 minute') returning id",
+                &[&project, &f.blocker_runtime_id],
+            ).await?.get(0);
+            let released = super::super::status::release_leases_for_project(
+                &f.state, &project, 60, "background_idle_sweep", super::super::status::IdleRelease::Sweep,
+            ).await?;
+            assert_eq!(released, 1);
+            let queued: bool = f.pool.get().await?.query_one(
+                "select status = 'queued' and leased_by_runtime_id is null from agent_jobs where id = $1",
+                &[&job],
+            ).await?.get(0);
+            assert!(queued);
+            assert!(f.provider_events.lock().await.is_empty(), "expired work stopped a shared host");
+            assert_eq!(f.blocker_status().await?, "ready");
+        }
         Ok(())
     }).await
 }
