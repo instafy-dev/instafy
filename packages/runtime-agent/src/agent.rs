@@ -29,6 +29,7 @@ use crate::controller::{
     SpaceDeleted,
 };
 use crate::job_cancel::JobCancelSignal;
+use crate::job_runtime_settings::ReasoningGrant;
 use crate::jobs::stopped_turn::StoppedTurnChanges;
 use crate::jobs::{JobExecution, JobFailureWithArtifacts, JobProcessor};
 use crate::origin::{OriginLaunchOverrides, OriginService};
@@ -432,6 +433,7 @@ impl SecretsRefreshTask {
         job_id: Uuid,
         interval_seconds: u64,
         secret_env_keys: Arc<Mutex<HashSet<String>>>,
+        support_lease: Option<JobCancelSignal>,
     ) -> Self {
         let stop_signal = ShutdownSignal::new();
         let stop_listener = stop_signal.clone();
@@ -462,6 +464,13 @@ impl SecretsRefreshTask {
                             _ = stop_listener.cancelled() => break,
                             result = client.fetch_job_secrets(&registration, job_id, false) => result,
                         };
+                        if let Some(lease) = &support_lease
+                            && !secrets.as_ref().is_ok_and(support_settings_match)
+                        {
+                            warn!(job_id = %job_id, "stopping Support job after subscription settings were lost");
+                            lease.cancel();
+                            break;
+                        }
                         match secrets {
                             Ok(secrets) => {
                                 apply_job_secrets(&secret_env_keys, &secrets);
@@ -1774,8 +1783,11 @@ impl RuntimeAgent {
 
         // A local-engine turn takes no project secrets (2.5): its `claude` gets an environment
         // of its own, from the launch snapshot (3.4).
-        let (runtime_settings, persistent_job) = if parallel_scoped || local_engine {
-            (AgentRuntimeSettings::default(), None)
+        let (runtime_settings, reasoning_grant) = if parallel_scoped || local_engine {
+            (
+                AgentRuntimeSettings::default(),
+                initial_reasoning_grant(&job, None),
+            )
         } else {
             let fetched = {
                 let _step = crate::turn_phases::span(job.id, crate::turn_phases::Phase::Secrets);
@@ -1785,14 +1797,13 @@ impl RuntimeAgent {
             if fetched.as_ref().is_err_and(is_lease_lost) {
                 lease_lost_signal.cancel();
             }
-            let persistent_job = fetched
-                .as_ref()
-                .is_ok_and(|secrets| persistent_authorized(&job, secrets))
-                .then_some(job.id);
-            (
-                install_fetched_job_secrets(&secret_env_keys, fetched, job.id),
-                persistent_job,
-            )
+            let grant = initial_reasoning_grant(&job, fetched.as_ref().ok());
+            let settings = if grant.is_ok() {
+                install_fetched_job_secrets(&secret_env_keys, fetched, job.id)
+            } else {
+                AgentRuntimeSettings::default()
+            };
+            (settings, grant)
         };
         // A job whose lease the first heartbeat or the secrets request found gone, or that the
         // heartbeat lost since, ends here: before its folder is refreshed, its thread restored or
@@ -1824,7 +1835,30 @@ impl RuntimeAgent {
             return Ok(());
         }
 
-        let secrets_refresh_seconds = resolve_secrets_refresh_interval_seconds();
+        let reasoning_grant = match reasoning_grant {
+            Ok(grant) => grant,
+            Err(error) => {
+                turn.end(TurnEnd::Finished);
+                if let Some(task) = periodic_heartbeat.take() {
+                    task.shutdown().await;
+                }
+                if let Err(error) = client
+                    .fail_job(registration, job.id, &error.to_string(), None)
+                    .await
+                {
+                    warn!(?error, job_id = %job.id, "failed to report Support subscription refusal");
+                }
+                return Ok(());
+            }
+        };
+        let support_subscription = matches!(
+            reasoning_grant,
+            Some(ReasoningGrant::SupportSubscription(_))
+        );
+        let secrets_refresh_seconds = match resolve_secrets_refresh_interval_seconds() {
+            0 if support_subscription => 15,
+            interval => interval,
+        };
         if secrets_refresh_seconds > 0 && !parallel_scoped && !local_engine {
             periodic_secrets_refresh = Some(SecretsRefreshTask::spawn(
                 client.clone(),
@@ -1832,6 +1866,7 @@ impl RuntimeAgent {
                 job.id,
                 secrets_refresh_seconds,
                 secret_env_keys.clone(),
+                support_subscription.then(|| lease_lost_signal.clone()),
             ));
         }
 
@@ -1847,6 +1882,7 @@ impl RuntimeAgent {
             Option<JobInputTask>,
             Option<ActiveTurnInputReceiver>,
         ) = if !local_engine
+            && !support_subscription
             // Nothing can deliver words into a running `claude -p` (2.8).
             && !executor
                 .processor()
@@ -1923,7 +1959,7 @@ impl RuntimeAgent {
                     } else {
                         crate::job_runtime_settings::scope(
                             runtime_settings,
-                            persistent_job,
+                            reasoning_grant,
                             Box::pin(executor.run_apply_with_progress(
                                 client.clone(),
                                 registration,
@@ -2545,6 +2581,48 @@ fn repoll_at_once(
 /// given.
 const SECRET_INVENTORY_ENV_KEY: &str = "INSTAFY_PROJECT_SECRET_INVENTORY";
 
+/// The controller sends only these four settings for a subscription-bound Support job.
+/// Losing the initial response must never select a runtime default or another connection.
+fn initial_reasoning_grant(
+    job: &LeaseJob,
+    secrets: Option<&JobSecrets>,
+) -> Result<Option<ReasoningGrant>> {
+    let marker = job.payload.get(crate::job_proxy_auth::SUPPORT_MARKER);
+    if marker.is_some()
+        || secrets.is_some_and(|s| s.env.contains_key(crate::job_model::SUPPORT_ONLY))
+    {
+        anyhow::ensure!(
+            marker.and_then(serde_json::Value::as_bool) == Some(true)
+                && crate::jobs::is_support_subscription_turn(job)
+                && secrets.is_some_and(support_settings_match),
+            "Support subscription settings unavailable or inconsistent."
+        );
+        return Ok(Some(ReasoningGrant::SupportSubscription(job.id)));
+    }
+    Ok(secrets
+        .is_some_and(|s| persistent_authorized(job, s))
+        .then_some(ReasoningGrant::Persistent(job.id)))
+}
+
+fn support_settings_match(secrets: &JobSecrets) -> bool {
+    let required = [
+        (crate::job_model::SUPPORT_ONLY, "1"),
+        (
+            crate::job_model::MODEL_ENV_KEY,
+            crate::job_model::ASTRA_MODEL,
+        ),
+        (crate::job_model::MODEL_PROVIDER_ENV_KEY, "openai"),
+        ("CODEX_AGENT_REASONING_EFFORT", "ultra"),
+    ];
+    !secrets.research_budget.has_access_token()
+        && secrets.inventory_complete
+        && secrets.inventory.is_empty()
+        && secrets.env.len() == required.len()
+        && required
+            .iter()
+            .all(|(key, value)| secrets.env.get(*key).map(String::as_str) == Some(*value))
+}
+
 /// A project secret can share a name with a controller setting in the legacy env map.
 /// Require a complete inventory and take the opt-in from this response only, never from
 /// the process environment or a credentials refresh.
@@ -2558,7 +2636,7 @@ fn persistent_authorized(job: &LeaseJob, secrets: &JobSecrets) -> bool {
         && secrets.inventory_complete
         && setting(crate::job_model::PERSISTENT_ALLOWED) == Some("1")
         && setting("CODEX_AGENT_REASONING_EFFORT") == Some("persistent")
-        && setting(crate::job_model::MODEL_ENV_KEY) == Some(crate::job_model::PERSISTENT_MODEL)
+        && setting(crate::job_model::MODEL_ENV_KEY) == Some(crate::job_model::ASTRA_MODEL)
         && !secrets.inventory.iter().any(|secret| {
             [
                 crate::job_model::PERSISTENT_ALLOWED,
@@ -2575,8 +2653,10 @@ pub(crate) fn resolved_job_environment(secrets: &JobSecrets) -> HashMap<String, 
     // Neither the grant nor this special effort belongs to a worker or tool environment.
     resolved_env.retain(|name, value| {
         !name.eq_ignore_ascii_case(crate::job_model::PERSISTENT_ALLOWED)
+            && !name.eq_ignore_ascii_case(crate::job_model::SUPPORT_ONLY)
             && !(name.eq_ignore_ascii_case("CODEX_AGENT_REASONING_EFFORT")
-                && value.trim().eq_ignore_ascii_case("persistent"))
+                && (value.trim().eq_ignore_ascii_case("persistent")
+                    || secrets.env.contains_key(crate::job_model::SUPPORT_ONLY)))
     });
     crate::research_budget::ResearchBudgetAccess::scrub(&mut resolved_env);
     apply_canonical_secret_aliases(&mut resolved_env, &secrets.inventory);

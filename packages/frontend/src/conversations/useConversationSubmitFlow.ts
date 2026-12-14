@@ -991,7 +991,7 @@ export function useConversationSubmitFlow({
           options?.expectedLaneIdle ?? false,
         );
         if (!dispatched.ok && submittedMetadata.agentReview) {
-          const message = dispatched.errorMessage || "Review unavailable. Check your connection and try again.";
+          const message = dispatched.errorMessage || "Couldn’t send this request. Check your connection and try again.";
           removeUnsentMessage(displayConversationId, clientMessageId);
           // A manual retry has no composer of its own to show the refusal in.
           if (submittedMetadata.retryOfMessageId) showStatus(message, "info", 6000);

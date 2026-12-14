@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Button } from "../../../src/components/Button";
 import { Text } from "../../../src/components/Text";
@@ -241,16 +241,17 @@ const feedbackHandoff = {
   id: SCRIBE.jobId, handle: "sage", paths: [], revision: null, partial: false,
   reply: feedback, quoted: feedback, shortened: false, savedLater: false, feedbackTo: "alpha",
 };
-const agentHandles = ["alpha", "engineering-reviewer", "sage"];
-const routes = new Map(agentHandles.map(handle => [handle, {
-  handle, primary: "Codex", provider: "Codex", engine: false, backup: false, resetsAt: null,
-  accountLabel: "European Engineering Product and Infrastructure Review Group",
-}]));
+const initialHandles = ["alpha", "engineering-reviewer", "sage"];
 
 // The chat pane clips at the mobile header. Keep the actual review controls
 // and editor, with an inert refusal and no submission to a controller.
 function ReviewComposer({ followUp }: { followUp: boolean }) {
   const [review, setReview] = useState<AgentReview>();
+  const [agentHandles, setAgentHandles] = useState(params.has("solo") ? ["alpha"] : initialHandles);
+  const routes = useMemo(() => new Map(agentHandles.map(handle => [handle, {
+    handle, primary: "Codex", provider: "Codex", engine: false, backup: false, resetsAt: null,
+    accountLabel: "European Engineering Product and Infrastructure Review Group",
+  }])), [agentHandles]);
   const menu = useComposerAgentOptions("fixture", routes, review);
   const controller = useChatRunStop({ conversationId: null, targets: [], canStop: false, viewerUserId: null });
   return <main className="relative mt-[57px] h-[calc(100dvh-57px)] overflow-hidden">
@@ -258,6 +259,7 @@ function ReviewComposer({ followUp }: { followUp: boolean }) {
       chatInputOverrides={{ agentHandles, agentMentionMenu: menu.trigger }}
       replyContext={(draft, onDraft) => (
         <AgentRoutePreview menu={menu} draft={draft} handoff={followUp ? feedbackHandoff : handoff} routes={routes}
+          onAddAgent={() => setAgentHandles(handles => [...handles, `reader${handles.length}`])}
           onDraft={(text, _next, settings) => {
             if (settings) setReview(settings);
             onDraft(text);
@@ -265,7 +267,7 @@ function ReviewComposer({ followUp }: { followUp: boolean }) {
           selection={resolvePromptAgentSelection({ prompt: draft, assistantEnabled: true, extraAgentHandles: [], configuredAgentHandles: agentHandles })}
           reviewDraft={review} onReviewChange={setReview} canEdit busy={false} disabled={false} onManage={() => {}}
           reviewRefusal={review?.requireDifferentAi
-            ? "Couldn’t confirm a different provider. Select the @tag to change reviewer or turn off the check."
+            ? "Couldn’t confirm a different provider. Select the @tag to choose another agent or turn off the check."
             : undefined}
         />
       )}

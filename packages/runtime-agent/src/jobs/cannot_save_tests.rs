@@ -308,6 +308,72 @@ async fn hand_back_whose_lease_is_refused() {
 }
 
 #[tokio::test]
+async fn support_subscription_controller_token_is_event_only_and_run_bound() {
+    let controller = RefusingController::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = (*test_job_processor(tmp.path()).config).clone();
+    config.controller_jwks_url = controller.url.join("/.well-known/jwks.json").unwrap();
+    let processor = JobProcessor::new(Arc::new(config));
+    let registration = super::tests::test_registration_with_proxy();
+    let mut job = test_lease_job(Some("feature"), json!({"support_subscription_only":true}));
+    assert!(!should_run_agent_routing_preflight_for_execution(
+        &job,
+        "Claim the report"
+    ));
+    let project = job.project_id.unwrap();
+    let runtime = registration.runtime_id;
+    let run = Uuid::new_v4();
+    job.run_id = Some(run);
+    let verify = async |job: &LeaseJob| {
+        processor
+            .verified_controller_claims(&registration, job)
+            .await
+    };
+    assert!(verify(&job).await.is_err());
+    for extra in ["prompt.execute", "git.token.mint.job", "fs.write"] {
+        job.controller_token =
+            Some(controller.job_token(project, runtime, run, &["support.event", extra]));
+        assert!(verify(&job).await.is_err());
+    }
+    job.controller_token = Some(controller.job_token(project, runtime, run, &["prompt.execute"]));
+    assert!(verify(&job).await.is_err());
+    job.controller_token = Some(controller.job_token(project, runtime, run, &["support.event"]));
+    assert!(verify(&job).await.unwrap().is_some());
+    assert!(
+        processor
+            .verified_workspace_token(&registration, &job)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    job.controller_token = Some(controller.job_token(
+        project,
+        runtime,
+        run,
+        &["support.event", WORKSPACE_TOKEN_SEPARATED_SCOPE],
+    ));
+    assert!(verify(&job).await.is_err());
+    job.workspace_token = Some(controller.workspace_token(project, runtime, run));
+    assert!(verify(&job).await.unwrap().is_some());
+    assert!(
+        processor
+            .verified_workspace_token(&registration, &job)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    job.run_id = Some(Uuid::new_v4());
+    assert!(verify(&job).await.is_err());
+    job.run_id = Some(run);
+    job.payload = json!({});
+    assert!(should_run_agent_routing_preflight_for_execution(
+        &job,
+        "Claim the report"
+    ));
+    assert!(verify(&job).await.is_err());
+}
+
+#[tokio::test]
 async fn read_only_terminal_skips_only_a_verified_nonwriting_fallback() {
     let controller = RefusingController::start().await;
     let tmp = tempfile::tempdir().unwrap();

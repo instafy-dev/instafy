@@ -3,7 +3,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value as JsonValue};
+use serde_json::json;
 use tracing::instrument;
 use uuid::Uuid;
 
@@ -22,8 +22,6 @@ struct GitHookRefUpdate {
     #[serde(alias = "ref")]
     ref_name: String,
     #[serde(default)]
-    old_rev: Option<String>,
-    #[serde(default)]
     new_rev: Option<String>,
     #[serde(default)]
     deleted: bool,
@@ -40,8 +38,6 @@ struct GitHookEventBody {
     default_branch: Option<String>,
     #[serde(default)]
     updates: Vec<GitHookRefUpdate>,
-    #[serde(default)]
-    received_at_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -106,6 +102,10 @@ async fn post_git_hook_event(
     };
 
     let rev = commit_rev(update).expect("matched update guarantees rev");
+    // A Git service push updates the hosted workspace. Use its stable
+    // identity so the stream applies the same checks as a commit receipt.
+    // Only the default revision is needed to refresh an authorized reader.
+    let origin_id = crate::origins::hosted_origin_id_for_project(&project_id);
     publish_controller_event(
         &state.events,
         "workspace.commit",
@@ -115,15 +115,9 @@ async fn post_git_hook_event(
         None,
         json!({
             "source": "git-service-hook",
-            "eventKind": body.kind.trim(),
-            "repo": body.repo.trim(),
             "projectId": project_id.to_string(),
-            "defaultBranch": default_branch,
-            "ref": update.ref_name.trim(),
-            "oldRev": normalize_rev(update.old_rev.as_deref()),
+            "originId": origin_id.to_string(),
             "rev": rev,
-            "receivedAtMs": body.received_at_ms,
-            "updates": updates_to_json(&body.updates),
         }),
     );
 
@@ -199,20 +193,6 @@ fn normalize_rev(value: Option<&str>) -> Option<&str> {
 fn is_zero_oid(value: &str) -> bool {
     let trimmed = value.trim();
     !trimmed.is_empty() && trimmed.chars().all(|ch| ch == '0')
-}
-
-fn updates_to_json(updates: &[GitHookRefUpdate]) -> Vec<JsonValue> {
-    updates
-        .iter()
-        .map(|update| {
-            json!({
-                "ref": update.ref_name.trim(),
-                "oldRev": normalize_rev(update.old_rev.as_deref()),
-                "newRev": normalize_rev(update.new_rev.as_deref()),
-                "deleted": update.deleted,
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]

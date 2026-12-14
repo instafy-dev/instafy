@@ -197,7 +197,7 @@ pub(crate) fn apply_runtime_codex_policy(
             .context("failed to load the bundled Codex model catalog")?,
     };
     let persistent = !bounded
-        && config.model.as_deref() == Some(crate::job_model::PERSISTENT_MODEL)
+        && config.model.as_deref() == Some(crate::job_model::ASTRA_MODEL)
         && config.model_reasoning_effort == Some(ReasoningEffort::Persistent);
     apply_model_catalog_policy(&mut catalog, bounded, persistent);
     config.model_catalog = Some(catalog);
@@ -254,6 +254,39 @@ pub(crate) fn apply_runtime_codex_policy(
     }
 
     apply_feature_policy(&mut config.features, bounded, native_search)
+}
+
+/// Ultra is a Codex preset. Astra translates it into xhigh for Responses
+/// and keeps native helpers on the same job. Refuse catalog drift before sampling.
+pub(crate) fn enforce_support_subscription(config: &mut Config) -> Result<()> {
+    let astra = crate::job_model::ASTRA_MODEL;
+    let model = config
+        .model_catalog
+        .as_ref()
+        .and_then(|catalog| catalog.models.iter().find(|model| model.slug == astra))
+        .context("Support subscription requires the Astra model catalog")?;
+    if config.model.as_deref() != Some(astra)
+        || config.model_provider_id != "openai"
+        || config.model_provider.wire_api != codex_model_provider_info::WireApi::Responses
+        || config.model_reasoning_effort != Some(ReasoningEffort::Ultra)
+        || !model
+            .multi_agent_version
+            .is_some_and(|version| version.uses_v2_runtime())
+        || !model
+            .supported_reasoning_levels
+            .iter()
+            .any(|level| level.effort == ReasoningEffort::Ultra)
+        || model.resolve_reasoning_effort(ReasoningEffort::Ultra) != ReasoningEffort::XHigh
+    {
+        bail!("Support subscription requires Astra Ultra over Responses");
+    }
+    // Let native helpers inherit the effective parent model and effort. A
+    // role or global child default must never select a separate provider.
+    config.agent_default_subagent_model = None;
+    config.agent_default_subagent_reasoning_effort = None;
+    config.agent_roles.clear();
+    config.multi_agent_v2.expose_spawn_agent_model_overrides = false;
+    Ok(())
 }
 
 /// The mark on the commands of a run that has the AI's own web search, as
@@ -323,7 +356,7 @@ fn apply_model_catalog_policy(catalog: &mut ModelsResponse, bounded: bool, persi
         }
         model.default_service_tier = None;
         // Offer Persistent only for an authorized main turn, never to a worker picker.
-        if !persistent || model.slug != crate::job_model::PERSISTENT_MODEL {
+        if !persistent || model.slug != crate::job_model::ASTRA_MODEL {
             model
                 .supported_reasoning_levels
                 .retain(|level| level.effort != ReasoningEffort::Persistent);
@@ -1347,8 +1380,55 @@ expose_spawn_agent_service_tier = true
     }
 
     #[tokio::test]
+    async fn support_subscription_astra_ultra_resolves_to_xhigh_on_the_wire() {
+        let slug = "gpt-6.3-astra";
+        let (_home, mut config) = load_config(slug, None, "").await;
+        config.model_reasoning_effort = Some(ReasoningEffort::Ultra);
+        config.multi_agent_v2.expose_spawn_agent_model_overrides = true;
+        config.agent_default_subagent_model = Some("other".to_string());
+        config.agent_default_subagent_reasoning_effort = Some(ReasoningEffort::Low);
+        apply_runtime_codex_policy(&mut config, false, false).unwrap();
+        enforce_support_subscription(&mut config).unwrap();
+        assert!(config.agent_default_subagent_model.is_none());
+        assert!(config.agent_default_subagent_reasoning_effort.is_none());
+        let model = construct_model_info_offline(slug, &config);
+        assert_eq!(model.slug, slug);
+        assert!(
+            model
+                .multi_agent_version
+                .is_some_and(|version| version.uses_v2_runtime())
+        );
+        assert!(
+            model
+                .supported_reasoning_levels
+                .iter()
+                .any(|entry| entry.effort == ReasoningEffort::Ultra)
+        );
+        assert_eq!(
+            model.resolve_reasoning_effort(ReasoningEffort::Ultra),
+            ReasoningEffort::XHigh
+        );
+        assert!(!config.multi_agent_v2.expose_spawn_agent_model_overrides);
+        assert!(!config.multi_agent_v2.expose_spawn_agent_service_tier);
+        assert!(config.service_tier.is_none());
+        config.model = Some("gpt-6.1-sol".into());
+        assert!(enforce_support_subscription(&mut config).is_err());
+        config.model = Some(slug.to_owned());
+        config
+            .model_catalog
+            .as_mut()
+            .unwrap()
+            .models
+            .iter_mut()
+            .find(|model| model.slug == slug)
+            .unwrap()
+            .multi_agent_reasoning_effort = Some(ReasoningEffort::High);
+        assert!(enforce_support_subscription(&mut config).is_err());
+    }
+
+    #[tokio::test]
     async fn persistent_uses_the_astra_wire_effort_without_inheriting_it_into_helpers() {
-        let slug = crate::job_model::PERSISTENT_MODEL;
+        let slug = crate::job_model::ASTRA_MODEL;
         let (_home, mut config) = load_config(slug, None, "").await;
         config.model_reasoning_effort = Some(ReasoningEffort::Persistent);
         config.agents_enabled = true;

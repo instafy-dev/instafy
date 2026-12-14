@@ -436,7 +436,7 @@ export function useChatSubmitFlow({
     const personalBrowserActive = browserAllowed && (transport ? transport === "personal" : personalBrowserShown);
     const sharedBrowserActive = browserAllowed && (transport ? transport === "shared" : sharedBrowserShown);
     if ((override?.metadata?.agentReview && !review) || (review && !review.targetAgentId)) {
-      showStatus("Choose the recipient again to keep your review settings.", "info", 4500);
+      showStatus("Choose the agent again to keep your message options.", "info", 4500);
       return false;
     }
     if (review && (personalBrowserActive || sharedBrowserActive)) {
@@ -483,7 +483,7 @@ export function useChatSubmitFlow({
 
     const named = agentSelection.explicitMentionedHandles;
     if (review && !supportsReview) {
-      showStatus("Review settings are unavailable. Reload your agents or clear the review settings.", "info", 4500);
+      showStatus("These message options are unavailable. Reload your agents or clear the options.", "info", 4500);
       return false;
     }
     if (review && (requestedIntent !== "send" || sendingAttachment ||
@@ -494,7 +494,7 @@ export function useChatSubmitFlow({
     if (review && (named?.length !== 1 || agentSelection.targetHandles.length !== 1 ||
         messageToSend.match(/^@([a-z0-9_-]+)(?:\s|$)/i)?.[1]?.toLowerCase() !== named[0] ||
         agentSelection.targetHandles[0] !== named[0])) {
-      showStatus("Start with one agent’s @handle or clear the review settings.", "info", 4500);
+      showStatus("Start with one agent’s @handle or clear the message options.", "info", 4500);
       focusInput();
       return false;
     }

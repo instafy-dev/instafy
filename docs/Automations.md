@@ -112,6 +112,35 @@ automation. Browser roles have no direct access to these tables.
   The command does not return report content, answer or resolve the case,
   or grant operator access.
 
+### Require the worker's own ChatGPT subscription
+
+A Support worker can use a specific ChatGPT connection for every event.
+Setting a default connection alone does not enforce this restriction. An
+automation without the restriction follows the owner's usual AI selection.
+
+1. Deploy the matching controller, runtime agent and proxy. Wait for older
+   schedulers and workers to retire. Keep the destination paused throughout
+   setup and check that it has no outstanding jobs.
+2. Sign in as the dedicated owner. In **Your AI → Connections**, connect
+   the intended ChatGPT subscription and make it the default. Check that the
+   subscription has access to GPT-6.3 Astra. Keep sign-in material out of
+   the workspace, prompts, job environment and runtime.
+3. A trusted database administrator sets `supportSubscription` in the
+   destination's `automations.metadata` to the canonical UUID of that
+   owner's connection. Preserve other metadata. Verify the stored value
+   together with the private route before enabling intake. The ordinary
+   automation API cannot set, replace or clear this field.
+4. Verify with a marked report and synthetic reproduction steps. Check that
+   the job used the selected subscription and that no managed AI usage was
+   recorded. Pause the automation again before changing its connection.
+
+The worker requests `gpt-6.3-astra` with Codex's **Ultra** preset. The
+Astra catalog resolves this preset to `xhigh` for inference. If the required
+connection is missing, revoked or no longer the default, dispatch waits.
+If the connection or model becomes unavailable during a job, the job
+cannot switch to Instafy AI, an API key or another subscription. A hosted
+machine can still incur runtime charges independently of model usage.
+
 ### Sharing reproduction steps
 
 The report form checks `GET /support/automation-availability` for the

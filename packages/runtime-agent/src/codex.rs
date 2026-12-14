@@ -1355,9 +1355,68 @@ impl CodexRunOptions {
     }
 
     /// Whether this run's Codex config leaves out what the workspace wrote
-    /// (`load_hardened_codex_config`): an isolated worker's and a granted turn's do.
+    /// (`load_hardened_codex_config`) for isolated workers, device grants and Support subscriptions.
     fn hardened_config(&self) -> bool {
-        self.isolated_tool_worker || self.granted.is_some()
+        self.isolated_tool_worker
+            || self.granted.is_some()
+            || self.support_subscription_job().is_some()
+    }
+
+    fn support_subscription_job(&self) -> Option<uuid::Uuid> {
+        self.proxy_auth
+            .as_ref()
+            .and_then(|auth| auth.support_subscription_job())
+    }
+
+    /// Subscription-bound calls, including retries, never fall back to a
+    /// local preference or a model installed for a different job.
+    fn model_and_provider(&self) -> (Option<String>, Option<String>) {
+        if self.support_subscription_job().is_some() {
+            return (
+                Some(crate::job_model::ASTRA_MODEL.into()),
+                Some("openai".into()),
+            );
+        }
+        (
+            crate::job_model::installed_job_model_override("codex turn"),
+            crate::job_model::installed_job_model_provider(),
+        )
+    }
+
+    fn selected_effort(&self, model: Option<&str>, bounded: bool) -> ReasoningEffort {
+        if self.support_subscription_job().is_some() {
+            return ReasoningEffort::Ultra;
+        }
+        // Only an authorized main turn can use Persistent. A model change
+        // at refresh must not carry it over.
+        if self.reasoning_effort == Some(ReasoningEffort::Persistent)
+            && !bounded
+            && model == Some(crate::job_model::ASTRA_MODEL)
+        {
+            return ReasoningEffort::Persistent;
+        }
+        resolve_runtime_reasoning_effort(
+            optional_env("CODEX_RUNTIME_REASONING_EFFORT").as_deref(),
+            self.reasoning_effort.clone(),
+            agent_reasoning_effort_override(),
+        )
+    }
+
+    /// Validate both authorities before a callback-free run moves to a fresh task.
+    fn validate_support_subscription(&self) -> Result<()> {
+        let authorized = crate::job_runtime_settings::support_subscription_job();
+        anyhow::ensure!(
+            self.support_subscription_job() == authorized
+                && (authorized.is_none()
+                    || (authorized == self.job_id
+                        && !self.isolated_tool_worker
+                        && self.granted.is_none()
+                        && !self.shared_browser
+                        && !self.personal_browser
+                        && !self.expect_browser_session)),
+            "Support subscription grant does not match the authorized turn"
+        );
+        Ok(())
     }
 
     /// Whether the run is never replayed from the start, because its job runs at most once (a
@@ -1750,6 +1809,7 @@ impl CodexClient {
             .transpose()?;
         let mut options = options;
         options.proxy_auth = options.proxy_auth.or_else(crate::job_proxy_auth::current);
+        options.validate_support_subscription()?;
         // A caller-supplied effort (including an isolated worker request) carries no
         // authority on its own. Check the lease before moving work to a fresh task.
         if options.reasoning_effort == Some(ReasoningEffort::Persistent)
@@ -2033,6 +2093,7 @@ impl CodexClient {
             crate::browser_host::shared_browser_capability_is_present(),
         )?;
         let local_browser_config = if options.personal_browser
+            || options.support_subscription_job().is_some()
             || options.shared_browser
             || granted_mode
             || options.disable_local_browser
@@ -2184,9 +2245,9 @@ impl CodexClient {
             optional_env("CODEX_BASE_INSTRUCTIONS"),
         );
 
+        let (model, model_provider) = options.model_and_provider();
         let overrides = ConfigOverrides {
-            // Job secrets installed CODEX_MODEL; the launch value is only a logged fallback.
-            model: crate::job_model::installed_job_model_override("codex turn"),
+            model,
             review_model: None,
             cwd: Some(self.config.workspace_dir.clone()),
             approval_policy: Some(AskForApproval::Never),
@@ -2196,7 +2257,7 @@ impl CodexClient {
                 resolve_sandbox_mode()
             }),
             personality: default_personality,
-            model_provider: crate::job_model::installed_job_model_provider(),
+            model_provider,
             codex_linux_sandbox_exe: optional_env_path("CODEX_LINUX_SANDBOX_EXE"),
             // Runtime-scoped execution turns should not inherit external base instructions.
             base_instructions,
@@ -2415,20 +2476,7 @@ impl CodexClient {
                 "enabled Apps feature because MCP servers are configured"
             );
         }
-        // Select the effort before applying catalog policy. Only the authorized main turn
-        // can use the Persistent preset. A model change at refresh must not carry it over.
-        let effort = if options.reasoning_effort == Some(ReasoningEffort::Persistent)
-            && !bounded
-            && config.model.as_deref() == Some(crate::job_model::PERSISTENT_MODEL)
-        {
-            ReasoningEffort::Persistent
-        } else {
-            resolve_runtime_reasoning_effort(
-                optional_env("CODEX_RUNTIME_REASONING_EFFORT").as_deref(),
-                options.reasoning_effort.clone(),
-                agent_reasoning_effort_override(),
-            )
-        };
+        let effort = options.selected_effort(config.model.as_deref(), bounded);
         tracing::info!(
             from = ?config.model_reasoning_effort,
             to = ?effort,
@@ -2447,6 +2495,9 @@ impl CodexClient {
                     .as_ref()
                     .is_some_and(|auth| auth.allows_native_web_search()),
         )?;
+        if options.support_subscription_job().is_some() {
+            crate::codex_policy::enforce_support_subscription(&mut config)?;
+        }
         crate::codex_policy::apply_native_subagent_limit(
             &mut config,
             runtime_settings.map(|settings| settings.max_native_subagents),
@@ -11379,6 +11430,110 @@ mod tests {
             Some(value) => unsafe { std::env::set_var("CODEX_HOME", value) },
             None => unsafe { std::env::remove_var("CODEX_HOME") },
         }
+    }
+
+    #[tokio::test]
+    async fn support_subscription_requires_matching_settings_grant_and_turn() {
+        use crate::job_proxy_auth::{JobProxyAuth, inert_grant_with_audience};
+        use crate::job_runtime_settings::{self, ReasoningGrant};
+        let (client, registration) =
+            crate::controller::proxy_test_client("http://127.0.0.1:9".parse().unwrap());
+        let id = uuid::Uuid::new_v4();
+        let mut job: crate::controller::LeaseJob = serde_json::from_value(serde_json::json!({
+            "id": id, "project_id":uuid::Uuid::new_v4(), "run_id":uuid::Uuid::new_v4(),
+            "intent":"feature", "lease_attempts":1, "credential_id":uuid::Uuid::new_v4(),
+            "payload":{"support_subscription_only":true}
+        }))
+        .unwrap();
+        job.proxy = Some(inert_grant_with_audience(
+            &job,
+            registration.runtime_id,
+            false,
+            "proxy-support-subscription",
+        ));
+        let (grant, _guard) =
+            JobProxyAuth::new(std::sync::Arc::new(client), &registration, &job, None).unwrap();
+        let mut options = CodexRunOptions {
+            proxy_auth: Some(grant),
+            job_id: Some(id),
+            reasoning_effort: Some(ReasoningEffort::Low),
+            ..Default::default()
+        };
+        assert!(options.validate_support_subscription().is_err());
+        job_runtime_settings::scope(
+            Default::default(),
+            Some(ReasoningGrant::SupportSubscription(id)),
+            Box::pin(async {
+                assert!(options.validate_support_subscription().is_ok());
+                assert!(options.hardened_config());
+                let (model, model_provider) = options.model_and_provider();
+                let home = tempfile::tempdir().unwrap();
+                fs::write(
+                    home.path().join("config.toml"),
+                    "model = \"other\"\nmodel_provider = \"custom\"\n",
+                )
+                .unwrap();
+                let mut config = load_hardened_codex_config(
+                    home.path(),
+                    Vec::new(),
+                    ConfigOverrides {
+                        cwd: Some(home.path().to_path_buf()),
+                        model,
+                        model_provider,
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+                config.model_reasoning_effort =
+                    Some(options.selected_effort(config.model.as_deref(), false));
+                crate::codex_policy::apply_runtime_codex_policy(&mut config, false, false).unwrap();
+                crate::codex_policy::enforce_support_subscription(&mut config).unwrap();
+                config.model_provider.base_url = Some("http://127.0.0.1:9/v1".into());
+                crate::job_proxy_auth::bind_provider(&mut config.model_provider).unwrap();
+                let manager =
+                    AuthManager::shared_from_config_with_auth_modes(&config, false, Vec::new())
+                        .await
+                        .unwrap();
+                options
+                    .proxy_auth
+                    .as_ref()
+                    .unwrap()
+                    .install(&manager)
+                    .await
+                    .unwrap();
+                let startup = build_startup_models(
+                    &config,
+                    manager,
+                    "test-installation".into(),
+                    Arc::new(ModelCatalogSettings::disk(home.path().to_path_buf())),
+                );
+                let model = startup
+                    .models_manager()
+                    .get_model_info(
+                        config.model.as_deref().unwrap(),
+                        &config.to_models_manager_config(),
+                    )
+                    .await;
+                assert_eq!(model.slug, crate::job_model::ASTRA_MODEL);
+                assert_eq!(
+                    model.resolve_reasoning_effort(ReasoningEffort::Ultra),
+                    ReasoningEffort::XHigh
+                );
+                options.job_id = Some(uuid::Uuid::new_v4());
+                assert!(options.validate_support_subscription().is_err());
+                options.job_id = Some(id);
+                options.isolated_tool_worker = true;
+                assert!(options.validate_support_subscription().is_err());
+                options.isolated_tool_worker = false;
+                options.proxy_auth = None;
+                assert!(options.validate_support_subscription().is_err());
+            }),
+        )
+        .await;
+        assert!(options.validate_support_subscription().is_ok());
+        assert!(parse_agent_reasoning_effort("ultra").is_none());
     }
 
     #[test]

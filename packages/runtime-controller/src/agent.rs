@@ -1327,6 +1327,13 @@ pub(crate) async fn agent_lease(
                 let calls_models = crate::dispatch::dispatch_requires_ai_access(
                     job.intent.as_deref().unwrap_or_default(),
                 );
+                let support_subscription_only = crate::automations::subscription::check_job(
+                    &transaction,
+                    job.id,
+                    job.credential_id,
+                    &job.payload,
+                )
+                .await?;
                 // Every job token names this lease attempt. A platform job's
                 // record keeps its hash, so metering accepts only the token
                 // minted here for this attempt.
@@ -1343,16 +1350,18 @@ pub(crate) async fn agent_lease(
                             job_id: job.id,
                             lease_attempt: job.lease_attempts,
                             persistent: job.persistent,
-                            native_web_search: crate::credentials::job_allows_native_web_search(
-                                &transaction,
-                                &state.config,
-                                crate::credentials::NativeSearchJob {
-                                    credential_id: job.credential_id.as_ref(),
-                                    run_id: job.run_id.as_ref(),
-                                    intent: job.intent.as_deref(),
-                                },
-                            )
-                            .await?,
+                            support_subscription_only,
+                            native_web_search: !support_subscription_only
+                                && crate::credentials::job_allows_native_web_search(
+                                    &transaction,
+                                    &state.config,
+                                    crate::credentials::NativeSearchJob {
+                                        credential_id: job.credential_id.as_ref(),
+                                        run_id: job.run_id.as_ref(),
+                                        intent: job.intent.as_deref(),
+                                    },
+                                )
+                                .await?,
                             calls_models,
                         }),
                         agent_handle.as_deref(),
@@ -2356,11 +2365,19 @@ fn mint_job_controller_token(
     // Start from the read-only-aware base scopes: `prompt.execute` plus a
     // conditional `fs.write` that the import-hardening pass withholds from jobs
     // that declare read-only execution.
-    let mut scopes = job_controller_token_scopes(job);
-    // Every active job may mint a read-only Git credential. The controller
-    // revalidates writeIntent, write scope, and plan-group ownership before it
-    // will add git.write to a child token.
-    scopes.push(crate::origins::JOB_GIT_TOKEN_MINT_SCOPE.to_string());
+    let mut scopes = if job
+        .payload
+        .get(crate::automations::subscription::JOB_MARKER)
+        .is_some()
+    {
+        // A private intake job can claim and read its own event. It cannot
+        // start another turn, change automations or mint a Git token.
+        vec![crate::automations::subscription::SCOPE.to_string()]
+    } else {
+        let mut scopes = job_controller_token_scopes(job);
+        scopes.push(crate::origins::JOB_GIT_TOKEN_MINT_SCOPE.to_string());
+        scopes
+    };
     if workspace_token_separated {
         scopes.push(crate::origins::JOB_TOKEN_SEPARATED_SCOPE.to_string());
     }

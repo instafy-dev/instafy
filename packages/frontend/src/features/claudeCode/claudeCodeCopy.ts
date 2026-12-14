@@ -37,14 +37,18 @@ export const CLAUDE_CODE_COPY = {
     /** In Instafy Desktop, on a computer where Claude Code isn't set up yet. */
     setUpHere:
       "Claude Code isn't set up on this computer yet. Set it up in Connections, under Claude Code on this computer.",
-    noLogins: "No Claude Code login yet. Set one up in Instafy Desktop. Until then, a backup can take this agent’s turns.",
+    noLogins: "No Claude Code login yet. Set one up in Instafy Desktop on your Mac.",
+    startSpace: "To use this login, start this space in Instafy Desktop on your Mac.",
+    checkLogin: "Claude Code isn’t ready. Check this login in Instafy Desktop on your Mac.",
     yourComputer: "your computer",
     signInOn: (computer: string) => `Sign in to Claude Code on ${computer} to use this login.`,
     showSetup: "Show setup steps",
     setupSteps:
-      "On your computer, sign in to Claude Code. In Instafy Desktop, open Your AI → Connections, choose Use Claude Code on this computer and start this space there.",
+      "Sign in to Claude Code on your Mac. In Instafy Desktop, open Your AI → Connections, choose Use Claude Code on this computer and start this space there.",
+    existingLoginSteps:
+      "In Instafy Desktop, open Your AI → Connections → Claude Code on this computer → Manage. Check this login and choose Set up on this computer if needed.",
     signInSteps:
-      "On that computer, open Instafy Desktop → Your AI → Connections → Claude Code → Manage. Follow the sign-in instructions for this login.",
+      "On that Mac, open Instafy Desktop → Your AI → Connections → Claude Code on this computer → Manage. Follow the sign-in instructions for this login.",
     /** A save the controller refused because the switch doesn't cover the person (11.3). */
     notAllowed: "Claude Code turns aren't on for your account.",
     /** A save naming a login that is no longer the person's, such as one just deleted (11.19). */

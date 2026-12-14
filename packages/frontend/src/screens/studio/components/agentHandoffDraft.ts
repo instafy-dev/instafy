@@ -87,7 +87,7 @@ export function readTurnSave(changes: ChatMessage[]) {
   const revision = saved?.source === "git" && paths.length && typeof saved.head === "string" &&
     /^[a-f\d]{7,64}$/i.test(saved.head) && !/^0+$/.test(saved.head) ? saved.head : null;
   // Older saves can name a version without a usable base. Only offer a
-  // command for two complete Git IDs from this same confirmed save.
+  // comparison for two complete Git IDs from this same confirmed save.
   const baseRevision = revision && !partial && typeof saved?.base === "string" &&
     isChatSaveRevision(saved.base, revision) && !/^0+$/.test(saved.base) ? saved.base : null;
   return { paths, revision, ...(baseRevision ? { baseRevision } : {}), partial, savedLater: !!retry };
@@ -173,10 +173,10 @@ export function reviewRequest(handle: string, handoff: AgentHandoff) {
   const { baseRevision, revision } = handoff;
   if (baseRevision && revision) {
     const length = baseRevision.slice(0, 12).toLowerCase() === revision.slice(0, 12).toLowerCase() ? revision.length : 12;
-    return `@${handle} Review this change. \`instafy git diff ${baseRevision.slice(0, length)} ${revision.slice(0, length)}\``;
+    return `@${handle} What would you improve? (Versions ${baseRevision.slice(0, length)} → ${revision.slice(0, length)})`;
   }
   const files = handoff.paths.length > 12 ? `all ${handoff.paths.length} changed files`
     : handoff.paths.map((path) => "`" + path + "`").join(", ");
-  const target = revision ? ` at ${revision.slice(0, 12)}` : "";
-  return `@${handle} Review ${files}${target}.`;
+  const target = revision ? ` (version ${revision.slice(0, 12)})` : "";
+  return `@${handle} What would you improve in ${files}${target}?`;
 }
