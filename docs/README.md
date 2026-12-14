@@ -18,6 +18,7 @@ These docs reflect the current product scope: a chat-first filesystem workspace 
 - Sharing, invitations, roles, and device handoff: `docs/Sharing-Permissions.md`
 - Multi-human + Octo participation: `docs/Group-Conversation-Participation.md`
 - Chat-first onboarding + benchmarking: `docs/Onboarding-Benchmarking.md`
+- [Compare solo and multi-agent coding](Agent-Team-Eval.md)
 - /learn and benchmark system: `docs/Learn-Benchmarking.md`
 - Explicit shared project preferences: [Project preferences](Project-Preferences.md)
 - Multi-agent evaluation: `docs/Multi-Agent-Evaluation.md`

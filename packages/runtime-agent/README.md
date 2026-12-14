@@ -286,6 +286,25 @@ Existing created/changed/deleted descriptors and legacy inline-write descriptors
 behavior. References do not change the controller's workspace permissions or the separate
 `metadata.writeScope` policy; routing expectations are not permission grants.
 
+## Native helper benchmark
+
+On Linux or macOS with dependencies cached, run from this package.
+
+```sh
+INSTAFY_BENCH_ROUNDS=5 cargo test --offline --locked --test proxy_integration -- \
+  --ignored --exact native_subagents::benchmark::compare_solo_and_native_helper --nocapture
+```
+
+Each sample runs one job in a fresh process with a disposable home, a scripted loopback
+provider and real shell tools. The same two tasks run in separate turns (`serial`), as
+two calls in one turn (`batch`), concurrently in one shell (`shell`), or split between
+the parent and one native child (`helper`). Each task adds 0 or 400 ms of simulated work.
+
+After one warm-up per combination, each JSON line reports job duration (`wall_ms`),
+approximate task overlap from file timestamps (`file_overlap_ms`) and provider call counts.
+Compare medians by mode and `work_ms`. Timing excludes fixture setup and teardown. No account
+is used, so results measure local orchestration without model latency or routing decisions.
+
 ## Realistic browser-skill simulation (local Codex auth)
 
 Use this when iterating browser skills before release. It runs a live runtime-agent apply job through the local proxy, loading credentials from `~/.codex/auth.json`.
