@@ -56,11 +56,15 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../../../workspace/WorkspaceAvailabilityProvider", () => ({ useWorkspaceAvailability: () => mocks.availability }));
 
 vi.mock("../../../../ar/ARWorkspace", () => ({
-  default: ({ source, saveCopy, onTransform, onUseSavedCopy, onEditorState }: ARWorkspaceProps) => (
+  default: ({ source, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange }: ARWorkspaceProps) => (
     <div data-testid="model-viewer">
       {source?.format ?? "import"} {saveCopy ? "writable" : "read-only"}
       {onTransform && <button data-testid="transform" onClick={() => onTransform({ scalePercent: 120, yaw: 30, blobOid: BLOB_A })} />}
       {onUseSavedCopy && <button data-testid="use-copy" onClick={() => onUseSavedCopy("saved.glb")} />}
+      {onViewProtectionChange && <>
+        <button data-testid="adjust" onClick={() => onViewProtectionChange(true)} />
+        <button data-testid="reset" onClick={() => onViewProtectionChange(false)} />
+      </>}
       {onEditorState && <>
         <button data-testid="model-dirty" onClick={() => onEditorState({ blobOid: BLOB_A, dirty: true, busy: false })} />
         <button data-testid="model-clean" onClick={() => onEditorState({ blobOid: BLOB_A, dirty: false, busy: false })} />
@@ -105,7 +109,8 @@ vi.mock("../../../../sdk/instafy", () => ({
         list: mocks.list, listAt: mocks.listAt, read: mocks.read, readAt: mocks.readAt, write: mocks.write,
         delete: vi.fn(), getRawUrl: mocks.getRawUrl,
       },
-      git: { fetchStatus: mocks.fetchStatus, syncToRemote: mocks.syncToRemote },
+      git: { fetchStatus: mocks.fetchStatus, syncToRemote: mocks.syncToRemote,
+        fetchHistory: async () => ({ supported: true, entries: [], hasMore: false }) },
       save: { changes: mocks.saveChanges },
       versioning: { noteSignal: mocks.noteSignal },
     },
@@ -282,6 +287,131 @@ describe("FilesPanel one Save", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
+  it.each([
+    ["deleted", []],
+    ["renamed", [{ path: "readme.md", name: "readme.md", kind: "file" }]],
+    ["a directory", [{ path: "README.md", name: "README.md", kind: "directory" }]],
+  ] as const)("reports only the original conversation path when it is %s", async (_, entries) => {
+    const missing = vi.fn();
+    const details = vi.fn();
+    const files = [buffer({ modified: "saved" }), buffer({ id: "readme.md", path: "readme.md" })];
+    mocks.listAt.mockResolvedValue({ ok: true, entries, originId: "origin-1" });
+    await act(async () => root.render(
+      <TestCodeProvider initial={{ files, activeFileId: "readme.md" }}>
+        <FilesPanel previewOwnerId="chat" embeddedOpenRequest={{ path: "README.md", projectId: "space-a" }}
+          onMissingFile={missing} onArtifactDetails={details} />
+      </TestCodeProvider>,
+    ));
+    await settle();
+    expect(missing).toHaveBeenCalledExactlyOnceWith("README.md");
+    expect(details.mock.calls.every(([value]) => value === null)).toBe(true);
+    expect(query("monaco-mock")).toBeNull();
+    expect(mocks.readAt).not.toHaveBeenCalled();
+    expect(mocks.getRawUrl).not.toHaveBeenCalled();
+    expect(testCodeHandle.current!.workspace.activeFileId).toBe("readme.md");
+    expect(testCodeHandle.current!.workspace.files).toEqual(files);
+  });
+
+  it("keeps a local draft started while the missing path was being checked", async () => {
+    const missing = vi.fn();
+    const details = vi.fn();
+    const listing = deferred<unknown>();
+    mocks.listAt.mockReturnValue(listing.promise);
+    await act(async () => root.render(
+      <TestCodeProvider initial={{ files: [buffer({ modified: "saved" })], activeFileId: "README.md" }}>
+        <FilesPanel previewOwnerId="chat" embeddedOpenRequest={{ path: "README.md", projectId: "space-a" }}
+          onMissingFile={missing} onArtifactDetails={details} />
+      </TestCodeProvider>,
+    ));
+    await edit("still editing");
+    await act(async () => listing.resolve({ ok: true, entries: [], originId: "origin-1" }));
+    await settle();
+    expect(missing).not.toHaveBeenCalled();
+    expect(mocks.readAt).not.toHaveBeenCalled();
+    expect(file().modified).toBe("still editing");
+    expect(details).toHaveBeenLastCalledWith(expect.objectContaining({ path: "README.md", dirty: true }));
+  });
+
+  it("keeps the conversation on a failed listing and rechecks the exact model path on Retry", async () => {
+    const missing = vi.fn();
+    mocks.listAt.mockResolvedValue(null);
+    await act(async () => root.render(
+      <TestCodeProvider initial={{ files: [], activeFileId: null }}>
+        <FilesPanel previewOwnerId="chat" embeddedOpenRequest={{ path: "model.glb", projectId: "space-a" }}
+          onMissingFile={missing} />
+      </TestCodeProvider>,
+    ));
+    await settle();
+    expect(missing).not.toHaveBeenCalled();
+    expect(mocks.getRawUrl).not.toHaveBeenCalled();
+    mocks.listAt.mockResolvedValue({ ok: true, originId: "origin-1",
+      entries: [{ path: "MODEL.glb", name: "MODEL.glb", kind: "file" }] });
+    const retry = Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Retry");
+    await act(async () => retry!.click());
+    await settle();
+    expect(missing).toHaveBeenCalledExactlyOnceWith("model.glb");
+    expect(mocks.getRawUrl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["legacy", true, "origin-1", true], ["stateless", true, "origin-1", true],
+    ["stateless", true, "another-origin", false], ["stateless", false, "origin-1", false],
+  ] as const)("checks the read belongs to the selected file (%s, missing %s, %s)", async (mode, notFound, originId, close) => {
+    const missing = vi.fn();
+    mocks.versioning.mode = mode;
+    mocks.list.mockResolvedValue([{ path: "README.md", name: "README.md", kind: "file" }]);
+    mocks.readAt.mockResolvedValue({ ok: false, error: { status: notFound ? 404 : 503 }, notFound, originId });
+    await act(async () => root.render(
+      <TestCodeProvider initial={{ files: [buffer({ modified: "saved" })], activeFileId: "README.md" }}>
+        <FilesPanel previewOwnerId="chat" embeddedOpenRequest={{ path: "README.md", projectId: "space-a" }}
+          onMissingFile={missing} />
+      </TestCodeProvider>,
+    ));
+    await settle();
+    expect(missing.mock.calls).toEqual(close ? [["README.md"]] : []);
+    expect(query("monaco-mock")).toBeNull();
+  });
+
+  it("protects only this chat's draft or open comparison during a device handoff", async () => {
+    const report = vi.fn();
+    const request = { path: "README.md", projectId: "space-a", markdownView: "edit" as const };
+    const files = [buffer({ modified: "saved" }), buffer({ id: "other.md", path: "other.md", modified: "other draft" })];
+    mocks.readAt.mockResolvedValue({
+      ok: true, file: { path: "README.md", isText: true, contentText: "saved", rev: REV_1,
+        blobOid: BLOB_A, originId: "origin-1" },
+    });
+    await act(async () => root.render(
+      <TestCodeProvider initial={{ files, activeFileId: "other.md" }}>
+        <FilesPanel previewOwnerId="chat" embeddedOpenRequest={request} onViewProtectionChange={report} />
+      </TestCodeProvider>,
+    ));
+    await settle();
+    expect(report.mock.calls).toEqual([[false]]);
+    await act(async () => query("file-version-history")!.click());
+    expect(report).toHaveBeenLastCalledWith(true);
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Close dialog"]')!.click());
+    expect(report).toHaveBeenLastCalledWith(false);
+    await edit("private draft");
+    expect(report).toHaveBeenLastCalledWith(true);
+    await edit("saved");
+    expect(report).toHaveBeenLastCalledWith(false);
+    await edit("another draft");
+    await act(async () => root.render(null));
+    expect(report.mock.calls).toEqual([[false], [true], [false], [true], [false], [true], [false]]);
+  });
+
+  it("protects a never-saved empty buffer even before its viewer finishes opening", async () => {
+    const report = vi.fn();
+    const file = buffer({ generated: "", modified: "", isNew: true, baseRev: null, blobOid: null });
+    await act(async () => root.render(
+      <TestCodeProvider initial={{ files: [file], activeFileId: null }}>
+        <FilesPanel previewOwnerId="chat" embeddedOpenRequest={{ path: file.path, projectId: "space-a" }}
+          onViewProtectionChange={report} />
+      </TestCodeProvider>,
+    ));
+    expect(report.mock.calls).toEqual([[true]]);
+  });
+
   it("reports selected saved lines and drops the range on edits or leaving the viewer", async () => {
     const report = vi.fn();
     const request = { path: "README.md", projectId: "space-a", markdownView: "edit" as const };
@@ -315,6 +445,7 @@ describe("FilesPanel one Save", () => {
 
   it("shares only model transforms and opens the saved copy in the same conversation on request", async () => {
     const report = vi.fn();
+    const protect = vi.fn();
     const open = vi.fn();
     const request = { path: "table.glb", projectId: "space-a" };
     mocks.getRawUrl.mockResolvedValue("https://origin.test/raw/table.glb?private");
@@ -325,11 +456,17 @@ describe("FilesPanel one Save", () => {
     await act(async () => root.render(
       <TestCodeProvider initial={{ files: [], activeFileId: null }}>
         <ConversationFileContext.Provider value={open}>
-          <FilesPanel previewOwnerId={null} embeddedOpenRequest={request} onArtifactDetails={report} />
+          <FilesPanel previewOwnerId={null} embeddedOpenRequest={request} onArtifactDetails={report}
+            onViewProtectionChange={protect} />
         </ConversationFileContext.Provider>
       </TestCodeProvider>,
     ));
     await settle();
+    expect(protect.mock.calls).toEqual([[false]]);
+    await act(async () => query("adjust")!.click());
+    expect(protect).toHaveBeenLastCalledWith(true);
+    await act(async () => query("reset")!.click());
+    expect(protect).toHaveBeenLastCalledWith(false);
     await act(async () => query("transform")!.click());
     expect(report).toHaveBeenLastCalledWith({ path: request.path, blobOid: BLOB_A, scalePercent: 120, yaw: 30 });
     expect(JSON.stringify(report.mock.calls)).not.toContain("private");
@@ -338,6 +475,7 @@ describe("FilesPanel one Save", () => {
     expect(open).toHaveBeenCalledExactlyOnceWith({ path: "saved.glb", projectId: "space-a", returnTarget: "assistant" }, "chat");
     await act(async () => root.render(null));
     expect(report).toHaveBeenLastCalledWith(null);
+    expect(protect).toHaveBeenLastCalledWith(false);
   });
 
   it("opens a GLB on the space origin and keeps read-only spaces read-only", async () => {
@@ -356,6 +494,34 @@ describe("FilesPanel one Save", () => {
     }));
     expect(query("model-viewer")?.textContent).toBe("glb read-only");
     expect(mocks.saveChanges).not.toHaveBeenCalled();
+  });
+
+  it("checks a restored nested model's own directory on a workspace commit", async () => {
+    const request = { path: "models/chair.glb", projectId: "space-a" };
+    mocks.getRawUrl.mockResolvedValue("https://origin.test/raw/models/chair.glb");
+    mocks.listAt.mockImplementation(async ({ path, rev }: { path?: string; rev?: string }) => ({
+      ok: true, rev: rev ?? REV_1, originId: "origin-1", originMode: "hosted",
+      entries: path === "models"
+        ? [{ path: request.path, name: "chair.glb", kind: "file", blobOid: rev === REV_2 ? "b".repeat(40) : BLOB_A }]
+        : [{ path: "models", name: "models", kind: "directory" }],
+    }));
+    await act(async () => root.render(
+      <TestCodeProvider initial={{ files: [], activeFileId: null }}>
+        <FilesPanel previewOwnerId="chat" showExplorer={false} embeddedOpenRequest={request} />
+      </TestCodeProvider>,
+    ));
+    await settle();
+    expect(query("model-viewer")).not.toBeNull();
+    mocks.getRawUrl.mockClear();
+    mocks.listAt.mockClear();
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("instafy:workspace-commit", {
+        detail: { projectId: "space-a", data: { rev: REV_2 } },
+      }));
+    });
+    await settle();
+    expect(mocks.listAt).toHaveBeenCalledWith(expect.objectContaining({ path: "models", rev: REV_2 }));
+    expect(mocks.getRawUrl).toHaveBeenCalledOnce();
   });
 
   it("keeps local model adjustments and skips unrelated commits, then refreshes a clean changed model", async () => {

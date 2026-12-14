@@ -16,6 +16,7 @@ export interface ARWorkspaceProps {
   source?: { format: ModelFormat; url: string };
   /** Local save guard. Never publish notes or editor state to the chat. */
   onEditorState?: (state: ModelEditorState | null) => void;
+  onViewProtectionChange?: (protectedView: boolean) => void;
   /** The conversation may reference the viewed transform, never notes or model bytes. */
   onTransform?: (transform: { scalePercent: number; yaw: number; blobOid?: string } | null) => void;
   onUseSavedCopy?: (path: string) => void;
@@ -94,7 +95,7 @@ function download(file: ModelFile) {
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-export default function ARWorkspace({ source, saveCopy, onTransform, onUseSavedCopy, onEditorState }: ARWorkspaceProps) {
+export default function ARWorkspace({ source, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange }: ARWorkspaceProps) {
   const [status, setStatus] = useState(NO_AR);
   const [asset, setAsset] = useState<Asset>();
   const [distance, setDistance] = useState<number>();
@@ -140,6 +141,13 @@ export default function ARWorkspace({ source, saveCopy, onTransform, onUseSavedC
   }, [asset, trackSource]);
   const { percent, yaw } = edit;
   const dirty = percent !== initialEdit.percent || yaw !== initialEdit.yaw || edit.note !== initialEdit.note;
+  // Notes and adjustments live here, even before a hash is available or if
+  // this device has no WebCrypto. Loading the initial source is safe to leave.
+  const protectedView = !!asset && (dirty || busy);
+  useLayoutEffect(() => () => onViewProtectionChange?.(false), [onViewProtectionChange]);
+  useLayoutEffect(() => {
+    onViewProtectionChange?.(protectedView);
+  }, [onViewProtectionChange, protectedView]);
   useLayoutEffect(() => {
     onEditorState?.(asset && hash?.asset === asset && hash.oid ? { blobOid: hash.oid, dirty, busy } : null);
     return () => onEditorState?.(null);

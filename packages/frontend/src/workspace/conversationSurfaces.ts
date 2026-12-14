@@ -3,7 +3,7 @@ import { modelFormat } from "../ar/modelFile";
 import type { ConversationState } from "../conversations/conversationState";
 import { isRecord } from "../utils/isRecord";
 import { isArtifactPath, isMapConfigPath } from "./artifactPath";
-import { conversationLayoutKey, loadConversationLayout, saveConversationLayout } from "./workspaceTabPersistence";
+import { conversationLayoutKey, forgetConversationLayouts, loadConversationLayout, saveConversationLayout } from "./workspaceTabPersistence";
 
 export type ConversationFileView = {
   id: string;
@@ -150,8 +150,11 @@ function saveLayout(scope: string, state: ConversationSurfaces, projectId?: stri
 type ChatHistory = {
   userId: string;
   projectId: string;
-  conversations: readonly Pick<ConversationState, "localId" | "controllerId" | "lifecycleStatus" | "remoteSummaryPending">[];
+  historyResolved?: boolean;
+  conversations: readonly (Pick<ConversationState, "localId" | "controllerId" | "lifecycleStatus" | "remoteSummaryPending">
+    & Partial<Pick<ConversationState, "createdAt">>)[];
 };
+type Binding = { key: string; createdAt?: number; revoked?: boolean };
 
 /** The layout follows the controller conversation even when a later login
  * assigns a new local chat id. Draft-only chats stay in the current window. */
@@ -159,28 +162,75 @@ export function useConversationSurfacesOwner(history?: ChatHistory | null) {
   const states = useRef(new Map<string, ConversationSurfaces>());
   const pendingViews = useRef(new Set<string>());
   const [revision, setRevision] = useState(0);
-  const { userId, projectId, conversations } = history ?? {};
+  const { userId, projectId, conversations, historyResolved = true } = history ?? {};
+  const committed = useRef<{ bindings: Map<string, Binding>; historyResolved: boolean } | null>(null);
   // A waiting prompt can foreground Chat before its tab is opened. Resolve
   // those offscreen updates too, using only the current space's known chats.
-  const bindings = useMemo(() => {
-    const saved = new Map<string, string>();
+  const { bindings, removed } = useMemo(() => {
+    const saved = new Map<string, Binding>();
+    const removed = new Set<string>();
     if (userId && projectId && conversations) {
       for (const chat of conversations) {
-        if (chat.lifecycleStatus === "deleted" || chat.remoteSummaryPending || !chat.controllerId) continue;
+        if (chat.remoteSummaryPending) continue;
         const local = conversationSurfaceScope(userId, projectId, chat.localId);
+        if (!local) continue;
+        const previous = committed.current?.bindings.get(local);
         const remote = conversationSurfaceScope(userId, projectId, chat.controllerId);
-        if (local && remote) saved.set(local, "controller:" + remote);
+        const key = remote && "controller:" + remote;
+        const closed = chat.lifecycleStatus === "deleted" || chat.lifecycleStatus === "hidden";
+        if (!key || closed) {
+          // History explicitly detaches a chat on denial. A placeholder
+          // with the same local id, or a gap in the list, proves nothing.
+          if (!historyResolved) continue;
+          if (key) removed.add(key);
+          else if (previous) {
+            const sameChat = chat.createdAt !== undefined && previous.createdAt !== undefined
+              ? chat.createdAt === previous.createdAt : closed;
+            if (sameChat) removed.add(previous.key);
+          }
+          continue;
+        }
+        saved.set(local, previous?.key === key && previous.createdAt === chat.createdAt
+          ? previous : { key, createdAt: chat.createdAt });
       }
     }
-    return saved;
-  }, [userId, projectId, conversations]);
+    return { bindings: saved, removed };
+  }, [userId, projectId, conversations, historyResolved]);
+  const purged = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    committed.current = { bindings, historyResolved };
+    const lost = new Set([...removed].filter(key => !purged.current.has(key)));
+    for (const key of lost) states.current.delete(key);
+    forgetConversationLayouts(lost);
+    purged.current = removed;
+    return () => { committed.current = null; };
+  }, [bindings, historyResolved, removed]);
+
+  const savedScope = useCallback((scope: string | null) => {
+    const binding = scope && historyResolved ? bindings.get(scope) : null;
+    return binding && !binding.revoked ? binding.key : null;
+  }, [bindings, historyResolved]);
+  const forgetSaved = useCallback((scope: string, expectedKey: string) => {
+    const binding = bindings.get(scope);
+    const live = committed.current;
+    if (!binding || !live?.historyResolved || live.bindings.get(scope) !== binding || savedScope(scope) !== expectedKey) return;
+    // Keep this binding closed against late updates until the chat is rebound.
+    for (const entry of live.bindings.values()) {
+      if (entry.key === expectedKey) entry.revoked = true;
+    }
+    states.current.delete(expectedKey);
+    forgetConversationLayouts(new Set([expectedKey]));
+    setRevision(value => value + 1);
+  }, [bindings, savedScope]);
   // Keep draft keys distinct from legacy session entries indexed by local
   // id alone, which may have belonged to a different saved conversation.
   const localKey = useCallback((scope: string) => projectId ? "draft:" + scope : scope, [projectId]);
 
   const read = useCallback((scope: string | null) => {
     if (!scope) return DEFAULT_CONVERSATION_SURFACES;
-    const saved = bindings.get(scope);
+    const binding = bindings.get(scope);
+    if (binding?.revoked) return DEFAULT_CONVERSATION_SURFACES;
+    const saved = binding?.key;
     const key = saved ?? localKey(scope);
     let state = states.current.get(key);
     if (!state) {
@@ -199,8 +249,9 @@ export function useConversationSurfacesOwner(history?: ChatHistory | null) {
   useLayoutEffect(() => {
     if (!projectId) return;
     for (const scope of pendingViews.current) {
-      const saved = bindings.get(scope);
-      if (!saved) continue;
+      const binding = bindings.get(scope);
+      if (!binding || binding.revoked) continue;
+      const saved = binding.key;
       const key = localKey(scope);
       const pending = states.current.get(key);
       if (pending && read(scope) === pending) saveLayout(saved, pending, projectId);
@@ -212,10 +263,12 @@ export function useConversationSurfacesOwner(history?: ChatHistory | null) {
 
   const update = useCallback((scope: string | null, change: (state: ConversationSurfaces) => ConversationSurfaces, options?: { transient?: boolean }) => {
     if (!scope) return;
+    const binding = bindings.get(scope);
+    if (binding?.revoked || committed.current?.bindings.get(scope) !== binding) return;
     const current = read(scope);
     const next = change(current);
     if (next === current) return;
-    const saved = bindings.get(scope);
+    const saved = binding?.key;
     const key = saved ?? localKey(scope);
     states.current.set(key, next);
     if (!options?.transient) {
@@ -224,7 +277,7 @@ export function useConversationSurfacesOwner(history?: ChatHistory | null) {
     }
     setRevision(value => value + 1);
   }, [bindings, localKey, projectId, read]);
-  return useMemo(() => ({ read, update, revision }), [read, update, revision]);
+  return useMemo(() => ({ read, update, revision, savedScope, forgetSaved }), [read, update, revision, savedScope, forgetSaved]);
 }
 
 function rememberView(state: ConversationSurfaces, id: string) {
@@ -289,6 +342,7 @@ export function closeConversationFile(state: ConversationSurfaces, id: string, h
     ...state, files,
     activeId: state.activeId === id ? nextId : state.activeId,
     resourceId: state.resourceId === id ? nextId : state.resourceId,
+    artifactPicked: state.artifactId === id ? false : state.artifactPicked,
     artifactId: state.artifactId === id ? undefined : state.artifactId,
     artifactVersion: state.artifactVersion?.id === id ? undefined : state.artifactVersion,
   };
@@ -317,6 +371,7 @@ export function closeConversationPreview(state: ConversationSurfaces, id: string
     ...state, previews,
     activeId: state.activeId === id ? nextId : state.activeId,
     resourceId: state.resourceId === id ? nextId : state.resourceId,
+    artifactPicked: state.artifactId === id ? false : state.artifactPicked,
     artifactId: state.artifactId === id ? undefined : state.artifactId,
     artifactVersion: state.artifactVersion?.id === id ? undefined : state.artifactVersion,
   };
@@ -333,8 +388,9 @@ export function closeConversationBrowser(state: ConversationSurfaces): Conversat
   const resourceId = state.resourceId === "browser"
     ? state.files[0]?.id ?? state.previews[0]?.id ?? "browser" : state.resourceId;
   const artifactId = state.artifactId === "browser" ? undefined : state.artifactId;
+  const artifactPicked = state.artifactId === "browser" ? false : state.artifactPicked;
   return activeId === state.activeId && resourceId === state.resourceId && artifactId === state.artifactId
-    ? state : { ...state, activeId, resourceId, artifactId };
+    ? state : { ...state, activeId, resourceId, artifactId, artifactPicked };
 }
 
 /**

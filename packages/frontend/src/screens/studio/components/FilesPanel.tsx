@@ -75,6 +75,7 @@ import { FileDetailsFooter } from "./FileDetailsFooter";
 import { FileHistory, type UseFileVersion } from "./FileHistory";
 import { MapHistory } from "./MapHistory";
 import { isMapConfigPath } from "./mapVersionPaths";
+import { FileHistoryOpenContext } from "./fileHistoryOpen";
 import { FilesExplorerTree } from "./FilesExplorerTree";
 import {
   type DirectoryEntries,
@@ -114,6 +115,10 @@ export interface FileArtifactDetails {
 type SelectionEditor = Pick<Parameters<OnMount>[0], "getSelection" | "onDidChangeCursorSelection" | "onDidDispose">;
 
 interface FilesPanelProps {
+  /** Local guard against replacing a viewer during cross-device resume. */
+  onViewProtectionChange?: (protectedView: boolean) => void;
+  /** The selected conversation file is gone or has become a directory. */
+  onMissingFile?: (path: string) => void;
   onArtifactDetails?: (details: FileArtifactDetails | null) => void;
   onUseVersion?: UseFileVersion;
   /** A conversation owns selection; suppress global file-tab navigation. */
@@ -469,6 +474,8 @@ function isInstafyManagedPath(path: string): boolean {
 }
 
 export function FilesPanel({
+  onViewProtectionChange,
+  onMissingFile,
   embeddedOpenRequest,
   onArtifactDetails,
   onUseVersion,
@@ -670,8 +677,9 @@ export function FilesPanel({
     if (!workspace.activeFileId) {
       return null;
     }
+    if (embeddedOpenRequest !== undefined && workspace.activeFileId !== embeddedOpenRequest?.path) return null;
     return workspace.files.find((file) => file.id === workspace.activeFileId) ?? null;
-  }, [workspace.activeFileId, workspace.files]);
+  }, [embeddedOpenRequest, workspace.activeFileId, workspace.files]);
 
   const {
     markdownView,
@@ -1142,6 +1150,7 @@ export function FilesPanel({
     openFileFromEvent,
   } = useFilesPanelViewerState({
     workspaceOwnerKey,
+    embedded: embeddedOpenRequest !== undefined,
     acceptExternalOpenEvents: embeddedOpenRequest === undefined && renderMode !== "portal",
     activeFile,
     activeProjectId,
@@ -1176,14 +1185,31 @@ export function FilesPanel({
     ownRevisions: versioned ? ownRevisions : null,
   });
 
-  const embeddedOpenRef = useRef(openFileFromEvent);
-  embeddedOpenRef.current = openFileFromEvent;
+  const originReady = versioningState.resolved || (!versioningState.originPending && !filesVersioning.originId);
+  const embeddedOpenRef = useRef({ openFileFromEvent, onMissingFile });
+  embeddedOpenRef.current = { openFileFromEvent, onMissingFile: originReady ? onMissingFile : undefined };
+  const retryEmbedded = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!embeddedOpenRequest) return;
     const abort = new AbortController();
-    void embeddedOpenRef.current({ ...embeddedOpenRequest, preserveDraft: true, signal: abort.signal });
-    return () => abort.abort();
+    const open = () => {
+      const current = embeddedOpenRef.current;
+      void current.openFileFromEvent({ ...embeddedOpenRequest, preserveDraft: true, signal: abort.signal },
+        current.onMissingFile);
+    };
+    retryEmbedded.current = open;
+    open();
+    return () => { abort.abort(); retryEmbedded.current = null; };
   }, [embeddedOpenRequest, effectiveRuntimeId, workspaceOwnerKey]);
+  // A probe can switch the listing route mid-open. Retry an inconclusive
+  // lookup, without remounting an already loaded editor and losing edits.
+  const wasOriginReady = useRef(originReady);
+  useEffect(() => {
+    const justResolved = originReady && !wasOriginReady.current;
+    wasOriginReady.current = originReady;
+    const { mode } = viewerStateRef.current;
+    if (justResolved && (mode === "loading" || mode === "error")) retryEmbedded.current?.();
+  }, [originReady, viewerStateRef]);
 
   useEffect(() => {
     viewerStateBridgeRef.current = viewerState;
@@ -1806,6 +1832,21 @@ export function FilesPanel({
     activePath && modelFormat(activePath) === "glb" && (embeddedOpenRequest === undefined || modelPath === activePath)
     ? activePath : null;
   const [modelEditor, setModelEditor] = useState<ModelEditorState | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [modelProtected, setModelProtected] = useState(false);
+  const reportHistory = onViewProtectionChange ? setHistoryOpen : undefined;
+  const reportModelProtection = onViewProtectionChange ? setModelProtected : undefined;
+  // The text store is shared across panels. Protect this conversation's
+  // requested buffer during the open as well as after it has loaded.
+  const requestedBuffer = embeddedOpenRequest === undefined ? activeFile :
+    onViewProtectionChange && embeddedOpenRequest && embeddedOpenRequest.projectId === activeProjectId
+      ? workspace.files.find(file => file.path === embeddedOpenRequest.path) : null;
+  const protectedView = Boolean(historyOpen || modelProtected || versionedSaving || saveMode ||
+    (requestedBuffer && isFileBufferDirty(requestedBuffer)));
+  useLayoutEffect(() => () => onViewProtectionChange?.(false), [onViewProtectionChange]);
+  useLayoutEffect(() => {
+    onViewProtectionChange?.(protectedView);
+  }, [onViewProtectionChange, protectedView]);
   const comparingModel = useRef(false);
   const onViewingModelHistory = useCallback((open: boolean) => { comparingModel.current = open; }, []);
   useLayoutEffect(() => {
@@ -2573,6 +2614,7 @@ export function FilesPanel({
           return (
             <Suspense fallback={<LoadingStatus>Loading 3D tools…</LoadingStatus>}>
               <ARWorkspace key={JSON.stringify([arScope, path, viewerState.entry?.modified, viewerState.entry?.blobOid])}
+                onViewProtectionChange={reportModelProtection}
                 onEditorState={historyModelPath ? setModelEditor : undefined}
                 onTransform={modelPath && onArtifactDetails ? reportTransform : undefined}
                 onUseSavedCopy={modelPath && openConversationFile && onArtifactDetails ? handleUseSavedCopy : undefined}
@@ -2633,7 +2675,10 @@ export function FilesPanel({
         return (
           <div className="p-4">
             <InlineNotice tone="danger" role="alert" title="Couldn't open this file" actions={viewerState.entry ? (
-              <Button variant="outline" elevation="none" onPress={() => { if (viewerState.entry) void handleSelectEntry(viewerState.entry); }}>Retry</Button>
+              <Button variant="outline" elevation="none" onPress={() => {
+                if (embeddedOpenRequest !== undefined) retryEmbedded.current?.();
+                else if (viewerState.entry) void handleSelectEntry(viewerState.entry);
+              }}>Retry</Button>
             ) : undefined}>
               {viewerState.error ?? "Something went wrong while opening this file."}
             </InlineNotice>
@@ -2646,14 +2691,14 @@ export function FilesPanel({
           </div>
         );
     }
-  }, [arSave, arScope, focusDirectory, handleSelectEntry, historyModelPath, modelPath, normalizedRootPath, onArtifactDetails,
-    openConversationFile, renderTextViewer, reportTransform, handleUseSavedCopy, viewerState]);
+  }, [arSave, arScope, embeddedOpenRequest, focusDirectory, handleSelectEntry, historyModelPath, modelPath, normalizedRootPath, onArtifactDetails,
+    openConversationFile, renderTextViewer, reportModelProtection, reportTransform, handleUseSavedCopy, viewerState]);
 
   const viewerModifiedAt = viewerState.entry?.modified ?? activeFile?.modifiedAt ?? null;
   const viewerPanel = useMemo(
     () => (
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
-        {viewerHeader}
+        <FileHistoryOpenContext.Provider value={reportHistory}>{viewerHeader}</FileHistoryOpenContext.Provider>
         <div className={`flex-1 min-h-0 overflow-hidden bg-white ${DARK_PANEL_BG_CLASS}`}>{viewerBody}</div>
         {viewerState.entry && viewerState.entry.kind === "file" ? (
           <FileDetailsFooter
@@ -2671,11 +2716,15 @@ export function FilesPanel({
         ) : null}
       </div>
     ),
-    [activeFile, viewerBody, viewerHeader, viewerModifiedAt, viewerState.entry, viewerState.mode, projectWriteDisabled, versionedSaving, saveMode, versioned, activeFileHasVersionChanges]
+    [activeFile, viewerBody, viewerHeader, viewerModifiedAt, viewerState.entry, viewerState.mode, projectWriteDisabled, reportHistory, versionedSaving, saveMode, versioned, activeFileHasVersionChanges]
   );
 
   useEffect(() => {
     setViewerState((current) => {
+      // The workspace can also have another panel's file active. Only an
+      // explicit conversation open can promote its cached buffer to a viewer.
+      if (embeddedOpenRequest !== undefined && (current.mode !== "text" ||
+          current.entry?.path !== embeddedOpenRequest?.path)) return current;
       if (!activeFile) {
         return resolveViewerStateWithoutActiveFile(current);
       }
@@ -2703,7 +2752,7 @@ export function FilesPanel({
         error: null
       };
     });
-  }, [activeFile, directoryEntries, directoryEntriesRef, setViewerState]);
+  }, [activeFile, directoryEntries, directoryEntriesRef, embeddedOpenRequest, setViewerState]);
 
   if (!runtimeControllerEnabled) {
     const message = (

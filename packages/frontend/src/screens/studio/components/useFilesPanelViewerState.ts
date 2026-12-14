@@ -105,6 +105,8 @@ interface FileOpenRequest {
 
 interface UseFilesPanelViewerStateParams {
   acceptExternalOpenEvents: boolean;
+  /** Only the file selected by this conversation can own its viewer. */
+  embedded?: boolean;
   activeFile: CodeFile | null;
   activeProjectId: string | null;
   workspaceOwnerKey?: string | null;
@@ -119,7 +121,7 @@ interface UseFilesPanelViewerStateParams {
   lastExplorerSelectionRef: RefObject<ControllerWorkspaceEntry | null>;
   loadDirectory: (
     path: string,
-    options?: { force?: boolean; syncMode?: "background" | "blocking"; signal?: AbortSignal },
+    options?: { force?: boolean; requireFresh?: boolean; syncMode?: "background" | "blocking"; signal?: AbortSignal },
   ) => Promise<ControllerWorkspaceEntry[] | null>;
   normalizePath: (path: string) => string;
   normalizedRootPath: string;
@@ -183,6 +185,7 @@ export function findEntryByPath(
 
 export function useFilesPanelViewerState({
   acceptExternalOpenEvents,
+  embedded = false,
   activeFile,
   activeProjectId,
   workspaceOwnerKey,
@@ -219,7 +222,9 @@ export function useFilesPanelViewerState({
   const versioned = isVersionedFilesMode(versioning);
   // Legacy requests never depend on the origin id (they keep today's routing).
   const pinnedOriginId = versioned ? versioning.originId : null;
-  const previewScopeKey = buildBinaryPreviewScopeKey(previewOwnerId, activeProjectId);
+  const previewScopeKey = embedded ? null : buildBinaryPreviewScopeKey(previewOwnerId, activeProjectId);
+  const workspaceFilesRef = useRef(workspaceFiles);
+  workspaceFilesRef.current = workspaceFiles;
   // Identity changes invalidate old closures immediately, including A -> B -> A.
   // Runtime selection is part of workspace ownership even within the same space.
   const lifetimeKey = JSON.stringify([previewOwnerId, activeProjectId, effectiveRuntimeId, workspaceOwnerKey, acceptExternalOpenEvents]);
@@ -510,7 +515,10 @@ export function useFilesPanelViewerState({
   );
 
   const openTextFile = useCallback(
-    async (entry: ControllerWorkspaceEntry, options?: OpenTextFileOptions & { request?: FileOpenRequest }) => {
+    async (entry: ControllerWorkspaceEntry, options?: OpenTextFileOptions & {
+      request?: FileOpenRequest;
+      onMissingFile?: (path: string) => void;
+    }) => {
       const request = options?.request ?? beginOpenRequest();
       if (!activeProjectId || !request.isCurrent()) {
         return;
@@ -521,7 +529,7 @@ export function useFilesPanelViewerState({
         setMobileView("viewer");
       }
 
-      const existing = workspaceFiles.find((file) => file.id === entry.path);
+      const existing = workspaceFilesRef.current.find((file) => file.id === entry.path);
       const existingGenerated = existing?.generated ?? null;
       const existingModified = existing?.modified ?? null;
       const expectedSize = entry.size ?? existing?.size ?? null;
@@ -583,6 +591,7 @@ export function useFilesPanelViewerState({
 
       if (shouldForceFetch) {
         let result: ControllerWorkspaceFileContent | null;
+        let missing = false;
         let pinnedRev = versioned ? options?.rev?.trim() || null : null;
         if (versioned) {
           const readAt = (rev: string | null) =>
@@ -606,6 +615,8 @@ export function useFilesPanelViewerState({
             return;
           }
           result = read?.ok ? read.file : null;
+          missing = Boolean(read && !read.ok && read.notFound && !pinnedRev &&
+            (!pinnedOriginId || read.originId === pinnedOriginId));
           if (!result && existing?.isNew === true && read && !read.ok && read.notFound) {
             // Still not in the space: keep showing the new buffer.
             shouldForceFetch = false;
@@ -618,7 +629,7 @@ export function useFilesPanelViewerState({
             }
             shouldForceFetch = false;
           }
-        } else if (existing?.isNew === true) {
+        } else if (existing?.isNew === true || options?.onMissingFile) {
           // `read` reports a 404 as null; `readAt` sends the same request and
           // tells a file that is still not in the space from a failed read.
           const read = await controllerClient.workspace.files.readAt({
@@ -628,7 +639,8 @@ export function useFilesPanelViewerState({
           });
           if (!request.isCurrent()) return;
           result = read?.ok ? read.file : null;
-          if (!result && read && !read.ok && read.notFound) {
+          missing = Boolean(read && !read.ok && read.notFound);
+          if (missing && existing?.isNew === true) {
             // Still not in the space: keep showing the new buffer.
             shouldForceFetch = false;
           }
@@ -640,13 +652,20 @@ export function useFilesPanelViewerState({
           });
           if (!request.isCurrent()) return;
         }
-        if (!result && existing && options?.preserveDraft === true && isFileBufferDirty(existing)) {
+        if (embedded && result && (result.path !== entry.path ||
+          (pinnedOriginId && result.originId !== pinnedOriginId))) result = null;
+        const draft = workspaceFilesRef.current.find(file => file.id === entry.path);
+        if (!result && draft && options?.preserveDraft === true && isFileBufferDirty(draft)) {
           shouldForceFetch = false;
         }
         if (!result && !shouldForceFetch) {
           reuseBuffer();
         } else if (!result) {
           setViewerState({ mode: "error", entry, error: "Unable to load file content." });
+          if (missing && options?.onMissingFile) {
+            options.onMissingFile(entry.path);
+            return;
+          }
           showStatus("Unable to load file content.", "error");
           return;
         } else if (!result.isText) {
@@ -750,6 +769,7 @@ export function useFilesPanelViewerState({
       activeProjectId,
       beginOpenRequest,
       effectiveRuntimeId,
+      embedded,
       getParentPath,
       isLargeScreen,
       openFileTab,
@@ -766,7 +786,6 @@ export function useFilesPanelViewerState({
       pinnedOriginId,
       versioned,
       versioning.mode,
-      workspaceFiles,
     ],
   );
 
@@ -984,7 +1003,7 @@ export function useFilesPanelViewerState({
   ]);
 
   const openFileFromEvent = useCallback(
-    async (detail: OpenWorkspaceFileEventDetail) => {
+    async (detail: OpenWorkspaceFileEventDetail, onMissingFile?: (path: string) => void) => {
       if (!activeProjectId) {
         return;
       }
@@ -996,7 +1015,7 @@ export function useFilesPanelViewerState({
       }
 
       const normalizedPath = normalizePath(detail.path);
-      if (!normalizedPath) {
+      if (!normalizedPath || (embedded && normalizedPath !== detail.path)) {
         return;
       }
       const request = beginOpenRequest(detail.signal);
@@ -1009,8 +1028,16 @@ export function useFilesPanelViewerState({
           : null;
 
       const parentPath = getParentPath(normalizedPath) ?? "";
+      const requestedEntry: ControllerWorkspaceEntry = {
+        name: normalizedPath.split("/").pop() ?? normalizedPath,
+        path: normalizedPath,
+        kind: "file",
+      };
+      if (embedded) setViewerState({ mode: "loading", entry: requestedEntry });
+      let listing: ControllerWorkspaceEntry[] | null = null;
       try {
-        await loadDirectory(parentPath, { force: true, signal: request.signal });
+        listing = await loadDirectory(parentPath, { force: true, signal: request.signal,
+          ...(embedded ? { requireFresh: true } : {}) });
       } catch (error) {
         if (request.isCurrent() && import.meta.env.DEV) {
           console.warn("[files-panel] unable to preload directory for path", parentPath, error);
@@ -1018,19 +1045,32 @@ export function useFilesPanelViewerState({
       }
       if (!request.isCurrent()) return;
 
-      const entry =
-        findEntryByPath(directoryEntriesRef.current, normalizedPath, getParentPath, normalizePath) ??
-        (() => {
+      let entry = listing?.find(candidate => candidate.path === normalizedPath);
+      let localBuffer = false;
+      if (embedded && entry?.kind !== "file") {
+        // Never reinterpret a saved conversation path as a similarly named
+        // file, a folder, or an earlier entry from the explorer cache.
+        const missing = listing !== null && (!entry || entry.kind === "directory");
+        const draft = workspaceFilesRef.current.find(file => file.path === normalizedPath && isFileBufferDirty(file));
+        if (!draft) {
+          setViewerState({ mode: "error", entry: requestedEntry,
+            error: missing ? "This file is no longer available." : "Unable to check this file. Try again." });
+          if (missing) onMissingFile?.(detail.path);
+          return;
+        }
+        if (missing && !draft.isNew) raiseStaleBuffer(draft, requestedEntry);
+        localBuffer = true;
+        entry = requestedEntry;
+      } else if (!embedded) {
+        entry = findEntryByPath(directoryEntriesRef.current, normalizedPath, getParentPath, normalizePath) ?? entry;
+        if (!entry) {
           const parentEntries = directoryEntriesRef.current[parentPath] ?? [];
           const needle = normalizedPath.toLowerCase();
           const matches = parentEntries.filter((candidate) => candidate.path.toLowerCase() === needle);
-          return matches.length === 1 ? matches[0] ?? null : null;
-        })() ??
-        ({
-          name: normalizedPath.split("/").pop() ?? normalizedPath,
-          path: normalizedPath,
-          kind: "file" as const,
-        } satisfies ControllerWorkspaceEntry);
+          if (matches.length === 1) entry = matches[0];
+        }
+      }
+      entry ??= requestedEntry;
 
       if (entry.kind === "directory") {
         await focusDirectory(entry.path, request);
@@ -1038,13 +1078,16 @@ export function useFilesPanelViewerState({
       }
 
       onOpenWorkspaceFileEvent?.(detail);
-      if (!await ensureEntryVisible(entry, request)) return;
+      // The tree tracks which directories to refresh on a commit, even
+      // when a conversation hides the explorer. An offline draft needs no listing.
+      if (!localBuffer && !await ensureEntryVisible(entry, request)) return;
 
       try {
-        if (isImageEntry(entry)) {
+        if (!localBuffer && isImageEntry(entry)) {
           await openImageFile(entry, request);
-        } else if (isLikelyTextEntry(entry)) {
-          await openTextFile(entry, { forceFetch: true, preserveDraft: detail.preserveDraft !== false, request });
+        } else if (localBuffer || isLikelyTextEntry(entry)) {
+          await openTextFile(entry, { forceFetch: true, localBuffer, preserveDraft: detail.preserveDraft !== false,
+            request, onMissingFile: embedded ? onMissingFile : undefined });
           if (!request.isCurrent()) return;
           if (wantsMarkdownPreview && isMarkdownWorkspacePath(normalizedPath)) {
             setMarkdownView("preview");
@@ -1053,7 +1096,10 @@ export function useFilesPanelViewerState({
           await openUnsupportedFile(entry, request);
         }
       } catch (error) {
-        if (request.isCurrent()) console.warn("[files-panel] failed to open file from event", normalizedPath, error);
+        if (request.isCurrent()) {
+          if (embedded) setViewerState({ mode: "error", entry, error: "Unable to load file content." });
+          console.warn("[files-panel] failed to open file from event", normalizedPath, error);
+        }
         return;
       }
       if (!request.isCurrent()) return;
@@ -1088,6 +1134,7 @@ export function useFilesPanelViewerState({
       activeProjectId,
       beginOpenRequest,
       directoryEntriesRef,
+      embedded,
       ensureEntryVisible,
       focusDirectory,
       getParentPath,
@@ -1101,8 +1148,10 @@ export function useFilesPanelViewerState({
       openTextFile,
       openUnsupportedFile,
       queueMarkdownHeadingJump,
+      raiseStaleBuffer,
       revealEditorRange,
       setMarkdownView,
+      setViewerState,
     ],
   );
 

@@ -1,5 +1,6 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Clock, Map as MapIcon } from "iconoir-react";
+import { FileHistoryOpenContext } from "./fileHistoryOpen";
 import { Button, IconButton } from "../../../components/Button";
 import { InlineNotice } from "../../../components/InlineNotice";
 import { LoadingStatus } from "../../../components/LoadingStatus";
@@ -176,6 +177,11 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
   // The keyed toolbar unmounts the entire comparison on a file or space switch.
   const [snapshot] = useState(file);
   const onViewing = props.kind === "model" ? props.onViewing : undefined;
+  const reportHistory = useContext(FileHistoryOpenContext);
+  useLayoutEffect(() => {
+    reportHistory?.(true);
+    return () => reportHistory?.(false);
+  }, [reportHistory]);
   const mounted = useRef(true);
   useLayoutEffect(() => {
     mounted.current = true;

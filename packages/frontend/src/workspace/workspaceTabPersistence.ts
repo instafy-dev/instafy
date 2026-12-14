@@ -141,7 +141,7 @@ export function forgetWorkspaceTabsForProjects(projectIds: readonly string[]) {
   }
   const deleted = new Set(projectIds);
   const layouts = savedLayouts();
-  if (layouts.some(item => deleted.has(item.projectId))) writeLayouts(layouts.filter(item => !deleted.has(item.projectId)));
+  forgetLayoutKeys(new Set(layouts.filter(item => deleted.has(item.projectId)).map(item => item.key)), layouts);
   persistDeletedSpaceIds([...loadDeletedSpaceIds().filter((projectId) => !deleted.has(projectId)), ...deleted]);
   const persisted = loadPersistedWorkspaceTabs();
   if (persisted && projectIds.some((projectId) => persisted.projects[projectId] !== undefined)) {
@@ -225,6 +225,12 @@ export function conversationLayoutKey(scope: string): string {
   return bytesToHex(sha256(new TextEncoder().encode(scope)));
 }
 
+const pendingKey = (key: string) => `instafy:unsent-views:${key}`;
+
+export function pendingConversationLayoutKey(scope: string): string {
+  return pendingKey(conversationLayoutKey(scope));
+}
+
 function savedLayouts(): LayoutEntry[] {
   try {
     const raw = localStorage.getItem(CONVERSATION_LAYOUTS);
@@ -252,6 +258,23 @@ function writeLayouts(items: LayoutEntry[]) {
 export function loadConversationLayout(scope: string): string | null {
   const key = conversationLayoutKey(scope);
   return savedLayouts().find(item => item.key === key)?.layout ?? null;
+}
+
+function forgetLayoutKeys(keys: ReadonlySet<string>, layouts: LayoutEntry[]) {
+  for (const key of keys) {
+    try {
+      sessionStorage.removeItem(`instafy:conversation-views:${key}`);
+      sessionStorage.removeItem(pendingKey(key));
+    } catch { /* Storage unavailable. */ }
+  }
+  const kept = layouts.filter(item => !keys.has(item.key));
+  if (kept.length !== layouts.length) writeLayouts(kept);
+}
+
+/** A denied chat can still have a session entry after durable LRU eviction. */
+export function forgetConversationLayouts(scopes: ReadonlySet<string>) {
+  if (!scopes.size) return;
+  forgetLayoutKeys(new Set([...scopes].map(conversationLayoutKey)), savedLayouts());
 }
 
 export function saveConversationLayout(scope: string, projectId: string, layout: string | null) {
