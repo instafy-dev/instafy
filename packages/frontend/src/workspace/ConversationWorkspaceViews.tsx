@@ -8,6 +8,7 @@ import { useCode } from "../code/useCode";
 import { endOwnPresentation } from "../screens/studio/components/previewHost/followStore";
 import { useLocationSitesVersion } from "../screens/studio/components/previewHost/locationSites";
 import { previewTabLocation } from "../screens/studio/components/previewHost/PreviewLocation";
+import { previewDisplayTitle } from "../screens/studio/components/previewHost/hostMessages";
 import { useWorkspaceTabs } from "./WorkspaceTabsProvider";
 import { ConversationSurfaceTabs, type ConversationSurface } from "./ConversationSurfaceLayout";
 import { browserViewTabDetails } from "./browserViewTab";
@@ -66,7 +67,7 @@ export function ConversationWorkspaceViews({ placement = "header" }: { placement
       panelId: "conversation-workspace-file", icon: <Page className="h-3.5 w-3.5" />, dirty: dirty.has(file.path),
       onClose: () => conversationSurfaces.update(scope, state => closeConversationFile(state, file.id, hasBrowser)),
     })),
-    ...surfaces.previews.map(preview => ({ id: preview.id, label: preview.title, title: preview.title,
+    ...surfaces.previews.map(preview => ({ id: preview.id, label: previewDisplayTitle(preview), title: previewDisplayTitle(preview),
       panelId: "conversation-workspace-preview", icon: <WebWindow className="h-3.5 w-3.5" />,
       ...previewTabLocation(preview.previewId, preview.title),
       // Closing the tab ends a presentation this page runs for the site (switching views does not).

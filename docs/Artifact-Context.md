@@ -19,7 +19,13 @@ Open a map and a document of addresses in the same conversation. Return to the m
 
 Tap the label to choose a specific view without losing your draft. Pick **Automatic** to follow the current workspace view again. Opening another file or site also resumes automatic focus. Tap **×** to leave out the active and open views. **Choose context** brings the menu back.
 
-Closing the active item drops its reference without automatically targeting a neighbor. Reloading restores the workspace layout and follows the restored workspace view unless you paused context. Manual overrides, browser control and visit order are never restored from the tab layout. A file or site link on a sent message reopens the current resource.
+## Return to a chat
+
+Reopen a saved chat in the same browser and Instafy can restore up to 30 files (including 3D models) and 10 previews, along with the selected view. Each tab keeps its own layout. A new window can recover a recent layout for the same account, space and conversation. If Browser was selected, the new window opens Chat.
+
+**Auto** follows the restored file or preview. Pausing context stays in effect. Closing the active item leaves the next view without a primary reference, even after reload. The layout never restores a manual override, browser control or visit order. A file or site link on a sent message reopens the current resource.
+
+When a map or site reports a new page title, **Auto**, the picker and the viewer can show it beside the saved preview name. The live title clears on reload. Only the preview ID goes to the agent.
 
 ## How references travel
 
@@ -39,4 +45,4 @@ pnpm --filter @instafy/frontend exec playwright test --project=component compose
 (cd packages/runtime-agent && cargo test --locked --lib artifact_context)
 ```
 
-The browser tests mount production components with local fixtures. On a deployed build, open a map and a document and try the example above without touching the picker. Compare two GLBs, close one and ask for it by name. Check that the agent asks before changing an ambiguous target. Repeat in a second conversation and verify that open views stay separate.
+The browser tests mount production components with local fixtures. On a deployed build, open a map and a document and try the example above without touching the picker. Compare two GLBs, close one and ask for it by name. Check that the agent asks before changing an ambiguous target. Switch to a second chat and verify that its views stay separate. Reopen the first chat in a fresh window and check its open tabs, selected view and **Auto** label.

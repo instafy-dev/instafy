@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildAskStatusMessage, buildHostLayoutMessage, isSiteMessageSource, parseSiteMessage, withHostQuery } from "../previewHost/hostMessages";
+import { buildAskStatusMessage, buildHostLayoutMessage, isSiteMessageSource, parseSiteMessage, previewDisplayTitle, withHostQuery } from "../previewHost/hostMessages";
 import { SITE_PREVIEW_FRAME_ALLOW } from "../SitePreviewPane";
 
 describe("host → site layout message", () => {
@@ -35,6 +35,20 @@ describe("host → site layout message", () => {
 });
 
 describe("site → host events", () => {
+  it("uses only a short ready title for display alongside the preview name", () => {
+    const ready = { source: "site-kit", v: 1, type: "ready" };
+    expect(parseSiteMessage({ ...ready, title: "  Belém   hoje " })).toEqual({ type: "ready", pageTitle: "Belém hoje" });
+    expect(previewDisplayTitle({ title: "Route", pageTitle: "Belém hoje" })).toBe("Belém hoje · Route");
+    expect(previewDisplayTitle({ title: "Route", pageTitle: "Route" })).toBe("Route");
+    expect(previewDisplayTitle({ title: "Route" })).toBe("Route");
+    for (const title of [false, null, {}, ["Map"], "", "  ", "123456", "--", "Long ".repeat(18), "Today\nApprove", "here\u202e", "<button>",
+      "https://app.test", "viewer.test", "p-aaaaaaaaaaaaaaaaaaaaaaaaaa--bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaa", "abc_DEFG99-12", "foo:bar"]) {
+      expect(parseSiteMessage({ ...ready, title })).toEqual({ type: "ready" });
+    }
+    expect(parseSiteMessage({ ...ready, type: "layout-ack", title: "Loading" })).toEqual({ type: "layout-ack", supports: [] });
+  });
+
   it("takes any site kit's name as the source, but not Studio's own and not odd shapes", () => {
     for (const source of ["instafy-site", "site-kit", "acme-kit"]) expect(isSiteMessageSource(source)).toBe(true);
     for (const source of ["instafy-host", "", "Bad Name", "x".repeat(41), 3, null]) expect(isSiteMessageSource(source)).toBe(false);

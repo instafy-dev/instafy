@@ -18,7 +18,7 @@ import {
 import { useBreakpoint } from "../../../hooks/useBreakpoint";
 import { reserveExternalWindow } from "../../../utils/openExternalUrl";
 import { BrowserChromeShell, BrowserStatusPill } from "./BrowserChromeShell";
-import { withHostQuery } from "./previewHost/hostMessages";
+import { previewDisplayTitle, withHostQuery } from "./previewHost/hostMessages";
 import { useSiteHost, type SiteMessageEvent, type SiteRecord } from "./previewHost/useSiteHost";
 import { setLocationStopped } from "./previewHost/locationSites";
 import { LocationBarControl } from "./previewHost/PreviewLocation";
@@ -128,10 +128,11 @@ const PILL_DETAIL: Partial<Record<SitePreviewPaneState, string>> = { opening: "O
  * heartbeat each mint one new session; a second loss in a row ends it, so a
  * removed member never loops. Showing the pane again allows one more.
  */
-export function SitePreviewPane({ projectId, previewId, title, visible, spaceName = null, asks = null }: {
+export function SitePreviewPane({ projectId, previewId, title, visible, spaceName = null, asks = null, onPageTitleChange }: {
   projectId: string;
   previewId: string;
   title: string;
+  onPageTitleChange?: (previewId: string, pageTitle: string | null) => void;
   /** On screen now: health polls and heartbeats run only while it is. */
   visible: boolean;
   /** The space's name, for the list of sites that received the person's location. */
@@ -364,6 +365,13 @@ export function SitePreviewPane({ projectId, previewId, title, visible, spaceNam
     onError: message => { if (mounted.current) setFeedback(message); },
   });
   siteMessage.current = host.handleSiteMessage;
+  const pageTitle = frameShown && host.pageTitle !== title ? host.pageTitle : null;
+  const displayTitle = previewDisplayTitle({ title, pageTitle });
+  useEffect(() => {
+    if (!pageTitle || !onPageTitleChange) return;
+    onPageTitleChange(previewId, pageTitle);
+    return () => onPageTitleChange(previewId, null);
+  }, [onPageTitleChange, pageTitle, previewId]);
   const follow = host.follow;
   const followLine = followLabels(follow.state);
   const followNote = followLine.note;
@@ -482,7 +490,7 @@ export function SitePreviewPane({ projectId, previewId, title, visible, spaceNam
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="site-preview-pane" data-state={shown}>
       <BrowserChromeShell
-        label={`${title} controls`}
+        label={`${displayTitle} controls`}
         testId="site-preview-chrome"
         compact={oneRow}
         busy={shown === "opening" || shown === "starting"}
@@ -494,7 +502,7 @@ export function SitePreviewPane({ projectId, previewId, title, visible, spaceNam
         }
         address={
           <div className="flex h-8 min-w-0 items-center px-2 text-sm text-slate-900 dark:text-slate-100">
-            <span className="min-w-0 truncate font-medium" data-testid="site-preview-title" title={title}>{title}</span>
+            <span className="min-w-0 truncate font-medium" data-testid="site-preview-title" title={displayTitle}>{displayTitle}</span>
           </div>
         }
         status={<>
@@ -523,7 +531,7 @@ export function SitePreviewPane({ projectId, previewId, title, visible, spaceNam
             key={frameKey}
             ref={frame}
             src={withHostQuery(viewerUrl)}
-            title={title}
+            title={displayTitle}
             sandbox={SITE_PREVIEW_FRAME_SANDBOX}
             allow={SITE_PREVIEW_FRAME_ALLOW}
             referrerPolicy="no-referrer"

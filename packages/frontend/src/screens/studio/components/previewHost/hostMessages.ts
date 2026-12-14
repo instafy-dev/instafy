@@ -136,7 +136,21 @@ export type SiteEvent =
   /** An ask Studio could not read (malformed or too large): it is declined, never sent. */
   | { type: "ask-invalid"; id: string }
   /** The page's first view is drawn (one that lists "ready" in its `layout-ack` draws itself after it loads). */
-  | { type: "ready" };
+  | { type: "ready"; pageTitle?: string };
+
+// A kit can announce its current page name when it finishes drawing. It is
+// untrusted, even on a private preview. Accept only short plain words and
+// reject links, hosts, opaque viewer labels and long token-like strings.
+function readPageTitle(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 80 || !/\p{L}/u.test(value) ||
+    !/^[\p{L}\p{M}\p{N} ,’'&()—–·-]+$/u.test(value) || /[a-z0-9-]{20,}/i.test(value)) return null;
+  return value.trim().replace(/ +/g, " ") || null;
+}
+
+/** For the viewer's labels only. The preview's name remains its identity for cards, asks and permissions. */
+export function previewDisplayTitle({ title, pageTitle }: { title: string; pageTitle?: string | null }): string {
+  return pageTitle && pageTitle !== title ? `${pageTitle} · ${title}` : title;
+}
 
 const MAX_SUPPORTS = 16;
 
@@ -168,8 +182,10 @@ export function parseSiteMessage(data: unknown): SiteEvent | null {
     }
     case "interact":
       return { type: "interact" };
-    case "ready":
-      return { type: "ready" };
+    case "ready": {
+      const pageTitle = readPageTitle(data.title);
+      return pageTitle ? { type: "ready", pageTitle } : { type: "ready" };
+    }
     case "ask": {
       const parsed = parseSiteAsk(data.payload);
       if (parsed.ok) return { type: "ask", ask: parsed.ask };

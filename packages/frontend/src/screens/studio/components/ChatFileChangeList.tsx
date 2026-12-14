@@ -298,6 +298,21 @@ function pageOfFiles(entries: ResolvedChatFileChange[]): string | null {
 
 const SITE_CREATED = "Created";
 
+// Older sites lived outside sites/<name>/. Require an entry page or site
+// manifest and keep the entire change under its folder. A preview in the
+// chat alone says nothing about a sibling document or model.
+function legacySiteFiles(entries: ResolvedChatFileChange[], madeTheSite: boolean): boolean {
+  const [first] = entries;
+  // Old creation reports could name just the new top-level folder.
+  if (madeTheSite && entries.length === 1 && first?.file.changeType === "created" && !/[./]/u.test(first.workspacePath)) {
+    return true;
+  }
+  const entry = entries.find(({ workspacePath }) => /(?:^|\/)(?:[^/]+\.html?|map\.config\.json|bound\.json)$/iu.test(workspacePath));
+  if (!entry || pageFolderOf(entry.workspacePath)) return false;
+  const folder = entry.workspacePath.slice(0, entry.workspacePath.lastIndexOf("/") + 1);
+  return folder ? entries.every(({ workspacePath }) => workspacePath.startsWith(folder)) : entries.length === 1;
+}
+
 /**
  * What the row says for a page's or a site's files, never a file count or the
  * lines in them. Files that are all one page's name that page, in every chat,
@@ -320,11 +335,13 @@ function siteChangeLabel(
     return null;
   }
   const page = pageOfFiles(entries);
-  const hasSite = madeSite || site !== null;
-  if (page === null && !hasSite) {
+  // A card already linked to a page cannot account for another turn's
+  // loose files, even an HTML document.
+  const legacyPreview = madeSite || site?.pageTitles.size === 0;
+  if (page === null && (!legacyPreview || !legacySiteFiles(entries, madeTheSite))) {
     return null;
   }
-  const verb = hasSite && madeTheSite && entries.every((entry) => entry.file.changeType === "created") ? SITE_CREATED : "Changed";
+  const verb = (madeSite || site !== null) && madeTheSite && entries.every((entry) => entry.file.changeType === "created") ? SITE_CREATED : "Changed";
   return page === null ? `${verb} the site` : `${verb} ${site?.pageTitles.get(page) ?? "a page"}`;
 }
 
@@ -405,10 +422,7 @@ export function ChatFileChangeList({
   // versions the old way, and to "Revert this change" alone elsewhere.
   messageId?: string | null;
   messageTimestamp?: number | null;
-  // The turn opened a site in a preview. Its files, like those of any turn in
-  // a chat that has a site, read as its page ("Created Three days in
-  // Seville") or the site ("Changed the site"): what the person asked for,
-  // not a file count and the lines in them. The files stay one press away.
+  // This turn opened a preview. Only its site's files get a site summary.
   madeSite?: boolean;
 }) {
   // Undefined while the chat's history is still coming in: the row waits for
@@ -608,8 +622,10 @@ export function ChatFileChangeList({
   // is drawn, also when it was undone elsewhere or before a reload.
   const railToggledByPerson = useRef(false);
   useLayoutEffect(() => {
-    if ((siteSummary || allUndone) && !railToggledByPerson.current) setRailExpanded(false);
-  }, [allUndone, siteSummary]);
+    if (!railToggledByPerson.current) {
+      setRailExpanded(!siteSummary && !allUndone && totalCount <= MAX_FILES_EXPANDED_BY_DEFAULT);
+    }
+  }, [allUndone, siteSummary, totalCount]);
   const compactSummaryLabel = (() => {
     if (totalCount === 0) {
       return "No file changes";

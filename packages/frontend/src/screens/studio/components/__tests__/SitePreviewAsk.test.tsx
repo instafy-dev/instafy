@@ -105,6 +105,9 @@ describe("Ask Octo from a site in a preview pane", () => {
     await act(async () => frame().dispatchEvent(new Event("load")));
     expect(layouts().at(-1)?.caps).toEqual({ location: "host", ask: true });
 
+    // The page can update the viewer's label, but the outgoing message keeps the preview's name.
+    await fromFrame({ source: "instafy-bind", v: 1, type: "ready", title: "Summer sale" }, { clicked: false });
+    expect(frame().title).toBe("Summer sale · Running shoes");
     const ask = askMessage();
     await fromFrame(ask);
     expect(send).toHaveBeenCalledExactlyOnceWith({

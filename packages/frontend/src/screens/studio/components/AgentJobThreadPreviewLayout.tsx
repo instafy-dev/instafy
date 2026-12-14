@@ -248,10 +248,9 @@ function AgentThreadBranchRowEntry({
   );
 }
 
-export type MessageContentProps = {
-  content: string;
-  projectId?: string | null;
-};
+export type MessageContentProps = Pick<
+  import("./ChatMessageContent").MessageContentProps, "content" | "projectId" | "isAssistantReply"
+>;
 
 /** A failed try that was tried again, as the retry's Details list it. */
 export type EarlierAttemptDetails = {
@@ -1074,7 +1073,8 @@ export function AgentJobThreadPreviewLayout({
                     autoRetryPending={autoRetryPending}
                   />
                 ) : hasUsefulFinalSummary && finalSummaryMessage ? (
-                  <MessageContent content={finalSummaryDisplayContent} projectId={projectId ?? null} />
+                  <MessageContent isAssistantReply={finalSummaryMessage.role === "assistant"}
+                    content={finalSummaryDisplayContent} projectId={projectId ?? null} />
                 ) : hasUsefulPreview ? (
                   <MessageContent content={previewText} projectId={projectId ?? null} />
                 ) : null}

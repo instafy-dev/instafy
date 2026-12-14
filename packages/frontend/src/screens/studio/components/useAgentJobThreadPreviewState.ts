@@ -951,6 +951,8 @@ export function useAgentJobThreadPreviewState({
   const threadSpineHeaderOffsetClass = "left-[var(--thread-header-left)]";
   const threadPreviewRootStyle = {
     paddingLeft: `${threadPreviewBodyInsetPx}px`,
+    // Standalone attachments line up with preview cards outside this thread.
+    ["--thread-artifact-offset" as const]: `${-threadPreviewBodyInsetPx}px`,
     ["--thread-spine-left" as const]: `${-CHAT_SPINE_GUTTER_PX - threadPreviewBodyInsetPx}px`,
     ["--thread-header-left" as const]: `${-threadPreviewHeaderInsetPx}px`,
   } as CSSProperties;

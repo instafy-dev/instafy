@@ -162,7 +162,6 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   locationSearch?: string;
   onRestorePanelDestination?: (destination: WorkspacePanelDestination, options?: StudioNavigationOptions) => void;
 }) {
-  const conversationSurfaces = useConversationSurfacesOwner();
   const conversationWorkspace = Boolean(conversationWorkspaceUserId);
   const [browsers, setBrowsers] = useState<Record<string, ConversationBrowserState>>({});
   const setConversationBrowser = useCallback((scope: string | null, state: ConversationBrowserState) => {
@@ -292,6 +291,9 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   const conversationTabsReady = conversationsMatchProject && !conversationHistoryPending;
   const conversationWorkspaceScope = conversationTabsReady
     ? conversationSurfaceScope(conversationWorkspaceUserId, workspaceProjectId, activeConversationId) : null;
+  const conversationSurfaces = useConversationSurfacesOwner(conversationTabsReady && conversationWorkspaceUserId && workspaceProjectId
+    ? { userId: conversationWorkspaceUserId, projectId: workspaceProjectId, conversations }
+    : null);
   const conversationBrowser = useMemo(() => (conversationWorkspaceScope && browsers[conversationWorkspaceScope]) || NO_CONVERSATION_BROWSER, [conversationWorkspaceScope, browsers]);
   const savedConversationIds = workspaceProjectId
     ? persistedStateRef.current?.projects[workspaceProjectId]?.conversations ?? []

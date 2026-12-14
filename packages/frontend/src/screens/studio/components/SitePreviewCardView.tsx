@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { Lock, NavArrowRight, WebWindow } from "iconoir-react";
+import { Lock, WebWindow } from "iconoir-react";
 import { Button } from "../../../components/Button";
-import { Surface } from "../../../components/Surface";
+import { ARTIFACT_ICON, ARTIFACT_TITLE, ChatArtifactCard, ChatArtifactChevron } from "./ChatArtifactCard";
 import { Text } from "../../../components/Text";
 
 /** Said on hover and to screen readers; the lock alone shows it. */
@@ -78,19 +78,7 @@ export function SitePreviewCardView({
   const [pictureShown, setPictureShown] = useState(false);
   const name = `Open ${title}${status ? `, ${spokenStatus(status.text)}` : ""}`;
   return (
-    <Surface
-      tone="default"
-      radius="2xl"
-      shadow="sm"
-      data-testid="preview-ready-card"
-      data-pressable={pressable ? "true" : "false"}
-      className={[
-        "group relative w-[min(100%,20rem)] overflow-hidden text-sm text-slate-700 transition-shadow duration-150 dark:text-slate-200",
-        // Keyboard focus on the card's button rings the whole card.
-        "has-[[data-preview-card-open]:focus-visible]:ring-2 has-[[data-preview-card-open]:focus-visible]:ring-primary-500/40 has-[[data-preview-card-open]:focus-visible]:ring-offset-2 has-[[data-preview-card-open]:focus-visible]:ring-offset-white dark:has-[[data-preview-card-open]:focus-visible]:ring-offset-[var(--color-studio-dark-canvas)]",
-        pressable ? "hover:shadow-md" : "",
-      ].filter(Boolean).join(" ")}
-    >
+    <ChatArtifactCard data-testid="preview-ready-card" pressable={pressable}>
       {picture ? (
         <div
           ref={pictureRef}
@@ -114,10 +102,10 @@ export function SitePreviewCardView({
         </div>
       ) : null}
       {/* At least 44 px tall with a title alone, the smallest comfortable tap target. */}
-      <div className="px-3 py-3">
-        <div className="flex min-w-0 items-center gap-1.5">
+      <div className={facts && !picture ? "px-3 py-2" : "px-3 py-3"}>
+        <div className="flex min-w-0 items-center gap-2">
           {picture ? null : (
-            <WebWindow className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+            <WebWindow className={ARTIFACT_ICON} aria-hidden="true" />
           )}
           <button
             type="button"
@@ -128,7 +116,7 @@ export function SitePreviewCardView({
             aria-busy={busy ? "true" : undefined}
             onClick={pressable ? onOpen : undefined}
             className={[
-              "min-w-0 text-left text-sm font-medium text-midnight focus:outline-none dark:text-slate-50",
+              ARTIFACT_TITLE, "focus:outline-none",
               // The button's area is the whole card.
               "after:absolute after:inset-0 after:content-['']",
               pressable ? "cursor-pointer" : "cursor-default",
@@ -148,16 +136,10 @@ export function SitePreviewCardView({
             </span>
           ) : null}
           {/* The chevron promises a press, so a card that cannot be pressed has none. */}
-          {pressable ? (
-            <NavArrowRight
-              className="ml-auto h-4 w-4 shrink-0 text-slate-400 transition-colors group-hover:text-slate-600 dark:text-slate-500 dark:group-hover:text-slate-300"
-              aria-hidden="true"
-              data-testid="preview-card-open-icon"
-            />
-          ) : null}
+          {pressable ? <ChatArtifactChevron testId="preview-card-open-icon" /> : null}
         </div>
         {facts ? (
-          <Text as="div" variant="caption" tone="muted" className="truncate" title={facts} data-testid="preview-card-facts">
+          <Text as="div" variant="caption" tone="muted" className={picture ? "truncate" : "truncate pl-6"} title={facts} data-testid="preview-card-facts">
             {facts}
           </Text>
         ) : null}
@@ -199,6 +181,6 @@ export function SitePreviewCardView({
           </div>
         ) : null}
       </div>
-    </Surface>
+    </ChatArtifactCard>
   );
 }

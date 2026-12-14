@@ -558,6 +558,12 @@ the moment it sets `data-instafy-ready="true"` (see
 { "source": "my-site", "v": 1, "type": "ready" }
 ```
 
+The first `ready` with a short, plain `title` on the envelope can name the current page. Studio shows that name
+beside the preview name in the viewer, its tab and the composer when the names differ. For example, an edited map
+can say `"title": "Lisbon at dusk"`. The title is a local display hint for that document only. Studio discards it
+when the frame closes or reloads. The card, location permissions and Ask Octo attribution keep using the preview
+name. The agent gets the preview id. Addresses and long token-like strings are ignored.
+
 A bound site says it through the bind client: `instafyBind.drawsLater()` as the page starts, `instafyBind.drawn()` once
 its first view is drawn. The starters' `site.start()` calls both, the second once its data is drawn (or the notice that
 it did not load), so a comparison's pane says it is opening the site while the page fetches its data. It says so on the

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_CONVERSATION_SURFACES as empty, chooseConversationArtifact as choose,
   closeConversationBrowser, closeConversationFile, closeConversationPreview, openConversationFile,
-  openConversationPreview, selectConversationView as view,
+  openConversationPreview, selectConversationView as view, updatePreviewPageTitle,
 } from "../../../../workspace/conversationSurfaces";
 import { conversationArtifacts as context, isArtifactPath, workspaceArtifactMetadata } from "../composerArtifact";
 
@@ -15,6 +15,15 @@ const views = openConversationPreview(files, map);
 const oid = "ab".repeat(20);
 
 describe("conversation artifact context", () => {
+  it("uses the current preview title for display only", () => {
+    const current = updatePreviewPageTitle(views, map.previewId, "Lisbon in bloom");
+    const { selected, target, awareness } = context(current, null);
+    expect(selected?.label).toBe("Lisbon in bloom · Lisbon map");
+    expect(target).toEqual({ kind: "preview", previewId: map.previewId });
+    expect(JSON.stringify(workspaceArtifactMetadata(target, awareness))).not.toContain("Lisbon");
+    expect(context(updatePreviewPageTitle(current, map.previewId, null), null).selected?.label).toBe(map.title);
+  });
+
   it("automatically identifies the current view and other open items in focus order without exposing viewer data", () => {
     const active = view(view(view(views, notes.id), cube.id), "chat");
     const details = { path: cube.path, blobOid: oid, scalePercent: 140, yaw: 20, note: "private" };

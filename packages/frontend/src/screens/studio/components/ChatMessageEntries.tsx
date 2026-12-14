@@ -1188,7 +1188,7 @@ export function AssistantMessageEntry({
         <div className="min-w-0">
           {choice?.before === "" ? null : (
             <MessageContent
-              allowModelPreview={message.role === "assistant"}
+              isAssistantReply={message.role === "assistant"}
               content={choice ? choice.before : message.content}
               metadata={metadataRecord}
               projectId={projectId ?? null}

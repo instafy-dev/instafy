@@ -120,6 +120,7 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
    * shows as it loads.
    */
   const [drawn, setDrawn] = useState(false);
+  const [pageTitle, setPageTitle] = useState<string | null>(null);
   /**
    * The frame's first page since it was loaded fresh has loaded and not said
    * anything since (at most SITE_LAYOUT_ANSWER_WAIT_MS).
@@ -143,6 +144,7 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
     // may still hold them (in its URL), so a shared view must still keep them out.
     if (loadsSinceFresh.current > 1) {
       broker.current?.stopAll();
+      setPageTitle(null);
       setDocumentEpoch(value => value + 1);
     }
     sendLayout();
@@ -210,7 +212,7 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
   // A new document in the frame (Reload, a new capability) did not ask: its watches end, and what it held is gone.
   useEffect(() => {
     loadsSinceFresh.current = 0;
-    return () => { broker.current?.stopAll(); broker.current?.forgetPositions(); setSupports([]); setDrawsLater(false); setDrawn(false); setAnswerDue(false); };
+    return () => { broker.current?.stopAll(); broker.current?.forgetPositions(); setSupports([]); setDrawsLater(false); setDrawn(false); setPageTitle(null); setAnswerDue(false); };
   }, [frameKey, viewerUrl]);
   const locationStatus = useLocationSiteStatus(siteKey);
 
@@ -249,7 +251,13 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
         setSupports(current => parsed.supports.every(name => current.includes(name)) ? current : [...new Set([...current, ...parsed.supports])]);
         if (parsed.supports.includes("ready")) setDrawsLater(true);
       }
-      if (parsed.type === "ready") { setDrawn(true); return true; }
+      if (parsed.type === "ready") {
+        // One display hint per document. A page may draw before its first load event.
+        const name = parsed.pageTitle;
+        if (name) setPageTitle(current => current ?? name);
+        setDrawn(true);
+        return true;
+      }
       if (parsed.type === "ask") { askEvent.current.handleAsk(parsed.ask); return true; }
       if (parsed.type === "ask-invalid") { askEvent.current.handleInvalid(parsed.id); return true; }
       followSiteEvent.current(parsed);
@@ -274,6 +282,7 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
   return {
     onFrameLoad,
     handleSiteMessage,
+    pageTitle,
     /**
      * The page is drawing its first view: it said it draws after it loads,
      * and has not said it has (or a fresh frame's first page has not

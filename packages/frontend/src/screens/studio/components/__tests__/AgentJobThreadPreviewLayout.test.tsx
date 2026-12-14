@@ -1182,6 +1182,17 @@ describe("AgentJobThreadPreviewLayout", () => {
     expect(container.textContent).not.toContain("Investigate auth middleware");
   });
 
+  it("renders a completed assistant summary through the same artifact path as a direct reply", async () => {
+    const content = "`walk.md`\n`marker.glb`";
+    await act(async () => root.render(
+      <AgentJobThreadPreviewLayout {...createProps({
+        finalSummaryMessage: createMessage({ id: "summary", content }),
+        MessageContent: props => <span data-assistant={props.isAssistantReply}>{props.content}</span>,
+      })} />,
+    ));
+    expect(container.querySelector('[data-assistant="true"]')?.textContent).toBe(content);
+  });
+
   it("animates the canonical header avatar only when active work requests motion", async () => {
     await act(async () => {
       root.render(

@@ -1,3 +1,6 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+
 const WORKSPACE_TABS_STORAGE_KEY = "instafy.workspace.tabs";
 const WORKSPACE_GIT_REVIEW_STORAGE_KEY = "instafy.workspace.git-review-tabs";
 
@@ -137,6 +140,8 @@ export function forgetWorkspaceTabsForProjects(projectIds: readonly string[]) {
     return;
   }
   const deleted = new Set(projectIds);
+  const layouts = savedLayouts();
+  if (layouts.some(item => deleted.has(item.projectId))) writeLayouts(layouts.filter(item => !deleted.has(item.projectId)));
   persistDeletedSpaceIds([...loadDeletedSpaceIds().filter((projectId) => !deleted.has(projectId)), ...deleted]);
   const persisted = loadPersistedWorkspaceTabs();
   if (persisted && projectIds.some((projectId) => persisted.projects[projectId] !== undefined)) {
@@ -205,4 +210,54 @@ export function persistWorkspaceGitReviewState(
   } catch (error) {
     console.warn("[workspace-tabs] failed to persist git review tabs:", error);
   }
+}
+
+// A small, device-local fallback for a new Studio window. Keep this separate
+// from the workspace tab list: closing a chat tab doesn't delete the chat.
+const CONVERSATION_LAYOUTS = "instafy.workspace.conversation-layouts.v1";
+const MAX_LAYOUTS = 50;
+const MAX_LAYOUT_CHARS = 512_000;
+type LayoutEntry = { key: string; projectId: string; layout: string };
+
+// Use a synchronous digest so the first render can resolve focus without
+// persisting the signed-in account identifier. The layout itself is not secret.
+export function conversationLayoutKey(scope: string): string {
+  return bytesToHex(sha256(new TextEncoder().encode(scope)));
+}
+
+function savedLayouts(): LayoutEntry[] {
+  try {
+    const raw = localStorage.getItem(CONVERSATION_LAYOUTS);
+    if (!raw || raw.length > MAX_LAYOUT_CHARS) return [];
+    const items: unknown = JSON.parse(raw);
+    return Array.isArray(items) ? items.slice(0, MAX_LAYOUTS).filter(item =>
+      typeof item?.key === "string" && /^[a-f0-9]{64}$/.test(item.key) &&
+      typeof item.projectId === "string" && typeof item.layout === "string") : [];
+  } catch { return []; }
+}
+
+function writeLayouts(items: LayoutEntry[]) {
+  try {
+    const recent = items.slice(0, MAX_LAYOUTS);
+    let serialized = JSON.stringify(recent);
+    while (serialized.length > MAX_LAYOUT_CHARS) {
+      recent.pop();
+      serialized = JSON.stringify(recent);
+    }
+    if (recent.length) localStorage.setItem(CONVERSATION_LAYOUTS, serialized);
+    else localStorage.removeItem(CONVERSATION_LAYOUTS);
+  } catch { /* A live window can still use its own session. */ }
+}
+
+export function loadConversationLayout(scope: string): string | null {
+  const key = conversationLayoutKey(scope);
+  return savedLayouts().find(item => item.key === key)?.layout ?? null;
+}
+
+export function saveConversationLayout(scope: string, projectId: string, layout: string | null) {
+  if (loadDeletedSpaceIds().includes(projectId)) return;
+  const key = conversationLayoutKey(scope);
+  const items = savedLayouts().filter(item => item.key !== key);
+  if (layout) items.unshift({ key, projectId, layout });
+  writeLayouts(items);
 }

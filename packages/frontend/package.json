@@ -91,6 +91,7 @@
     "@lexical/react": "^0.39.0",
     "@lexical/text": "^0.39.0",
     "@monaco-editor/react": "^4.7.0",
+    "@noble/hashes": "2.2.0",
     "@novnc/novnc": "^1.5.0",
     "@react-aria/overlays": "3.31.0",
     "@supabase/supabase-js": "^2.39.3",
