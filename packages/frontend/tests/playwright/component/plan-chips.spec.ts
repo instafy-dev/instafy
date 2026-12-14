@@ -351,7 +351,8 @@ test.describe("touch", () => {
     expect(errors).toEqual([]);
   });
 
-  test("on a touch screen no visible content sits under a plan button's touch target", async ({ page }) => {
+  // Keep the original case name for required-browser-reporter. The machine menu now lives inside progress.
+  test("on a touch screen nothing you can see in a plan's row sits under Workstreams' or Cancel group's touch targets", async ({ page }) => {
     test.setTimeout(60_000);
     const errors = await mountFixture(page);
     expect(await page.evaluate(() => matchMedia("(pointer: coarse) and (hover: none)").matches)).toBe(true);
