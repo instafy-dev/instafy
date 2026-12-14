@@ -1057,6 +1057,8 @@ export async function syncWorkspaceGitToRemoteFromController(
 
 export interface RevertWorkspaceGitResult {
   ok: boolean;
+  /** For a saved revision, whether the folder now contains that revision or a descendant. */
+  moved?: boolean;
   reverted?: string[] | null;
   removed?: string[] | null;
   conflict?: boolean;
@@ -1094,6 +1096,7 @@ function buildRevertPathsResult(
   const removed = Array.isArray(payload?.removed) ? (payload?.removed as string[]) : null;
   return {
     ok: true,
+    ...(payload?.ok === true && typeof payload.moved === "boolean" ? { moved: payload.moved } : {}),
     reverted,
     removed,
     conflict: false,
