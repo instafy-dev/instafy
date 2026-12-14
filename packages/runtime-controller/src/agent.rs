@@ -125,22 +125,39 @@ struct LeaseHold {
 async fn hold_lease_poll<'a>(
     state: &AppState,
     hold: &'a LeaseHold,
+    mut retry_in: Option<std::time::Duration>,
     mut notified: std::pin::Pin<&mut tokio::sync::futures::Notified<'a>>,
     project_id: &Uuid,
     runtime_id: &Uuid,
     token_lease_id: Option<Uuid>,
     token_runtime_generation: Option<Uuid>,
 ) -> Result<AgentLeaseResponse, (StatusCode, Json<ApiError>)> {
+    // Two early empty answers make the agent back off a full interval.
+    // A provider timer alone must never trigger that second early answer.
+    // Real events still wake the poll immediately.
+    let first_recheck = tokio::time::Instant::now() + hold.recheck;
     loop {
         let now = tokio::time::Instant::now();
         if now >= hold.deadline {
             break;
         }
-        let recheck = hold.deadline.min(now + hold.recheck);
-        if tokio::time::timeout_at(recheck, notified.as_mut())
+        let mut recheck = now + hold.recheck;
+        if let Some(delay) = retry_in {
+            let remaining = hold.deadline - now;
+            if now >= first_recheck && delay > remaining && delay - remaining < hold.recheck {
+                // Starting the next request at the deadline would put the
+                // retry inside its first interval. Renew this poll now.
+                break;
+            }
+            // An unrelated event just before expiry must not push the
+            // retry out by another full interval. Recheck the DB clock.
+            recheck = (now + delay.min(hold.recheck)).max(first_recheck);
+        }
+        let recheck = recheck.min(hold.deadline);
+        let woken = tokio::time::timeout_at(recheck, notified.as_mut())
             .await
-            .is_ok()
-        {
+            .is_ok();
+        if woken {
             // Registered again before the re-check, so an event between the
             // two still counts.
             notified.set(hold.waker.notified());
@@ -151,7 +168,21 @@ async fn hold_lease_poll<'a>(
             .get()
             .await
             .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
-        if !idle_lease_poll_finds_no_work(
+        if !woken && recheck == hold.deadline {
+            // The answer is empty either way. The fresh poll will check the
+            // queue, but a delete during this wait must still end the agent.
+            check_held_poll_deletion(
+                state,
+                &connection,
+                project_id,
+                runtime_id,
+                token_lease_id,
+                token_runtime_generation,
+            )
+            .await?;
+            break;
+        }
+        match lease_poll_preflight(
             state,
             &connection,
             project_id,
@@ -161,7 +192,8 @@ async fn hold_lease_poll<'a>(
         )
         .await?
         {
-            break;
+            LeasePoll::Validate(_) => break,
+            LeasePoll::Idle(delay) => retry_in = delay,
         }
     }
     info!(project_id = %project_id, "agent lease held and returned no jobs");
@@ -169,6 +201,50 @@ async fn hold_lease_poll<'a>(
         jobs: Vec::new(),
         waited: true,
     })
+}
+
+/// At the end of a hold the only preflight result that can change the
+/// response is a deleted project with a matching runtime generation.
+async fn check_held_poll_deletion(
+    state: &AppState,
+    client: &tokio_postgres::Client,
+    project_id: &Uuid,
+    runtime_id: &Uuid,
+    token_lease_id: Option<Uuid>,
+    token_runtime_generation: Option<Uuid>,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    let row = match client
+        .query_typed_opt(
+            "select r.provider, r.capabilities, r.active_lease_id
+         from runtimes r
+         join projects p on p.id = r.project_id
+         where r.id = $1 and r.project_id = $2 and p.status = 'deleted'",
+            typed![runtime_id, project_id],
+        )
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return Ok(()),
+        Err(error) => {
+            // As for a failed held preflight, return no work and repoll.
+            warn!(?error, %runtime_id, "held lease deletion check failed");
+            return Ok(());
+        }
+    };
+    let provider: String = row.get("provider");
+    let capabilities: JsonValue = row.get("capabilities");
+    if ensure_agent_token_runtime_binding_matches(
+        &capabilities,
+        token_lease_id,
+        row.get("active_lease_id"),
+        token_runtime_generation,
+        runtime::runtime_is_private_self_hosted(state, &provider, &capabilities),
+    )
+    .is_ok()
+    {
+        return Err(space_deleted(StatusCode::GONE));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1126,7 +1202,7 @@ pub(crate) async fn agent_lease(
                 .await;
         }
     };
-    if idle_lease_poll_finds_no_work(
+    let lock = match lease_poll_preflight(
         &state,
         &connection,
         &project_id,
@@ -1136,46 +1212,74 @@ pub(crate) async fn agent_lease(
     )
     .await?
     {
-        record_resources.await;
-        if let (Some(hold), Some(armed)) = (lease_hold.as_ref(), notified.as_mut().as_pin_mut()) {
-            drop(connection);
-            let answer = hold_lease_poll(
-                &state,
-                hold,
-                armed,
-                &project_id,
-                &runtime_id,
-                token_lease_id,
-                token_runtime_generation,
-            )
-            .await?;
-            return Ok(Json(answer));
+        LeasePoll::Validate(lock) => lock,
+        LeasePoll::Idle(retry_in) => {
+            record_resources.await;
+            if let (Some(hold), Some(armed)) = (lease_hold.as_ref(), notified.as_mut().as_pin_mut())
+            {
+                drop(connection);
+                let answer = hold_lease_poll(
+                    &state,
+                    hold,
+                    retry_in,
+                    armed,
+                    &project_id,
+                    &runtime_id,
+                    token_lease_id,
+                    token_runtime_generation,
+                )
+                .await?;
+                return Ok(Json(answer));
+            }
+            info!(project_id = %project_id, "agent lease returned no jobs");
+            return Ok(Json(AgentLeaseResponse {
+                jobs: Vec::new(),
+                waited: false,
+            }));
         }
-        info!(project_id = %project_id, "agent lease returned no jobs");
-        return Ok(Json(AgentLeaseResponse {
-            jobs: Vec::new(),
-            waited: false,
-        }));
-    }
-    let transaction = connection
+    };
+    let mut transaction = connection
         .transaction()
         .await
         .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
-
-    let LeasingRuntime {
-        is_private_self_hosted: runtime_is_private_self_hosted,
-        accepts_attachment_downloads,
-    } = ensure_runtime_can_lease(
+    let mut leasing = ensure_runtime_can_lease(
         &state,
         &transaction,
         &project_id,
         &runtime_id,
         token_lease_id,
         token_runtime_generation,
+        lock,
     )
     .await?;
+    if leasing.touch_due && matches!(lock, ReportingLock::Check) {
+        // Release the read lock before competing for the writer lock.
+        // Recheck the entire binding, including attachment support.
+        end_report_check(transaction).await?;
+        transaction = connection
+            .transaction()
+            .await
+            .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
+        leasing = ensure_runtime_can_lease(
+            &state,
+            &transaction,
+            &project_id,
+            &runtime_id,
+            token_lease_id,
+            token_runtime_generation,
+            ReportingLock::Touch,
+        )
+        .await?;
+    }
     record_resources.await;
-    runtime::touch_runtime_last_seen(&transaction, &runtime_id).await?;
+    if leasing.touch_due {
+        runtime::touch_runtime_last_seen(&transaction, &runtime_id).await?;
+    }
+    let LeasingRuntime {
+        is_private_self_hosted: runtime_is_private_self_hosted,
+        accepts_attachment_downloads,
+        ..
+    } = leasing;
 
     let mut jobs = Vec::new();
     let mut batch_mode = AgentLeaseBatchMode::None;
@@ -1315,6 +1419,7 @@ pub(crate) async fn agent_lease(
             let answer = hold_lease_poll(
                 &state,
                 hold,
+                None,
                 armed,
                 &project_id,
                 &runtime_id,
@@ -1491,6 +1596,7 @@ fn runtime_record_can_lease(
 
 /// What the lease route needs to know about a runtime that may lease.
 struct LeasingRuntime {
+    touch_due: bool,
     is_private_self_hosted: bool,
     /// The runtime downloads `attachment_downloads` before a turn.
     accepts_attachment_downloads: bool,
@@ -1509,14 +1615,57 @@ macro_rules! placement_allows_lease {
     };
 }
 
-/// Whether one read shows that a lease poll can lease nothing and has nothing
-/// to write, so the route answers it without the leasing transaction.
+// Both queries name the job aj. A different target can run here only
+// when this condition holds. The lease still checks team membership,
+// device and owner restrictions, capacity and whether a peer goes first.
+macro_rules! job_allows_spread {
+    () => {
+        "(lower(replace(coalesce(
+              aj.payload #>> '{metadata,runtimeRouting,strategy}',
+              aj.payload #>> '{metadata,runtime_routing,strategy}',
+              aj.payload #>> '{metadata,runtimeRouting,mode}',
+              aj.payload #>> '{metadata,runtime_routing,mode}',
+              ''
+          ), '-', '_')) in ('spread', 'parallel', 'scale_out')
+          or lower(coalesce(
+              aj.payload #>> '{metadata,runtimeRouting,allowUntargetedAcrossPreferredRuntimes}',
+              aj.payload #>> '{metadata,runtimeRouting,allowRuntimeSpread}',
+              aj.payload #>> '{metadata,runtime_routing,allow_runtime_spread}',
+              'false'
+          )) in ('true', '1', 'yes', 'on'))"
+    };
+}
+
+// Both the idle check and the locked selector compare provider holds to
+// the database statement clock. A missing or non-numeric hold is absent.
+macro_rules! turn_retry_deadline_ms {
+    () => {
+        "case when jsonb_typeof(aj.payload #> '{rateLimitRetry,heldUntilMs}') = 'number'
+              then (aj.payload #>> '{rateLimitRetry,heldUntilMs}')::double precision end"
+    };
+}
+
+macro_rules! worker_retry_deadline {
+    () => {
+        "case when jsonb_typeof(aj.payload #> '{metadata,multiAgentPlan,rateLimitRetry,holdMs}') = 'number'
+              then aj.created_at
+                   + (aj.payload #>> '{metadata,multiAgentPlan,rateLimitRetry,holdMs}')::double precision
+                     * interval '1 millisecond' end"
+    };
+}
+
+enum LeasePoll {
+    /// An earlier recheck may be useful when the first retry hold ends.
+    Idle(Option<std::time::Duration>),
+    Validate(ReportingLock),
+}
+
+/// One unlocked read can prove a poll idle or suggest the first lock to
+/// take. An overdue timestamp can save a transaction restart, but only
+/// the locked validation can authorize leasing or touching the timestamp.
 ///
-/// The leasing transaction share-locks the runtime row (Postgres records that
-/// lock on the row itself), touches `last_seen_at` and runs the lease query:
-/// five statements on every poll, every two seconds per runtime, nearly all of
-/// them from runtimes with nothing to do. This read answers such a poll on its
-/// own when all of these hold:
+/// An idle poll avoids locking the runtime row and running the lease
+/// query. This read answers such a poll on its own when all of these hold:
 ///
 /// - the runtime is registered for the project, its token matches its current
 ///   generation and it may lease: [`ensure_runtime_can_lease`]'s checks, on the
@@ -1528,7 +1677,7 @@ macro_rules! placement_allows_lease {
 ///   only the project's queued jobs, but no job that runs once (one holding
 ///   device grants, or a local-engine turn) and can no longer start
 ///   (`device_grants::run_once_job_cannot_start`), and of those only one that
-///   targets this runtime, targets none, or carries runtime routing metadata
+///   targets this runtime, targets none, or permits runtime spread
 ///   (a spread job may run on a runtime it does not target). A local-engine
 ///   turn counts only when this runtime could lease it now, by the lease
 ///   clause's own lane conditions (`claude_code_lane::lane_turn_runs_on`):
@@ -1541,6 +1690,10 @@ macro_rules! placement_allows_lease {
 ///   keep this runtime, or any other of the space, from this read meanwhile.
 ///   Nor does work count that waits for a computer just back
 ///   (`runtime::waited_for_a_computer_just_back`).
+///   A provider retry waits for both of its possible holds. Only a
+///   previously leased job or a newly dispatched plan worker can carry
+///   such a hold. Any older row without those markers still takes the
+///   full check, which enforces both holds unconditionally.
 ///   This read counts every other such job, whatever the lease query's other
 ///   filters would say about it.
 ///
@@ -1554,24 +1707,33 @@ macro_rules! placement_allows_lease {
 /// brings a deleted space back, so that refusal needs no lock, and a machine
 /// of a deleted space that keeps polling costs one read a poll, not a
 /// transaction.
-async fn idle_lease_poll_finds_no_work(
+async fn lease_poll_preflight(
     state: &AppState,
     client: &tokio_postgres::Client,
     project_id: &Uuid,
     runtime_id: &Uuid,
     token_lease_id: Option<Uuid>,
     token_runtime_generation: Option<Uuid>,
-) -> Result<bool, (StatusCode, Json<ApiError>)> {
+) -> Result<LeasePoll, (StatusCode, Json<ApiError>)> {
     let row = match client
-        .query_opt(
+        .query_typed_opt(
             concat!(
                 "select r.provider, r.status, r.capabilities, r.active_lease_id,
                     p.status as project_status,
                     r.last_seen_at is not null
                       and r.last_seen_at >= now() - ($3::bigint * interval '1 second')
                       as seen_recently,
-                    exists (
-                        select 1
+                    (
+                      with candidates as materialized (
+                        select case when aj.lease_attempts > 0 or aj.agent_role = 'worker'
+                               then greatest(0::double precision,
+                                    ",
+                turn_retry_deadline_ms!(),
+                " - extract(epoch from statement_timestamp()) * 1000,
+                                    extract(epoch from (",
+                worker_retry_deadline!(),
+                " - statement_timestamp())) * 1000)
+                               else 0 end as delay_ms
                         from agent_jobs aj
                         ",
                 crate::claude_code_lane::lane_job_login!(),
@@ -1596,8 +1758,13 @@ async fn idle_lease_poll_finds_no_work(
                           and (
                               aj.target_runtime_id is null
                               or aj.target_runtime_id = r.id
-                              or aj.payload #> '{metadata,runtimeRouting}' is not null
-                              or aj.payload #> '{metadata,runtime_routing}' is not null
+                              or (
+                                  (aj.payload #> '{metadata,runtimeRouting}' is not null
+                                   or aj.payload #> '{metadata,runtime_routing}' is not null)
+                                  and ",
+                job_allows_spread!(),
+                "
+                              )
                           )
                           and (
                               aj.engine is null
@@ -1608,12 +1775,19 @@ async fn idle_lease_poll_finds_no_work(
                           and (aj.engine is not null or not ",
                 crate::claude_code_lane::holds_a_lane_turn!("r.id"),
                 ")
-                    ) as has_queued_work
+                      )
+                      -- Stop at the first job that could run now. Only
+                      -- search all the delays if every candidate waits.
+                      select coalesce(
+                          (select delay_ms from candidates where delay_ms = 0 limit 1),
+                          (select min(delay_ms) from candidates)
+                      )
+                    ) as next_job_ms
              from runtimes r
              join projects p on p.id = r.project_id
              where r.id = $1 and r.project_id = $2"
             ),
-            &[
+            typed![
                 runtime_id,
                 project_id,
                 &runtime::RUNTIME_LAST_SEEN_TOUCH_INTERVAL_SECONDS,
@@ -1623,14 +1797,14 @@ async fn idle_lease_poll_finds_no_work(
         .await
     {
         Ok(Some(row)) => row,
-        Ok(None) => return Ok(false),
+        Ok(None) => return Ok(LeasePoll::Validate(ReportingLock::Check)),
         Err(error) => {
             warn!(
                 ?error,
                 runtime_id = %runtime_id,
                 "idle lease check failed; leasing in a transaction"
             );
-            return Ok(false);
+            return Ok(LeasePoll::Validate(ReportingLock::Check));
         }
     };
     let provider: String = row.get("provider");
@@ -1651,15 +1825,61 @@ async fn idle_lease_poll_finds_no_work(
     if token_matches && project_status == "deleted" {
         return Err(space_deleted(StatusCode::GONE));
     }
-    let seen_recently = row.get::<_, Option<bool>>("seen_recently").unwrap_or(false);
-    let has_queued_work = row
-        .get::<_, Option<bool>>("has_queued_work")
-        .unwrap_or(true);
-    if !seen_recently || has_queued_work {
-        return Ok(false);
+    let seen_recently = row.get::<_, Option<bool>>("seen_recently");
+    let next_job_ms = row.get::<_, Option<f64>>("next_job_ms");
+    let may_lease = || {
+        token_matches
+            && runtime_record_can_lease(&provider, &status, &capabilities, is_private_self_hosted)
+    };
+    Ok(match (seen_recently, next_job_ms) {
+        (Some(true), None) if may_lease() => LeasePoll::Idle(None),
+        (Some(true), Some(ms)) if ms > 0.0 && may_lease() => {
+            LeasePoll::Idle(Some(std::time::Duration::from_millis(ms.ceil() as u64)))
+        }
+        (Some(false), _) if may_lease() => LeasePoll::Validate(ReportingLock::Touch),
+        _ => LeasePoll::Validate(ReportingLock::Check),
+    })
+}
+
+/// Keep ordinary lease and heartbeat checks compatible with other readers.
+/// Two SHARE holders trying to update the same overdue runtime can deadlock.
+/// A shared check finding a touch due reopens once before any other locks.
+/// Its new transaction must validate all runtime state again, including
+/// the age against the same transaction clock as touch_runtime_last_seen.
+#[derive(Clone, Copy)]
+enum ReportingLock {
+    Check,
+    Touch,
+}
+
+impl ReportingLock {
+    fn query(self) -> &'static str {
+        macro_rules! query {
+            ($lock:literal) => {
+                concat!("select r.provider, r.status, r.capabilities, r.active_lease_id,
+                    p.status as project_status,
+                    (r.last_seen_at is null
+                     or r.last_seen_at < now() - ($3::bigint * interval '1 second')) as touch_due
+             from runtimes r
+             join projects p on p.id = r.project_id
+             where r.id = $1 and r.project_id = $2
+             ", $lock, " of r")
+            };
+        }
+        match self {
+            Self::Check => query!("for share"),
+            Self::Touch => query!("for no key update"),
+        }
     }
-    Ok(token_matches
-        && runtime_record_can_lease(&provider, &status, &capabilities, is_private_self_hosted))
+}
+
+async fn end_report_check(
+    transaction: tokio_postgres::Transaction<'_>,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    transaction
+        .rollback()
+        .await
+        .map_err(|error| internal_error(format!("failed to end runtime activity check: {error}")))
 }
 
 /// Validate that the runtime may lease jobs, and return whether it is a
@@ -1671,18 +1891,18 @@ async fn ensure_runtime_can_lease(
     runtime_id: &Uuid,
     token_lease_id: Option<Uuid>,
     token_runtime_generation: Option<Uuid>,
+    lock: ReportingLock,
 ) -> Result<LeasingRuntime, (StatusCode, Json<ApiError>)> {
     // `of r`: a lock on the project row too would make every poll hold up a
     // delete of the space.
     let row = transaction
         .query_typed_opt(
-            "select r.provider, r.status, r.capabilities, r.active_lease_id,
-                    p.status as project_status
-             from runtimes r
-             join projects p on p.id = r.project_id
-             where r.id = $1 and r.project_id = $2
-             for share of r",
-            typed![runtime_id, project_id],
+            lock.query(),
+            typed![
+                runtime_id,
+                project_id,
+                &runtime::RUNTIME_LAST_SEEN_TOUCH_INTERVAL_SECONDS
+            ],
         )
         .await
         .map_err(|error| internal_error(format!("failed to validate leasing runtime: {error}")))?;
@@ -1712,6 +1932,7 @@ async fn ensure_runtime_can_lease(
         return Err(forbidden("runtime is not eligible to lease jobs"));
     }
     Ok(LeasingRuntime {
+        touch_due: row.get("touch_due"),
         is_private_self_hosted,
         accepts_attachment_downloads: crate::chat_attachments::runtime_accepts_attachment_downloads(
             &capabilities,
@@ -1730,6 +1951,8 @@ fn ensure_agent_token_runtime_is_active(status: &str) -> Result<(), (StatusCode,
     Ok(())
 }
 
+/// Return whether last_seen_at needs a touch. Only the job heartbeat
+/// itself records it. Preview and proxy checks only validate the runtime.
 pub(crate) async fn ensure_runtime_can_heartbeat(
     state: &AppState,
     transaction: &tokio_postgres::Transaction<'_>,
@@ -1737,7 +1960,28 @@ pub(crate) async fn ensure_runtime_can_heartbeat(
     runtime_id: &Uuid,
     token_lease_id: Option<Uuid>,
     token_runtime_generation: Option<Uuid>,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    check_heartbeat_runtime(
+        state,
+        transaction,
+        project_id,
+        runtime_id,
+        token_lease_id,
+        token_runtime_generation,
+        ReportingLock::Check,
+    )
+    .await
+}
+
+async fn check_heartbeat_runtime(
+    state: &AppState,
+    transaction: &tokio_postgres::Transaction<'_>,
+    project_id: &Uuid,
+    runtime_id: &Uuid,
+    token_lease_id: Option<Uuid>,
+    token_runtime_generation: Option<Uuid>,
+    lock: ReportingLock,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
     // Serialize renewal with runtime stop. Safe stop holds this row FOR UPDATE
     // while it checks active jobs and changes their disposition. Whichever
     // transaction gets the runtime lock first therefore wins cleanly: a live
@@ -1747,13 +1991,12 @@ pub(crate) async fn ensure_runtime_can_heartbeat(
     // heartbeat.
     let row = transaction
         .query_typed_opt(
-            "select r.provider, r.status, r.capabilities, r.active_lease_id,
-                    p.status as project_status
-             from runtimes r
-             join projects p on p.id = r.project_id
-             where r.id = $1 and r.project_id = $2
-             for share of r",
-            typed![runtime_id, project_id],
+            lock.query(),
+            typed![
+                runtime_id,
+                project_id,
+                &runtime::RUNTIME_LAST_SEEN_TOUCH_INTERVAL_SECONDS
+            ],
         )
         .await
         .map_err(|error| {
@@ -1790,7 +2033,7 @@ pub(crate) async fn ensure_runtime_can_heartbeat(
         ));
     }
 
-    Ok(())
+    Ok(row.get("touch_due"))
 }
 
 fn ensure_agent_token_generation_matches(
@@ -2293,7 +2536,7 @@ pub(crate) async fn agent_heartbeat(
         .get()
         .await
         .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
-    let transaction = connection
+    let mut transaction = connection
         .transaction()
         .await
         .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
@@ -2302,7 +2545,7 @@ pub(crate) async fn agent_heartbeat(
         unauthorized("agent token missing runtime scope while strict mode is enabled")
     })?;
 
-    ensure_runtime_can_heartbeat(
+    let touch_due = ensure_runtime_can_heartbeat(
         &state,
         &transaction,
         &project_id,
@@ -2311,7 +2554,26 @@ pub(crate) async fn agent_heartbeat(
         runtime_generation,
     )
     .await?;
-    runtime::touch_runtime_last_seen(&transaction, &runtime_uuid).await?;
+    if touch_due {
+        end_report_check(transaction).await?;
+        transaction = connection
+            .transaction()
+            .await
+            .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
+        if check_heartbeat_runtime(
+            &state,
+            &transaction,
+            &project_id,
+            &runtime_uuid,
+            lease_id,
+            runtime_generation,
+            ReportingLock::Touch,
+        )
+        .await?
+        {
+            runtime::touch_runtime_last_seen(&transaction, &runtime_uuid).await?;
+        }
+    }
 
     // Runtime -> capacity -> job is the same lock order used by lease admission.
     // Late heartbeats must not restore an expired worker after another poll has
@@ -5296,7 +5558,7 @@ pub(crate) async fn lease_next_agent_job(
     // `exclude_platform_ai_jobs` ($10) skips the platform lane: an AI job whose
     // target has no credential. BYO jobs and terminal commands stay leasable.
     let row = transaction
-        .query_opt(
+        .query_typed_opt(
             concat!("with eligible_jobs as (
                 select aj.id,
                        aj.target_runtime_id,
@@ -5305,24 +5567,12 @@ pub(crate) async fn lease_next_agent_job(
                        aj.created_at,
                        aj.engine,
                        aj.payload #>> '{user_id}' as job_user_id,
-                       lower(replace(coalesce(
-                           aj.payload #>> '{metadata,runtimeRouting,strategy}',
-                           aj.payload #>> '{metadata,runtime_routing,strategy}',
-                           aj.payload #>> '{metadata,runtimeRouting,mode}',
-                           aj.payload #>> '{metadata,runtime_routing,mode}',
-                           ''
-                       ), '-', '_')) as runtime_routing_strategy,
+                       ", job_allows_spread!(), " as allows_spread,
                        lower(replace(btrim(coalesce(
                            aj.payload #>> '{metadata,browserTransport}',
                            aj.payload #>> '{metadata,browser_transport}',
                            ''
                        )), '_', '-')) as browser_transport,
-                       lower(coalesce(
-                           aj.payload #>> '{metadata,runtimeRouting,allowUntargetedAcrossPreferredRuntimes}',
-                           aj.payload #>> '{metadata,runtimeRouting,allowRuntimeSpread}',
-                           aj.payload #>> '{metadata,runtime_routing,allow_runtime_spread}',
-                           'false'
-                       )) as runtime_routing_allow_spread,
                        lower(replace(coalesce(
                            aj.payload #>> '{metadata,writeScope,mode}',
                            aj.payload #>> '{metadata,write_scope,mode}',
@@ -5427,31 +5677,18 @@ pub(crate) async fn lease_next_agent_job(
                         -- Instafy AI: it runs on its person's own runtime.
                         and aj.engine is null
                   )
-                  -- A turn put back in the queue after a short provider
-                  -- rate limit waits out its hold first
-                  -- (`turn_rate_limit_retry`).
-                  and not coalesce(
-                        jsonb_typeof(aj.payload #> '{rateLimitRetry,heldUntilMs}') = 'number'
-                        and (aj.payload #>> '{rateLimitRetry,heldUntilMs}')::double precision
-                            > extract(epoch from statement_timestamp()) * 1000,
-                        false
-                  )
-                  -- A plan lane started again after a short provider rate
-                  -- limit waits out the stated delay first
-                  -- (`multi_agent_plan::rate_limit_retry`).
-                  and not (
-                        case
-                            when jsonb_typeof(aj.payload #> '{metadata,multiAgentPlan,rateLimitRetry,holdMs}') = 'number'
-                            then aj.created_at
-                                 + (aj.payload #>> '{metadata,multiAgentPlan,rateLimitRetry,holdMs}')::double precision
-                                   * interval '1 millisecond'
-                                 > statement_timestamp()
-                            else false
-                        end
-                  )
+                  -- Both provider retry holds have to end before leasing.
+                  and not coalesce(", turn_retry_deadline_ms!(), "
+                        > extract(epoch from statement_timestamp()) * 1000, false)
+                  and not coalesce(", worker_retry_deadline!(), "
+                        > statement_timestamp(), false)
              ),
-             candidate as (
-                select id, lane_login_id
+             -- Share just the routing and ordering fields. In particular,
+             -- teams queued for another runtime must not trigger history
+             -- searches when none of their jobs can run here.
+             routable_jobs as materialized (
+                select id, lane_login_id, target_runtime_id, priority, created_at,
+                       case when multi_agent_group_id is not null and allows_spread then multi_agent_group_id end as spread_group_id
                 from eligible_jobs
                 where true
                   and (
@@ -5462,22 +5699,10 @@ pub(crate) async fn lease_next_agent_job(
                         or (engine is not null and target_runtime_id is null)
                         or (
                             browser_transport not in ('desktop-personal', 'shared')
-                            and
-                            (
-                                target_runtime_id is null
-                                or runtime_routing_strategy in ('spread', 'parallel', 'scale_out')
-                                or runtime_routing_allow_spread in ('true', '1', 'yes', 'on')
-                            )
+                            and (target_runtime_id is null or allows_spread)
+                            and ($4 or allows_spread)
                             and (
-                                $4
-                                or runtime_routing_strategy in ('spread', 'parallel', 'scale_out')
-                                or runtime_routing_allow_spread in ('true', '1', 'yes', 'on')
-                            )
-                            and (
-                                not (
-                                    runtime_routing_strategy in ('spread', 'parallel', 'scale_out')
-                                    or runtime_routing_allow_spread in ('true', '1', 'yes', 'on')
-                                )
+                                not allows_spread
                                 or multi_agent_group_id is null
                                 or multi_agent_parent_runtime_id = $2::text
                                 or exists (
@@ -5548,13 +5773,7 @@ pub(crate) async fn lease_next_agent_job(
                             )
                         )
                       )
-                  and (
-                        not $7
-                        or not (
-                            runtime_routing_strategy in ('spread', 'parallel', 'scale_out')
-                            or runtime_routing_allow_spread in ('true', '1', 'yes', 'on')
-                        )
-                      )
+                  and (not $7 or not allows_spread)
                   and (
                         $8::uuid is null
                         or conversation_id = $8::uuid
@@ -5565,10 +5784,7 @@ pub(crate) async fn lease_next_agent_job(
                       )
                   and not (
                         $2 is not null
-                        and (
-                            runtime_routing_strategy in ('spread', 'parallel', 'scale_out')
-                            or runtime_routing_allow_spread in ('true', '1', 'yes', 'on')
-                        )
+                        and allows_spread
                         and exists (
                             select 1
                             from agent_jobs busy
@@ -5578,46 +5794,57 @@ pub(crate) async fn lease_next_agent_job(
                               and busy.lease_expires_at > statement_timestamp()
                         )
                       )
-                  and not (
+             ),
+             candidate as (
+                select id, lane_login_id
+                from routable_jobs
+                where not (
                         $2 is not null
-                        and multi_agent_group_id is not null
-                        and (
-                            runtime_routing_strategy in ('spread', 'parallel', 'scale_out')
-                            or runtime_routing_allow_spread in ('true', '1', 'yes', 'on')
-                        )
-                        and exists (
-                            select 1
-                            from agent_jobs handled_by_this_runtime
-                            where handled_by_this_runtime.project_id = $1
-                              and handled_by_this_runtime.leased_by_runtime_id = $2
-                              and handled_by_this_runtime.status <> 'queued'
-                              and nullif(
-                                  handled_by_this_runtime.payload #>> '{metadata,multiAgentPlan,groupId}',
-                                  ''
-                              ) = multi_agent_group_id
-                        )
-                        and exists (
-                            select 1
-                            from runtimes group_runtime
-                            join runtime_leases group_runtime_lease
-                              on group_runtime_lease.id = group_runtime.active_lease_id
-                            where group_runtime.id <> $2
-                              and group_runtime.project_id = $1
-                              and group_runtime.status in ('ready', 'running')
-                              and group_runtime.last_seen_at >= statement_timestamp() - interval '90 seconds'
-                              and group_runtime_lease.released_at is null
-                              and group_runtime_lease.metadata #>> '{groupId}' = multi_agent_group_id
-                              and not exists (
-                                  select 1
-                                  from agent_jobs handled_by_group_runtime
-                                  where handled_by_group_runtime.project_id = $1
-                                    and handled_by_group_runtime.leased_by_runtime_id = group_runtime.id
-                                    and handled_by_group_runtime.status <> 'queued'
-                                    and nullif(
-                                        handled_by_group_runtime.payload #>> '{metadata,multiAgentPlan,groupId}',
-                                        ''
-                                    ) = multi_agent_group_id
-                              )
+                        and spread_group_id is not null
+                        -- Compute the yield decision once per team in this
+                        -- statement. A burst can queue many siblings but
+                        -- none of them changes the history of this snapshot.
+                        and spread_group_id in (
+                            with spread_peers as materialized (
+                                select peer.id, lease.metadata #>> '{groupId}' as team_id
+                                from runtimes peer
+                                join runtime_leases lease on lease.id = peer.active_lease_id
+                                where peer.id <> $2
+                                  and peer.project_id = $1
+                                  and peer.status in ('ready', 'running')
+                                  and peer.last_seen_at >= statement_timestamp() - interval '90 seconds'
+                                  and lease.released_at is null
+                            )
+                            select team.team_id
+                            from (
+                                select distinct team_id
+                                from spread_peers
+                                where team_id <> ''
+                                  and team_id in (select spread_group_id from routable_jobs)
+                            ) team
+                            -- Leave peer history alone on our first turn.
+                            where case when exists (
+                                select 1
+                                from agent_jobs handled_by_this_runtime
+                                where handled_by_this_runtime.project_id = $1
+                                  and handled_by_this_runtime.leased_by_runtime_id = $2
+                                  and handled_by_this_runtime.status <> 'queued'
+                                  and handled_by_this_runtime.payload #>> '{metadata,multiAgentPlan,groupId}'
+                                      = team.team_id
+                            ) then exists (
+                                select 1
+                                from spread_peers peer
+                                where peer.team_id = team.team_id
+                                  and not exists (
+                                      select 1
+                                      from agent_jobs handled_by_group_runtime
+                                      where handled_by_group_runtime.project_id = $1
+                                        and handled_by_group_runtime.leased_by_runtime_id = peer.id
+                                        and handled_by_group_runtime.status <> 'queued'
+                                        and handled_by_group_runtime.payload #>> '{metadata,multiAgentPlan,groupId}'
+                                            = team.team_id
+                                  )
+                            ) else false end
                         )
                       )
                 order by
@@ -5654,7 +5881,7 @@ pub(crate) async fn lease_next_agent_job(
                and ", placement_allows_lease!("$2"), "
                and not ", crate::sign_in_room::job_connection_is_gone!("aj"), "
              returning aj.*"),
-            &[
+            typed![
                 project_id,
                 &runtime_uuid,
                 &lease_seconds,

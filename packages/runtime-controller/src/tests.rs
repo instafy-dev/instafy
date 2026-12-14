@@ -15024,11 +15024,24 @@ async fn lease_next_agent_job_yields_spread_group_to_unused_group_runtime() -> a
         )
         .await?;
 
-    // Nonexistent or stale capacity must not reserve the queued sibling.
-    for (status, stale) in [("requested", false), ("ready", true)] {
-        client.execute("update runtimes set status=$2, last_seen_at=now()-make_interval(secs=>$3) where id=$1",
-            &[&group_runtime_id, &status, &(if stale { 180.0_f64 } else { 0.0_f64 })]).await?;
+    // Only another runtime with an active lease in this project could
+    // reserve the sibling. It must still be ready and recently seen.
+    let active = Some(group_lease_id);
+    for (peer, project, lease, status, age) in [
+        (group_runtime_id, project_id, None, "ready", 0.0),
+        (parent_runtime_id, project_id, active, "ready", 0.0),
+        (group_runtime_id, Uuid::new_v4(), active, "ready", 0.0),
+        (group_runtime_id, project_id, active, "requested", 0.0),
+        (group_runtime_id, project_id, active, "ready", 180.0),
+    ] {
         let transaction = client.transaction().await?;
+        transaction
+            .execute(
+                "update runtimes set id=$2, project_id=$3, active_lease_id=$4, status=$5,
+                        last_seen_at=now()-make_interval(secs=>$6) where id=$1",
+                &[&group_runtime_id, &peer, &project, &lease, &status, &age],
+            )
+            .await?;
         let leased = agent::lease_next_agent_job(
             &transaction,
             &project_id,
@@ -15047,12 +15060,76 @@ async fn lease_next_agent_job_yields_spread_group_to_unused_group_runtime() -> a
         assert_eq!(leased.map(|job| job.id), Some(queued_job_id));
         transaction.rollback().await?;
     }
-    client
-        .execute(
-            "update runtimes set status='ready',last_seen_at=now() where id=$1",
-            &[&group_runtime_id],
+
+    // Keep an unrelated team second in the queue. A sibling goes to
+    // this runtime only after every eligible peer has handled that exact
+    // team in this project. A peer can have history in both teams.
+    let other_job_id = Uuid::new_v4();
+    let team = group_id.to_string();
+    for (prior_project, prior_team, another_peer, expected) in [
+        (project_id, team.as_str(), false, queued_job_id),
+        (project_id, team.as_str(), true, other_job_id),
+        (Uuid::new_v4(), team.as_str(), false, other_job_id),
+        (project_id, "legacy-team", false, other_job_id),
+    ] {
+        let transaction = client.transaction().await?;
+        transaction
+            .execute(
+                "insert into agent_jobs (id, project_id, status, payload, leased_by_runtime_id)
+                 values ($1, $2, 'completed', jsonb_set($3, '{metadata,multiAgentPlan,groupId}', to_jsonb($4::text)), $5)",
+                &[&Uuid::new_v4(), &prior_project, &spread_payload, &prior_team, &group_runtime_id],
+            )
+            .await?;
+        transaction
+            .execute(
+                // A higher-priority job parented on the peer is not routable here.
+                "insert into agent_jobs (id, project_id, status, payload, priority, target_runtime_id)
+                 values ($1, $2, 'queued', jsonb_set($3, '{metadata,multiAgentPlan,groupId}', to_jsonb('legacy-team'::text)), 20, $4),
+                        ($5, $2, 'queued', jsonb_set($3, '{metadata,multiAgentPlan,parentRuntimeId}', to_jsonb($6::uuid)), 0, $6)",
+                &[
+                    &other_job_id,
+                    &project_id,
+                    &spread_payload,
+                    &parent_runtime_id,
+                    &Uuid::new_v4(),
+                    &group_runtime_id,
+                ],
+            )
+            .await?;
+        if another_peer {
+            let lease_id = Uuid::new_v4();
+            transaction
+                .execute(
+                    "insert into runtime_leases (id, metadata) values ($1, $2)",
+                    &[&lease_id, &PgJson(json!({ "groupId": group_id }))],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "insert into runtimes (id, project_id, status, active_lease_id)
+                     values ($1, $2, 'running', $3)",
+                    &[&Uuid::new_v4(), &project_id, &lease_id],
+                )
+                .await?;
+        }
+        let leased = agent::lease_next_agent_job(
+            &transaction,
+            &project_id,
+            Some(&parent_runtime_id),
+            120,
+            false,
+            false,
+            false,
+            false,
+            None,
+            None,
+            false,
         )
-        .await?;
+        .await
+        .map_err(|error| controller_error("select among spread teams", error))?;
+        assert_eq!(leased.map(|job| job.id), Some(expected));
+        transaction.rollback().await?;
+    }
 
     let transaction = client.transaction().await?;
     let parent_lease = agent::lease_next_agent_job(
@@ -30047,6 +30124,37 @@ async fn agent_context_cards_round_trip_scoped_by_agent_and_conversation() -> an
         cards[0]["context"],
         "The user said their uncle is named Tom."
     );
+
+    // The agent asks for context without an agent filter before it starts a
+    // turn. It should not need a separate prepare round trip for this read.
+    {
+        use crate::tests_round_trips::{counting_hop, pool_through, test_database_address, Tally};
+        let tally = std::sync::Arc::new(Tally::default());
+        let hop = counting_hop(test_database_address().await?, tally.clone()).await?;
+        let through = build_test_state(pool_through(hop).await?, config.clone());
+        let lookup = crate::agent_contexts::router().with_state(through);
+        tally.reset();
+        let response = lookup
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/projects/{project_id}/agent-contexts?scopeKind=conversation&scopeId={conversation_id}&limit=12"
+                    ))
+                    .header(
+                        axum::http::header::AUTHORIZATION,
+                        format!("Bearer {}", token.token),
+                    )
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await?;
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body)?,
+            listed_json
+        );
+        assert_eq!(tally.named_parses(), 0, "prompt lookup prepared separately");
+    }
 
     let multi_term_listed = app
         .oneshot(

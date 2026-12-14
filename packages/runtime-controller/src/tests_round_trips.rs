@@ -41,16 +41,42 @@ pub(crate) struct Tally {
     named_parses: AtomicUsize,
     /// Simple queries that change the schema (`create`, `alter`, `revoke`, ...).
     schema_queries: AtomicUsize,
+    /// Attempted updates, including those matching no runtime.
+    runtime_updates: AtomicUsize,
+    /// Runtime checks before a lease or heartbeat.
+    queue_checks: AtomicUsize,
+    runtime_shared: AtomicUsize,
+    runtime_exclusive: AtomicUsize,
 }
 
 impl Tally {
     pub(crate) fn reset(&self) {
         self.named_parses.store(0, Ordering::SeqCst);
         self.schema_queries.store(0, Ordering::SeqCst);
+        self.runtime_updates.store(0, Ordering::SeqCst);
+        self.queue_checks.store(0, Ordering::SeqCst);
+        self.runtime_shared.store(0, Ordering::SeqCst);
+        self.runtime_exclusive.store(0, Ordering::SeqCst);
     }
 
     pub(crate) fn named_parses(&self) -> usize {
         self.named_parses.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn runtime_updates(&self) -> usize {
+        self.runtime_updates.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn queue_checks(&self) -> usize {
+        self.queue_checks.load(Ordering::SeqCst)
+    }
+
+    /// Number of shared and writer checks, respectively.
+    pub(crate) fn runtime_checks(&self) -> (usize, usize) {
+        (
+            self.runtime_shared.load(Ordering::SeqCst),
+            self.runtime_exclusive.load(Ordering::SeqCst),
+        )
     }
 
     pub(crate) fn schema_queries(&self) -> usize {
@@ -92,8 +118,34 @@ impl ClientMessages {
             if self.started {
                 let body = &self.pending[5..total];
                 match self.pending[0] {
-                    b'P' if body.first().is_some_and(|byte| *byte != 0) => {
-                        tally.named_parses.fetch_add(1, Ordering::SeqCst);
+                    b'P' => {
+                        let mut fields = body.split(|byte| *byte == 0);
+                        if fields.next().is_some_and(|name| !name.is_empty()) {
+                            tally.named_parses.fetch_add(1, Ordering::SeqCst);
+                        }
+                        if let Some(sql) = fields.next() {
+                            let sql = String::from_utf8_lossy(sql);
+                            if sql.contains("as next_job_ms") {
+                                tally.queue_checks.fetch_add(1, Ordering::SeqCst);
+                            }
+                            if sql.contains("as touch_due") {
+                                if sql.trim_end().ends_with("for share of r") {
+                                    tally.runtime_shared.fetch_add(1, Ordering::SeqCst);
+                                } else if sql.trim_end().ends_with("for no key update of r") {
+                                    tally.runtime_exclusive.fetch_add(1, Ordering::SeqCst);
+                                }
+                            }
+                            let mut words = sql.split_whitespace();
+                            if words
+                                .next()
+                                .is_some_and(|s| s.eq_ignore_ascii_case("update"))
+                                && words
+                                    .next()
+                                    .is_some_and(|s| s.eq_ignore_ascii_case("runtimes"))
+                            {
+                                tally.runtime_updates.fetch_add(1, Ordering::SeqCst);
+                            }
+                        }
                     }
                     b'Q' if Self::changes_schema(body) => {
                         tally.schema_queries.fetch_add(1, Ordering::SeqCst);
@@ -254,7 +306,7 @@ async fn send_hello(
 }
 
 #[test]
-fn only_named_parses_and_schema_queries_are_counted() {
+fn named_parses_schema_queries_and_runtime_updates_are_counted() {
     let tally = Tally::default();
     let mut messages = ClientMessages::default();
     // An SSL request, then a startup message: neither has a type byte.
@@ -278,6 +330,18 @@ fn only_named_parses_and_schema_queries_are_counted() {
     };
     wire.extend(parse("s1"));
     wire.extend(parse(""));
+    wire.extend(message(
+        b'P',
+        b"\0select true as touch_due from runtimes r for share of r\0\0\0",
+    ));
+    wire.extend(message(
+        b'P',
+        b"\0select true as touch_due from runtimes r for no key update of r\0\0\0",
+    ));
+    wire.extend(message(
+        b'P',
+        b"\0UPDATE runtimes SET last_seen_at = now()\0\0\0",
+    ));
     wire.extend(message(b'S', b""));
     wire.extend(message(
         b'Q',
@@ -293,6 +357,11 @@ fn only_named_parses_and_schema_queries_are_counted() {
     messages.read(tail, &tally);
     assert_eq!(tally.named_parses(), 2);
     assert_eq!(tally.schema_queries(), 1);
+    assert_eq!(tally.runtime_updates(), 1);
+    assert_eq!(tally.runtime_checks(), (1, 1));
+    tally.reset();
+    assert_eq!(tally.runtime_updates(), 0);
+    assert_eq!(tally.runtime_checks(), (0, 0));
 }
 
 #[tokio::test]
@@ -573,6 +642,11 @@ async fn a_repeat_heartbeat_prepares_no_statement_on_its_own() -> anyhow::Result
     )
     .await?;
     let prepared_alone = tally.named_parses();
+    assert_eq!(
+        tally.runtime_updates(),
+        0,
+        "a fresh heartbeat should skip the runtime update"
+    );
     assert_eq!(
         prepared_alone, 0,
         "a repeat heartbeat prepared {prepared_alone} statement(s) on their own; each waits an \
