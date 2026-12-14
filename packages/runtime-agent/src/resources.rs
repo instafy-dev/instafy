@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde::Serialize;
 use sysinfo::{Disks, System};
@@ -33,14 +33,13 @@ pub struct ResourceSampler {
     system: System,
     disks: Disks,
     workspace_root: PathBuf,
-    last_cpu_usage_usec: Option<u64>,
-    last_cpu_sample_at: Option<Instant>,
+    last_cpu_sample: Option<(u64, Instant)>,
 }
 
 impl ResourceSampler {
     pub fn new(workspace_root: PathBuf) -> Self {
         let mut system = System::new();
-        system.refresh_cpu();
+        system.refresh_cpu_usage();
         system.refresh_memory();
         let disks = Disks::new_with_refreshed_list();
 
@@ -48,8 +47,9 @@ impl ResourceSampler {
             system,
             disks,
             workspace_root,
-            last_cpu_usage_usec: None,
-            last_cpu_sample_at: None,
+            // Registration and checkout provide the first sampling interval.
+            // Without a cgroup counter, sample() still uses the system fallback.
+            last_cpu_sample: read_cgroup_cpu_sample(),
         }
     }
 
@@ -97,11 +97,8 @@ impl ResourceSampler {
     }
 
     fn sample_cgroup_cpu_pct(&mut self, cpu_limit_cores: Option<f64>) -> Option<f64> {
-        let usage_usec = read_cgroup_cpu_usage_usec()?;
-        let now = Instant::now();
-        let previous_usage = self.last_cpu_usage_usec.replace(usage_usec);
-        let previous_at = self.last_cpu_sample_at.replace(now);
-        let (previous_usage, previous_at) = (previous_usage?, previous_at?);
+        let (usage_usec, now) = read_cgroup_cpu_sample()?;
+        let (previous_usage, previous_at) = self.last_cpu_sample.replace((usage_usec, now))?;
 
         let elapsed_usec = now.duration_since(previous_at).as_micros() as f64;
         if elapsed_usec <= 0.0 {
@@ -120,6 +117,10 @@ impl ResourceSampler {
         let pct = (delta_usage_usec / (elapsed_usec * cores)) * 100.0;
         Some(pct.max(0.0).min(100.0))
     }
+}
+
+fn read_cgroup_cpu_sample() -> Option<(u64, Instant)> {
+    Some((read_cgroup_cpu_usage_usec()?, Instant::now()))
 }
 
 fn read_cgroup_cpu_usage_usec() -> Option<u64> {
@@ -150,9 +151,10 @@ fn read_cgroup_cpu_usage_usec() -> Option<u64> {
 }
 
 fn sample_sysinfo_cpu_pct(system: &mut System) -> Option<f64> {
-    system.refresh_cpu();
-    std::thread::sleep(Duration::from_millis(75));
-    system.refresh_cpu();
+    // The sampler lives across leases and heartbeats. Use its previous
+    // reading as the baseline. Sysinfo can reuse the last value when
+    // requests are closer than its minimum CPU update interval.
+    system.refresh_cpu_usage();
     let usage = system.global_cpu_info().cpu_usage() as f64;
     Some(usage.max(0.0).min(100.0))
 }
@@ -217,4 +219,37 @@ fn best_disk_for_path<'a>(disks: &'a Disks, target: &Path) -> Option<&'a sysinfo
     }
 
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn system_cpu_fallback_does_not_wait_on_every_lease_or_heartbeat() {
+        let mut sampler = ResourceSampler::new(std::env::temp_dir());
+        // Exercise the fallback even on a runner with cgroup counters.
+        // Allow slow individual reads on a busy machine.
+        let mut fastest = Duration::MAX;
+        for _ in 0..5 {
+            let start = Instant::now();
+            let usage = sample_sysinfo_cpu_pct(&mut sampler.system).unwrap();
+            fastest = fastest.min(start.elapsed());
+            assert!((0.0..=100.0).contains(&usage));
+        }
+        assert!(fastest < Duration::from_millis(75), "{fastest:?}");
+    }
+
+    #[test]
+    fn first_poll_can_use_a_cgroup_counter_present_at_startup() {
+        let has_counter = read_cgroup_cpu_usage_usec().is_some();
+        let mut sampler = ResourceSampler::new(std::env::temp_dir());
+        std::thread::sleep(Duration::from_millis(1));
+        let first = sampler.sample_cgroup_cpu_pct(Some(1.0));
+        assert_eq!(first.is_some(), has_counter);
+        if let Some(percent) = first {
+            assert!((0.0..=100.0).contains(&percent));
+        }
+    }
 }

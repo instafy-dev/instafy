@@ -455,8 +455,6 @@ impl Config {
                     let rathole_state_dir = std::env::var("RATHOLE_STATE_DIR")
                         .map(PathBuf::from)
                         .unwrap_or_else(|_| workspace_root.join(".instafy").join("rathole"));
-                    let rathole_use_subcommands = parse_env_bool("RATHOLE_USE_SUBCOMMANDS")
-                        .unwrap_or_else(|| detect_rathole_use_subcommands(&rathole_bin));
                     let tunnel_refresh_margin =
                         std::env::var("ORIGIN_TUNNEL_REFRESH_MARGIN_SECONDS")
                             .ok()
@@ -537,6 +535,11 @@ impl Config {
                         .to_ascii_lowercase();
                     let tunnel_enabled = parse_env_bool("ORIGIN_TUNNEL_ENABLED")
                         .unwrap_or_else(|| mode != "desktop");
+                    let rathole_use_subcommands = resolve_rathole_mode(
+                        tunnel_enabled,
+                        parse_env_bool("RATHOLE_USE_SUBCOMMANDS"),
+                        || detect_rathole_use_subcommands(&rathole_bin),
+                    );
                     let tunnel_provider = std::env::var("ORIGIN_TUNNEL_PROVIDER")
                         .ok()
                         .map(|value| value.trim().to_string())
@@ -711,6 +714,16 @@ fn apply_claude_code_capability(capabilities: &mut Value, claude_code: Option<Va
     }
 }
 
+// A disabled origin tunnel never requests an assignment. The preview
+// restart path uses its own arguments and only shares the binary path.
+fn resolve_rathole_mode(
+    tunnel_enabled: bool,
+    configured: Option<bool>,
+    detect: impl FnOnce() -> bool,
+) -> bool {
+    configured.unwrap_or_else(|| tunnel_enabled && detect())
+}
+
 fn detect_rathole_use_subcommands(bin: &str) -> bool {
     let Ok(output) = Command::new(bin).arg("--help").output() else {
         return false;
@@ -739,6 +752,21 @@ mod tests {
     use crate::model_environment::LAUNCH_CREDENTIAL_ENV_KEYS;
     use serde_json::json;
     use uuid::Uuid;
+
+    #[test]
+    fn only_enabled_unconfigured_origin_tunnels_probe_the_cli() {
+        let unexpected = || panic!("unexpected rathole probe");
+        assert!(!super::resolve_rathole_mode(false, None, unexpected));
+        for mode in [false, true] {
+            for enabled in [false, true] {
+                assert_eq!(
+                    super::resolve_rathole_mode(enabled, Some(mode), unexpected),
+                    mode
+                );
+            }
+            assert_eq!(super::resolve_rathole_mode(true, None, || mode), mode);
+        }
+    }
 
     #[test]
     fn configured_launch_credentials_are_scrubbed_launch_credentials() {

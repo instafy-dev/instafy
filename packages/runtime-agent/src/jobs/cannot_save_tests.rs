@@ -306,3 +306,58 @@ async fn hand_back_whose_lease_is_refused() {
         "nothing reached the model"
     );
 }
+
+#[tokio::test]
+async fn read_only_terminal_skips_only_a_verified_nonwriting_fallback() {
+    let controller = RefusingController::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = (*test_job_processor(tmp.path()).config).clone();
+    config.controller_jwks_url = controller.url.join("/.well-known/jwks.json").unwrap();
+    config.controller_base_url = controller.url.clone();
+    let processor = JobProcessor::new(Arc::new(config));
+    let registration = super::tests::test_registration_with_proxy();
+    let mut job = test_lease_job(Some("terminal_command"), json!({"writeIntent": false}));
+    let project = job.project_id.unwrap();
+    let runtime = registration.runtime_id;
+    let run = Uuid::new_v4();
+    job.run_id = Some(run);
+    let issue = |scopes: &[&str]| controller.job_token(project, runtime, run, scopes);
+    let read = issue(&["prompt.execute", "git.token.mint.job"]);
+    job.controller_token = Some(read.clone());
+    let verify =
+        async |job: &LeaseJob| processor.verified_workspace_token(&registration, job).await;
+    assert!(verify(&job).await.unwrap().is_none());
+
+    // Check the binding and separation promise even on that path.
+    job.run_id = Some(Uuid::new_v4());
+    assert!(verify(&job).await.is_err());
+    job.run_id = Some(run);
+    job.controller_token = Some(issue(&["prompt.execute", WORKSPACE_TOKEN_SEPARATED_SCOPE]));
+    assert!(verify(&job).await.is_err());
+    let separate = controller.workspace_token(project, runtime, run);
+    job.workspace_token = Some(separate.clone());
+    assert!(verify(&job).await.unwrap() == Some(separate));
+    job.workspace_token = None;
+
+    for scope in [
+        "fs.write",
+        WORKSPACE_LEASE_WRITE_SCOPE,
+        ORIGIN_TOKEN_MINT_SCOPE,
+    ] {
+        let token = issue(&["prompt.execute", scope]);
+        job.controller_token = Some(token.clone());
+        assert!(verify(&job).await.unwrap() == Some(token));
+    }
+    job.controller_token = Some(read.clone());
+    for payload in [
+        json!({}),
+        json!({"writeIntent":true}),
+        json!({"writeIntent":"false"}),
+    ] {
+        job.payload = payload;
+        assert!(verify(&job).await.unwrap() == Some(read.clone()));
+    }
+    job.intent = Some("feature".to_owned());
+    job.payload = json!({"writeIntent":false});
+    assert!(verify(&job).await.unwrap() == Some(read));
+}
