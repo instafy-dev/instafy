@@ -1305,6 +1305,18 @@ describe("FilesPanel one Save", () => {
       }
     }
 
+    it("leaves a single document read to the viewer when the explorer portal is open", async () => {
+      await act(async () => root.render(
+        <TestCodeProvider initial={{ files: [buffer({ modified: "saved" })], activeFileId: "README.md" }}>
+          <FilesPanel previewOwnerId={null} renderMode="portal" />
+          <FilesPanel previewOwnerId={null} />
+        </TestCodeProvider>,
+      ));
+      await unbatchedCommitEvent(REV_9);
+      expect(mocks.readAt).toHaveBeenCalledTimes(1);
+      expect(file()).toMatchObject({ generated: "theirs", modified: "theirs" });
+    });
+
     it("reads a clean open file again when the commit changed it", async () => {
       await render([buffer({ modified: "saved" })]);
       await unbatchedCommitEvent(REV_9);
@@ -1317,6 +1329,86 @@ describe("FilesPanel one Save", () => {
       await unbatchedCommitEvent(REV_9);
       expect(staleEvents).toEqual([expect.objectContaining({ path: "README.md", localText: "edited" })]);
       expect(mocks.readAt).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a live document refresh", () => {
+    const theirs = "b".repeat(40);
+    const response = { ok: true, file: { path: "README.md", isText: true,
+      contentText: "incoming", rev: REV_2, blobOid: theirs, originId: "origin-1" } };
+    async function startRefresh() {
+      await render([buffer({ modified: "saved" })]);
+      await settle();
+      const editor = query("monaco-mock");
+      expect(editor).not.toBeNull();
+      const pending = deferred<typeof response | null>();
+      mocks.listAt.mockResolvedValue({
+        ok: true, rev: REV_2, originId: "origin-1", originMode: "hosted",
+        entries: [{ path: "README.md", name: "README.md", kind: "file", blobOid: theirs }],
+      });
+      mocks.readAt.mockReturnValueOnce(pending.promise);
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent("instafy:workspace-commit", {
+          detail: { projectId: "space-a", data: { rev: REV_2 } },
+        }));
+      });
+      await settle();
+      expect(mocks.readAt).toHaveBeenCalledWith(expect.objectContaining({ path: "README.md", rev: REV_2 }));
+      return { editor, finish: async (value: typeof response | null = response) => {
+        await act(async () => pending.resolve(value));
+        await settle();
+      } };
+    }
+
+    it("keeps the editor mounted while applying new text to a clean buffer", async () => {
+      const { editor, finish } = await startRefresh();
+      expect(query("monaco-mock")).toBe(editor);
+      await finish();
+      expect(query("monaco-mock")).toBe(editor);
+      expect(file()).toMatchObject({ generated: "incoming", modified: "incoming", baseRev: REV_2, blobOid: theirs });
+    });
+
+    it("keeps an edit made during the read and reports a conflict with its original base", async () => {
+      const { editor, finish } = await startRefresh();
+      await edit("typed while waiting");
+      await finish();
+      expect(file()).toMatchObject({ generated: "saved", modified: "typed while waiting", baseRev: REV_1, blobOid: BLOB_A });
+      expect(staleEvents).toEqual([expect.objectContaining({ baseText: "saved", localText: "typed while waiting" })]);
+      expect(query("monaco-mock")).toBe(editor);
+    });
+
+    it("discards a late read when the next commit reverted the file to its open version", async () => {
+      const { finish } = await startRefresh();
+      mocks.listAt.mockResolvedValue({
+        ok: true, rev: REV_3, originId: "origin-1", originMode: "hosted",
+        entries: [{ path: "README.md", name: "README.md", kind: "file", blobOid: BLOB_A }],
+      });
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent("instafy:workspace-commit", {
+          detail: { projectId: "space-a", data: { rev: REV_3 } },
+        }));
+      });
+      await settle();
+      await finish();
+      expect(file()).toMatchObject({ generated: "saved", modified: "saved", blobOid: BLOB_A });
+      expect(staleEvents).toHaveLength(0);
+    });
+
+    it("ignores an older response after another save has advanced the buffer", async () => {
+      const { finish } = await startRefresh();
+      await act(async () => testCodeHandle.current!.updateWorkspace(current => ({
+        ...current, files: [buffer({ generated: "newer", modified: "newer", baseRev: REV_3, blobOid: "c".repeat(40) })],
+      })));
+      await finish();
+      expect(file()).toMatchObject({ generated: "newer", modified: "newer", baseRev: REV_3 });
+      expect(staleEvents).toHaveLength(0);
+    });
+
+    it("leaves a readable editor on screen when the update cannot be fetched", async () => {
+      const { editor, finish } = await startRefresh();
+      await finish(null);
+      expect(query("monaco-mock")).toBe(editor);
+      expect(file()).toMatchObject({ generated: "saved", modified: "saved", baseRev: REV_1 });
     });
   });
 
