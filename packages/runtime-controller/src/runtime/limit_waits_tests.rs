@@ -287,6 +287,15 @@ async fn setup(
     waiting_spaces: usize,
     blocker_idle_for_seconds: i64,
 ) -> anyhow::Result<LimitWaitFixture> {
+    setup_with_release_gate(test_name, waiting_spaces, blocker_idle_for_seconds, None).await
+}
+
+async fn setup_with_release_gate(
+    test_name: &'static str,
+    waiting_spaces: usize,
+    blocker_idle_for_seconds: i64,
+    release_gate: Option<Arc<tokio::sync::Barrier>>,
+) -> anyhow::Result<LimitWaitFixture> {
     // Never a silent pass: these tests exist to prove the retry works.
     let pool = crate::tests::require_origin_test_pool(test_name).await?;
 
@@ -322,8 +331,13 @@ async fn setup(
                 let provider_events = provider_events.clone();
                 move || {
                     let provider_events = provider_events.clone();
+                    let release_gate = release_gate.clone();
                     async move {
                         provider_events.lock().await.push("release");
+                        if let Some(gate) = release_gate {
+                            gate.wait().await;
+                            gate.wait().await;
+                        }
                         StatusCode::NO_CONTENT
                     }
                 }
@@ -1222,6 +1236,119 @@ async fn an_unreadable_recorded_request_fails_the_waiting_work_with_a_plain_reas
             completed.data["failureCode"],
             json!("runtime_limit_wait_refused")
         );
+        Ok(())
+    })
+    .await
+}
+
+async fn set_reclaim_balance(fixture: &LimitWaitFixture, balance: i32) -> anyhow::Result<()> {
+    let db = fixture.pool.get().await?;
+    crate::billing::service::ensure_default_org_subscription(&*db, &fixture.org_id)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    db.execute(
+        "insert into org_credit_balances (org_id, balance, credit_limit)
+             values ($1, $2, 0)
+             on conflict (org_id) do update set balance = excluded.balance, credit_limit = 0",
+        &[&fixture.org_id, &balance],
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn unaffordable_boost_leaves_the_other_spaces_idle_machine_running() -> anyhow::Result<()> {
+    let mut f = setup("limit-wait-credit-reclaim", 1, 10).await?;
+    let mut config = f.state.config.clone();
+    config.hosted_runtime_credit_burn_amount = 2;
+    f.state = crate::tests::build_test_state(f.pool.clone(), config);
+    crate::tests::with_shared_db_fixture(f.shared_db_fixture(), async {
+        let waiting = f.waiting();
+        set_reclaim_balance(&f, 2).await?; // Enough for Standard, Boost needs four.
+
+        // A busy blocker must still give the usual limit diagnosis and wait.
+        let busy = f.user_ensure(waiting).await.err().expect("busy slot");
+        assert!(is_runtime_limit_refusal(&busy));
+        let (_, Json(limit)) = busy;
+        assert_eq!(
+            limit.details.unwrap()["blockerRuntimeId"],
+            json!(f.blocker_runtime_id)
+        );
+        let job = f.queue_job(waiting).await?;
+        f.set_blocker_idle_for(3_600).await?;
+        f.make_due(waiting).await?;
+        let report = sweep_hosted_runtime_limit_waits(&f.state, &policy()).await?;
+        assert_eq!(
+            (report.attempted, report.launched, report.refused_jobs),
+            (1, 0, 1),
+            "{report:?}"
+        );
+        let (status, _, reason) = f.job_state(job).await?;
+        assert_eq!(status, "failed");
+        assert!(f.wait_row(waiting).await?.is_none());
+
+        // The studio's own start gets the same size-specific refusal.
+        let (status, Json(error)) = f
+            .user_ensure(waiting)
+            .await
+            .err()
+            .expect("short of credits");
+        assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
+        assert_eq!(error.code.as_deref(), Some("insufficient_credits"));
+        assert_eq!(
+            error.details,
+            Some(json!({"balance": 2, "creditLimit": 0, "requiredCredits": 4}))
+        );
+        assert!(error.message.contains("Choose Standard"));
+        assert_eq!(reason.as_deref(), Some(error.message.as_str()));
+        assert!(f.wait_row(waiting).await?.is_none());
+        let events = f.provider_events().await;
+        assert!(
+            events.is_empty(),
+            "a refused start called the provider {events:?}"
+        );
+        assert_eq!(f.blocker_status().await?, "ready");
+        assert!(f.has_launched_runtime(f.blocker_project_id).await?);
+        assert!(!f.has_launched_runtime(waiting).await?);
+
+        set_reclaim_balance(&f, 4).await?;
+        f.user_ensure(waiting).await.expect("funded Boost");
+        assert_eq!(f.provider_events().await, ["release", "launch"]);
+        assert_eq!(f.blocker_status().await?, "stopped");
+        assert!(f.has_launched_runtime(waiting).await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_funded_reclaim_rechecks_credits_after_provider_release() -> anyhow::Result<()> {
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    let mut f =
+        setup_with_release_gate("limit-wait-credit-change", 1, 3_600, Some(gate.clone())).await?;
+    let mut config = f.state.config.clone();
+    config.hosted_runtime_credit_burn_amount = 2;
+    f.state = crate::tests::build_test_state(f.pool.clone(), config);
+    crate::tests::with_shared_db_fixture(f.shared_db_fixture(), async {
+        set_reclaim_balance(&f, 4).await?;
+        let spend = async {
+            gate.wait().await;
+            let spent = set_reclaim_balance(&f, 2).await;
+            gate.wait().await;
+            spent
+        };
+        let (response, spent) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(f.user_ensure(f.waiting()), spend)
+        })
+        .await?;
+        spent?;
+        let (status, Json(error)) = response.err().expect("balance changed during release");
+        assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
+        assert_eq!(error.code.as_deref(), Some("insufficient_credits"));
+        assert_eq!(error.details.unwrap()["balance"], 2);
+        assert_eq!(f.provider_events().await, ["release"]);
+        assert_eq!(f.blocker_status().await?, "stopped");
+        assert!(!f.has_launched_runtime(f.waiting()).await?);
         Ok(())
     })
     .await
@@ -2991,7 +3118,7 @@ async fn a_lapsed_claim_cannot_touch_the_claim_that_replaced_it() -> anyhow::Res
     crate::tests::with_shared_db_fixture(fixture.shared_db_fixture(), async {
         let waiting = fixture.waiting();
         fixture.refuse(waiting).await?;
-        fixture.queue_job(waiting).await?;
+        let job = fixture.queue_job(waiting).await?;
         fixture.make_due(waiting).await?;
 
         let mut lapsed = claim_due_waits(
@@ -3039,12 +3166,21 @@ async fn a_lapsed_claim_cannot_touch_the_claim_that_replaced_it() -> anyhow::Res
         .ok_or_else(|| anyhow::anyhow!("a lapsed claim is claimable again"))?;
         assert!(current.claim_token > lapsed_token);
 
-        // The lapsed controller's retry now finishes: refused on the limit
-        // (the blocker is busy), it backs off. Moving the row's lease back an
-        // hour stood in for an hour passing, so its token is the moved one.
-        // The backoff must leave the current claim's row alone.
+        // Moving the lease back an hour stood in for an hour passing.
+        // Neither a final refusal nor a retry from the old controller can
+        // settle this work or back off the new controller's claim.
         lapsed.claim_token = lapsed_token;
         let mut report = LimitWaitSweepReport::default();
+        refuse_waiting_jobs(
+            &fixture.state,
+            &policy(),
+            &lapsed,
+            LIMIT_WAIT_REFUSED_FALLBACK_MESSAGE,
+            &mut report,
+        )
+        .await?;
+        assert_eq!((report.refused_jobs, report.finished_waits), (0, 0));
+        assert_eq!(fixture.job_state(job).await?.0, "queued");
         process_claimed_wait(&fixture.state, &policy(), lapsed, &mut report).await?;
         assert_eq!((report.attempted, report.launched), (1, 0), "{report:?}");
         assert!(fixture.provider_events().await.is_empty());
@@ -3372,4 +3508,435 @@ async fn a_refused_launch_also_fails_the_lead_its_plan_workers_woke() -> anyhow:
         Ok(result) => result.and(cleanup),
         Err(panic) => std::panic::resume_unwind(panic),
     }
+}
+
+/// A retry relinquishes its database transaction while another space's
+/// machine is being released. Losing the work or claim during that interval
+/// must not allocate a new lease or advance someone else's retry.
+#[tokio::test]
+async fn a_limit_wait_rechecks_work_and_claim_after_provider_release() -> anyhow::Result<()> {
+    for case in ["cancel", "new_request", "new_claim", "replacement_job"] {
+        let gate = Arc::new(tokio::sync::Barrier::new(2));
+        let fixture =
+            setup_with_release_gate("limit-wait-release-change", 1, 10, Some(gate.clone())).await?;
+        crate::tests::with_shared_db_fixture(fixture.shared_db_fixture(), async {
+            let waiting = fixture.waiting();
+            let job = fixture.queue_job(waiting).await?;
+            fixture.refuse(waiting).await?;
+            fixture.set_blocker_idle_for(3_600).await?;
+            fixture.make_due(waiting).await?;
+            let update = async {
+                gate.wait().await;
+                let db = fixture.pool.get().await?;
+                let changed = match case {
+                    "cancel" | "replacement_job" => {
+                        db.execute(
+                            "update agent_jobs set status = 'cancelled' where id = $1",
+                            &[&job],
+                        )
+                        .await?
+                    }
+                    "new_request" => {
+                        db.execute(
+                            "update hosted_runtime_limit_waits
+                         set ensure_request = ensure_request || $2::jsonb, updated_at = now()
+                         where project_id = $1",
+                            &[&waiting, &PgJson(json!({"displayName": "Changed"}))],
+                        )
+                        .await?
+                    }
+                    "new_claim" => {
+                        db.execute(
+                            "update hosted_runtime_limit_waits
+                         set claimed_until = now() + interval '30 minutes'
+                         where project_id = $1",
+                            &[&waiting],
+                        )
+                        .await?
+                    }
+                    _ => unreachable!(),
+                };
+                assert_eq!(changed, 1);
+                drop(db);
+                if case == "replacement_job" {
+                    fixture.queue_job(waiting).await?;
+                }
+                gate.wait().await;
+                Ok::<_, anyhow::Error>(())
+            };
+            let policy = policy();
+            let (report, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                tokio::try_join!(
+                    sweep_hosted_runtime_limit_waits(&fixture.state, &policy),
+                    update
+                )
+            })
+            .await??;
+            assert_eq!(report.attempted, 1, "{case}");
+            assert_eq!(fixture.blocker_status().await?, "stopped", "{case}");
+            let should_launch = case == "replacement_job";
+            assert_eq!(report.launched, usize::from(should_launch), "{case}");
+            assert_eq!(
+                fixture.has_launched_runtime(waiting).await?,
+                should_launch,
+                "{case}"
+            );
+            if !should_launch {
+                assert_eq!(fixture.provider_events().await, ["release"]);
+                let wait = fixture.wait_row(waiting).await?.expect("wait retained");
+                assert_eq!(wait.attempts, 0, "{case}");
+                assert_eq!(wait.claimed, case == "new_claim", "{case}");
+                if case == "new_request" {
+                    assert_eq!(wait.ensure_request["displayName"], json!("Changed"));
+                    let next = sweep_hosted_runtime_limit_waits(&fixture.state, &policy).await?;
+                    assert_eq!(next.launched, 1);
+                }
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_limit_wait_skips_busy_jobs_before_reclaiming_a_slot() -> anyhow::Result<()> {
+    let fixture = setup("limit-wait-busy-job", 1, 10).await?;
+    crate::tests::with_shared_db_fixture(fixture.shared_db_fixture(), async {
+        let waiting = fixture.waiting();
+        let job = fixture.queue_job(waiting).await?;
+        fixture.refuse(waiting).await?;
+        fixture.set_blocker_idle_for(3_600).await?;
+        fixture.make_due(waiting).await?;
+        let mut db = fixture.pool.get().await?;
+        let busy = db.transaction().await?;
+        busy.query_one(
+            "select id from agent_jobs where id = $1 for update",
+            &[&job],
+        )
+        .await?;
+        let first = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            sweep_hosted_runtime_limit_waits(&fixture.state, &policy()),
+        )
+        .await??;
+        assert_eq!(first.attempted, 1);
+        assert!(fixture.provider_events().await.is_empty());
+        let wait = fixture.wait_row(waiting).await?.expect("retry retained");
+        assert!(!wait.claimed);
+        assert_eq!(wait.attempts, 0);
+        fixture.queue_job(waiting).await?;
+        let next = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            sweep_hosted_runtime_limit_waits(&fixture.state, &policy()),
+        )
+        .await??;
+        busy.rollback().await?;
+        assert_eq!(next.launched, 1);
+        assert_eq!(fixture.provider_events().await, ["release", "launch"]);
+        Ok(())
+    })
+    .await
+}
+
+/// A user can replace the machine request while the provider finishes
+/// cleaning up the previous attempt. Only the current request can settle
+/// the queued prompt and the reserve dispatch took for it.
+#[tokio::test]
+async fn a_superseded_refusal_leaves_the_prompt_and_its_reserve_alone() -> anyhow::Result<()> {
+    use crate::tests_managed_ai_refund::{
+        credit_balance, daily_prompts_used, run_row, seed_reserved_managed_ai_prompt,
+    };
+    use futures_util::FutureExt;
+    let f = seed_reserved_managed_ai_prompt("limit-wait-superseded")
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("requires TEST_DATABASE_URL"))?;
+    let body = async {
+        let db = f.pool.get().await?;
+        db.execute(
+            "insert into hosted_runtime_limit_waits
+                (project_id, ensure_request, first_refused_at, last_refused_at, next_attempt_at)
+             values ($1, '{}', now(), now(), now())",
+            &[&f.project_id],
+        )
+        .await?;
+        let claim = claim_due_waits(&mut TickConnection::new(&f.pool), &policy(), 1, &[], &[])
+            .await?
+            .pop()
+            .expect("prompt due");
+        assert_eq!(claim.project_id, f.project_id);
+        let replacement = LimitWaitEnsureRequest {
+            provider: "instafy_cloud_gone".into(),
+            runtime_id: None,
+            idle_ttl_seconds: 600,
+            display_name: Some("Replacement".into()),
+            metadata: None,
+            scope: None,
+            origin_mode: None,
+            origin_protocols: vec![],
+        };
+        record_hosted_runtime_limit_refusal(
+            &f.state,
+            f.project_id,
+            &replacement,
+            LimitWaitSource::User,
+            RUNTIME_LIMIT_REACHED_CODE,
+        )
+        .await;
+
+        let mut report = LimitWaitSweepReport::default();
+        refuse_waiting_jobs(
+            &f.state,
+            &policy(),
+            &claim,
+            LIMIT_WAIT_REFUSED_FALLBACK_MESSAGE,
+            &mut report,
+        )
+        .await?;
+        assert_eq!((report.refused_jobs, report.finished_waits), (0, 0));
+        assert_eq!(
+            credit_balance(&f.pool, &f.org_id).await?,
+            f.reserved_balance
+        );
+        assert_eq!(daily_prompts_used(&f.pool, &f.owner_user_id).await?, 1);
+        assert_ne!(run_row(&f.pool, &f.run_id).await?.0, "failed");
+        let row = db
+            .query_one(
+                "select ensure_request, claimed_until is null, next_attempt_at > now()
+                 from hosted_runtime_limit_waits where project_id = $1",
+                &[&f.project_id],
+            )
+            .await?;
+        assert_eq!(row.get::<_, JsonValue>(0), replacement.to_stored_json());
+        assert!(row.get::<_, bool>(1) && row.get::<_, bool>(2));
+
+        // The replacement itself cannot launch. Its own refusal refunds once.
+        db.execute(
+            "update hosted_runtime_limit_waits set next_attempt_at = now()
+             where project_id = $1",
+            &[&f.project_id],
+        )
+        .await?;
+        drop(db);
+        let report = sweep_hosted_runtime_limit_waits(&f.state, &policy()).await?;
+        assert_eq!((report.refused_jobs, report.finished_waits), (1, 1));
+        assert_eq!(run_row(&f.pool, &f.run_id).await?.0, "failed");
+        assert_eq!(
+            credit_balance(&f.pool, &f.org_id).await?,
+            f.reserved_balance + f.burn_amount
+        );
+        assert_eq!(daily_prompts_used(&f.pool, &f.owner_user_id).await?, 0);
+        Ok(())
+    };
+    let outcome = std::panic::AssertUnwindSafe(body).catch_unwind().await;
+    let cleanup = f.cleanup().await;
+    match outcome {
+        Ok(result) => result.and(cleanup),
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+/// A desktop may sleep before taking its owner's queued command. Refusing
+/// other work in the space must leave that command a way to get a machine.
+#[tokio::test]
+async fn a_refusal_keeps_the_wait_for_work_only_a_desktop_could_take() -> anyhow::Result<()> {
+    let f = setup("limit-wait-refused-desktop", 1, 10).await?;
+    crate::tests::with_shared_db_fixture(f.shared_db_fixture(), async {
+        let project = f.waiting();
+        f.refuse(project).await?;
+        let platform = f.queue_job(project).await?;
+        let owner = Uuid::new_v4();
+        add_heartbeating_desktop(&f.pool, project, owner).await?;
+        let command = f.queue_job(project).await?;
+        let db = f.pool.get().await?;
+        db.execute(
+            "update agent_jobs set intent = 'terminal_command',
+                 payload = jsonb_build_object('user_id', $2::text) where id = $1",
+            &[&command, &owner.to_string()],
+        )
+        .await?;
+        f.make_due(project).await?;
+        let claim = claim_due_waits(&mut TickConnection::new(&f.pool), &policy(), 1, &[], &[])
+            .await?
+            .pop()
+            .expect("platform work due");
+        assert_eq!(claim.project_id, project);
+        let mut report = LimitWaitSweepReport::default();
+        refuse_waiting_jobs(
+            &f.state,
+            &policy(),
+            &claim,
+            LIMIT_WAIT_REFUSED_FALLBACK_MESSAGE,
+            &mut report,
+        )
+        .await?;
+        assert_eq!(f.job_state(platform).await?.0, "failed");
+        assert_eq!(f.job_state(command).await?.0, "queued");
+        assert_eq!((report.refused_jobs, report.finished_waits), (1, 0));
+        assert!(
+            !f.wait_row(project)
+                .await?
+                .expect("desktop could sleep")
+                .claimed
+        );
+
+        db.execute(
+            "update runtimes set last_seen_at = now() - interval '2 minutes'
+             where project_id = $1 and provider = 'self_hosted'",
+            &[&project],
+        )
+        .await?;
+        drop(db);
+        f.set_blocker_idle_for(3600).await?;
+        let next = sweep_hosted_runtime_limit_waits(&f.state, &policy()).await?;
+        assert_eq!((next.launched, next.expired_jobs), (1, 0));
+        assert!(f.wait_row(project).await?.is_none());
+        Ok(())
+    })
+    .await
+}
+
+/// A foreground start and a replay both inspected the unleased machine.
+/// Queue them, in that order, behind the same real find-or-create lock.
+/// The foreground start's accepted launch owns this generation's settings.
+#[tokio::test]
+async fn a_limit_wait_does_not_rewrite_a_concurrent_users_launch() -> anyhow::Result<()> {
+    let f = setup("limit-wait-users-launch", 1, 10).await?;
+    crate::tests::with_shared_db_fixture(f.shared_db_fixture(), async {
+        let project = f.waiting();
+        f.refuse(project).await?;
+        f.queue_job(project).await?;
+        f.make_due(project).await?;
+        let (mut client, _driver) = raw_client().await?;
+        crate::billing::service::ensure_default_org_subscription(&client, &f.org_id)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        client
+            .execute(
+                "update runtime_leases set released_at = now(), status = 'released' where id = $1",
+                &[&f.blocker_lease_id],
+            )
+            .await?;
+        client
+            .execute(
+                "update runtimes set status = 'stopped', active_lease_id = null where id = $1",
+                &[&f.blocker_runtime_id],
+            )
+            .await?;
+        let gate = client.transaction().await?;
+        gate.query_one(
+            "select pg_advisory_xact_lock(hashtextextended($1, 0))",
+            &[&crate::runtime::db::space_runtime_record_lock_key(&project)],
+        )
+        .await?;
+        let behind = |n: i64| {
+            let tx = &gate;
+            async move {
+                loop {
+                    let count: i64 = tx
+                        .query_one(
+                            "select count(*) from pg_locks waiter
+                         join pg_locks holder using (locktype, database, classid, objid, objsubid)
+                         where holder.locktype = 'advisory' and holder.pid = pg_backend_pid()
+                           and holder.granted and not waiter.granted",
+                            &[],
+                        )
+                        .await?
+                        .get(0);
+                    if count >= n {
+                        return anyhow::Ok(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        };
+        let mut start = Box::pin(ensure_runtime_launch_recording_limit_wait(
+            &f.state,
+            LimitWaitSource::User,
+            project,
+            None,
+            PROVIDER_ID.to_string(),
+            1_800,
+            Some(HOSTED_DISPLAY_NAME.to_string()),
+            Some(json!({
+                "source": "studio", "sizeId": "standard",
+                "env": {"INSTAFY_BROWSER_RENDER_SCALE": "0.8"}
+            })),
+            RuntimeLeaseScope::Exclusive,
+            OriginEnsureOptions::new(
+                Some("hosted".to_string()),
+                Some(vec!["http".to_string(), "ws".to_string()]),
+                Some(json!({"label": "new"})),
+            ),
+            ReusedLeaseMetadata::Requested,
+            StalledLaunch::Reuse,
+        ));
+        let limit = Duration::from_secs(10);
+        tokio::select! {
+            queued = tokio::time::timeout(limit, behind(1)) => { queued??; }
+            _ = &mut start => panic!("foreground ensure bypassed the record lock"),
+        }
+        let policy = policy();
+        let mut retry = Box::pin(sweep_hosted_runtime_limit_waits(&f.state, &policy));
+        tokio::select! {
+            queued = tokio::time::timeout(limit, behind(2)) => { queued??; }
+            _ = &mut retry => panic!("the wait was not replayed"),
+        }
+        gate.rollback().await?;
+        let (started, report) =
+            tokio::time::timeout(limit, async { tokio::join!(&mut start, &mut retry) }).await?;
+        let launch = started.expect("new user start");
+        let report = report?;
+        let row = client
+            .query_one(
+                "select r.idle_ttl_seconds, l.metadata ->> 'sizeId',
+                    l.metadata #>> '{env,INSTAFY_BROWSER_RENDER_SCALE}',
+                    o.protocols, o.metadata ->> 'label'
+             from runtimes r join runtime_leases l on l.id = r.active_lease_id
+             join origin_instances o on o.lease_id = l.id
+             where r.project_id = $1 and l.id = $2",
+                &[&project, &Uuid::parse_str(&launch.lease_id)?],
+            )
+            .await?;
+        let observed = (
+            row.get::<_, i32>(0),
+            row.get::<_, String>(1),
+            row.get::<_, Option<String>>(2),
+            row.get::<_, Vec<String>>(3),
+            row.get::<_, Option<String>>(4),
+        );
+        assert_eq!(f.provider_events().await, ["launch"]);
+        assert_eq!(
+            observed,
+            (
+                1_800,
+                "standard".to_string(),
+                Some("0.8".to_string()),
+                vec!["http".to_string(), "ws".to_string()],
+                Some("new".to_string())
+            ),
+            "stale wait changed the foreground start {report:?}"
+        );
+        assert_eq!(report.launched, 0);
+        let next = sweep_hosted_runtime_limit_waits(&f.state, &policy).await?;
+        assert_eq!(next.launched, 0);
+        assert!(f.wait_row(project).await?.is_none());
+        assert_eq!(f.provider_events().await, ["launch"]);
+
+        // An ordinary foreground reuse still updates the requested lease
+        // settings without resizing or making another provider call.
+        let reused = f.user_ensure(project).await.expect("foreground reuse");
+        assert_eq!(reused.lease_id, launch.lease_id);
+        let ttl: i32 = client
+            .query_one(
+                "select idle_ttl_seconds from runtimes where project_id = $1",
+                &[&project],
+            )
+            .await?
+            .get(0);
+        assert_eq!(ttl, 600);
+        assert_eq!(f.provider_events().await, ["launch"]);
+        Ok(())
+    })
+    .await
 }

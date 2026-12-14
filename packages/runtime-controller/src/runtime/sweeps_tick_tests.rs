@@ -1458,3 +1458,135 @@ async fn stalled_queue_needs_the_same_unclaimed_job_and_heartbeat() -> anyhow::R
     })
     .await
 }
+
+/// Once a reclaim release is acknowledged, the space only waits for a slot
+/// if it still has hosted work. An older prompt was never a failed launch.
+#[tokio::test]
+async fn a_retried_reclaim_counts_current_work_without_expiring_a_prompt() -> anyhow::Result<()> {
+    use crate::runtime::ensure::RUNTIME_LIMIT_RECLAIM_STOP_REASON as RECLAIM;
+    use crate::runtime::limit_waits::RUNTIME_LIMIT_REACHED_CODE;
+
+    let pool = require_origin_test_pool("reclaim release retry").await?;
+    let app = axum::Router::new().route(
+        "/runtime/release",
+        axum::routing::post(|| async { StatusCode::NO_CONTENT }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let mut config = build_app_config(
+        test_origin_private_key(),
+        test_origin_public_key(),
+        "reclaim release retry",
+    );
+    config.runtime_providers = vec![RuntimeProviderConfig {
+        id: HOSTED_TEST_PROVIDER.to_string(),
+        display_name: "Hosted".into(),
+        kind: "test".into(),
+        owner_org_id: None,
+        allowed_org_ids: vec![],
+        endpoint: Some(format!("http://{}", listener.local_addr()?)),
+        auth_token: None,
+        metadata: None,
+    }];
+    let _server = spawn_aborting(async move { axum::serve(listener, app).await.unwrap() });
+    let state = build_test_state(pool.clone(), config);
+    for case in ["empty", "queued", "desktop", "other_stop"] {
+        let project = Uuid::new_v4();
+        let fixture = SharedDbFixture {
+            projects: vec![project],
+            ..Default::default()
+        };
+        with_shared_db_fixture(fixture, async {
+            let db = pool.get().await?;
+            db.execute(
+                "insert into projects(id, project_type, status) values ($1, 'customer', 'active')",
+                &[&project],
+            )
+            .await?;
+            let runtime = insert_runtime(
+                &db, project, HOSTED_TEST_PROVIDER, "requested", 600, None, 3600,
+            )
+            .await?;
+            let lease = Uuid::new_v4();
+            db.execute(
+                "insert into runtime_leases
+                 (id, runtime_id, project_id, status, requested_at, updated_at)
+                 values ($1, $2, $3, 'cleanup_pending', now() - interval '1 hour',
+                         now() - interval '5 minutes')",
+                &[&lease, &runtime, &project],
+            )
+            .await?;
+            db.execute(
+                "update runtimes set active_lease_id = $1 where id = $2",
+                &[&lease, &runtime],
+            )
+            .await?;
+            // A user-supplied reason alone cannot establish a capacity handoff.
+            let source = if case == "other_stop" { "runtime_stop" } else { RECLAIM };
+            let event = PgJson(json!({
+                "runtimeLeaseId": lease,
+                "reason": RECLAIM,
+                "source": source,
+                "provider": HOSTED_TEST_PROVIDER,
+            }));
+            db.execute(
+                "insert into runtime_events (runtime_id, project_id, kind, data, created_at)
+                 values ($1, $2, 'provider_release_cleanup_pending', $3, now() - interval '5 minutes')",
+                &[&runtime, &project, &event],
+            )
+            .await?;
+            let job = if matches!(case, "queued" | "desktop") {
+                let target = if case == "desktop" {
+                    Some(insert_runtime(&db, project, "self_hosted", "stopped", 600, None, 60).await?)
+                } else {
+                    None
+                };
+                Some(insert_job(&db, project, "queued", "feature", None, target, json!({}), 1900).await?)
+            } else {
+                None
+            };
+            drop(db);
+            let _watch = state.events.watch_project(project);
+            let mut events = state.events.subscribe();
+            for _ in 0..2 {
+                super::auto_stop_stuck_requested_runtimes(
+                    &state, &mut super::TickConnection::new(&pool),
+                )
+                .await?;
+            }
+            let db = pool.get().await?;
+            assert_eq!(runtime_status(&db, runtime).await?, "stopped", "{case}");
+            let stopped = crate::runtime::run_interruptions::db_tests::drain(&mut events)
+                .into_iter()
+                .filter(|e| e.project_id == Some(project) && e.kind == "runtime.stopped")
+                .collect::<Vec<_>>();
+            assert_eq!(stopped.len(), 1, "{case}");
+            if case == "other_stop" {
+                assert_ne!(stopped[0].data["reason"], json!(RECLAIM));
+            } else {
+                assert_eq!(stopped[0].data["reason"], json!(RECLAIM), "{case}");
+                assert_eq!(stopped[0].data["queuedJobCount"], json!(i64::from(case == "queued")));
+            }
+            if let Some(job) = job {
+                assert_eq!(job_status(&db, job).await?.0, "queued", "{case}");
+            }
+            let wait = db
+                .query_opt(
+                    "select last_error_code, request_source, ensure_request ->> 'runtimeId'
+                     from hosted_runtime_limit_waits where project_id = $1",
+                    &[&project],
+                )
+                .await?;
+            if case == "queued" {
+                let wait = wait.expect("queued work should wait for a hosted slot");
+                assert_eq!(wait.get::<_, String>(0), RUNTIME_LIMIT_REACHED_CODE);
+                assert_eq!(wait.get::<_, String>(1), "server");
+                assert_eq!(wait.get::<_, String>(2), runtime.to_string());
+            } else {
+                assert!(wait.is_none(), "{case}");
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}

@@ -644,9 +644,13 @@ settled machine on an exclusive lease with no queued or active work and no
 user or job activity within `RUNTIME_LIMIT_RECLAIM_IDLE_SECONDS` (default
 120, 0 disables). Shared machines stay up because another tenant can be
 working even when the owner is idle. Among eligible machines the controller
-tries the least recently updated one. It stops at most one machine per
-request and checks the same lease is still active before stopping it.
-If that frees a slot, allocation retries for the waiting space (stop reason
+tries the least recently updated one. Before stopping it, the controller
+checks that the team has enough credits to start the requested size. If
+credits fall short, the idle machine stays up and the request gets 402
+`insufficient_credits`. The controller stops at most one machine per request
+and checks the same lease is still active before stopping it. If that
+frees a slot, allocation retries for the waiting space, including a fresh
+credit check because the balance may have changed during release (stop reason
 `runtime_limit_reclaim`). That reclaim only runs inside an
 ensure, and clients ask again only when someone writes in the chat, sends or
 presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
@@ -671,6 +675,16 @@ presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
   runtime) and no live runtime that would run it (see the last two points). The
   organization limit, the credit precheck and the reclaim apply unchanged, so
   it never launches a machine a user's own ensure could not.
+- Before a retry reclaims a slot or allocates a lease, the controller checks
+  that it still owns the unexpired claim for the same organization and
+  request, and that at least one queued job still needs the machine. It
+  checks again after a successful release. It skips locked rows and leaves
+  the wait for another tick if no eligible job is available. The locks end
+  before any provider call. Work can still change after allocation commits.
+  If a user starts a machine while a retry waits for admission, the retry
+  checks its claim and outstanding demand before reusing the lease. A stale
+  retry leaves the user's idle timeout, browser settings and origin intact.
+  A user can still update settings on a running machine.
 - Retries back off per space: 30 s after the refusal, then 60 s, 120 s,
   240 s and every 5 minutes. At most 5 spaces are handled per tick per
   controller, each at most once, and each retry is one ensure bounded by the
@@ -704,9 +718,14 @@ presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
   operator detail, so it gets a plain "Instafy couldn't start a hosted machine
   for this space" reason and the refusal goes to the controller log. A
   recorded request that cannot be replayed at all fails its work the same
-  way. When that fails the last waiting workers of a multi-agent plan, the
-  lead their failure queues fails with the same reason too, since the wait
-  that would start it is over. Conflicts, throttling and 5xx keep backing off.
+  way. Before failing jobs the controller checks that the same organization,
+  machine request and unexpired claim still apply. It checks again before
+  failing a lead queued by the last workers of a multi-agent plan. A changed
+  request keeps its queued work and the space's backoff, with at least the
+  usual first retry delay from the latest refusal. A job that only a live
+  desktop can take right now keeps its wait in case that desktop goes to
+  sleep. Conflicts, throttling and 5xx keep backing off until the applicable
+  retry limit.
 - Work that has waited on the limit for 30 minutes fails with a reason in
   the conversation ("all hosted machines for this team stayed in use for 30
   minutes...") and a Try again, its run fails, and the managed-AI reserve of
@@ -815,9 +834,14 @@ retry the stop") and the quarantine stays in place:
   publishes `runtime.stopped` with its reason and `queuedJobCount`.
   It also preserves `idle`, `credits_exhausted` and `oom_killed` pauses,
   including the recent OOM count for a memory stop. None of these stops
-  creates a launch wait or a launch-timeout bug report. Other quarantines
-  it retries end as `launch_timeout`. The sweep checks the lease generation,
-  cleanup state and grace period again under lock.
+  creates a launch wait or a launch-timeout bug report.
+- When the first cleanup event for that exclusive hosted lease records
+  `runtime_limit_reclaim` as both its source and reason, the sweep finishes
+  the idle-slot reclaim after the provider confirms release. It reports the
+  current count of eligible jobs in the space and records a limit wait if
+  work remains. The reclaim does not count as a failed launch or expire a
+  prompt. Other quarantines it retries end as `launch_timeout`. The sweep
+  checks the lease generation, cleanup state and grace period again under lock.
 - Once the provider acknowledges a release, the stop finalizes: the lease is
   `released`, the runtime `stopped`, and a `provider_release_acknowledged`
   event is recorded.
@@ -835,6 +859,15 @@ therefore starts it again without a "Workspace startup failed" alert, at the
 standard size as after any idle stop. The cleanup stops only the lease its
 probe found, so a lease that another ensure launched meanwhile is reused, not
 released.
+
+A credit stop can finish a release that an idle-slot reclaim began. It keeps
+the provider retry so an unsuccessful first call cannot strand the slot. If
+the controller confirms the original reclaim and acknowledgement for that
+exclusive hosted lease, the winning credit stop reports the reclaim and
+records any queued work as waiting. If the waiting start receives a 409 or
+502 after that release was confirmed, it can check the limit and credits
+again. It cannot reclaim a second machine. A stop reason alone cannot
+trigger this handoff.
 
 The Studio reads both of these answers to a person's Stop, the 502
 `provider_cleanup_pending` and the 409 "runtime lease generation is no longer

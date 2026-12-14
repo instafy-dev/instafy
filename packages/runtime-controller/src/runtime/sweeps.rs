@@ -2990,7 +2990,15 @@ pub(crate) async fn sweep_hosted_runtime_credit_usage(state: &AppState) -> AnyRe
                     error = %err.message,
                     "hosted runtime billing rejected; stopping runtime"
                 );
-                if let Err(error) = stop_runtime_for_credit_exhaustion(state, runtime_id).await {
+                if let Err(error) = stop_runtime_for_credit_exhaustion(
+                    state,
+                    runtime_id,
+                    project_id,
+                    &provider_id,
+                    lease_id,
+                )
+                .await
+                {
                     warn!(
                         runtime_id = %runtime_id,
                         project_id = %project_id,
@@ -3062,20 +3070,28 @@ pub(super) async fn publish_credits_updated_for_orgs(
     }
 }
 
-async fn stop_runtime_for_credit_exhaustion(state: &AppState, runtime_id: Uuid) -> AnyResult<()> {
+// A sweep can wait on another runtime or the balance lock while this
+// runtime is stopped and started again. Only stop the generation billed.
+async fn stop_runtime_for_credit_exhaustion(
+    state: &AppState,
+    runtime_id: Uuid,
+    project_id: Uuid,
+    provider: &str,
+    lease_id: Uuid,
+) -> AnyResult<()> {
     let stop_options = StopOptions {
         source: "credit_billing",
         reason: Some("credits_exhausted".to_string()),
         skip_if_active_jobs: false,
         require_idle_timeout: false,
         allow_cleanup_pending_release: false,
-        expected_identity: None,
+        expected_identity: Some(RuntimeIdentityExpectation {
+            project_id: Some(project_id),
+            provider: Some(provider.to_owned()),
+            display_name: None,
+            lease_id: Some(lease_id),
+        }),
     };
-    let stop_reason_label = stop_options
-        .reason
-        .clone()
-        .unwrap_or_else(|| stop_options.source.to_string());
-
     let SafeRuntimeStop {
         runtime, outcome, ..
     } = match stop_runtime_safely(state, &runtime_id, stop_options).await {
@@ -3092,12 +3108,25 @@ async fn stop_runtime_for_credit_exhaustion(state: &AppState, runtime_id: Uuid) 
     };
 
     if outcome.status_changed {
+        // A pending release already fenced the machine and cleared its
+        // heartbeat. Keep retrying the provider even when the first caller
+        // may still be waiting: a failed release must not strand the lease.
+        let reclaim = runtime.status == "requested"
+            && runtime.last_seen_at.is_none()
+            && outcome.released_runtime_lease_id == Some(lease_id)
+            && super::ensure::confirmed_hosted_reclaim(state, project_id, runtime_id, lease_id)
+                .await;
+        let stop_reason_label = if reclaim {
+            super::ensure::RUNTIME_LIMIT_RECLAIM_STOP_REASON
+        } else {
+            "credits_exhausted"
+        };
         if let Err((status, payload)) = revoke_tunnels_for_scope(
             state,
             &runtime.project_id,
             Some(&runtime.id),
             outcome.released_runtime_lease_id.as_ref(),
-            &stop_reason_label,
+            stop_reason_label,
         )
         .await
         {
@@ -3110,13 +3139,17 @@ async fn stop_runtime_for_credit_exhaustion(state: &AppState, runtime_id: Uuid) 
             );
         }
 
-        notify_runtime_stopped(
-            state,
-            runtime.project_id,
-            runtime.id,
-            "credits_exhausted",
-            "credit_billing",
-        );
+        if reclaim {
+            super::ensure::finish_hosted_reclaim(state, &runtime).await;
+        } else {
+            notify_runtime_stopped(
+                state,
+                runtime.project_id,
+                runtime.id,
+                stop_reason_label,
+                "credit_billing",
+            );
+        }
     }
 
     Ok(())
@@ -3478,14 +3511,16 @@ async fn auto_stop_stuck_requested_runtimes(
         .query(
             "select r.id, r.project_id, r.provider, r.active_lease_id,
                     r.updated_at, rl.status = 'cleanup_pending' as cleanup,
-                    quarantine.reason as quarantine_reason
+                    quarantine.reason as quarantine_reason,
+                    quarantine.source as quarantine_source,
+                    rl.scope = 'exclusive' as exclusive_lease
              from runtimes r
              join runtime_leases rl on rl.id = r.active_lease_id
              -- The reason of the stop that first quarantined the lease, as
              -- the runtime status reads it. A launch quarantined after a
              -- failed provider call records another kind.
              left join lateral (
-                select e.data ->> 'reason' as reason
+                select e.data ->> 'reason' as reason, e.data ->> 'source' as source
                 from runtime_events e
                 where rl.status = 'cleanup_pending'
                   and e.runtime_id = r.id
@@ -3523,14 +3558,18 @@ async fn auto_stop_stuck_requested_runtimes(
     for row in rows {
         let runtime_id: Uuid = row.get("id");
         let lease_id: Uuid = row.get("active_lease_id");
-        // A failed release can leave a requested row indistinguishable
-        // from a stalled launch. Keep manual and platform holds intact.
-        let held_stop = row
-            .get::<_, Option<String>>("quarantine_reason")
-            .filter(|reason| {
-                REQUEUE_REASONS_OF_A_PERSON.contains(&reason.as_str())
-                    || matches!(reason.as_str(), "idle" | "oom_killed" | "credits_exhausted")
-            });
+        // A caller can supply a reason on its own stop. Only an actual
+        // demand reclaim may put the space back on the organization limit.
+        let reason = row.get::<_, Option<String>>("quarantine_reason");
+        let reclaim = reason.as_deref() == Some(super::ensure::RUNTIME_LIMIT_RECLAIM_STOP_REASON)
+            && row.get::<_, Option<&str>>("quarantine_source") == reason.as_deref()
+            && row.get::<_, bool>("exclusive_lease")
+            && crate::provider_identifiers::is_instafy_cloud_provider_id(row.get("provider"));
+        let held_stop = reason.filter(|reason| {
+            reclaim
+                || REQUEUE_REASONS_OF_A_PERSON.contains(&reason.as_str())
+                || matches!(reason.as_str(), "idle" | "oom_killed" | "credits_exhausted")
+        });
         let stop_options = StopOptions {
             source: "launch_timeout",
             reason: Some(
@@ -3582,7 +3621,9 @@ async fn auto_stop_stuck_requested_runtimes(
                         );
                     }
                     if let Some(reason) = held_stop.as_deref() {
-                        if REQUEUE_REASONS_OF_A_PERSON.contains(&reason) {
+                        if reclaim {
+                            super::ensure::finish_hosted_reclaim(state, &runtime).await;
+                        } else if REQUEUE_REASONS_OF_A_PERSON.contains(&reason) {
                             notify_a_persons_stop(state, &runtime, reason, "launch_timeout").await;
                         } else {
                             notify_timeout_or_hold(
@@ -3594,8 +3635,8 @@ async fn auto_stop_stuck_requested_runtimes(
                             )
                             .await;
                         }
-                        // Nothing timed out. A launch wait could start a
-                        // machine again despite the hold.
+                        // No launch timed out. Its failure path could
+                        // expire work or start a machine despite the hold.
                         continue;
                     }
                     notify_runtime_stopped(
@@ -6601,7 +6642,14 @@ mod tests {
             .await?;
 
             let mut events = turn.state.events.subscribe();
-            super::stop_runtime_for_credit_exhaustion(&turn.state, turn.runtime_id).await?;
+            super::stop_runtime_for_credit_exhaustion(
+                &turn.state,
+                turn.runtime_id,
+                turn.project_id,
+                crate::runtime::run_interruptions::db_tests::PROVIDER_ID,
+                turn.runtime_lease_id,
+            )
+            .await?;
 
             assert_eq!(turn.releases(), 1);
             turn.assert_interrupted("credits_exhausted").await?;

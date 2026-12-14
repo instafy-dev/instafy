@@ -1000,67 +1000,25 @@ async fn reclaim_idle_hosted_runtime_blocker(
                      its remaining grants stay active until they expire"
                 ),
             }
-            // Work can land on the blocker between the idleness check and the
-            // stop; the stop requeues it. (The stop's own outcome cannot say
-            // so: a provider-managed stop requeues in its quarantine phase and
-            // reports only the finalization.) Count what is queued there now.
-            let queued_job_count =
-                match super::limit_waits::count_waiting_jobs(state, &runtime.project_id).await {
-                    Ok(count) => count,
-                    Err(error) => {
-                        warn!(
-                            runtime_id = %runtime.id,
-                            project_id = %runtime.project_id,
-                            ?error,
-                            "could not count work left queued in a reclaimed space"
-                        );
-                        0
-                    }
-                };
-            // The space that lost its machine is told, so its studio stops
-            // showing a runtime that no longer exists. `queuedJobCount` tells
-            // its clients whether work of theirs is waiting there, the one
-            // case in which they should ask for a machine again right away.
-            super::sweeps::notify_runtime_stopped_with_extra(
-                state,
-                runtime.project_id,
-                runtime.id,
-                &stop_reason_label,
-                RUNTIME_LIMIT_RECLAIM_STOP_REASON,
-                json!({ "queuedJobCount": queued_job_count }),
-            );
-            // Deliberately NOT re-ensured here, unlike the idle sweep:
-            // requesting a machine for this space again would either consume
-            // the slot the waiting space is about to take, or bounce off the
-            // same limit. The space now waits on the limit like any other, so
-            // the limit-wait sweep starts its work as soon as a runtime is
-            // free, which is the behaviour the limit implies.
-            if queued_job_count > 0 {
-                info!(
-                    runtime_id = %runtime.id,
-                    project_id = %runtime.project_id,
-                    queued_job_count,
-                    "reclaimed a hosted runtime that had just been given work; \
-                     the work waits for a free runtime"
-                );
-                let wait_request =
-                    start_again_after_a_stop(state, runtime, RUNTIME_LIMIT_RECLAIM_STOP_REASON)
-                        .await;
-                record_hosted_runtime_limit_refusal(
-                    state,
-                    runtime.project_id,
-                    &wait_request,
-                    LimitWaitSource::Server,
-                    RUNTIME_LIMIT_REACHED_CODE,
-                )
-                .await;
-            }
+            finish_hosted_reclaim(state, runtime).await;
             true
         }
         Err((status, body)) => {
-            // Includes the 502 that leaves the blocker quarantined but still
-            // counted. The caller refuses the launch exactly as it would have
-            // without this attempt.
+            // A concurrent cleanup can acknowledge this exact release first,
+            // even if our own response never arrives. Only retry allocation:
+            // the winner announces the stop. Admission checks run again and
+            // this request cannot reclaim a second machine.
+            if matches!(status, StatusCode::CONFLICT | StatusCode::BAD_GATEWAY)
+                && confirmed_hosted_reclaim(
+                    state,
+                    blocker.project_id,
+                    blocker.runtime_id,
+                    blocker.active_lease_id,
+                )
+                .await
+            {
+                return true;
+            }
             warn!(
                 runtime_id = %blocker.runtime_id,
                 project_id = %blocker.project_id,
@@ -1070,6 +1028,115 @@ async fn reclaim_idle_hosted_runtime_blocker(
             );
             false
         }
+    }
+}
+
+/// A credit stop can finish a reclaim on another controller. Neither a
+/// user-supplied reason nor a provider response alone proves a handoff.
+/// Check the original quarantine and committed acknowledgement together.
+pub(super) async fn confirmed_hosted_reclaim(
+    state: &AppState,
+    project_id: Uuid,
+    runtime_id: Uuid,
+    lease_id: Uuid,
+) -> bool {
+    let confirmation = async {
+        let connection = state.pool.get().await?;
+        let row = connection
+            .query_opt(
+                "select r.provider
+                 from runtimes r
+                 join projects p on p.id = r.project_id
+                 join runtime_leases l on l.runtime_id = r.id and l.project_id = r.project_id
+                 where r.project_id = $1 and r.id = $2 and l.id = $3
+                   and p.status <> 'deleted'
+                   and r.status = 'stopped' and r.active_lease_id is null
+                   and l.scope = 'exclusive' and l.status = 'released' and l.released_at is not null
+                   and (
+                     select e.data ->> 'source' = $4 and e.data ->> 'reason' = $4
+                            and e.data ->> 'provider' = r.provider
+                     from runtime_events e
+                     where e.runtime_id = r.id and e.project_id = r.project_id
+                       and e.kind = 'provider_release_cleanup_pending'
+                       and e.data ->> 'runtimeLeaseId' = l.id::text
+                     order by e.created_at asc limit 1
+                   )
+                   and exists (
+                     select 1 from runtime_events e
+                     where e.runtime_id = r.id and e.project_id = r.project_id
+                       and e.kind = 'provider_release_acknowledged'
+                       and e.data ->> 'runtimeLeaseId' = l.id::text
+                       and e.data ->> 'provider' = r.provider
+                   )",
+                &[
+                    &project_id,
+                    &runtime_id,
+                    &lease_id,
+                    &RUNTIME_LIMIT_RECLAIM_STOP_REASON,
+                ],
+            )
+            .await?;
+        anyhow::Ok(row.is_some_and(|row| {
+            crate::provider_identifiers::is_instafy_cloud_provider_id(row.get("provider"))
+        }))
+    }
+    .await;
+    confirmation.unwrap_or_else(|error| {
+        warn!(%runtime_id, %lease_id, %error, "could not confirm a concurrent hosted reclaim");
+        false
+    })
+}
+
+/// Announce a confirmed handoff, including a failed release that the
+/// timeout sweep later finished. Reclaiming a slot is not a failed launch.
+pub(super) async fn finish_hosted_reclaim(state: &AppState, runtime: &RuntimeDetails) {
+    // A provider stop requeues work in quarantine. Its final outcome
+    // misses those jobs, and the queue can change during release.
+    let queued_job_count =
+        match super::limit_waits::count_waiting_jobs(state, &runtime.project_id).await {
+            Ok(count) => count,
+            Err(error) => {
+                warn!(
+                    runtime_id = %runtime.id,
+                    project_id = %runtime.project_id,
+                    ?error,
+                    "could not count work left queued in a reclaimed space"
+                );
+                0
+            }
+        };
+    // The space that lost its machine is told, so its studio stops
+    // showing a runtime that no longer exists. `queuedJobCount` tells
+    // its clients whether work of theirs is waiting there, the one
+    // case in which they should ask for a machine again right away.
+    super::sweeps::notify_runtime_stopped_with_extra(
+        state,
+        runtime.project_id,
+        runtime.id,
+        RUNTIME_LIMIT_RECLAIM_STOP_REASON,
+        RUNTIME_LIMIT_RECLAIM_STOP_REASON,
+        json!({ "queuedJobCount": queued_job_count }),
+    );
+    // Leave the slot to the waiting space. Only work still queued
+    // here can ask for a later turn through the normal limit wait.
+    if queued_job_count > 0 {
+        info!(
+            runtime_id = %runtime.id,
+            project_id = %runtime.project_id,
+            queued_job_count,
+            "reclaimed a hosted runtime that had just been given work; \
+             the work waits for a free runtime"
+        );
+        let wait_request =
+            start_again_after_a_stop(state, runtime, RUNTIME_LIMIT_RECLAIM_STOP_REASON).await;
+        record_hosted_runtime_limit_refusal(
+            state,
+            runtime.project_id,
+            &wait_request,
+            LimitWaitSource::Server,
+            RUNTIME_LIMIT_REACHED_CODE,
+        )
+        .await;
     }
 }
 
@@ -2340,12 +2407,12 @@ pub(super) async fn ensure_runtime_launch_recording_limit_wait(
 /// Not recorded again; the sweep keeps its own bookkeeping.
 pub(super) async fn ensure_runtime_for_limit_wait(
     state: &AppState,
-    project_id: Uuid,
+    claim: &super::limit_waits::ClaimedWait,
     request: &LimitWaitEnsureRequest,
 ) -> Result<RuntimeEnsureResponse, (StatusCode, Json<ApiError>)> {
-    ensure_runtime_launch(
+    ensure_runtime_launch_inner(
         state,
-        project_id,
+        claim.project_id,
         request.runtime_id,
         request.provider.clone(),
         coerce_idle_ttl(Some(request.idle_ttl_seconds)),
@@ -2359,6 +2426,9 @@ pub(super) async fn ensure_runtime_for_limit_wait(
         ),
         ReusedLeaseMetadata::Requested,
         StalledLaunch::Reuse,
+        Some(claim),
+        #[cfg(test)]
+        None,
     )
     .await
 }
@@ -2377,26 +2447,6 @@ async fn ensure_runtime_launch(
     reused_lease_metadata: ReusedLeaseMetadata,
     stalled_launch: StalledLaunch,
 ) -> Result<RuntimeEnsureResponse, (StatusCode, Json<ApiError>)> {
-    #[cfg(test)]
-    {
-        return ensure_runtime_launch_inner(
-            state,
-            project_id,
-            runtime_id,
-            provider,
-            idle_ttl_seconds,
-            display_name,
-            metadata,
-            scope,
-            origin_options,
-            reused_lease_metadata,
-            stalled_launch,
-            None,
-        )
-        .await;
-    }
-
-    #[cfg(not(test))]
     ensure_runtime_launch_inner(
         state,
         project_id,
@@ -2409,6 +2459,9 @@ async fn ensure_runtime_launch(
         origin_options,
         reused_lease_metadata,
         stalled_launch,
+        None,
+        #[cfg(test)]
+        None,
     )
     .await
 }
@@ -2821,6 +2874,7 @@ async fn ensure_runtime_launch_inner(
     origin_options: OriginEnsureOptions,
     reused_lease_metadata: ReusedLeaseMetadata,
     stalled_launch: StalledLaunch,
+    limit_wait: Option<&super::limit_waits::ClaimedWait>,
     #[cfg(test)] admission_test_hook: Option<ProviderLaunchAdmissionTestHook>,
 ) -> Result<RuntimeEnsureResponse, (StatusCode, Json<ApiError>)> {
     // A controller being retired starts nothing on its node.
@@ -2968,6 +3022,13 @@ async fn ensure_runtime_launch_inner(
         }
 
         if let Some(existing) = reusable_lease {
+            // A foreground request may have started this lease while a
+            // scheduled retry waited. Roll back stale changes to the runtime,
+            // lease and origin just as we would before a new launch.
+            if let Some(wait) = limit_wait {
+                wait.check_before_launch(&transaction, original_project.org_id, project.org_id)
+                    .await?;
+            }
             if reused_lease_metadata.applies_to_reused_lease(existing.id) {
                 let reusable_metadata = super::managed::reconcile_reused_managed_runtime_metadata(
                     &provider,
@@ -3152,6 +3213,11 @@ async fn ensure_runtime_launch_inner(
             // covers database work.
             lock_hosted_runtime_admission(&transaction, &org_id).await?;
 
+            if let Some(wait) = limit_wait {
+                wait.check_before_launch(&transaction, original_project.org_id, project.org_id)
+                    .await?;
+            }
+
             let limits = org_limits::resolve_org_resource_limits(&transaction, &org_id).await?;
             let max_active_hosted_runtimes = limits.max_active_hosted_runtimes;
 
@@ -3192,6 +3258,7 @@ async fn ensure_runtime_launch_inner(
                 }
             };
 
+            let mut reclaim_candidate = None;
             if active_count >= max_active_hosted_runtimes {
                 let blocker =
                     match load_active_hosted_runtime_blocker(&transaction, &org_id, &project_id)
@@ -3216,42 +3283,22 @@ async fn ensure_runtime_launch_inner(
                     && !hosted_slot_reclaim_attempted
                     && blocker.as_ref().is_some_and(|b| b.project_id != project_id)
                 {
-                    if let Some(candidate) = load_reclaimable_hosted_runtime_blocker(
+                    reclaim_candidate = load_reclaimable_hosted_runtime_blocker(
                         &transaction,
                         &org_id,
                         &project_id,
                         reclaim_idle_seconds,
                     )
-                    .await
-                    {
-                        hosted_slot_reclaim_attempted = true;
-                        // The stop needs its own connection and then waits on
-                        // the provider over the network, so this transaction
-                        // has to go first — the same rule the stale-generation
-                        // cleanup follows before this loop.
-                        transaction.rollback().await.map_err(|error| {
-                            internal_error(format!(
-                                "failed to roll back before reclaiming a hosted runtime slot: {error}"
-                            ))
-                        })?;
-                        drop(conn);
-
-                        if reclaim_idle_hosted_runtime_blocker(state, &candidate).await {
-                            continue 'allocation;
-                        }
-                        return Err(hosted_runtime_limit_refusal(
-                            active_count,
-                            max_active_hosted_runtimes,
-                            Some(&candidate),
-                        ));
-                    }
+                    .await;
                 }
 
-                return Err(hosted_runtime_limit_refusal(
-                    active_count,
-                    max_active_hosted_runtimes,
-                    blocker.as_ref(),
-                ));
+                if reclaim_candidate.is_none() {
+                    return Err(hosted_runtime_limit_refusal(
+                        active_count,
+                        max_active_hosted_runtimes,
+                        blocker.as_ref(),
+                    ));
+                }
             }
 
             // Credit precheck: never launch a runtime the first billing sweep
@@ -3310,6 +3357,35 @@ async fn ensure_runtime_launch_inner(
                     ));
                 }
             }
+
+            // Only stop another space's machine for a start the team can
+            // afford. Check again on the next allocation attempt, since the
+            // balance can change while the provider releases the machine.
+            if let Some(candidate) = reclaim_candidate {
+                hosted_slot_reclaim_attempted = true;
+                // The stop needs its own connection and then waits on
+                // the provider over the network, so this transaction
+                // has to go first — the same rule the stale-generation
+                // cleanup follows before this loop.
+                transaction.rollback().await.map_err(|error| {
+                    internal_error(format!(
+                        "failed to roll back before reclaiming a hosted runtime slot: {error}"
+                    ))
+                })?;
+                drop(conn);
+
+                if reclaim_idle_hosted_runtime_blocker(state, &candidate).await {
+                    continue 'allocation;
+                }
+                return Err(hosted_runtime_limit_refusal(
+                    active_count,
+                    max_active_hosted_runtimes,
+                    Some(&candidate),
+                ));
+            }
+        } else if let Some(wait) = limit_wait {
+            wait.check_before_launch(&transaction, original_project.org_id, project.org_id)
+                .await?;
         }
 
         let browser_host =

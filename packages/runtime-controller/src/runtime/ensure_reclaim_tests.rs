@@ -7,6 +7,7 @@ use tokio::sync::Mutex;
 /// One organization at its hosted runtime limit: a "blocker" space that already
 /// owns the slot, and a "waiting" space that is about to ask for one.
 struct ReclaimFixture {
+    next_release: Arc<Mutex<Option<ReleaseResponse>>>,
     pool: crate::config::PgPool,
     state: AppState,
     org_id: Uuid,
@@ -18,7 +19,52 @@ struct ReclaimFixture {
     _provider_handle: tokio::task::JoinHandle<()>,
 }
 
+// Only the next reply is held. The provider can finish an operation
+// before its client receives the acknowledgement.
+type ReleaseResponse = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<StatusCode>,
+);
+
 impl ReclaimFixture {
+    async fn hold_next_release(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<StatusCode>,
+    ) {
+        let (entered, received) = tokio::sync::oneshot::channel();
+        let (answer, response) = tokio::sync::oneshot::channel();
+        *self.next_release.lock().await = Some((entered, response));
+        (received, answer)
+    }
+
+    async fn metered_boost(&self, balance: i32) -> anyhow::Result<AppState> {
+        let mut config = self.state.config.clone();
+        config.hosted_runtime_credit_burn_amount = 2;
+        config.hosted_runtime_credit_burn_interval_seconds = 600;
+        let db = self.pool.get().await?;
+        crate::billing::service::ensure_default_org_subscription(&*db, &self.org_id)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        db.execute(
+            "insert into org_credit_balances (org_id, balance, credit_limit)
+             values ($1, $2, 0)
+             on conflict (org_id) do update set balance = excluded.balance, credit_limit = 0",
+            &[&self.org_id, &balance],
+        )
+        .await?;
+        let changed = db
+            .execute(
+                "update runtime_leases set metadata = jsonb_build_object('sizeId', 'boost')
+             where id = (select active_lease_id from runtimes where id = $1)",
+                &[&self.blocker_runtime_id],
+            )
+            .await?;
+        assert_eq!(changed, 1);
+        Ok(crate::tests::build_test_state(self.pool.clone(), config))
+    }
+
     async fn ensure_for_waiting_space(
         &self,
     ) -> Result<RuntimeEnsureResponse, (StatusCode, Json<ApiError>)> {
@@ -124,6 +170,7 @@ async fn setup_at_hosted_runtime_limit_on(
     idle_for_seconds: i64,
 ) -> anyhow::Result<ReclaimFixture> {
     let provider_events: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+    let next_release = Arc::new(Mutex::new(None::<ReleaseResponse>));
     let provider_app = axum::Router::new()
         .route(
             "/runtime/ensure",
@@ -142,10 +189,17 @@ async fn setup_at_hosted_runtime_limit_on(
             "/runtime/release",
             axum::routing::post({
                 let provider_events = provider_events.clone();
+                let next_release = next_release.clone();
                 move || {
                     let provider_events = provider_events.clone();
+                    let next_release = next_release.clone();
                     async move {
                         provider_events.lock().await.push("release");
+                        let held = next_release.lock().await.take();
+                        if let Some((entered, response)) = held {
+                            let _ = entered.send(());
+                            return response.await.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                        }
                         StatusCode::NO_CONTENT
                     }
                 }
@@ -166,7 +220,9 @@ async fn setup_at_hosted_runtime_limit_on(
     let blocker_lease_id = Uuid::new_v4();
     // Must satisfy is_instafy_cloud_provider_id and the org cap's provider
     // filter, or the whole limit branch is skipped.
-    let provider_id = "instafy_cloud_reclaim_test";
+    // The billing sweep selects every lease of its configured provider.
+    // Never let one fixture charge another on the shared test database.
+    let provider_id = format!("instafy_cloud_reclaim_test_{org_id}");
 
     {
         let connection = pool.get().await?;
@@ -250,6 +306,7 @@ async fn setup_at_hosted_runtime_limit_on(
     let state = crate::tests::build_test_state(pool.clone(), config);
 
     Ok(ReclaimFixture {
+        next_release,
         pool,
         state,
         org_id,
@@ -1128,6 +1185,289 @@ async fn expired_work_does_not_stop_a_different_projects_runtime() -> anyhow::Re
             assert!(f.provider_events.lock().await.is_empty(), "expired work stopped a shared host");
             assert_eq!(f.blocker_status().await?, "ready");
         }
+        Ok(())
+    }).await
+}
+
+/// A previous generation's Boost charge can be refused while Standard is
+/// affordable. Deliver that refusal after a real stop and new ensure on the
+/// same runtime record, with the sweep blocked on this org's balance row.
+#[tokio::test]
+async fn a_refused_credit_burn_does_not_stop_a_replacement_lease() -> anyhow::Result<()> {
+    let f = require_setup_at_hosted_runtime_limit("credit-lease-replacement", 0, 60).await?;
+    let fixture = crate::tests::SharedDbFixture {
+        organizations: vec![f.org_id],
+        projects: vec![f.waiting_project_id, f.blocker_project_id],
+    };
+    crate::tests::with_shared_db_fixture(fixture, async {
+        let project_id = f.blocker_project_id;
+        let runtime_id = f.blocker_runtime_id;
+        let mut config = f.state.config.clone();
+        config.hosted_runtime_credit_burn_amount = 2;
+        config.hosted_runtime_credit_burn_interval_seconds = 600;
+        let state = crate::tests::build_test_state(f.pool.clone(), config);
+        let mut db = f.pool.get().await?;
+        // A first launch provisions the plan and updates the balance.
+        // Settle that before holding the row for the old charge.
+        crate::billing::service::ensure_default_org_subscription(&*db, &f.org_id)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        db.execute(
+            "insert into org_credit_balances (org_id, balance, credit_limit)
+             values ($1, 2, 0) on conflict (org_id) do update set balance = 2, credit_limit = 0",
+            &[&f.org_id],
+        )
+        .await?;
+        let old_lease: Uuid = db
+            .query_one(
+                "update runtime_leases set metadata = jsonb_build_object('sizeId', 'boost')
+                 where id = (select active_lease_id from runtimes where id = $1) returning id",
+                &[&runtime_id],
+            )
+            .await?
+            .get(0);
+        let hold = db.transaction().await?;
+        let holder: i32 = hold
+            .query_one(
+                "select pg_backend_pid() from org_credit_balances where org_id = $1 for update",
+                &[&f.org_id],
+            )
+            .await?
+            .get(0);
+        let replacement = async {
+            let observer = f.pool.get().await?;
+            loop {
+                let blocked: bool = observer
+                    .query_one(
+                        "select exists(select 1 from pg_stat_activity
+                         where $1 = any(pg_blocking_pids(pid)))",
+                        &[&holder],
+                    )
+                    .await?
+                    .get(0);
+                if blocked {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            drop(observer);
+            let stop = stop_runtime_safely(
+                &state,
+                &runtime_id,
+                StopOptions {
+                    source: "user_stop",
+                    reason: Some("user_stop".into()),
+                    skip_if_active_jobs: false,
+                    require_idle_timeout: false,
+                    allow_cleanup_pending_release: false,
+                    expected_identity: None,
+                },
+            )
+            .await
+            .map_err(|(status, body)| anyhow::anyhow!("stop: {status} {}", body.0.message))?;
+            assert_eq!(stop.outcome.released_runtime_lease_id, Some(old_lease));
+            let started = ensure_runtime_launch(
+                &state,
+                project_id,
+                Some(runtime_id),
+                f.provider_id.clone(),
+                600,
+                None,
+                Some(json!({"sizeId": "standard"})),
+                RuntimeLeaseScope::Exclusive,
+                OriginEnsureOptions::new(None, None, None),
+                ReusedLeaseMetadata::Requested,
+                StalledLaunch::Reuse,
+            )
+            .await
+            .map_err(|(status, body)| anyhow::anyhow!("restart: {status} {}", body.0.message))?;
+            assert_eq!(started.runtime_id, runtime_id.to_string());
+            let lease_id = Uuid::parse_str(&started.lease_id)?;
+            assert_ne!(lease_id, old_lease);
+            hold.rollback().await?;
+            anyhow::Ok(lease_id)
+        };
+        let ((), lease_id) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::try_join!(
+                crate::runtime::sweep_hosted_runtime_credit_usage(&state),
+                replacement
+            )
+        })
+        .await??;
+
+        assert_eq!(*f.provider_events.lock().await, ["release", "launch"]);
+        let active: Option<Uuid> = db
+            .query_one(
+                "select active_lease_id from runtimes where id = $1",
+                &[&runtime_id],
+            )
+            .await?
+            .get(0);
+        assert_eq!(active, Some(lease_id));
+        // A fresh pass must still meter the replacement at its own rate.
+        crate::runtime::sweep_hosted_runtime_credit_usage(&state).await?;
+        let billed = db
+            .query_one(
+                "select delta, metadata ->> 'runtimeLeaseId' from org_credit_ledger
+                 where project_id = $1 and reason = 'hosted_runtime'",
+                &[&project_id],
+            )
+            .await?;
+        assert_eq!(billed.get::<_, i32>(0), -2);
+        assert_eq!(billed.get::<_, String>(1), lease_id.to_string());
+        assert_eq!(*f.provider_events.lock().await, ["release", "launch"]);
+        Ok(())
+    })
+    .await
+}
+
+/// The blocker runs Boost for four credits per bucket. The waiting
+/// Standard start needs only the two remaining credits.
+#[tokio::test]
+async fn a_credit_stop_finishes_the_reclaim_and_preserves_the_waiting_start() -> anyhow::Result<()>
+{
+    let f = require_setup_at_hosted_runtime_limit("pending-credit-overlap", 120, 3_600).await?;
+    let cleanup = crate::tests::SharedDbFixture {
+        organizations: vec![f.org_id],
+        projects: vec![f.waiting_project_id, f.blocker_project_id],
+    };
+    crate::tests::with_shared_db_fixture(cleanup, async {
+        let state = f.metered_boost(2).await?;
+        let _watch = state.events.watch_project(f.blocker_project_id);
+        let mut events = state.events.subscribe();
+        let (entered, answer) = f.hold_next_release().await;
+        let job = Uuid::new_v4();
+        let billing = async {
+            entered.await?;
+            f.pool.get().await?.execute(
+                "insert into agent_jobs (id, project_id, status, payload)
+                 values ($1, $2, 'queued', '{}'::jsonb)",
+                &[&job, &f.blocker_project_id],
+            ).await?;
+            crate::runtime::sweep_hosted_runtime_credit_usage(&state).await?;
+            answer.send(StatusCode::NO_CONTENT).expect("reclaim still waiting");
+            anyhow::Ok(())
+        };
+        let (launch, bill) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(f.ensure_for_waiting_space_with(&state), billing)
+        })
+        .await?;
+        bill?;
+
+        let mut stopped = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if event.kind == "runtime.stopped" && event.project_id == Some(f.blocker_project_id) {
+                stopped.push(event.data);
+            }
+        }
+        let db = f.pool.get().await?;
+        let row = db.query_one(
+            "select j.status,
+                    (select request_source from hosted_runtime_limit_waits where project_id = j.project_id),
+                    (select count(*) from runtime_events where runtime_id = $2 and kind = 'provider_release_acknowledged'),
+                    (select count(*) from org_credit_ledger where project_id = j.project_id and reason = 'hosted_runtime')
+             from agent_jobs j where j.id = $1",
+            &[&job, &f.blocker_runtime_id],
+        ).await?;
+        let wait: Option<String> = row.get(1);
+        let calls = f.provider_events.lock().await.clone();
+        assert_eq!(
+            calls, ["release", "release", "launch"],
+            "started={} wait={wait:?} stopped={stopped:?}", launch.is_ok()
+        );
+        assert!(launch.is_ok());
+        assert_eq!(row.get::<_, String>(0), "queued");
+        assert_eq!(wait.as_deref(), Some("server"));
+        assert_eq!(row.get::<_, i64>(2), 1);
+        assert_eq!(row.get::<_, i64>(3), 0);
+        assert_eq!(stopped.len(), 1);
+        assert_eq!(stopped[0]["reason"], RUNTIME_LIMIT_RECLAIM_STOP_REASON);
+        assert_eq!(stopped[0]["queuedJobCount"], 1);
+        Ok(())
+    })
+    .await
+}
+
+/// A failed release is no longer in flight. The next rejection may
+/// complete cleanup without waiting for the launch-timeout sweep.
+#[tokio::test]
+async fn a_failed_reclaim_does_not_block_the_next_credit_stop() -> anyhow::Result<()> {
+    let f = require_setup_at_hosted_runtime_limit("pending-credit-failed", 120, 150).await?;
+    let cleanup = crate::tests::SharedDbFixture {
+        organizations: vec![f.org_id],
+        projects: vec![f.waiting_project_id, f.blocker_project_id],
+    };
+    crate::tests::with_shared_db_fixture(cleanup, async {
+        let state = f.metered_boost(2).await?;
+        let (_entered, answer) = f.hold_next_release().await;
+        answer.send(StatusCode::INTERNAL_SERVER_ERROR).unwrap();
+        let refusal = f
+            .ensure_for_waiting_space_with(&state)
+            .await
+            .err()
+            .expect("failed release");
+        assert_eq!(
+            limit_refusal_code(&refusal).as_deref(),
+            Some("runtime_limit_reached")
+        );
+        assert_eq!(f.blocker_status().await?, "requested");
+        assert_eq!(*f.provider_events.lock().await, ["release"]);
+
+        crate::runtime::sweep_hosted_runtime_credit_usage(&state).await?;
+        assert_eq!(*f.provider_events.lock().await, ["release", "release"]);
+        assert_eq!(f.blocker_status().await?, "stopped");
+        f.ensure_for_waiting_space_with(&state)
+            .await
+            .expect("freed slot");
+        assert_eq!(
+            *f.provider_events.lock().await,
+            ["release", "release", "launch"]
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// A reason supplied by an ordinary stop cannot identify a controller
+/// reclaim. The first event matters even after a later matching retry.
+#[tokio::test]
+async fn reclaim_confirmation_is_bound_to_the_first_stop_and_ack() -> anyhow::Result<()> {
+    let f = require_setup_at_hosted_runtime_limit("reclaim-evidence", 120, 150).await?;
+    let cleanup = crate::tests::SharedDbFixture {
+        organizations: vec![f.org_id],
+        projects: vec![f.waiting_project_id, f.blocker_project_id],
+    };
+    crate::tests::with_shared_db_fixture(cleanup, async {
+        let blocker = f.idle_blocker().await?;
+        let lease = blocker.active_lease_id;
+        let runtime = blocker.runtime_id;
+        let project = blocker.project_id;
+        let confirmed = || confirmed_hosted_reclaim(&f.state, project, runtime, lease);
+        assert!(reclaim_idle_hosted_runtime_blocker(&f.state, &blocker).await);
+        assert!(confirmed().await);
+        assert!(!confirmed_hosted_reclaim(&f.state, project, runtime, Uuid::new_v4()).await);
+        assert!(!confirmed_hosted_reclaim(&f.state, f.waiting_project_id, runtime, lease).await);
+        let db = f.pool.get().await?;
+        db.execute(
+            "insert into runtime_events (runtime_id, project_id, kind, data, created_at)
+             select runtime_id, project_id, kind, data || '{\"source\":\"user_stop\"}'::jsonb,
+                    created_at - interval '1 second'
+             from runtime_events where runtime_id = $1 and kind = 'provider_release_cleanup_pending'",
+            &[&runtime],
+        ).await?;
+        drop(db);
+        assert!(!confirmed().await);
+        let db = f.pool.get().await?;
+        db.execute(
+            "delete from runtime_events where runtime_id = $1 and data ->> 'source' = 'user_stop'",
+            &[&runtime],
+        ).await?;
+        db.execute(
+            "delete from runtime_events where runtime_id = $1 and kind = 'provider_release_acknowledged'",
+            &[&runtime],
+        ).await?;
+        drop(db);
+        assert!(!confirmed().await);
         Ok(())
     }).await
 }
