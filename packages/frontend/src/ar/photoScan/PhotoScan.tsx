@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Camera, MediaImage } from "iconoir-react";
 import { Button } from "../../components/Button";
+import { Checkbox } from "../../components/Checkbox";
 import { Input } from "../../components/Input";
 import { LoadingStatus } from "../../components/LoadingStatus";
 import { ScanCamera, useScanCamera } from "./ScanCamera";
 import { buildModel } from "./build";
+import { turnsToCheck } from "./coverage";
 import { readPhoto } from "./photo";
 import { MAX_HEIGHT_MM, MIN_HEIGHT_MM, VIEW_COUNT, type ScanPhoto } from "./types";
 
@@ -38,6 +40,8 @@ export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan, closing =
   onDepthScan?: (signal: AbortSignal) => Promise<void>;
 }) {
   const [photos, setPhotos] = useState<ScanPhoto[]>([]);
+  const [checked, setChecked] = useState(false);
+  const turns = useMemo(() => turnsToCheck(photos), [photos]);
   const [active, setActive] = useState(0);
   const [height, setHeight] = useState("");
   const [width, setWidth] = useState("");
@@ -57,6 +61,13 @@ export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan, closing =
   const widthMm = width.trim() ? millimetres(width) : undefined;
   const validHeight = heightMm >= MIN_HEIGHT_MM && heightMm <= MAX_HEIGHT_MM;
   const validWidth = widthMm === undefined || (Number.isFinite(widthMm) && widthMm > 0);
+
+  const canBuild = complete && validHeight && validWidth && (!turns.length || checked);
+
+  function updatePhotos(next: ScanPhoto[]) {
+    setChecked(false);
+    setPhotos(next);
+  }
 
   async function run(action: (signal: AbortSignal) => Promise<void>) {
     if (operation.current) return;
@@ -97,7 +108,7 @@ export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan, closing =
         }
         next[index] = photo;
         onHasViews(true);
-        setPhotos(next.slice());
+        updatePhotos(next.slice());
         setActive(next.length);
       }
     });
@@ -107,13 +118,13 @@ export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan, closing =
     const next = photos.slice();
     const to = active + offset;
     [next[active], next[to]] = [next[to], next[active]];
-    setPhotos(next);
+    updatePhotos(next);
     setActive(to);
     setError("");
   }
 
   function build() {
-    if (!complete || !validHeight || !validWidth) return;
+    if (!canBuild) return;
     void run(async signal => {
       setProgress("Building the model on this device…");
       const views = photos.map(({ width, height, mask }) => ({ width, height, mask }));
@@ -129,7 +140,7 @@ export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan, closing =
         next[active] = photo;
         if (replacing || next.length === VIEW_COUNT) live.stop();
         onHasViews(true);
-        setPhotos(next);
+        updatePhotos(next);
         setActive(next.length);
       }} />;
   }
@@ -194,6 +205,17 @@ export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan, closing =
       </div>
     </>}
     {complete && <>
+      {turns.length > 0 && <div className="rounded-xl bg-amber-50 px-3 py-2 text-amber-950 dark:bg-amber-950/40 dark:text-amber-100">
+        <p role="status" className="font-medium">{turns.length === VIEW_COUNT ? "All eight outlines look alike." :
+          turns.length === 1 ? directions[turns[0]] + " and " + directions[(turns[0] + 1) % VIEW_COUNT] + " look alike." :
+          "Several neighboring outlines look alike."}</p>
+        {turns.length > 1 && turns.length < VIEW_COUNT && <p className="text-sm">
+          {turns.map(i => directions[i] + " / " + directions[(i + 1) % VIEW_COUNT]).join(", ")}
+        </p>}
+        <p className="mt-1 text-sm">A missed turn can distort depth. Retake any repeats. Symmetric objects can look the same after a turn.</p>
+        <Checkbox className="mt-1" isDisabled={busy} isSelected={checked} onChange={setChecked}
+          label="I checked the 45° turns" />
+      </div>}
       <p>Measure the object from base to top to set the scale. Add its width from the front to double-check the result.</p>
       <div className="flex flex-wrap gap-3">
         <label className="min-w-32 flex-1">Height (mm)
@@ -212,7 +234,7 @@ export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan, closing =
     {progress && <LoadingStatus>{progress}</LoadingStatus>}
     {error && <p role="alert" className="text-rose-700 dark:text-rose-300">{error}</p>}
     <div className="flex flex-wrap gap-2">
-      {complete && <Button size="sm" variant="primary" isDisabled={busy || !validHeight || !validWidth} onPress={build}>Build 3D model</Button>}
+      {complete && <Button size="sm" variant="primary" isDisabled={busy || !canBuild} onPress={build}>Build 3D model</Button>}
       <Button size="sm" variant="ghost" onPress={() => {
         operation.current?.abort();
         onCancel();

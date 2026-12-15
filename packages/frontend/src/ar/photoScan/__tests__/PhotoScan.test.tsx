@@ -10,6 +10,12 @@ vi.mock("../photo", () => ({ readPhoto: vi.fn() }));
 vi.mock("../build", () => ({ buildModel: vi.fn() }));
 
 const photos = Array.from({ length: 8 }, (_, i) => new File([String(i)], i + ".jpg"));
+function outline(i: number) {
+  const width = 64, height = 60;
+  const mask = new Uint8Array(width * height);
+  for (let y = 10; y < 50; y++) mask.fill(1, y * width + 5, y * width + 15 + i * 4);
+  return { width, height, mask };
+}
 const dialog = document.createElement("div");
 let root: ReturnType<typeof createRoot>;
 const cancel = vi.fn(), open = vi.fn(), started = vi.fn();
@@ -35,7 +41,7 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   vi.mocked(readPhoto).mockImplementation(async file => ({
-    width: 1, height: 1, mask: Uint8Array.of(Number(file.name[0])), fingerprint: file.name,
+    ...outline(Number(file.name[0])), fingerprint: file.name,
   }));
   document.body.appendChild(dialog);
   root = createRoot(dialog);
@@ -85,7 +91,7 @@ it("keeps all eight aligned views on failure and sends only ordered masks and me
   expect(open).not.toHaveBeenCalled();
   const request = vi.mocked(buildModel).mock.calls[0][0];
   expect(request).toEqual({ heightMm: 80.5, widthMm: 120,
-    views: [9, 0, 2, 3, 4, 5, 6, 7].map(i => ({ width: 1, height: 1, mask: Uint8Array.of(i) })),
+    views: [9, 0, 2, 3, 4, 5, 6, 7].map(outline),
   });
   await value("Width (mm)", "");
   const bytes = Uint8Array.of(1, 2);
@@ -105,4 +111,28 @@ it("aborts pending work on discard and ignores a late worker result", async () =
   expect(signal.aborted).toBe(true);
   await act(async () => resolve(Uint8Array.of(1)));
   expect(open).not.toHaveBeenCalled();
+});
+
+it("checks similar neighbors across the last turn, and clears confirmation on reorder or replacement", async () => {
+  const check = () => dialog.querySelector<HTMLInputElement>('input[type=checkbox]');
+  await select([...photos.slice(0, 7), new File(["new"], "0-side.jpg")]);
+  await value("Height (mm)", "80");
+  const build = button("Build 3D model")!;
+  expect(dialog.textContent).toContain("315° and Front look alike");
+  expect(build.disabled).toBe(true);
+  await act(async () => check()!.click());
+  expect(build.disabled).toBe(false);
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label^="View 4,"]')!.click());
+  await act(async () => button("Move earlier")!.click());
+  expect(check()!.checked).toBe(false);
+  expect(build.disabled).toBe(true);
+  await act(async () => check()!.click());
+  await select([new File(["another"], "3-side.jpg")]);
+  expect(check()!.checked).toBe(false);
+  expect(build.disabled).toBe(true);
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label^="View 8,"]')!.click());
+  await select([photos[7]]);
+  expect(check()).toBeNull();
+  expect(build.disabled).toBe(false);
+  expect(buildModel).not.toHaveBeenCalled();
 });
