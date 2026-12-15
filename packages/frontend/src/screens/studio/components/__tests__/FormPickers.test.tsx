@@ -62,12 +62,34 @@ describe("form picker presentation", () => {
     const trigger = container.querySelector<HTMLButtonElement>("#credential")!;
     expect(trigger.labels?.[0].textContent).toBe("Credential");
     await act(async () => trigger.click());
-    await choose("Connect new credential…");
+    await choose("Add a connection…");
     expect(connect).toHaveBeenCalledOnce();
     expect(selected).not.toHaveBeenCalled();
     expect(document.querySelector('[data-studio-popover]')).toBeNull();
     await act(async () => trigger.click());
     await choose("Use account default");
     expect(selected).toHaveBeenCalledExactlyOnceWith(null);
+  });
+
+  it("keeps a missing selection until the person chooses a specific same-name connection", async () => {
+    const selected = vi.fn();
+    const credentials = ["111111", "222222"].map(prefix => ({
+      id: prefix + "-connection", label: "ChatGPT", kind: "codex_auth_json", isDefault: prefix === "111111",
+      metadata: {}, createdAt: "2026-01-01", updatedAt: "2026-01-01", revokedAt: null, lastUsedAt: null,
+    }));
+    function Picker() {
+      const [value, setValue] = useState<string | null>("removed");
+      return <CredentialMenuSelect id="connection" ariaLabel="Connection" value={value}
+        credentials={credentials} onSelect={next => { selected(next); setValue(next); }} onConnectNew={vi.fn()} />;
+    }
+    await act(async () => root.render(<Picker />));
+    const trigger = container.querySelector<HTMLButtonElement>("#connection")!;
+    expect(trigger.textContent).toBe("Connection unavailable");
+    await act(async () => trigger.click());
+    expect(selected).not.toHaveBeenCalled();
+    const label = "id …222222 · ChatGPT";
+    await choose(label);
+    expect(selected).toHaveBeenCalledExactlyOnceWith("222222-connection");
+    expect(trigger.textContent).toBe(label);
   });
 });
