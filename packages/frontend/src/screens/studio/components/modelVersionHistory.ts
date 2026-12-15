@@ -2,6 +2,7 @@ import { parseGlb } from "../../../ar/glb";
 import { checkSize, modelFormat, readModel } from "../../../ar/modelFile";
 import { controllerClient } from "../../../sdk/instafy";
 import { gitBlobOid } from "../../../utils/gitBlobOid";
+import { isArtifactPath } from "../../../workspace/artifactPath";
 import { OBJECT_ID, pinnedOrigin, type FileHistoryScope } from "./fileVersionHistory";
 
 export interface FileVersionModel {
@@ -64,8 +65,15 @@ export async function readModelVersion(
   signal.throwIfAborted();
   if (!OBJECT_ID.test(commit)) throw new Error(READ_ERROR);
   const entry = await modelEntry(scope, commit);
-  const { bytes, blobOid } = await downloadModel(entry, signal);
-  if (blobOid !== entry.blobOid) throw new Error(READ_ERROR);
+  return checkedModel(commit, entry, await downloadModel(entry, signal));
+}
+
+function checkedModel(
+  commit: string,
+  entry: Awaited<ReturnType<typeof modelEntry>>,
+  { bytes, blobOid }: Awaited<ReturnType<typeof downloadModel>>,
+): FileVersionModel {
+  if (blobOid !== entry.blobOid || bytes.length !== entry.size) throw new Error(READ_ERROR);
   try {
     parseGlb(bytes);
   } catch {
@@ -74,23 +82,27 @@ export async function readModelVersion(
   return { rev: commit, bytes, blobOid };
 }
 
-export async function readCurrentModelIdentity(scope: FileHistoryScope, signal?: AbortSignal) {
+async function currentModel(scope: FileHistoryScope, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const entry = await modelEntry(scope, undefined, !!signal);
+  signal?.throwIfAborted();
   // Desktop omits blob IDs on working files over 2 MiB. Hash a bounded
   // read of the live file and still require the same ID at restore time.
-  const blobOid = entry.blobOid ?? (await downloadModel(entry, signal ?? new AbortController().signal)).blobOid;
-  return { blobOid, rev: entry.rev };
+  const identity = entry.blobOid ? { blobOid: entry.blobOid } :
+    await downloadModel(entry, signal ?? new AbortController().signal);
+  return { identity, rev: entry.rev, size: entry.size };
 }
 
-/** Match both the live file and the saved revision to the bytes the viewer
- * hashed. A Desktop working file can differ from its latest commit. */
-export async function verifiedModelRevision(scope: FileHistoryScope, rendered: string, signal: AbortSignal) {
+export async function readCurrentModelIdentity(scope: FileHistoryScope, signal?: AbortSignal) {
+  const { identity, rev } = await currentModel(scope, signal);
+  return { blobOid: identity.blobOid, rev };
+}
+
+async function savedModelEntry(scope: FileHistoryScope, signal: AbortSignal, rendered?: string) {
+  const { identity, rev, size } = await currentModel(scope, signal);
   signal.throwIfAborted();
-  if (!OBJECT_ID.test(rendered)) throw new Error(READ_ERROR);
-  const current = await readCurrentModelIdentity(scope, signal);
-  signal.throwIfAborted();
-  if (current.blobOid !== rendered) throw new Error(READ_ERROR);
-  let revision = current.rev;
+  if (rendered !== undefined && identity.blobOid !== rendered) throw new Error(READ_ERROR);
+  let revision = rev;
   if (!revision) {
     const history = await controllerClient.workspace.git.fetchHistory({ ...pinnedOrigin(scope), skip: 0, limit: 1 });
     signal.throwIfAborted();
@@ -100,6 +112,24 @@ export async function verifiedModelRevision(scope: FileHistoryScope, rendered: s
   if (!revision || !OBJECT_ID.test(revision)) throw new Error(READ_ERROR);
   const saved = await modelEntry(scope, revision);
   signal.throwIfAborted();
-  if (saved.blobOid !== rendered) throw new Error(READ_ERROR);
-  return revision;
+  if (saved.blobOid !== identity.blobOid || saved.size !== size) throw new Error(READ_ERROR);
+  return { revision, saved, identity };
+}
+
+/** Match both the live file and the saved revision to the bytes the viewer
+ * hashed. A Desktop working file can differ from its latest commit. */
+export async function verifiedModelRevision(scope: FileHistoryScope, rendered: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (!OBJECT_ID.test(rendered)) throw new Error(READ_ERROR);
+  return (await savedModelEntry(scope, signal, rendered)).revision;
+}
+
+/** Pin a second open model without activating its editor. Reuse a Desktop
+ * working download only after matching it to the saved Git blob. */
+export async function readSavedModelSnapshot(scope: FileHistoryScope, signal: AbortSignal): Promise<FileVersionModel> {
+  signal.throwIfAborted();
+  if (!isArtifactPath(scope.path)) throw new Error(READ_ERROR);
+  const { revision, saved, identity } = await savedModelEntry(scope, signal);
+  signal.throwIfAborted();
+  return checkedModel(revision, saved, "bytes" in identity ? identity : await downloadModel(saved, signal));
 }

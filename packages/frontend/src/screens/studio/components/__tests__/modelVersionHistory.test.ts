@@ -3,7 +3,7 @@ import { triangle } from "../../../../ar/__tests__/triangle";
 import { MAX_MODEL_BYTES } from "../../../../ar/modelFile";
 import { controllerClient } from "../../../../sdk/instafy";
 import { gitBlobOid } from "../../../../utils/gitBlobOid";
-import { readCurrentModelIdentity, readModelVersion, verifiedModelRevision } from "../modelVersionHistory";
+import { readCurrentModelIdentity, readModelVersion, readSavedModelSnapshot, verifiedModelRevision } from "../modelVersionHistory";
 
 vi.mock("../../../../sdk/instafy", () => ({
   controllerClient: { workspace: { files: { listAt: vi.fn(), getRawUrl: vi.fn() }, git: { fetchHistory: vi.fn() } } },
@@ -73,6 +73,79 @@ describe("verifiedModelRevision", () => {
       ...live, entries: [{ ...live.entries[0], blobOid: "f".repeat(40) }],
     });
     await expect(verifiedModelRevision(scope, oid, signal)).rejects.toThrow();
+  });
+});
+
+describe("readSavedModelSnapshot", () => {
+  const { signal } = new AbortController();
+
+  it("checks the live and pinned listings, then downloads just the saved GLB", async () => {
+    const request = { ...scope, routing: "default" };
+    await expect(readSavedModelSnapshot(scope, signal)).resolves.toEqual({
+      rev, blobOid: await gitBlobOid(model), bytes: model,
+    });
+    expect(list.mock.calls).toEqual([[{ ...request, syncMode: "blocking" }], [{ ...request, rev }]]);
+    expect(sign).toHaveBeenCalledExactlyOnceWith({ ...request, rev });
+    expect(fetchModel).toHaveBeenCalledExactlyOnceWith(url, { signal, credentials: "omit", referrerPolicy: "no-referrer" });
+  });
+
+  it("reuses the bounded Desktop download after verifying its hash against the saved commit", async () => {
+    const latest = vi.mocked(controllerClient.workspace.git.fetchHistory);
+    latest.mockResolvedValue({ supported: true, entries: [{ commit: rev }] } as Awaited<ReturnType<typeof latest>>);
+    const live = await listing();
+    live.entries[0].blobOid = null;
+    list.mockResolvedValueOnce({ ...live, originMode: "desktop", rev: null });
+    await expect(readSavedModelSnapshot(scope, signal)).resolves.toEqual({
+      rev, blobOid: await gitBlobOid(model), bytes: model,
+    });
+    expect(list).toHaveBeenLastCalledWith({ ...scope, routing: "default", rev });
+    expect(sign).toHaveBeenCalledExactlyOnceWith({ ...scope, routing: "default" });
+    expect(fetchModel).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a Desktop working copy with unsaved edits even when its listing omits the hash", async () => {
+    const live = await listing();
+    live.entries[0].blobOid = null;
+    list.mockResolvedValueOnce({ ...live, originMode: "desktop" });
+    const changed = model.slice();
+    changed[changed.length - 1] ^= 1;
+    fetchModel.mockResolvedValueOnce(new Response(changed));
+    await expect(readSavedModelSnapshot(scope, signal)).rejects.toThrow("verify");
+    expect(fetchModel).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a different saved file, revision, or origin before signing", async () => {
+    const live = await listing();
+    for (const patch of [
+      { entries: [{ ...live.entries[0], blobOid: "b".repeat(40) }] },
+      { entries: [{ ...live.entries[0], path: "other.glb" }] },
+      { rev: "c".repeat(40) }, { originId: "other" },
+    ]) {
+      list.mockResolvedValueOnce(live).mockResolvedValueOnce({ ...live, ...patch });
+      await expect(readSavedModelSnapshot(scope, signal)).rejects.toThrow("verify");
+    }
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it("checks downloaded bytes and keeps the signed URL out of errors", async () => {
+    fetchModel.mockResolvedValueOnce(new Response(new Uint8Array(model.length))).mockRejectedValueOnce(new Error(url));
+    await expect(readSavedModelSnapshot(scope, signal)).rejects.toThrow("verify");
+    await expect(readSavedModelSnapshot(scope, signal)).rejects.toThrow(/^Couldn’t verify this model version\. Refresh and try again\.$/);
+  });
+
+  it("rejects unsafe paths and stops when the second tab closes during lookup", async () => {
+    for (const path of ["../copy.glb", ".git/copy.glb", "copy.usdz"]) {
+      await expect(readSavedModelSnapshot({ ...scope, path }, signal)).rejects.toThrow();
+    }
+    expect(list).not.toHaveBeenCalled();
+    const controller = new AbortController();
+    list.mockImplementationOnce(async () => {
+      controller.abort();
+      return listing();
+    });
+    await expect(readSavedModelSnapshot(scope, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(sign).not.toHaveBeenCalled();
   });
 });
 

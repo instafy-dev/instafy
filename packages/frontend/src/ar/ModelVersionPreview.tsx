@@ -73,9 +73,9 @@ export default function ModelVersionPreview({ bytes, label, framingRadius, onRea
         <canvas aria-label={label} ref={canvas}
           className="block h-[26dvh] min-h-44 w-full touch-none cursor-grab active:cursor-grabbing sm:h-[min(42dvh,26rem)]" />
         {error ? (
-          <p className="absolute inset-0 bg-slate-100 p-4 text-sm text-slate-700" role="alert">{error}</p>
+          <p className="absolute inset-0 overflow-auto bg-slate-100 p-2 text-sm text-slate-700 sm:p-4" role="alert">{error}</p>
         ) : dimensions ? (
-          <span className="pointer-events-none absolute bottom-3 left-3 rounded-lg bg-white/90 px-2 py-1 text-sm font-medium tabular-nums text-slate-700">
+          <span className="pointer-events-none block bg-slate-100 px-1 py-1 text-center text-xs font-medium tabular-nums text-slate-700 sm:absolute sm:bottom-3 sm:left-3 sm:rounded-lg sm:bg-white/90 sm:px-2 sm:text-sm">
             {dimensions} mm
           </span>
         ) : (
@@ -85,8 +85,8 @@ export default function ModelVersionPreview({ bytes, label, framingRadius, onRea
         )}
       </div>
       {!error && dimensions && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span>Drag to orbit. Pinch or scroll to zoom.</span>
+        <div className="flex flex-wrap items-center justify-center gap-2 text-xs sm:justify-between">
+          <span className="max-sm:sr-only">Drag to orbit. Pinch or scroll to zoom.</span>
           <Button size="sm" variant="ghost" aria-label={`Reset view of ${label}`} onPress={() => view.current?.reset()}>
             Reset view
           </Button>

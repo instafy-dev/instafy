@@ -7,7 +7,7 @@ import { FileHistory, type UseFileVersion } from "../FileHistory";
 
 const api = vi.hoisted(() => ({
   list: vi.fn(), read: vi.fn(), model: vi.fn(), reload: vi.fn(), restore: vi.fn(), status: vi.fn(),
-  map: vi.fn(), save: vi.fn(),
+  map: vi.fn(), save: vi.fn(), snapshot: vi.fn(),
 }));
 vi.mock("../fileVersionHistory", () => ({
   listFileVersions: api.list, readFileVersion: api.read, OBJECT_ID: /^[a-f0-9]{40}$/,
@@ -15,7 +15,7 @@ vi.mock("../fileVersionHistory", () => ({
 }));
 vi.mock("../../../../sdk/instafy", () => ({ controllerClient: { workspace: { save: { changes: api.save } } } }));
 vi.mock("../mapVersionHistory", () => ({ readMapVersion: api.map }));
-vi.mock("../modelVersionHistory", () => ({ readModelVersion: api.model }));
+vi.mock("../modelVersionHistory", () => ({ readModelVersion: api.model, readSavedModelSnapshot: api.snapshot }));
 vi.mock("../../../../ar/ModelVersionPreview", () => ({
   default: ({ label, onReady, framingRadius }: {
     label: string; onReady: (radius: number) => void; framingRadius: number;
@@ -55,6 +55,7 @@ describe("File history", () => {
     api.model.mockImplementation(async (_, rev) => ({
       rev, blobOid: "blob-" + rev, bytes: Uint8Array.of(Number(rev[0])),
     }));
+    api.snapshot.mockResolvedValue({ rev: newest, blobOid: "copy", bytes: Uint8Array.of(9) });
     api.restore.mockResolvedValue(null);
     container = document.createElement("div");
     document.body.append(container);
@@ -76,6 +77,15 @@ describe("File history", () => {
     await act(async () => root.render(
       <FileHistory kind="model" projectId="space" originId="origin" compact={false} readOnly={false}
         file={{ path: "marker.glb", blobOid, dirty, busy }} saving={false} restore={api.restore} reload={api.reload} />,
+    ));
+  }
+  async function renderCopies(paths: string[], dirty: string[] = [], onUseVersion?: UseFileVersion) {
+    const files = ["marker.glb", ...paths].map(path => ({ path }));
+    await act(async () => root.render(
+      <FileHistory kind="model" projectId="space" originId="origin" compact={false} readOnly={false}
+        file={{ path: "marker.glb", blobOid: "blob-" + newest, dirty: false, busy: false }} saving={false}
+        modelTabs={{ conversationId: "chat", files, dirtyFiles: new Set(dirty) }}
+        restore={api.restore} reload={api.reload} onUseVersion={onUseVersion} />,
     ));
   }
   const action = () => container.querySelector<HTMLButtonElement>('[data-testid="file-version-restore"]');
@@ -127,6 +137,93 @@ describe("File history", () => {
     expect(useVersion).toHaveBeenCalledExactlyOnceWith("marker.glb", { revision: original, blobOid: "blob-" + original });
     expect(api.restore).not.toHaveBeenCalled();
     expect(api.reload).not.toHaveBeenCalled();
+  });
+
+  it("compares the only other clean GLB on a first save and keeps chat on the selected file", async () => {
+    api.list.mockResolvedValue({ versions: [version(original)], nextSkip: null });
+    const useVersion = vi.fn();
+    await renderCopies(["old/marker.glb", "notes.md", "thing.usdz", "../bad.glb", "draft.glb"], ["draft.glb"], useVersion);
+    await click("History");
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(api.snapshot).toHaveBeenCalledExactlyOnceWith(
+      { projectId: "space", originId: "origin", path: "old/marker.glb" }, expect.any(AbortSignal),
+    );
+    expect(action()).toBeNull();
+    await click("Compare with ready");
+    await click("Selected version ready");
+    expect(Array.from(container.querySelectorAll("[data-radius]"), el => el.getAttribute("data-radius"))).toEqual(["2", "2"]);
+    await click("Use in chat");
+    expect(useVersion).toHaveBeenCalledExactlyOnceWith("marker.glb", { revision: original, blobOid: "blob-" + original });
+    expect(api.restore).not.toHaveBeenCalled();
+  });
+
+  it("requires a choice for multiple open models and drops a pending read when its file becomes dirty", async () => {
+    api.list.mockResolvedValue({ versions: [version(original)], nextSkip: null });
+    let finish!: (file: unknown) => void;
+    api.snapshot.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await renderCopies(["a.glb", "b.glb"]);
+    await click("History");
+    expect(api.snapshot).not.toHaveBeenCalled();
+    await choose("Compare with", "file:a.glb");
+    const signal = api.snapshot.mock.calls[0][1] as AbortSignal;
+    await renderCopies(["a.glb", "b.glb"], ["a.glb"]);
+    expect(signal.aborted).toBe(true);
+    await act(async () => finish({ rev: newest, bytes: Uint8Array.of(1) }));
+    await renderCopies(["a.glb", "b.glb"]);
+    expect(api.snapshot).toHaveBeenCalledTimes(1);
+    expect(container.textContent).not.toContain("Compare with ready");
+    await choose("Compare with", "file:b.glb");
+    expect(container.textContent).toContain("b.glb · " + newest.slice(0, 8));
+    await renderCopies([]);
+    expect(container.textContent).not.toContain("Compare with ready");
+    await renderCopies(["b.glb"]);
+    expect(api.snapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps history as the default for revisions and pins a chosen copy across changes to the left side", async () => {
+    await renderCopies(["arch.glb"]);
+    await click("History");
+    expect(api.snapshot).not.toHaveBeenCalled();
+    await choose("Compare with", "file:arch.glb");
+    await choose("Selected version", original);
+    expect(api.snapshot).toHaveBeenCalledTimes(1);
+    expect(action()).toBeNull();
+    await choose("Compare with", previous);
+    expect(container.textContent).not.toContain("arch.glb · ");
+    expect(action()).not.toBeNull();
+    expect(api.model).toHaveBeenLastCalledWith(expect.objectContaining({ path: "marker.glb" }), previous, expect.any(AbortSignal));
+  });
+
+  it("keeps an automatic pair when loading earlier saves and forgets a tab after it closes", async () => {
+    api.list.mockResolvedValueOnce({ versions: [version(newest)], nextSkip: 8 });
+    await renderCopies(["copy.glb"]);
+    await click("History");
+    await click("Load older versions");
+    const selected = () => container.querySelector<HTMLSelectElement>('select[aria-label="Selected version"]')!.value;
+    expect(selected()).toBe(newest);
+    expect(api.snapshot).toHaveBeenCalledTimes(1);
+    expect(action()).toBeNull();
+    await renderCopies([]);
+    await renderCopies(["copy.glb"]);
+    expect(api.snapshot).toHaveBeenCalledTimes(1);
+    expect(selected()).toBe(newest);
+    await choose("Compare with", original);
+    expect(api.model).toHaveBeenLastCalledWith(expect.objectContaining({ path: "marker.glb" }), original, expect.any(AbortSignal));
+  });
+
+  it("keeps the first preview and retries an unavailable copy without exposing its download error", async () => {
+    api.list.mockResolvedValue({ versions: [version(original)], nextSkip: null });
+    api.snapshot.mockRejectedValueOnce(new Error("private download details"));
+    await renderCopies(["copy.glb"]);
+    await click("History");
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(container.textContent).toContain("Selected version ready");
+    expect(container.textContent).not.toContain("private download details");
+    expect(container.textContent).toContain("Couldn’t verify this saved model");
+    await click("Try again");
+    expect(container.textContent).toContain("Compare with ready");
+    expect(api.model).toHaveBeenCalledTimes(1);
+    expect(api.snapshot).toHaveBeenCalledTimes(2);
   });
 
   it("only references a complete map and sends the selected configuration blob and revision", async () => {

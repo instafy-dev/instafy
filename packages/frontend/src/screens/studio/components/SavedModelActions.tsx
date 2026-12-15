@@ -73,6 +73,11 @@ export interface ModelTabs {
   dirtyFiles: ReadonlySet<string>;
 }
 
+export function savedModelPaths(files: ModelTabs["files"], dirtyFiles: ModelTabs["dirtyFiles"]) {
+  return files.map(file => file.path).filter(path =>
+    isArtifactPath(path) && modelFormat(path) === "glb" && !dirtyFiles.has(path));
+}
+
 /** Resolve one open file with the same scope as the live viewer. Reading a
  * different tab must never switch tabs, remount its editor or retarget chat. */
 export function ModelLinkReceivers({ tabs, projectId, originId, activePath, activeBlob }: {
@@ -83,9 +88,8 @@ export function ModelLinkReceivers({ tabs, projectId, originId, activePath, acti
   activeBlob: string | null;
 }) {
   const { conversationId, files, dirtyFiles } = tabs;
-  const paths = useMemo(() => files.map(file => file.path).filter(path =>
-    isArtifactPath(path) && modelFormat(path) === "glb" && !dirtyFiles.has(path) &&
-    (path !== activePath || !!activeBlob)), [files, dirtyFiles, activePath, activeBlob]);
+  const paths = useMemo(() => savedModelPaths(files, dirtyFiles).filter(path =>
+    path !== activePath || !!activeBlob), [files, dirtyFiles, activePath, activeBlob]);
   const resolve = useCallback(async (path: string, signal: AbortSignal) => {
     signal.throwIfAborted();
     if (!paths.includes(path)) throw new Error("Open this saved model first.");
