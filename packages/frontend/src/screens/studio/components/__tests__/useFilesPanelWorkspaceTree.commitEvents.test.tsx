@@ -63,6 +63,12 @@ describe("Files tree in the versioned modes", () => {
       await vi.advanceTimersByTimeAsync(0);
     });
   }
+  async function reconnect(projectId = "space-a") {
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("instafy:controller-stream-reconnected", { detail: { projectId } }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  }
   const listCalls = () => listAt.mock.calls.map(([params]) => params);
 
   beforeEach(() => {
@@ -141,6 +147,17 @@ describe("Files tree in the versioned modes", () => {
       return options.viewerActionsRef.current!.openUnsupportedFile;
     }
 
+    it("reconciles an open model with the latest listing after a gap in its project stream", async () => {
+      const receive = await openModel();
+      listAt.mockClear();
+      await reconnect("space-b");
+      expect(listAt).not.toHaveBeenCalled();
+      listAt.mockResolvedValueOnce(listing([file("chair.glb", BLOB_B)], REV_2));
+      await reconnect();
+      expect(listCalls()).toEqual([{ projectId: "space-a", path: undefined, routing: "default", originId: "origin-1" }]);
+      expect(receive).toHaveBeenCalledWith(file("chair.glb", BLOB_B), expect.any(AbortSignal), REV_2);
+    });
+
     it.each(["reopen", "restore"])("drops a late listing after a %s", async action => {
       const receive = await openModel();
       let finish!: () => void;
@@ -213,6 +230,18 @@ describe("Files tree in the versioned modes", () => {
     await commitEvent("3".repeat(40));
     expect(openTextFile).not.toHaveBeenCalled();
     expect(staleEvents).toEqual([expect.objectContaining({ path: "README.md", originId: "origin-1" })]);
+  });
+
+  it("reconciles a missed text save without replacing a local draft", async () => {
+    await render();
+    buffers["README.md"] = { id: "README.md", path: "README.md", label: "README.md",
+      generated: "base", modified: "draft", blobOid: BLOB_A, baseRev: REV_1, originId: "origin-1" };
+    options.dirtyFileIdsRef.current.add("README.md");
+    listAt.mockResolvedValue(listing([file("README.md", BLOB_B)], REV_2));
+    await reconnect();
+    expect(openTextFile).not.toHaveBeenCalled();
+    expect(staleEvents).toEqual([expect.objectContaining({ path: "README.md", originId: "origin-1" })]);
+    expect(buffers["README.md"]?.modified).toBe("draft");
   });
 
   it("raises no notice for a dirty buffer without a blob id while the space holds its base text", async () => {

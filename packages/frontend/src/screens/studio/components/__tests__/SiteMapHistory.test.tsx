@@ -105,6 +105,116 @@ describe("Site map history", () => {
       writes: [{ path: config, blobOid: b }],
     });
   }
+  function reconnect(projectId = "space") {
+    window.dispatchEvent(new CustomEvent("instafy:controller-stream-reconnected", { detail: { projectId } }));
+  }
+
+  it("checks the authorized map head after a gap without refreshing an unchanged map", async () => {
+    await render();
+    const mounted = history();
+    await act(async () => reconnect("other"));
+    expect(mocks.list).toHaveBeenCalledOnce();
+    await act(async () => reconnect());
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+    expect(mocks.list).toHaveBeenLastCalledWith({
+      projectId: "space", originId: "origin", routing: "default", path: config, syncMode: "blocking",
+    });
+    expect(mocks.read).not.toHaveBeenCalled();
+    expect(mocks.follow).not.toHaveBeenCalled();
+    expect(history()).toBe(mounted);
+  });
+
+  it("recovers a missed layer-only edit once, including a reconnect during initial verification", async () => {
+    let finish!: () => void;
+    mocks.list.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(listing); }));
+    await render();
+    await act(async () => reconnect());
+    expect(mocks.list).toHaveBeenCalledOnce();
+    configWithLayers();
+    mocks.list.mockResolvedValueOnce({ ...listing, rev: a })
+      .mockResolvedValueOnce(layers(a, b)).mockResolvedValueOnce(layers(first, first));
+    await act(async () => finish());
+    await act(async () => { localSave(); push(a); });
+    expect(mocks.follow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(target));
+    expect(checkpoint.current?.rev).toBe(a);
+    mocks.list.mockResolvedValueOnce({ ...listing, rev: b }).mockResolvedValueOnce(layers(b, b));
+    await act(async () => reconnect());
+    expect(checkpoint.current?.rev).toBe(b);
+    expect(mocks.follow).toHaveBeenCalledOnce();
+  });
+
+  it("discards a delayed reconnect response after a newer receipt, reconnect or access loss", async () => {
+    await render();
+    let finish!: () => void;
+    function delay() {
+      mocks.list.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ...listing, rev: b }); }));
+    }
+    delay();
+    await act(async () => reconnect());
+    await act(async () => localSave());
+    expect(mocks.follow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(target));
+    await act(async () => finish());
+    delay();
+    await act(async () => reconnect());
+    mocks.list.mockResolvedValueOnce({ ...listing, rev: a });
+    await act(async () => reconnect());
+    await act(async () => finish());
+    delay();
+    await act(async () => reconnect());
+    mocks.availability.issue = { kind: "access" };
+    await render();
+    await act(async () => finish());
+    expect(mocks.follow).toHaveBeenCalledOnce();
+    expect(checkpoint.current?.rev).toBe(a);
+  });
+
+  it("does not move the checkout to an older head if a receipt arrives during layer verification", async () => {
+    await render();
+    let finish!: () => void;
+    mocks.list.mockResolvedValueOnce({ ...listing, rev: b });
+    mocks.read.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ text: '{"version":2,"layers":[]}', blobOid: b });
+    }));
+    await act(async () => reconnect());
+    await act(async () => localSave());
+    await act(async () => finish());
+    expect(mocks.follow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(target));
+  });
+
+  it("keeps local edits and the explicit retry when reconnect repeats a blocked head", async () => {
+    await render();
+    mocks.follow.mockResolvedValueOnce({ ok: true, moved: false, originId: target.originId });
+    mocks.list.mockResolvedValue({ ...listing, rev: a });
+    await act(async () => reconnect());
+    await act(async () => reconnect());
+    expect(mocks.follow).toHaveBeenCalledOnce();
+    expect(mocks.feedback).toHaveBeenLastCalledWith(expect.stringMatching(/local changes/));
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Retry map update"]')!.click());
+    expect(mocks.follow).toHaveBeenCalledTimes(2);
+    expect(mocks.feedback).toHaveBeenLastCalledWith(null);
+  });
+
+  it.each([
+    { ...listing, rev: a, originId: "other" },
+    { ...listing, rev: "bad" },
+    { ...listing, rev: a, entries: [{ path: "other/map.config.json", kind: "file" }] },
+    { ...listing, rev: a, entries: [] },
+    null,
+  ])("holds the map through an unverified reconnect and retries the latest head", async invalid => {
+    await render();
+    const mounted = history();
+    if (invalid) mocks.list.mockResolvedValueOnce(invalid);
+    else mocks.list.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => reconnect());
+    expect(mocks.feedback).toHaveBeenLastCalledWith(expect.stringMatching(/out of date/));
+    expect(mocks.follow).not.toHaveBeenCalled();
+    expect(mocks.read).not.toHaveBeenCalled();
+    mocks.list.mockResolvedValueOnce({ ...listing, rev: b });
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Retry map update"]')!.click());
+    expect(mocks.follow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ saved: b }));
+    expect(mocks.feedback).toHaveBeenLastCalledWith(null);
+    expect(history()).toBe(mounted);
+  });
 
   it("follows a local restore once on the verified serving machine, even with its Git event", async () => {
     await render();
