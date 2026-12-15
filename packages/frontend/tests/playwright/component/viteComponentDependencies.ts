@@ -11,9 +11,12 @@ export type ViteReactDependencies = {
  * ReactDOM different optimizer hashes.
  */
 export async function resolveViteReactDependencies(
-  page: Page,
+  page: Pick<Page, "request">,
 ): Promise<ViteReactDependencies> {
-  const response = await page.request.get("/src/main.tsx");
+  // Playwright retries only ECONNRESET on these local setup reads. HTTP errors
+  // still fail immediately and the component test itself runs exactly once.
+  const get = (url: string) => page.request.get(url, { maxRetries: 1 });
+  const response = await get("/src/main.tsx");
   if (!response.ok()) {
     throw new Error(
       `Vite could not transform the frontend entrypoint (${response.status()})`,
@@ -32,8 +35,8 @@ export async function resolveViteReactDependencies(
   }
 
   const [reactResponse, reactDomClientResponse] = await Promise.all([
-    page.request.get(react),
-    page.request.get(reactDomClient),
+    get(react),
+    get(reactDomClient),
   ]);
   if (!reactResponse.ok()) {
     throw new Error(`Vite React dependency returned ${reactResponse.status()}: ${react}`);

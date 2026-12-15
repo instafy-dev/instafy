@@ -1719,7 +1719,9 @@ together, so a case that no part ran fails the lane. Locally,
 same inventory check. Each part keeps the lane's 30-minute suite budget and
 its job's 40-minute limit; on hosted runners a part's cases take about five
 minutes. Each test still has a 30-second limit, with no retries or skips
-allowed.
+allowed. During setup, Playwright can repeat a local Vite GET once if the
+connection resets while reading the entrypoint, React or ReactDOM. HTTP
+errors, missing imports and a second reset still fail the test.
 
 The settings component cases mount production Notifications and segmented controls.
 They cover phone and desktop switch alignment, disclosure, single-channel preference
