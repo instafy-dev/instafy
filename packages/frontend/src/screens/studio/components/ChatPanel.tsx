@@ -6573,7 +6573,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
   const [protectedViewer, setProtectedViewer] = useState(false);
   const [previewHistoryOpen, setPreviewHistoryOpen] = useState(false);
-  const layoutNotice = useConversationLayoutSync({
+  const { notice: layoutNotice, ready: layoutReady } = useConversationLayoutSync({
     owner: conversationSurfaces, scope: surfaceScope, userId: currentUserId,
     projectId: activeProjectId ?? null, conversationId: activeConversationControllerId,
     enabled: Boolean(conversationWorkspace && !jobThread && !messageTargetActive && !skillSetupConversation &&
@@ -7313,6 +7313,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       <div id={conversationWorkspace ? "conversation-workspace-file" : `${chatPanelId}-file`} role="tabpanel" aria-label={selectedFile?.path ?? "File"} hidden={!selectedFile} className={selectedFile ? "h-full min-h-0" : "hidden"} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}>
         <ModelConversation.Provider value={selectedFile ? activeConversationControllerId : null}>
           <FilesPanel key={surfaceScope} onArtifactDetails={onArtifactDetails} onViewProtectionChange={setProtectedViewer}
+            modelTabs={layoutReady && activeConversationControllerId && !previewHistoryOpen ? {
+              conversationId: activeConversationControllerId, files: surfaces.files, dirtyFiles,
+            } : undefined}
             modelPartViewer={modelPartViewer}
             onMissingFile={onMissingFile}
             onUseVersion={canChooseVersion && selectedFile ? chooseFileVersion : undefined}

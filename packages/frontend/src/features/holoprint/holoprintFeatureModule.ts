@@ -7,7 +7,11 @@ export const HOLOPRINT_FRONTEND_FEATURE_MODULE: FrontendFeatureModule = defineIn
   apiVersion: INSTAFY_FEATURE_MODULE_API_VERSION,
   modelActions: [
     { id: "holoprint.perspective", Action: lazy(() => import("./PerspectiveAction")) },
-    { id: "holoprint.placement", Action: lazy(() => import("./PlacementAction")) },
+    {
+      id: "holoprint.placement",
+      Action: lazy(() => import("./PlacementAction")),
+      Receiver: lazy(() => import("./PlacementReceiver")),
+    },
     { id: "holoprint.review", Action: lazy(() => import("./PrintReviewAction")) },
   ],
 });

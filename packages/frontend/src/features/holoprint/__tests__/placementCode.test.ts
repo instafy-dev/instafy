@@ -2,7 +2,7 @@ import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_MODEL_BYTES } from "../../../ar/modelFile";
 import {
-  createPlacementCode, matchesPlacementScope, parsePlacementCode, verifyPlacementCode,
+  createPlacementCode, matchesPlacementScope, matchPlacementHint, parsePlacementCode, placementHint, verifyPlacementCode,
   type Placement, type Saved, type Scope,
 } from "../placementCode";
 
@@ -25,6 +25,64 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe("chat placement hints", () => {
+  const chat = "chat-12";
+  const hint = vector + ".rTiKChpFADqe0vZFYdQwUg";
+  const paths = ["Other.glb", scope.path];
+
+  it("finds the exact tab offline while keeping paths and chat identifiers out of the suffix", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const viewer = { ...scope, url: "https://private.invalid/view", decision: "approve" };
+    const result = await placementHint(vector, viewer, chat);
+    expect(result).toBe(hint);
+    expect(encodeURIComponent(result)).toBe(result);
+    for (const value of [...Object.values(viewer), chat]) expect(result).not.toContain(value);
+    expect(await matchPlacementHint(result, scope, chat, paths)).toEqual({ path: scope.path, text: vector });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(() => parsePlacementCode(hint)).toThrow();
+    expect(parsePlacementCode(vector).revision).toBe(saved.revision);
+  });
+
+  it("rejects a different project, origin, chat, exact path or placement", async () => {
+    for (const change of [{ projectId: "space-43" }, { originId: "lab-cloud" }]) {
+      expect(await matchPlacementHint(hint, { ...scope, ...change }, chat, paths)).toBeNull();
+    }
+    expect(await matchPlacementHint(hint, scope, "chat-13", paths)).toBeNull();
+    expect(await matchPlacementHint(hint, scope, chat, ["Models/Small Arch.glb"])).toBeNull();
+    for (const other of [hint.replace("1157b", "1158b"), hint.replace("JJgn", "AJgn"), hint.replace("rTiK", "aTiK")]) {
+      expect(await matchPlacementHint(other, scope, chat, paths)).toBeNull();
+    }
+  });
+
+  it("accepts up to 30 unique open paths and rejects duplicates", async () => {
+    const thirty = [...Array.from({ length: 29 }, (_, i) => i + ".glb"), scope.path];
+    expect(await matchPlacementHint(hint, scope, chat, thirty)).toEqual({ path: scope.path, text: vector });
+    for (const candidates of [[], [...paths, scope.path], [...paths, "Other.glb"], [...thirty, "Extra.glb"]]) {
+      expect(await matchPlacementHint(hint, scope, chat, candidates)).toBeNull();
+    }
+  });
+
+  it("rejects missing or malformed fields and expires even while hashing", async () => {
+    for (const bad of [vector, "", hint + ".", hint + "=", hint.slice(0, -1), hint.slice(0, -1) + "h",
+      hint.replace("p1.", "p2."), hint.replace("1157b", "001b")]) {
+      expect(await matchPlacementHint(bad, scope, chat, paths)).toBeNull();
+    }
+    for (const change of [{ originId: "" }, { projectId: " " }, { path: "../arch.glb" }, { path: "note.md" }]) {
+      await expect(placementHint(vector, { ...scope, ...change }, chat)).rejects.toThrow();
+    }
+    await expect(placementHint(vector, scope, "bad\0chat")).rejects.toThrow();
+    await expect(placementHint("p1.invalid", scope, chat)).rejects.toThrow();
+    const matching = matchPlacementHint(hint, scope, chat, paths);
+    const creating = placementHint(vector, scope, chat);
+    vi.setSystemTime(expires);
+    await expect(creating).rejects.toThrow();
+    expect(await matching).toBeNull();
+    expect(await matchPlacementHint(hint, scope, chat, paths)).toBeNull();
+    await expect(placementHint(vector, scope, chat)).rejects.toThrow();
+  });
 });
 
 describe("saved placement codes", () => {

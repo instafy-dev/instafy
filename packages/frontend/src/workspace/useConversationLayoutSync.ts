@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { requestConversationLayout } from "../services/runtimeController/conversationLayouts";
 import {
   closeConversationPreview, conversationSurfaceScope, type useConversationSurfacesOwner,
@@ -36,6 +36,11 @@ export function useConversationLayoutSync(inputs: Inputs) {
   const remote = conversationSurfaceScope(userId, projectId, conversationId);
   const bound = remote && owner.savedScope?.(scope) === "controller:" + remote ? "controller:" + remote : null;
   const key = enabled ? bound : null;
+  // Cached tabs are available before the controller answers. A new visit,
+  // even to the same chat after a pause in sync, must settle independently.
+  // Once settled, keep consumers mounted through background preview checks.
+  const entry = useMemo(() => ({ key, scope }), [key, scope]);
+  const [settled, setSettled] = useState<typeof entry | null>(null);
   const waiting = useRef<{ key: string; initial: string | null; changed: boolean } | null>(null);
   const latest = useRef(inputs);
   const commands = useRef<Commands | null>(null);
@@ -101,6 +106,8 @@ export function useConversationLayoutSync(inputs: Inputs) {
           : { ...target, method: "GET" });
         if (!current()) return;
         if (result.kind === "revoked") {
+          revision = undefined;
+          setSettled(null);
           mark(false);
           show(null);
           latest.current.owner.forgetSaved?.(localScope, savedScope);
@@ -187,6 +194,9 @@ export function useConversationLayoutSync(inputs: Inputs) {
         return;
       } finally {
         running = false;
+        // A null revision is a confirmed empty layout. An unavailable
+        // initial read leaves this visit pending until a successful retry.
+        if (current() && (revision !== undefined || unsupported)) setSettled(entry);
       }
       if (current() && dirty && !pending && revision !== undefined) void sync("write");
     }
@@ -220,13 +230,14 @@ export function useConversationLayoutSync(inputs: Inputs) {
       document.removeEventListener("visibilitychange", refresh);
       commands.current = null;
     };
-  }, [key, scope, userId, projectId, conversationId]);
+  }, [entry, key, scope, userId, projectId, conversationId]);
 
   useLayoutEffect(() => { commands.current?.changed(); }, [owner.revision]);
-  return notice && key === notice.key && !inputs.protectedView ? {
+  const visibleNotice = notice && key === notice.key && !inputs.protectedView ? {
     kind: notice.kind,
     resume: () => commands.current?.resume(),
     keep: () => commands.current?.keep(),
     retry: () => commands.current?.retry(),
   } : null;
+  return { notice: visibleNotice, ready: settled === entry };
 }

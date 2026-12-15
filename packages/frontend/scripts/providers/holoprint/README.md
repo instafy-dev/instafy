@@ -71,7 +71,7 @@ The pose assumes a centered camera lens and estimates head translation from the 
 
 Open **AR** on a saved GLB in Studio or select an earlier revision in **History** first. Both use the model's original size. To include a different scale or orientation, choose **AR** inside **Print review**. Previewing a saved file works without a station and never prepares or approves a job.
 
-1. On a supported phone, sign in to the same workspace in the Instafy app. If you started on desktop, scan the QR code in the preview to return to the same chat. Open the matching file if it isn't already open.
+1. On a supported phone, sign in to the same workspace in the Instafy app. If you started on desktop, scan the QR code in the preview to return to the same chat. Keep the model tab open in that chat. It can be in the background. Instafy checks the matching file and revision without switching tabs or changing chat context. Older links need the model to be active.
 2. If the link doesn't open the preview, choose **Copy preview code** on desktop. On the phone, open **AR** on the current file, expand **Use a preview code**, paste and choose **Check code**. The code selects the saved revision, even if it is older.
 3. Check the revision, width × depth × height in millimeters, scale and orientation. Tap **View at scale in AR** to hand the model to the phone. The phone may ask for camera access. The ordinary screen preview fits the available space.
 

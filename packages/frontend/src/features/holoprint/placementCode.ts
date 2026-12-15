@@ -1,4 +1,5 @@
-import { MAX_MODEL_BYTES } from "../../ar/modelFile";
+import { MAX_MODEL_BYTES, modelFormat } from "../../ar/modelFile";
+import { isArtifactPath } from "../../workspace/artifactPath";
 
 export type Placement = { scalePermille: number; orientation: "upright" | "on-back" };
 export type Scope = { projectId: string; originId: string; path: string; liveBlobOid: string };
@@ -14,6 +15,8 @@ export type PlacementCode = {
 
 const lifetime = 15 * 60_000;
 const oid = /^[0-9a-f]{40}$/;
+const shortHash = /^[A-Za-z0-9_-]{21}[AQgw]$/;
+const maxCodeLength = 130;
 const encoder = new TextEncoder();
 
 function check(valid: unknown): asserts valid {
@@ -63,7 +66,7 @@ export async function createPlacementCode(scope: Scope, saved: Saved, placement:
 }
 
 export function parsePlacementCode(text: string): PlacementCode {
-  check(typeof text === "string" && text.length <= 130);
+  check(typeof text === "string" && text.length <= maxCodeLength);
   const fields = text.split(".");
   const [version, revision, position, expiry, scopeHash, digest] = fields;
   check(fields.length === 6 && version === "p1" && oid.test(revision));
@@ -73,9 +76,49 @@ export function parsePlacementCode(text: string): PlacementCode {
   check(String(expiresAt) === expiry && fresh(expiresAt));
   // Canonical unpadded base64url. Unused low bits of the final character
   // must be zero for 16-byte and 32-byte hashes, respectively.
-  check(/^[A-Za-z0-9_-]{21}[AQgw]$/.test(scopeHash) && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(digest));
+  check(shortHash.test(scopeHash) && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(digest));
   const placement: Placement = { scalePermille: Number(match[1]), orientation: match[2] === "u" ? "upright" : "on-back" };
   return Object.freeze({ version: 1, revision, placement: Object.freeze(placement), expiresAt, scopeHash, digest });
+}
+
+// Only the QR fragment carries this suffix. Match open tabs locally before
+// reading a file. The receiver must still verify the live and saved bytes.
+async function hintHash(
+  text: string, { projectId, originId }: Pick<Scope, "projectId" | "originId">, conversationId: string, path: string,
+) {
+  check([projectId, originId, conversationId].every(id => typeof id === "string" && id.length > 0 &&
+    id.length <= 4096 && id.trim() === id && !id.includes("\0")));
+  check(typeof path === "string" && isArtifactPath(path) && modelFormat(path) === "glb");
+  return hash(JSON.stringify(["placement-hint-v1", text, projectId, originId, conversationId, path]), 16);
+}
+
+export async function placementHint(
+  text: string, scope: Pick<Scope, "projectId" | "originId" | "path">, conversationId: string,
+): Promise<string> {
+  const { expiresAt } = parsePlacementCode(text);
+  const suffix = await hintHash(text, scope, conversationId, scope.path);
+  check(fresh(expiresAt));
+  return text + "." + suffix;
+}
+
+export async function matchPlacementHint(
+  hint: string, scope: Pick<Scope, "projectId" | "originId">, conversationId: string, paths: readonly string[],
+): Promise<{ path: string; text: string } | null> {
+  if (typeof hint !== "string" || hint.length > maxCodeLength + 23 ||
+      !Array.isArray(paths) || !paths.length || paths.length > 30 || new Set(paths).size !== paths.length) return null;
+  const separator = hint.lastIndexOf(".");
+  const suffix = hint.slice(separator + 1);
+  if (!shortHash.test(suffix)) return null;
+  try {
+    const text = hint.slice(0, separator);
+    const { expiresAt } = parsePlacementCode(text);
+    const matches = await Promise.all(Array.from(paths, async path =>
+      await hintHash(text, scope, conversationId, path) === suffix ? path : null));
+    const found = matches.filter(path => path !== null);
+    return found.length === 1 && fresh(expiresAt) ? { path: found[0], text } : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function matchesPlacementScope(scope: Scope, code: PlacementCode): Promise<boolean> {

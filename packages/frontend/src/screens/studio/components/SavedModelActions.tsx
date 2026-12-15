@@ -1,9 +1,11 @@
-import { Suspense, useMemo } from "react";
+import { Suspense, useCallback, useMemo } from "react";
 import { getModelActions } from "../../../features/modelActionRegistry";
 import type { SavedModelActionProps } from "../../../features/frontendFeatureModule";
 import type { ModelEditorState } from "../../../ar/ARWorkspace";
-import { readModelVersion, verifiedModelRevision, type FileVersionModel } from "./modelVersionHistory";
-import { OBJECT_ID } from "./fileVersionHistory";
+import { modelFormat } from "../../../ar/modelFile";
+import { isArtifactPath } from "../../../workspace/artifactPath";
+import { readCurrentModelIdentity, readModelVersion, verifiedModelRevision, type FileVersionModel } from "./modelVersionHistory";
+import { OBJECT_ID, type FileHistoryScope } from "./fileVersionHistory";
 
 interface Props {
   projectId: string;
@@ -25,37 +27,80 @@ export function SavedModelActions({ projectId, originId, path, editor, unavailab
     changed ? "The model changed. Reopen the saved version." :
     editor.dirty ? "Save and open a copy, or reset the view and clear the note to use the saved model." :
     editor.busy ? "Wait for the current model operation to finish." : null;
-  const input = useMemo<SavedModelActionProps>(() => {
-    const scope = { projectId, originId, path };
-    async function verifySaved(signal: AbortSignal) {
-      if (blockedReason) throw new Error(blockedReason);
-      const current = await verifiedModelRevision(scope, live, signal);
-      signal.throwIfAborted();
-      return revision ?? current;
-    }
-    async function readSaved(signal: AbortSignal) {
-      const expected = await verifySaved(signal);
-      const file = await readModelVersion(scope, expected, signal);
-      signal.throwIfAborted();
-      if (file.rev !== expected || file.blobOid !== blobOid) throw new Error("The selected model changed.");
-      return { bytes: file.bytes, revision: expected };
-    }
-    async function readVersion(commit: string, signal: AbortSignal) {
-      if (!OBJECT_ID.test(commit) || (revision && commit !== revision)) throw new Error("Choose this version in History.");
-      await verifySaved(signal);
-      const file = await readModelVersion(scope, commit, signal);
-      signal.throwIfAborted();
-      if (file.rev !== commit || (revision && file.blobOid !== blobOid)) throw new Error("The selected model changed.");
-      return { bytes: file.bytes, revision: commit };
-    }
-    return {
-      ...scope, blobOid, blockedReason, verifySaved, readSaved,
-      history: { liveBlobOid: live, selectedRevision: revision, read: readVersion },
-    };
-  }, [projectId, originId, path, live, revision, blobOid, blockedReason]);
+  const input = useMemo(() =>
+    savedModel({ projectId, originId, path }, live, blockedReason, revision, blobOid),
+    [projectId, originId, path, live, revision, blobOid, blockedReason]);
   return <>{getModelActions().map(({ id, Action }) => (
     <Suspense key={JSON.stringify([id, projectId, originId, path, revision])} fallback={null}>
       <Action {...input} />
+    </Suspense>
+  ))}</>;
+}
+
+function savedModel(
+  scope: FileHistoryScope, live: string, blockedReason: string | null, revision?: string, blobOid = live,
+): SavedModelActionProps {
+  async function verifySaved(signal: AbortSignal) {
+    if (blockedReason) throw new Error(blockedReason);
+    const current = await verifiedModelRevision(scope, live, signal);
+    signal.throwIfAborted();
+    return revision ?? current;
+  }
+  async function readSaved(signal: AbortSignal) {
+    const expected = await verifySaved(signal);
+    const file = await readModelVersion(scope, expected, signal);
+    signal.throwIfAborted();
+    if (file.rev !== expected || file.blobOid !== blobOid) throw new Error("The selected model changed.");
+    return { bytes: file.bytes, revision: expected };
+  }
+  async function readVersion(commit: string, signal: AbortSignal) {
+    if (!OBJECT_ID.test(commit) || (revision && commit !== revision)) throw new Error("Choose this version in History.");
+    await verifySaved(signal);
+    const file = await readModelVersion(scope, commit, signal);
+    signal.throwIfAborted();
+    if (file.rev !== commit || (revision && file.blobOid !== blobOid)) throw new Error("The selected model changed.");
+    return { bytes: file.bytes, revision: commit };
+  }
+  return {
+    ...scope, blobOid, blockedReason, verifySaved, readSaved,
+    history: { liveBlobOid: live, selectedRevision: revision, read: readVersion },
+  };
+}
+
+export interface ModelTabs {
+  conversationId: string;
+  files: readonly { path: string }[];
+  dirtyFiles: ReadonlySet<string>;
+}
+
+/** Resolve one open file with the same scope as the live viewer. Reading a
+ * different tab must never switch tabs, remount its editor or retarget chat. */
+export function ModelLinkReceivers({ tabs, projectId, originId, activePath, activeBlob }: {
+  tabs: ModelTabs;
+  projectId: string;
+  originId: string;
+  activePath: string | null;
+  activeBlob: string | null;
+}) {
+  const { conversationId, files, dirtyFiles } = tabs;
+  const paths = useMemo(() => files.map(file => file.path).filter(path =>
+    isArtifactPath(path) && modelFormat(path) === "glb" && !dirtyFiles.has(path) &&
+    (path !== activePath || !!activeBlob)), [files, dirtyFiles, activePath, activeBlob]);
+  const resolve = useCallback(async (path: string, signal: AbortSignal) => {
+    signal.throwIfAborted();
+    if (!paths.includes(path)) throw new Error("Open this saved model first.");
+    const scope = { projectId, originId, path };
+    // Never use the inactive lookup to skip a pending or dirty live editor.
+    const live = path === activePath ? activeBlob : (await readCurrentModelIdentity(scope, signal)).blobOid;
+    signal.throwIfAborted();
+    if (!live) throw new Error("Wait for the selected model.");
+    return savedModel(scope, live, null);
+  }, [projectId, originId, paths, activePath, activeBlob]);
+
+  if (!paths.length) return null;
+  return <>{getModelActions().map(({ id, Receiver }) => Receiver && (
+    <Suspense key={id} fallback={null}>
+      <Receiver {...{ projectId, originId, conversationId, paths, activePath, resolve }} />
     </Suspense>
   ))}</>;
 }

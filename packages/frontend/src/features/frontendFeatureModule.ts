@@ -410,9 +410,21 @@ export interface SavedModelActionProps {
   };
 }
 
+/** Only saved models already open in this confirmed chat can be resolved.
+ * Resolving a background tab never selects it or changes composer context. */
+export interface SavedModelLinkProps {
+  projectId: string;
+  originId: string;
+  conversationId: string;
+  paths: readonly string[];
+  activePath: string | null;
+  resolve: (path: string, signal: AbortSignal) => Promise<SavedModelActionProps>;
+}
+
 export interface FrontendModelActionContribution {
   id: string;
   Action: ComponentType<SavedModelActionProps>;
+  Receiver?: ComponentType<SavedModelLinkProps>;
 }
 
 export interface FrontendFeatureContributions {
