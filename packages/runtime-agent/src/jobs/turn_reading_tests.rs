@@ -171,6 +171,27 @@ fn a_write_lane_turn_reads_the_delegation_choice_once_and_no_team_planning() {
     }
 }
 
+/// A selection alone cannot replace the policy. Even another file quoting the full
+/// section does not count if the collaboration skill itself ran out of room.
+#[test]
+fn a_partial_collaboration_skill_still_gets_the_current_delegation_policy() {
+    let tmp = tempdir().expect("temp dir");
+    learn::ensure_project_memory_scaffold(tmp.path());
+    let file = tmp.path().join(COLLABORATION_SKILL_PATH);
+    let skill = fs::read_to_string(&file).unwrap();
+    let choice = extract_markdown_h2_section(&skill, "Delegation choice").unwrap();
+    let start = skill.find(&choice).unwrap();
+    let padding = "x".repeat(PROJECT_MEMORY_MAX_FILE_BYTES - start - 64);
+    let padded = skill.replacen(&choice, &format!("{padding}\n\n{choice}"), 1);
+    fs::write(file, padded).unwrap();
+    fs::write(tmp.path().join(learn::AGENTS_DOC_FILENAME), &choice).unwrap();
+    let ordinary = prompt(tmp.path(), &job(json!({})));
+    let (_, dedicated) = ordinary
+        .split_once("Current delegation policy from")
+        .unwrap();
+    assert!(dedicated.contains(&choice));
+}
+
 /// Direct and restored turns may receive only Delegation choice. A planner receives
 /// neither that excerpt nor the command examples, even when finishing a partial turn.
 #[test]
@@ -179,6 +200,17 @@ fn runtime_placement_guidance_reaches_executing_turns_and_planners_separately() 
     learn::ensure_project_memory_scaffold(tmp.path());
     let skill = fs::read_to_string(tmp.path().join(COLLABORATION_SKILL_PATH)).unwrap();
     let choice = extract_markdown_h2_section(&skill, "Delegation choice").unwrap();
+    let ordinary = prompt(tmp.path(), &job(json!({})));
+    assert_eq!(ordinary.matches(&choice).count(), 1);
+    assert!(ordinary.contains("## Execution model"));
+    let reminder = format_collaboration_delegation_snapshot(tmp.path(), Some(&choice)).unwrap();
+    let standalone = format_collaboration_delegation_snapshot(tmp.path(), None).unwrap();
+    assert!(ordinary.contains(&reminder));
+    assert!(reminder.len() < standalone.len());
+    assert_eq!(
+        format_collaboration_delegation_snapshot(tmp.path(), Some("old choice")).unwrap(),
+        standalone
+    );
     let write = prompt(tmp.path(), &write_lane_job());
     assert!(
         write.contains(&choice),
