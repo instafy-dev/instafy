@@ -4,10 +4,11 @@ import { resolveViteReactDependencies } from "./viteComponentDependencies.js";
 const fixture = "/__ar-workspace__";
 
 // One 100 × 80 × 20 mm triangle. No external files or hardware required.
-function model() {
+function model(objectCapture = false) {
   const bin = Buffer.from(new Float32Array([0, 0, 0, 0.1, 0, 0.02, 0, 0.08, 0]).buffer);
   const metadata = JSON.stringify({
-    asset: { version: "2.0" }, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+    asset: { version: "2.0" }, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0,
+      ...(objectCapture ? { extras: { objectCapture: true } } : {}) }],
     meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
     buffers: [{ byteLength: bin.length }], bufferViews: [{ buffer: 0, byteLength: bin.length }],
     accessors: [{ bufferView: 0, type: "VEC3", componentType: 5126, count: 3, min: [0,0,0], max: [0.1,0.08,0.02] }],
@@ -89,6 +90,102 @@ test("edits a local model and reopens the saved GLB with the same dimensions and
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download GLB" }).click();
   expect((await download).suggestedFilename()).toBe("model.glb");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("turns eight local silhouettes into a measured copy and reopens it in chat", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mount(page);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("Scan from photos").click();
+  await expect(button("Scan with depth")).toHaveCount(0);
+  await expect(page.getByLabel("Take a scan photo")).toHaveAttribute("capture", "environment");
+  // Orthographic projections of a 100 × 80 × 20 mm box at 45° intervals.
+  const views = await page.evaluate(() => Array.from({ length: 8 }, (_, i) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 320;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, 320, 320);
+    ctx.fillStyle = "rgb(20,50," + (60 + i) + ")";
+    const angle = Math.PI * i / 4;
+    const half = Math.round(100 * Math.abs(Math.cos(angle)) + 20 * Math.abs(Math.sin(angle)));
+    ctx.fillRect(160 - half, 80, 2 * half, 160);
+    return canvas.toDataURL("image/png").split(",")[1];
+  }));
+  await page.getByLabel("Choose scan photos").setInputFiles(views.map((view, i) => ({
+    name: i + ".png", mimeType: "image/png", buffer: Buffer.from(view, "base64"),
+  })));
+  await expect(page.getByText("8 of 8 views")).toBeVisible();
+  await expect(button("Build 3D model")).toBeDisabled();
+  await page.getByLabel("Height (mm)").fill("80");
+  await page.getByLabel("Width (mm)").fill("100");
+  await button("Build 3D model").click();
+  const hint = page.getByText(/Estimated from eight outlines/);
+  await expect(hint).toBeVisible({ timeout: 20_000 });
+  await expect(button("Use saved copy in chat")).toHaveCount(0);
+  await button("Save copy").click();
+  await button("Use saved copy in chat").click();
+  await expect(button("Save copy")).toHaveCount(0);
+  await expect(hint).toBeVisible();
+  await expect(page.getByText(/100(\.\d+)? × 80 × 20(\.\d+)? mm/)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("calibrates a native object before save and keeps a USDZ fallback out of editable chat", async ({ page }) => {
+  await page.addInitScript(data => {
+    let attempts = 0;
+    Object.assign(window, {
+      CapacitorCustomPlatform: { name: "ios" },
+      Capacitor: {
+        PluginHeaders: [{ name: "InstafyAR", methods: ["getStatus", "scanObject"].map(name => ({ name, rtype: "promise" })) }],
+        async nativePromise(plugin: string, method: string, args: { format?: string }) {
+          if (plugin !== "InstafyAR") throw new Error("Unexpected native plugin");
+          if (method === "getStatus") return { scanObject: true, editableObject: true };
+          if (method !== "scanObject" || args.format !== "glb") throw new Error("Unexpected scan");
+          document.body.dataset.scanCount = String(++attempts);
+          if (attempts === 1) return { cancelled: true };
+          if (attempts === 2) throw Object.assign(new Error("private location"), { code: "CAMERA_DENIED" });
+          if (attempts === 3) return { format: "usdz", dataBase64: "UEsDBA==" };
+          return { format: "glb", dataBase64: data };
+        },
+      },
+    });
+  }, model(true).toString("base64"));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mount(page);
+  const body = page.locator("body");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("Scan from photos").click();
+  await expect(button("Scan with depth")).toBeVisible();
+  expect(await body.getAttribute("data-scan-count")).toBeNull();
+  await button("Scan with depth").click();
+  await expect(body).toHaveAttribute("data-scan-count", "1");
+  await expect(page.getByText("0 of 8 views")).toBeVisible();
+  await button("Scan with depth").click();
+  await expect(page.getByRole("alert")).toContainText("Settings");
+  await button("Scan with depth").click();
+  await expect(page.getByRole("alert")).toContainText("photo textures");
+  expect(await body.getAttribute("data-saved")).toBeNull();
+  await button("Save USDZ copy").click();
+  await expect(body).toHaveAttribute("data-saved", "usdz/UEsDBA==");
+  await expect(button("Use saved copy in chat")).toHaveCount(0);
+  await button("Discard").click();
+  await button("Scan from photos").click();
+  await button("Scan with depth").click();
+  await expect(page.getByText("100 × 80 × 20 mm")).toBeVisible();
+  await page.getByText(/Check scale ·/).click();
+  const input = page.getByLabel("Measured height (mm)");
+  await input.fill("4000");
+  await expect(button("Apply scale")).toBeDisabled();
+  await input.fill("81,2");
+  await button("Apply scale").click();
+  await expect(page.getByText("101.5 × 81.2 × 20.3 mm")).toBeVisible();
+  await expect(button("Use saved copy in chat")).toHaveCount(0);
+  await button("Save copy").click();
+  await button("Use saved copy in chat").click();
+  await expect(page.getByText(/Object Capture estimate/)).toBeVisible();
+  await expect(page.getByText("101.5 × 81.2 × 20.3 mm")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 

@@ -9,12 +9,18 @@
 /* Begin PBXBuildFile section */
 		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
 		E730E5F3EF0C4B78805FB8A7 /* InstafyARFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8E6A75B71D14F3DBF0AC348 /* InstafyARFiles.swift */; };
+		C9912251AAFD41759373C4A0 /* InstafyARMesh.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D978A13D3764E7DA62541A0 /* InstafyARMesh.swift */; };
+		C9912251AAFD41759373C4A1 /* InstafyARCoverage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D978A13D3764E7DA62541A1 /* InstafyARCoverage.swift */; };
+		C9912251AAFD41759373C4A2 /* InstafyARObjectExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D978A13D3764E7DA62541A2 /* InstafyARObjectExport.swift */; };
 		9C19AB097A5F4988844D0070 /* InstafyARTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EFB3240FB0848A487A7B71E /* InstafyARTests.swift */; };
 		4C43F1A6B3C64E29B315DDB9 /* AppUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B160238CE6C4FBE9C5B81DC /* AppUITests.swift */; };
 		4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */ = {isa = PBXBuildFile; productRef = 4D22ABE82AF431CB00220026 /* CapApp-SPM */; };
 		50379B232058CBB4000EE86E /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = 50379B222058CBB4000EE86E /* capacitor.config.json */; };
 		504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };
 		D420DD45E61D4739A9D9D994 /* InstafyARFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8E6A75B71D14F3DBF0AC348 /* InstafyARFiles.swift */; };
+		01A29CCC56C34DB0A64E19C0 /* InstafyARMesh.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D978A13D3764E7DA62541A0 /* InstafyARMesh.swift */; };
+		01A29CCC56C34DB0A64E19C1 /* InstafyARCoverage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D978A13D3764E7DA62541A1 /* InstafyARCoverage.swift */; };
+		01A29CCC56C34DB0A64E19C2 /* InstafyARObjectExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D978A13D3764E7DA62541A2 /* InstafyARObjectExport.swift */; };
 		6050E9A0A6184CC6B4B104D8 /* InstafyARPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2D980BEA30A4AFEB47E2C6F /* InstafyARPlugin.swift */; };
 		BA3DC56AA10C4FD4BA285AB6 /* InstafyARCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B5846C90D9747AA820BABBE /* InstafyARCapture.swift */; };
 		FC2CFEB459E444F294E5E81D /* InstafyARObjectCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECFE14E9B4564D1FBB6D3DB4 /* InstafyARObjectCapture.swift */; };
@@ -44,6 +50,9 @@
 		504EC3041FED79650016851F /* App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = App.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		F8E6A75B71D14F3DBF0AC348 /* InstafyARFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyARFiles.swift; sourceTree = "<group>"; };
+		4D978A13D3764E7DA62541A0 /* InstafyARMesh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyARMesh.swift; sourceTree = "<group>"; };
+		4D978A13D3764E7DA62541A1 /* InstafyARCoverage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyARCoverage.swift; sourceTree = "<group>"; };
+		4D978A13D3764E7DA62541A2 /* InstafyARObjectExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyARObjectExport.swift; sourceTree = "<group>"; };
 		B2D980BEA30A4AFEB47E2C6F /* InstafyARPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyARPlugin.swift; sourceTree = "<group>"; };
 		5B5846C90D9747AA820BABBE /* InstafyARCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyARCapture.swift; sourceTree = "<group>"; };
 		ECFE14E9B4564D1FBB6D3DB4 /* InstafyARObjectCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyARObjectCapture.swift; sourceTree = "<group>"; };
@@ -105,6 +114,9 @@
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				F8E6A75B71D14F3DBF0AC348 /* InstafyARFiles.swift */,
+				4D978A13D3764E7DA62541A0 /* InstafyARMesh.swift */,
+				4D978A13D3764E7DA62541A1 /* InstafyARCoverage.swift */,
+				4D978A13D3764E7DA62541A2 /* InstafyARObjectExport.swift */,
 				B2D980BEA30A4AFEB47E2C6F /* InstafyARPlugin.swift */,
 				5B5846C90D9747AA820BABBE /* InstafyARCapture.swift */,
 				ECFE14E9B4564D1FBB6D3DB4 /* InstafyARObjectCapture.swift */,
@@ -244,6 +256,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				E730E5F3EF0C4B78805FB8A7 /* InstafyARFiles.swift in Sources */,
+				C9912251AAFD41759373C4A0 /* InstafyARMesh.swift in Sources */,
+				C9912251AAFD41759373C4A1 /* InstafyARCoverage.swift in Sources */,
+				C9912251AAFD41759373C4A2 /* InstafyARObjectExport.swift in Sources */,
 				9C19AB097A5F4988844D0070 /* InstafyARTests.swift in Sources */,
 				4C43F1A6B3C64E29B315DDB9 /* AppUITests.swift in Sources */,
 			);
@@ -255,6 +270,9 @@
 			files = (
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				D420DD45E61D4739A9D9D994 /* InstafyARFiles.swift in Sources */,
+				01A29CCC56C34DB0A64E19C0 /* InstafyARMesh.swift in Sources */,
+				01A29CCC56C34DB0A64E19C1 /* InstafyARCoverage.swift in Sources */,
+				01A29CCC56C34DB0A64E19C2 /* InstafyARObjectExport.swift in Sources */,
 				6050E9A0A6184CC6B4B104D8 /* InstafyARPlugin.swift in Sources */,
 				BA3DC56AA10C4FD4BA285AB6 /* InstafyARCapture.swift in Sources */,
 				FC2CFEB459E444F294E5E81D /* InstafyARObjectCapture.swift in Sources */,
@@ -425,7 +443,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/App.debug.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 90;
+				CURRENT_PROJECT_VERSION = 91;
 				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
@@ -449,7 +467,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/App.release.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 90;
+				CURRENT_PROJECT_VERSION = 91;
 				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
