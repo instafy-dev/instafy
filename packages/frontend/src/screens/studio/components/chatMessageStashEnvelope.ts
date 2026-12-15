@@ -31,8 +31,23 @@ export function draftArtifactContext(
   metadata: ChatMessageStashEnvelope["metadata"],
   active?: { previewId: string; details: MapFeatureDetails },
   part?: { path: string; details: ModelPartDetails },
+  unavailableFiles?: ReadonlySet<string>,
 ) {
   const target = metadata?.artifactContext;
+  const unavailable = (item: unknown) => isRecord(item) && item.kind === "file" &&
+    typeof item.path === "string" && unavailableFiles?.has(item.path);
+  if (isRecord(target) && unavailable(target) && !("revision" in target)) {
+    // The caller must wait for recovery or an explicit removal. Never send
+    // this draft against another open view by default.
+    const withoutFile = { ...metadata };
+    delete withoutFile.artifactContext;
+    delete withoutFile.artifactAwareness;
+    return { metadata: withoutFile, blocked: true, label: "File unavailable" };
+  }
+  const awareness = metadata?.artifactAwareness;
+  if (isRecord(awareness) && Array.isArray(awareness.open) && awareness.open.some(unavailable)) {
+    metadata = { ...metadata, artifactAwareness: { ...awareness, open: awareness.open.filter(item => !unavailable(item)) } };
+  }
   if (isRecord(target) && target.kind === "model" && "modelSelection" in target) {
     const { path } = target;
     const current = part?.path === path ? part?.details : undefined;

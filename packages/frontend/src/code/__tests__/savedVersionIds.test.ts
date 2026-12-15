@@ -15,6 +15,16 @@ describe("keepSavedVersionIds", () => {
     expect(restored.isNew).toBeUndefined();
   });
 
+  it("keeps the current availability through undo and redo across a removal and recovery", () => {
+    const saved = workspace([file({ originId: "o", modified: "first" })]);
+    const removed = workspace([file({ originId: "o", modified: "second", refreshIssue: "missing" })]);
+    const undone = keepSavedVersionIds(saved, removed);
+    expect(undone.files[0]).toMatchObject({ modified: "first", refreshIssue: "missing" });
+    const recovered = keepSavedVersionIds(removed, saved);
+    expect(recovered.files[0].modified).toBe("second");
+    expect(recovered.files[0].refreshIssue).toBeUndefined();
+  });
+
   it("restores legacy buffers exactly as before", () => {
     const before = workspace([file({ generated: "v1", modified: "typing" })]);
     const after = workspace([file({ generated: "v2", modified: "v2" })]);

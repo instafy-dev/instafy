@@ -17,6 +17,27 @@ const version = { revision: "cd".repeat(20), blobOid: "ef".repeat(20) };
 const mapVersion = { ...version, mapConfigPath: "sites/Lisbon-1_walk/map.config.json" };
 
 describe("conversation artifact context", () => {
+  it("omits unavailable live files even as nearby views and keeps an explicitly selected version", () => {
+    const unavailable = new Set([notes.path]);
+    const current = view(files, notes.id);
+    for (const state of [current, choose(current, notes.id)]) {
+      const result = context(state, null, { path: notes.path, blobOid: oid }, undefined, undefined, unavailable);
+      expect(result.target).toEqual({ kind: "none" });
+      expect(result.choices.map(item => item.id)).toEqual([cube.id]);
+      expect(result.awareness).toBeNull();
+    }
+    expect(context(current, null, { path: notes.path, unavailable: true }).target).toEqual({ kind: "none" });
+    const only = context(pin(openConversationFile(empty, notes), notes.id, version), null, null, undefined, undefined, unavailable);
+    expect(only.target).toEqual({ kind: "file", path: notes.path, ...version });
+    expect(only.choices).toEqual([]);
+    expect(only.awareness).toEqual({ mode: "picked", open: [] });
+    const other = context(files, null, null, undefined, undefined, unavailable);
+    expect(other.awareness?.open).toEqual([]);
+    const historical = context(pin(current, notes.id, version), null, null, undefined, undefined, unavailable);
+    expect(historical.target).toEqual({ kind: "file", path: notes.path, ...version });
+    expect(historical.choices.map(item => item.id)).toEqual([cube.id]);
+  });
+
   it("keeps the original node index on the active live GLB only and makes the whole model available", () => {
     const selection = { state: "verified" as const, ...version, nodeIndex: 0 };
     const part = { path: cube.path, details: { selection, label: "Local part label" } };

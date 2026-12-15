@@ -2,6 +2,24 @@ import { describe, expect, it } from "vitest";
 import { acceptsDraftPick, draftArtifactContext, normalizeChatMessageStashEnvelope } from "../chatMessageStashEnvelope";
 
 describe("draftArtifactContext", () => {
+  it("blocks an unavailable draft file, filters nearby hints and preserves history", () => {
+    const file = { kind: "file", path: "plans/harbor.txt" };
+    const nearby = { kind: "file", path: "bench.txt" };
+    const missing = new Set([file.path]);
+    const metadata = { artifactContext: { ...file, startLine: 3, endLine: 4 }, replyContext: { id: "original" },
+      artifactAwareness: { mode: "auto", open: [nearby] } };
+    expect(draftArtifactContext(metadata, undefined, undefined, missing)).toMatchObject({
+      blocked: true, metadata: { replyContext: metadata.replyContext },
+    });
+    expect(draftArtifactContext(metadata, undefined, undefined, missing).metadata).not.toHaveProperty("artifactContext");
+    expect(draftArtifactContext(metadata)).toEqual({ metadata });
+    const version = { ...file, revision: "a".repeat(40), blobOid: "b".repeat(40) };
+    const pinned = { artifactContext: version, artifactAwareness: { mode: "picked", open: [file, nearby] } };
+    expect(draftArtifactContext(pinned, undefined, undefined, missing)).toEqual({
+      metadata: { artifactContext: version, artifactAwareness: { mode: "picked", open: [nearby] } },
+    });
+  });
+
   it("only enables fresh picks that the restored draft can use", () => {
     const model = { kind: "model", path: "table.glb" };
     const target = { ...model, modelSelection: { state: "reselect" } };

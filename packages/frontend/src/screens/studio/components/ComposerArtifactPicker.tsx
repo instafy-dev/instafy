@@ -14,7 +14,7 @@ export function ComposerArtifactPicker({ choices, selected, awareness, onChoose 
   awareness: ArtifactAwareness | null;
   onChoose: (id: string | null) => void;
 }) {
-  if (!choices.length) return null;
+  if (!choices.length && !selected) return null;
   const Icon = selected && icons[selected.target.kind];
   const automatic = awareness?.mode === "auto";
   const historical = selected && "revision" in selected.target;

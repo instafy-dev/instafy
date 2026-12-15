@@ -96,7 +96,7 @@ describe("Files tree in the versioned modes", () => {
       isImageEntry: () => false, isLikelyTextEntry: () => true, isSafeWorkspaceRelativePath: () => true,
       lastLocalCommitRef: { current: null }, normalizedRootPath: "", normalizePath: (path) => path,
       runtimeReady: false, setActiveFile: vi.fn(), showStatus: vi.fn(), sortEntries: (entries) => entries,
-      viewerActionsRef: { current: { openTextFile, openImageFile: vi.fn(), openUnsupportedFile: vi.fn() } },
+      viewerActionsRef: { current: { markTextRefresh: vi.fn(), openTextFile, openImageFile: vi.fn(), openUnsupportedFile: vi.fn() } },
       viewerStateRef: { current: { mode: "text", entry: file("README.md", BLOB_A), error: null } },
       setViewerStateRef: { current: vi.fn() }, waitingForPreferredRuntime: false, workspaceBrowseReady: true,
       workspaceOwnerId: "viewer-a", workspaceOwnerKey: "origin-a",
@@ -212,6 +212,47 @@ describe("Files tree in the versioned modes", () => {
     hooks.ownRevisions.add(REV_2);
     await commitEvent(REV_2);
     expect(listAt).not.toHaveBeenCalled();
+  });
+
+  it("checks a collapsed parent and uses its actual revision after fallback", async () => {
+    const path = "src/a.ts";
+    buffers[path] = { id: path, path, label: "a.ts", generated: "x", modified: "x", blobOid: BLOB_A, baseRev: REV_1 };
+    options.viewerStateRef.current = { mode: "text", entry: file(path, BLOB_A), error: null };
+    await render();
+    listAt.mockClear();
+    listAt.mockResolvedValueOnce(listing([folder("src")], REV_2))
+      .mockResolvedValueOnce({ ok: false, error: { code: "rev_not_found" } })
+      .mockResolvedValueOnce(listing([file(path, BLOB_B)], REV_1));
+    await commitEvent(REV_2);
+    expect(listCalls().map(call => call.path)).toEqual([undefined, "src", "src"]);
+    expect(openTextFile).toHaveBeenCalledWith(file(path, BLOB_B), expect.objectContaining({ rev: REV_1 }));
+    expect(current.expandedDirectories.has("src")).toBe(false);
+  });
+
+  it.each([null, { ...listing([]), originId: "elsewhere" }])("does not infer removal from a failed or foreign listing", async result => {
+    const path = "README.md";
+    const base = buffers[path] = { id: path, path, label: path, generated: "x", modified: "y", blobOid: BLOB_A, baseRev: REV_1 };
+    await render();
+    listAt.mockResolvedValueOnce(result);
+    await reconnect();
+    expect(options.viewerActionsRef.current?.markTextRefresh).toHaveBeenCalledWith(base, "failed", expect.any(AbortSignal));
+    expect(staleEvents).toHaveLength(0);
+    expect(openTextFile).not.toHaveBeenCalled();
+  });
+
+  it("does not mark a newer save missing or replace it with an older listing", async () => {
+    const path = "README.md";
+    await render();
+    for (const entries of [[], [file(path, BLOB_B)]]) {
+      buffers[path] = { id: path, path, label: path, generated: "x", modified: "x", blobOid: BLOB_A, baseRev: REV_1 };
+      listAt.mockImplementationOnce(async () => {
+        buffers[path] = { ...buffers[path], baseRev: "3".repeat(40) };
+        return listing(entries, REV_2);
+      });
+      await commitEvent(REV_2);
+      expect(options.viewerActionsRef.current?.markTextRefresh).not.toHaveBeenCalled();
+      expect(openTextFile).not.toHaveBeenCalled();
+    }
   });
 
   it("reads a changed clean file again at the commit and reports a changed dirty one", async () => {

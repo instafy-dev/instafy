@@ -346,7 +346,7 @@ describe("FilesPanel one Save", () => {
     expect(missing).not.toHaveBeenCalled();
     expect(mocks.readAt).not.toHaveBeenCalled();
     expect(file().modified).toBe("still editing");
-    expect(details).toHaveBeenLastCalledWith(expect.objectContaining({ path: "README.md", dirty: true }));
+    expect(details).toHaveBeenLastCalledWith({ path: "README.md", dirty: true, unavailable: true });
   });
 
   it("keeps the conversation on a failed listing and rechecks the exact model path on Retry", async () => {
@@ -1492,6 +1492,130 @@ describe("FilesPanel one Save", () => {
         await settle();
       } };
     }
+
+    async function peerListing(entries: unknown[], rev = REV_2) {
+      mocks.listAt.mockResolvedValue({ ok: true, entries, rev, originId: "origin-1", originMode: "hosted" });
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent("instafy:workspace-commit", {
+          detail: { projectId: "space-a", data: { rev, originId: "origin-1" } },
+        }));
+      });
+      await settle();
+    }
+
+    it.each([
+      ["deleted", []],
+      ["renamed", [{ path: "readme.md", name: "readme.md", kind: "file", blobOid: BLOB_A }]],
+      ["replaced by a folder", [{ path: "README.md", name: "README.md", kind: "directory" }]],
+    ] as const)("keeps the open text as a local copy when it is %s", async (_, entries) => {
+      await render([buffer({ modified: "saved" })]);
+      await settle();
+      const editor = query("monaco-mock");
+      await peerListing([...entries]);
+      expect(query("document-refresh-issue")?.textContent).toContain("no longer available at this path");
+      expect(query("monaco-mock")).toBe(editor);
+      expect(file()).toMatchObject({ generated: "saved", modified: "saved", baseRev: REV_1, blobOid: BLOB_A });
+      expect(mocks.readAt).not.toHaveBeenCalled();
+      await edit("continued locally");
+      await pressSave();
+      expect(saveUnavailable()).toBe(true);
+      expect(mocks.saveChanges).not.toHaveBeenCalled();
+      expect(staleEvents).toHaveLength(0);
+    });
+
+    it("keeps a draft at its original base and re-enables save when the same file returns", async () => {
+      await render([buffer(), buffer({ id: "other.md", path: "other.md", modified: "other draft" })]);
+      await settle();
+      await peerListing([]);
+      expect(saveUnavailable()).toBe(true);
+      expect(query("document-refresh-issue")?.textContent).toContain("Download copy");
+      await pressSave();
+      expect(mocks.saveChanges).not.toHaveBeenCalled();
+      expect(staleEvents).toHaveLength(0);
+      expect(file()).toMatchObject({ modified: "edited", baseRev: REV_1, blobOid: BLOB_A });
+      expect(testCodeHandle.current!.workspace.files[1].modified).toBe("other draft");
+      await peerListing([{ path: "README.md", name: "README.md", kind: "file", blobOid: BLOB_A }], REV_3);
+      expect(query("document-refresh-issue")).toBeNull();
+      expect(saveUnavailable()).toBe(false);
+      expect(file().modified).toBe("edited");
+      await pressSave();
+      expect(mocks.saveChanges).toHaveBeenCalledWith(expect.objectContaining({
+        baseRev: REV_1, expected: { "README.md": BLOB_A },
+      }));
+    });
+
+    it("distinguishes a failed check from a removal and retries without dropping the editor", async () => {
+      const { editor, finish } = await startRefresh();
+      await finish(null);
+      expect(query("document-refresh-issue")?.textContent).toContain("check");
+      expect(query("document-refresh-issue")?.textContent).not.toContain("no longer available");
+      mocks.readAt.mockResolvedValue(response);
+      await act(async () => query("document-refresh-retry")?.click());
+      await settle();
+      expect(query("document-refresh-issue")).toBeNull();
+      expect(query("monaco-mock")).toBe(editor);
+      expect(file().modified).toBe("incoming");
+    });
+
+    it.each(["image", "too_large"])("keeps an edited tab when it reopens over a replacement (%s)", async kind => {
+      const request = { path: "README.md", projectId: "space-a", markdownView: "edit" as const };
+      mocks.listAt.mockResolvedValue({
+        ok: true, rev: REV_2, originId: "origin-1",
+        entries: [{ path: "README.md", name: "README.md", kind: "file", blobOid: theirs,
+          mimeType: kind === "image" ? "image/png" : "text/plain" }],
+      });
+      mocks.readAt.mockResolvedValue(kind === "image"
+        ? { ...response, file: { ...response.file, isText: false } }
+        : { ok: false, error: { code: "too_large" }, originId: "origin-1" });
+      await act(async () => root.render(
+        <TestCodeProvider initial={{ files: [buffer()], activeFileId: "README.md" }}>
+          <FilesPanel previewOwnerId="chat" embeddedOpenRequest={request} />
+        </TestCodeProvider>,
+      ));
+      await settle();
+      expect(query("monaco-mock")).not.toBeNull();
+      expect(saveUnavailable()).toBe(true);
+      expect(file()).toMatchObject({ refreshIssue: "failed", modified: "edited", blobOid: BLOB_A });
+      expect(staleEvents).toHaveLength(0);
+    });
+
+    it("keeps a reopened draft local until a returned file is verified as text", async () => {
+      const request = { path: "README.md", projectId: "space-a", markdownView: "edit" as const };
+      mocks.listAt.mockResolvedValue({ ok: true, entries: [], rev: REV_2, originId: "origin-1" });
+      await act(async () => root.render(
+        <TestCodeProvider initial={{ files: [buffer()], activeFileId: "README.md" }}>
+          <FilesPanel previewOwnerId="chat" embeddedOpenRequest={request} />
+        </TestCodeProvider>,
+      ));
+      await settle();
+      const editor = query("monaco-mock");
+      expect(editor).not.toBeNull();
+      expect(file()).toMatchObject({ refreshIssue: "missing", modified: "edited" });
+      expect(staleEvents).toHaveLength(0);
+      const next = [{ path: "README.md", name: "README.md", kind: "file", blobOid: theirs, mimeType: "image/png" }];
+      mocks.readAt.mockResolvedValue({ ...response, file: { ...response.file, isText: false } });
+      await peerListing(next);
+      expect(query("monaco-mock")).toBe(editor);
+      expect(saveUnavailable()).toBe(true);
+      expect(file()).toMatchObject({ refreshIssue: "failed", modified: "edited" });
+      expect(staleEvents).toHaveLength(0);
+      mocks.readAt.mockResolvedValue(response);
+      await peerListing(next);
+      expect(query("monaco-mock")).toBe(editor);
+      expect(file()).toMatchObject({ modified: "edited", baseRev: REV_1, blobOid: BLOB_A });
+      expect(query("document-refresh-issue")).toBeNull();
+      expect(staleEvents).toEqual([expect.objectContaining({ localText: "edited", baseText: "saved" })]);
+    });
+
+    it("ignores an earlier read when the next commit removes the file", async () => {
+      const { editor, finish } = await startRefresh();
+      await peerListing([], REV_3);
+      await edit("continued locally");
+      await finish();
+      expect(query("monaco-mock")).toBe(editor);
+      expect(file()).toMatchObject({ modified: "continued locally", baseRev: REV_1, refreshIssue: "missing" });
+      expect(staleEvents).toHaveLength(0);
+    });
 
     it("keeps the editor mounted while applying new text to a clean buffer", async () => {
       const { editor, finish } = await startRefresh();

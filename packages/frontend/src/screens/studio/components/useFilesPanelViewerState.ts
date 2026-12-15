@@ -160,6 +160,8 @@ export interface OpenTextFileOptions {
   rev?: string | null;
   /** The buffer was just created locally (a new file): never fetch it. */
   localBuffer?: boolean;
+  /** A conversation is reopening a draft whose saved path could not be verified. */
+  localIssue?: CodeFile["refreshIssue"];
 }
 
 function createEntryFromWorkspaceFile(file: CodeFile): ControllerWorkspaceEntry {
@@ -187,7 +189,7 @@ export function findEntryByPath(
   return entries.find((entry) => normalizePath(entry.path) === normalized) ?? null;
 }
 
-function sameReadBase(
+export function sameReadBase(
   before: CodeFile | undefined,
   current: CodeFile | null | undefined,
 ): current is CodeFile {
@@ -196,6 +198,7 @@ function sameReadBase(
     && before.generated === current.generated
     && before.baseRev === current.baseRev
     && before.blobOid === current.blobOid
+    && before.readAt === current.readAt
     && before.originId === current.originId;
 }
 
@@ -524,6 +527,17 @@ export function useFilesPanelViewerState({
     [activeProjectId],
   );
 
+  // Keep the last readable text, edit history and write preconditions together.
+  // A later save or navigation must not inherit a stale refresh result.
+  const markTextRefresh = useCallback((base: CodeFile, issue: CodeFile["refreshIssue"], signal: AbortSignal) => {
+    updateWorkspace(current => {
+      if (signal.aborted || current.activeFileId !== base.id) return current;
+      const file = current.files.find(item => item.id === base.id);
+      if (!sameReadBase(base, file) || file.refreshIssue === issue) return current;
+      return { ...current, files: current.files.map(item => item === file ? { ...file, refreshIssue: issue } : item) };
+    }, { recordHistory: false });
+  }, [updateWorkspace]);
+
   // Raw URLs keep today's request in legacy mode; the versioned modes read
   // the pinned default origin, at a commit when one is given.
   const rawUrlRequest = useCallback(
@@ -544,7 +558,7 @@ export function useFilesPanelViewerState({
       const isOpen = () => viewerStateRef.current.mode === "text"
         && viewerStateRef.current.entry?.path === entry.path
         && activeFileRef.current?.id === entry.path;
-      if (refresh && (!isOpen() || !existing || isFileBufferDirty(existing))) return;
+      if (refresh && (!isOpen() || !existing || (isFileBufferDirty(existing) && !existing.refreshIssue))) return;
       const request = options?.request ?? beginOpenRequest(options?.refreshSignal);
       if (!activeProjectId || !request.isCurrent()) {
         return;
@@ -595,6 +609,9 @@ export function useFilesPanelViewerState({
       let textContent: string | null = shouldForceFetch ? null : existingGenerated;
       let mimeType = entry.mimeType ?? existing?.mimeType ?? null;
       let size = entry.size ?? existing?.size ?? null;
+      const keepLocal = existing && (existing.refreshIssue ||
+        (options?.preserveDraft === true && isFileBufferDirty(existing)));
+      let localIssue = options?.localIssue;
       const reuseBuffer = () =>
         updateWorkspace(
           (current) => !request.isCurrent() ? current : ({
@@ -604,6 +621,8 @@ export function useFilesPanelViewerState({
               file.id === entry.path
                 ? {
                     ...file,
+                    refreshIssue: localIssue ?? (versioned && !options?.localBuffer && !!file.blobOid &&
+                      entry.blobOid === file.blobOid && file.originId === pinnedOriginId ? undefined : file.refreshIssue),
                     label: entry.name,
                     directory: getParentPath(entry.path),
                     mimeType: entry.mimeType ?? file.mimeType ?? null,
@@ -636,24 +655,22 @@ export function useFilesPanelViewerState({
             read = await readAt(null);
             if (!request.isCurrent()) return;
           }
-          if (read && !read.ok && read.error.code === "too_large") {
+          if (read && !read.ok && read.error.code === "too_large" && !keepLocal && !verifyDraft) {
+            if (refresh && existing) markTextRefresh(existing, "failed", request.signal);
             if (!refresh) setViewerState({ mode: "error", entry, error: SAVE_COPY.readTooLarge });
             showStatus(SAVE_COPY.readTooLarge, "error");
             return;
           }
           result = read?.ok ? read.file : null;
-          missing = Boolean(read && !read.ok && read.notFound && !pinnedRev &&
+          missing = Boolean(read && !read.ok && read.notFound && !read.error.routeUnavailable &&
             (!pinnedOriginId || read.originId === pinnedOriginId));
           if (!result && existing?.isNew === true && read && !read.ok && read.notFound) {
             // Still not in the space: keep showing the new buffer.
             shouldForceFetch = false;
           }
-          if (!result && existing && (verifyDraft || (options?.preserveDraft === true && isFileBufferDirty(existing)))) {
-            // The draft is shown either way; only a file that is gone from
-            // the space means its base changed.
-            if (read && !read.ok && read.notFound) {
-              raiseStaleBuffer(existing, entry);
-            }
+          if (!result && existing && (verifyDraft || keepLocal)) {
+            // An unverified draft can be edited locally until the path returns.
+            if (!refresh && !existing.isNew) localIssue = missing ? "missing" : "failed";
             shouldForceFetch = false;
           }
         } else if (existing?.isNew === true || options?.onMissingFile) {
@@ -686,19 +703,24 @@ export function useFilesPanelViewerState({
           if (!isOpen()) return;
           if (!result?.isText || result.path !== entry.path ||
             (pinnedOriginId && result.originId !== pinnedOriginId)) {
-            showStatus("Couldn't refresh this file. Your open copy is unchanged.", "warning");
+            if (versioned && existing) markTextRefresh(existing, missing ? "missing" : "failed", request.signal);
+            else showStatus("Couldn't refresh this file. Your open copy is unchanged.", "warning");
             return;
           }
           const current = activeFileRef.current;
           if (!sameReadBase(existing, current)) return;
           const draft = getActiveEditorValue?.() ?? current.modified;
           if (isFileBufferDirty(current) || draft !== current.generated) {
-            raiseStaleBuffer({ ...current, modified: draft }, entry);
+            if (current.refreshIssue) markTextRefresh(current, undefined, request.signal);
+            if (result.contentText !== current.generated) raiseStaleBuffer({ ...current, modified: draft }, entry);
             return;
           }
           beforeTextRefresh?.(entry.path, result.contentText ?? "");
         }
-        if (!result && draft && options?.preserveDraft === true && isFileBufferDirty(draft)) {
+        if (!result?.isText && draft && (draft.refreshIssue || verifyDraft ||
+            (options?.preserveDraft === true && isFileBufferDirty(draft)))) {
+          if (versioned && !draft.isNew) localIssue ??= "failed";
+          result = null;
           shouldForceFetch = false;
         }
         if (!result && !shouldForceFetch) {
@@ -783,7 +805,7 @@ export function useFilesPanelViewerState({
                   || isFileBufferDirty(draft)) return current;
                 return {
                   ...current,
-                  files: current.files.map((file) => file.id === entry.path ? { ...file, ...nextFile } : file),
+                  files: current.files.map((file) => file.id === entry.path ? { ...file, ...nextFile, refreshIssue: undefined } : file),
                 };
               }
               if (keepDraft && draft && draft.modified !== draft.generated) {
@@ -822,6 +844,7 @@ export function useFilesPanelViewerState({
     [
       activeProjectId,
       beforeTextRefresh,
+      markTextRefresh,
       beginOpenRequest,
       effectiveRuntimeId,
       embedded,
@@ -1103,18 +1126,21 @@ export function useFilesPanelViewerState({
 
       let entry = listing?.find(candidate => candidate.path === normalizedPath);
       let localBuffer = false;
+      let localIssue: CodeFile["refreshIssue"];
+      const local = embedded && workspaceFilesRef.current.find(file =>
+        file.path === normalizedPath && (file.refreshIssue || isFileBufferDirty(file)));
       if (embedded && entry?.kind !== "file") {
         // Never reinterpret a saved conversation path as a similarly named
         // file, a folder, or an earlier entry from the explorer cache.
         const missing = listing !== null && (!entry || entry.kind === "directory");
-        const draft = workspaceFilesRef.current.find(file => file.path === normalizedPath && isFileBufferDirty(file));
-        if (!draft) {
+        if (!local) {
           setViewerState({ mode: "error", entry: requestedEntry,
             error: missing ? "This file is no longer available." : "Unable to check this file. Try again." });
           if (missing) onMissingFile?.(detail.path);
           return;
         }
-        if (missing && !draft.isNew) raiseStaleBuffer(draft, requestedEntry);
+        if (!local.isNew && versioned) localIssue = missing ? "missing" : "failed";
+        else if (missing && !local.isNew && !local.refreshIssue) raiseStaleBuffer(local, requestedEntry);
         localBuffer = true;
         entry = requestedEntry;
       } else if (!embedded) {
@@ -1139,10 +1165,13 @@ export function useFilesPanelViewerState({
       if (!localBuffer && !await ensureEntryVisible(entry, request)) return;
 
       try {
-        if (!localBuffer && isImageEntry(entry)) {
+        // A replacement may have a different media type. Verify it as
+        // text before switching away from a local document or draft.
+        const preserveText = localBuffer || (versioned && local && detail.preserveDraft !== false);
+        if (!preserveText && isImageEntry(entry)) {
           await openImageFile(entry, request);
-        } else if (localBuffer || isLikelyTextEntry(entry)) {
-          await openTextFile(entry, { forceFetch: true, localBuffer, preserveDraft: detail.preserveDraft !== false,
+        } else if (preserveText || isLikelyTextEntry(entry)) {
+          await openTextFile(entry, { forceFetch: true, localBuffer, localIssue, preserveDraft: detail.preserveDraft !== false,
             request, onMissingFile: embedded ? onMissingFile : undefined });
           if (!request.isCurrent()) return;
           if (wantsMarkdownPreview && isMarkdownWorkspacePath(normalizedPath)) {
@@ -1205,6 +1234,7 @@ export function useFilesPanelViewerState({
       openUnsupportedFile,
       queueMarkdownHeadingJump,
       raiseStaleBuffer,
+      versioned,
       revealEditorRange,
       setMarkdownView,
       setViewerState,
@@ -1293,6 +1323,7 @@ export function useFilesPanelViewerState({
     setViewerState,
     ensureEntryVisible,
     focusDirectory,
+    markTextRefresh,
     openTextFile,
     openImageFile,
     openUnsupportedFile,
