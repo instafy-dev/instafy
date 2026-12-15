@@ -7,7 +7,7 @@ import { artifactsOf, preflightOf, stripSuggestionsBlock } from "./octo-turn-gra
 
 const conditions = {
   auto: "",
-  solo: " Work alone without delegating. You may run tools in parallel.",
+  solo: " Work alone without delegating. You may run tools concurrently.",
   assisted: " Use one native helper for an independent check. Integrate its findings in your answer.",
 };
 

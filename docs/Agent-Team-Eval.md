@@ -43,7 +43,9 @@ condition order on repeats. Pick a time limit and a maximum number of sends
 ahead of time. Stop on an account error and record that attempt.
 
 - `auto` leaves the decision to the agent. Count what actually happened.
-- `solo` requests no delegation and permits parallel tools.
+- `solo` requests no delegation and permits concurrent tool calls. Record the
+  prompt with each run. Earlier versions said “in parallel”, a routing phrase
+  for the research-team skill. Keep those runs separate when comparing timings.
 - `assisted` requests one native helper for an independent check. Only run
   this comparison where the tool is supported. Preserve instruction misses.
 

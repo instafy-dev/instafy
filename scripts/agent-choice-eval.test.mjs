@@ -20,6 +20,11 @@ const attempt = (jobs, condition = "auto") => ({ jobs, saved: cases.writing.file
 test("matched prompts vary only the delegation instruction", () => {
   for (const [task, item] of Object.entries(cases)) {
     assert.equal(plan(task).prompt, item.prompt);
+    // “In parallel” is a research-team routing phrase. Keep the solo control stable.
+    assert.equal(
+      plan(task, "solo").prompt,
+      item.prompt + " Work alone without delegating. You may run tools concurrently.",
+    );
     for (const condition of ["auto", "solo", "assisted"]) {
       const fixture = plan(task, condition);
       assert.deepEqual(fixture.files, item.files);
