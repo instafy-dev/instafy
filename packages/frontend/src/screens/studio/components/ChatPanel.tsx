@@ -433,7 +433,7 @@ import { browserViewTabDetails } from "../../../workspace/browserViewTab";
 import { ComposerArtifactPicker } from "./ComposerArtifactPicker";
 import { artifactVersionLabel, conversationArtifacts, workspaceArtifactMetadata } from "./composerArtifact";
 import { useMapFeatureFocus } from "./useMapFeatureFocus";
-import { useModelPartFocus } from "./useModelPartFocus";
+import { draftModelScope, useModelPartFocus } from "./useModelPartFocus";
 import type { FileArtifactDetails } from "./FilesPanel";
 import {
   type ArtifactVersion, chooseConversationArtifact, chooseConversationVersion, conversationSurfaceScope,
@@ -1055,8 +1055,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     ? normalizeChatMessageStashEnvelope(restoredMessageStash.composerEnvelope).metadata
     : null, [restoredMessageStash]);
   const canPick = !editingQueuedItem && !surfaces.artifactVersion;
+  const newChatReady = activeProjectId && conversationsProjectKey === activeProjectId && projectInitialized &&
+    projectCapabilitiesResolved && !projectAccessPending && !projectAccessBlocked && !projectAccessUnavailable &&
+    remoteConversationHistoryResolved && !remoteConversationHistoryError && !isInitialHistoryLoading && !initialHistoryError &&
+    !messageTargetActive && !jobThread && !projectReadOnly;
   const { target: modelPart, viewer: modelPartViewer, clear: clearModelPart } = useModelPartFocus(
-    activeProjectId ?? null, savedScope,
+    activeProjectId ?? null, savedScope ?? (newChatReady ? draftModelScope(surfaceScope, activeConversationEntry) : null),
     canPick && selectedFile && surfaces.artifactId === selectedFile.id &&
       (!restoredMessageStash || acceptsDraftPick(restoredMetadata, "model", selectedFile.path)) ? selectedFile.path : null,
     dirtyFiles,

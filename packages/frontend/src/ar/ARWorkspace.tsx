@@ -12,6 +12,7 @@ import { disposeModel, mountView, type ModelCameraView, type ModelScene } from "
 import { useModelRefresh, type ModelRefresh } from "./useModelRefresh";
 import { modelCopy, prepare, previewAsset, type Asset } from "./modelPreview";
 import { capabilities, measure, NO_AR, objectScanError, previewFormat, scan } from "./nativeAR";
+import { buildModel } from "./photoScan/build";
 import { PhotoScan } from "./photoScan/PhotoScan";
 
 export type ModelEditorState = { blobOid: string; byteLength?: number; dirty: boolean; busy: boolean };
@@ -84,6 +85,9 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateSt
   const [dimensions, setDimensions] = useState("");
   const [failed, setFailed] = useState(false);
   const pickable = !!onPick && scene.parts.choices.length > 0;
+  const scan = scene.fromPhotos || scene.fromObjectCapture;
+  const groupedScan = scan && scene.parts.choices.length > 1;
+  const pickHint = !scan ? "Tap a part to select it. " : groupedScan ? "Tap a surface to select it. " : "";
   const pick = useRef({ scene, onPick });
   useLayoutEffect(() => { pick.current = { scene, onPick: busy ? undefined : onPick }; }, [scene, busy, onPick]);
   useEffect(() => {
@@ -123,7 +127,7 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateSt
         </span>}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-      {updateStatus || <span>{pickable && !failed && "Tap a part to select it. "}Drag to orbit. Pinch or scroll to zoom.</span>}
+      {updateStatus || <span>{pickable && !failed && pickHint}Drag to orbit. Pinch or scroll to zoom.</span>}
       <Button size="sm" variant="ghost" isDisabled={busy} onPress={() => {
         view.current?.reset();
         onEdit({ ...initialEdit, note: edit.note });
@@ -151,6 +155,10 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateSt
         <span className="min-w-12 text-right">{Math.round(edit[key] * 100) / 100}{scale ? "%" : "°"}</span>
       </label>;
     })}
+    {scan && !groupedScan && <p className="text-xs">This scan has one part. Color changes apply to the whole object.</p>}
+    {groupedScan && <p className="text-xs">{pickable
+      ? "Surface boundaries are estimates. Check the highlighted area before asking for a change."
+      : `This scan has ${scene.parts.choices.length} surfaces. Open the saved copy in chat to select one.`}</p>}
     {scene.fromPhotos && <p className="text-xs">Estimated from eight outlines. Check hidden surfaces and scale before use.</p>}
     {scene.fromObjectCapture && !calibrate &&
       <p className="text-xs">Object Capture estimate. Check the dimensions against the real object.</p>}
@@ -318,7 +326,13 @@ export default function ARWorkspace({
           setHasViews(true);
           try {
             const file = await scan("editableObject");
-            if (file && !signal.aborted) await open(file, signal);
+            if (!file || signal.aborted) return;
+            // Grouping is optional. If the device cannot start a worker the
+            // original native scan is still editable and can be saved.
+            if (file.format === "glb") {
+              const bytes = await buildModel({ capture: file.bytes }, signal).catch(() => file.bytes);
+              if (!signal.aborted) await open({ ...file, bytes }, signal);
+            } else await open(file, signal);
           } catch (error) {
             throw new Error(objectScanError(error));
           } finally {

@@ -41,7 +41,7 @@ Open **+ → Scan from photos** in a writable, versioned chat, or **Files → Fi
 
 Use static JPEG, PNG or WebP up to 16 MiB, 25 megapixels and 8192 pixels per side. Export HEIC to JPEG first. The browser decodes the chosen files locally and keeps outlines and file fingerprints in memory during the scan. Instafy sends only the model on save. The phone's camera and photo library can keep their own copies. Closing a scan or leaving the chat can lose unsaved work. Scans in progress do not sync across devices.
 
-The GLB contains one uniformly coloured mesh in metres. The outer shape is an estimate from silhouettes. Thin parts, shadows, hidden recesses, reflective surfaces, camera tilt and off-centre rotation can change the result. Inspect and measure it before relying on its fit. There is no texture recovery or automatic separation into parts.
+The GLB contains a uniformly coloured model in metres. The outer shape is an estimate from silhouettes. Thin parts, shadows, hidden recesses, reflective surfaces, camera tilt and off-centre rotation can change the result. Inspect and measure it before relying on its fit. The scanner does not recover textures. It can [group surfaces for editing](#select-a-surface-on-a-scan).
 
 ## Scan with depth
 
@@ -49,13 +49,21 @@ On iOS 17 or later, the native app checks for both guided Object Capture and loc
 
 1. Allow camera access, centre a stationary object in even light, tap **Detect object**, fit the box and choose **Start scan**. Walk around the object. Apple's [guided capture](https://developer.apple.com/videos/play/wwdc2023/10191/) collects images and depth data. Keep the object still throughout.
 2. Follow the dial and feedback for lighting, framing and movement. **Finish scan** requires a completed pass. **Another pass** lets you cover the top or lower sides from a different height. Running out of photos before a full pass requires a retake. A completed pass stays valid if the next one runs out of photos.
-3. Keep the app open during reconstruction. Cancelling or backgrounding ends the capture. Incomplete stitching, too few usable images or a missing output are reported as failures. The editable result is one mesh with a uniform colour. Photos and intermediate files stay in the native operation's temporary directory.
+3. Keep the app open during reconstruction. Cancelling or backgrounding ends the capture. Incomplete stitching, too few usable images or a missing output are reported as failures. The editable model starts with one uniform colour. Photos and intermediate files stay in the native operation's temporary directory.
 4. Open **Check scale** before saving. Measure the actual object's height from base to top, enter millimetres and choose **Apply scale**. This adjusts all axes together. Compare a second measurement with the displayed dimensions. Scale is adjustable from 10% to 300% of the estimate. **Reset view** clears scale and rotation. An estimated size can be inaccurate even if the shape looks right.
 5. Inspect the result, try **View in AR** and choose **Save copy** when ready. In chat, **Use saved copy in chat** focuses that GLB. The saved model reopens at 100% of its new size.
 
 For the original textured model, use **Files → 3D & AR → Scan as USDZ**. Older shells call this **Scan object**. Room scans also use USDZ. If editable conversion fails, a valid original within the file limit can still be previewed, downloaded or explicitly saved as USDZ. It can contain photographic textures. It cannot be edited in Studio. An imported USDZ is never passed through the capture converter.
 
 The converter accepts only the native session's local model, up to 96 MiB. It flattens transforms into metres, centres the model on the floor, removes textures, and computes normals. It accepts up to 256 mesh parts, 500,000 input vertices and 500,000 triangles, subject to the 12 MiB output limit. A refreshed native shell is required for this feature.
+
+## Select a surface on a scan
+
+After **Save copy → Use saved copy in chat**, open the model tab and tap the surface to change. Check the stripes and the name beside the chat input. For example, tap the front of an arch and ask “Make this orange.” **Whole model** clears the selection. You can make your first selection before sending the first message in a new chat. Choose again after reopening the chat or replacing the source file.
+
+For both eight photos and editable Object Capture, Studio tries to group connected triangles that face the same direction. There can be up to twelve surfaces. Names such as **Top surface** refer to the original scan axes even after you turn the view. Separate regions facing the same way have numbers. Boundaries are estimates. One physical part can span several surfaces, and two features can share one surface.
+
+Grouping keeps the same triangles and dimensions. A selected color applies only to its surface. Scale and rotation still apply to the entire object. If a scan has gaps, too much detail, or too few distinct regions, it can remain a single part. In that case color applies to the whole model. Existing workspace files, imported models and original USDZ captures are left alone.
 
 ## Edit a part in chat
 

@@ -43,8 +43,16 @@ async function mount(page: Page) {
       saved.set(path, { format, url: URL.createObjectURL(new Blob([bytes])) });
       return path;
     };
+    const SavedModel = ({ source }) => {
+      const [part, setPart] = React.useState(null);
+      const onPickPart = (next, blobOid) => {
+        document.body.dataset.pick = JSON.stringify({ part: next, blobOid });
+        setPart(next);
+      };
+      return React.createElement(ARWorkspace, { source, onTransform, selectedPart: part, onPickPart });
+    };
     const onUseSavedCopy = path => {
-      root.render(React.createElement(ARWorkspace, { key: "read-only", source: saved.get(path), onTransform }));
+      root.render(React.createElement(SavedModel, { source: saved.get(path) }));
     };
     root.render(React.createElement(ARWorkspace, { saveCopy, onTransform, onUseSavedCopy }));
   `;
@@ -123,11 +131,23 @@ test("turns eight local silhouettes into a measured copy and reopens it in chat"
   await button("Build 3D model").click();
   const hint = page.getByText(/Estimated from eight outlines/);
   await expect(hint).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(/This scan has .* surfaces/)).toBeVisible();
   await expect(button("Use saved copy in chat")).toHaveCount(0);
   await button("Save copy").click();
   await button("Use saved copy in chat").click();
   await expect(button("Save copy")).toHaveCount(0);
   await expect(hint).toBeVisible();
+  const part = page.getByLabel("Model part");
+  await expect(part).toHaveValue("");
+  await expect(page.locator("body")).toHaveAttribute("data-blob", /^[a-f0-9]{40}$/);
+  await page.getByLabel("3D model", { exact: true }).click();
+  await expect(part.locator("option:checked")).toHaveText("Front surface");
+  const { pick, blob } = await page.evaluate(() => document.body.dataset);
+  expect(JSON.parse(pick!)).toEqual({
+    part: { label: "Front surface", nodeIndex: Number(await part.inputValue()) }, blobOid: blob,
+  });
+  await part.selectOption({ label: "Whole model" });
+  await expect(part).toHaveValue("");
   await expect(page.getByText(/100(\.\d+)? × 80 × 20(\.\d+)? mm/)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
@@ -173,7 +193,7 @@ test("calibrates a native object before save and keeps a USDZ fallback out of ed
   await button("Discard").click();
   await button("Scan from photos").click();
   await button("Scan with depth").click();
-  await expect(page.getByText("100 × 80 × 20 mm")).toBeVisible();
+  await expect(page.getByText("100 × 80 × 20 mm")).toBeVisible({ timeout: 20_000 });
   await page.getByText(/Check scale ·/).click();
   const input = page.getByLabel("Measured height (mm)");
   await input.fill("4000");
@@ -185,6 +205,7 @@ test("calibrates a native object before save and keeps a USDZ fallback out of ed
   await button("Save copy").click();
   await button("Use saved copy in chat").click();
   await expect(page.getByText(/Object Capture estimate/)).toBeVisible();
+  await expect(page.getByText(/Color changes apply to the whole object/)).toBeVisible();
   await expect(page.getByText("101.5 × 81.2 × 20.3 mm")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

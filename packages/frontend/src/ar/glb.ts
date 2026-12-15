@@ -10,14 +10,14 @@ interface Node {
 }
 
 interface Document {
-  asset: { version: string };
+  asset: { version: string; generator?: string };
   scenes: { nodes: number[] }[];
   scene?: number;
   nodes: Node[];
-  meshes: { primitives: { attributes: { POSITION: number }; indices?: number; mode?: number }[] }[];
-  accessors: { count: number; bufferView: number }[];
+  meshes: { primitives: { attributes: { POSITION: number; NORMAL?: number }; indices?: number; mode?: number }[] }[];
+  accessors: { count: number; bufferView: number; type: string; componentType: number; byteOffset?: number; normalized?: boolean }[];
   buffers: { byteLength: number }[];
-  bufferViews: { byteOffset?: number; byteLength: number; buffer: number }[];
+  bufferViews: { byteOffset?: number; byteLength: number; buffer: number; byteStride?: number }[];
 }
 
 function requireValid(value: unknown): asserts value {

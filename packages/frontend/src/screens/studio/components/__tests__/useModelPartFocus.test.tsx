@@ -2,7 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useModelPartFocus } from "../useModelPartFocus";
+import { createInitialConversation } from "../../../../conversations/conversationState";
+import { draftModelScope, useModelPartFocus } from "../useModelPartFocus";
 import { filesOwnRevisions } from "../filesVersioning";
 
 const verify = vi.hoisted(() => vi.fn());
@@ -11,6 +12,22 @@ const path = "table.glb";
 const pick = { path, originId: "origin", blobOid: "d".repeat(40), part: { nodeIndex: 1, label: "Pedestal" } };
 const rev = "c".repeat(40);
 const verified = { state: "verified", nodeIndex: 1, blobOid: pick.blobOid, revision: rev };
+
+it("limits first-message picks to a new local chat, including while typing", () => {
+  const local = createInitialConversation({ localId: "draft" });
+  const key = draftModelScope("user/project/draft", local);
+  expect(key).toBeTruthy();
+  expect(draftModelScope("user/project/draft", { ...local, draft: "Make this orange" })).toBe(key);
+  expect(draftModelScope("other/project/draft", local)).not.toBe(key);
+  expect(draftModelScope("user/project/draft", { ...local, createdAt: local.createdAt + 1 })).not.toBe(key);
+  expect(draftModelScope(null, local)).toBeNull();
+  expect(draftModelScope("scope", null)).toBeNull();
+  for (const change of [
+    { controllerId: "saved" }, { remoteSummaryPending: true }, { hasRemoteMessages: true },
+    { lifecycleStatus: "hidden" as const }, { lifecycleStatus: "deleted" as const },
+    { pendingRunIds: ["run"] }, { startedByOther: true }, { parentConversationId: "parent" },
+  ]) expect(draftModelScope("scope", { ...local, ...change })).toBeNull();
+});
 
 describe("useModelPartFocus", () => {
   let root: Root;

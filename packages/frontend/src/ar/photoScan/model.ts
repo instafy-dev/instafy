@@ -1,5 +1,5 @@
 import { BufferAttribute, BufferGeometry } from "three";
-import { checkSize } from "../modelFile";
+import { checkSize, MAX_MODEL_BYTES } from "../modelFile";
 import { MAX_HEIGHT_MM, MIN_HEIGHT_MM, VIEW_COUNT, type ScanMesh } from "./types";
 
 /** Create a self-contained, untextured GLB. No camera data or source photos
@@ -46,9 +46,15 @@ export function scanGlb({ positions, indices }: ScanMesh, heightMm: number, widt
       { buffer: 0, byteOffset: positions.byteLength * 2, byteLength: indices.byteLength, target: 34963 },
     ],
   };
+  return packScan(doc, [positions, normals, indices]);
+}
+
+export function packScan(doc: object, arrays: ArrayBufferView[], fallback?: Uint8Array<ArrayBuffer>) {
+  const length = arrays.reduce((sum, array) => sum + array.byteLength, 0);
   const json = new TextEncoder().encode(JSON.stringify(doc));
   const padded = Math.ceil(json.byteLength / 4) * 4;
   const start = padded + 28;
+  if (fallback && start + length > MAX_MODEL_BYTES) return fallback;
   checkSize(start + length);
   const bytes = new Uint8Array(start + length);
   const header = new DataView(bytes.buffer);
@@ -62,8 +68,10 @@ export function scanGlb({ positions, indices }: ScanMesh, heightMm: number, widt
   bytes.fill(32, 20 + json.byteLength, 20 + padded);
   uint(start - 8, length);
   uint(start - 4, 0x004e4942);
-  new Float32Array(bytes.buffer, start, positions.length).set(positions);
-  new Float32Array(bytes.buffer, start + positions.byteLength, normals.length).set(normals);
-  new Uint32Array(bytes.buffer, start + positions.byteLength * 2).set(indices);
+  let offset = start;
+  for (const array of arrays) {
+    bytes.set(new Uint8Array(array.buffer, array.byteOffset, array.byteLength), offset);
+    offset += array.byteLength;
+  }
   return bytes;
 }
