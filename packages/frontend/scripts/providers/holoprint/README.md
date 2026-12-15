@@ -41,7 +41,7 @@ Expect `completed` and `dryRun: true`. Repeating the last line must fail. To tes
 
 The default Studio build includes the 3D viewer, photo scanning and AR. It omits Holoprint and never looks for a printer station when a saved model opens. Starting the station alone does not add controls to Studio.
 
-To include **Perspective**, **Preview at scale** and **Print review**, choose the [Holoprint manifest](../../../src/features/holoprint/holoprintFrontendFeatureManifest.ts). It extends the public feature list. From `packages/frontend` with the local stack running, start Studio in a separate terminal.
+To include **Perspective**, **AR** (Preview at scale) and **Print review**, choose the [Holoprint manifest](../../../src/features/holoprint/holoprintFrontendFeatureManifest.ts). It extends the public feature list. From `packages/frontend` with the local stack running, start Studio in a separate terminal.
 
 ```sh
 INSTAFY_FRONTEND_FEATURE_MANIFEST="$PWD/src/features/holoprint/holoprintFrontendFeatureManifest.ts" pnpm dev --host 127.0.0.1 --port 5173
