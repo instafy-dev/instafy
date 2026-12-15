@@ -224,8 +224,8 @@ export async function listWorkspaceEntriesFromController(
  * List a folder and report the commit the listing was served from.
  * `routing: "default"` reads the pinned (or default) origin only; `legacy`
  * keeps the runtime-first fallback of `listWorkspaceEntriesFromController`.
- * A 404 is an empty folder, except `rev_not_found`, which is an error so the
- * caller can retry unpinned.
+ * A missing folder lists as empty. A missing revision can be retried
+ * unpinned. A failed default route cannot establish that a folder is empty.
  */
 export async function listWorkspaceEntriesAt(
   params: ListWorkspaceEntriesAtParams,
@@ -304,7 +304,7 @@ export async function listWorkspaceEntriesAt(
       if (response.status === 404) {
         const text = await response.text().catch(() => "");
         const info = parseOriginErrorText(response.status, text, response.headers);
-        if (info.code === "rev_not_found") {
+        if (info.code === "rev_not_found" || (routing === "default" && info.routeUnavailable)) {
           throw new OriginResponseError(`origin list failed (404): ${text}`, info);
         }
         return { entries: [] as ControllerWorkspaceEntry[], rev };

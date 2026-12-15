@@ -801,6 +801,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const dirtyFilePaths = useWorkspaceStore(store => store.state.code.files
     .filter(file => file.modified !== file.generated).map(file => file.path).join("\0"));
   const dirtyFiles = useMemo(() => new Set(dirtyFilePaths.split("\0")), [dirtyFilePaths]);
+  const unavailablePaths = useWorkspaceStore(store => store.state.code.files
+    .filter(file => file.refreshIssue).map(file => file.path).join("\0"));
+  const unavailableFiles = useMemo(() => new Set(unavailablePaths.split("\0")), [unavailablePaths]);
   const previewSurfaceRatio = useCallback((ratio: number) => {
     rootRef.current?.style.setProperty("--conversation-resource-ratio", String(ratio));
   }, []);
@@ -1075,7 +1078,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     restoredMetadata,
     mapFeature && selectedPreview ? { previewId: selectedPreview.previewId, details: mapFeature } : undefined,
     modelPart,
-  ), [restoredMetadata, mapFeature, selectedPreview, modelPart]);
+    unavailableFiles,
+  ), [restoredMetadata, mapFeature, selectedPreview, modelPart, unavailableFiles]);
   useEffect(() => {
     setRestoredMessageStash(null);
   }, [activeConversationEntry?.controllerId]);
@@ -1585,6 +1589,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     setWorkspaceFileStaleNotice(null);
     writeWorkspaceFileStaleNotice(null);
   }, []);
+
+  // Retire an old conflict only when the file becomes unavailable. On
+  // recovery the new conflict can arrive just before the store catches up.
+  const previouslyUnavailable = useRef<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    const previous = previouslyUnavailable.current;
+    previouslyUnavailable.current = unavailableFiles;
+    const path = workspaceFileStaleNotice?.path;
+    if (path && unavailableFiles.has(path) && !previous.has(path)) handleWorkspaceFileStaleDismiss();
+  }, [handleWorkspaceFileStaleDismiss, unavailableFiles, workspaceFileStaleNotice]);
 
   const handleWorkspaceFileStaleReload = useCallback(async () => {
     const notice = workspaceFileStaleNotice;
@@ -2516,6 +2530,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       return await queuedEditSubmission;
     }
     const restoredStash = override ? null : restoredMessageStash;
+    if (restoredStash && restoredContext.blocked) {
+      showStatus("The draft’s file is unavailable. Retry in the viewer or remove the file reference.", "warning");
+      return false;
+    }
     const restoredEnvelope = restoredStash
       ? normalizeChatMessageStashEnvelope(restoredStash.composerEnvelope)
       : null;
@@ -2609,7 +2627,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       }
     }
     return submitted;
-  }, [ensureProjectWriteAccess, imageAttachments.length, keepComposerTabOpen, removeServerMessageStash, restoredMessageStash, restoredContext]);
+  }, [ensureProjectWriteAccess, imageAttachments.length, keepComposerTabOpen, removeServerMessageStash, restoredMessageStash, restoredContext, showStatus]);
 
   // Conversational undo (#165): the Undo chip on an agent message dispatches a
   // window event; this panel owns the composer, so it turns the request into a
@@ -3404,16 +3422,17 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     fileDetails?.scope === surfaceScope ? fileDetails.details : null,
     mapFeature && selectedPreview ? { previewId: selectedPreview.previewId, details: mapFeature } : undefined,
     modelPart,
-  ), [surfaces, browserSessionOpen, sentPageStaged, browserActivePageTitle, browserComposerShown, fileDetails, surfaceScope, mapFeature, selectedPreview, modelPart]);
+    unavailableFiles,
+  ), [surfaces, unavailableFiles, browserSessionOpen, sentPageStaged, browserActivePageTitle, browserComposerShown, fileDetails, surfaceScope, mapFeature, selectedPreview, modelPart]);
   const canUseChatArtifact = Boolean(surfaceScope && !normalizedJobThread &&
     !skillSetupConversation && !pendingBrowserLaunchMode && !projectWriteDisabled &&
     !editingQueuedItem && !restoredMessageStash && !workerQuestionReply.active && !guardedReview(activeConversation?.reviewDraft) &&
     !inputValue.trimStart().startsWith("/"));
-  const showArtifactPicker = canUseChatArtifact && artifacts.choices.length > 0;
+  const showArtifactPicker = canUseChatArtifact && (artifacts.choices.length > 0 || !!artifacts.selected);
   const restoredArtifact = !editingQueuedItem && restoredContext.metadata?.artifactContext;
   const restoredLabel = isArtifactVersion(restoredArtifact) ? artifactVersionLabel(restoredArtifact)
     : !editingQueuedItem && restoredContext.label;
-  const composerArtifact = showArtifactPicker && surfaces.artifactId !== undefined ? artifacts.target : null;
+  const composerArtifact = canUseChatArtifact && surfaces.artifactId !== undefined ? artifacts.target : null;
   const mapStatus = composerArtifact?.kind === "preview" && "mapSelection" in composerArtifact && composerArtifact.mapSelection
     ? mapChatStatus(composerArtifact.previewId, mapFeature)
     : restoredMessageStash && !editingQueuedItem && selectedPreview && acceptsDraftPick(restoredMetadata, "preview", selectedPreview.previewId)
@@ -7096,7 +7115,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             />
             <ChatPostTranscriptAuxiliaryRows
               jobThreadPresent={Boolean(jobThread)}
-              workspaceFileStaleNotice={workspaceFileStaleNotice}
+              workspaceFileStaleNotice={workspaceFileStaleNotice && unavailableFiles.has(workspaceFileStaleNotice.path)
+                ? null : workspaceFileStaleNotice}
               workspaceFileStaleBusy={workspaceFileStaleBusy}
               workspaceFileStaleError={workspaceFileStaleError}
               onWorkspaceFileStaleMerge={() => void handleWorkspaceFileStaleMerge()}
@@ -7492,7 +7512,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         artifactControl={showArtifactPicker
           ? <ComposerArtifactPicker key={surfaceScope} choices={artifacts.choices} selected={artifacts.selected}
               awareness={composerAwareness} onChoose={chooseArtifact} />
-          : restoredLabel ? (
+          : restoredLabel && restoredContext.blocked ? (
+            <div className="flex items-center gap-2 text-xs" role="status">
+              {restoredLabel}
+              <Button size="xs" variant="outline" onPress={() => setRestoredMessageStash(stash => stash && ({
+                ...stash, composerEnvelope: { ...stash.composerEnvelope, metadata: restoredContext.metadata },
+              }))}>Remove file reference</Button>
+            </div>
+          ) : restoredLabel ? (
             <span role="status" className="min-w-0 truncate rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-medium tabular-nums text-slate-700 dark:bg-[var(--color-studio-dark-active)] dark:text-slate-200">
               {restoredLabel} · Restored draft
             </span>

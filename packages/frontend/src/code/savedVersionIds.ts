@@ -6,7 +6,7 @@ import type { CodeFile, CodeWorkspace } from "../types";
  * which saved version the buffer is based on must not travel back in time:
  * an undo after a save would otherwise make the next save claim the
  * pre-save revision and conflict with its own commit. Only the text the user
- * edits (`modified`) is restored; the base text and read ids stay current.
+ * edits (`modified`) is restored; the read base and file availability stay current.
  * Buffers without an `originId` (legacy reads) are restored as before.
  */
 export function keepSavedVersionIds(restored: CodeWorkspace, current: CodeWorkspace): CodeWorkspace {
@@ -20,6 +20,7 @@ export function keepSavedVersionIds(restored: CodeWorkspace, current: CodeWorksp
     const next: CodeFile = {
       ...file,
       generated: now.generated,
+      refreshIssue: now.refreshIssue,
       baseRev: now.baseRev ?? null,
       blobOid: now.blobOid ?? null,
       originId: now.originId,

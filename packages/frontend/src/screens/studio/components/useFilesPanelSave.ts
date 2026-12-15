@@ -233,7 +233,7 @@ export function useFilesPanelSave(options: UseFilesPanelSaveOptions) {
     const current = optionsRef.current;
     const projectId = current.activeProjectId;
     const storeFile = fileId ? current.getFile(fileId) : current.getActiveFile();
-    if (!current.enabled || !projectId || !storeFile || current.readOnly) {
+    if (!current.enabled || !projectId || !storeFile || storeFile.refreshIssue || current.readOnly) {
       return;
     }
     // A save that just finished may not be in the store yet.
@@ -516,7 +516,7 @@ export function useFilesPanelSave(options: UseFilesPanelSaveOptions) {
       }
       const { file } = request;
       const active = current.getActiveFile();
-      if (!active || !isSameBuffer(active, file) ||
+      if (!active || active.refreshIssue || !isSameBuffer(active, file) ||
           !isSameBuffer(current.ownRevisions.latest(projectId, active), file)) return REOPEN_HISTORY;
       if (isFileBufferDirty(active) || current.getPendingContent(active) !== file.generated) {
         return "Save your edits before restoring an earlier version.";

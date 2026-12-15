@@ -77,6 +77,9 @@ export function useWorkspaceTabMutationController({
           !(nextTab.kind === "panel" && nextTab.panel === "chat")) {
         studioPerformance.cancelConversation();
       }
+      // Toggling Chat and its file reactivates the same conversation tab.
+      // Its editor stays mounted and still owns the open document.
+      const sameConversation = scope && nextTab.kind === "conversation" && nextTab.id === activeTabIdRef.current;
       activeTabIdRef.current = nextTab.id;
       setActiveTabId(nextTab.id);
       if (nextTab.kind === "file") {
@@ -85,9 +88,7 @@ export function useWorkspaceTabMutationController({
         if (nextTab.panel !== "code") {
           setActiveFile(null);
         }
-      } else if (nextTab.kind === "jobThread") {
-        setActiveFile(null);
-      } else {
+      } else if (!sameConversation) {
         setActiveFile(null);
       }
 

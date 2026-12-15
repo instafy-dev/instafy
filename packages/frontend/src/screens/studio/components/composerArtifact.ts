@@ -88,6 +88,7 @@ export function conversationArtifacts(
   details?: FileArtifactDetails | null,
   feature?: { previewId: string; details: MapFeatureDetails },
   part?: { path: string; details: ModelPartDetails },
+  unavailableFiles?: ReadonlySet<string>,
 ) {
   const choices: ArtifactChoice[] = [];
   if (browser) choices.push({ id: "browser", label: browser.label, target: { kind: "browser" } });
@@ -96,14 +97,23 @@ export function conversationArtifacts(
       choices.push({ id: preview.id, label: previewDisplayTitle(preview), target: { kind: "preview", previewId: preview.previewId } });
     }
   }
+  // An unavailable path cannot be a live target or nearby hint. Its
+  // explicitly pinned historical version still identifies immutable bytes.
+  let historicalFile: ArtifactChoice | undefined;
   for (const file of surfaces.files) {
-    if (isArtifactPath(file.path)) choices.push(fileChoice(file.path, conversationFileLabel(file, surfaces.files), details));
+    if (!isArtifactPath(file.path)) continue;
+    const choice = fileChoice(file.path, conversationFileLabel(file, surfaces.files), details);
+    if (unavailableFiles?.has(file.path) || (details?.unavailable && details.path === file.path)) {
+      if (surfaces.artifactPicked && surfaces.artifactVersion?.id === file.id) historicalFile = choice;
+    } else {
+      choices.push(choice);
+    }
   }
   // A page deliberately sent as an attachment goes to the workspace. Its
   // browser can no longer be the target, but open workspace views still apply.
   const id = surfaces.artifactId === undefined && browser?.active ? "browser"
     : surfaces.artifactId === "browser" && !browser ? undefined : surfaces.artifactId;
-  let selected = choices.find(choice => choice.id === id);
+  let selected = choices.find(choice => choice.id === id) ?? (historicalFile?.id === id ? historicalFile : undefined);
   const picked = Boolean(selected && surfaces.artifactPicked && surfaces.artifactId === selected.id);
   const version = surfaces.artifactVersion;
   // Keep the menu choices live. Lines and transforms describe the open editor
@@ -132,7 +142,7 @@ export function conversationArtifacts(
   const target: ComposerArtifact | null = selected?.target ?? (id !== undefined ? { kind: "none" } : null);
   // The browser's own composer has a different tool set. A browser sitting
   // beside Chat contributes only a presence hint on a workspace turn.
-  const awareness: ArtifactAwareness | null = choices.length && target?.kind !== "browser" && target?.kind !== "none"
+  const awareness: ArtifactAwareness | null = (choices.length || selected) && target?.kind !== "browser" && target?.kind !== "none"
     ? { mode: picked ? "picked" : "auto", open: nearbyArtifacts(choices, surfaces.recentViews ?? [], selected) }
     : null;
   return { choices, selected, target, awareness };

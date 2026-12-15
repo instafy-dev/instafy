@@ -203,6 +203,21 @@ describe("conversation preview tabs", () => {
     expect(api.conversationSurfaces.read(api.conversationWorkspaceScope).activeId).toBe("chat");
   });
 
+  it("keeps the active editor when toggling Chat and its file but clears it on a conversation change", async () => {
+    showViewBar = true;
+    await render({ conversationWorkspaceUserId: "user-a" });
+    await act(async () => api.openFileTab({ id: "a.ts", path: "a.ts", label: "a.ts" }));
+    fixture.setActiveFile.mockClear();
+    for (const id of ["chat", "file:a.ts"]) {
+      const tab = container.querySelector<HTMLButtonElement>(`[data-testid="conversation-subtab-${id}"]`)!;
+      await act(async () => tab.click());
+      expect(tab.getAttribute("aria-selected")).toBe("true");
+      expect(fixture.setActiveFile).not.toHaveBeenCalledWith(null);
+    }
+    await act(async () => api.openConversationTab("b"));
+    expect(fixture.setActiveFile).toHaveBeenCalledWith(null);
+  });
+
   it("closes a chat's Browser view from the view bar: the tab goes at once and Chat comes forward", async () => {
     showViewBar = true;
     await render({ conversationWorkspaceUserId: "user-a" });

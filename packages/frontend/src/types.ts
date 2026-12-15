@@ -111,6 +111,8 @@ export interface CodeFile {
    * the folder without publishing it; `blobOid` is then that folder blob.
    */
   isNew?: boolean;
+  /** Local to the open document. Never treat its cached text as a current workspace version. */
+  refreshIssue?: "missing" | "failed";
   /** Epoch ms of the read that produced `generated`. */
   readAt?: number | null;
 }

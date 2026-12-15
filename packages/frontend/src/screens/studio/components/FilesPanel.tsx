@@ -107,6 +107,7 @@ type FilesPanelRenderMode = "workspace" | "portal";
 
 export interface FileArtifactDetails {
   path: string;
+  unavailable?: boolean;
   dirty?: boolean;
   blobOid?: string;
   startLine?: number;
@@ -1153,6 +1154,7 @@ export function FilesPanel({
     setViewerState,
     ensureEntryVisible,
     focusDirectory,
+    markTextRefresh,
     openTextFile,
     openImageFile,
     openUnsupportedFile,
@@ -1515,13 +1517,14 @@ export function FilesPanel({
   // A buffer read from another origin (a Desktop folder that is offline now)
   // is never written through legacy routing, which would send it elsewhere.
   const legacySaveBlockedByOrigin = useCallback(() => {
+    if (activeFile?.refreshIssue) return true;
     const bufferOrigin = activeFile?.originId ?? null;
     if (!bufferOrigin || bufferOrigin === filesVersioning.originId) {
       return false;
     }
     showStatus(SAVE_COPY.desktopUnreachable, "error", 6500);
     return true;
-  }, [activeFile?.originId, filesVersioning.originId, showStatus]);
+  }, [activeFile?.originId, activeFile?.refreshIssue, filesVersioning.originId, showStatus]);
 
   // Every legacy save asks the probe to look again: the gateway may have
   // switched to saving every edit as a version.
@@ -1693,7 +1696,7 @@ export function FilesPanel({
       if (!button) continue;
       if (pending) button.setAttribute("aria-busy", "true");
       else button.removeAttribute("aria-busy");
-      if (clean || pending && !versioned) button.setAttribute("aria-disabled", "true");
+      if (clean || pending && !versioned || activeFile?.refreshIssue) button.setAttribute("aria-disabled", "true");
       else button.removeAttribute("aria-disabled");
     }
   });
@@ -1805,6 +1808,10 @@ export function FilesPanel({
   useLayoutEffect(() => () => onArtifactDetails?.(null), [onArtifactDetails]);
   useLayoutEffect(() => {
     if (!onArtifactDetails || modelPath) return;
+    if (activeFile?.refreshIssue) {
+      onArtifactDetails(textPath ? { path: textPath, dirty, unavailable: true } : null);
+      return;
+    }
     if (!textPath || dirty || !chatEditor) {
       onArtifactDetails(textPath ? { path: textPath, blobOid, dirty } : null);
       return;
@@ -1824,7 +1831,7 @@ export function FilesPanel({
     publish(chatEditor.getSelection());
     const subscription = chatEditor.onDidChangeCursorSelection(event => publish(event.selection));
     return () => subscription.dispose();
-  }, [blobOid, chatEditor, dirty, modelPath, onArtifactDetails, textPath]);
+  }, [activeFile?.refreshIssue, blobOid, chatEditor, dirty, modelPath, onArtifactDetails, textPath]);
 
   const reportTransform = useCallback((transform: { scalePercent: number; yaw: number; blobOid?: string } | null) => {
     if (!modelPath) return;
@@ -1906,6 +1913,7 @@ export function FilesPanel({
     // The explorer portal refreshes its tree. Only the mounted viewer
     // should read the document and report a conflict for the same commit.
     viewerActionsRef.current = renderMode === "portal" ? null : {
+      markTextRefresh,
       openImageFile,
       openTextFile,
       openUnsupportedFile: async (entry, signal, rev) => {
@@ -1920,7 +1928,7 @@ export function FilesPanel({
         await openUnsupportedFile(entry);
       },
     };
-  }, [historyModelPath, modelEditor, openImageFile, openTextFile, openUnsupportedFile, ownRevisions, queueModelRefresh, renderMode]);
+  }, [historyModelPath, markTextRefresh, modelEditor, openImageFile, openTextFile, openUnsupportedFile, ownRevisions, queueModelRefresh, renderMode]);
   const [arDialog, setArDialog] = useState<{ scope: string; directory: string } | null>(null);
   const arSave = useCallback((directory: string) => {
     if (!activeProjectId || !writeReady || projectWriteDisabled) return undefined;
@@ -2325,7 +2333,7 @@ export function FilesPanel({
       const modeLabel = previewingMarkdown ? (projectWriteDisabled ? "View source" : "Edit") : "Preview markdown";
       const ModeIcon = previewingMarkdown ? (projectWriteDisabled ? Code : EditPencil) : Eye;
       const ToolbarAction = isLargeScreen ? Button : IconButton;
-      const draftDisabled = projectWriteDisabled || workspaceWritesBlocked || !activeFile || activeFile.modified === activeFile.generated;
+      const draftDisabled = projectWriteDisabled || workspaceWritesBlocked || !activeFile || !!activeFile.refreshIssue || activeFile.modified === activeFile.generated;
       // Unknown version status still permits saving, but only known changes
       // earn primary emphasis. Keep that emphasis stable through the save.
       const hasSaveChanges = Boolean(activeFile && (
@@ -2419,14 +2427,14 @@ export function FilesPanel({
                 <>
                   {isMapConfigPath(activeFile.path) && (
                     <MapHistory projectId={activeProjectId} originId={filesVersioning.originId} path={activeFile.path}
-                      compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady} saving={versionedSaving}
+                      compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady || !!activeFile.refreshIssue} saving={versionedSaving}
                       onUseVersion={onUseVersion} />
                   )}
                   <FileHistory
                     kind="document"
                     key={JSON.stringify([activeProjectId, filesVersioning.originId, activeFile.id, rawPath])}
                     projectId={activeProjectId} originId={filesVersioning.originId} file={activeFile}
-                    compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady}
+                    compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady || !!activeFile.refreshIssue}
                     saving={versionedSaving} restore={restoreVersion} onUseVersion={onUseVersion}
                   />
                 </>
@@ -2448,7 +2456,7 @@ export function FilesPanel({
                 <Button
                   ref={saveDraftButtonRef}
                   onPress={handleSaveDraft}
-                  isDisabled={workspaceWritesBlocked || saveMode === "version"}
+                  isDisabled={workspaceWritesBlocked || !!activeFile.refreshIssue || saveMode === "version"}
                   className="aria-disabled:pointer-events-none aria-disabled:opacity-60"
                   isPending={saveMode === "draft"}
                   icon={<FloppyDisk className="h-4 w-4" aria-hidden="true" />}
@@ -2466,7 +2474,7 @@ export function FilesPanel({
                 <ToolbarAction
                   ref={saveButtonRef}
                   onPress={() => { if (isFileBufferDirty(activeFile)) void handleSave(); }}
-                  isDisabled={workspaceWritesBlocked || !originAvailable}
+                  isDisabled={workspaceWritesBlocked || !originAvailable || !!activeFile.refreshIssue}
                   variant={saveVariant}
                   elevation="none"
                   size="sm"
@@ -2482,7 +2490,7 @@ export function FilesPanel({
                 <ToolbarAction
                   ref={saveButtonRef}
                   onPress={handleSaveVersion}
-                  isDisabled={workspaceWritesBlocked || saveMode === "draft"}
+                  isDisabled={workspaceWritesBlocked || !!activeFile.refreshIssue || saveMode === "draft"}
                   className="aria-disabled:pointer-events-none aria-disabled:opacity-60"
                   isPending={saveMode === "version"}
                   variant={saveVariant}
@@ -2759,19 +2767,40 @@ export function FilesPanel({
   const viewerModifiedAt = viewedModel && viewedModel.blobOid !== viewerState.entry?.blobOid
     ? null : viewerState.entry?.modified ?? activeFile?.modifiedAt ?? null;
   const modelStatus = viewedModel?.busy ? "Working…" : viewedModel?.dirty ? "Unsaved adjustments" : null;
+  const refreshIssue = viewerState.mode === "text" && activeFile?.path === viewerState.entry?.path
+    ? activeFile?.refreshIssue : undefined;
   const viewerPanel = useMemo(
     () => (
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
         <FileHistoryOpenContext.Provider value={reportHistory}>{viewerHeader}</FileHistoryOpenContext.Provider>
+        {refreshIssue && activeFile && (
+          <InlineNotice role="status" appearance="bar" tone="warning" data-testid="document-refresh-issue"
+            actions={<>
+              <Button size="xs" variant="outline" onPress={() => {
+                const url = URL.createObjectURL(new Blob([getPendingActiveFileContent() ?? activeFile.modified], { type: "text/plain" }));
+                const link = document.createElement("a");
+                link.href = url;
+                link.download = activeFile.path.split("/").pop() || "document.txt";
+                link.click();
+                window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }}>Download copy</Button>
+              <Button size="xs" variant="outline" data-testid="document-refresh-retry"
+                onPress={() => void refreshFromWorkspaceCommit(activeProjectId)}>Retry</Button>
+            </>}>
+            {refreshIssue === "missing" ? "This file is no longer available at this path." : "Couldn't check the latest version."}
+            {" "}Your copy stays open here.
+          </InlineNotice>
+        )}
         <div className={`flex-1 min-h-0 overflow-hidden bg-white ${DARK_PANEL_BG_CLASS}`}>{viewerBody}</div>
         {viewerState.entry && viewerState.entry.kind === "file" ? (
           <FileDetailsFooter
             key={viewerState.entry.path}
             status={viewerState.mode === "text" && activeFile && !projectWriteDisabled
               ? versionedSaving || saveMode ? "Saving…" : isFileBufferDirty(activeFile) ? "Unsaved changes" :
-                !versioned && activeFileHasVersionChanges ? "Draft saved · version pending" : "Saved"
+                refreshIssue ? "Local copy" : !versioned && activeFileHasVersionChanges ? "Draft saved · version pending" : "Saved"
               : modelStatus}
-            facts={describeFileViewerFacts({
+            // The listing can describe a replacement we could not read.
+            facts={refreshIssue ? [] : describeFileViewerFacts({
               size: viewerSize,
               modified: viewerModifiedAt,
               mimeType: viewerState.entry.mimeType,
@@ -2780,7 +2809,8 @@ export function FilesPanel({
         ) : null}
       </div>
     ),
-    [activeFile, viewerBody, viewerHeader, modelStatus, viewerSize, viewerModifiedAt, viewerState.entry, viewerState.mode, projectWriteDisabled, reportHistory, versionedSaving, saveMode, versioned, activeFileHasVersionChanges]
+    [activeFile, activeProjectId, getPendingActiveFileContent, refreshFromWorkspaceCommit, refreshIssue,
+      viewerBody, viewerHeader, modelStatus, viewerSize, viewerModifiedAt, viewerState.entry, viewerState.mode, projectWriteDisabled, reportHistory, versionedSaving, saveMode, versioned, activeFileHasVersionChanges]
   );
 
   useEffect(() => {
@@ -2798,7 +2828,7 @@ export function FilesPanel({
       const entryFromDirectory =
         findEntryByPath(directoryEntriesRef.current, activeFile.path) ??
         (current.entry?.path === activeFile.path ? current.entry : null);
-      const nextEntry = entryFromDirectory ?? createEntryFromCodeFile(activeFile);
+      const nextEntry = entryFromDirectory?.kind === "file" ? entryFromDirectory : createEntryFromCodeFile(activeFile);
       const shouldUpdate =
         current.mode !== "text" ||
         !current.entry ||

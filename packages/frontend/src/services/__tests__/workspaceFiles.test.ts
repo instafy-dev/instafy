@@ -288,6 +288,15 @@ describe("listWorkspaceEntriesAt", () => {
     expect(fetchMock.mock.calls[0][0]).toBe("http://runtime-origin.test/entries?path=docs&rev=rev-2");
   });
 
+  it("distinguishes an unavailable default route from a missing versioned folder", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response("", { status: 404 }))
+      .mockResolvedValueOnce(json(404, { code: "not_found", error: "not found" })));
+    const params = { projectId: "p", path: "plans", routing: "default" as const };
+    expect(await listWorkspaceEntriesAt(params)).toMatchObject({ ok: false, error: { routeUnavailable: true } });
+    expect(await listWorkspaceEntriesAt(params)).toMatchObject({ ok: true, entries: [] });
+  });
+
   it("reports rev_not_found as an error so the caller can retry unpinned", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(404, { error: "unknown rev", code: "rev_not_found" })));
