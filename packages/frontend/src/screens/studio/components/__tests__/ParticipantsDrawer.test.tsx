@@ -516,6 +516,26 @@ describe("ParticipantsDrawer", () => {
     expect(reasoning?.textContent).toContain("High");
   });
 
+  it("shows a login's default Astra in chat without offering Persistent until Astra is pinned", async () => {
+    vi.stubGlobal("CSS", { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, "\\$&") });
+    const saveAgent = vi.fn().mockResolvedValue(true);
+    await act(async () => publishChatParticipants(snapshot({
+      editing: { credentials: [], saveAgent },
+      agents: [{
+        ...snapshot().agents[0], agentId: "agent-1", canEditProfile: true, providerId: "openai",
+        model: null, modelLabel: "gpt-6.3-astra", personalOpenAi: true, credentialState: "pinned",
+      }],
+    })));
+    await render();
+    expect(container.querySelector('[data-testid="drawer-agent-model-select-octo"]')?.textContent).toContain("gpt-6.3-astra");
+    const reasoning = "drawer-agent-reasoning-select-octo";
+    await act(async () => container.querySelector<HTMLButtonElement>(`[data-testid="${reasoning}"]`)!.click());
+    const menu = document.querySelector(`[data-testid="${reasoning}-menu"]`)!;
+    expect(menu.textContent).toContain("High");
+    expect(menu.textContent).not.toContain("Persistent");
+    expect(saveAgent).not.toHaveBeenCalled();
+  });
+
   it("explains Persistent before selecting it and clears it in the same patch as a model change", async () => {
     vi.stubGlobal("CSS", { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, "\\$&") });
     const saveAgent = vi.fn().mockResolvedValue(true);

@@ -22,6 +22,7 @@ vi.mock("../core", () => ({
 
 import {
   getDeviceAuthStatus,
+  listMyCredentials,
   parseManagedAiAccess,
   parseSubscriptionUsage,
   renameMyCredential,
@@ -119,7 +120,7 @@ describe("parseManagedAiAccess (controller contract boundary)", () => {
   });
 });
 
-describe("renameMyCredential", () => {
+describe("listed and renamed credentials", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -129,14 +130,20 @@ describe("renameMyCredential", () => {
     kind: "codex_auth_json",
     label: "Work plan",
     isDefault: false,
-    metadata: { account_id: "acct_123456" },
-    defaultModel: "gpt-5.5",
+    metadata: { account_id: "acct_123456", default_model: "gpt-6.1-sol" },
+    defaultModel: "gpt-6.3-astra",
     subscriptionUsage: null,
     lastUsedAt: null,
     revokedAt: null,
     createdAt: "2026-11-01T00:00:00Z",
     updatedAt: "2026-11-22T00:00:00Z",
   };
+
+  it("uses the effective default from the controller, ignoring an older model in metadata", async () => {
+    vi.stubGlobal("fetch", vi.fn(answer(200, [listed, { ...listed, id: "legacy", defaultModel: undefined }])));
+    const result = await listMyCredentials();
+    expect(result.credentials.map(credential => credential.defaultModel)).toEqual(["gpt-6.3-astra", null]);
+  });
 
   it("sends the new name and reads the renamed connection as the list does", async () => {
     const fetchMock = vi.fn(answer(200, listed));
@@ -147,21 +154,7 @@ describe("renameMyCredential", () => {
       method: "PATCH",
       body: { label: "Work plan" },
     });
-    expect(result).toEqual({
-      success: true,
-      credential: {
-        id: "cred-1",
-        kind: "codex_auth_json",
-        label: "Work plan",
-        isDefault: false,
-        metadata: { account_id: "acct_123456" },
-        subscriptionUsage: null,
-        lastUsedAt: null,
-        revokedAt: null,
-        createdAt: "2026-11-01T00:00:00Z",
-        updatedAt: "2026-11-22T00:00:00Z",
-      },
-    });
+    expect(result).toEqual({ success: true, credential: listed });
   });
 
   it("keeps a refusal's code and plain sentence", async () => {

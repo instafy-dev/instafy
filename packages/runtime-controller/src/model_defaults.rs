@@ -2,17 +2,13 @@ use runtime_contracts::own_ai_model::own_ai_model_floor;
 
 pub const DEFAULT_MANAGED_AI_PROVIDER_ID: &str = "openai";
 
-/// Default model for bring-your-own OpenAI credentials: API keys without a
-/// provider hint and ChatGPT logins (`codex_auth_json`). Those users pay by
-/// subscription or their own key, so the stronger Sol tier is the right default.
-/// It is also the least their OpenAI picks run (`own_ai_model_floor`). The id
-/// and the floor live in `runtime_contracts::own_ai_model`, shared with the
-/// runtime.
+/// OpenAI API keys and the compatibility floor for explicit personal choices
+/// share this model with the runtime. A ChatGPT subscription has its own default.
 pub use runtime_contracts::own_ai_model::OWN_AI_DEFAULT_MODEL_ID as DEFAULT_OPENAI_MODEL_ID;
 
 /// Default model for the operator-paid managed "Instafy AI" tier (credits).
 /// GPT-6 Luna is priced at $0.10 / $0.01 cached / $0.50 per 1M tokens (public
-/// price pages, 2026-09-22), a fraction of the own-AI default's price
+/// price pages, 2026-09-22), a fraction of the API key default's price
 /// (docs/Credits-Billing.md). Managed turns are charged to the shared team
 /// balance, so the cheaper model is the default; operators override it with
 /// `MANAGED_AI_MODEL_ID`.
@@ -51,11 +47,10 @@ pub fn default_managed_ai_model_label() -> &'static str {
     DEFAULT_MANAGED_AI_MODEL_LABEL
 }
 
-/// Default for a bring-your-own ChatGPT login (`codex_auth_json`). The user pays
-/// by subscription, so this deliberately stays on Sol rather than tracking the
-/// managed tier.
+/// Personal ChatGPT sign-ins, including a login imported from Codex.
+/// This does not opt an agent into Persistent reasoning.
 pub fn default_chatgpt_model_id() -> &'static str {
-    DEFAULT_OPENAI_MODEL_ID
+    "gpt-6.3-astra"
 }
 
 pub fn default_model_for_provider(provider: &str) -> &'static str {
@@ -106,14 +101,9 @@ pub fn agent_model_is_compatible_with_provider(provider: &str, model: &str) -> b
 /// providers (those without an agent default), unchanged on DeepSeek, z.ai and
 /// Gemini.
 ///
-/// Owner decisions 2026-10-26 and 2026-10-27: own AI runs at least the own-AI
-/// default (`DEFAULT_OPENAI_MODEL_ID`), except GPT-6 Luna when a person picks it
-/// on purpose as the cheaper model (`OWN_AI_SMALL_MODEL_ID`) and an older pick
-/// of a higher tier (GPT-6 Astra), while Instafy AI stays on GPT-6 Luna. Saved
-/// agents and credentials
-/// keep the id they were created with, so this is applied when a job or lease
-/// is built, not by rewriting rows. The managed lane never passes through
-/// here: its model is the operator's `MANAGED_AI_MODEL_ID`.
+/// Keep an explicit Luna pick and older higher-tier models. Apply the floor
+/// when building a job or lease so saved choices stay intact. The managed
+/// lane uses the operator's `MANAGED_AI_MODEL_ID` independently.
 pub fn floor_own_ai_model_for_provider(provider: &str, model: &str) -> String {
     let model = model.trim();
     if default_agent_model_for_provider(provider).is_none() {
@@ -151,21 +141,23 @@ mod tests {
     use runtime_contracts::own_ai_model::{own_ai_model_floor, OWN_AI_SMALL_MODEL_ID};
 
     #[test]
-    fn managed_tier_defaults_to_luna_while_byo_credentials_run_sol() {
-        // Owner decision 2026-09-17: only the operator-paid managed tier moves
-        // to Luna. ChatGPT logins, API keys, and the stale-model floor stay on Sol.
-        // 2026-09-22: the managed tier follows Luna to GPT-6 Luna on its release.
-        // 2026-10-26: own AI moves to GPT-6 Sol; Instafy AI stays on GPT-6 Luna.
-        // 2026-10-27: own AI moves to GPT-6.1 Sol, the catalog's current Sol.
+    fn defaults_distinguish_instafy_ai_chatgpt_and_openai_keys() {
         assert_eq!(default_managed_ai_model_id(), "gpt-6-luna");
         assert_eq!(default_managed_ai_model_label(), "GPT-6 Luna");
-        assert_eq!(default_chatgpt_model_id(), DEFAULT_OPENAI_MODEL_ID);
-        assert_eq!(
-            default_model_for_provider("openai"),
-            DEFAULT_OPENAI_MODEL_ID
-        );
+        assert_eq!(default_chatgpt_model_id(), "gpt-6.3-astra");
+        assert_eq!(default_model_for_provider("openai"), "gpt-6.1-sol");
         assert_eq!(default_model_for_provider(""), DEFAULT_OPENAI_MODEL_ID);
-        assert_ne!(default_managed_ai_model_id(), default_chatgpt_model_id());
+        // An explicitly configured model wins over a personal login's default.
+        for id in [
+            DEFAULT_OPENAI_MODEL_ID,
+            OWN_AI_SMALL_MODEL_ID,
+            default_chatgpt_model_id(),
+        ] {
+            assert_eq!(
+                resolve_agent_model_for_provider("openai", Some(id.into())).as_deref(),
+                Some(id)
+            );
+        }
     }
 
     #[test]

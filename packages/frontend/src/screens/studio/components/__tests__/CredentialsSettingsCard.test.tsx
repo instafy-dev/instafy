@@ -715,7 +715,8 @@ describe("CredentialsSettingsCard", () => {
     await renderAgent({ ...inheritedAgent, handle: handle!, model });
     await openAgent(handle!);
     expect(mocks.agentProfileProps?.credentialId).toBe(oldCredential.id);
-    expect(mocks.agentProfileProps?.modelId).not.toBeNull();
+    expect(mocks.agentProfileProps?.modelId).toBe(model);
+    expect(mocks.agentProfileProps?.defaultModel).toBe("gpt-6.1-sol"); // Legacy controller without defaultModel.
     await act(async () => mocks.agentProfileProps!.onBioChange!("A new public introduction."));
     await saveProfile();
 
@@ -746,6 +747,19 @@ describe("CredentialsSettingsCard", () => {
     expect(mocks.updateAgent.mock.lastCall?.[1]).not.toHaveProperty("model");
   });
 
+  it.each(["gpt-6.1-sol", "gpt-6-luna"])("keeps a deliberate %s choice when switching to a ChatGPT login", async model => {
+    const login = { ...oldCredential, defaultModel: "gpt-6.3-astra" };
+    const key = { ...oldCredential, id: "key", isDefault: false, kind: "openai_api_key", defaultModel: "gpt-6.1-sol" };
+    mocks.listCredentials.mockResolvedValue({ success: true, credentials: [login, key] });
+    await renderAgent({ ...inheritedAgent, credentialId: key.id });
+    await openAgent();
+    await act(async () => mocks.agentProfileProps!.onModelChange!(model));
+    await act(async () => mocks.agentProfileProps!.onCredentialChange!(login.id));
+    expect(mocks.agentProfileProps).toMatchObject({ modelId: model, defaultModel: login.defaultModel });
+    await saveProfile();
+    expect(mocks.updateAgent.mock.lastCall?.[1]).toMatchObject({ credentialId: login.id, model });
+  });
+
   it.each(["provider", "credential"])("updates both settings when an explicit %s change switches AI provider", async (control) => {
     mocks.listCredentials.mockResolvedValue({ success: true, credentials: [oldCredential, {
       ...oldCredential, id: "cred-deepseek", isDefault: false, kind: "openai_api_key", metadata: { provider: "deepseek" },
@@ -755,22 +769,25 @@ describe("CredentialsSettingsCard", () => {
       if (control === "provider") mocks.agentProfileProps!.onProviderChange!("deepseek");
       else mocks.agentProfileProps!.onCredentialChange!("cred-deepseek");
     });
-    const model = mocks.agentProfileProps!.modelId;
+    expect(mocks.agentProfileProps).toMatchObject({ modelId: null, defaultModel: "deepseek-chat" });
     await saveProfile();
-    expect(mocks.updateAgent.mock.lastCall?.[1]).toMatchObject({ credentialId: "cred-deepseek", model });
+    expect(mocks.updateAgent.mock.lastCall?.[1]).toMatchObject({ credentialId: "cred-deepseek", model: null });
   });
 
   it.each(["helper", "octo"])("opts @%s into Persistent only after explicitly choosing both connection and model", async handle => {
+    mocks.listCredentials.mockResolvedValue({ success: true, credentials: [{ ...oldCredential, defaultModel: "gpt-6.3-astra" }] });
     await renderAgent({ ...inheritedAgent, handle });
     await openAgent(handle);
     const models = () => mocks.agentProfileProps!.modelOptions?.map(option => option.id);
     const reasoning = () => mocks.agentProfileProps!.reasoningOptions?.map(option => option.id);
     expect(mocks.agentProfileProps!.credentialId).toBe(oldCredential.id);
     expect(mocks.agentProfileProps!.credentialHint).toContain("default connection");
+    expect(mocks.agentProfileProps).toMatchObject({ modelId: null, defaultModel: "gpt-6.3-astra" });
     expect(models()).not.toContain("gpt-6.3-astra");
     expect(reasoning()).not.toContain("persistent");
     await act(async () => mocks.agentProfileProps!.onCredentialChange!(oldCredential.id));
     expect(mocks.agentProfileProps!.credentialHint).toBeUndefined();
+    expect(mocks.agentProfileProps).toMatchObject({ modelId: null, defaultModel: "gpt-6.3-astra" });
     expect(models()).toContain("gpt-6.3-astra");
     expect(reasoning()).not.toContain("persistent");
     await act(async () => mocks.agentProfileProps!.onModelChange!("gpt-6.3-astra"));
@@ -935,14 +952,23 @@ describe("CredentialsSettingsCard", () => {
     expect(mocks.updateAgent.mock.lastCall?.[1]).not.toHaveProperty("credentialId");
   });
 
-  it("still sends the initial credential and model defaults when creating a bot", async () => {
+  it.each(["ChatGPT", "Codex on this computer"])("creates a bot on %s without pinning the login's Astra default", async label => {
+    const login = { ...oldCredential, label, defaultModel: "gpt-6.3-astra" };
+    const key = { ...oldCredential, id: "key", isDefault: false, kind: "openai_api_key", defaultModel: "gpt-6.1-sol" };
+    mocks.listCredentials.mockResolvedValue({ success: true, credentials: [login, key] });
     mocks.createAgent.mockResolvedValue({ success: true, agent: inheritedAgent });
     await renderAgent();
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="bots-create"]')!.click());
     expect(mocks.agentProfileProps!.mode).toBe("create");
-    const model = mocks.agentProfileProps!.modelId;
+    expect(mocks.agentProfileProps).toMatchObject({ modelId: null, defaultModel: "gpt-6.3-astra" });
+    await act(async () => mocks.agentProfileProps!.onCredentialChange!(key.id));
+    expect(mocks.agentProfileProps).toMatchObject({ modelId: null, defaultModel: "gpt-6.1-sol" });
+    await act(async () => mocks.agentProfileProps!.onCredentialChange!(login.id));
+    expect(mocks.agentProfileProps).toMatchObject({ modelId: null, defaultModel: "gpt-6.3-astra" });
+    expect(mocks.agentProfileProps!.reasoningOptions?.map(option => option.id)).not.toContain("persistent");
     await saveProfile();
-    expect(mocks.createAgent.mock.lastCall?.[0]).toMatchObject({ credentialId: oldCredential.id, model, avatarSeed: "hatchling:8" });
+    expect(mocks.createAgent.mock.lastCall?.[0]).toMatchObject({ credentialId: login.id, model: null, avatarSeed: "hatchling:8" });
+    expect(mocks.createAgent.mock.lastCall?.[0]).not.toHaveProperty("reasoningEffort");
     // Without a handle the controller names the bot after its connection and
     // seeds it with its own id, so the face the editor showed follows in a
     // save of its own, which pins no credential or model.

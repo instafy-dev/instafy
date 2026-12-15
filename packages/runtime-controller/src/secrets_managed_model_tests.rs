@@ -17,7 +17,7 @@ use crate::tests::{build_test_state, ensure_test_user, require_origin_test_pool}
 const AGENT_MODEL: &str = "glm-4.5";
 
 struct LaneJob {
-    has_credential: bool,
+    credential_kind: Option<&'static str>,
     intent: &'static str,
     names_agent: bool,
 }
@@ -27,6 +27,15 @@ struct LaneJob {
 /// `AGENT_MODEL`, and the payload says `managedAiUsed: false`, as it does for
 /// a service-role job or an ambient evaluation that has not answered yet.
 async fn agent_secrets_env(label: &str, job: LaneJob) -> anyhow::Result<Value> {
+    agent_secrets_with_model(label, job, "zai", Some(AGENT_MODEL)).await
+}
+
+async fn agent_secrets_with_model(
+    label: &str,
+    job: LaneJob,
+    provider: &str,
+    model: Option<&str>,
+) -> anyhow::Result<Value> {
     let pool = require_origin_test_pool(label).await?;
     let user_id = Uuid::new_v4();
     let project_id = Uuid::new_v4();
@@ -55,18 +64,18 @@ async fn agent_secrets_env(label: &str, job: LaneJob) -> anyhow::Result<Value> {
         connection
             .execute(
                 "insert into user_agents (id, user_id, provider, handle, avatar_seed, model)
-                 values ($1, $2, 'zai', 'lane-agent', 'lane-agent', $3)",
-                &[&agent_id, &user_id, &AGENT_MODEL],
+                 values ($1, $2, $3, 'lane-agent', 'lane-agent', $4)",
+                &[&agent_id, &user_id, &provider, &model],
             )
             .await?;
-        if job.has_credential {
+        if let Some(kind) = job.credential_kind {
             connection
                 .execute(
                     "insert into user_credentials (
                          id, user_id, kind, label, nonce_b64, ciphertext_b64, metadata
-                     ) values ($1, $2, 'openai_api_key', 'Lane test', 'test-nonce',
+                     ) values ($1, $2, $3, 'Lane test', 'test-nonce',
                          'test-ciphertext', '{}'::jsonb)",
-                    &[&credential_id, &user_id],
+                    &[&credential_id, &user_id, &kind],
                 )
                 .await?;
         }
@@ -84,7 +93,7 @@ async fn agent_secrets_env(label: &str, job: LaneJob) -> anyhow::Result<Value> {
                     &job_id,
                     &project_id,
                     &job.intent,
-                    &job.has_credential.then_some(credential_id),
+                    &job.credential_kind.map(|_| credential_id),
                     &runtime_id,
                     &(Utc::now() + Duration::minutes(10)),
                     &json!({ "metadata": metadata }),
@@ -141,7 +150,7 @@ async fn credentialless_job_gets_managed_model_without_managed_ai_used() -> anyh
     let env = agent_secrets_env(
         "credentialless job managed model",
         LaneJob {
-            has_credential: false,
+            credential_kind: None,
             intent: "feature",
             names_agent: true,
         },
@@ -157,7 +166,7 @@ async fn credentialless_job_without_agent_identity_still_gets_managed_model() ->
     let env = agent_secrets_env(
         "credentialless job without agent identity",
         LaneJob {
-            has_credential: false,
+            credential_kind: None,
             intent: "feature",
             names_agent: false,
         },
@@ -173,7 +182,7 @@ async fn credentialless_team_worker_gets_managed_model_without_chat_effort() -> 
     let env = agent_secrets_env(
         "credentialless team worker",
         LaneJob {
-            has_credential: false,
+            credential_kind: None,
             intent: "multi_agent_plan",
             names_agent: true,
         },
@@ -188,7 +197,7 @@ async fn byo_job_keeps_agent_model() -> anyhow::Result<()> {
     let env = agent_secrets_env(
         "BYO job keeps agent model",
         LaneJob {
-            has_credential: true,
+            credential_kind: Some("openai_api_key"),
             intent: "feature",
             names_agent: true,
         },
@@ -199,7 +208,7 @@ async fn byo_job_keeps_agent_model() -> anyhow::Result<()> {
     let env = agent_secrets_env(
         "BYO job without agent identity",
         LaneJob {
-            has_credential: true,
+            credential_kind: Some("openai_api_key"),
             intent: "feature",
             names_agent: false,
         },
@@ -215,11 +224,33 @@ async fn byo_job_keeps_agent_model() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn chatgpt_job_inherits_astra_unless_the_agent_has_a_model() -> anyhow::Result<()> {
+    for model in [None, Some("gpt-6.1-sol"), Some("gpt-6-luna")] {
+        let env = agent_secrets_with_model(
+            "ChatGPT job model",
+            LaneJob {
+                credential_kind: Some("codex_auth_json"),
+                intent: "feature",
+                names_agent: true,
+            },
+            "openai",
+            model,
+        )
+        .await?;
+        assert_eq!(
+            env,
+            json!({ "CODEX_MODEL": model.unwrap_or("gpt-6.3-astra") })
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn terminal_command_job_gets_no_model_override() -> anyhow::Result<()> {
     let env = agent_secrets_env(
         "terminal command keeps agent model",
         LaneJob {
-            has_credential: false,
+            credential_kind: None,
             intent: "terminal_command",
             names_agent: true,
         },
@@ -230,7 +261,7 @@ async fn terminal_command_job_gets_no_model_override() -> anyhow::Result<()> {
     let env = agent_secrets_env(
         "terminal command without agent identity",
         LaneJob {
-            has_credential: false,
+            credential_kind: None,
             intent: "terminal_command",
             names_agent: false,
         },

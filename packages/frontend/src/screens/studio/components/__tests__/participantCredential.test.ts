@@ -10,6 +10,28 @@ const managedAi = {
 };
 
 describe("resolveRosterCredential", () => {
+  it("shows each login's effective default without turning it into an agent model pin", () => {
+    const login = { id: "login", defaultModel: "gpt-6.3-astra" };
+    const key = { id: "key", defaultModel: "gpt-6.1-sol" };
+    const input = {
+      pinnedModel: null,
+      providerDefaultModel: "gpt-6.1-sol",
+      credentialsById: new Map([[login.id, login], [key.id, key]]),
+      defaultCredential: login,
+      managedAi,
+    };
+    for (const pinnedCredentialId of [null, login.id, key.id]) {
+      expect(resolveRosterCredential({ ...input, pinnedCredentialId })).toMatchObject({
+        model: null,
+        modelLabel: pinnedCredentialId === key.id ? key.defaultModel : login.defaultModel,
+      });
+    }
+    for (const pinnedModel of ["gpt-6.1-sol", "gpt-6-luna"]) {
+      expect(resolveRosterCredential({ ...input, pinnedCredentialId: login.id, pinnedModel }))
+        .toMatchObject({ model: pinnedModel, modelLabel: pinnedModel });
+    }
+  });
+
   it("shows the managed lane and its model when the space has no credential of its own", () => {
     // Oct 16: the roster said "gpt-5.6-sol · No AI credential" in a managed-AI space whose turns all ran on
     // GPT-6 Luna.

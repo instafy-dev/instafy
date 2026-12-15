@@ -92,6 +92,22 @@ describe("agent model editing on phones", () => {
     expect(onSave).toHaveBeenCalledExactlyOnceWith("team/custom-model");
   });
 
+  it("distinguishes the default login model from selecting Astra explicitly", async () => {
+    const astra = "gpt-6.3-astra";
+    await act(async () => root.render(
+      <AgentProfileModal isOpen mode="octo" title="Edit @octo"
+        handle="octo" displayName="Octo" avatarImageUrl="" description=""
+        onHandleChange={vi.fn()} onDisplayNameChange={vi.fn()} onAvatarImageUrlChange={vi.fn()}
+        onDescriptionChange={vi.fn()} onClose={onClose} onSave={onSave}
+        modelId={null} defaultModel={astra} modelOptions={[{ id: astra, label: astra }]} onModelChange={onModelChange}
+      />,
+    ));
+    expect(document.querySelector('[role="option"][aria-selected="true"]')?.textContent).toBe(`Default (${astra})`);
+    expect(onModelChange).not.toHaveBeenCalled();
+    await choose(astra);
+    expect(onModelChange).toHaveBeenCalledExactlyOnceWith(astra);
+  });
+
   it("pins Octo's displayed default with one explicit action, without saving yet", async () => {
     const onCredentialChange = vi.fn();
     const credential = {
