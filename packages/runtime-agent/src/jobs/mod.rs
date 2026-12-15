@@ -1899,6 +1899,7 @@ struct ExactRoutingCues {
 struct ProjectMemorySnapshot {
     text: String,
     loaded_learned_blocks: Vec<LoadedLearnedBlock>,
+    loaded_delegation_choice: Option<String>,
 }
 
 fn normalize_exact_cue_value(value: &str) -> Option<String> {
@@ -3105,11 +3106,12 @@ fn format_project_memory_snapshot_with_preferences(
         }
         text
     };
-    let append_file = |label: &str,
-                       path: &Path,
-                       omitted_sections: &[String],
-                       remaining: &mut usize,
-                       out: &mut String| {
+    let mut loaded_delegation_choice = None;
+    let mut append_file = |label: &str,
+                           path: &Path,
+                           omitted_sections: &[String],
+                           remaining: &mut usize,
+                           out: &mut String| {
         if *remaining == 0 || !path.exists() {
             return;
         }
@@ -3118,6 +3120,11 @@ fn format_project_memory_snapshot_with_preferences(
         {
             let text = without_omitted_sections(&text, omitted_sections);
             let rel = path.strip_prefix(workspace_dir).unwrap_or(path);
+            // Only the skill's rendered bytes count. A selected skill can be cut
+            // short, and another file or the request can quote the same heading.
+            if rel == Path::new(COLLABORATION_SKILL_PATH) {
+                loaded_delegation_choice = markdown_section(&text, "## Delegation choice");
+            }
             let _ = writeln!(out, "\n## {} ({})", label, rel.display());
             out.push_str("```markdown\n");
             out.push_str(text.trim_end());
@@ -3564,6 +3571,7 @@ fn format_project_memory_snapshot_with_preferences(
     Some(ProjectMemorySnapshot {
         text: out,
         loaded_learned_blocks,
+        loaded_delegation_choice,
     })
 }
 
@@ -12719,6 +12727,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
             policy.append_to(&mut prompt, &mut prompt_section_metrics);
         }
         let mut loaded_learned_blocks: Vec<LoadedLearnedBlock> = Vec::new();
+        let mut loaded_delegation_choice = None;
         // The skills named to a turn that loads no workspace memory snapshot, and
         // the run-metrics key they are recorded under.
         let mut skill_hints: Option<(&'static str, Vec<String>)> = None;
@@ -12818,6 +12827,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                     &snapshot.text,
                 );
                 loaded_learned_blocks = snapshot.loaded_learned_blocks;
+                loaded_delegation_choice = snapshot.loaded_delegation_choice;
             }
         } else if stateful_thread_restored {
             append_prompt_section(
@@ -12895,7 +12905,10 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
             && !lead_continuation_checkpoint
             && !multi_agent_worker
             && !browser_turn
-            && let Some(section) = format_collaboration_delegation_snapshot(workspace_dir)
+            && let Some(section) = format_collaboration_delegation_snapshot(
+                workspace_dir,
+                loaded_delegation_choice.as_deref(),
+            )
         {
             append_prompt_section(
                 &mut prompt,
@@ -20140,8 +20153,11 @@ fn parse_model_json_object(text: &str) -> Result<JsonValue> {
     Ok(value)
 }
 
-fn format_collaboration_delegation_snapshot(workspace_dir: &Path) -> Option<String> {
-    let path = ".agents/skills/instafy-agent-collaboration/SKILL.md";
+fn format_collaboration_delegation_snapshot(
+    workspace_dir: &Path,
+    loaded_choice: Option<&str>,
+) -> Option<String> {
+    let path = COLLABORATION_SKILL_PATH;
     let content = read_workspace_file_utf8(workspace_dir, path)?;
     let section = extract_markdown_h2_section(&content, "Delegation choice")?;
     let excerpt = strip_markdown_fenced_blocks(&section);
@@ -20149,6 +20165,13 @@ fn format_collaboration_delegation_snapshot(workspace_dir: &Path) -> Option<Stri
         .chars()
         .take(COLLABORATION_SKILL_DELEGATION_MAX_CHARS)
         .collect::<String>();
+    // Keep the explicit instruction here even when the complete policy is above.
+    // Preserve the usual excerpt if the source changed, was cut or has fenced examples.
+    if loaded_choice == Some(section.as_str()) && snippet.trim_end() == section {
+        return Some(format!(
+            "\nUse the `Delegation choice` section of `{path}` in the project memory snapshot for this turn.\n"
+        ));
+    }
     Some(format!(
         "\nCurrent delegation policy from `{path}` (use this choice policy for the current turn):\n```markdown\n{snippet}\n```\n"
     ))
