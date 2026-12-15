@@ -157,7 +157,8 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
   const [record, setRecord] = useState<SiteRecord | null>(null);
   // Keep the controller's workspace identity separate from the page's host
   // record. Neither the frame nor the title can nominate a folder for History.
-  const [page, setPage] = useState<{ projectId: string; previewId: string; folder: string; runtimeId: string | null } | null>(null);
+  // undefined while waiting for the controller, null when it found no usable page.
+  const [page, setPage] = useState<{ projectId: string; previewId: string; folder: string; runtimeId: string | null } | null>();
   const [mapUpdateMessage, setMapUpdateMessage] = useState<string | null>(null);
   const mapCheckpoint = useRef<MapCheckpoint | null>(null);
   useLayoutEffect(() => { mapCheckpoint.current = null; }, [projectId, previewId, session]);
@@ -279,7 +280,7 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
   }, [previewId, projectId, replaceSession]);
 
   useLayoutEffect(() => {
-    setPage(null);
+    setPage(undefined);
     return () => { healthRequest.current += 1; };
   }, [projectId, previewId, session, visible]);
 
@@ -305,7 +306,7 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
     } catch (cause) {
       if (signal?.aborted || !mounted.current || request !== healthRequest.current) return;
       const problem = sitePreviewProblem(cause);
-      if (problem) setPage(null);
+      setPage(current => problem || current === undefined ? null : current);
       if (problem && problem !== "unavailable") setHealth(problem);
     }
   }, [previewId, projectId]);
@@ -395,13 +396,17 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
     frame, viewerUrl: frameShown ? viewerUrl : null, frameKey, projectId, previewId, frameOnScreen, record, title, spaceName, asks,
     onError: message => { if (mounted.current) setFeedback(message); },
   });
-  const [verified, setVerified] = useState<{ page: typeof page; originId: string } | null>(null);
-  const onMapVerified = useCallback((originId: string | null) => setVerified(originId ? { page, originId } : null), [page]);
-  const originId = frameOnScreen && shown === "live" && page === verified?.page ? verified.originId : null;
+  const [verified, setVerified] = useState<{ page: typeof page; originId: string | null } | null>(null);
+  const onMapVerified = useCallback((originId: string | null) => setVerified({ page, originId }), [page]);
+  // Returning from Chat requires both a fresh controller record and its file listing.
+  // During those reads the old tap can wait, but no new selection can be accepted.
+  const checking = page === undefined || Boolean(page && verified?.page !== page);
+  const originId = frameOnScreen && shown === "live" && verified && page === verified.page ? verified.originId : null;
   const mapSession = useMapViewSession({
     chat: savedScope, previewId, frameKey, post: host.postToFrame,
     folder: originId ? pageFolder : null,
-    feature: onMapFeature && { originId, visible: frameOnScreen, change: onMapFeature, userGesture: host.userGesture },
+    feature: onMapFeature && { originId, checking, runtimeId: page?.runtimeId, visible: frameOnScreen,
+      change: onMapFeature, userGesture: host.userGesture },
     revoked: shown === "missing" || shown === "no_access",
     solo: host.follow.state.role === "none" && !host.follow.state.rejoin,
     hasPositions: host.location.hasPositions,
