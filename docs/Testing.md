@@ -690,7 +690,7 @@ pull requests and manual runs retain always-run, fail-closed aggregation.
 | Rust check runtime provider | Provider service `cargo check --locked --all-targets` | `public-rust-check-provider` |
 | Rust check tunnel broker | Tunnel workspace `cargo check --locked --all-targets` | `public-rust-check-tunnel` |
 | Rust test runtime contracts | Complete runtime-contracts suite | `public-rust-test-contracts` |
-| Rust test runtime agent | Codex code-mode host build, then agent `--no-run`, `--lib --test controller_client --test provider_mcp` alongside three `proxy_retry_budget` runs, then `proxy_integration` once per filter (a module, or a group of top-level tests), the hermetic local-engine turn targets and `run_instructions`, all but the last with `--test-threads=1` | `public-rust-test-agent` |
+| Rust test runtime agent | Codex code-mode host build, then agent `--no-run` and two parallel groups on the same runner. One runs `--lib --test controller_client --test provider_mcp`, the hermetic local-engine turn targets and `run_instructions`. The other runs three `proxy_retry_budget` models and `proxy_integration` once per filter. All but `run_instructions` use `--test-threads=1`. | `public-rust-test-agent` |
 | Rust test OpenAI proxy | Complete openai-proxy-server suite | `public-rust-test-proxy` |
 | Rust test origin server | Complete origin-http-server suite | `public-rust-test-origin` |
 | Rust test git service | Complete git-service suite | `public-rust-test-git` |
@@ -700,12 +700,12 @@ The runtime-agent job requires a successful `scripts/fetch-rusty-v8.sh` before
 building the code-mode host. A failed transfer or checksum check stops the
 step even if a cached host is present.
 
-After `--no-run` compiles all targets, the library and client tests share their
-runner with the isolated retry tests. The retry process runs the default model,
+After `--no-run` compiles all targets, the proxy group runs the default model,
 then `INSTAFY_TEST_CODEX_MODEL=own-ai-default` (`OWN_AI_DEFAULT_MODEL_ID`) and
-`INSTAFY_TEST_CODEX_MODEL=gpt-5.5` in sequence so they never replace each
-other's staged code-mode host. The step waits for both groups and prints the
-retry log together. Either failure stops the step before `proxy_integration`.
+`INSTAFY_TEST_CODEX_MODEL=gpt-5.5` before the integration filters. Those tests
+all stage the same code-mode host and must run in sequence. Each group stops
+on its own first failure. The step waits for both, prints the proxy log and
+fails if either group failed.
 
 Dead code and unused imports fail the Rust lanes. Every lane but runtime-agent's
 sets `RUSTFLAGS="-D dead_code -D unused_imports"`. runtime-agent's check lane

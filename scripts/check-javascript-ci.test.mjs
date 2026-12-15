@@ -68,7 +68,7 @@ function route(key, github, enabled = '') {
 // Keep them in this existing CI test entrypoint so no workflow command changes.
 const cancellationWorkflows = [
   // Build includes the reviewed proxy_retry_budget, provider_mcp and read-reference selectors, the
-  // code-mode host build, per-model proxy_retry_budget runs alongside the library and client tests, inert native compaction,
+  // code-mode host build, serial proxy_retry_budget and integration runs alongside the local targets, inert native compaction,
   // native chat image, granted turn, native subagent, browser hand-back, stopped turn, thread mode, evidence retry, reply draft stream, page card, Codex-never-starts-claude, pages of their own chats, saved change reload, turn wrap-up, client time zone, proxy stream, embedded Codex and isolated tool worker selectors, the hermetic local-engine turn targets, the inert run_instructions target, and provider unit tests, independently bound by check-rust-ci, and the CLI git
   // wrapper, preview check, bound-sites binder, web read (with its offline fixtures), preview picture, web search and link, MCP server, login profile and space id path, and account and team, chat and support, agent and diagnostics, preview server and page, bound site check, space setup, research settings and local tunnel suites bound below, and the local author pseudonym key
   // test in the contracts lane, the tunnel broker test lane in the Rust tests
@@ -82,7 +82,7 @@ const cancellationWorkflows = [
   // Build's also reverses the compiler fingerprint in the Rust cargo cache keys,
   // which check-rust-ci binds.
   { file: 'build.yml', text: source, keys: ['javascript', 'rust', 'rust-tests'],
-    previousHash: '7978fa36c37b11a42263602d1f1eb9c53f199a94144fda313e703e4cf2aa765b' },
+    previousHash: '597617347e90c414838e9cb7a49910d91be0f581665faeb79087af646e81c96a' },
   // The Browser UI rendering aggregate came with the lane's split into parts;
   // reversing that split exactly (inside withoutBrowserUiJobBudget) removes it.
   { file: 'browser-e2e.yml', text: withoutManualCiRouting('browser-e2e.yml', fs.readFileSync(path.join(root, '.github/workflows/browser-e2e.yml'), 'utf8')),
