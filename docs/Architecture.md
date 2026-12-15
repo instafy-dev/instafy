@@ -21,7 +21,10 @@ wherever they show. The hosted web app's manifest does not list it yet
 ([Hosted web release](Web-Release.md)).
 
 Feature modules contribute typed assistants, capabilities, routes, native
-extensions, runtime families, and background Studio runtime bridges. The
+extensions, runtime families, saved model actions and background Studio runtime bridges.
+For example, the optional [Holoprint manifest](../packages/frontend/scripts/providers/holoprint/README.md#enable-the-studio-integration)
+adds printer review and placement to the generic 3D viewer. Standard Studio
+loads the photo scanner on demand and works independently of a station. The
 composition rejects duplicate identifiers. Integration-owned implementation
 and branded UI stay in the integration package, while the application depends
 only on the generic feature API. This is deliberately a trusted build-time

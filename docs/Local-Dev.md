@@ -27,7 +27,7 @@ Defaults:
 ## Frontend
 - Install deps: `pnpm install`
 - Run Studio: `pnpm dev`
-- For Linux print preparation, try the optional [Holoprint dry-run provider](../packages/frontend/scripts/providers/holoprint/README.md). It has no printer connection.
+- For Linux print preparation, [enable the Holoprint feature module](../packages/frontend/scripts/providers/holoprint/README.md#enable-the-studio-integration) and run its separate dry-run provider. Standard Studio omits printer controls and station discovery.
 
 ## Local production preview
 Use this when you want to dogfood production-mode frontend behavior locally without redeploying every UI change.
