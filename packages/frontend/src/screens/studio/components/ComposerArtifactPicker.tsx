@@ -24,7 +24,7 @@ export function ComposerArtifactPicker({ choices, selected, awareness, onChoose 
   const enabled = Boolean(awareness || selected);
   const label = selected?.label ?? (automatic ? `${otherCount} open` : "Choose context");
   const description = [automatic && "Automatic", selected && names[selected.target.kind], label, selected?.detail,
-    selected && otherCount > 0 && `${otherCount} other views`].filter(Boolean).join(" · ");
+    selected && otherCount > 0 && `${otherCount} other ${otherCount === 1 ? "view" : "views"}`].filter(Boolean).join(" · ");
   return <div className="flex min-w-0 max-w-full items-center gap-0.5" data-testid="composer-artifact">
     <MenuTrigger>
       <Button size="sm" variant={automatic || !selected ? "ghost" : "secondary"} elevation="none"
@@ -50,7 +50,7 @@ export function ComposerArtifactPicker({ choices, selected, awareness, onChoose 
             </span>
             {automatic && <Check className="size-4 shrink-0" aria-label="Selected" />}
           </StudioMenuItem>
-          <StudioMenuSeparator />
+          {choices.length > 0 && <StudioMenuSeparator />}
           {choices.map(({ id, target, label, detail }) => {
             const ItemIcon = icons[target.kind];
             const folder = "path" in target ? target.path.slice(0, target.path.lastIndexOf("/") + 1) : "";

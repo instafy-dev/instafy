@@ -1477,7 +1477,7 @@ describe("FilesPanel one Save", () => {
       const pending = deferred<typeof response | null>();
       mocks.listAt.mockResolvedValue({
         ok: true, rev: REV_2, originId: "origin-1", originMode: "hosted",
-        entries: [{ path: "README.md", name: "README.md", kind: "file", blobOid: theirs }],
+        entries: [{ path: "README.md", name: "README.md", kind: "file", blobOid: theirs, size: 8 }],
       });
       mocks.readAt.mockReturnValueOnce(pending.promise);
       await act(async () => {
@@ -1508,10 +1508,13 @@ describe("FilesPanel one Save", () => {
       ["renamed", [{ path: "readme.md", name: "readme.md", kind: "file", blobOid: BLOB_A }]],
       ["replaced by a folder", [{ path: "README.md", name: "README.md", kind: "directory" }]],
     ] as const)("keeps the open text as a local copy when it is %s", async (_, entries) => {
-      await render([buffer({ modified: "saved" })]);
+      await render([buffer({ modified: "saved", size: 5 })]);
       await settle();
       const editor = query("monaco-mock");
+      expect(query("files-viewer-size")?.textContent).toContain("5 B");
       await peerListing([...entries]);
+      expect(query("files-viewer-details")).toBeNull();
+      expect(query("files-viewer-size")).toBeNull();
       expect(query("document-refresh-issue")?.textContent).toContain("no longer available at this path");
       expect(query("monaco-mock")).toBe(editor);
       expect(file()).toMatchObject({ generated: "saved", modified: "saved", baseRev: REV_1, blobOid: BLOB_A });
@@ -1549,12 +1552,15 @@ describe("FilesPanel one Save", () => {
       await finish(null);
       expect(query("document-refresh-issue")?.textContent).toContain("check");
       expect(query("document-refresh-issue")?.textContent).not.toContain("no longer available");
+      expect(query("files-viewer-size")).toBeNull();
+      expect(query("files-viewer-details")).toBeNull();
       mocks.readAt.mockResolvedValue(response);
       await act(async () => query("document-refresh-retry")?.click());
       await settle();
       expect(query("document-refresh-issue")).toBeNull();
       expect(query("monaco-mock")).toBe(editor);
       expect(file().modified).toBe("incoming");
+      expect(query("files-viewer-size")?.textContent).toContain("8 B");
     });
 
     it.each(["image", "too_large"])("keeps an edited tab when it reopens over a replacement (%s)", async kind => {

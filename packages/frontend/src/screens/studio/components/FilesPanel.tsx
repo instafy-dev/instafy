@@ -2799,7 +2799,8 @@ export function FilesPanel({
               ? versionedSaving || saveMode ? "Saving…" : isFileBufferDirty(activeFile) ? "Unsaved changes" :
                 refreshIssue ? "Local copy" : !versioned && activeFileHasVersionChanges ? "Draft saved · version pending" : "Saved"
               : modelStatus}
-            facts={describeFileViewerFacts({
+            // The listing can describe a replacement we could not read.
+            facts={refreshIssue ? [] : describeFileViewerFacts({
               size: viewerSize,
               modified: viewerModifiedAt,
               mimeType: viewerState.entry.mimeType,
