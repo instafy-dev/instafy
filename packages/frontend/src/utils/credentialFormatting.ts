@@ -116,9 +116,35 @@ export function resolveCredentialAccountHint(
   return null;
 }
 
-export function formatCredentialOptionLabel(credential: ControllerCredentialListItem): string {
-  const label = resolveCredentialLabel(credential);
-  const kind = formatCredentialKind(credential);
-  const accountHint = resolveCredentialAccountIdHint(credential);
-  return accountHint ? `${label} · ${kind} · ${accountHint}` : `${label} · ${kind}`;
+/** Keep the distinguishing part visible even when the selected value is truncated. */
+export function formatCredentialOptions(credentials: readonly ControllerCredentialListItem[]) {
+  const options = credentials.map(credential => ({
+    id: credential.id,
+    name: resolveCredentialLabel(credential),
+    kind: formatCredentialKind(credential),
+    account: resolveCredentialAccountIdHint(credential),
+  }));
+  const byName = new Map<string, typeof options>();
+  for (const option of options) {
+    const peers = byName.get(option.name);
+    if (peers) peers.push(option);
+    else byName.set(option.name, [option]);
+  }
+  return options.map(({ id, name, kind, account }) => {
+    const peers = byName.get(name)!;
+    if (peers.length === 1) {
+      const label = `${name} · ${kind}`;
+      return { id, label: account ? `${label} · ${account}` : label };
+    }
+    const label = peers.every(peer => peer.kind === kind) ? name : `${name} · ${kind}`;
+    if (account && !peers.some(peer => peer.id !== id && peer.account === account)) {
+      return { id, label: `${account} · ${label}` };
+    }
+    // Two sign-ins can share an account. Match the short connection id in Your AI.
+    const prefix = id.slice(0, 6);
+    const hint = peers.some(peer => peer.id !== id && peer.id.startsWith(prefix))
+      ? `#${peers.map(peer => peer.id).sort().indexOf(id) + 1}`
+      : `id …${prefix}`;
+    return { id, label: `${hint} · ${label}` };
+  });
 }

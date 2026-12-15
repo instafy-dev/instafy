@@ -3,7 +3,7 @@ import { MenuTrigger } from "react-aria-components";
 import { FormPickerPopover, FormPickerTrigger } from "../../../components/FormPicker";
 import { StudioMenu, StudioMenuItem, StudioMenuSeparator } from "../../../components/aria/StudioMenu";
 import type { ControllerCredentialListItem } from "../../../sdk/instafy";
-import { formatCredentialOptionLabel } from "../../../utils/credentialFormatting";
+import { formatCredentialOptions } from "../../../utils/credentialFormatting";
 
 export interface CredentialMenuSelectProps {
   credentials: ControllerCredentialListItem[];
@@ -27,7 +27,7 @@ export function CredentialMenuSelect({
   disabled = false,
   includeAccountDefaultOption = false,
   accountDefaultLabel = "Use account default",
-  placeholder = "Select credential",
+  placeholder = "Select connection",
   ariaLabel,
   id,
   ariaLabelledBy,
@@ -38,12 +38,10 @@ export function CredentialMenuSelect({
 }: CredentialMenuSelectProps) {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  const selectedCredential = value ? credentials.find((credential) => credential.id === value) ?? null : null;
+  const options = formatCredentialOptions(credentials);
 
   const label = value
-    ? selectedCredential
-      ? formatCredentialOptionLabel(selectedCredential)
-      : "Unknown credential"
+    ? options.find(option => option.id === value)?.label ?? "Connection unavailable"
     : includeAccountDefaultOption
       ? accountDefaultLabel
       : placeholder;
@@ -98,13 +96,13 @@ export function CredentialMenuSelect({
           className="space-y-1"
         >
           {includeAccountDefaultOption ? <StudioMenuItem id="__default__">{accountDefaultLabel}</StudioMenuItem> : null}
-          {credentials.map((credential) => (
-            <StudioMenuItem key={credential.id} id={credential.id}>
-              {formatCredentialOptionLabel(credential)}
+          {options.map((option) => (
+            <StudioMenuItem key={option.id} id={option.id}>
+              {option.label}
             </StudioMenuItem>
           ))}
           <StudioMenuSeparator />
-          <StudioMenuItem id="__connect__">Connect new credential…</StudioMenuItem>
+          <StudioMenuItem id="__connect__">Add a connection…</StudioMenuItem>
         </StudioMenu>
       </FormPickerPopover>
     </MenuTrigger>

@@ -853,6 +853,12 @@ dialog before the sign-in finishes cancels it, and one that finishes after Studi
 settled all the same. Every device sign-in stores its ChatGPT account in its metadata, which the
 row's account hint shows.
 
+When saved connections share a name, the agent editor and the default connection
+picker put a short account hint first so it stays visible on narrow screens.
+If the account is missing or shared, they use a short connection id, falling back
+to a number when those also match. They show the login method when it differs.
+An unavailable selection stays unavailable until the person chooses a connection.
+
 An API key that replaces a connection, and Reconnect, keep its name unless the person types another
 or that name breaks the rules, and then take the name the path gives a new connection ("OpenAI",
 "Browser upload"). Studio checks every name by the controller's rules before it sends one

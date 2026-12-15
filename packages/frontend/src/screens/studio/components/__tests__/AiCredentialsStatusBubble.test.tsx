@@ -163,6 +163,26 @@ describe("AiCredentialsStatusBubble", () => {
     expect(onUseManagedAi).not.toHaveBeenCalled();
   });
 
+  it("distinguishes default choices without switching until a connection is pressed", async () => {
+    const choose = vi.fn();
+    const accounts = ["111111", "222222"].map(suffix => ({
+      id: "connection-" + suffix, label: "ChatGPT", kind: "codex_auth_json", isDefault: false,
+      metadata: { account_id: "account-" + suffix }, createdAt: "2026-01-01", updatedAt: "2026-01-01",
+      revokedAt: null, lastUsedAt: null,
+    }));
+    await act(async () => root.render(
+      <AiCredentialsStatusBubble state="needs_default" isBusy={false}
+        connectedCredentials={accounts} onSetDefaultCredential={choose} />,
+    ));
+    expect(choose).not.toHaveBeenCalled();
+    const options = Array.from(container.querySelectorAll("button")).filter(button =>
+      button.textContent?.includes("ChatGPT"),
+    );
+    expect(options.map(button => button.textContent)).toEqual(["acct …111111 · ChatGPT", "acct …222222 · ChatGPT"]);
+    await act(async () => options[1].click());
+    expect(choose).toHaveBeenCalledExactlyOnceWith(accounts[1].id);
+  });
+
   it("hides the managed AI CTA once a provider credential is connected", async () => {
     await act(async () => {
       root.render(

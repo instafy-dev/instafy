@@ -6,7 +6,7 @@ import { Spinner } from "../../../components/Spinner";
 import { Surface } from "../../../components/Surface";
 import { Text } from "../../../components/Text";
 import type { ControllerCredentialListItem } from "../../../sdk/instafy";
-import { formatCredentialOptionLabel, resolveCredentialLabel } from "../../../utils/credentialFormatting";
+import { formatCredentialOptions, resolveCredentialLabel } from "../../../utils/credentialFormatting";
 import { AccessDecisionCard } from "./AccessDecisionCard";
 import { CHAT_BUBBLE_MAX_WIDTH } from "./chatBubbleWidth";
 import { ChatActivityBubble } from "./ChatActivityBubble";
@@ -376,7 +376,7 @@ export function AiCredentialsStatusBubble({
       ) : null}
       {state === "needs_default" && connectedCredentials.length > 0 ? (
         <div className="mt-2 flex flex-col gap-2">
-          {connectedCredentials.map((credential) => (
+          {formatCredentialOptions(connectedCredentials).map((credential) => (
             <Button
               key={credential.id}
               onPress={() => onSetDefaultCredential?.(credential.id)}
@@ -387,7 +387,7 @@ export function AiCredentialsStatusBubble({
               isDisabled={isBusy || !onSetDefaultCredential}
               className="justify-start"
             >
-              {formatCredentialOptionLabel(credential)}
+              {credential.label}
             </Button>
           ))}
         </div>
