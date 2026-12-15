@@ -1846,6 +1846,7 @@ export function FilesPanel({
   const partPath = historyModelPath && modelPartViewer?.path === historyModelPath ? historyModelPath : null;
   const partOrigin = filesVersioning.originId;
   const activePick = modelPartViewer?.pick;
+  const partFocus = partPath ? modelPartViewer?.partFocus : undefined;
   const changePart = modelPartViewer?.change;
   const readyBlob = modelEditor && !modelEditor.busy && !modelEditor.dirty ? modelEditor.blobOid : null;
   // Keep the stale marker in chat through a reload. Only the exact clean
@@ -2671,6 +2672,7 @@ export function FilesPanel({
                 onEditorState={historyModelPath ? setModelEditor : undefined}
                 selectedPart={selectedPart}
                 selectedPartBlobOid={activePick?.blobOid}
+                partFocus={partFocus}
                 onPickPart={partPath && partOrigin ? pickPart : undefined}
                 onTransform={modelPath && onArtifactDetails ? reportTransform : undefined}
                 onUseSavedCopy={modelPath && openConversationFile && onArtifactDetails ? handleUseSavedCopy : undefined}
@@ -2748,7 +2750,7 @@ export function FilesPanel({
         );
     }
   }, [arSave, arScope, embeddedOpenRequest, focusDirectory, handleSelectEntry, historyModelPath, modelPath, normalizedRootPath, onArtifactDetails,
-    comparingModel, modelRefresh, openConversationFile, partPath, partOrigin, pickPart, selectedPart, activePick?.blobOid, renderTextViewer,
+    comparingModel, modelRefresh, openConversationFile, partPath, partOrigin, pickPart, selectedPart, partFocus, activePick?.blobOid, renderTextViewer,
     reportModelProtection, reportTransform, handleUseSavedCopy, viewerState]);
 
   // The model editor can now show newer bytes than the original directory entry.

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CubeScan } from "iconoir-react";
 import { Button } from "../components/Button";
 import { Input } from "../components/Input";
@@ -7,7 +7,7 @@ import { gitBlobOid } from "../utils/gitBlobOid";
 import { LoadingStatus } from "../components/LoadingStatus";
 import { initialEdit, type Edit } from "./glb";
 import { checkSize, modelFormat, readModel, type ModelFile, type ModelFormat } from "./modelFile";
-import type { ModelPart, PartPick } from "./modelParts";
+import type { ModelPart, PartFocus, PartPick } from "./modelParts";
 import { disposeModel, mountView, type ModelCameraView, type ModelScene } from "./modelScene";
 import { useModelRefresh, type ModelRefresh } from "./useModelRefresh";
 import { modelCopy, prepare, previewAsset, type Asset } from "./modelPreview";
@@ -34,6 +34,7 @@ export interface ARWorkspaceProps {
   comparing?: boolean;
   selectedPart?: ModelPart | null;
   selectedPartBlobOid?: string;
+  partFocus?: PartFocus;
   /** Labels are local. Only the original GLB node index and loaded blob identify the part. */
   onPickPart?: (part: PartPick, blobOid: string | null) => void;
   /** Local save guard. Never publish notes or editor state to the chat. */
@@ -76,12 +77,23 @@ function ScanScale({ heightMm, percent, busy, onScale }: {
   </details>;
 }
 
-function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateStatus, calibrate, turnControl }: {
+function partInstruction(prompt: PartFocus["prompt"], edit: Edit, groupedScan: boolean, failed: boolean) {
+  if (prompt === "checking") return "Checking this part against the saved model…";
+  const adjusted = edit.percent !== initialEdit.percent || edit.yaw !== initialEdit.yaw;
+  if (adjusted && edit.note) return "Reset the view and clear your new note to select a part.";
+  if (adjusted) return "Reset the view to select a part.";
+  if (edit.note) return "Clear your new note to select a part.";
+  if (failed) return "Choose a part again for chat.";
+  return groupedScan ? "Tap a surface again for chat." : "Tap a part again for chat.";
+}
+
+function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPick, updateStatus, calibrate, turnControl }: {
   scene: ModelScene;
   edit: Edit;
   onEdit: (value: Edit) => void;
   busy: boolean;
   selectedPart?: ModelPart | null;
+  partFocus?: PartFocus;
   onPick?: (part: PartPick) => void;
   updateStatus: ReactNode;
   calibrate: boolean;
@@ -96,8 +108,13 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateSt
   const scan = scene.fromPhotos || scene.fromObjectCapture;
   const groupedScan = scan && scene.parts.choices.length > 1;
   const pickHint = !scan ? "Tap a part to select it. " : groupedScan ? "Tap a surface to select it. " : "";
-  const pick = useRef({ scene, onPick });
-  useLayoutEffect(() => { pick.current = { scene, onPick: busy ? undefined : onPick }; }, [scene, busy, onPick]);
+  const required = partFocus?.required;
+  const prompt = partFocus?.prompt ?? (required && !selectedPart ? "reselect" : undefined);
+  const hintId = useId();
+  const pick = useRef({ scene, onPick, prompt });
+  useLayoutEffect(() => {
+    pick.current = { scene, onPick: busy ? undefined : onPick, prompt };
+  }, [scene, busy, onPick, prompt]);
   useEffect(() => {
     try {
       view.current = mountView(canvas.current!, scene, camera.current);
@@ -113,10 +130,14 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateSt
   }, [scene]);
   useEffect(() => {
     view.current?.setPartPicker(pickable ? part => {
+      // A missed tap while reselecting must not widen the request to every part.
+      if (part === null && pick.current.prompt) return;
       if (pick.current.scene === scene) pick.current.onPick?.(part);
     } : undefined);
   }, [scene, pickable]);
-  const partIndex = selectedPart?.nodeIndex ?? null;
+  const partIndex = prompt === "reselect" ? null : selectedPart?.nodeIndex ?? null;
+  // Keep the keyboard position while verifying the highlighted part.
+  const placeholder = partIndex === null && prompt;
   useEffect(() => {
     if (pickable) view.current?.selectPart(partIndex);
   }, [partIndex, scene, pickable]);
@@ -135,7 +156,10 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateSt
         </span>}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-      {updateStatus || <span>{pickable && !failed && pickHint}Drag to orbit. Pinch or scroll to zoom.</span>}
+      {updateStatus || <span id={hintId} role="status" className="min-w-36 flex-1">
+        {pickable && prompt ? partInstruction(prompt, edit, groupedScan, failed)
+          : <>{pickable && !failed && pickHint}Drag to orbit. Pinch or scroll to zoom.</>}
+      </span>}
       <Button size="sm" variant="ghost" isDisabled={busy} onPress={() => {
         view.current?.reset();
         onEdit({ ...initialEdit, note: edit.note });
@@ -144,13 +168,15 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateSt
     {turnControl}
     {pickable && <div className="flex items-center gap-3">
       <span className="w-16 shrink-0">Part</span>
-      <Select native size="sm" aria-label="Model part" value={partIndex ?? ""} disabled={busy}
+      <Select native size="sm" aria-label="Model part" aria-describedby={updateStatus ? undefined : hintId}
+        value={partIndex ?? prompt ?? ""} disabled={busy}
         onChange={event => {
           const value = event.target.value;
           const part = scene.parts.choices.find(item => String(item.nodeIndex) === value);
           onPick?.(value === "" ? null : part ?? "reselect");
         }}>
-        <option value="">Whole model</option>
+        {placeholder && <option value={prompt} disabled>{prompt === "checking" ? "Checking part…" : "Select again"}</option>}
+        {(!required || partIndex !== null) && <option value="">{required ? "Clear selection" : "Whole model"}</option>}
         {scene.parts.choices.map(part => <option key={part.nodeIndex} value={part.nodeIndex}>{part.label}</option>)}
       </Select>
     </div>}
@@ -195,7 +221,7 @@ function download(file: ModelFile) {
 
 export default function ARWorkspace({
   source, refresh, comparing, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange,
-  selectedPart, selectedPartBlobOid, onPickPart, onExitPhotoScan, confirmingClose,
+  selectedPart, selectedPartBlobOid, partFocus, onPickPart, onExitPhotoScan, confirmingClose,
 }: ARWorkspaceProps) {
   const [status, setStatus] = useState(NO_AR);
   const [asset, setAsset] = useState<Asset & { turns?: TurnOrder }>();
@@ -243,7 +269,7 @@ export default function ARWorkspace({
   const loadedOid = asset && hash?.asset === asset ? hash.oid : null;
   // A refresh replaces the scene before the parent sees the new editor hash.
   // Never apply the old index to a different model during that render.
-  const visiblePart = selectedPartBlobOid === undefined || selectedPartBlobOid === loadedOid ? selectedPart : null;
+  const replaced = selectedPartBlobOid !== undefined && selectedPartBlobOid !== loadedOid;
   useEffect(() => {
     if (!asset || !trackSource || hash?.asset === asset) return;
     let active = true;
@@ -429,7 +455,8 @@ export default function ARWorkspace({
         {originalOnly && <p role="alert">Couldn’t create an editable shape. You can preview or save the original
           USDZ, which may include photo textures. Try eight photos for an editable model.</p>}
         {asset.scene ? <ModelEditor scene={asset.scene} edit={edit} onEdit={next => { setSaved(""); setEdit(next); }}
-          busy={busy} updateStatus={updateStatus} selectedPart={visiblePart}
+          busy={busy} updateStatus={updateStatus} selectedPart={replaced ? null : selectedPart}
+          partFocus={replaced ? { required: !!partFocus?.required, prompt: "reselect" } : partFocus}
           calibrate={photos && !source && asset.scene.fromObjectCapture}
           turnControl={turns && <div className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-100 p-2 dark:bg-white/5">
             <p role="status" className="min-w-36 flex-1 text-xs">{turns.reversed

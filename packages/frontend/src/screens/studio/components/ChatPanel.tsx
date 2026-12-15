@@ -1063,7 +1063,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     activeProjectId ?? null, savedScope ?? (newChatReady ? draftModelScope(surfaceScope, activeConversationEntry) : null),
     canPick && selectedFile && surfaces.artifactId === selectedFile.id &&
       (!restoredMessageStash || acceptsDraftPick(restoredMetadata, "model", selectedFile.path)) ? selectedFile.path : null,
-    dirtyFiles,
+    dirtyFiles, !!restoredMessageStash,
   );
   const { details: mapFeature, change: onMapFeature, clear: clearMapFeature } = useMapFeatureFocus(
     activeProjectId ?? null, savedScope,
