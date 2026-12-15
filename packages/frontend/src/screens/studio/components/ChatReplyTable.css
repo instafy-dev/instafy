@@ -1,0 +1,27 @@
+/* Keep row labels in view on phones and narrow splits. With very large
+   text or a tiny pane, let the whole table scroll so sources still fit. */
+@container chat-transcript (18rem <= width < 640px) {
+  .chat-reply-table {
+    isolation: isolate;
+    scroll-padding-inline-start: min(30cqw, 8.5rem);
+    scroll-padding-inline-end: 0.25rem;
+  }
+
+  .chat-reply-table :is(th, td) {
+    padding-inline: 0.25rem;
+  }
+
+  .chat-reply-table tr > :first-child {
+    position: sticky;
+    inset-inline-start: 0;
+    z-index: 1;
+    max-inline-size: min(28cqw, 8rem);
+    background: var(--color-slate-50);
+    box-shadow: inset -1px 0 var(--color-slate-200);
+  }
+
+  .dark .chat-reply-table tr > :first-child {
+    background: var(--color-studio-dark-canvas);
+    box-shadow: inset -1px 0 var(--color-studio-dark-divider);
+  }
+}

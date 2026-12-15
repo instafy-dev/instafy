@@ -21,6 +21,7 @@ import { ChatBubble, GitBranch, Page, QuoteMessage, Xmark } from "iconoir-react"
 import { createPortal } from "react-dom";
 import { Dialog, Link } from "react-aria-components";
 import { OwnMessageQuote, OwnMessageReferenceGroup } from "./ChatMessageReferences";
+import "./ChatReplyTable.css";
 import { formatSelectionReplyComposerText } from "./messageSelectionReply";
 import { requestAgentProfile } from "./agentProfileOpen";
 import { useConversationMessageMetadata } from "../../../conversations/ConversationMessageMetadata";
@@ -1987,6 +1988,7 @@ const MessageContentBody = memo(function MessageContentBody({
           // (chat beside a pane, a phone) the table scrolls sideways inside
           // its own frame instead of widening the bubble.
           const cellAlign = (columnIndex: number) => block.align[columnIndex] ?? undefined;
+          const wideReply = isAssistantReply && !isOwnMessage && block.header.length >= 4;
           return (
             <div
               key={`table-${blockIndex}`}
@@ -1994,8 +1996,17 @@ const MessageContentBody = memo(function MessageContentBody({
               role="region"
               aria-label="Table"
               tabIndex={0}
+              onFocus={wideReply ? event => {
+                // Reverse tabbing can leave a source behind the sticky column.
+                // Ask the browser to honor the frame's scroll padding again.
+                const { currentTarget, target } = event;
+                if (currentTarget.scrollLeft > 0 && target !== currentTarget && target.matches(":focus-visible")) {
+                  target.scrollIntoView({ block: "nearest", inline: "nearest" });
+                }
+              } : undefined}
               className={[
                 blockIndex > 0 ? "mt-3" : "",
+                wideReply ? "chat-reply-table" : "",
                 "max-w-full overflow-x-auto rounded-lg border border-slate-200/80 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-400 dark:border-white/10",
               ]
                 .filter(Boolean)
