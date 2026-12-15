@@ -1,7 +1,7 @@
 import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Clock, Map as MapIcon } from "iconoir-react";
 import { FileHistoryOpenContext } from "./fileHistoryOpen";
-import { SavedModelActions } from "./SavedModelActions";
+import { SavedModelActions, savedModelPaths, type ModelTabs } from "./SavedModelActions";
 import { Button, IconButton } from "../../../components/Button";
 import { InlineNotice } from "../../../components/InlineNotice";
 import { LoadingStatus } from "../../../components/LoadingStatus";
@@ -15,7 +15,7 @@ import type { ArtifactVersion } from "../../../workspace/conversationSurfaces";
 import { isFileBufferDirty, sameSavedBufferIds, savedBufferIds } from "./filesVersioning";
 import type { ModelEditorState } from "../../../ar/ARWorkspace";
 import type { RestoreFileRequest, RestoreModelRequest } from "./useFilesPanelSave";
-import { readModelVersion, type FileVersionModel } from "./modelVersionHistory";
+import { readModelVersion, readSavedModelSnapshot, type FileVersionModel } from "./modelVersionHistory";
 import { readMapVersion, type FileVersionMap } from "./mapVersionHistory";
 import { mapRestoreProblem, restoreMap } from "./mapRestore";
 import {
@@ -41,6 +41,7 @@ type FileHistoryProps = {
 } | {
   kind: "model";
   file: ModelEditorState & { path: string };
+  modelTabs?: ModelTabs;
   changed?: boolean;
   onViewing?: (open: boolean) => void;
   restore: (request: RestoreModelRequest) => Promise<string | null>;
@@ -152,6 +153,46 @@ function versionLabel(version: FileVersion) {
   return [date, version.subject, version.shortCommit].filter(Boolean).join(" · ");
 }
 
+// A copy is a separate file. Keep its saved bytes pinned while the user
+// changes the left-hand revision. Never offer it as a restore or chat target.
+function ComparedModel({ projectId, originId, path, framingRadius, onReady }: FileHistoryScope & {
+  framingRadius: number;
+  onReady: (radius: number | null) => void;
+}) {
+  const [file, setFile] = useState<FileVersionModel | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    void readSavedModelSnapshot({ projectId, originId, path }, signal).then(result => {
+      if (!signal.aborted) setFile(result);
+    }, () => {
+      if (!signal.aborted) setFailed(true);
+    });
+    return () => controller.abort();
+  }, [projectId, originId, path, attempt]);
+  if (failed) return (
+    <InlineNotice role="alert" tone="danger" actions={<Button variant="ghost" size="sm" onPress={() => {
+      setFailed(false);
+      setAttempt(n => n + 1);
+    }}>Try again</Button>}>
+      Couldn’t verify this saved model. Check that the file is still available.
+    </InlineNotice>
+  );
+  if (!file) return <LoadingStatus>Opening model…</LoadingStatus>;
+  return (
+    <Suspense fallback={<LoadingStatus>Opening model…</LoadingStatus>}>
+      <ModelVersionPreview bytes={file.bytes} label="Compare with" framingRadius={framingRadius} onReady={onReady} />
+      <ModelCaption path={path} rev={file.rev} />
+    </Suspense>
+  );
+}
+
+function ModelCaption({ path, rev }: { path: string; rev: string }) {
+  return <Text variant="caption" tone="muted" className="[overflow-wrap:anywhere]">{path} · {rev.slice(0, 8)}</Text>;
+}
+
 // Mark the span between the common leading and trailing lines. Keep long
 // documents as three text nodes, with no quadratic diff or per-line DOM.
 function highlightedText(text: string, other: string | undefined, source: boolean) {
@@ -200,9 +241,20 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
   }), [projectId, originId, snapshot, map]);
   const { showStatus } = useStatus();
   const { versions, loading, error, next, load } = useFileVersions(scope);
-  const [selection, setSelection] = useState<{ source: string; other: string } | null>(null);
+  const tabs = props.kind === "model" ? props.modelTabs : undefined;
+  const paths = tabs?.files.some(item => item.path === snapshot.path)
+    ? savedModelPaths(tabs.files, tabs.dirtyFiles).filter(path => path !== snapshot.path) : [];
+  // Only infer a pair at open time. Never silently substitute a different
+  // model when a tab closes, becomes dirty or a new tab appears.
+  const [initialPair] = useState(() => paths.length === 1 ? paths[0] : null);
+  const [selection, setSelection] = useState<{ source: string; other?: string; path?: string } | null>(null);
   const source = selection?.source ?? versions[1]?.commit ?? versions[0]?.commit;
-  const other = selection?.other ?? (versions.length > 1 ? versions[0].commit : undefined);
+  const requestedPath = selection ? selection.path : versions.length === 1 ? initialPair : null;
+  const otherPath = requestedPath && paths.includes(requestedPath) ? requestedPath : null;
+  // A tab that comes back under the same name can contain a newer model.
+  // Require a fresh choice instead of reopening it under the old selection.
+  if (source && requestedPath && !otherPath) setSelection({ source });
+  const other = selection ? selection.other : versions.length > 1 ? versions[0].commit : undefined;
   const { current, failure, retry } = useComparison(scope, props.kind, source, other, versions[0]?.commit);
   const [sourceRadius, setSourceRadius] = useState<number | null>(null);
   const [otherRadius, setOtherRadius] = useState<number | null>(null);
@@ -218,7 +270,7 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
   // A saved reference is independent of the live buffer and the right to write.
   const canReference = !failure && !restoring && (props.kind === "model" ? !!sourceRadius :
     map ? selectedMap?.warnings.length === 0 : true);
-  const showRestore = !readOnly && (!map || props.atomic);
+  const showRestore = !otherPath && !readOnly && (!map || props.atomic);
   const blocked = readOnly ? "This file is read-only." :
     props.kind === "map" ? !props.atomic ? "You can compare maps here. Restoring requires a space that saves all map files together." :
       mapBase && selectedMap ? mapRestoreProblem(scope, mapBase, selectedMap, props.buffers) :
@@ -241,7 +293,7 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
   }, [blocked, current, confirming]);
 
   async function apply() {
-    if (!current || blocked || saving || restoring || !confirming) return;
+    if (!current || !showRestore || blocked || saving || restoring || !confirming) return;
     setRestoring(true);
     try {
       const chosen = current.source;
@@ -275,29 +327,49 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
 
   function pane(isSource: boolean) {
     const label = isSource ? "Selected version" : "Compare with";
-    const version = isSource ? source : other;
-    if (!version) return null;
+    const copy = !isSource && otherPath;
+    const version = isSource ? source : copy ? "file:" + copy : other;
+    if (!version && (isSource || (!paths.length && versions.length < 2))) return null;
     const value = isSource ? current?.source : current?.other;
     const opposite = isSource ? current?.other : current?.source;
     return (
       <section className="flex min-w-0 flex-col gap-2" aria-label={label}>
         <Text variant="captionStrong" tone="muted">{label}</Text>
-        <Select native size="sm" aria-label={label} value={version} disabled={restoring || !other}
+        <Select native size="sm" aria-label={label} value={version ?? ""}
+          disabled={restoring || (versions.length < 2 && (isSource || !paths.length))}
           onChange={event => {
-            if (!source || !other) return;
+            if (!source) return;
             const commit = event.target.value;
-            // Choosing the opposite side swaps them, even with just two saves.
-            const swap = commit === (isSource ? other : source);
-            setSelection(isSource ? { source: commit, other: swap ? source : other }
-              : { source: swap ? other : source, other: commit });
+            if (!isSource && commit.startsWith("file:")) {
+              const path = commit.slice(5);
+              if (!paths.includes(path)) return;
+              setSelection({ source, path });
+            } else if (isSource) {
+              setSelection({ source: commit, other: commit === other ? source : other, path: otherPath ?? undefined });
+            } else {
+              // Choosing the opposite save swaps the two versions.
+              setSelection({ source: commit === source && other ? other : source, other: commit || undefined });
+            }
             setPendingRevision(null);
             setRestoreError(null);
           }}>
-          {versions.map((item, index) => (
-            <option key={item.commit} value={item.commit}>{index === 0 ? "Latest · " : ""}{versionLabel(item)}</option>
+          {!isSource && (paths.length > 0 || !version) && <option value="">Choose…</option>}
+          {(isSource || versions.length > 1) && versions.map((item, index) => (
+            <option key={item.commit} value={item.commit} disabled={!isSource && !other && item.commit === source}>
+              {paths.length && versions.length === 1 ? "Latest save" : (index === 0 ? "Latest · " : "") + versionLabel(item)}
+            </option>
           ))}
+          {!isSource && paths.length > 0 && <optgroup label="Open models">
+            {paths.map(path => <option key={path} value={"file:" + path}>{path}</option>)}
+          </optgroup>}
         </Select>
-        {value && ("features" in value ? (
+        {!version && <Text variant="bodyCompact" tone="muted">
+          Choose another saved model to compare at the same scale.
+        </Text>}
+        {copy ? (
+          <ComparedModel key={JSON.stringify([projectId, originId, tabs?.conversationId, copy])}
+            projectId={projectId} originId={originId} path={copy} framingRadius={framingRadius} onReady={setOtherRadius} />
+        ) : value && ("features" in value ? (
           <Suspense fallback={<LoadingStatus>Opening map…</LoadingStatus>}>
             <MapVersionPreview key={version} version={value} label={label}
               opposite={opposite && "features" in opposite ? opposite : null} />
@@ -306,6 +378,7 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
           <Suspense fallback={<LoadingStatus>Opening model…</LoadingStatus>}>
             <ModelVersionPreview key={version} bytes={value.bytes} label={label} framingRadius={framingRadius}
               onReady={isSource ? setSourceRadius : setOtherRadius} />
+            {isSource && otherPath && <ModelCaption path={snapshot.path} rev={value.rev} />}
           </Suspense>
         ) : (
           <pre key={version} tabIndex={0} aria-label={label + " text"}
@@ -326,7 +399,8 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
       <StudioDialogBody scrollable className="space-y-4">
         {map && <Text variant="bodyCompact" tone="muted">Saved places, routes and notes at the same scale. Site scripts and background tiles are off.</Text>}
         {source && (
-          <div className={other ? "grid gap-4 sm:grid-cols-2" : ""}>
+          <div className={props.kind === "model" && (other || paths.length || versions.length > 1)
+            ? "grid grid-cols-2 gap-2 sm:gap-4" : other ? "grid gap-4 sm:grid-cols-2" : ""}>
             {pane(true)}
             {pane(false)}
           </div>
@@ -340,7 +414,7 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
           <InlineNotice role="alert" tone="danger" actions={<Button variant="ghost" size="sm" onPress={load}>Try again</Button>}>
             Couldn’t load this file’s history.
           </InlineNotice>
-        ) : versions.length < 2 || next !== null ? (
+        ) : (versions.length < 2 && !otherPath) || next !== null ? (
           <div className="flex flex-wrap items-center gap-2">
             {versions.length < 2 && (
               <Text variant="bodyCompact" tone="muted">
@@ -348,7 +422,10 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
                   source ? "This file has one saved version." : "No saved versions found for this path."}
               </Text>
             )}
-            {next !== null && <Button variant="ghost" size="sm" onPress={load} isDisabled={restoring}>Load older versions</Button>}
+            {next !== null && <Button variant="ghost" size="sm" onPress={() => {
+              if (otherPath && source) setSelection({ source, path: otherPath });
+              load();
+            }} isDisabled={restoring}>Load older versions</Button>}
           </div>
         ) : null}
         {restoreError && <InlineNotice role="alert" tone="danger">{restoreError}</InlineNotice>}
@@ -356,11 +433,12 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
       {current && (
         <StudioDialogFooter divider padding="default" className="flex flex-wrap items-center justify-between gap-3">
           <Text variant="bodyCompact" tone="muted" className="max-h-[18dvh] min-w-0 flex-1 basis-52 overflow-y-auto [overflow-wrap:anywhere]" role="status">
-            {blocked ?? (selectedMap && mapBase ? mapRestoreCopy(mapBase, selectedMap, confirming) : confirming
+            {otherPath ? "Actions apply to " + snapshot.path + "." :
+              blocked ?? (selectedMap && mapBase ? mapRestoreCopy(mapBase, selectedMap, confirming) : confirming
               ? "Save " + current.source.rev.slice(0, 8) + " as the newest version of " + snapshot.path + "? All earlier versions will stay in History."
               : "Restoring creates a new version of this file only.")}
           </Text>
-          {(props.onUseVersion || showRestore) && (
+          {(props.onUseVersion || showRestore || (otherPath && !readOnly)) && (
             <div className="ml-auto flex max-w-full flex-wrap justify-end gap-2">
               {props.kind === "model" && "bytes" in current.source && !confirming && sourceRadius && (
                 <SavedModelActions projectId={projectId} originId={originId} path={snapshot.path}

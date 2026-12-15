@@ -102,6 +102,22 @@ supports whole-model recoloring for opaque, solid GLBs. Models with textures,
 vertex colors, transparency or emission need a different editing workflow.
 See [Work from a saved version](Artifact-Context.md#work-from-a-saved-version).
 
+### Compare a model with a separate copy
+
+Open both GLBs in the same saved chat. Choose **History** on the model you
+want to use. If it has one save and there's just one other eligible model open,
+Studio shows both at the same scale. With several models, choose a file under
+**Compare with → Open models**. Files with multiple saves still start with
+their own two most recent versions.
+
+The second file is a saved snapshot. It stays fixed as you browse the selected
+file's revisions. Reopen History to see a newer save. **Use in chat** and the
+preview actions apply to the selected file. To work from the other model,
+open History on its tab. You can compare separate files without writing to
+either one. Restore is available within a file's own history.
+
+### Restore a save
+
 **Restore selected version** saves the selected GLB bytes as a new version after
 confirmation. Reopen History to restore the prior version again. If you have local
 adjustments, keep them with **Save copy**, then reset scale and rotation and clear

@@ -2396,6 +2396,7 @@ export function FilesPanel({
                 file={{ path: historyModelPath, ...modelEditor }}
                 compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady}
                 saving={versionedSaving} restore={restoreModel} onViewing={setComparingModel}
+                modelTabs={modelTabs}
                 changed={modelChanged}
                 onUseVersion={onUseVersion}
                 reload={() => {
@@ -2530,6 +2531,7 @@ export function FilesPanel({
       filesVersioning.originId,
       historyModelPath,
       modelEditor,
+      modelTabs,
       onUseVersion,
       modelChanged,
       refreshFromWorkspaceCommit,
