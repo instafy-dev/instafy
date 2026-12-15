@@ -14,6 +14,11 @@ import { modelCopy, prepare, previewAsset, type Asset } from "./modelPreview";
 import { capabilities, measure, NO_AR, objectScanError, previewFormat, scan } from "./nativeAR";
 import { buildModel } from "./photoScan/build";
 import { PhotoScan } from "./photoScan/PhotoScan";
+import type { PhotoScanRequest } from "./photoScan/types";
+
+// Only a fresh eight-view preview owns the outlines. Never infer them from
+// file metadata or attach them to a saved copy, AR export or chat context.
+type TurnOrder = { request: PhotoScanRequest; reversed: boolean };
 
 export type ModelEditorState = { blobOid: string; byteLength?: number; dirty: boolean; busy: boolean };
 export type { ModelRefresh };
@@ -71,7 +76,7 @@ function ScanScale({ heightMm, percent, busy, onScale }: {
   </details>;
 }
 
-function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateStatus, calibrate }: {
+function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateStatus, calibrate, turnControl }: {
   scene: ModelScene;
   edit: Edit;
   onEdit: (value: Edit) => void;
@@ -80,6 +85,7 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateSt
   onPick?: (part: PartPick) => void;
   updateStatus: ReactNode;
   calibrate: boolean;
+  turnControl?: ReactNode;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const view = useRef<ReturnType<typeof mountView> | null>(null);
@@ -135,6 +141,7 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, onPick, updateSt
         onEdit({ ...initialEdit, note: edit.note });
       }}>Reset view</Button>
     </div>
+    {turnControl}
     {pickable && <div className="flex items-center gap-3">
       <span className="w-16 shrink-0">Part</span>
       <Select native size="sm" aria-label="Model part" value={partIndex ?? ""} disabled={busy}
@@ -191,7 +198,7 @@ export default function ARWorkspace({
   selectedPart, selectedPartBlobOid, onPickPart, onExitPhotoScan, confirmingClose,
 }: ARWorkspaceProps) {
   const [status, setStatus] = useState(NO_AR);
-  const [asset, setAsset] = useState<Asset>();
+  const [asset, setAsset] = useState<Asset & { turns?: TurnOrder }>();
   const [photos, setPhotos] = useState(!!onExitPhotoScan);
   const [hasViews, setHasViews] = useState(false);
   const [distance, setDistance] = useState<number>();
@@ -284,15 +291,29 @@ export default function ARWorkspace({
     }
   }
 
-  async function open(file: ModelFile, signal?: AbortSignal) {
+  async function open(file: ModelFile, signal?: AbortSignal, turns?: TurnOrder) {
     const next = await prepare(file);
     if (signal?.aborted || lifetime.current?.signal.aborted) {
       if (next.scene) disposeModel(next.scene.model);
       return;
     }
-    setAsset(next);
+    setAsset({ ...next, turns });
     setSaved("");
-    setEdit(initialEdit);
+    if (!turns || !asset?.turns) setEdit(initialEdit);
+  }
+
+  const turns = !source && asset?.turns;
+  function reverseTurns() {
+    const signal = lifetime.current?.signal;
+    if (!turns || !signal || confirmingClose) return;
+    void run(async () => {
+      // Reversing the cycle keeps Front and the same adjacent pairs. Rebuild
+      // the surfaces in their corrected positions. Keep the original for undo.
+      const { request, reversed } = turns;
+      const [front, ...other] = request.views;
+      const bytes = await buildModel(reversed ? request : { ...request, views: [front, ...other.reverse()] }, signal);
+      if (!signal.aborted) await open({ format: "glb", bytes }, signal, { request, reversed: !reversed });
+    }, "Couldn’t change the turn order. Your previous model is still open.");
   }
 
   async function save(file: { format: ModelFormat | "json"; bytes: Uint8Array }) {
@@ -341,8 +362,8 @@ export default function ARWorkspace({
             if (!signal.aborted) setHasViews(false);
           }
         } : undefined}
-        onOpen={async (bytes, signal) => {
-          await open({ format: "glb", bytes }, signal);
+        onOpen={async (bytes, signal, request) => {
+          await open({ format: "glb", bytes }, signal, { request, reversed: false });
           if (!signal.aborted) setHasViews(false);
         }}
         onCancel={() => {
@@ -410,6 +431,14 @@ export default function ARWorkspace({
         {asset.scene ? <ModelEditor scene={asset.scene} edit={edit} onEdit={next => { setSaved(""); setEdit(next); }}
           busy={busy} updateStatus={updateStatus} selectedPart={visiblePart}
           calibrate={photos && !source && asset.scene.fromObjectCapture}
+          turnControl={turns && <div className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-100 p-2 dark:bg-white/5">
+            <p role="status" className="min-w-36 flex-1 text-xs">{turns.reversed
+              ? "Turn order reversed. The first view is still the front."
+              : "If the front moved right on your first turn, reverse the order."}</p>
+            <Button size="sm" variant="outline" className="min-w-36" isDisabled={busy || confirmingClose} onPress={reverseTurns}>
+              {turns.reversed ? "Undo reversal" : "Reverse turn order"}
+            </Button>
+          </div>}
           onPick={canPick ? part => onPickPart(part, loadedOid) : undefined} /> :
           <p>USDZ model · {(asset.file.bytes.length / 1048576).toFixed(2)} MiB. Preview it in the iOS app.</p>}
         <div className="flex flex-wrap gap-2">
@@ -423,6 +452,7 @@ export default function ARWorkspace({
           }, "Could not export this model.")}>Download {asset.file.format.toUpperCase()}</Button>
           {!source && <Button size="sm" variant="ghost" isDisabled={busy} onPress={() => {
             setAsset(undefined);
+            setHash(undefined);
             setPhotos(!!onExitPhotoScan);
             setNativeScan(false);
             setSaved("");

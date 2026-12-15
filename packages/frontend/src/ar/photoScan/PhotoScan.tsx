@@ -8,7 +8,7 @@ import { ScanCamera, useScanCamera } from "./ScanCamera";
 import { buildModel } from "./build";
 import { turnsToCheck } from "./coverage";
 import { readPhoto } from "./photo";
-import { MAX_HEIGHT_MM, MIN_HEIGHT_MM, VIEW_COUNT, type ScanPhoto } from "./types";
+import { MAX_HEIGHT_MM, MIN_HEIGHT_MM, VIEW_COUNT, type PhotoScanRequest, type ScanPhoto } from "./types";
 
 const accept = "image/jpeg,image/png,image/webp";
 const directions = ["Front", "45°", "Right", "135°", "Back", "225°", "Left", "315°"];
@@ -34,7 +34,7 @@ function millimetres(value: string) {
 
 export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan, closing = false }: {
   closing?: boolean;
-  onOpen: (bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal) => Promise<void>;
+  onOpen: (bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal, request: PhotoScanRequest) => Promise<void>;
   onCancel: () => void;
   onHasViews: (hasViews: boolean) => void;
   onDepthScan?: (signal: AbortSignal) => Promise<void>;
@@ -128,8 +128,9 @@ export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan, closing =
     void run(async signal => {
       setProgress("Building the model on this device…");
       const views = photos.map(({ width, height, mask }) => ({ width, height, mask }));
-      const bytes = await buildModel({ views, heightMm, widthMm }, signal);
-      if (!signal.aborted) await onOpen(bytes, signal);
+      const request = { views, heightMm, widthMm };
+      const bytes = await buildModel(request, signal);
+      if (!signal.aborted) await onOpen(bytes, signal, request);
     });
   }
 

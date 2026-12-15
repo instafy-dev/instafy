@@ -33,13 +33,19 @@ Ask for a table 80 cm wide, 45 cm high and 50 cm deep. The skill creates a metri
 
 ## Scan from photos
 
-Open **+ → Scan from photos** in a writable, versioned chat, or **Files → File actions → 3D & AR → Scan from photos**. Use an ordinary camera or existing photos as described below. Supported iPhones and iPads also offer [Scan with depth](#scan-with-depth).
+Open **+ → Scan from photos** in a writable, versioned chat, or **Files → File actions → 3D & AR → Scan from photos**. The scanner is built into Studio and works without the optional Instafy AR agent skill. Use an ordinary camera or existing photos. Supported iPhones and iPads also offer [Scan with depth](#scan-with-depth).
 
 1. Pick a rigid, opaque object. Put it against a plain contrasting background with soft lighting. Mark its centre and eight turn positions. Keep the camera fixed, level with the middle of the object and far enough away to limit perspective distortion. Keep the same zoom and leave a margin around the object.
 2. Start at the front. On devices with a live camera, tap **Start camera**, allow camera access and check the highlighted outline. Tap **Capture view 1**. Turn the object 45° clockwise as seen from above. Its front should move left in the picture. Keep the centre fixed and capture each of the remaining seven views. You can also use **Single photo** or **Take photo** for one picture at a time, or **Choose photos** to pick files in turn order.
 3. Check all eight outlines. Select a view to move or replace it. Retake clipped, low-contrast or crowded views. The scanner compares opposite outlines and checks the result against the views. Byte-for-byte repeats are rejected. If neighboring outlines look almost identical, check the indicated turns, including the last view back to the front. Retake repeated angles. For a symmetric object, confirm the turns after checking them. Changing the order or replacing a photo clears that confirmation.
 4. Enter the measured base-to-top **Height (mm)** between 10 and 2000. **Width (mm)** is an optional independent check from the front. If the estimate differs by more than 10% or 2 mm, whichever is larger, check the measurement and retake views. Width never stretches the model to fit.
 5. Choose **Build 3D model**, inspect the dimensions and orbit the model. **Download GLB** keeps a local copy. **Save copy** writes a new file to the space. In chat, **Use saved copy in chat** opens that file as the current artifact. A draft or open history view can block the handoff. Finish that work and open the saved model from Files. The scan does not send a message.
+
+### Correct the turn direction
+
+Check an asymmetric detail in the 3D preview, such as a feature near the front-right corner. A scan taken counterclockwise can put that feature at the back even when the dimensions look right. If the front moved right on your first turn, tap **Reverse turn order**. Instafy keeps the first view as Front and rebuilds from the other seven outlines in reverse order. **Undo reversal** undoes the change. Neither action takes more photos or uploads anything.
+
+You keep the measurements, camera view, scale, rotation and note. An earlier saved file stays unchanged. Use **Save copy** again to take the corrected model into chat. Only the current eight-view preview has the outlines. Closing or discarding it releases them. Reopened files and depth captures have no turn order control. If you changed direction halfway through the scan, correct individual views before building.
 
 ### Live camera and retakes
 

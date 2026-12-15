@@ -5,8 +5,12 @@ import { expect, it, vi } from "vitest";
 import { gitBlobOid } from "../../utils/gitBlobOid";
 import ARWorkspace from "../ARWorkspace";
 import { mountView } from "../modelScene";
+import { buildModel } from "../photoScan/build";
+import { readPhoto } from "../photoScan/photo";
 import { triangle } from "./triangle";
 
+vi.mock("../photoScan/build", () => ({ buildModel: vi.fn() }));
+vi.mock("../photoScan/photo", () => ({ readPhoto: vi.fn() }));
 vi.mock("../modelFile", async importOriginal => ({
   ...await importOriginal<typeof import("../modelFile")>(),
   readModel: async () => triangle(),
@@ -131,4 +135,70 @@ it("protects local notes, adjustments and pending copies without requiring a sou
     vi.unstubAllGlobals();
   }
   expect(protect.mock.calls).toEqual([[false], [true], [false], [true], [false], [true], [false]]);
+});
+
+it("rebuilds only a fresh scan, retaining the previous model and saved handoff if reversal fails", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.clearAllMocks();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const save = vi.fn(async () => "first.glb"), protect = vi.fn();
+  const button = (text: string) => [...container.querySelectorAll("button")].find(b => b.textContent === text);
+  const click = (text: string) => act(async () => button(text)!.click());
+  const views = Array.from({ length: 8 }, (_, i) => ({
+    width: 40, height: 40, mask: new Uint8Array(1600).fill(1, 0, (5 + 3 * i) * 40),
+  }));
+  vi.mocked(readPhoto).mockImplementation(async file => ({ ...views[Number(file.name)], fingerprint: file.name }));
+  const build = vi.mocked(buildModel);
+  build.mockResolvedValueOnce(triangle());
+  try {
+    await act(async () => root.render(<ARWorkspace onExitPhotoScan={vi.fn()} onUseSavedCopy={vi.fn()}
+      saveCopy={save} onViewProtectionChange={protect} />));
+    const input = container.querySelector<HTMLInputElement>('[aria-label="Choose scan photos"]')!;
+    Object.defineProperty(input, "files", { value: views.map((_, i) => new File([""], String(i))) });
+    await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+    const [height, width] = container.querySelectorAll<HTMLInputElement>("input[inputmode=decimal]");
+    await act(async () => {
+      for (const [field, value] of [[height, "80"], [width, "60"]] as const) {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+    await click("Build 3D model");
+    await click("Save copy");
+    expect(protect).toHaveBeenLastCalledWith(false);
+    let fail!: () => void;
+    build.mockReturnValueOnce(new Promise((_, reject) => { fail = () => reject(new Error("worker")); }));
+    await click("Reverse turn order");
+    const reversed = { views: [0, 7, 6, 5, 4, 3, 2, 1].map(i => views[i]), heightMm: 80, widthMm: 60 };
+    expect(build.mock.calls[1][0]).toEqual(reversed);
+    for (const name of ["Reverse turn order", "Save copy", "Download GLB", "Use saved copy in chat", "Discard"]) {
+      expect(button(name)?.disabled).toBe(true);
+    }
+    await act(async () => fail());
+    expect(container.textContent).toContain("Your previous model is still open");
+    expect(button("Use saved copy in chat")?.disabled).toBe(false);
+    expect(protect).toHaveBeenLastCalledWith(false);
+    build.mockResolvedValueOnce(triangle());
+    await click("Reverse turn order");
+    expect(build.mock.calls[2][0]).toEqual(reversed);
+    expect(button("Use saved copy in chat")).toBeUndefined();
+    expect(protect).toHaveBeenLastCalledWith(true);
+    build.mockResolvedValueOnce(triangle());
+    await click("Undo reversal");
+    expect(build.mock.calls[3][0]).toEqual({ views, heightMm: 80, widthMm: 60 });
+    expect(save).toHaveBeenCalledOnce();
+    build.mockImplementationOnce((_, signal) => new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason));
+    }));
+    await click("Reverse turn order");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+  expect(build.mock.calls[4][1].aborted).toBe(true);
 });
