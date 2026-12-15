@@ -29,7 +29,7 @@ A stashed draft remembers the map and drops the selected place. After restoring 
 
 ## Bring a scan into chat
 
-Use **+ → Scan from photos** in a writable, versioned chat. [Capture eight views and set the scale](AR.md#scan-from-photos), then choose **Save copy → Use saved copy in chat**. The saved GLB becomes the current model. Ask “How wide is this?” or “Make this blue” with the AR skill installed. The original photos stay on the device. If another editor has unsaved work, save the scan and open it later from Files.
+Use **+ → Scan from photos** in a writable, versioned chat. [Capture eight views and set the scale](AR.md#scan-from-photos), then choose **Save copy → Use saved copy in chat**. The saved GLB becomes the current model. To color just one [scan surface](AR.md#select-a-surface-on-a-scan), tap it in the model tab and verify the highlighted area. This also works before the first message in a new chat. The selection stays local to that chat and needs a fresh tap when the new conversation is attached to its saved record. Ask “How wide is this?” or “Make this blue” with the AR skill installed. The original photos stay on the device. If another editor has unsaved work, save the scan and open it later from Files.
 
 ## Point to a model part
 
