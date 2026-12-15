@@ -67,12 +67,13 @@ vi.mock("../../../../ar/ModelVersionPreview", async () => {
 
 vi.mock("../../../../ar/ARWorkspace", () => ({
   default: ({ source, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange, refresh,
-    onPickPart, selectedPart, selectedPartBlobOid }: ARWorkspaceProps) => (
+    onPickPart, selectedPart, selectedPartBlobOid, partFocus }: ARWorkspaceProps) => (
     <div data-testid="model-viewer">
       {source?.format ?? "import"} {saveCopy ? "writable" : "read-only"}
       {refresh && <button data-testid="model-update" data-blob={refresh.blobOid} onClick={() => void refresh.getUrl()} />}
       {onTransform && <button data-testid="transform" onClick={() => onTransform({ scalePercent: 120, yaw: 30, blobOid: BLOB_A })} />}
-      {onPickPart && <button data-testid="model-part" data-blob={selectedPartBlobOid} onClick={() => onPickPart({ label: "Foot", nodeIndex: 2 }, BLOB_A)}>
+      {onPickPart && <button data-testid="model-part" data-blob={selectedPartBlobOid} data-prompt={partFocus?.prompt}
+        onClick={() => onPickPart({ label: "Foot", nodeIndex: 2 }, BLOB_A)}>
         {selectedPart?.label}
       </button>}
       {onUseSavedCopy && <button data-testid="use-copy" onClick={() => onUseSavedCopy("saved.glb")} />}
@@ -468,10 +469,10 @@ describe("FilesPanel one Save", () => {
       ok: true, entries: [{ path: request.path, name: request.path, kind: "file", blobOid: BLOB_A }],
       rev: REV_1, originId: "origin-1", originMode: "hosted",
     });
-    const render = (path: string, selected = false) => act(async () => root.render(
+    const render = (path: string, selected = false, prompt?: "reselect") => act(async () => root.render(
       <TestCodeProvider initial={{ files: [], activeFileId: null }}>
         <FilesPanel previewOwnerId={null} embeddedOpenRequest={request}
-          modelPartViewer={{ path, change, pick: selected ? pick : undefined }} />
+          modelPartViewer={{ path, change, pick: selected ? pick : undefined, partFocus: { required: false, prompt } }} />
       </TestCodeProvider>,
     ));
     await render("other.glb");
@@ -479,6 +480,8 @@ describe("FilesPanel one Save", () => {
     expect(query("model-part")).toBeNull();
     await act(async () => query("model-clean")!.click());
     await render(request.path);
+    await render(request.path, false, "reselect");
+    expect(query("model-part")?.getAttribute("data-prompt")).toBe("reselect");
     await act(async () => query("model-part")!.click());
     expect(change).toHaveBeenLastCalledWith(request.path, pick);
     await render(request.path, true);

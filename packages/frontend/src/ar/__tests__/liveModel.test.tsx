@@ -93,11 +93,58 @@ it("keeps a pick through an unrelated save and restores only the camera when the
   expect(mountView).toHaveBeenLastCalledWith(host.querySelector("canvas"), expect.anything(), camera);
   const replacement = vi.mocked(mountView).mock.results[1].value;
   expect(replacement.selectPart).toHaveBeenCalledExactlyOnceWith(null);
-  expect(menu.value).toBe("");
+  expect(menu.selectedOptions[0].label).toBe("Select again");
+  expect(menu.selectedOptions[0].disabled).toBe(true);
   oldPick(part);
   expect(onPick).not.toHaveBeenCalled();
   vi.mocked(replacement.setPartPicker).mock.calls.at(-1)![0]!(part);
   expect(onPick).toHaveBeenCalledExactlyOnceWith(part, "b");
+});
+
+it("keeps a stale chat target distinct from choosing the whole model, even after a missed tap", async () => {
+  const onPick = vi.fn();
+  const show = (required: boolean, prompt?: "checking" | "reselect") => act(async () => root.render(
+    <ARWorkspace source={{ format: "glb", url: "a" }} onPickPart={onPick} partFocus={{ required, prompt }} />,
+  ));
+  await show(false, "checking");
+  const menu = host.querySelector<HTMLSelectElement>('select[aria-label="Model part"]')!;
+  expect(menu.selectedOptions[0].label).toBe("Checking part…");
+  await show(false, "reselect");
+  expect(menu.selectedOptions[0].label).toBe("Select again");
+  const view = vi.mocked(mountView).mock.results[0].value;
+  vi.mocked(view.setPartPicker).mock.calls.at(-1)![0]!(null);
+  expect(onPick).not.toHaveBeenCalled();
+  expect(menu.value).not.toBe("");
+  await act(async () => {
+    menu.value = "";
+    menu.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(onPick).toHaveBeenCalledExactlyOnceWith(null, "a");
+  await show(false);
+  expect(menu.selectedOptions[0].label).toBe("Whole model");
+  await show(true);
+  expect(menu.selectedOptions[0].label).toBe("Select again");
+  expect(menu.textContent).not.toContain("Whole model");
+  await note("A local note");
+  expect(host.textContent).toContain("Clear your new note to select a part.");
+  await note("");
+  expect(mountView).toHaveBeenCalledOnce();
+});
+
+it("keeps the selected option in place for keyboard navigation while verification is pending", async () => {
+  const onPick = vi.fn();
+  await act(async () => root.render(<ARWorkspace source={{ format: "glb", url: "a" }}
+    partFocus={{ required: true, prompt: "checking" }} onPickPart={onPick}
+    selectedPart={{ nodeIndex: 0, label: "Part 1" }} selectedPartBlobOid="a" />));
+  const menu = host.querySelector<HTMLSelectElement>('select[aria-label="Model part"]')!;
+  expect(menu.value).toBe("0");
+  expect(document.getElementById(menu.getAttribute("aria-describedby")!)?.textContent).toContain("Checking this part");
+  expect([...menu.options].map(option => option.label)).toEqual(["Clear selection", "Part 1"]);
+  await act(async () => {
+    menu.value = "";
+    menu.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(onPick).toHaveBeenCalledExactlyOnceWith(null, "a");
 });
 
 it("waits for comparison to close and uses only the latest of two changes", async () => {

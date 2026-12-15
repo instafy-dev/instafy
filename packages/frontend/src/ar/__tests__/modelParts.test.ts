@@ -111,13 +111,15 @@ it("picks the nearest original node through nested groups and reused multi-primi
   }
 });
 
-it("keeps local names short and distinct from the clear option", async () => {
+it("keeps local names short and distinct from the part menu controls", async () => {
   const scene = await loadScene(triangle({
-    scenes: [{ nodes: [0, 1, 2] }],
-    nodes: [{ name: "Whole model", mesh: 0 }, { name: "https://private/view", mesh: 0 }, { name: "Top", mesh: 0 }],
+    scenes: [{ nodes: [0, 1, 2, 3, 4] }],
+    nodes: ["Whole model", "https://private/view", "Top", "Select again", "Clear selection"].map(name => ({ name, mesh: 0 })),
   }));
   try {
-    expect(scene.parts.choices.map(part => part.label)).toEqual(["Whole model · 1", "Part 2", "Top"]);
+    expect(scene.parts.choices.map(part => part.label)).toEqual([
+      "Whole model · 1", "Part 2", "Top", "Select again · 4", "Clear selection · 5",
+    ]);
   } finally {
     disposeModel(scene.model);
   }

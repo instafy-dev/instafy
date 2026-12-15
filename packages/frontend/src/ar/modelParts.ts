@@ -7,6 +7,8 @@ import type { parseGlb } from "./glb";
 
 export type ModelPart = { nodeIndex: number; label: string };
 export type PartPick = ModelPart | "reselect" | null;
+/** A restored part-bound draft cannot switch to the whole model. */
+export type PartFocus = { prompt?: "checking" | "reselect"; required: boolean };
 
 type Nodes = ReturnType<typeof parseGlb>["doc"]["nodes"];
 
@@ -36,7 +38,7 @@ export function collectParts(model: Group, nodes: Nodes, associations: GLTFParse
     }
   });
   const choices = [...byIndex.values()].sort((a, b) => a.nodeIndex - b.nodeIndex);
-  const counts = new Map([["Whole model", 1]]);
+  const counts = new Map([["Whole model", 1], ["Select again", 1], ["Clear selection", 1]]);
   for (const { label } of choices) counts.set(label, (counts.get(label) ?? 0) + 1);
   for (const part of choices) {
     if (counts.get(part.label)! > 1) part.label += " · " + (part.nodeIndex + 1);

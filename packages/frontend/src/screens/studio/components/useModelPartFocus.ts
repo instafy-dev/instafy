@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { isAttachableConversation, type ConversationState } from "../../../conversations/conversationState";
 import type { ModelPart } from "../../../ar/ARWorkspace";
+import type { PartFocus } from "../../../ar/modelParts";
 import { modelFormat } from "../../../ar/modelFile";
 import { verifiedModelRevision } from "./modelVersionHistory";
 import { useVerifiedSelection } from "./useVerifiedSelection";
@@ -30,14 +31,22 @@ export function draftModelScope(scope: string | null, chat: ConversationState | 
   return JSON.stringify(["local-model", scope, chat.createdAt]);
 }
 
-export function useModelPartFocus(projectId: string | null, chat: string | null, path: string | null, dirty: Set<string>) {
+export function useModelPartFocus(
+  projectId: string | null, chat: string | null, path: string | null, dirty: Set<string>, partRequired = false,
+) {
   const active = path && modelFormat(path) === "glb" && projectId && chat ? path : null;
   const { pick, details, change, clear } = useVerifiedSelection(projectId, chat, active, dirty, { verify, checking, stale });
-  return useMemo(() => ({
-    clear,
-    target: active && details ? { path: active, details } : undefined,
-    viewer: active ? { path: active, pick, change } : undefined,
-  }), [active, pick, details, change, clear]);
+  return useMemo(() => {
+    const partFocus: PartFocus = {
+      prompt: details === checking ? "checking" : details === stale ? "reselect" : undefined,
+      required: partRequired,
+    };
+    return {
+      clear,
+      target: active && details ? { path: active, details } : undefined,
+      viewer: active ? { path: active, pick, change, partFocus } : undefined,
+    };
+  }, [active, pick, details, change, clear, partRequired]);
 }
 
 export type ModelPartViewer = ReturnType<typeof useModelPartFocus>["viewer"];

@@ -110,12 +110,15 @@ describe("useModelPartFocus", () => {
     verify.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     await reconnect("project");
     expect(focus.target?.details).toEqual({ selection: { state: "reselect" }, label: "Checking part…" });
+    expect(focus.viewer?.partFocus.prompt).toBe("checking");
     await act(async () => finish("f".repeat(40)));
+    expect(focus.viewer?.partFocus.prompt).toBeUndefined();
     expect(focus.target?.details.selection).toEqual({ ...verified, revision: "f".repeat(40) });
     verify.mockRejectedValueOnce(new Error("source was replaced"));
     await reconnect("project");
     expect(focus.viewer?.pick).toBeUndefined();
     expect(focus.target?.details.label).toBe("Select again");
+    expect(focus.viewer?.partFocus.prompt).toBe("reselect");
     await reconnect("project");
     expect(verify).toHaveBeenCalledTimes(3);
   });

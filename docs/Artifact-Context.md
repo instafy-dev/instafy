@@ -39,6 +39,10 @@ Open a saved GLB in a versioned chat. Tap the part in the viewer or choose it in
 
 The selection refers to a mesh-bearing node in the original file. A model exported as a single mesh has one selectable part. It cannot distinguish features inside that mesh. Save or reset local adjustments before selecting a part. A changed file, ambiguous hit, unverified revision or restored draft requires a fresh selection. [Editing a part](AR.md#edit-a-part-in-chat) requires an AR skill with part support.
 
+While Studio checks the saved model, the **Part** menu keeps your keyboard position. Wait for the part name above the input before sending. If **Select again** appears, tap the part again or choose **Whole model** explicitly. A tap on empty space during this check or prompt leaves the target unchanged.
+
+A restored draft about a part still needs a part on that model. **Clear selection** returns the draft to **Select again**. It keeps your text and never switches the request to the entire model.
+
 ## Override or pause
 
 Tap the label to choose a specific view without losing your draft. Pick **Automatic** to follow the current workspace view again. Opening another file or site also resumes automatic focus. Tap **×** to leave out the active and open views. **Choose context** brings the menu back.
