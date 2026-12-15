@@ -4,6 +4,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { Camera } from "iconoir-react";
 import { useCameraFrames } from "../../camera/useCameraFrames";
 import { Button } from "../../components/Button";
+import { looksUnchanged } from "./coverage";
 import { extractSilhouette } from "./photoMask";
 import { consistentScale, MAX_EDGE, VIEW_COUNT, type ScanPhoto } from "./types";
 
@@ -88,7 +89,8 @@ export function ScanCamera({ camera, photos, active, direction, onCapture }: {
     (duplicate ? "Already captured. Turn the object to the next angle." :
       moved ? "Match the earlier height in the frame. Check distance and zoom." : null);
 
-  const hint = conflict ? "Earlier views differ in height. Check distance and zoom as you retake them." :
+  const unchanged = !issue && photo && !replacing && active > 0 && looksUnchanged(photos[active - 1], photo);
+  const hint = unchanged ? "The outline looks the same. Check the 45° turn before capturing." : conflict ? "Earlier views differ in height. Check distance and zoom as you retake them." :
     "Check the highlighted outline before capturing.";
 
   useEffect(() => {

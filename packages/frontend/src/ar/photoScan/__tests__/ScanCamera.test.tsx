@@ -99,6 +99,7 @@ it("checks each view locally and closes the rear camera after eight explicit cap
   for (let i = 2; i <= 8; i++) {
     expect(source.track.stop).not.toHaveBeenCalled();
     frame(20 + i);
+    expect(host.textContent).toContain("Check the 45° turn");
     await click("Capture view " + i);
   }
   expect(source.track.stop).toHaveBeenCalledOnce();
@@ -110,6 +111,11 @@ it("checks each view locally and closes the rear camera after eight explicit cap
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "80");
     field.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  expect(host.textContent).toContain("All eight outlines look alike");
+  expect(button("Build 3D model").disabled).toBe(true);
+  await click("Build 3D model");
+  expect(buildModel).not.toHaveBeenCalled();
+  await act(async () => host.querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
   await click("Build 3D model");
   const request = vi.mocked(buildModel).mock.calls[0][0];
   if (!("views" in request)) throw new Error("Missing outlines");
