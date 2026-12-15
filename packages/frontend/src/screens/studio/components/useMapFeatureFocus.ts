@@ -5,8 +5,21 @@ export type PickedFeature = { path: string; originId: string; proof: MapFeatureP
 export type MapFeatureChange = (previewId: string, value: PickedFeature | "invalidate" | "reselect" | null, reload?: "suspend" | "confirm") => void;
 const relatedFile = (details: MapFeatureDetails) => details.layerPath;
 
-const checking: MapFeatureDetails = { selection: { state: "reselect" }, label: "Checking place…" };
+const checking = { selection: { state: "reselect" }, label: "Checking place…" } satisfies MapFeatureDetails;
 const stale: MapFeatureDetails = { selection: { state: "reselect" }, label: "Select again" };
+
+/** The map can keep an open card across a reload even when Chat drops
+ * the target. Derive this line from the same verification as the composer.
+ * The frame never receives the label, the prior tap or a command to clear. */
+export type MapChatStatus = { previewId: string; text: string; needsTap: boolean };
+
+export function mapChatStatus(previewId: string, details?: MapFeatureDetails): MapChatStatus {
+  if (details === checking) return { previewId, text: checking.label, needsTap: false };
+  if (details?.selection.state === "verified") {
+    return { previewId, text: details.label ? `In chat · ${details.label}` : "Selected for chat", needsTap: false };
+  }
+  return { previewId, text: "Tap again for chat", needsTap: true };
+}
 
 function verify(projectId: string, { originId, path, proof }: PickedFeature, signal: AbortSignal) {
   return verifyMapFeature({ projectId, originId, path, kind: "map" }, proof, signal);

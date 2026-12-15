@@ -25,7 +25,7 @@ import type { MapCheckpoint } from "./LiveMapUpdate";
 import { previewDisplayTitle, withHostQuery } from "./previewHost/hostMessages";
 import { useSiteHost, type SiteMessageEvent, type SiteRecord } from "./previewHost/useSiteHost";
 import { useMapViewSession } from "./previewHost/useMapViewSession";
-import type { MapFeatureChange } from "./useMapFeatureFocus";
+import type { MapChatStatus, MapFeatureChange } from "./useMapFeatureFocus";
 import { setLocationStopped } from "./previewHost/locationSites";
 import { LocationBarControl } from "./previewHost/PreviewLocation";
 import { followLabels } from "./previewHost/followMode";
@@ -134,8 +134,9 @@ const PILL_DETAIL: Partial<Record<SitePreviewPaneState, string>> = { opening: "O
  * heartbeat each mint one new session; a second loss in a row ends it, so a
  * removed member never loops. Showing the pane again allows one more.
  */
-export function SitePreviewPane({ projectId, previewId, title, visible, savedScope = null, spaceName = null, asks = null, onPageTitleChange, onUseVersion, onMapFeature }: {
+export function SitePreviewPane({ projectId, previewId, title, visible, savedScope = null, spaceName = null, asks = null, onPageTitleChange, onUseVersion, onMapFeature, mapStatus }: {
   onMapFeature?: MapFeatureChange;
+  mapStatus?: MapChatStatus;
   savedScope?: string | null;
   projectId: string;
   previewId: string;
@@ -402,11 +403,12 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
   // During those reads the old tap can wait, but no new selection can be accepted.
   const checking = page === undefined || Boolean(page && verified?.page !== page);
   const originId = frameOnScreen && shown === "live" && verified && page === verified.page ? verified.originId : null;
+  const [mapReady, setMapReady] = useState(false);
   const mapSession = useMapViewSession({
     chat: savedScope, previewId, frameKey, post: host.postToFrame,
     folder: originId ? pageFolder : null,
     feature: onMapFeature && { originId, checking, runtimeId: page?.runtimeId, visible: frameOnScreen,
-      change: onMapFeature, userGesture: host.userGesture },
+      change: onMapFeature, userGesture: host.userGesture, onReadyChange: setMapReady },
     revoked: shown === "missing" || shown === "no_access",
     solo: host.follow.state.role === "none" && !host.follow.state.rejoin,
     hasPositions: host.location.hasPositions,
@@ -537,6 +539,7 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
   // chip ("Following Kim · Stop") keeps its own row: beside the title it squeezed the title out and pushed Open in new
   // tab off a narrow screen.
   const oneRow = !useBreakpoint("sm") && followLine.status === null;
+  const place = mapReady && originId && pageShown && mapStatus?.previewId === previewId ? mapStatus : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="site-preview-pane" data-state={shown}>
@@ -552,8 +555,14 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
           </IconButton>
         }
         address={
-          <div className="flex h-8 min-w-0 items-center px-2 text-sm text-slate-900 dark:text-slate-100">
-            <span className="min-w-0 truncate font-medium" data-testid="site-preview-title" title={displayTitle}>{displayTitle}</span>
+          <div className="flex h-8 min-w-0 flex-col justify-center px-2 text-sm text-slate-900 dark:text-slate-100">
+            <span className="truncate font-medium leading-4" data-testid="site-preview-title" title={displayTitle}>{displayTitle}</span>
+            {place ? (
+              <span role="status" data-testid="map-chat-status" title={place.text}
+                className={`truncate text-xs leading-4 ${place.needsTap ? "text-amber-800 dark:text-amber-300" : "text-slate-600 dark:text-slate-300"}`}>
+                {place.text}
+              </span>
+            ) : null}
           </div>
         }
         status={<>

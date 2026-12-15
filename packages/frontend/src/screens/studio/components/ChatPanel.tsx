@@ -432,7 +432,7 @@ import { ConversationPreviewContext, type ConversationPreviewOpener } from "../.
 import { browserViewTabDetails } from "../../../workspace/browserViewTab";
 import { ComposerArtifactPicker } from "./ComposerArtifactPicker";
 import { artifactVersionLabel, conversationArtifacts, workspaceArtifactMetadata } from "./composerArtifact";
-import { useMapFeatureFocus } from "./useMapFeatureFocus";
+import { mapChatStatus, useMapFeatureFocus } from "./useMapFeatureFocus";
 import { draftModelScope, useModelPartFocus } from "./useModelPartFocus";
 import type { FileArtifactDetails } from "./FilesPanel";
 import {
@@ -3414,6 +3414,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const restoredLabel = isArtifactVersion(restoredArtifact) ? artifactVersionLabel(restoredArtifact)
     : !editingQueuedItem && restoredContext.label;
   const composerArtifact = showArtifactPicker && surfaces.artifactId !== undefined ? artifacts.target : null;
+  const mapStatus = composerArtifact?.kind === "preview" && "mapSelection" in composerArtifact && composerArtifact.mapSelection
+    ? mapChatStatus(composerArtifact.previewId, mapFeature)
+    : restoredMessageStash && !editingQueuedItem && selectedPreview && acceptsDraftPick(restoredMetadata, "preview", selectedPreview.previewId)
+      ? mapChatStatus(selectedPreview.previewId, mapFeature) : undefined;
   const composerAwareness = showArtifactPicker ? artifacts.awareness : null;
   const browserComposerActive = composerArtifact ? composerArtifact.kind === "browser" : browserComposerShown;
   const chooseArtifact = useCallback((id: string | null) => {
@@ -7330,7 +7334,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     {surfaces.previews.length > 0 && activeProjectId ? (
       <FileHistoryOpenContext.Provider value={setPreviewHistoryOpen}>
         <SitePreviewPanel id={sitePreviewPanelId} label={selectedPreview?.title ?? "Preview"} projectId={activeProjectId} scope={surfaceScope}
-          savedScope={savedScope} onMapFeature={onMapFeature}
+          savedScope={savedScope} onMapFeature={onMapFeature} mapStatus={mapStatus}
           spaceName={projectList.find(entry => entry.id === activeProjectId)?.name ?? null}
           previews={surfaces.previews} visiblePreviewId={visiblePreviewId} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}
           onUseVersion={canChooseVersion && selectedPreview ? choosePreviewVersion : undefined}
