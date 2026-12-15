@@ -33,7 +33,7 @@ describe("saved-model viewer actions", () => {
   it("uses only the rendered file and a fresh authorized read", async () => {
     const { signal } = new AbortController();
     await act(async () => root.render(<SavedModelActions {...scope} editor={editor} unavailable={false} changed={false} />));
-    expect(Object.keys(input).sort()).toEqual(["blobOid", "blockedReason", "originId", "path", "projectId", "readSaved", "verifySaved"]);
+    expect(Object.keys(input).sort()).toEqual(["blobOid", "blockedReason", "history", "originId", "path", "projectId", "readSaved", "verifySaved"]);
     expect(readModelVersion).not.toHaveBeenCalled();
     await expect(input.readSaved(signal)).resolves.toEqual({ bytes, revision: "latest" });
     expect(verifiedModelRevision).toHaveBeenCalledWith(scope, "live", signal);
@@ -60,6 +60,24 @@ describe("saved-model viewer actions", () => {
     expect(readModelVersion).toHaveBeenCalledTimes(1);
   });
 
+  it("checks the live model before reading a specific revision of the same path", async () => {
+    const { signal } = new AbortController();
+    const rev = "a".repeat(40);
+    await act(async () => root.render(<SavedModelActions {...scope} editor={editor} unavailable={false} changed={false} />));
+    expect(input.history?.liveBlobOid).toBe("live");
+    await expect(input.history!.read("main", signal)).rejects.toThrow();
+    expect(verifiedModelRevision).not.toHaveBeenCalled();
+    vi.mocked(readModelVersion).mockResolvedValueOnce({ rev, bytes, blobOid: "earlier" });
+    await expect(input.history!.read(rev, signal)).resolves.toEqual({ revision: rev, bytes });
+    expect(verifiedModelRevision).toHaveBeenCalledWith(scope, "live", signal);
+    expect(readModelVersion).toHaveBeenCalledWith(scope, rev, signal);
+    await expect(input.history!.read(rev, signal)).rejects.toThrow();
+    await act(async () => root.render(<SavedModelActions {...scope} editor={editor}
+      selected={{ rev, blobOid: "earlier" }} unavailable={false} changed={false} />));
+    await expect(input.history!.read("b".repeat(40), signal)).rejects.toThrow();
+    expect(readModelVersion).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["dirty", "busy", "changed", "unavailable"])("prevents reads while %s", async reason => {
     const model = { ...editor, [reason]: true };
     await act(async () => root.render(
@@ -67,6 +85,7 @@ describe("saved-model viewer actions", () => {
     ));
     expect(input.blockedReason).toBeTruthy();
     await expect(input.readSaved(new AbortController().signal)).rejects.toThrow();
+    await expect(input.history!.read("a".repeat(40), new AbortController().signal)).rejects.toThrow();
     expect(verifiedModelRevision).not.toHaveBeenCalled();
     expect(readModelVersion).not.toHaveBeenCalled();
   });

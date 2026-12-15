@@ -402,6 +402,12 @@ export interface SavedModelActionProps {
   blockedReason: string | null;
   readSaved: (signal: AbortSignal) => Promise<{ bytes: Uint8Array<ArrayBuffer>; revision: string }>;
   verifySaved: (signal: AbortSignal) => Promise<string>;
+  /** Resolve a version of this same path through the current device's workspace access. */
+  history?: {
+    liveBlobOid: string;
+    selectedRevision?: string;
+    read: (revision: string, signal: AbortSignal) => Promise<{ bytes: Uint8Array<ArrayBuffer>; revision: string }>;
+  };
 }
 
 export interface FrontendModelActionContribution {

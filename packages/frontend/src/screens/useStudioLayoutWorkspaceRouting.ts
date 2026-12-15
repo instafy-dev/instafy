@@ -1003,12 +1003,18 @@ export function useStudioLayoutWorkspaceRouting({
     const searchString = params.toString();
     const navigationMode = consumeUrlNavigation();
     const shouldReplace = navigationMode !== "push";
+    // Let a lazy model action receive its link after chat hydration. Keep
+    // the opaque hint in the fragment, never in the request or another chat.
+    const hint = window.location.hash;
+    const keepModelHint = preserveMessageTarget && shouldReplace &&
+      /^#model-[a-z-]{1,32}=[A-Za-z0-9._-]{1,256}$/.test(hint);
     pendingUrlSearchSyncRef.current = urlSyncBaseSearch;
     lastHydratedSearchRef.current = null;
     navigate(
       {
         pathname: locationPathname,
         search: searchString.length > 0 ? `?${searchString}` : "",
+        ...(keepModelHint && { hash: hint }),
       },
       {
         replace: shouldReplace,
