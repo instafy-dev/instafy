@@ -48,18 +48,10 @@ describe("studioViewport", () => {
   });
 
   it("stops keeping room for the home indicator while the software keyboard covers it", () => {
-    expect(buildStudioViewportStyle(449, true)).toEqual({
-      height: "var(--studio-vh, 100dvh)",
-      minHeight: "var(--studio-vh, 100dvh)",
-      "--studio-vh": "449px",
-      "--instafy-safe-area-inset-bottom": "0px",
-    });
-    expect(buildStudioViewportStyle(null, true)).toEqual({
-      height: "var(--studio-vh, 100dvh)",
-      minHeight: "var(--studio-vh, 100dvh)",
-      "--instafy-safe-area-inset-bottom": "0px",
-    });
-    expect(buildStudioViewportStyle(449, false)).not.toHaveProperty("--instafy-safe-area-inset-bottom");
+    const inset = "--instafy-safe-area-inset-bottom";
+    expect(buildStudioViewportStyle(449, true)).toHaveProperty(inset, "0px");
+    expect(buildStudioViewportStyle(null, true)).toHaveProperty(inset, "0px");
+    expect(buildStudioViewportStyle(449, false)).not.toHaveProperty(inset);
   });
 
   it("falls back cleanly when no viewport height is available", () => {

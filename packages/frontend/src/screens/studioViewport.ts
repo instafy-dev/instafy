@@ -34,16 +34,11 @@ export function buildStudioViewportStyle(viewportHeightPx: number | null, keyboa
   // The Studio root also carries viewport-unit fallback utilities. Override both
   // dimensions so `min-height: 100vh` cannot outgrow the visual viewport while
   // a mobile browser's address bar or software keyboard is visible.
-  const style: Record<string, string> = {
+  return {
     height: STUDIO_VIEWPORT_HEIGHT_VALUE,
     minHeight: STUDIO_VIEWPORT_HEIGHT_VALUE,
+    ...(viewportHeightPx !== null && { "--studio-vh": `${viewportHeightPx}px` }),
+    // The keyboard covers the home indicator before the iPhone web view shrinks.
+    ...(keyboardOpen && { "--instafy-safe-area-inset-bottom": "0px" }),
   };
-  if (viewportHeightPx !== null) style["--studio-vh"] = `${viewportHeightPx}px`;
-  // An open software keyboard covers the home indicator, so nothing in the
-  // Studio keeps room for it. The iPhone app's web view still reaches the
-  // indicator until the keyboard plugin shrinks it, about 0.6 s after the
-  // keyboard opened; until then the composer sat a home-indicator inset above
-  // the keyboard and then dropped onto it.
-  if (keyboardOpen) style["--instafy-safe-area-inset-bottom"] = "0px";
-  return style as CSSProperties;
 }

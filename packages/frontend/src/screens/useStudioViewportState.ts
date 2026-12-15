@@ -3,15 +3,21 @@ import { useLayoutEffect, useState } from "react";
 import { isNativeKeyboardViewportOpen } from "../utils/keyboardViewport";
 import { resolveStudioViewportHeightPx, shouldResetStudioDocumentScroll } from "./studioViewport";
 
-/**
- * How long a `keyboardWillShow` height (or a `keyboardWillHide`) stands in for
- * geometry. The iPhone app's keyboard plugin (`resize: "native"`) shrinks the
- * web view only after the keyboard's own animation and another 0.2 s, and grows
- * it back 10 ms after the keyboard starts to close, so the web view catches up
- * well within this; after it, measured geometry decides alone, even if the web
- * view never resized.
- */
+// Capacitor delays shrinking the web view until 200 ms after the opening
+// animation. Fall back to measured geometry if the expected resize never comes.
 export const NATIVE_KEYBOARD_LEAD_MS = 1200;
+
+type NativeKeyboard = { key: string; fullHeight: number } & (
+  | { keyboardHeight: number }
+  | { closingAtHeight: number }
+);
+
+// Android's IME can make a portrait viewport wider than it is tall.
+// Use width and screen orientation to distinguish windows and rotations.
+function viewportKey(): string {
+  const orientation = window.screen.orientation;
+  return `${Math.round(window.innerWidth)}:${orientation?.type ?? ""}:${orientation?.angle ?? ""}`;
+}
 
 function hasFocusedTextEditor(): boolean {
   let active = document.activeElement;
@@ -45,24 +51,8 @@ export function useStudioViewportState({ trackKeyboard }: { trackKeyboard: boole
     const closedHeights = new Map<string, number>();
     const awaitingRestoration = new Set<string>();
     const viewport = window.visualViewport;
-    // The height the iPhone keyboard announced as it started to open, until
-    // the web view's own resize, which the plugin delays, has caught up.
-    let announcedKeyboard: { height: number; at: number } | null = null;
-    // The web view's height when the open iPhone keyboard was first announced,
-    // before the plugin shrank it: the plugin gives exactly that back.
-    let keyboardOpenedOver: { key: string; innerHeight: number } | null = null;
-    // A closing iPhone keyboard, from keyboardWillHide until the plugin gives
-    // the web view its height back 10 ms later, while the keyboard still
-    // covers the bottom of the screen.
-    let announcedClosing: { at: number; key: string; shrunkHeight: number; restoredHeight: number } | null = null;
-    let announcedKeyboardExpiry: ReturnType<typeof setTimeout> | null = null;
-    // Never infer orientation from innerHeight: Android IME resize can make a
-    // portrait viewport wider than it is tall. Width changes also isolate
-    // split-screen/window resizing from a previous keyboard baseline.
-    const viewportKey = () => {
-      const orientation = window.screen.orientation;
-      return `${Math.round(window.innerWidth)}:${orientation?.type ?? ""}:${orientation?.angle ?? ""}`;
-    };
+    let keyboard: NativeKeyboard | null = null;
+    let leadTimer: ReturnType<typeof setTimeout> | null = null;
 
     const applyViewport = () => {
       frameId = null;
@@ -80,70 +70,41 @@ export function useStudioViewportState({ trackKeyboard }: { trackKeyboard: boole
         if (!valid || !Number.isFinite(scale) || Math.abs(scale - 1) > 0.01) keyboardOpen = false;
         else {
           const key = viewportKey();
-          const closedBaseline = closedHeights.get(key);
-          const measuredBottom = height + offsetTop;
-          let closing: { restoredHeight: number } | null = null;
-          if (
-            announcedKeyboard !== null && closedBaseline !== undefined &&
-            Date.now() - announcedKeyboard.at < NATIVE_KEYBOARD_LEAD_MS
-          ) {
-            // Take the room the keyboard is about to cover now, not when the
-            // web view shrinks. A keyboard that grows moves the Studio at once;
-            // one that shrinks waits for the web view, so nothing is cut off.
-            const announcedHeight = closedBaseline - offsetTop - announcedKeyboard.height;
-            if (announcedHeight > 0 && announcedHeight < height) height = announcedHeight;
-          } else if (announcedClosing !== null) {
-            if (
-              announcedClosing.key === key &&
-              Date.now() - announcedClosing.at < NATIVE_KEYBOARD_LEAD_MS &&
-              window.innerHeight <= announcedClosing.shrunkHeight + 1
-            ) {
-              // A closing keyboard gives all its room back at once. Waiting
-              // for the web view left the composer floating over an empty
-              // strip as the keyboard slid away; now it is already resting at
-              // the bottom, behind the keyboard, when the plugin restores the
-              // web view a few milliseconds later, to the height it had before.
-              closing = announcedClosing;
-              if (closing.restoredHeight - offsetTop > height) height = closing.restoredHeight - offsetTop;
-            } else {
-              // The web view has its height back (or never will): measured
-              // geometry decides alone again.
-              announcedClosing = null;
-            }
+          if (keyboard?.key !== key) keyboard = null;
+          if (keyboard && "closingAtHeight" in keyboard && Math.abs(window.innerHeight - keyboard.closingAtHeight) > 1) {
+            keyboard = null;
           }
-          if (closing !== null) {
-            // The keyboard is going, whoever still holds focus, and the web view
-            // returns to exactly this height: that is the closed baseline,
-            // whatever was learned while the keyboard was open.
-            keyboardOpen = false;
-            awaitingRestoration.delete(key);
-            closedHeights.set(key, closing.restoredHeight);
-          } else if (measuredBottom > window.innerHeight + 1) {
-            // WebKit can report the visual viewport reaching a keyboard-height
-            // below the layout viewport for one frame as the web view grows.
-            // That rectangle does not exist; a baseline learned from it would
-            // make every later keyboard look smaller than it is.
-          } else {
-            const visibleHeight = Math.max(window.innerHeight, height + offsetTop);
-            const closedHeight = closedBaseline ?? visibleHeight;
-            const focused = hasFocusedTextEditor();
-            const occluded = isNativeKeyboardViewportOpen({
-              closedViewportHeight: closedHeight,
-              layoutViewportHeight: window.innerHeight,
-              visualViewportHeight: height,
-              visualViewportOffsetTop: offsetTop,
-            });
-            // Blur can precede the keyboard's closing animation. Keep the existing
-            // state until geometry restores, but never open based on shrink alone.
-            keyboardOpen = occluded && (focused || keyboardOpen);
-            if (focused) awaitingRestoration.add(key);
-            // IME animation arrives in many individually small resize steps.
-            // Freeze the pre-focus baseline throughout shrinking/closing; lowering
-            // it on each sub-threshold frame would hide the total keyboard change.
-            closedHeights.set(key, awaitingRestoration.has(key)
-              ? Math.max(closedHeight, visibleHeight) : visibleHeight);
-            if (!focused && height + offsetTop >= closedHeight - 1) awaitingRestoration.delete(key);
+
+          // WebKit can pan a full-height visual viewport down by the keyboard
+          // height on dismissal. Only the layout viewport sets the baseline.
+          const visibleHeight = window.innerHeight;
+          const prediction = leadTimer !== null ? keyboard : null;
+          const closedHeight = prediction?.fullHeight ?? closedHeights.get(key) ?? visibleHeight;
+          if (prediction && "keyboardHeight" in prediction) {
+            const target = closedHeight - offsetTop - prediction.keyboardHeight;
+            if (target > 0) height = Math.min(height, target);
+          } else if (prediction) {
+            // Give the composer its room back before the descending keyboard
+            // uncovers it. The first web view resize ends the prediction.
+            height = Math.max(height, closedHeight - offsetTop);
           }
+          const focused = hasFocusedTextEditor();
+          const occluded = isNativeKeyboardViewportOpen({
+            closedViewportHeight: closedHeight,
+            layoutViewportHeight: window.innerHeight,
+            visualViewportHeight: height,
+            visualViewportOffsetTop: offsetTop,
+          });
+          // Blur can precede the keyboard's closing animation. Keep the existing
+          // state until geometry restores, but never open based on shrink alone.
+          keyboardOpen = occluded && (focused || keyboardOpen);
+          if (focused) awaitingRestoration.add(key);
+          // IME animation arrives in many individually small resize steps.
+          // Freeze the pre-focus baseline throughout shrinking/closing; lowering
+          // it on each sub-threshold frame would hide the total keyboard change.
+          closedHeights.set(key, awaitingRestoration.has(key)
+            ? Math.max(closedHeight, visibleHeight) : visibleHeight);
+          if (!focused && height + offsetTop >= closedHeight - 1) awaitingRestoration.delete(key);
         }
       }
       const viewportHeightPx = resolveStudioViewportHeightPx(height);
@@ -155,54 +116,33 @@ export function useStudioViewportState({ trackKeyboard }: { trackKeyboard: boole
       frameId = typeof window.requestAnimationFrame === "function"
         ? window.requestAnimationFrame(applyViewport) : (applyViewport(), null);
     };
-    const clearAnnouncedKeyboardExpiry = () => {
-      if (announcedKeyboardExpiry !== null) clearTimeout(announcedKeyboardExpiry);
-      announcedKeyboardExpiry = null;
-    };
-    const expireAnnouncementLater = () => {
-      clearAnnouncedKeyboardExpiry();
-      announcedKeyboardExpiry = setTimeout(() => {
-        announcedKeyboardExpiry = null;
+    const announce = (next: NativeKeyboard | null) => {
+      keyboard = next;
+      if (leadTimer !== null) clearTimeout(leadTimer);
+      leadTimer = next && setTimeout(() => {
+        leadTimer = null;
+        // An open keyboard still needs its original height for dismissal.
+        if (keyboard && "closingAtHeight" in keyboard) keyboard = null;
         schedule();
       }, NATIVE_KEYBOARD_LEAD_MS);
-    };
-    // Apply inside the event, not on the next animation frame: WebKit holds
-    // frames back while the keyboard animates, which cost about a quarter of
-    // a second on an iPhone 17 Pro simulator. Inside the event, the composer
-    // is in its new place on the first frame the keyboard draws.
-    const applyNow = () => {
+      // WebKit can hold animation frames while the keyboard moves.
       if (frameId !== null && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(frameId);
       applyViewport();
     };
-    // @capacitor/keyboard sends these as window events from the iPhone app,
-    // `keyboardWillShow` with the keyboard's height, as the keyboard starts to move.
     const onKeyboardWillShow = (event: Event) => {
       const height = Number((event as Event & { keyboardHeight?: unknown }).keyboardHeight);
-      announcedKeyboard = Number.isFinite(height) && height > 0 ? { height, at: Date.now() } : null;
-      announcedClosing = null;
-      // A keyboard that changes height while open keeps the height the web
-      // view had before the first one; a zero-height bar takes nothing.
       const key = viewportKey();
-      if (announcedKeyboard === null) keyboardOpenedOver = null;
-      else if (keyboardOpenedOver?.key !== key) keyboardOpenedOver = { key, innerHeight: window.innerHeight };
-      clearAnnouncedKeyboardExpiry();
-      if (announcedKeyboard !== null) expireAnnouncementLater();
-      applyNow();
+      // If the opening event was missed, the web view is already shrunk.
+      if (keyboardOpen && keyboard?.key !== key) return;
+      // Preserve the first height across keyboard changes and interrupted hides.
+      const fullHeight = keyboard?.key === key ? keyboard.fullHeight : window.innerHeight;
+      announce(Number.isFinite(height) && height > 0 ? { key, fullHeight, keyboardHeight: height } : null);
     };
     const onKeyboardWillHide = () => {
-      // Only a keyboard seen opening over this same viewport, whose web view
-      // the plugin has since shrunk, has a known height to give back; without
-      // one, measured geometry follows the web view as before.
       const key = viewportKey();
-      const openedOver = keyboardOpenedOver;
-      keyboardOpenedOver = null;
-      announcedKeyboard = null;
-      announcedClosing = openedOver !== null && openedOver.key === key && window.innerHeight < openedOver.innerHeight - 1
-        ? { at: Date.now(), key, shrunkHeight: window.innerHeight, restoredHeight: openedOver.innerHeight }
-        : null;
-      clearAnnouncedKeyboardExpiry();
-      if (announcedClosing !== null) expireAnnouncementLater();
-      applyNow();
+      announce(keyboard?.key === key && window.innerHeight < keyboard.fullHeight - 1
+        ? { key, fullHeight: keyboard.fullHeight, closingAtHeight: window.innerHeight }
+        : null);
     };
     const followsAnnouncedKeyboard = trackKeyboard && runsInIosApp();
     schedule();
@@ -227,7 +167,7 @@ export function useStudioViewportState({ trackKeyboard }: { trackKeyboard: boole
       viewport?.removeEventListener("scroll", schedule);
       window.removeEventListener("keyboardWillShow", onKeyboardWillShow);
       window.removeEventListener("keyboardWillHide", onKeyboardWillHide);
-      clearAnnouncedKeyboardExpiry();
+      if (leadTimer !== null) clearTimeout(leadTimer);
       if (frameId !== null && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(frameId);
     };
   }, [trackKeyboard]);

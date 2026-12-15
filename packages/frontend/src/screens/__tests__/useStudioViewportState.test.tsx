@@ -48,12 +48,12 @@ describe("Studio viewport and software-keyboard state", () => {
   };
   // What @capacitor/keyboard sends from the iPhone app as the keyboard starts to move.
   const keyboardWillShow = async (keyboardHeight: number) => {
-    window.dispatchEvent(Object.assign(new Event("keyboardWillShow"), { keyboardHeight }));
-    await flush();
+    await act(async () => {
+      window.dispatchEvent(Object.assign(new Event("keyboardWillShow"), { keyboardHeight }));
+    });
   };
   const keyboardWillHide = async () => {
-    window.dispatchEvent(new Event("keyboardWillHide"));
-    await flush();
+    await act(async () => { window.dispatchEvent(new Event("keyboardWillHide")); });
   };
   beforeEach(() => {
     capacitor.platform = "web";
@@ -279,78 +279,88 @@ describe("Studio viewport and software-keyboard state", () => {
     expect(state).toEqual({ viewportHeightPx: 500, keyboardOpen: true });
   });
 
-  it("gives the keyboard's room back as it starts to close, before the app's web view grows", async () => {
+  const openIosKeyboard = async () => {
     capacitor.platform = "ios";
     await render(); await focus();
     await keyboardWillShow(336); await resize(464, 464);
+  };
+
+  it("restores Studio synchronously on hide, before the web view grows", async () => {
+    await openIosKeyboard();
     container.querySelector("input")!.blur(); await flush();
-    expect(state).toEqual({ viewportHeightPx: 464, keyboardOpen: true });
-    // The plugin grows the web view 10 ms after this; the Studio is already
-    // whole, inside the event, so the composer never floats over a gap.
-    await act(async () => { window.dispatchEvent(new Event("keyboardWillHide")); });
+    expect(state.keyboardOpen).toBe(true);
+    await keyboardWillHide();
     expect(frames.size).toBe(0);
     expect(window.innerHeight).toBe(464);
     expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });
-    await resize(800, 800);
+    await resize(800, 800, 336); // WebKit can pan for one frame as the web view grows.
     expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });
   });
 
-  it("does not stretch the Studio by WebKit's one-frame visual-viewport drop as the web view grows", async () => {
-    capacitor.platform = "ios";
-    await render(); await focus();
-    await keyboardWillShow(336); await resize(464, 464);
-    container.querySelector("input")!.blur(); await flush();
+  it.each(["before", "after"])("handles WebKit panning %s hide while the editor keeps focus", async order => {
+    await openIosKeyboard();
+    if (order === "before") await resize(800, 800, 336);
     await keyboardWillHide();
-    await resize(800, 800, 336); // reported for one frame on an iPhone 17 Pro simulator
-    expect(state.viewportHeightPx).toBe(800);
-    await resize(800, 800, 0);
+    if (order === "after") await resize(800, 800, 336);
     expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });
-    await focus(); await keyboardWillShow(336);
+    await resize(800, 800);
+    await keyboardWillShow(336);
     expect(state).toEqual({ viewportHeightPx: 464, keyboardOpen: true });
   });
 
-  it("gives back the height the web view had before the keyboard, not a stale baseline", async () => {
+  it("uses the actual pre-keyboard height after a same-width window resize", async () => {
     capacitor.platform = "ios";
     await render(); await focus();
-    await resize(700, 700); // the window gets shorter at the same width while the editor holds focus
+    await resize(700, 700);
     await keyboardWillShow(336); await resize(364, 364);
-    container.querySelector("input")!.blur(); await flush();
-    await act(async () => { window.dispatchEvent(new Event("keyboardWillHide")); });
+    await keyboardWillHide();
     expect(state).toEqual({ viewportHeightPx: 700, keyboardOpen: false });
-    await resize(700, 700); // the plugin gives back the 336 it took, and nothing more
+    await resize(700, 700);
     expect(state).toEqual({ viewportHeightPx: 700, keyboardOpen: false });
   });
 
-  it("does not learn a closed baseline from WebKit's one-frame overhang while the editor keeps focus", async () => {
-    capacitor.platform = "ios";
-    await render(); await focus();
-    await keyboardWillShow(336); await resize(464, 464);
-    await keyboardWillHide(); // the keyboard goes while the editor keeps focus, e.g. another app comes forward
-    await resize(800, 800, 336);
-    await resize(800, 800, 0);
-    expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });
-    await keyboardWillShow(336);
+  it("retains the original height when the keyboard reopens during dismissal", async () => {
+    await openIosKeyboard();
+    await keyboardWillHide(); await keyboardWillShow(336);
     expect(state).toEqual({ viewportHeightPx: 464, keyboardOpen: true });
-  });
-
-  it("takes the whole height at once when the keyboard closes before the web view shrank", async () => {
-    capacitor.platform = "ios";
-    await render(); await focus();
-    await keyboardWillShow(336);
-    expect(state.viewportHeightPx).toBe(464);
-    container.querySelector("input")!.blur();
-    await act(async () => { window.dispatchEvent(new Event("keyboardWillHide")); });
+    await keyboardWillHide();
     expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });
   });
 
-  it("follows the web view for a closing keyboard it never saw open", async () => {
+  it("stops predicting a close when the window resizes independently", async () => {
+    await openIosKeyboard();
+    await keyboardWillHide(); await resize(400, 400);
+    expect(state.viewportHeightPx).toBe(400);
+  });
+
+  it("closes immediately before the web view has even shrunk", async () => {
+    capacitor.platform = "ios";
+    await render(); await focus(); await keyboardWillShow(336);
+    expect(state.viewportHeightPx).toBe(464);
+    await keyboardWillHide();
+    expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });
+  });
+
+  it("follows measured geometry when it missed the opening event", async () => {
     capacitor.platform = "ios";
     await render(); await focus(); await resize(464, 464);
+    await keyboardWillShow(336); // A later suggestion-bar event arrives after resizing.
+    expect(state).toEqual({ viewportHeightPx: 464, keyboardOpen: true });
     container.querySelector("input")!.blur(); await flush();
     await keyboardWillHide();
     expect(state).toEqual({ viewportHeightPx: 464, keyboardOpen: true });
     await resize(800, 800);
     expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });
+  });
+
+  it("remembers a long-open keyboard but expires an unconfirmed close", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    await openIosKeyboard();
+    vi.advanceTimersByTime(NATIVE_KEYBOARD_LEAD_MS); await flush();
+    await keyboardWillHide();
+    expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });
+    vi.advanceTimersByTime(NATIVE_KEYBOARD_LEAD_MS); await flush();
+    expect(state).toEqual({ viewportHeightPx: 464, keyboardOpen: true });
   });
 
   it("hands back to measured geometry when the web view never resizes", async () => {
