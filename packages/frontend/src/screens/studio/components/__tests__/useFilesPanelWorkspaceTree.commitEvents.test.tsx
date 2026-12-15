@@ -25,6 +25,7 @@ vi.mock("../../../../components/Spinner", () => ({ Spinner: () => null }));
 
 const REV_1 = "1".repeat(40);
 const REV_2 = "2".repeat(40);
+const REV_3 = "3".repeat(40);
 const BLOB_A = "a".repeat(40);
 const BLOB_B = "b".repeat(40);
 
@@ -144,7 +145,9 @@ describe("Files tree in the versioned modes", () => {
     async function openModel() {
       await render({ isLikelyTextEntry: () => false,
         viewerStateRef: { current: { mode: "unsupported", entry: model, rawUrl: "current" } } });
-      return options.viewerActionsRef.current!.openUnsupportedFile;
+      const receive = vi.fn();
+      options.viewerActionsRef.current!.refreshModel = receive;
+      return receive;
     }
 
     it("reconciles an open model with the latest listing after a gap in its project stream", async () => {
@@ -189,8 +192,34 @@ describe("Files tree in the versioned modes", () => {
       const receive = await openModel();
       listAt.mockResolvedValueOnce(listing([], REV_2));
       await commitEvent(REV_2);
-      expect(receive).toHaveBeenCalledWith(expect.objectContaining({ path: model.path, blobOid: null }),
-        expect.any(AbortSignal), REV_2);
+      expect(receive).toHaveBeenCalledWith("missing", expect.any(AbortSignal), REV_2);
+    });
+
+    it("checks a collapsed model folder and never replaces an editor with another viewer", async () => {
+      const receive = await openModel();
+      const path = "models/chair.glb";
+      options.viewerStateRef.current = { mode: "unsupported", entry: file(path, BLOB_A), rawUrl: "current" };
+      listAt.mockImplementation(async ({ path: directory }: { path?: string }) => listing(
+        directory === "models" ? [folder(path), file("models/CHAIR.glb", BLOB_B)] : [folder("models")], REV_2));
+      await commitEvent(REV_2);
+      expect(receive).toHaveBeenCalledWith("missing", expect.any(AbortSignal), REV_2);
+      const replacement = { ...file(path), mimeType: "image/png" };
+      listAt.mockImplementation(async () => listing([replacement], REV_3));
+      await commitEvent(REV_3);
+      expect(receive).toHaveBeenLastCalledWith(replacement, expect.any(AbortSignal), REV_3);
+      expect(options.viewerActionsRef.current!.openUnsupportedFile).not.toHaveBeenCalled();
+      expect(options.viewerActionsRef.current!.openImageFile).not.toHaveBeenCalled();
+    });
+
+    it("reports failed and foreign model listings separately from a missing path", async () => {
+      const receive = await openModel();
+      listAt.mockResolvedValueOnce(null);
+      await commitEvent(REV_2);
+      expect(receive).toHaveBeenCalledWith("failed", expect.any(AbortSignal), undefined);
+      listAt.mockResolvedValueOnce({ ...listing([model], REV_3), originId: "another" });
+      await commitEvent(REV_3);
+      expect(receive).toHaveBeenLastCalledWith("failed", expect.any(AbortSignal), undefined);
+      expect(receive).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -356,7 +385,6 @@ describe("Files tree in the versioned modes", () => {
   });
 
   describe("an own commit", () => {
-    const REV_3 = "3".repeat(40);
     const saveCheck = (parentRev: string) => act(async () => {
       hooks.ownRevisions.recordCommit({
         projectId: "space-a", originId: "origin-1", parentRev, rev: REV_3,

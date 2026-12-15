@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ARWorkspace, { type ModelRefresh } from "../ARWorkspace";
 import { mountView } from "../modelScene";
 import { readModel } from "../modelFile";
+import { gitBlobOid } from "../../utils/gitBlobOid";
 import { triangle } from "./triangle";
 
 const camera = { target: [0.2, 0, 0], offset: [1, 0, 2] };
@@ -174,16 +175,30 @@ it("protects a new local note while reading and catches up after it is cleared",
 });
 
 it("does not claim the model changed when the listing is inconclusive", async () => {
-  const check = { ...refresh("a"), blobOid: null };
+  const check = { ...refresh("a"), blobOid: null, onVerified: vi.fn() };
   await note("Still editing");
   await render(check);
   expect(host.textContent).not.toContain("newer version");
   expect(host.textContent).toContain("check for updates");
   expect(check.getUrl).not.toHaveBeenCalled();
+  expect(check.onVerified).not.toHaveBeenCalled();
   await note("");
   expect(check.getUrl).toHaveBeenCalledOnce();
+  expect(check.onVerified).toHaveBeenCalledOnce();
   expect(mountView).toHaveBeenCalledOnce();
   expect(host.textContent).not.toContain("Updating model");
+});
+
+it("retains the editor and offers retry if it cannot verify a recovered file", async () => {
+  const request = { ...refresh("b"), onVerified: vi.fn() };
+  vi.mocked(gitBlobOid).mockResolvedValueOnce(null);
+  await render(request);
+  expect(host.textContent).toContain("Couldn’t update");
+  expect(host.textContent).not.toContain("Taller");
+  expect(request.onVerified).not.toHaveBeenCalled();
+  await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "Try again")!.click());
+  expect(host.textContent).toContain("Taller");
+  expect(request.onVerified).toHaveBeenCalledOnce();
 });
 
 it("ignores an aborted revision even when the file reader resolves later", async () => {

@@ -1833,12 +1833,6 @@ export function FilesPanel({
     return () => subscription.dispose();
   }, [activeFile?.refreshIssue, blobOid, chatEditor, dirty, modelPath, onArtifactDetails, textPath]);
 
-  const reportTransform = useCallback((transform: { scalePercent: number; yaw: number; blobOid?: string } | null) => {
-    if (!modelPath) return;
-    const edited = transform && (transform.scalePercent !== 100 || transform.yaw !== 0);
-    onArtifactDetails?.(transform ? { path: modelPath, blobOid: transform.blobOid,
-      ...(edited ? { scalePercent: transform.scalePercent, yaw: transform.yaw } : {}) } : null);
-  }, [modelPath, onArtifactDetails]);
   const openConversationFile = useConversationFileOpener();
   const handleUseSavedCopy = useCallback((path: string) => {
     openConversationFile?.({ path, projectId: activeProjectId, returnTarget: "assistant" }, "chat");
@@ -1850,12 +1844,32 @@ export function FilesPanel({
     activePath && modelFormat(activePath) === "glb" && (embeddedOpenRequest === undefined || modelPath === activePath)
     ? activePath : null;
   const [modelEditor, setModelEditor] = useState<ModelEditorState | null>(null);
+  const [incoming, setIncoming] = useState<{
+    scope: string; viewer: ViewerState; request: ModelRefresh | NonNullable<CodeFile["refreshIssue"]>;
+  }>();
+  const pending = incoming?.scope === arScope && incoming.viewer === viewerState ? incoming.request : undefined;
+  const modelIssue = typeof pending === "string" ? pending : undefined;
+  const modelRefresh = typeof pending === "object" ? pending : undefined;
+  // Keep the old bytes for local edits, but never offer them as the new live
+  // model. An aborted read alone is not evidence that the file is back.
+  const modelChanged = !!modelRefresh && (!modelRefresh.blobOid || modelRefresh.blobOid !== modelEditor?.blobOid);
+  const modelUnavailable = !!modelIssue || modelChanged;
+  const reportTransform = useCallback((transform: { scalePercent: number; yaw: number; blobOid?: string } | null) => {
+    if (!modelPath) return;
+    if (modelUnavailable) {
+      onArtifactDetails?.({ path: modelPath, unavailable: true });
+      return;
+    }
+    const edited = transform && (transform.scalePercent !== 100 || transform.yaw !== 0);
+    onArtifactDetails?.(transform ? { path: modelPath, blobOid: transform.blobOid,
+      ...(edited ? { scalePercent: transform.scalePercent, yaw: transform.yaw } : {}) } : null);
+  }, [modelPath, modelUnavailable, onArtifactDetails]);
   const partPath = historyModelPath && modelPartViewer?.path === historyModelPath ? historyModelPath : null;
   const partOrigin = filesVersioning.originId;
   const activePick = modelPartViewer?.pick;
   const partFocus = partPath ? modelPartViewer?.partFocus : undefined;
   const changePart = modelPartViewer?.change;
-  const readyBlob = modelEditor && !modelEditor.busy && !modelEditor.dirty ? modelEditor.blobOid : null;
+  const readyBlob = !modelUnavailable && modelEditor && !modelEditor.busy && !modelEditor.dirty ? modelEditor.blobOid : null;
   // Keep the stale marker in chat through a reload. Only the exact clean
   // viewer that supplied a pick may keep highlighting that part.
   const selectedPart = activePick && activePick.path === partPath && activePick.originId === partOrigin &&
@@ -1885,30 +1899,33 @@ export function FilesPanel({
     onViewProtectionChange?.(protectedView);
   }, [onViewProtectionChange, protectedView]);
   const [comparingModel, setComparingModel] = useState(false);
-  const [incoming, setIncoming] = useState<{
-    scope: string; viewer: ViewerState; request: ModelRefresh;
-  }>();
-  const modelRefresh = incoming?.scope === arScope && incoming.viewer === viewerState
-    ? incoming.request : undefined;
-  const modelChanged = !!modelRefresh?.blobOid && !modelRefresh.signal.aborted && modelRefresh.blobOid !== modelEditor?.blobOid;
   useEffect(() => {
     // Drop the previous viewer and its temporary URL when the file or space changes.
     setIncoming(current => current?.scope === arScope && current.viewer === viewerState ? current : undefined);
   }, [arScope, viewerState]);
-  const queueModelRefresh = useCallback((blobOid: string | null | undefined, signal: AbortSignal, rev?: string | null) => {
+  const queueModelRefresh = useCallback<NonNullable<ViewerActionHandlers["refreshModel"]>>((entry, signal, rev) => {
     const originId = filesVersioning.originId;
     if (!activeProjectId || !historyModelPath || !originId || signal.aborted) return;
-    // Keep the live editor mounted. The editor requests a short-lived URL
-    // only once the user has finished adjusting or comparing this model.
-    setIncoming({
-      scope: arScope, viewer: viewerState, request: {
-        blobOid, signal,
-        getUrl: () => controllerClient.workspace.files.getRawUrl({
-          projectId: activeProjectId, originId, path: historyModelPath, routing: "default", ...(rev ? { rev } : {}),
-        }),
-      },
-    });
-  }, [activeProjectId, arScope, filesVersioning.originId, historyModelPath, viewerState]);
+    if (typeof entry === "string") {
+      setIncoming({ scope: arScope, viewer: viewerState, request: entry });
+      return;
+    }
+    const { blobOid, path } = entry;
+    if (path !== historyModelPath) return;
+    if ((blobOid && modelEditor?.blobOid === blobOid) || ownRevisions.hasWrite(path, blobOid)) {
+      setIncoming(undefined);
+      return;
+    }
+    // The editor requests a short-lived URL only after editing or comparing.
+    const request: ModelRefresh = {
+      blobOid, signal,
+      getUrl: () => controllerClient.workspace.files.getRawUrl({
+        projectId: activeProjectId, originId, path, routing: "default", ...(rev ? { rev } : {}),
+      }),
+      onVerified: () => setIncoming(current => current?.request === request ? undefined : current),
+    };
+    setIncoming({ scope: arScope, viewer: viewerState, request });
+  }, [activeProjectId, arScope, filesVersioning.originId, historyModelPath, modelEditor, ownRevisions, viewerState]);
   useLayoutEffect(() => {
     // The explorer portal refreshes its tree. Only the mounted viewer
     // should read the document and report a conflict for the same commit.
@@ -1916,19 +1933,10 @@ export function FilesPanel({
       markTextRefresh,
       openImageFile,
       openTextFile,
-      openUnsupportedFile: async (entry, signal, rev) => {
-        if (entry.path === historyModelPath) {
-          if ((entry.blobOid && modelEditor?.blobOid === entry.blobOid) || ownRevisions.hasWrite(entry.path, entry.blobOid)) {
-            setIncoming(undefined);
-          } else {
-            queueModelRefresh(entry.blobOid, signal, rev);
-          }
-          return;
-        }
-        await openUnsupportedFile(entry);
-      },
+      refreshModel: historyModelPath ? queueModelRefresh : undefined,
+      openUnsupportedFile: async entry => { await openUnsupportedFile(entry); },
     };
-  }, [historyModelPath, markTextRefresh, modelEditor, openImageFile, openTextFile, openUnsupportedFile, ownRevisions, queueModelRefresh, renderMode]);
+  }, [historyModelPath, markTextRefresh, openImageFile, openTextFile, openUnsupportedFile, queueModelRefresh, renderMode]);
   const [arDialog, setArDialog] = useState<{ scope: string; directory: string } | null>(null);
   const arSave = useCallback((directory: string) => {
     if (!activeProjectId || !writeReady || projectWriteDisabled) return undefined;
@@ -2397,13 +2405,13 @@ export function FilesPanel({
           actions={historyModelPath && modelEditor && activeProjectId && filesVersioning.originId ? (
             <>
               <SavedModelActions key={arScope} projectId={activeProjectId} originId={filesVersioning.originId}
-                path={historyModelPath} editor={modelEditor} unavailable={projectWriteDisabled || !writeReady || versionedSaving}
+                path={historyModelPath} editor={modelEditor} unavailable={!!modelIssue || projectWriteDisabled || !writeReady || versionedSaving}
                 changed={modelChanged} />
               <FileHistory
                 key={JSON.stringify([arScope, historyModelPath])} kind="model"
                 projectId={activeProjectId} originId={filesVersioning.originId}
                 file={{ path: historyModelPath, ...modelEditor }}
-                compact={!isLargeScreen} readOnly={projectWriteDisabled || !writeReady}
+                compact={!isLargeScreen} readOnly={!!modelIssue || projectWriteDisabled || !writeReady}
                 saving={versionedSaving} restore={restoreModel} onViewing={setComparingModel}
                 modelTabs={modelTabs}
                 changed={modelChanged}
@@ -2543,6 +2551,7 @@ export function FilesPanel({
       modelTabs,
       onUseVersion,
       modelChanged,
+      modelIssue,
       refreshFromWorkspaceCommit,
       restoreModel,
       restoreVersion,
@@ -2681,7 +2690,7 @@ export function FilesPanel({
                 selectedPart={selectedPart}
                 selectedPartBlobOid={activePick?.blobOid}
                 partFocus={partFocus}
-                onPickPart={partPath && partOrigin ? pickPart : undefined}
+                onPickPart={!modelUnavailable && partPath && partOrigin ? pickPart : undefined}
                 onTransform={modelPath && onArtifactDetails ? reportTransform : undefined}
                 onUseSavedCopy={modelPath && openConversationFile && onArtifactDetails ? handleUseSavedCopy : undefined}
                 source={{ format, url: viewerState.rawUrl }} saveCopy={arSave(getParentPath(path) ?? "")} />
@@ -2758,7 +2767,7 @@ export function FilesPanel({
         );
     }
   }, [arSave, arScope, embeddedOpenRequest, focusDirectory, handleSelectEntry, historyModelPath, modelPath, normalizedRootPath, onArtifactDetails,
-    comparingModel, modelRefresh, openConversationFile, partPath, partOrigin, pickPart, selectedPart, partFocus, activePick?.blobOid, renderTextViewer,
+    comparingModel, modelRefresh, modelUnavailable, openConversationFile, partPath, partOrigin, pickPart, selectedPart, partFocus, activePick?.blobOid, renderTextViewer,
     reportModelProtection, reportTransform, handleUseSavedCopy, viewerState]);
 
   // The model editor can now show newer bytes than the original directory entry.
@@ -2766,13 +2775,21 @@ export function FilesPanel({
   const viewerSize = viewedModel?.byteLength ?? viewerState.entry?.size ?? activeFile?.size ?? null;
   const viewerModifiedAt = viewedModel && viewedModel.blobOid !== viewerState.entry?.blobOid
     ? null : viewerState.entry?.modified ?? activeFile?.modifiedAt ?? null;
-  const modelStatus = viewedModel?.busy ? "Working…" : viewedModel?.dirty ? "Unsaved adjustments" : null;
+  const modelStatus = viewedModel?.busy ? "Working…" : viewedModel?.dirty ? "Unsaved adjustments" : modelIssue ? "Local copy" : null;
   const refreshIssue = viewerState.mode === "text" && activeFile?.path === viewerState.entry?.path
     ? activeFile?.refreshIssue : undefined;
   const viewerPanel = useMemo(
     () => (
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
         <FileHistoryOpenContext.Provider value={reportHistory}>{viewerHeader}</FileHistoryOpenContext.Provider>
+        {modelIssue && (
+          <InlineNotice role="status" appearance="bar" tone="warning" data-testid="model-refresh-issue"
+            actions={<Button size="xs" variant="outline" data-testid="model-refresh-retry"
+              onPress={() => void refreshFromWorkspaceCommit(activeProjectId)}>Retry</Button>}>
+            {modelIssue === "missing" ? "This model is no longer available at this path." : "Couldn't check the latest model."}
+            {" "}Your copy stays open here.
+          </InlineNotice>
+        )}
         {refreshIssue && activeFile && (
           <InlineNotice role="status" appearance="bar" tone="warning" data-testid="document-refresh-issue"
             actions={<>
@@ -2800,7 +2817,7 @@ export function FilesPanel({
                 refreshIssue ? "Local copy" : !versioned && activeFileHasVersionChanges ? "Draft saved · version pending" : "Saved"
               : modelStatus}
             // The listing can describe a replacement we could not read.
-            facts={refreshIssue ? [] : describeFileViewerFacts({
+            facts={refreshIssue || modelIssue ? [] : describeFileViewerFacts({
               size: viewerSize,
               modified: viewerModifiedAt,
               mimeType: viewerState.entry.mimeType,
@@ -2809,7 +2826,7 @@ export function FilesPanel({
         ) : null}
       </div>
     ),
-    [activeFile, activeProjectId, getPendingActiveFileContent, refreshFromWorkspaceCommit, refreshIssue,
+    [activeFile, activeProjectId, getPendingActiveFileContent, refreshFromWorkspaceCommit, refreshIssue, modelIssue,
       viewerBody, viewerHeader, modelStatus, viewerSize, viewerModifiedAt, viewerState.entry, viewerState.mode, projectWriteDisabled, reportHistory, versionedSaving, saveMode, versioned, activeFileHasVersionChanges]
   );
 
@@ -2963,7 +2980,7 @@ export function FilesPanel({
       {mainContent}
       {modelTabs && activeProjectId && filesVersioning.originId && versioningState.historyReady &&
         !projectWriteDisabled && writeReady && !versionedSaving && !historyOpen && !comparingModel &&
-        !modelProtected && !modelEditor?.dirty && !modelEditor?.busy && !modelChanged && (
+        !modelProtected && !modelEditor?.dirty && !modelEditor?.busy && !modelUnavailable && (
         <ModelLinkReceivers key={JSON.stringify([arScope, modelTabs.conversationId])}
           tabs={modelTabs} projectId={activeProjectId} originId={filesVersioning.originId}
           activePath={embeddedOpenRequest?.path ?? null} activeBlob={historyModelPath ? readyBlob : null} />

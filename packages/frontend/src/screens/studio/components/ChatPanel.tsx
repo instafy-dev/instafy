@@ -803,7 +803,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const dirtyFiles = useMemo(() => new Set(dirtyFilePaths.split("\0")), [dirtyFilePaths]);
   const unavailablePaths = useWorkspaceStore(store => store.state.code.files
     .filter(file => file.refreshIssue).map(file => file.path).join("\0"));
-  const unavailableFiles = useMemo(() => new Set(unavailablePaths.split("\0")), [unavailablePaths]);
   const previewSurfaceRatio = useCallback((ratio: number) => {
     rootRef.current?.style.setProperty("--conversation-resource-ratio", String(ratio));
   }, []);
@@ -847,9 +846,27 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     if (conversationWorkspace && jobThread && activeConversationId) openSurfaceConversation(activeConversationId);
   }, [activeProjectId, activeConversationId, conversationWorkspace, jobThread, openSurfaceConversation, surfaceScope, updateSurfaces]);
   const [fileDetails, setFileDetails] = useState<{ scope: string | null; details: FileArtifactDetails } | null>(null);
+  // Model bytes live in the viewer, outside the text buffer store. Switching
+  // views must not reintroduce a missing model as a nearby file or draft target.
+  const [unavailableModels, setUnavailableModels] = useState<{ scope: string; paths: Set<string> }>();
   const onArtifactDetails = useCallback((details: FileArtifactDetails | null) => {
     setFileDetails(details ? { scope: surfaceScope, details } : null);
+    if (!surfaceScope || !details || modelFormat(details.path) !== "glb") return;
+    setUnavailableModels(previous => {
+      const known = previous?.scope === surfaceScope ? previous.paths : undefined;
+      if (!!known?.has(details.path) === !!details.unavailable) return previous;
+      const paths = new Set(known);
+      if (details.unavailable) paths.add(details.path);
+      else paths.delete(details.path);
+      return { scope: surfaceScope, paths };
+    });
   }, [surfaceScope]);
+  const unavailableFiles = useMemo(() => {
+    const paths = new Set(unavailablePaths.split("\0"));
+    if (unavailableModels?.scope === surfaceScope) unavailableModels.paths.forEach(path => paths.add(path));
+    return paths;
+  }, [surfaceScope, unavailableModels, unavailablePaths]);
+  const excludedModels = useMemo(() => new Set([...dirtyFiles, ...unavailableFiles]), [dirtyFiles, unavailableFiles]);
   const selectedFile = surfaces.files.find(file => file.id === resourceId);
   const onMissingFile = useCallback((path: string) => {
     if (!selectedFile || selectedFile.path !== path || dirtyFiles.has(path)) return;
@@ -7342,7 +7359,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         <ModelConversation.Provider value={selectedFile ? activeConversationControllerId : null}>
           <FilesPanel key={surfaceScope} onArtifactDetails={onArtifactDetails} onViewProtectionChange={setProtectedViewer}
             modelTabs={layoutReady && activeConversationControllerId && !previewHistoryOpen ? {
-              conversationId: activeConversationControllerId, files: surfaces.files, dirtyFiles,
+              conversationId: activeConversationControllerId, files: surfaces.files,
+              dirtyFiles: excludedModels,
             } : undefined}
             modelPartViewer={modelPartViewer}
             onMissingFile={onMissingFile}

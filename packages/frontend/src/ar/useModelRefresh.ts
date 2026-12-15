@@ -9,6 +9,8 @@ export interface ModelRefresh {
   signal: AbortSignal;
   /** Obtain a fresh signed URL only when the editor can accept this revision. */
   getUrl: () => Promise<string | null>;
+  /** A listing without an ID needs a successful byte check before chat can use it again. */
+  onVerified?: () => void;
 }
 
 export function useModelRefresh(
@@ -39,6 +41,7 @@ export function useModelRefresh(
         if (signal.aborted) return;
         const oid = await gitBlobOid(bytes);
         if (signal.aborted) return;
+        if (!oid && request.onVerified) throw new Error("Could not verify the model revision");
         if (request.blobOid && oid && request.blobOid !== oid) throw new Error("Different model revision");
         if (!oid || oid !== currentOid) {
           const next = await prepare({ format: "glb", bytes });
@@ -48,6 +51,7 @@ export function useModelRefresh(
           }
           apply(next, oid);
         }
+        if (oid) request.onVerified?.();
         setResult({ request, failed: false });
       } catch {
         if (!signal.aborted) setResult({ request, failed: true });

@@ -597,6 +597,64 @@ describe("FilesPanel one Save", () => {
     });
   });
 
+  it("keeps local edits and withholds a missing model until a verified recovery", async () => {
+    const path = "table.glb";
+    const report = vi.fn(), change = vi.fn();
+    const listing = (rev: string, blobOid?: string) => ({
+      ok: true, entries: blobOid ? [{ path, name: path, kind: "file", blobOid }] : [],
+      rev, originId: "origin-1", originMode: "hosted",
+    });
+    const commit = async (rev: string, oid?: string) => {
+      mocks.listAt.mockResolvedValue(listing(rev, oid));
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent("instafy:workspace-commit", { detail: { projectId: "space-a", data: { rev } } }));
+      });
+      await settle();
+    };
+    mocks.getRawUrl.mockResolvedValue("https://origin.test/raw/table.glb");
+    mocks.listAt.mockResolvedValue(listing(REV_1, BLOB_A));
+    await act(async () => root.render(
+      <TestCodeProvider initial={{ files: [], activeFileId: null }}>
+        <FilesPanel previewOwnerId="chat" showExplorer={false} embeddedOpenRequest={{ path, projectId: "space-a" }}
+          onArtifactDetails={report} modelPartViewer={{ path, change, pick: undefined, partFocus: { required: false } }} />
+      </TestCodeProvider>,
+    ));
+    await settle();
+    const viewer = query("model-viewer");
+    await act(async () => query("model-dirty")!.click());
+    mocks.getRawUrl.mockClear();
+    await commit(REV_2);
+    expect(query("model-refresh-issue")?.textContent).toContain("no longer available");
+    expect(query("model-update")).toBeNull();
+    expect(query("model-part")).toBeNull();
+    expect(query("file-version-history")).not.toBeNull();
+    const reportTransform = async () => {
+      await act(async () => query("transform")!.click());
+      return report.mock.calls.at(-1)?.[0];
+    };
+    expect(await reportTransform()).toEqual({ path, unavailable: true });
+    mocks.listAt.mockResolvedValue(null);
+    await act(async () => query("model-refresh-retry")!.click());
+    await settle();
+    expect(query("model-refresh-issue")?.textContent).toContain("check");
+    expect(await reportTransform()).toEqual({ path, unavailable: true });
+    mocks.listAt.mockResolvedValue(listing(REV_3, BLOB_A));
+    await act(async () => query("model-refresh-retry")!.click());
+    await settle();
+    expect(query("model-refresh-issue")).toBeNull();
+    expect(await reportTransform()).toMatchObject({ path, blobOid: BLOB_A, scalePercent: 120 });
+    await commit("4".repeat(40));
+    await commit("5".repeat(40), "b".repeat(40));
+    expect(query("model-refresh-issue")).toBeNull();
+    expect(query("model-update")?.getAttribute("data-blob")).toBe("b".repeat(40));
+    expect(await reportTransform()).toEqual({ path, unavailable: true });
+    expect(query("model-part")).toBeNull();
+    expect(query("model-viewer")).toBe(viewer);
+    expect(mocks.getRawUrl).not.toHaveBeenCalled();
+    await act(async () => query("model-replaced")!.click());
+    expect(query("model-part")).not.toBeNull();
+  });
+
   it("queues changed model bytes for the same editor and drops the queue on a revert", async () => {
     mocks.getRawUrl.mockResolvedValue("https://origin.test/raw/table.glb");
     const listing = (rev: string, blobOid: string) => ({
