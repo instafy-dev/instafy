@@ -1951,9 +1951,9 @@ jobs:
           test -x "$CARGO_TARGET_DIR/debug/codex-code-mode-host"
 
       - name: Run database-free Rust test suite
-        # Overlap the isolated retry waits with the library and client tests
-        # after compiling once. Keep the models serial because they stage the
-        # same host beside their binary. Join both before proxy_integration.
+        # Compile once. Keep all tests that stage the code-mode host in
+        # one serial group. Run the independent targets on the same runner
+        # and join both groups even when one fails.
         run: |
           if [[ '${{ runner.environment == 'self-hosted' && runner.os == 'Linux' }}' == true && "${RUSTFLAGS+x}" != x ]]; then
             export RUSTFLAGS='-C link-arg=-fuse-ld=lld'
@@ -1964,34 +1964,39 @@ jobs:
             cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_retry_budget -- --test-threads=1
             INSTAFY_TEST_CODEX_MODEL=own-ai-default cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_retry_budget -- --test-threads=1
             INSTAFY_TEST_CODEX_MODEL=gpt-5.5 cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_retry_budget -- --test-threads=1
-          ) > "$RUNNER_TEMP/agent-retries.log" 2>&1 &
-          retries=$!
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration codex_read_reference_ -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration native_compaction:: -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration native_images:: -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration granted_turns:: -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration native_subagents:: -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration browser_hand_back:: -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration stopped_turn:: -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration thread_mode:: -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration evidence_retry:: -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration reply_draft_stream:: -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration page_cards:: -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration codex_never_starts_claude:: -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration pages_of_their_own_chats:: -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration saved_change_reload:: -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration turn_wrap_up:: -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration client_timezone:: -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration proxy_stream:: -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration codex_embedded_ -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration isolated_tool_workers:: -- --test-threads=1
+          ) > "$RUNNER_TEMP/agent-proxy.log" 2>&1 &
+          proxy=$!
+          (
+            set -e
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --lib --test controller_client --test provider_mcp -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test claude_code_lane --test claude_code_supervision --test claude_code_live -- --test-threads=1
+            cargo test --manifest-path packages/runtime-agent/Cargo.toml --test run_instructions
+          ) &
+          local_tests=$!
           status=0
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --lib --test controller_client --test provider_mcp -- --test-threads=1 || status=$?
-          wait "$retries" || status=$?
-          cat "$RUNNER_TEMP/agent-retries.log"
-          if (( status != 0 )); then exit "$status"; fi
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration codex_read_reference_ -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration native_compaction:: -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration native_images:: -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration granted_turns:: -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration native_subagents:: -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration browser_hand_back:: -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration stopped_turn:: -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration thread_mode:: -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration evidence_retry:: -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration reply_draft_stream:: -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration page_cards:: -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration codex_never_starts_claude:: -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration pages_of_their_own_chats:: -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration saved_change_reload:: -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration turn_wrap_up:: -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration client_timezone:: -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration proxy_stream:: -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration codex_embedded_ -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration isolated_tool_workers:: -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test claude_code_lane --test claude_code_supervision --test claude_code_live -- --test-threads=1
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test run_instructions
+          wait "$local_tests" || status=$?
+          wait "$proxy" || status=$?
+          cat "$RUNNER_TEMP/agent-proxy.log"
+          exit "$status"
 
   rust-test-proxy:
     name: Rust test OpenAI proxy
