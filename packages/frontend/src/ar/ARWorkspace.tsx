@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CubeScan } from "iconoir-react";
 import { Button } from "../components/Button";
 import { Input } from "../components/Input";
@@ -13,8 +13,10 @@ import { useModelRefresh, type ModelRefresh } from "./useModelRefresh";
 import { modelCopy, prepare, previewAsset, type Asset } from "./modelPreview";
 import { capabilities, measure, NO_AR, objectScanError, previewFormat, scan } from "./nativeAR";
 import { buildModel } from "./photoScan/build";
-import { PhotoScan } from "./photoScan/PhotoScan";
 import type { PhotoScanRequest } from "./photoScan/types";
+
+// Viewing a saved model does not need the camera or photo decoder.
+const PhotoScan = lazy(() => import("./photoScan/PhotoScan").then(module => ({ default: module.PhotoScan })));
 
 // Only a fresh eight-view preview owns the outlines. Never infer them from
 // file metadata or attach them to a saved copy, AR export or chat context.
@@ -370,33 +372,37 @@ export default function ARWorkspace({
   );
   return <div className="h-full overflow-y-auto overscroll-contain text-sm text-slate-700 dark:text-slate-200">
     <div className="mx-auto flex max-w-3xl flex-col gap-3 p-4">
-      {!source && !asset && photos && <PhotoScan closing={confirmingClose} onHasViews={setHasViews}
-        onDepthScan={depthAvailable ? async signal => {
-          setHasViews(true);
-          try {
-            const file = await scan("editableObject");
-            if (!file || signal.aborted) return;
-            // Grouping is optional. If the device cannot start a worker the
-            // original native scan is still editable and can be saved.
-            if (file.format === "glb") {
-              const bytes = await buildModel({ capture: file.bytes }, signal).catch(() => file.bytes);
-              if (!signal.aborted) await open({ ...file, bytes }, signal);
-            } else await open(file, signal);
-          } catch (error) {
-            throw new Error(objectScanError(error));
-          } finally {
-            if (!signal.aborted) setHasViews(false);
-          }
-        } : undefined}
-        onOpen={async (bytes, signal, request) => {
-          await open({ format: "glb", bytes }, signal, { request, reversed: false });
-          if (!signal.aborted) setHasViews(false);
-        }}
-        onCancel={() => {
-          setHasViews(false);
-          if (onExitPhotoScan) onExitPhotoScan();
-          else setPhotos(false);
-        }} />}
+      {!source && !asset && photos && (
+        <Suspense fallback={<LoadingStatus>Loading scanner…</LoadingStatus>}>
+          <PhotoScan closing={confirmingClose} onHasViews={setHasViews}
+            onDepthScan={depthAvailable ? async signal => {
+              setHasViews(true);
+              try {
+                const file = await scan("editableObject");
+                if (!file || signal.aborted) return;
+                // Grouping is optional. If the device cannot start a worker the
+                // original native scan is still editable and can be saved.
+                if (file.format === "glb") {
+                  const bytes = await buildModel({ capture: file.bytes }, signal).catch(() => file.bytes);
+                  if (!signal.aborted) await open({ ...file, bytes }, signal);
+                } else await open(file, signal);
+              } catch (error) {
+                throw new Error(objectScanError(error));
+              } finally {
+                if (!signal.aborted) setHasViews(false);
+              }
+            } : undefined}
+            onOpen={async (bytes, signal, request) => {
+              await open({ format: "glb", bytes }, signal, { request, reversed: false });
+              if (!signal.aborted) setHasViews(false);
+            }}
+            onCancel={() => {
+              setHasViews(false);
+              if (onExitPhotoScan) onExitPhotoScan();
+              else setPhotos(false);
+            }} />
+        </Suspense>
+      )}
       {!source && !asset && !photos && <>
         <div className="flex flex-col items-center gap-3 rounded-xl bg-slate-100 p-6 text-center dark:bg-white/5">
           <CubeScan className="h-10 w-10" aria-hidden="true" />

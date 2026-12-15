@@ -5,8 +5,7 @@ import {
   type FrontendFeatureModule,
   type SavedModelActionProps,
 } from "../frontendFeatureModule";
-import { getModelActions } from "../modelActionRegistry";
-import { APPLICATION_FRONTEND_FEATURE_MODULES } from "../publicFrontendFeatureManifest";
+import { getModelActions, registerModelActions } from "../modelActionRegistry";
 
 function Action({ blockedReason }: SavedModelActionProps) {
   return blockedReason;
@@ -33,13 +32,11 @@ describe("saved model actions", () => {
     ])).toThrow(/Duplicate frontend feature model action contribution id "measure"/);
   });
 
-  it("includes the independent perspective and print review actions in the public build", () => {
-    const { modelActions } = createFrontendFeatureComposition(APPLICATION_FRONTEND_FEATURE_MODULES);
-    expect(modelActions.map((action) => action.id)).toEqual(["holoprint.perspective", "holoprint.placement", "holoprint.review"]);
-  });
-
   it("starts empty and exposes the actions registered by this build", async () => {
     expect(getModelActions()).toEqual([]);
+    // Bootstrap must replace earlier registrations, even for an empty build.
+    registerModelActions([{ id: "measure", Action }]);
+    expect(getModelActions()).toEqual([{ id: "measure", Action }]);
     const { APPLICATION_FRONTEND_FEATURES } = await import("../applicationFrontendFeatureComposition");
     expect(getModelActions()).toEqual(APPLICATION_FRONTEND_FEATURES.modelActions);
     expect(Object.isFrozen(getModelActions())).toBe(true);

@@ -37,9 +37,21 @@ await call("finish", { jobId, digest, request: input })
 
 Expect `completed` and `dryRun: true`. Repeating the last line must fail. To test invalidation, prepare and approve a fresh job, then change the scale before finishing. To cancel from a client, call `await call("cancel", { jobId })`.
 
+## Enable the Studio integration
+
+The default Studio build includes the 3D viewer, photo scanning and AR. It omits Holoprint and never looks for a printer station when a saved model opens. Starting the station alone does not add controls to Studio.
+
+To include **Perspective**, **Preview at scale** and **Print review**, choose the [Holoprint manifest](../../../src/features/holoprint/holoprintFrontendFeatureManifest.ts). It extends the public feature list. From `packages/frontend` with the local stack running, start Studio in a separate terminal.
+
+```sh
+INSTAFY_FRONTEND_FEATURE_MANIFEST="$PWD/src/features/holoprint/holoprintFrontendFeatureManifest.ts" pnpm dev --host 127.0.0.1 --port 5173
+```
+
+For a production bundle, replace the `pnpm dev` command and its arguments with `pnpm build`. Use the same manifest for both ends of a preview handoff. To return to standard Studio, restart or rebuild without that variable. If you already maintain a custom manifest, include the [feature module](../../../src/features/holoprint/holoprintFeatureModule.ts) once in your existing module list.
+
 ## Review a saved model in Studio
 
-Use the public Studio build on the same computer as the station. Pass your space ID as `--project`, a name for the simulated printer as `--printer` and the exact local Studio origin as `--origin`. For example, from `packages/frontend` with the local stack running and `SPACE_ID` set to the space you want to test, run the following in a terminal.
+Use a Holoprint-enabled Studio build on the same computer as the station. Pass your space ID as `--project`, a name for the simulated printer as `--printer` and the exact local Studio origin as `--origin`. For example, from `packages/frontend` with the local stack running and `SPACE_ID` set to the space you want to test, run the following in a terminal.
 
 ```sh
 node scripts/holoprint-station.mjs --project "$SPACE_ID" --printer bench-01 --origin http://127.0.0.1:5173
@@ -55,7 +67,7 @@ The action depends on discovery of the matching local station, Web Crypto and We
 
 ## Preview from one viewpoint
 
-In the public Studio build, open **Perspective** on a saved GLB or on the selected version in **History**. This works without a station. Inside **Print review**, the same action previews the reviewed bytes, scale and orientation. It never prepares or approves a job. Close it to return to the ordinary rotating view.
+In a Holoprint-enabled build, open **Perspective** on a saved GLB or on the selected version in **History**. This works without a station. Inside **Print review**, the same action previews the reviewed bytes, scale and orientation. It never prepares or approves a job. Close it to return to the ordinary rotating view.
 
 1. Drag or use arrow keys to move the viewpoint. **Center** or Home resets it. **Fit to view** uses a virtual screen. The dimensions below the model describe the part, independent of how large it appears.
 2. For a scale estimate, measure the full line on your display, enter its length in millimeters and choose **Apply**. The calibrated scale holds at the plane of the display. Perspective changes the apparent size of features in front of or behind it. Recheck after moving the window, changing zoom or switching screens.

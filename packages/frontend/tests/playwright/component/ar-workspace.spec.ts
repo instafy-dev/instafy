@@ -19,6 +19,11 @@ function model(objectCapture = false) {
 }
 
 async function mount(page: Page) {
+  const scannerRequests: string[] = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (/\/photoScan\/(PhotoScan|ScanCamera|photo|coverage)\.tsx?$/.test(path)) scannerRequests.push(path);
+  });
   const deps = await resolveViteReactDependencies(page);
   const main = `
     import "/src/styles/tailwind.css";
@@ -63,13 +68,14 @@ async function mount(page: Page) {
   await page.route(`**${fixture}/main.js`, route => route.fulfill({ contentType: "application/javascript", body: main }));
   await page.goto(fixture);
   await expect(page.getByRole("button", { name: "Import model" })).toBeVisible({ timeout: 60_000 });
+  return scannerRequests;
 }
 
 test.use({ launchOptions: { args: ["--enable-unsafe-swiftshader"] } });
 
 test("edits a local model and reopens the saved GLB with the same dimensions and note", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await mount(page);
+  const scannerRequests = await mount(page);
   await page.locator("input[type=file]").setInputFiles({ name: "model.glb", mimeType: "model/gltf-binary", buffer: model() });
   await expect(page.getByText("100 × 80 × 20 mm")).toBeVisible();
   await expect(page.getByRole("button", { name: "View in AR" })).toHaveCount(0);
@@ -98,16 +104,19 @@ test("edits a local model and reopens the saved GLB with the same dimensions and
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download GLB" }).click();
   expect((await download).suggestedFilename()).toBe("model.glb");
+  expect(scannerRequests).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
 test("turns eight local silhouettes into a measured copy and reopens it in chat", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await mount(page);
+  const scannerRequests = await mount(page);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
+  expect(scannerRequests).toEqual([]);
   await button("Scan from photos").click();
   await expect(button("Scan with depth")).toHaveCount(0);
   await expect(page.getByLabel("Take a scan photo")).toHaveAttribute("capture", "environment");
+  expect(scannerRequests).toContain("/src/ar/photoScan/PhotoScan.tsx");
   // Orthographic projections of a 100 × 80 × 20 mm box at 45° intervals.
   const views = await page.evaluate(() => Array.from({ length: 8 }, (_, i) => {
     const canvas = document.createElement("canvas");
