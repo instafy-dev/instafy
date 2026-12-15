@@ -6,9 +6,8 @@ function replaceExactly(source, from, to) {
   return source.replace(from, () => to);
 }
 
-// The required Browser UI rendering check became an aggregate of two parts,
-// each running half of the component cases with Playwright's --shard. These
-// builders state the reviewed split as a function of the former single job.
+// The required Browser UI rendering check aggregates two Playwright shards
+// and a separate co-browsing job, all derived from the former single job.
 export const BROWSER_UI_PARTS = 2;
 const aggregateIf = "    if: ${{ always() && !(github.repository == 'instafy-dev/instafy' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected == true && cancelled()) }}\n";
 const cobrowsing = [
@@ -19,17 +18,19 @@ const cobrowsing = [
   "",
 ].join("\n");
 const cobrowsingResults = "            packages/frontend/test-results/browser-ci/shared-cobrowsing\n";
+const render = "      - name: Run browser component rendering proofs\n        run: pnpm test:browser:ci browser-ui\n";
+const renderResults = "            packages/frontend/test-results/browser-ci/browser-ui\n";
 const browserTools = "for (const tool of ['bash', 'git', 'curl', 'tar', 'unzip', 'sudo', 'apt-get', 'xvfb-run', 'Xvfb', 'xauth'])";
 const aggregateTools = "for (const tool of ['bash', 'git'])";
 const aggregateSteps = [
-  "      - name: Require both Browser UI parts to succeed",
+  "      - name: Require both Browser UI parts and co-browsing to succeed",
   "        env:",
   "          BROWSER_UI_RESULTS: ${{ toJSON(needs) }}",
   "        shell: bash",
   "        run: |",
   "          node <<'NODE'",
   "          const assert = require('node:assert/strict');",
-  "          const expected = ['browser-ui-1', 'browser-ui-2'];",
+  "          const expected = ['browser-ui-1', 'browser-ui-2', 'browser-cobrowsing'];",
   "          const results = JSON.parse(process.env.BROWSER_UI_RESULTS);",
   "          assert.ok(results && typeof results === 'object' && !Array.isArray(results));",
   "          assert.deepEqual(Object.keys(results).sort(), expected.sort());",
@@ -58,9 +59,17 @@ export function browserUiPartJob(job, part) {
   text = replaceExactly(text, "        run: pnpm test:browser:ci browser-ui\n",
     `        run: pnpm test:browser:ci browser-ui --shard=${part}/${BROWSER_UI_PARTS}\n`);
   text = replaceExactly(text, "          name: browser-ui-rendering\n", `          name: browser-ui-rendering-${part}\n`);
-  // Only the first part runs the co-browsing protocol fixture and keeps its results.
-  if (part !== 1) text = replaceExactly(replaceExactly(text, cobrowsing, ""), cobrowsingResults, "");
-  return text;
+  return replaceExactly(replaceExactly(text, cobrowsing, ""), cobrowsingResults, "");
+}
+
+/** Only the co-browsing steps and their results, on one hosted runner. */
+export function browserCobrowsingJob(job) {
+  const checkout = job.indexOf("      - name: Checkout the tested revision\n");
+  assert.ok(checkout > 0);
+  let steps = replaceExactly(job.slice(checkout), "          submodules: recursive\n", "");
+  steps = replaceExactly(replaceExactly(steps, render, ""), renderResults, "");
+  steps = replaceExactly(steps, "          name: browser-ui-rendering\n", "          name: shared-cobrowsing\n");
+  return "    name: Shared Browser co-browsing\n    runs-on: ubuntu-24.04\n    timeout-minutes: 40\n    steps:\n" + steps;
 }
 
 /** The required aggregate, built from the former single Browser UI job. */
@@ -69,15 +78,15 @@ export function browserUiAggregateJob(job) {
   const qualify = job.match(/^      - name: Qualify isolated browser CI runner\n[\s\S]*?^          NODE\n/mu)?.[0];
   assert.ok(runsOn && qualify);
   const needs = Array.from({ length: BROWSER_UI_PARTS }, (_, index) => `      - browser-ui-${index + 1}\n`).join("");
-  return `    name: Browser UI rendering\n    needs:\n${needs}${aggregateIf}${runsOn}    timeout-minutes: 5\n    steps:\n`
+  return `    name: Browser UI rendering\n    needs:\n${needs}      - browser-cobrowsing\n${aggregateIf}${runsOn}    timeout-minutes: 5\n    steps:\n`
     + replaceExactly(qualify, browserTools, aggregateTools) + aggregateSteps;
 }
 
-// Test-only inverse of the split: proves the aggregate and both parts are
+// Test-only inverse of the split: proves the aggregate and all children are
 // exactly the builders' output for one former job, then restores that job.
 export function withoutBrowserUiParts(file, source) {
   if (file !== "browser-e2e.yml") return source;
-  const markers = ["browser-ui", ...Array.from({ length: BROWSER_UI_PARTS }, (_, index) => `browser-ui-${index + 1}`)]
+  const markers = ["browser-ui", ...Array.from({ length: BROWSER_UI_PARTS }, (_, index) => `browser-ui-${index + 1}`), "browser-cobrowsing"]
     .map((key) => `\n  ${key}:\n`);
   for (const marker of markers) assert.equal(count(source, marker), 1, `exactly one ${marker.trim()} job must remain`);
   const blocks = [];
@@ -93,8 +102,11 @@ export function withoutBrowserUiParts(file, source) {
   job = job.replaceAll('-public-browser-ui-1",', '-public-browser-ui",');
   job = replaceExactly(job, `        run: pnpm test:browser:ci browser-ui --shard=1/${BROWSER_UI_PARTS}\n`, "        run: pnpm test:browser:ci browser-ui\n");
   job = replaceExactly(job, "          name: browser-ui-rendering-1\n", "          name: browser-ui-rendering\n");
+  job = replaceExactly(job, render, cobrowsing + render);
+  job = replaceExactly(job, renderResults, renderResults + cobrowsingResults);
   const expected = markers[0] + browserUiAggregateJob(job)
-    + markers.slice(1).map((marker, index) => marker + browserUiPartJob(job, index + 1)).join("");
+    + markers.slice(1, -1).map((marker, index) => marker + browserUiPartJob(job, index + 1)).join("")
+    + markers.at(-1) + browserCobrowsingJob(job);
   assert.equal(region, expected, "the Browser UI split must be exactly the reviewed aggregate and its parts");
   return source.replace(region, () => markers[0] + job);
 }

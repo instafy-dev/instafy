@@ -104,6 +104,7 @@ jobs:
     needs:
       - browser-ui-1
       - browser-ui-2
+      - browser-cobrowsing
     if: ${{ always() && !(github.repository == 'instafy-dev/instafy' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected == true && cancelled()) }}
     runs-on: >-
       ${{ vars.CI_BROWSER_SELF_HOSTED == 'true'
@@ -150,14 +151,14 @@ jobs:
             execFileSync('/bin/bash', ['-c', 'command -v "$1" >/dev/null', 'browser-ci-preflight', tool], { timeout: 1000, stdio: 'ignore' });
           }
           NODE
-      - name: Require both Browser UI parts to succeed
+      - name: Require both Browser UI parts and co-browsing to succeed
         env:
           BROWSER_UI_RESULTS: ${{ toJSON(needs) }}
         shell: bash
         run: |
           node <<'NODE'
           const assert = require('node:assert/strict');
-          const expected = ['browser-ui-1', 'browser-ui-2'];
+          const expected = ['browser-ui-1', 'browser-ui-2', 'browser-cobrowsing'];
           const results = JSON.parse(process.env.BROWSER_UI_RESULTS);
           assert.ok(results && typeof results === 'object' && !Array.isArray(results));
           assert.deepEqual(Object.keys(results).sort(), expected.sort());
@@ -240,10 +241,6 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Install locked Chromium and operating-system dependencies
         run: pnpm --filter @instafy/frontend exec playwright install --with-deps chromium
-      - name: Prove isolated co-browsing fixture boundaries
-        run: node --test scripts/shared-browser-cobrowsing-e2e.test.mjs
-      - name: Exercise routine approval and human-input handoff in real Chromium
-        run: node scripts/shared-browser-cobrowsing-e2e.mjs
       - name: Run browser component rendering proofs
         run: pnpm test:browser:ci browser-ui --shard=1/2
       - name: Retain fixture-only results and failure traces
@@ -253,7 +250,6 @@ jobs:
           name: browser-ui-rendering-1
           path: |
             packages/frontend/test-results/browser-ci/browser-ui
-            packages/frontend/test-results/browser-ci/shared-cobrowsing
           if-no-files-found: error
           retention-days: 7
 
@@ -331,6 +327,42 @@ jobs:
           name: browser-ui-rendering-2
           path: |
             packages/frontend/test-results/browser-ci/browser-ui
+          if-no-files-found: error
+          retention-days: 7
+
+  browser-cobrowsing:
+    name: Shared Browser co-browsing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout the tested revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          run_install: false
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+          cache: pnpm
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install locked Chromium and operating-system dependencies
+        run: pnpm --filter @instafy/frontend exec playwright install --with-deps chromium
+      - name: Prove isolated co-browsing fixture boundaries
+        run: node --test scripts/shared-browser-cobrowsing-e2e.test.mjs
+      - name: Exercise routine approval and human-input handoff in real Chromium
+        run: node scripts/shared-browser-cobrowsing-e2e.mjs
+      - name: Retain fixture-only results and failure traces
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: shared-cobrowsing
+          path: |
+            packages/frontend/test-results/browser-ci/shared-cobrowsing
           if-no-files-found: error
           retention-days: 7
 

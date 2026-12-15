@@ -1,5 +1,5 @@
 import { withoutManualCiRouting } from "./lib/manualCiRoutingTestBaseline.mjs";
-import { BROWSER_UI_PARTS, browserUiAggregateJob, browserUiPartJob, withoutBrowserUiJobBudget, withoutBrowserUiParts } from "./lib/browserUiBudgetTestBaseline.mjs";
+import { BROWSER_UI_PARTS, browserCobrowsingJob, browserUiAggregateJob, browserUiPartJob, withoutBrowserUiJobBudget, withoutBrowserUiParts } from "./lib/browserUiBudgetTestBaseline.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -19,6 +19,7 @@ const routedJobs = [
     name: `Browser UI rendering (${index + 1} of ${BROWSER_UI_PARTS})`, minutes: 40, tools: browserTools, conditions: 2 })),
 ];
 const partKeys = routedJobs.filter(job => /^browser-ui-\d+$/u.test(job.key)).map(job => job.key);
+const requiredJobs = [...partKeys, "browser-cobrowsing"];
 const jobSource = key => read(".github/workflows/browser-e2e.yml").split(`\n  ${key}:\n`)[1].split(/\n  [\w-]+:\n/u)[0];
 function callerContext(event = "pull_request") {
   const ref = event === "pull_request" ? "refs/pull/11/merge" : "refs/heads/main";
@@ -164,8 +165,8 @@ test("required browser lanes execute without secret or production authority", ()
   const workflow = read(".github/workflows/browser-e2e.yml");
   assert.match(workflow, /\n  workflow_call:/);
   assert.doesNotMatch(workflow, /secrets:|secrets\.|continue-on-error:|pull_request_target:|environment:/);
-  assert.equal((workflow.match(/persist-credentials: false/g) ?? []).length, 4 + BROWSER_UI_PARTS);
-  assert.equal((workflow.match(/runs-on: ubuntu-24\.04/g) ?? []).length, 0);
+  assert.equal((workflow.match(/persist-credentials: false/g) ?? []).length, 5 + BROWSER_UI_PARTS);
+  assert.equal((workflow.match(/runs-on: ubuntu-24\.04/g) ?? []).length, 1);
   assert.equal((workflow.match(/\|\| 'ubuntu-24\.04' }}/g) ?? []).length, 5 + BROWSER_UI_PARTS);
   assert.match(workflow, /xvfb-run -a pnpm test:browser:ci personal/);
   assert.match(workflow, /run: pnpm test:browser:ci browser-ui/);
@@ -174,7 +175,7 @@ test("required browser lanes execute without secret or production authority", ()
   assert.match(workflow, /install --yes --no-install-recommends x11-utils sqlite3 postgresql-client/);
   assert.doesNotMatch(workflow, /SUPABASE_DATABASE_ONLY:/);
   assert.match(workflow, /TEST_DATABASE_URL: postgresql:\/\/postgres:postgres@127\.0\.0\.1:54322\/postgres/);
-  assert.equal((workflow.match(/if-no-files-found: error/g) ?? []).length, 3 + BROWSER_UI_PARTS);
+  assert.equal((workflow.match(/if-no-files-found: error/g) ?? []).length, 4 + BROWSER_UI_PARTS);
   assert.match(workflow, /browser-ci\/shared-profile\/result\.json/);
   assert.match(workflow, /browser-ci\/shared-studio\/required-browser-result\.json/);
   assert.doesNotMatch(workflow, /--pass-with-no-tests|--retries=[1-9]|--grep/);
@@ -227,17 +228,17 @@ test("UI config basenames avoid pinned Brotli name detection without changing co
   assert.doesNotMatch(consumer, /vite\.browser-ui-ci\.config\.ts/);
 });
 
-test("the first Browser UI part includes the real co-browsing protocol fixture", () => {
-  const job = jobSource("browser-ui-1");
-  assert.match(job, /name: Browser UI rendering \(1 of 2\)/);
+test("the required co-browsing fixtures run once on a hosted runner alongside both component shards", () => {
+  const job = jobSource("browser-cobrowsing");
+  assert.ok(job.startsWith("    name: Shared Browser co-browsing\n    runs-on: ubuntu-24.04\n    timeout-minutes: 40\n    steps:\n"));
+  for (const key of requiredJobs) assert.doesNotMatch(jobSource(key), /^    (?:needs|if|strategy|concurrency):/mu);
   const install = job.indexOf("playwright install --with-deps chromium");
-  const guards = job.indexOf("node --test scripts/shared-browser-cobrowsing-e2e.test.mjs");
-  const fixture = job.indexOf("run: node scripts/shared-browser-cobrowsing-e2e.mjs");
-  const components = job.indexOf("run: pnpm test:browser:ci browser-ui --shard=1/2\n");
-  assert.ok(install >= 0 && guards > install && fixture > guards && components > fixture);
-  assert.match(job, /packages\/frontend\/test-results\/browser-ci\/shared-cobrowsing/);
-  const beforeChecks = job.slice(0, components).replace("        if: runner.environment == 'self-hosted'\n", "");
-  assert.doesNotMatch(beforeChecks, /if:|continue-on-error:|secrets:|secrets\./);
+  const guards = job.indexOf("run: node --test scripts/shared-browser-cobrowsing-e2e.test.mjs\n");
+  const fixture = job.indexOf("run: node scripts/shared-browser-cobrowsing-e2e.mjs\n");
+  const upload = job.indexOf("      - name: Retain fixture-only results and failure traces\n        if: always()\n");
+  assert.ok(install >= 0 && guards > install && fixture > guards && upload > fixture);
+  assert.ok(job.includes("          name: shared-cobrowsing\n          path: |\n            packages/frontend/test-results/browser-ci/shared-cobrowsing\n          if-no-files-found: error\n          retention-days: 7\n"));
+  assert.doesNotMatch(job.slice(0, upload), /if:|continue-on-error:|secrets:|secrets\.|self-hosted|submodules:|test:browser:ci/);
   // The fixture runs once per run: no other job runs it or keeps its results.
   const workflow = read(".github/workflows/browser-e2e.yml");
   for (const text of ["scripts/shared-browser-cobrowsing-e2e.test.mjs", "run: node scripts/shared-browser-cobrowsing-e2e.mjs", "browser-ci/shared-cobrowsing"]) {
@@ -271,9 +272,9 @@ test("historical workflow proofs reverse only the reviewed Browser UI split and 
   const source = fs.readFileSync(path.join(root, ".github/workflows/browser-e2e.yml"), "utf8");
   const unsplit = withoutBrowserUiParts("browser-e2e.yml", source);
   const job = unsplit.split("\n  browser-ui:\n")[1].split(/\n  [\w-]+:\n/u)[0];
-  // The split is exactly the reviewed aggregate and parts built from that one job.
+  // The aggregate, shards and co-browsing job all derive from that one job.
   assert.equal(source.replace(`\n  browser-ui:\n${browserUiAggregateJob(job)}\n  browser-ui-1:\n${browserUiPartJob(job, 1)}`
-    + `\n  browser-ui-2:\n${browserUiPartJob(job, 2)}`, () => `\n  browser-ui:\n${job}`), unsplit);
+    + `\n  browser-ui-2:\n${browserUiPartJob(job, 2)}\n  browser-cobrowsing:\n${browserCobrowsingJob(job)}`, () => `\n  browser-ui:\n${job}`), unsplit);
   assert.equal(withoutManualCiRouting("browser-e2e.yml", unsplit),
     withoutBrowserUiParts("browser-e2e.yml", withoutManualCiRouting("browser-e2e.yml", source)));
   const previous = unsplit.replace(job, () => job.replace("    timeout-minutes: 40", "    timeout-minutes: 30"));
@@ -301,6 +302,11 @@ test("historical workflow proofs reverse only the reviewed Browser UI split and 
     inSecond("-public-browser-ui-2\",", "-public-browser-ui-1\","),
     inSecond("    name: Browser UI rendering (2 of 2)", "    name: Browser UI rendering"),
     inAggregate("      - browser-ui-2\n", ""),
+    inAggregate("      - browser-cobrowsing\n", ""),
+    source.replace("    runs-on: ubuntu-24.04\n", "    runs-on: self-hosted\n"),
+    source.replace("run: node scripts/shared-browser-cobrowsing-e2e.mjs", "run: true"),
+    source.replace("          name: shared-cobrowsing\n", "          name: browser-ui-rendering-1\n"),
+    source.replace(`\n  browser-cobrowsing:\n${part("browser-cobrowsing")}`, ""),
     inAggregate("results[key].result, 'success'", "results[key].result === 'skipped' ? 'success' : results[key].result, 'success'"),
     inAggregate("    if: ${{ always() && ", "    if: ${{ "),
     inAggregate("    timeout-minutes: 5", "    timeout-minutes: 40"),
@@ -317,20 +323,20 @@ test("historical workflow proofs reverse only the reviewed Browser UI split and 
   }
 });
 
-test("the required Browser UI check runs after both parts and passes only when both succeeded", () => {
+test("the Browser UI check requires both component shards and the co-browsing fixtures", () => {
   const aggregate = jobSource("browser-ui");
-  assert.deepEqual(aggregate.match(/^    needs:\n((?:      - .+\n)+)/mu)?.[1].trim().split("\n").map(line => line.trim().slice(2)), partKeys);
+  assert.deepEqual(aggregate.match(/^    needs:\n((?:      - .+\n)+)/mu)?.[1].trim().split("\n").map(line => line.trim().slice(2)), requiredJobs);
   assert.ok(aggregate.includes("    if: ${{ always() && !(github.repository == 'instafy-dev/instafy' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected == true && cancelled()) }}\n"));
-  const program = aggregate.match(/      - name: Require both Browser UI parts to succeed\n        env:\n          BROWSER_UI_RESULTS: \$\{\{ toJSON\(needs\) \}\}\n        shell: bash\n        run: \|\n          node <<'NODE'\n([\s\S]*?)          NODE\n/u)?.[1];
+  const program = aggregate.match(/      - name: Require both Browser UI parts and co-browsing to succeed\n        env:\n          BROWSER_UI_RESULTS: \$\{\{ toJSON\(needs\) \}\}\n        shell: bash\n        run: \|\n          node <<'NODE'\n([\s\S]*?)          NODE\n/u)?.[1];
   assert.ok(program);
   const check = results => vm.runInNewContext(program.replace(/^          /gmu, ""), {
     require: name => { assert.equal(name, "node:assert/strict"); return assert; },
     process: { env: { BROWSER_UI_RESULTS: JSON.stringify(results) } },
   }, { timeout: 1000 });
-  const success = Object.fromEntries(partKeys.map(key => [key, { result: "success", outputs: {} }]));
+  const success = Object.fromEntries(requiredJobs.map(key => [key, { result: "success", outputs: {} }]));
   assert.doesNotThrow(() => check(success));
-  for (const key of partKeys) {
-    // A skipped or cancelled part never counts as passing.
+  for (const key of requiredJobs) {
+    // A skipped or cancelled job never counts as passing.
     for (const result of ["failure", "cancelled", "skipped", "timed_out", "neutral", "", "Success", null]) {
       assert.throws(() => check({ ...success, [key]: { result } }), `${key}/${result}`);
     }
@@ -342,7 +348,7 @@ test("the required Browser UI check runs after both parts and passes only when b
 test("the required Browser UI check proves the lane's whole contract on both parts' own results", () => {
   const aggregate = jobSource("browser-ui");
   const steps = aggregate.split("      - name: ").slice(1).map(step => step.split("\n")[0]);
-  assert.deepEqual(steps, ["Qualify isolated browser CI runner", "Require both Browser UI parts to succeed", "Checkout the tested revision",
+  assert.deepEqual(steps, ["Qualify isolated browser CI runner", "Require both Browser UI parts and co-browsing to succeed", "Checkout the tested revision",
     "Download both parts' results", "Require every required case across both parts"]);
   assert.ok(aggregate.includes("        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1\n"
     + "        with:\n          pattern: browser-ui-rendering-*\n          path: ${{ runner.temp }}/browser-ui-parts\n"));

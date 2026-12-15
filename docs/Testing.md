@@ -122,8 +122,8 @@ It also calls the secret-free `Browser verification` workflow on every pull
 request, `main` push, and manual Public Build run. That workflow has three
 required checks: `Personal Browser E2E`, `Browser UI rendering`, and
 `Shared Browser profile E2E`. The Shared check aggregates two complete,
-independent fixture jobs, and the Browser UI check aggregates the two parts
-its component cases run in. A failure in any of them fails Public Build,
+independent fixture jobs, and the Browser UI check requires both component
+shards and the separate co-browsing job. A failure in any of them fails Public Build,
 including its downstream release-workflow result. Repository administrators
 must also require the emitted browser job checks in branch protection; adding
 workflow YAML does not change repository protection settings.
@@ -1712,9 +1712,9 @@ CI runs the serial `browser-ui` lane in two parts, one job each:
 Playwright splits by test count. A part's reporter checks only its own cases
 (each passes on its single attempt; skips, expected failures and retries still
 fail) and records which part it is. The required `Browser UI rendering` check
-runs after both parts, fails unless both succeeded (a skipped or cancelled part
-fails it), and then checks the lane's whole inventory on both parts' receipts
-together, so a case that no part ran fails the lane. Locally,
+waits for both parts and the co-browsing job. A failed, skipped, cancelled or
+missing job fails the check. It then checks the whole component inventory on
+both parts' receipts together, so a case that no part ran fails the lane. Locally,
 `pnpm test:browser:ci browser-ui` still runs the whole lane in one run with the
 same inventory check. Each part keeps the lane's 30-minute suite budget and
 its job's 40-minute limit; on hosted runners a part's cases take about five
@@ -1842,9 +1842,11 @@ deltas, and device pixel ratios with the runtime's actual JSON parser features.
 They retain strict field/type checks and the existing finite-value and viewport
 bounds; successful integer-coordinate clicks alone are insufficient coverage.
 
-The first part of the required **Browser UI rendering** check also runs the
-real co-browsing tool fixtures before its share of the UI lane. Two run at
-a time on the same runner. Page reading and step timing start first because
+The **Shared Browser co-browsing** job runs alongside both component shards
+on one GitHub-hosted Ubuntu runner. It uses the locked Chromium browser and
+needs no Codex submodule. Its seven-day `shared-cobrowsing` artifact is
+separate from the two `browser-ui-rendering-*` component receipts.
+Two fixtures run at a time. Page reading and step timing start first because
 they deliberately wait on slow sites. Each fixture has its own disposable
 home, browser profile, loopback ports and result files. After a failure the
 runner waits for the other active fixture to finish cleanup and starts no
