@@ -15,6 +15,12 @@ const CONTENT = [
   `Run \`${COMMAND}\`.`,
   `Run \`${COMMAND}\`, then inspect the result.`,
   `Inspect \`${MULTILINE}\`.`,
+  [
+    "| Option | Availability | Accessibility | Cancellation | Total | Details |",
+    "| --- | --- | --- | --- | ---: | --- |",
+    "| North | Morning | Step-free | Refundable | $80 | `north.txt:2` |",
+    "| South | `hours.txt:1` | `entry.txt:2` | `terms.txt:3` | $90 | `south.txt:4` |",
+  ].join("\n"),
 ].join("\n\n");
 
 async function mountFixture(page: Page, dark: boolean, ownMessage?: { content: string; repeatedQuote: string }): Promise<void> {
@@ -33,7 +39,11 @@ async function mountFixture(page: Page, dark: boolean, ownMessage?: { content: s
         ...["human", "assistant"].map((role) => React.createElement("article", {
           key: role, "data-testid": "reading-" + role,
           style: { width: "100%", maxWidth: "800px", marginBottom: "32px" },
-        }, React.createElement(MessageContent, { content: ${JSON.stringify(CONTENT)} }))),
+        }, React.createElement(MessageContent, {
+          content: ${JSON.stringify(CONTENT)},
+          isAssistantReply: role === "assistant",
+          isOwnMessage: role === "human",
+        }))),
       ),
     );`;
   const html = `<!doctype html><html class="${dark ? "dark" : ""}"><head>
@@ -168,6 +178,36 @@ test("own references expand in a narrow chat and stay visible when the pane grow
   await page.setViewportSize({ width: 960, height: 640 });
   await expect(toggle).toBeHidden();
   await expect(references.last()).toBeVisible();
+});
+
+test("a narrow reply keeps row labels beside the last column as the table scrolls", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await mountFixture(page, false);
+  const table = page.getByTestId("reading-assistant").getByRole("region", { name: "Table" });
+  const label = table.getByRole("cell", { name: "North", exact: true });
+  const start = await label.evaluate(node => node.getBoundingClientRect().left);
+  await table.focus();
+  await page.keyboard.press("Tab");
+  const source = table.locator('button[data-workspace-path="north.txt"]');
+  await expect(source).toBeFocused();
+  await expect.poll(() => table.evaluate(node => node.scrollLeft)).toBeGreaterThan(0);
+  expect(await label.evaluate(node => node.getBoundingClientRect().left)).toBeCloseTo(start, 0);
+  await expect(source).toBeInViewport({ ratio: 1 });
+  const links = table.locator("tbody tr").last().getByRole("button");
+  await links.last().focus();
+  for (let index = 2; index >= 0; index--) {
+    await page.keyboard.press("Shift+Tab");
+    const link = links.nth(index);
+    await expect(link).toBeFocused();
+    const edge = await label.evaluate(node => node.getBoundingClientRect().right);
+    expect(await link.evaluate(node => node.getBoundingClientRect().left)).toBeGreaterThanOrEqual(edge);
+  }
+  await expect(page.getByTestId("reading-human").getByRole("cell", { name: "North", exact: true })).toHaveCSS("position", "static");
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await expect(label).toHaveCSS("position", "static");
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.addStyleTag({ content: "html { font-size: 24px; }" });
+  await expect(label).toHaveCSS("position", "static");
 });
 
 for (const width of [360, 1024]) {
