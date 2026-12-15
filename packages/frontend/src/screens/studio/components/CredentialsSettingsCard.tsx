@@ -1527,7 +1527,10 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   const modelCredential = agentOwnAi ? pinnedCredential : defaultCodexCredential;
   const agentDefaultModel = modelCredential && !modelCredential.revokedAt
     ? modelCredential.defaultModel ?? agentModelOptions[0]?.id
-    : !agentOwnAi && managedAiSelected ? managedAi?.modelLabel ?? managedAi?.modelId : null;
+    : null;
+  const managedModelLabel = !agentOwnAi && managedAiSelected && !agentEngineDraft
+    ? managedAi?.modelLabel ?? managedAi?.modelId ?? managedAi?.label
+    : null;
 
   const handleAgentProviderChange = useCallback(
     (provider: AiProviderId) => {
@@ -1761,6 +1764,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         backups={agentBackupsField}
         modelId={agentModelDraft}
         defaultModel={agentDefaultModel}
+        managedModelLabel={managedModelLabel}
         modelOptions={creatingWithoutConnection || chosenAgentAiEngine ? [] : agentModelOptions}
         connectionHint={creatingWithoutConnection && !chosenAgentAiEngine
           ? !credentialRequirements?.success

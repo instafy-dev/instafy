@@ -190,6 +190,20 @@ describe("ParticipantsDrawer", () => {
     expect(drawer?.textContent).not.toContain(DEFAULT_PROJECT_AI_MODEL);
   });
 
+  it("keeps the managed model read-only even when the profile can be edited", async () => {
+    await act(async () => publishChatParticipants(snapshot({
+      editing: { credentials: [], saveAgent: vi.fn() },
+      agents: [{
+        ...snapshot().agents[0], agentId: "agent-1", canEditProfile: true, providerId: "openai",
+        model: null, modelLabel: "GPT-6 Luna", credentialState: "managed",
+      }],
+    })));
+    await render();
+    expect(container.querySelector('[data-testid="participants-agent-controls"]')?.textContent).toContain("GPT-6 Luna");
+    expect(container.querySelector('[data-testid="drawer-agent-model-select-octo"]')).toBeNull();
+    expect(container.querySelector('[data-testid="drawer-agent-reasoning-select-octo"]')).not.toBeNull();
+  });
+
   it("shows built-in Octo as its coin and every other agent as its hatchling", async () => {
     // The drawer used to draw every agent as a gradient initial, so Octo was an
     // "O" here while every other surface showed its coin (docs/Brand.md).

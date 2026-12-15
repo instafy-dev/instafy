@@ -863,6 +863,18 @@ describe("CredentialsSettingsCard", () => {
     expect(mocks.updateAgent.mock.lastCall?.[1]).not.toHaveProperty("credentialId");
   });
 
+  it("shows the managed model without overwriting a saved personal choice", async () => {
+    mocks.listCredentials.mockResolvedValue({ success: true, credentials: [] });
+    mocks.getCredentialRequirements.mockResolvedValue({
+      ...managedRequirements, managedAi: { ...managedRequirements.managedAi, modelLabel: "GPT-6 Luna" },
+    });
+    await renderAgent({ ...inheritedAgent, handle: "octo", model: "gpt-6.3-astra" });
+    await openAgent("octo");
+    expect(mocks.agentProfileProps!.managedModelLabel).toBe("GPT-6 Luna");
+    await saveProfile();
+    expect(mocks.updateAgent.mock.lastCall?.[1]).not.toHaveProperty("model");
+  });
+
   it("never offers Persistent or Astra for managed AI, even if Astra is the managed model", async () => {
     mocks.listCredentials.mockResolvedValue({ success: true, credentials: [] });
     mocks.getCredentialRequirements.mockResolvedValue({

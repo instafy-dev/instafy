@@ -66,8 +66,10 @@ export function resolveRosterCredential<C extends RosterCredential>(input: {
       credential: null,
       labelCredential: null,
       managedLabel: managedAi.label,
-      model: pinnedModel,
-      modelLabel: pinnedModel ?? managedAi.modelLabel ?? managedAi.modelId ?? null,
+      // Managed jobs use the operator's model. Leave personal choices on
+      // the profile so they apply again when the user switches back.
+      model: null,
+      modelLabel: managedAi.modelLabel ?? managedAi.modelId ?? null,
     };
   }
   return own("none", null);

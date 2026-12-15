@@ -32,12 +32,12 @@ describe("resolveRosterCredential", () => {
     }
   });
 
-  it("shows the managed lane and its model when the space has no credential of its own", () => {
+  it.each([null, "gpt-6.3-astra", "gpt-6.1-sol"])("shows the managed model regardless of the personal pick (%s)", (pinnedModel) => {
     // Oct 16: the roster said "gpt-5.6-sol · No AI credential" in a managed-AI space whose turns all ran on
     // GPT-6 Luna.
     const resolved = resolveRosterCredential({
       pinnedCredentialId: null,
-      pinnedModel: null,
+      pinnedModel,
       providerDefaultModel: "gpt-5.6-sol",
       credentialsById: new Map(),
       defaultCredential: null,
