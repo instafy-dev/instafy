@@ -722,7 +722,13 @@ describe("CredentialsConnectModal", () => {
     expect(document.body.textContent).toContain("ABCD-EFGH");
   });
 
-  it("shows only the failure and its actions once a device login fails", async () => {
+  const expired = "The code expired. Get a new one to try again.";
+  const otherError = "Could not load connections.";
+  it.each([
+    { deviceAuthError: null, alerts: [expired] },
+    { deviceAuthError: expired, alerts: [expired] },
+    { deviceAuthError: otherError, alerts: [otherError, expired] },
+  ])("shows each distinct device login error once with flow error $deviceAuthError", async ({ deviceAuthError, alerts }) => {
     const onBeginDeviceAuth = vi.fn();
     const onCancelDeviceAuthSession = vi.fn();
     await act(async () => {
@@ -735,8 +741,9 @@ describe("CredentialsConnectModal", () => {
             deviceAuthSession: pendingDeviceSession({
               sessionId: "session-expired",
               status: "failed",
-              error: "The code expired. Get a new one to try again.",
+              error: expired,
             }),
+            deviceAuthError,
             onBeginDeviceAuth,
             onCancelDeviceAuthSession,
           })}
@@ -744,9 +751,10 @@ describe("CredentialsConnectModal", () => {
       );
     });
 
-    expect(Array.from(document.querySelectorAll('[role="alert"]')).map((node) => node.textContent)).toEqual([
-      "The code expired. Get a new one to try again.",
-    ]);
+    expect(Array.from(document.querySelectorAll('[role="alert"]'), (node) => node.textContent)).toEqual(alerts);
+    expect(
+      document.querySelector('[data-testid="credentials-codex-device-login"] [role="alert"]')?.textContent,
+    ).toBe(expired);
     // A dead code is not offered for copying.
     expect(document.body.textContent).not.toContain("ABCD-EFGH");
     expect(document.querySelector('button[aria-label="Copy device code"]')).toBeNull();
