@@ -124,6 +124,16 @@ async fn connecting_own_ai_keeps_instafy_ai_the_default_unless_asked() -> anyhow
         .await?;
         assert_eq!(status, StatusCode::OK, "{created}");
         assert_eq!(created["isDefault"], json!(false), "{created}");
+        let (_, connections) = send(&app, &token, "GET", "/me/credentials", None).await?;
+        assert_eq!(connections[0]["defaultModel"], "gpt-6.3-astra");
+        let credential_id: Uuid = serde_json::from_value(created["credentialId"].clone())?;
+        let inherited = crate::tests::sql_one::<bool>(
+            &pool,
+            "select model is null and reasoning_effort is null from user_agents where credential_id = $1",
+            &[&credential_id],
+        )
+        .await?;
+        assert!(inherited, "import must leave model and effort unpinned");
         let (_, requirements) =
             send(&app, &token, "GET", "/me/credentials/requirements", None).await?;
         assert_eq!(
@@ -157,6 +167,7 @@ async fn connecting_own_ai_keeps_instafy_ai_the_default_unless_asked() -> anyhow
         );
         let managed_ai = &requirements["managedAi"];
         assert_eq!(managed_ai["available"], json!(true), "{managed_ai}");
+        assert_eq!(managed_ai["modelId"], "gpt-6-luna");
         assert_eq!(managed_ai["remainingPrompts"], json!(20));
         assert!(
             managed_ai.get("unavailableReason").is_none(),

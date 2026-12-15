@@ -784,6 +784,13 @@ preselects that exact connection, even with multiple accounts from one provider.
 Adding a second account here keeps your existing default. Choose **Make default**
 on its row to change it.
 
+### Default model
+
+Leave the model on **Default** to follow the selected connection. Personal ChatGPT and
+Codex logins default to `gpt-6.3-astra`, OpenAI API keys to `gpt-6.1-sol`, and Instafy AI
+to `gpt-6-luna`. Choose a specific model to keep that choice for the agent.
+Inheriting Astra leaves the usual reasoning options in place.
+
 ### Persistent reasoning
 
 In **Your AI → Agents**, choose a personal OpenAI API key or ChatGPT login for the agent.

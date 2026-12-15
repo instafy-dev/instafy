@@ -4,6 +4,7 @@ import type { ParticipantCredentialState } from "./chatParticipantsStore";
 export interface RosterCredential {
   id: string;
   revokedAt?: string | null;
+  defaultModel?: string | null;
 }
 
 /** The managed-AI lane as the controller's credential requirements report it. */
@@ -25,7 +26,7 @@ export interface RosterCredentialResolution<C extends RosterCredential> {
   managedLabel: string | null;
   /** The model id the agent pins, or null when it runs on its lane's default. */
   model: string | null;
-  /** What to show for the model: the pinned id, the managed lane's model, or the provider default. */
+  /** The pinned id or the effective default for this connection or managed AI. */
   modelLabel: string | null;
 }
 
@@ -50,7 +51,7 @@ export function resolveRosterCredential<C extends RosterCredential>(input: {
     labelCredential,
     managedLabel: null,
     model: pinnedModel,
-    modelLabel: pinnedModel ?? providerDefaultModel,
+    modelLabel: pinnedModel ?? credential?.defaultModel ?? providerDefaultModel,
   });
   if (pinnedCredentialId) {
     const pinned = credentialsById.get(pinnedCredentialId) ?? null;
@@ -65,8 +66,10 @@ export function resolveRosterCredential<C extends RosterCredential>(input: {
       credential: null,
       labelCredential: null,
       managedLabel: managedAi.label,
-      model: pinnedModel,
-      modelLabel: pinnedModel ?? managedAi.modelLabel ?? managedAi.modelId ?? null,
+      // Managed jobs use the operator's model. Leave personal choices on
+      // the profile so they apply again when the user switches back.
+      model: null,
+      modelLabel: managedAi.modelLabel ?? managedAi.modelId ?? null,
     };
   }
   return own("none", null);

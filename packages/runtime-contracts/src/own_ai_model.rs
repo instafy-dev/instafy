@@ -1,27 +1,20 @@
-//! The model a person's own AI runs by default: a bring-your-own OpenAI key, a
-//! ChatGPT login and "Codex on this computer". The controller and the runtime
-//! read these items; the proxy keeps a copy of the default and Studio a copy
-//! of the default, the cheaper pick and the floor rule, and
-//! `own_ai_model_fixtures.json` fails their tests when a copy drifts.
+//! The OpenAI API key default and compatibility floor for personal choices.
+//! The controller supplies a separate default for a ChatGPT or Codex login.
+//! The runtime and controller share this floor. Studio and the proxy check
+//! their copies against `own_ai_model_fixtures.json`.
 //!
-//! The managed "Instafy AI" lane is separate: its model is the controller's
-//! `DEFAULT_MANAGED_AI_MODEL_ID` (or the operator's `MANAGED_AI_MODEL_ID`).
+//! The managed Instafy AI model comes from the operator's configuration.
 
-/// Default model for a person's own AI, and the least that their OpenAI picks
-/// run ([`own_ai_model_floor`]). Moving it moves every saved agent and
-/// credential whose OpenAI id is of an older version and not of a higher tier,
-/// the previous default included. `own_ai_model_fixtures.json` lists every
-/// edit a move needs.
+/// Default for an OpenAI API key. Personal OpenAI model choices use this
+/// version for the compatibility check in [`own_ai_model_floor`].
 ///
 /// GPT-6.1 Sol is the pinned Codex catalog's current Sol ("Latest workhorse
 /// model"); its GPT-6 Sol entry is the previous generation.
 pub const OWN_AI_DEFAULT_MODEL_ID: &str = "gpt-6.1-sol";
 
 /// The cheaper model a person may pick for their own AI on purpose (Studio's
-/// picker offers it after the default). Instafy never picks it: defaults and
-/// older picks run [`OWN_AI_DEFAULT_MODEL_ID`], and only this exact id runs as
-/// picked although its version is older than the default's. Other Luna, mini
-/// and nano ids are still raised.
+/// picker offers it after Sol). Only this exact Luna id is exempt from the
+/// compatibility floor. Older Luna, mini and nano ids are still raised.
 ///
 /// The pinned Codex catalog does not list it for the ChatGPT plans it calls
 /// `promax` and `law`, so a ChatGPT login on those plans that picks it may be

@@ -5870,8 +5870,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         !providerRaw || providerRaw === "assistant"
           ? defaultCredentialProviderId
           : normalizeAiProviderId(providerRaw);
-      // Explicit model, or the lane's default: the managed model the
-      // controller reports, else the provider's first option.
+      // The provider's first option is a fallback for older controllers
+      // that omit the effective model on the chosen connection.
       const resolution = profile
         ? resolveRosterCredential({
             pinnedCredentialId: profile.credentialId,

@@ -399,11 +399,17 @@ pub(crate) async fn insert_user_credential(
         .map(|value| value.trim().to_ascii_lowercase())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| PROVIDER_OPENAI.to_string());
-    let agent_model = metadata
-        .get("default_model")
-        .and_then(JsonValue::as_str)
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
+    // A Codex import should inherit the login's model, like device sign-in.
+    // Copying it onto the generated agent would make it an explicit choice.
+    let agent_model = if kind == CREDENTIAL_KIND_CODEX_AUTH_JSON {
+        None
+    } else {
+        metadata
+            .get("default_model")
+            .and_then(JsonValue::as_str)
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
 
     transaction
         .execute(
@@ -1327,9 +1333,7 @@ async fn test_my_credential(
         CREDENTIAL_KIND_CODEX_AUTH_JSON => Some(DEFAULT_CHATGPT_ENDPOINT.to_string()),
         _ => None,
     };
-    // The model a job on this credential runs without an agent model: the
-    // stored default (raised to the own-AI floor for OpenAI), else the own-AI default for
-    // its kind and provider, never the credits-funded managed tier's.
+    // Probe the same model an agent without an explicit choice will use.
     let model = credential_default_model(&kind, &metadata);
 
     // Always probe through the proxy. This keeps the credential test path aligned with real runs,
@@ -3298,30 +3302,33 @@ fn default_endpoint_for_provider(provider: &str) -> &'static str {
     }
 }
 
-/// The model a bring-your-own credential runs when nothing more specific (an
-/// agent's model) is set: the credential's stored default, raised to the own-AI
-/// default on OpenAI-like providers (`floor_own_ai_model_for_provider`), else the default
-/// for its kind and provider. Saving a credential stores the default of the
-/// day, so the floor is what moves credentials saved before a bump. Shared by
-/// the credential test, completions and job secrets, so a job never falls back
-/// to whatever model its runtime was launched with.
+/// Jobs, probes, completions and leases share this fallback. The controller
+/// stamped older logins with the OpenAI API key default at sign-in. Update
+/// that implicit default on read, without rewriting metadata or raising the
+/// floor for agent choices. Explicit agent models are resolved separately.
 pub(crate) fn credential_default_model(kind: &str, metadata: &JsonValue) -> String {
     let provider = provider_for_credential(kind, metadata);
-    match metadata
+    let stored = metadata
         .as_object()
         .and_then(|map| map.get("default_model"))
         .and_then(JsonValue::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
-    {
-        Some(stored) => floor_own_ai_model_for_provider(&provider, stored),
+        .map(|value| floor_own_ai_model_for_provider(&provider, value));
+    match stored {
+        Some(id)
+            if kind == CREDENTIAL_KIND_CODEX_AUTH_JSON
+                && id == crate::model_defaults::DEFAULT_OPENAI_MODEL_ID =>
+        {
+            default_chatgpt_model_id().to_string()
+        }
+        Some(id) => id,
         None => default_model_for_credential(kind, &provider).to_string(),
     }
 }
 
 fn default_model_for_credential(kind: &str, provider: &str) -> &'static str {
     if kind.trim() == CREDENTIAL_KIND_CODEX_AUTH_JSON {
-        // ChatGPT login (user-paid): Sol, not the managed-tier default.
         return default_chatgpt_model_id();
     }
     default_model_for_provider(provider)
@@ -3351,7 +3358,6 @@ fn augment_metadata_with_provider(
             JsonValue::String(default_model_for_provider(&provider).to_string()),
         );
     } else if kind == CREDENTIAL_KIND_CODEX_AUTH_JSON {
-        // ChatGPT login (user-paid): Sol, not the managed-tier default.
         map.insert(
             "default_model".to_string(),
             JsonValue::String(default_chatgpt_model_id().to_string()),
@@ -3417,7 +3423,7 @@ mod provider_metadata_tests {
             updated_at: "2026-10-27T00:00:00+00:00".to_string(),
         };
         let listed = serde_json::to_value(&item).expect("list item");
-        assert_eq!(listed["defaultModel"], DEFAULT_OPENAI_MODEL_ID);
+        assert_eq!(listed["defaultModel"], "gpt-6.3-astra");
         assert_eq!(listed["metadata"]["default_model"], "gpt-5.6-sol");
     }
 
@@ -3458,58 +3464,43 @@ mod provider_metadata_tests {
     }
 
     #[test]
-    fn chatgpt_credential_default_does_not_track_the_managed_tier() {
-        // BYO ChatGPT logins are subscription-paid and keep Sol even though the
-        // credits-funded managed tier defaults to the cheaper Luna.
-        assert_eq!(default_chatgpt_model_id(), DEFAULT_OPENAI_MODEL_ID);
+    fn new_and_existing_logins_use_astra_without_changing_key_or_managed_defaults() {
         assert_eq!(default_managed_ai_model_id(), "gpt-6-luna");
-        assert_ne!(DEFAULT_OPENAI_MODEL_ID, default_managed_ai_model_id());
-        assert_eq!(
-            default_model_for_credential(CREDENTIAL_KIND_CODEX_AUTH_JSON, PROVIDER_OPENAI),
-            DEFAULT_OPENAI_MODEL_ID
-        );
-        assert_eq!(
-            default_model_for_credential(CREDENTIAL_KIND_OPENAI_API_KEY, PROVIDER_OPENAI),
-            DEFAULT_OPENAI_MODEL_ID
-        );
-    }
-
-    #[test]
-    fn a_stored_default_older_than_the_own_ai_default_runs_the_floor() {
-        // Saving a credential stores the default of the day, so a key or login
-        // saved before the GPT-6 move still says gpt-5.6-sol, and one saved
-        // now says today's default. Jobs, leases, the credential test and
-        // completions run the floor, which follows the default, without a
-        // migration.
-        let same_version = format!("{DEFAULT_OPENAI_MODEL_ID}-preview");
-        for kind in [
-            CREDENTIAL_KIND_CODEX_AUTH_JSON,
-            CREDENTIAL_KIND_OPENAI_API_KEY,
+        for (kind, expected) in [
+            (CREDENTIAL_KIND_CODEX_AUTH_JSON, "gpt-6.3-astra"),
+            (CREDENTIAL_KIND_OPENAI_API_KEY, "gpt-6.1-sol"),
         ] {
-            for (stored, runs) in [
-                ("gpt-6-sol", DEFAULT_OPENAI_MODEL_ID),
-                ("gpt-5.6-sol", DEFAULT_OPENAI_MODEL_ID),
-                ("gpt-5.5", DEFAULT_OPENAI_MODEL_ID),
-                ("gpt-5.6-luna", DEFAULT_OPENAI_MODEL_ID),
-                (" gpt-5.4-mini ", DEFAULT_OPENAI_MODEL_ID),
-                // A pick at the default's version runs as stored, and so does
-                // the cheaper model a person picks on purpose.
-                (DEFAULT_OPENAI_MODEL_ID, DEFAULT_OPENAI_MODEL_ID),
-                (OWN_AI_SMALL_MODEL_ID, OWN_AI_SMALL_MODEL_ID),
-                (same_version.as_str(), same_version.as_str()),
+            assert_eq!(
+                default_model_for_credential(kind, PROVIDER_OPENAI),
+                expected
+            );
+            assert_eq!(credential_default_model(kind, &json!({})), expected);
+            for stored in [
+                "",
+                "gpt-6-sol",
+                "gpt-5.6-sol",
+                "gpt-5.5",
+                "gpt-5.6-luna",
+                " gpt-5.4-mini ",
+                DEFAULT_OPENAI_MODEL_ID,
             ] {
                 let metadata = json!({ "provider": "openai", "default_model": stored });
                 assert_eq!(
                     credential_default_model(kind, &metadata),
-                    runs,
+                    expected,
                     "{kind} {stored}"
                 );
             }
-            assert_eq!(
-                credential_default_model(kind, &json!({ "provider": "openai" })),
-                DEFAULT_OPENAI_MODEL_ID,
-                "{kind} without a stored default"
-            );
+            // Keep deliberate alternatives, including a specific variant.
+            for stored in [
+                OWN_AI_SMALL_MODEL_ID,
+                "gpt-6.1-sol-preview",
+                "gpt-6.2-sol",
+                "gpt-6.3-astra",
+            ] {
+                let metadata = json!({ "provider": "openai", "default_model": stored });
+                assert_eq!(credential_default_model(kind, &metadata), stored);
+            }
         }
         // Other providers' keys keep their stored model.
         assert_eq!(
@@ -3895,18 +3886,18 @@ mod credential_lease_contract_tests {
 
         // User credentials keep the requested model: no pin on the wire for a
         // BYO API key or a ChatGPT login, even with a stored default model.
-        // The default itself runs the own-AI floor, as a job's model does.
-        let same_version = format!("{}-preview", crate::model_defaults::DEFAULT_OPENAI_MODEL_ID);
-        for (stored, default_model) in [
-            (same_version.as_str(), same_version.as_str()),
+        let key_default = crate::model_defaults::DEFAULT_OPENAI_MODEL_ID;
+        let login_default = crate::model_defaults::default_chatgpt_model_id();
+        let same_version = format!("{key_default}-preview");
+        for (stored, key_model, login_model) in [
             (
-                "gpt-5.6-sol",
-                crate::model_defaults::DEFAULT_OPENAI_MODEL_ID,
+                same_version.as_str(),
+                same_version.as_str(),
+                same_version.as_str(),
             ),
-            (
-                "gpt-5.5-mini",
-                crate::model_defaults::DEFAULT_OPENAI_MODEL_ID,
-            ),
+            ("gpt-5.6-sol", key_default, login_default),
+            ("gpt-5.5-mini", key_default, login_default),
+            (key_default, key_default, login_default),
         ] {
             let byo_api_key = materialize_internal_credential(
                 Uuid::new_v4(),
@@ -3922,7 +3913,10 @@ mod credential_lease_contract_tests {
                 &json!({ "provider": "openai", "default_model": stored }),
             )
             .expect("ChatGPT login should materialize");
-            for (name, lease) in [("API key", byo_api_key), ("ChatGPT", chatgpt)] {
+            for (name, lease, default_model) in [
+                ("API key", byo_api_key, key_model),
+                ("ChatGPT", chatgpt, login_model),
+            ] {
                 let wire = serde_json::to_value(lease).expect("lease should serialize");
                 assert_eq!(
                     wire.get("defaultModel").and_then(Value::as_str),

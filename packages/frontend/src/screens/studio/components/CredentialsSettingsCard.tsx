@@ -1010,7 +1010,9 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     setAgentEngineDraft(null);
     setAgentEngineFields(null);
     setAgentBackupsDraft(null);
-    setAgentModelDraft(credential ? modelOptionsForProvider(provider)[0]?.id ?? null : null);
+    // Default follows the connection. Only an explicit pick is an agent model
+    // pin, even when the connection defaults to a model offered in the picker.
+    setAgentModelDraft(null);
     setAgentCredentialDirty(false);
     setAgentModelDirty(false);
   }, [credentialsById, defaultBotFace]);
@@ -1024,22 +1026,11 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
       setAgentCredentialDirty(true);
       const credential = credentialsById.get(credentialId) ?? null;
       const provider = credential ? resolveCredentialProviderId(credential) : "openai";
-      if (provider !== agentProviderDraft) setAgentModelDirty(true);
+      if (provider !== agentProviderDraft) {
+        setAgentModelDirty(true);
+        setAgentModelDraft(null);
+      }
       setAgentProviderDraft(provider);
-      setAgentModelDraft((prev) => {
-        const options = modelOptionsForProvider(provider, isPersonalOpenAiCredential(credential));
-        const fallback = options[0]?.id ?? null;
-        const normalizedPrev = normalizeAiModelId(provider, prev);
-        if (!normalizedPrev) {
-          return fallback;
-        }
-        if (provider !== agentProviderDraft) {
-          return fallback;
-        }
-        return options.some((option) => option.id === normalizedPrev)
-          ? normalizedPrev
-          : fallback;
-      });
     },
     [agentCredentialDraft, agentProviderDraft, chosenReasoning, credentialsById]
   );
@@ -1066,15 +1057,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     setAgentEngineDraft(agentAiEngineOf(agent.provider)?.id ?? null);
     setAgentEngineFields(null);
     setAgentBackupsDraft(null);
-    setAgentModelDraft(() => {
-      const options = modelOptionsForProvider(provider, Boolean(agent.credentialId) && isPersonalOpenAiCredential(credential));
-      const fallback = options[0]?.id ?? null;
-      const current = normalizeAiModelId(provider, agent.model);
-      if (!current) {
-        return fallback;
-      }
-      return options.some((option) => option.id === current) ? current : fallback;
-    });
+    setAgentModelDraft(normalizeAiModelId(provider, agent.model));
   }, [credentialsById, defaultBotFace, defaultCredentialId]);
 
   const openOctoProfileModal = useCallback((agent: ControllerAgentProfile, focusSignIn = false) => {
@@ -1099,15 +1082,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     setAgentEngineDraft(agentAiEngineOf(agent.provider)?.id ?? null);
     setAgentEngineFields(null);
     setAgentBackupsDraft(null);
-    setAgentModelDraft(() => {
-      const options = modelOptionsForProvider(provider, Boolean(agent.credentialId) && isPersonalOpenAiCredential(credential));
-      const fallback = options[0]?.id ?? null;
-      const current = normalizeAiModelId(provider, agent.model);
-      if (!current) {
-        return fallback;
-      }
-      return options.some((option) => option.id === current) ? current : fallback;
-    });
+    setAgentModelDraft(normalizeAiModelId(provider, agent.model));
   }, [credentialsById, defaultCredentialId]);
 
   const handleCreateBotFromManager = useCallback(() => {
@@ -1549,12 +1524,20 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   }, [agentCredentialDraft, agentProviderDraft, codexCredentials, credentialsByProvider]);
 
   const agentModelOptions = modelOptionsForProvider(agentProviderDraft, personalOpenAi);
+  const modelCredential = agentOwnAi ? pinnedCredential : defaultCodexCredential;
+  const agentDefaultModel = modelCredential && !modelCredential.revokedAt
+    ? modelCredential.defaultModel ?? agentModelOptions[0]?.id
+    : null;
+  const managedModelLabel = !agentOwnAi && managedAiSelected && !agentEngineDraft
+    ? managedAi?.modelLabel ?? managedAi?.modelId ?? managedAi?.label
+    : null;
 
   const handleAgentProviderChange = useCallback(
     (provider: AiProviderId) => {
       if (provider !== agentProviderDraft) {
         setAgentCredentialDirty(true);
         setAgentModelDirty(true);
+        setAgentModelDraft(null);
       }
       setAgentProviderDraft(provider);
       setAgentCredentialDraft((prev) => {
@@ -1564,18 +1547,8 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         }
         return list[0]?.id ?? null;
       });
-      setAgentModelDraft((prev) => {
-        const normalizedPrev = normalizeAiModelId(provider, prev);
-        if (!normalizedPrev) {
-          return normalizedPrev;
-        }
-        const allowed = modelOptionsForProvider(provider, personalOpenAi).some(
-          (option) => option.id === normalizedPrev,
-        );
-        return allowed ? normalizedPrev : null;
-      });
     },
-    [agentProviderDraft, credentialsByProvider, personalOpenAi]
+    [agentProviderDraft, credentialsByProvider]
   );
 
   // The turn engines the open space's runtime status says the editor may
@@ -1752,7 +1725,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         credentials={chosenAgentAiEngine ? [] : agentCredentialOptions}
         credentialHint={inheritedCredential
           ? isPersonalOpenAiCredential(inheritedCredential)
-            ? `Following your default connection. Pin it to add backups or choose ${PERSISTENT_MODEL_ID}.`
+            ? `Following your default connection. Pin it to add backups or choose ${PERSISTENT_MODEL_ID} explicitly for Persistent reasoning.`
             : "Following your default connection. Pin it to add backups."
           : undefined}
         onCredentialChange={handleAgentCredentialChange}
@@ -1790,6 +1763,8 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         ) : null}
         backups={agentBackupsField}
         modelId={agentModelDraft}
+        defaultModel={agentDefaultModel}
+        managedModelLabel={managedModelLabel}
         modelOptions={creatingWithoutConnection || chosenAgentAiEngine ? [] : agentModelOptions}
         connectionHint={creatingWithoutConnection && !chosenAgentAiEngine
           ? !credentialRequirements?.success

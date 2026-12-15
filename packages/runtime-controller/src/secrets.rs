@@ -1846,8 +1846,7 @@ mod tests {
 
             apply_managed_ai_env_overrides(&mut env, &config, None, intent);
 
-            // Managed turns pin the operator-paid tier default (Luna), which is
-            // deliberately not the ChatGPT-login default (Sol).
+            // Managed turns always pin the operator-paid tier default (Luna).
             assert_eq!(
                 env_model(&env),
                 (Some(default_managed_ai_model_id()), Some("openai")),

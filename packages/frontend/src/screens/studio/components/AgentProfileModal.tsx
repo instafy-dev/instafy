@@ -66,6 +66,8 @@ type AgentProfileModalProps = {
    */
   backups?: AgentBackupAisFieldProps | null;
   modelId?: string | null;
+  defaultModel?: string | null;
+  managedModelLabel?: string | null;
   modelOptions?: AiModelOption[];
   onModelChange?: (modelId: string | null) => void;
   reasoningEffort?: AiReasoningEffort | null;
@@ -120,6 +122,8 @@ export function AgentProfileModal({
   aiFields = null,
   backups = null,
   modelId = null,
+  defaultModel,
+  managedModelLabel,
   modelOptions,
   onModelChange,
   reasoningEffort = null,
@@ -341,13 +345,18 @@ export function AgentProfileModal({
 
             {backups ? <AgentBackupAisField {...backups} disabled={pending || backups.disabled} /> : null}
 
-            {showModelPicker ? (
+            {showModelPicker && managedModelLabel ? (
+              <Field label="Model">
+                <Text>{managedModelLabel}</Text>
+              </Field>
+            ) : showModelPicker ? (
               <Field label="Model" labelId="agent-profile-model-label" htmlFor={isDesktop ? "agent-profile-model" : undefined}>
                 <ModelMenuSelect
                   id="agent-profile-model"
                   ariaLabelledBy="agent-profile-model-label"
                   presentation={isDesktop ? "menu" : "inline"}
                   value={modelId}
+                  defaultLabel={defaultModel ? `Default (${defaultModel})` : undefined}
                   options={modelOptions ?? []}
                   disabled={pending}
                   ariaLabel="Select model for this agent"

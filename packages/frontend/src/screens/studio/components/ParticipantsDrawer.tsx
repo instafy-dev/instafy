@@ -322,7 +322,9 @@ function AgentInlineControls({
       className="flex min-w-0 flex-wrap items-baseline gap-x-1 gap-y-0.5"
       data-testid="participants-agent-controls"
     >
-      {modelOptions.length > 0 ? (
+      {agent.credentialState === "managed" ? (
+        <span>{agent.modelLabel ?? agent.credentialLabel}</span>
+      ) : modelOptions.length > 0 ? (
         <InlineMenuSelect
           displayLabel={agent.model ?? agent.modelLabel ?? "Default"}
           selectedKey={agent.model ?? DEFAULT_MENU_KEY}

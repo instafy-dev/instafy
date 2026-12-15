@@ -40,6 +40,8 @@ export interface ControllerCredentialListItem {
   label: string | null;
   isDefault: boolean;
   metadata: unknown;
+  /** Controller-resolved model for an unpinned turn. Stored metadata may predate a default change. */
+  defaultModel?: string | null;
   subscriptionUsage?: SubscriptionUsage | null;
   lastUsedAt: string | null;
   revokedAt: string | null;
@@ -317,6 +319,7 @@ function parseCredentialListItem(entry: unknown): ControllerCredentialListItem |
     label: typeof record.label === "string" ? record.label : null,
     isDefault: Boolean(record.isDefault),
     metadata: record.metadata ?? null,
+    defaultModel: typeof record.defaultModel === "string" ? record.defaultModel.trim() || null : null,
     subscriptionUsage: parseSubscriptionUsage(record.subscriptionUsage),
     lastUsedAt: typeof record.lastUsedAt === "string" ? record.lastUsedAt : null,
     revokedAt: typeof record.revokedAt === "string" ? record.revokedAt : null,
