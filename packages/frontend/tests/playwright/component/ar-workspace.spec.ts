@@ -137,6 +137,7 @@ test("turns eight local silhouettes into a measured copy and reopens it in chat"
   await button("Use saved copy in chat").click();
   await expect(button("Save copy")).toHaveCount(0);
   await expect(hint).toBeVisible();
+  await expect(button("Reverse turn order")).toHaveCount(0);
   const part = page.getByLabel("Model part");
   await expect(part).toHaveValue("");
   await expect(page.locator("body")).toHaveAttribute("data-blob", /^[a-f0-9]{40}$/);
@@ -149,6 +150,68 @@ test("turns eight local silhouettes into a measured copy and reopens it in chat"
   await part.selectOption({ label: "Whole model" });
   await expect(part).toHaveValue("");
   await expect(page.getByText(/100(\.\d+)? × 80 × 20(\.\d+)? mm/)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("repairs a backwards scan without losing the front, edits or original copy", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mount(page);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const body = page.locator("body");
+  // A block with a raised corner on its front right. Dimensions alone cannot
+  // distinguish a clockwise capture from its mirror.
+  const frames = await page.evaluate(() => Array.from({ length: 8 }, (_, i) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 320;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, 320, 320);
+    ctx.fillStyle = "rgb(20,50," + (60 + i) + ")";
+    const angle = Math.PI * i / 4, c = Math.cos(angle), s = Math.sin(angle);
+    const base = 100 * Math.abs(c) + 60 * Math.abs(s);
+    const upper = 30 * Math.abs(c) + 20 * Math.abs(s);
+    ctx.fillRect(160 - base, 160, 2 * base, 80);
+    ctx.fillRect(160 + 50 * c - 30 * s - upper, 80, 2 * upper, 80);
+    return canvas.toDataURL("image/png").split(",")[1];
+  }));
+  async function build(order: number[]) {
+    await button("Scan from photos").click();
+    await page.getByLabel("Choose scan photos").setInputFiles(order.map(i => ({
+      name: i + ".png", mimeType: "image/png", buffer: Buffer.from(frames[i], "base64"),
+    })));
+    await page.getByLabel("Height (mm)").fill("80");
+    await button("Build 3D model").click();
+    await expect(button("Reverse turn order")).toBeVisible();
+  }
+  await build([0, 1, 2, 3, 4, 5, 6, 7]);
+  await expect(body).toHaveAttribute("data-blob", /^[a-f0-9]{40}$/);
+  const correct = (await body.getAttribute("data-blob"))!;
+  await button("Discard").click();
+  await build([0, 7, 6, 5, 4, 3, 2, 1]);
+  await expect(body).not.toHaveAttribute("data-blob", correct);
+  const mirror = (await body.getAttribute("data-blob"))!;
+  await page.getByLabel("Model note").fill("Check raised corner");
+  await page.getByRole("slider", { name: "Scale" }).press("ArrowRight");
+  await page.getByRole("slider", { name: "Rotation" }).press("ArrowLeft");
+  await button("Save copy").click();
+  await expect(button("Use saved copy in chat")).toBeVisible();
+  await button("Reverse turn order").click();
+  await expect(body).toHaveAttribute("data-blob", correct);
+  await expect(button("Use saved copy in chat")).toHaveCount(0);
+  await expect(page.getByLabel("Model note")).toHaveValue("Check raised corner");
+  await expect(body).toHaveAttribute("data-transform", JSON.stringify({ scalePercent: 101, yaw: -1 }));
+  await button("Undo reversal").click();
+  await expect(body).toHaveAttribute("data-blob", mirror);
+  await expect(page.getByLabel("Model note")).toHaveValue("Check raised corner");
+  await button("Reverse turn order").click();
+  await expect(body).toHaveAttribute("data-blob", correct);
+  const dimensions = await page.getByText(/× .* mm$/).innerText();
+  await button("Save copy").click();
+  await button("Use saved copy in chat").click();
+  await expect(page.getByText("Check raised corner", { exact: true })).toBeVisible();
+  await expect(page.getByText(dimensions, { exact: true })).toBeVisible();
+  await expect(button("Reverse turn order")).toHaveCount(0);
+  await expect(button("Undo reversal")).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
@@ -194,6 +257,7 @@ test("calibrates a native object before save and keeps a USDZ fallback out of ed
   await button("Scan from photos").click();
   await button("Scan with depth").click();
   await expect(page.getByText("100 × 80 × 20 mm")).toBeVisible({ timeout: 20_000 });
+  await expect(button("Reverse turn order")).toHaveCount(0);
   await page.getByText(/Check scale ·/).click();
   const input = page.getByLabel("Measured height (mm)");
   await input.fill("4000");

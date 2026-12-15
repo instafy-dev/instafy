@@ -97,7 +97,7 @@ it("keeps all eight aligned views on failure and sends only ordered masks and me
   const bytes = Uint8Array.of(1, 2);
   vi.mocked(buildModel).mockResolvedValueOnce(bytes);
   await act(async () => build.click());
-  expect(open).toHaveBeenCalledWith(bytes, expect.any(AbortSignal));
+  expect(open).toHaveBeenCalledWith(bytes, expect.any(AbortSignal), { ...request, widthMm: undefined });
 });
 
 it("aborts pending work on discard and ignores a late worker result", async () => {

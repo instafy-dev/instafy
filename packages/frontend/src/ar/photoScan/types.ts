@@ -8,8 +8,8 @@ export type Silhouette = { width: number; height: number; mask: Uint8Array };
 export type ScanPhoto = Silhouette & { fingerprint: string };
 /** Metres, Y up. */
 export type ScanMesh = { positions: Float32Array; indices: Uint32Array };
-export type ScanRequest = { views: Silhouette[]; heightMm: number; widthMm?: number }
-  | { capture: Uint8Array<ArrayBuffer> };
+export type PhotoScanRequest = { views: Silhouette[]; heightMm: number; widthMm?: number };
+export type ScanRequest = PhotoScanRequest | { capture: Uint8Array<ArrayBuffer> };
 export type ScanResult = { bytes: Uint8Array<ArrayBuffer> } | { error: string };
 
 /** Allow the same variation in apparent object height for capture and reconstruction. */
