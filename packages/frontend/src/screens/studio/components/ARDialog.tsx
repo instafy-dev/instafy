@@ -39,7 +39,7 @@ export function ARDialog({ description, onClose, saveCopy, ...workspace }: {
       <Button size="sm" variant="danger" onPress={onClose}>Discard and close</Button>
     </div>}
     <Suspense fallback={<LoadingStatus>Loading 3D tools…</LoadingStatus>}>
-      <ARWorkspace {...workspace} onViewProtectionChange={protect}
+      <ARWorkspace {...workspace} confirmingClose={confirm} onViewProtectionChange={protect}
         saveCopy={saveCopy && (async (format, bytes) => {
           setConfirm(false);
           setSaving(true);

@@ -11,3 +11,8 @@ export type ScanMesh = { positions: Float32Array; indices: Uint32Array };
 export type ScanRequest = { views: Silhouette[]; heightMm: number; widthMm?: number }
   | { capture: Uint8Array<ArrayBuffer> };
 export type ScanResult = { bytes: Uint8Array<ArrayBuffer> } | { error: string };
+
+/** Allow the same variation in apparent object height for capture and reconstruction. */
+export function consistentScale(scales: number[]) {
+  return Math.max(...scales) <= 1.15 * Math.min(...scales);
+}
