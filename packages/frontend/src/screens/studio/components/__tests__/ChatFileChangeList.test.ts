@@ -97,6 +97,7 @@ vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({
 }));
 
 import { extractFileChangesFromMetadata } from "../../../../conversations/conversationMessageUtils";
+import { ConversationFileContext } from "../../../../workspace/ConversationFileContext";
 import { ChatFileChangeList, REVERT_WAIT_TIMEOUT_MS, resolveUniqueChatFileChanges } from "../ChatFileChangeList";
 import { REQUEST_MESSAGE_UNDO_EVENT, type MessageUndoRequestDetail } from "../messageUndoRequest";
 import type { ChatMessageFileChange } from "../../types";
@@ -1103,6 +1104,57 @@ describe("ChatFileChangeList", () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
     }
+
+    it("opens a saved model in the conversation while View changes keeps the Git review", async () => {
+      const path = "models/arch.glb";
+      const open = vi.fn();
+      const review = vi.fn();
+      const files = [{ ...fileChange(path), changeType: "created" as const }];
+      const commitRange = { ...gitRange, savedPaths: [path] };
+      await act(async () => {
+        root.render(createElement(ConversationFileContext.Provider, { value: open },
+          createElement(ChatFileChangeList, { files, projectId: "p1", commitRange })));
+      });
+      const chip = container.querySelector<HTMLButtonElement>('[data-testid="chat-file-change-file-chip"]')!;
+      expect(chip.textContent).toBe("arch.glb");
+      expect(chip.getAttribute("aria-label")).toBe("Open models/arch.glb in 3D");
+      expect(chip.querySelector("svg")).not.toBeNull();
+      await act(async () => { chip.click(); });
+      expect(open).toHaveBeenCalledWith({ path, projectId: "p1", returnTarget: "assistant" });
+      expect(container.querySelector('[data-testid="chat-file-change-row"]')).toBeNull();
+      expect(fetchWorkspaceGitDiff).toHaveBeenCalled();
+      expect(readWorkspaceFile).not.toHaveBeenCalled();
+      window.addEventListener("instafy:open-git-review", review, { once: true });
+      try {
+        container.querySelector<HTMLButtonElement>('[data-testid="chat-file-change-review"]')!.click();
+        expect(review.mock.calls[0]?.[0].detail.review).toMatchObject({
+          initialPath: path,
+          entries: [{ path, change: { state: "saved", base, head } }],
+        });
+      } finally {
+        window.removeEventListener("instafy:open-git-review", review);
+      }
+    });
+
+    it("keeps disclosure for deleted, unsaved, excluded and legacy model changes", async () => {
+      const model = fileChange("arch.glb");
+      for (const props of [
+        { files: [{ ...model, changeType: "deleted" }] },
+        { files: [{ ...model, notSaved: { reason: "conflicted", keptSavedVersion: true } }] },
+        { files: [model], unsavedReason: "save_failed" },
+        { files: [fileChange("tmp/arch.glb")] },
+        { files: [fileChange("../arch.glb")] },
+        { files: [model], commitRange: { ...gitRange, savedPaths: ["other.glb"] } },
+      ]) {
+        await renderCard({ commitRange: gitRange, ...props });
+        expect(container.querySelector('[data-testid="chat-file-change-file-chip"]')?.getAttribute("aria-expanded")).toBe("false");
+      }
+      versioningState.mode = "legacy";
+      await renderCard({ files: [model], commitRange: gitRange });
+      const chip = container.querySelector<HTMLButtonElement>('[data-testid="chat-file-change-file-chip"]')!;
+      await act(async () => { chip.click(); });
+      expect(chip.getAttribute("aria-expanded")).toBe("true");
+    });
 
     function revertChip() {
       return container.querySelector<HTMLButtonElement>('[data-testid="chat-file-change-revert"]');

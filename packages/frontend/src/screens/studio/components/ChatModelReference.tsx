@@ -13,13 +13,18 @@ import { ARTIFACT_ICON, ChatArtifactChevron, fileReferenceClass } from "./ChatAr
 interface ModelReferenceProps {
   format: ModelFormat;
   path: string;
+  label?: string;
+  testId?: string;
+  buttonClassName?: string;
   row?: boolean;
   previewProjectId?: string | null;
   onOpen: () => void;
 }
 
 // Binary models never use the text chip's hover or long-press file reader.
-export function ChatModelReference({ format, path, row = false, previewProjectId, onOpen }: ModelReferenceProps) {
+export function ChatModelReference({
+  format, path, label = path, testId, buttonClassName, row = false, previewProjectId, onOpen,
+}: ModelReferenceProps) {
   const [available, setAvailable] = useState(false);
   useEffect(() => {
     if (!previewProjectId || (format !== "glb" && format !== previewFormat())) return;
@@ -32,11 +37,11 @@ export function ChatModelReference({ format, path, row = false, previewProjectId
 
   return <span className={row ? "flex min-w-0 flex-wrap items-center" : "inline-flex max-w-full flex-wrap items-baseline gap-1 align-baseline"}
     onPointerDown={event => event.stopPropagation()}>
-    <button type="button" className={fileReferenceClass(row, true)} title={path}
+    <button type="button" className={[fileReferenceClass(row, true), buttonClassName].filter(Boolean).join(" ")} title={path}
       aria-label={format === "glb" ? `Open ${path} in 3D` : `Open ${path}`}
-      data-workspace-path={path} onClick={onOpen}>
+      data-testid={testId} data-workspace-path={path} onClick={onOpen}>
       <CubeScan className={row ? ARTIFACT_ICON : "size-3.5 shrink-0"} aria-hidden="true" />
-      <span className={row ? "truncate" : "truncate self-baseline"}>{path}</span>
+      <span className={row ? "truncate" : "truncate self-baseline"}>{label}</span>
       {row && <ChatArtifactChevron />}
     </button>
     {previewProjectId && available &&

@@ -1,6 +1,7 @@
 import { useConversationFileOpener } from "../../../workspace/ConversationFileContext";
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Eye, NavArrowRight, OpenNewWindow, Undo, WarningTriangle } from "iconoir-react";
+import { modelFormat } from "../../../ar/modelFile";
 import { Button, IconButton } from "../../../components/Button";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { StudioConfirmDialog } from "../../../components/aria/StudioConfirmDialog";
@@ -15,6 +16,7 @@ import type { RevertWorkspaceGitCommitResult } from "../../../services/runtimeCo
 import { useRuntime } from "../../../runtime/useRuntime";
 import { useOptionalProjectAccess } from "../../../projects/ProjectAccessProvider";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
+import { isArtifactPath } from "../../../workspace/artifactPath";
 import { useWorkspaceVersioningForProject } from "../../../workspace/useActiveWorkspaceVersioning";
 import { getUnifiedDiffRowClass, parseUnifiedDiff, splitUnifiedDiffHeader } from "../../../utils/unifiedDiff";
 import type {
@@ -25,6 +27,7 @@ import type {
   ChatMessageUnsavedReason,
 } from "../types";
 import { truncateMultiline } from "./chatContentHelpers";
+import { ChatModelReference } from "./ChatModelReference";
 import {
   REVERT_CHECKING_MESSAGE,
   REVERT_RUNNING_MESSAGE,
@@ -795,6 +798,7 @@ export function ChatFileChangeList({
         // the file's current contents, which is accurate for a create (every line is new).
         const shouldSynthesizeEmptyDiff =
           diffValue.trim().length === 0 &&
+          !modelFormat(path) &&
           (isExcludedFromSpaceHistoryPath(path) || changeType === "created");
         if (shouldSynthesizeEmptyDiff) {
           const fileResult = await readWorkspaceFileFromController({
@@ -1767,6 +1771,27 @@ export function ChatFileChangeList({
             const cardOpen = Boolean(expandedDiffByPath[workspacePath]);
             const isDeleted = file.changeType === "deleted";
             const chipLabel = middleTruncateLabel(chipLabels.get(workspacePath) ?? workspacePath);
+            // A binary patch can't preview a model. Keep View changes for review
+            // and the original disclosure for unsaved and legacy per-file actions.
+            const format = modelFormat(workspacePath);
+            if (
+              format && projectId && revertRange && !isReverted && !isDeleted && !file.notSaved &&
+              (!unsavedReason || savedLater) && isArtifactPath(workspacePath) &&
+              !isExcludedFromSpaceHistoryPath(workspacePath) &&
+              (!revertRange.savedPaths || revertRange.savedPaths.includes(workspacePath))
+            ) {
+              return (
+                <ChatModelReference
+                  key={workspacePath}
+                  format={format}
+                  path={workspacePath}
+                  label={chipLabel}
+                  testId="chat-file-change-file-chip"
+                  buttonClassName="min-h-7"
+                  onOpen={() => handleNavigate(workspacePath)}
+                />
+              );
+            }
             const notSavedReason =
               file.notSaved && !isReverted ? describeFileNotSaved(file.notSaved, unsavedWorkPlacement) : null;
             const notSavedNoteOpen = Boolean(openNotSavedNotes[workspacePath]);
