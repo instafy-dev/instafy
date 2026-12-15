@@ -208,6 +208,9 @@ export function CredentialsConnectModal({
     ? "Import auth.json"
     : "Use local Codex login";
   const codexDeviceAuthSession = deviceAuthProvider === "codex" ? deviceAuthSession : null;
+  // A failed poll also sets the flow error. The login card announces it beside Try again.
+  const errorShownByCard =
+    codexDeviceAuthSession?.status === "failed" && codexDeviceAuthSession.error === deviceAuthError;
   // OpenAI refused device-code login: the session's code can never be
   // approved, so the card explains how to turn it on instead of showing it.
   const codexDeviceCodeLoginDisabled =
@@ -266,7 +269,7 @@ export function CredentialsConnectModal({
         </div>
       ) : connectModalStep === "codex" ? (
         <div className="space-y-3" data-testid="credentials-codex-card">
-          {deviceAuthError && !codexDeviceCodeLoginDisabled ? (
+          {deviceAuthError && !codexDeviceCodeLoginDisabled && !errorShownByCard ? (
             <InlineNotice tone="danger" role="alert">
               {deviceAuthError}
             </InlineNotice>
