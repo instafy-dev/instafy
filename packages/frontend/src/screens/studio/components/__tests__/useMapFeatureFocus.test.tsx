@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { filesOwnRevisions } from "../filesVersioning";
-import { useMapFeatureFocus } from "../useMapFeatureFocus";
+import { mapChatStatus, useMapFeatureFocus } from "../useMapFeatureFocus";
 import type { MapFeatureDetails } from "../mapFeatureSelection";
 
 const verify = vi.hoisted(() => vi.fn());
@@ -38,6 +38,25 @@ describe("a map feature in chat", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
+  });
+
+  it("distinguishes a pending tap from a stale one without showing the old name", async () => {
+    const status = () => mapChatStatus("preview-1", focus.details);
+    await render();
+    await select();
+    expect(status()).toEqual({ previewId: "preview-1", text: "In chat · Pier", needsTap: false });
+    await suspend();
+    expect(status()).toMatchObject({ text: "Checking place…", needsTap: false });
+    verify.mockRejectedValueOnce(new Error("changed"));
+    await confirm();
+    expect(status()).toEqual({ previewId: "preview-1", text: "Tap again for chat", needsTap: true });
+    expect(focus.details?.selection).toEqual({ state: "reselect" });
+    await select();
+    expect(status()).toMatchObject({ text: "In chat · Pier", needsTap: false });
+    await render("chat", "preview-1", [details.layerPath!]);
+    expect(status().needsTap).toBe(true);
+    // No earlier tap is restored with a stashed message.
+    expect(mapChatStatus("preview-1").needsTap).toBe(true);
   });
 
   it("suspends the target until confirmation and a fresh workspace verification both succeed", async () => {

@@ -164,6 +164,61 @@ describe("SitePreviewPane", () => {
     });
   });
 
+  it("shows chat focus only on its live verified map, without resetting or messaging the frame", async () => {
+    const status = () => container.querySelector("[data-testid=map-chat-status]");
+    const verify = async () => act(async () => container.querySelector<HTMLElement>("[data-testid=map-history]")!.focus());
+    const change = vi.fn();
+    const place = { previewId: PREVIEW_ID, text: "In chat · Pier", needsTap: false };
+    const stale = { ...place, text: "Tap again for chat", needsTap: true };
+    const show = async (mapStatus?: typeof place, visiblePreviewId: string | null = PREVIEW_ID) => {
+      await act(async () => root.render(
+        <SitePreviewPanel id="panel" label="Trip" projectId="project-1" scope="chat-1" visiblePreviewId={visiblePreviewId}
+          savedScope='controller:["me","project-1","chat"]' onMapFeature={change}
+          previews={[{ id: "site", title: "Harbor", previewId: PREVIEW_ID }]} mapStatus={mapStatus} />,
+      ));
+      await flush();
+    };
+    mocks.getSitePreview.mockResolvedValue(record({ pageFolder: "sites/harbor" }));
+    await show(place);
+    const original = frame()!;
+    await act(async () => original.dispatchEvent(new Event("load")));
+    expect(status()).toBeNull();
+    await verify();
+    expect(status()).toBeNull();
+    const ack = { source: "instafy-map", v: 1, type: "layout-ack", payload: { supports: ["map-resume", "map-selection"] } };
+    const ready = { source: "instafy-map", v: 1, type: "ready" };
+    const origin = new URL(FIRST).origin;
+    await post(ack, origin, original.contentWindow);
+    await post(ready, origin, original.contentWindow);
+    expect(status()?.textContent).toBe(place.text);
+    expect(status()?.getAttribute("role")).toBe("status");
+    const posted = vi.spyOn(original.contentWindow!, "postMessage");
+    await show(stale);
+    expect(status()?.textContent).toBe(stale.text);
+    expect(frame()).toBe(original);
+    expect(posted).not.toHaveBeenCalled();
+    // Chat can hide an in-place reload. A visible card and a verified
+    // folder alone cannot tell us whether the new page accepts taps.
+    await act(async () => original.dispatchEvent(new Event("load")));
+    await post(ack, origin, original.contentWindow);
+    expect(status()).toBeNull();
+    await post(ready, origin, original.contentWindow);
+    expect(status()?.textContent).toBe(stale.text);
+    await show({ ...place, previewId: "other" });
+    expect(status()).toBeNull();
+    await show(stale, null);
+    expect(status()).toBeNull();
+    await show(stale);
+    await verify();
+    expect(status()?.textContent).toBe(stale.text);
+    await show(place);
+    expect(status()?.textContent).toBe(place.text);
+    await show();
+    expect(status()).toBeNull();
+    expect(frame()).toBe(original);
+    expect(mocks.createSitePreviewViewer).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps a tap through Chat until a fresh record or map check actually invalidates it", async () => {
     const change = vi.fn();
     const show = async (visible: boolean) => {

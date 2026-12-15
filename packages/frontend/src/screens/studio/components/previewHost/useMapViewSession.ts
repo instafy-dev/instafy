@@ -27,7 +27,7 @@ export function useMapViewSession({ chat, previewId, folder, revoked, frameKey, 
   solo: boolean;
   hasPositions: () => boolean;
   feature?: { visible: boolean; checking?: boolean; runtimeId?: string | null; originId: string | null;
-    userGesture: () => boolean; change: MapFeatureChange };
+    userGesture: () => boolean; change: MapFeatureChange; onReadyChange?: (ready: boolean) => void };
 }) {
   const page = useRef(freshDocument());
   const privateView = useRef(true);
@@ -69,7 +69,17 @@ export function useMapViewSession({ chat, previewId, folder, revoked, frameKey, 
     return privateView.current && !revoked && document.visibilityState !== "hidden";
   }
 
+  // An in-place reload can draw a card before the new document can
+  // report a tap. Only invite another tap after the live map handshake.
   function resume() {
+    bindMap();
+    const bound = page.current.binding;
+    feature?.onReadyChange?.(Boolean(bound?.originId && privateView.current && !revoked &&
+      bound.chat === chat && bound.previewId === previewId && bound.folder === folder &&
+      bound.originId === feature.originId && bound.runtimeId === feature.runtimeId));
+  }
+
+  function bindMap() {
     const current = page.current;
     if (!eligible() || !chat || !folder || !current.loaded || !current.ready || !current.supported ||
         (feature && (!feature.visible || feature.checking))) return;
@@ -100,6 +110,7 @@ export function useMapViewSession({ chat, previewId, folder, revoked, frameKey, 
   });
 
   function onFrameLoad() {
+    feature?.onReadyChange?.(false);
     // The first ready can precede load. Require a new layout ack in answer to
     // the host's greeting on every load, including an in-place site reload.
     if (page.current.loaded) {
