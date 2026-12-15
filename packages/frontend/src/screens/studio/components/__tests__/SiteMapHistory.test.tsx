@@ -82,13 +82,25 @@ describe("Site map history", () => {
   it("allows view restoration only for an exact map file while it remains accessible", async () => {
     mocks.list.mockResolvedValueOnce({ ...listing, entries: [{ path: config, kind: "directory" }] });
     await render();
-    expect(mocks.verified).not.toHaveBeenCalled();
+    expect(mocks.verified).toHaveBeenCalledExactlyOnceWith(null);
+    mocks.verified.mockClear();
     mocks.availability.recoveryVersion++;
     await render();
     expect(mocks.verified.mock.calls).toEqual([["origin"]]);
     mocks.availability.issue = { kind: "access" };
     await render();
-    expect(mocks.verified.mock.calls).toEqual([["origin"], [null]]);
+    expect(mocks.verified).toHaveBeenLastCalledWith(null);
+  });
+
+  it("reports denial or listing errors when a previously visible map is reopened", async () => {
+    mocks.versioning.historyReady = false;
+    await render();
+    expect(mocks.verified).toHaveBeenCalledExactlyOnceWith(null);
+    mocks.verified.mockClear();
+    mocks.versioning.historyReady = true;
+    mocks.list.mockRejectedValueOnce(new Error("offline"));
+    await render();
+    expect(mocks.verified).toHaveBeenCalledExactlyOnceWith(null);
   });
 
   const a = "a".repeat(40);

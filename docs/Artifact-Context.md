@@ -21,6 +21,8 @@ Open a map with **Auto** on. Tap a saved marker or its row in Places. Check that
 
 A map needs a current engine that supports `map-selection` and a versioned workspace. The map sends its layer ID, stable GeoJSON `properties.id` and the Git blob IDs of the configuration and displayed data. Studio obtains the folder from the authorized preview and checks both files at one saved revision. It resolves the display name locally. Only a deliberate selection in the active private viewer counts. Location, follow mode and programmatic selections cannot supply a new target.
 
+You can switch to Chat and back without tapping the same place again. With `map-selection-confirm`, a live update to a different layer can also keep your place. Studio waits for the map to reopen the same card, compares the four identifiers against the original tap, then checks the saved files again. Changing the selected layer or the map configuration requires a fresh tap. If you choose the whole map during an update, that choice stays in effect.
+
 **Checking place…** means Studio is verifying the selection. **Select again** means the place is ambiguous, has local changes, is stale or could not be verified. Select a current feature, or choose the whole map. Sending before verification finishes asks for a fresh selection. An older map kit keeps its whole-site behavior.
 
 A stashed draft remembers the map and drops the selected place. After restoring the draft, tap the place again on that map. The label next to **Restored draft** shows which place will be sent. A pick from another map cannot replace it.

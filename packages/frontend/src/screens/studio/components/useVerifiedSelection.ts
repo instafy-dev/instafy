@@ -14,26 +14,44 @@ export function useVerifiedSelection<P extends { path: string; originId: string 
   },
 ) {
   const key = projectId && chat && resource ? JSON.stringify([projectId, chat, resource]) : null;
-  const [focus, setFocus] = useState<{ key: string; pick?: P; details: D } | null>(null);
+  const [focus, setFocus] = useState<{
+    key: string; active?: { pick: P }; suspended?: P; details: D; related?: string;
+  } | null>(null);
   const clear = useCallback(() => setFocus(null), []);
-  const change = useCallback((id: string, next: P | "invalidate" | "reselect" | null) => {
+  const change = useCallback((id: string, next: P | "invalidate" | "reselect" | null, reload?: "suspend" | "confirm") => {
     if (!key || id !== resource) return;
     if (next === "invalidate") setFocus(current => current?.key === key ? { key, details: stale } : current);
     else if (!next) clear();
-    else setFocus(next === "reselect" ? { key, details: stale } : { key, pick: next, details: checking });
+    else if (next === "reselect") setFocus({ key, details: stale });
+    else if (reload) {
+      // Only the original gesture object can cross a live reload. A clear,
+      // newer tap, lost verification or dirty layer must win over a late reply.
+      setFocus(current => {
+        if (current?.key !== key) return current;
+        if (reload === "suspend") {
+          if (current.active?.pick !== next) return current;
+          if (!current.related) return { key, details: stale };
+          return { key, suspended: next, details: checking, related: current.related };
+        }
+        return current.suspended === next
+          ? { key, active: { pick: next }, details: checking, related: current.related } : current;
+      });
+    } else setFocus({ key, active: { pick: next }, details: checking });
   }, [clear, key, resource, checking, stale]);
 
   const current = focus?.key === key ? focus : null;
-  const pick = current?.pick;
-  const layerPath = current && relatedFile?.(current.details);
-  const unsaved = Boolean(pick && (dirty.has(pick.path) || (layerPath && dirty.has(layerPath))));
+  const active = current?.active;
+  const pick = active?.pick;
+  const target = pick ?? current?.suspended;
+  const unsaved = Boolean(target && (dirty.has(target.path) || (current?.related && dirty.has(current.related))));
   useLayoutEffect(() => {
     if (focus && focus.key !== key) clear();
     else if (unsaved && key) setFocus({ key, details: stale });
   }, [clear, focus, key, unsaved, stale]);
 
   useLayoutEffect(() => {
-    if (!projectId || !key || !pick || unsaved) return;
+    if (!projectId || !key || !active || unsaved) return;
+    const { pick } = active;
     const { originId } = pick;
     let controller: AbortController | undefined;
     const check = () => {
@@ -42,11 +60,12 @@ export function useVerifiedSelection<P extends { path: string; originId: string 
       const { signal } = controller;
       // Suspend the previous hint while rechecking. A delayed response may
       // never replace a more recent click, or revive a stale selection.
-      setFocus(prev => prev?.pick === pick && prev.details !== checking ? { ...prev, details: checking } : prev);
+      setFocus(prev => prev?.active === active && prev.details !== checking ? { ...prev, details: checking } : prev);
       void verify(projectId, pick, signal).then(details => {
-        if (!signal.aborted) setFocus(prev => prev?.pick === pick ? { ...prev, details } : prev);
+        if (!signal.aborted) setFocus(prev => prev?.active === active
+          ? { ...prev, details, related: relatedFile?.(details) } : prev);
       }, () => {
-        if (!signal.aborted) setFocus(prev => prev?.pick === pick ? { key, details: stale } : prev);
+        if (!signal.aborted) setFocus(prev => prev?.active === active ? { key, details: stale } : prev);
       });
     };
     check();
@@ -65,7 +84,7 @@ export function useVerifiedSelection<P extends { path: string; originId: string 
       unsubscribe();
       window.removeEventListener("instafy:workspace-commit", received);
     };
-  }, [key, projectId, pick, unsaved, verify, checking, stale]);
+  }, [key, projectId, active, unsaved, verify, checking, stale, relatedFile]);
 
   return { details: unsaved ? stale : current?.details, pick: unsaved ? undefined : pick, change, clear };
 }

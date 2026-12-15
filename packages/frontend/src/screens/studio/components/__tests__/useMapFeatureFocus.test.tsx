@@ -28,6 +28,8 @@ describe("a map feature in chat", () => {
   const render = (chat = "chat", previewId: string | null = "preview-1", dirty: string[] = []) =>
     act(async () => root.render(<Harness chat={chat} previewId={previewId} dirty={dirty} />));
   const select = () => act(async () => focus.change("preview-1", pick));
+  const suspend = () => act(async () => focus.change("preview-1", pick, "suspend"));
+  const confirm = () => act(async () => focus.change("preview-1", pick, "confirm"));
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     root = createRoot(document.createElement("div"));
@@ -36,6 +38,65 @@ describe("a map feature in chat", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
+  });
+
+  it("suspends the target until confirmation and a fresh workspace verification both succeed", async () => {
+    await render();
+    await confirm();
+    expect(verify).not.toHaveBeenCalled();
+    await select();
+    await suspend();
+    expect(focus.pick).toBeUndefined();
+    expect(focus.details?.selection).toEqual({ state: "reselect" });
+    await act(async () => focus.change("preview-1", { ...pick }, "confirm"));
+    expect(verify).toHaveBeenCalledTimes(1);
+    const updated = { ...details, selection: { ...details.selection, revision: "f".repeat(40) } };
+    verify.mockResolvedValueOnce(updated);
+    await confirm();
+    expect(verify).toHaveBeenCalledTimes(2);
+    expect(focus.details).toEqual(updated);
+    await suspend();
+    verify.mockRejectedValueOnce(new Error("saved layer changed"));
+    await confirm();
+    expect(focus.details).toEqual(stale);
+    await suspend();
+    await confirm();
+    expect(verify).toHaveBeenCalledTimes(3);
+    expect(focus.details).toEqual(stale);
+  });
+
+  it("cannot confirm a tap that never finished its first verification", async () => {
+    await render();
+    let finish!: (value: MapFeatureDetails) => void;
+    verify.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await select();
+    await suspend();
+    await confirm();
+    await act(async () => finish(details));
+    expect(focus.details).toEqual(stale);
+    expect(verify).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not revive a cleared, replaced or locally changed selection after a reload", async () => {
+    await render();
+    await select();
+    await suspend();
+    await act(async () => focus.clear());
+    await confirm();
+    expect(focus.details).toBeUndefined();
+    await select();
+    await suspend();
+    await render("chat", "preview-1", [details.layerPath!]);
+    await render();
+    await confirm();
+    expect(focus.details).toEqual(stale);
+    await select();
+    await suspend();
+    const newer = { ...pick };
+    await act(async () => focus.change("preview-1", newer));
+    await confirm();
+    expect(focus.pick).toBe(newer);
+    expect(verify).toHaveBeenCalledTimes(4);
   });
 
   it("keeps the active resource but clears on override, pause, resource switch and chat switch", async () => {

@@ -27,9 +27,13 @@ export function SiteMapHistory({ projectId, pageFolder, runtimeId, checkpoint, o
   const { issue, recoveryVersion } = useWorkspaceAvailability();
   const { projectId: owner, originId, historyReady, mode } = useActiveWorkspaceVersioning();
   const path = `${pageFolder}/map.config.json`;
-  if (!isMapConfigPath(path) || activeProjectId !== projectId || owner !== projectId || !projectCapabilitiesResolved ||
+  const unavailable = !isMapConfigPath(path) || activeProjectId !== projectId || owner !== projectId || !projectCapabilitiesResolved ||
       projectAccessDeleted || projectAccessUnavailable || issue?.kind === "access" || !historyReady || !originId ||
-      !desktopOrigin?.endpoint || desktopOrigin.presence?.status === "offline") return null;
+      !desktopOrigin?.endpoint || desktopOrigin.presence?.status === "offline";
+  useLayoutEffect(() => {
+    if (unavailable) onMapVerified?.(null);
+  }, [unavailable, onMapVerified]);
+  if (unavailable || !originId) return null;
 
   const readOnly = !canWriteProject || issue !== null;
   const machine = runtimeStatuses?.find(entry => entry.runtimeId === runtimeId);
@@ -60,14 +64,14 @@ function ListedMapHistory({ projectId, originId, path, readOnly, onUseVersion, o
     }
     let current = true;
     void controllerClient.workspace.files.listAt({ projectId, originId, path, routing: "default" }).then(listing => {
-      if (!current || !listing?.ok || listing.originId !== originId || listing.entries.length !== 1) return;
-      const entry = listing.entries[0];
-      if (entry.kind === "file" && entry.path === path) {
+      if (!current) return;
+      const entry = listing?.ok && listing.entries.length === 1 ? listing.entries[0] : null;
+      if (listing?.ok && listing.originId === originId && entry?.kind === "file" && entry.path === path) {
         setFound({ machineKey, rev: listing.rev && OBJECT_ID.test(listing.rev) ? listing.rev : null });
-      }
-    }).catch(() => undefined);
+      } else onMapVerified?.(null);
+    }).catch(() => { if (current) onMapVerified?.(null); });
     return () => { current = false; };
-  }, [originId, path, projectId, machineKey, found]);
+  }, [originId, path, projectId, machineKey, found, onMapVerified]);
 
   const verified = found?.machineKey === machineKey;
   useLayoutEffect(() => {

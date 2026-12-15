@@ -164,6 +164,43 @@ describe("SitePreviewPane", () => {
     });
   });
 
+  it("keeps a tap through Chat until a fresh record or map check actually invalidates it", async () => {
+    const change = vi.fn();
+    const show = async (visible: boolean) => {
+      await act(async () => root.render(<SitePreviewPane projectId="project-1" previewId={PREVIEW_ID} title="Trip"
+        visible={visible} savedScope='controller:["me","project-1","chat"]' onMapFeature={change} />));
+      await flush();
+    };
+    const verify = async () => act(async () => container.querySelector<HTMLElement>("[data-testid=map-history]")!.focus());
+    const origin = new URL(FIRST).origin;
+    mocks.getSitePreview.mockResolvedValue(record({ pageFolder: "sites/harbor" }));
+    await show(true);
+    const target = frame()!.contentWindow!;
+    const send = vi.spyOn(target, "postMessage");
+    const base = { source: "instafy-map", v: 1 };
+    await verify();
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    await post({ ...base, type: "layout-ack", payload: { drawn: true, supports: ["map-resume", "map-selection"] } }, origin, target);
+    const session = send.mock.calls.find(([m]) => m.type === "map-resume")![0].session;
+    frame()!.focus();
+    window.dispatchEvent(new Event("blur"));
+    await flush();
+    const selection = { layerId: "stops", featureId: "pin", configBlobOid: "a".repeat(40), layerBlobOid: "b".repeat(40) };
+    await post({ ...base, type: "map-selection", payload: { session, selection } }, origin, target);
+    expect(change).toHaveBeenCalledExactlyOnceWith(PREVIEW_ID, expect.objectContaining({ proof: selection }));
+    change.mockClear();
+    await show(false);
+    await show(true);
+    expect(change).not.toHaveBeenCalled();
+    await verify();
+    expect(change).not.toHaveBeenCalled();
+    await show(false);
+    mocks.getSitePreview.mockResolvedValue(record({ pageFolder: "sites/other" }));
+    await show(true);
+    await verify();
+    expect(change).toHaveBeenCalledExactlyOnceWith(PREVIEW_ID, "invalidate");
+  });
+
   it("resumes a verified chat map on a fresh viewer only and forgets it on loss of access", async () => {
     const scope = { chat: 'controller:["me","project-1","chat"]', folder: "sites/harbor", previewId: PREVIEW_ID };
     const view = { camera: [-8.615, 41.148, 14.5, 24, 32], off: [1594549985], on: [] };
