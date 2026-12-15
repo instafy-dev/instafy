@@ -228,9 +228,10 @@ test("only both Shared prerequisite steps allow ten minutes while network limits
 test("hosted Shared children install the locked Chromium without Playwright's apt pass; self-hosted guests keep --with-deps", () => {
   const names = ["Install locked Chromium and operating-system dependencies", "Install locked Chromium on the provisioned hosted image",
     "Bind the launcher to the locked test Chromium", "Install fixture display, database and compiler prerequisites"];
-  // Both Browser UI parts keep the unconditional step the single job had.
+  // Both Browser UI parts and co-browsing keep the unconditional Chromium install.
   const browserUi = cacheStep("browser-ui-1", names[0]);
   assert.equal(cacheStep("browser-ui-2", names[0]), browserUi);
+  assert.equal(cacheStep("browser-cobrowsing", names[0]), browserUi);
   for (const job of jobs.filter(job => job.script)) {
     const source = section(job.key), at = names.map(name => source.indexOf(`      - name: ${name}\n`));
     for (const name of names) assert.equal(source.split(`      - name: ${name}\n`).length - 1, 1, `${job.key}: ${name}`);
@@ -250,9 +251,9 @@ test("hosted Shared children install the locked Chromium without Playwright's ap
     assert.match(bind, /\n          test -x "\$chromium_path"\n/u);
     assert.ok(source.includes(`run: node --test scripts/browser-profile-e2e.test.mjs scripts/shared-browser-studio-e2e.test.mjs ${fixtureGuards} ${hostedGuard}\n`), job.key);
   }
-  for (const key of ["personal", "browser-ui", "browser-ui-1", "browser-ui-2"]) assert.doesNotMatch(section(key), /ensure-hosted-chromium-host|provisioned hosted image/u, key);
-  assert.equal(workflow.split("--with-deps").length - 1, 5);
-  assert.equal(workflow.split(`${withDeps.trimEnd().split("run: ")[1]}\n`).length - 1, 5);
+  for (const key of ["personal", "browser-ui", "browser-ui-1", "browser-ui-2", "browser-cobrowsing"]) assert.doesNotMatch(section(key), /ensure-hosted-chromium-host|provisioned hosted image/u, key);
+  assert.equal(workflow.split("--with-deps").length - 1, 6);
+  assert.equal(workflow.split(`${withDeps.trimEnd().split("run: ")[1]}\n`).length - 1, 6);
   assert.equal(workflow.split("          pnpm --filter @instafy/frontend exec playwright install chromium\n").length - 1, 2);
   assert.ok(fs.statSync(path.join(root, "scripts/ensure-hosted-chromium-host.mjs")).isFile());
   assert.ok(fs.statSync(path.join(root, "scripts/ensure-hosted-chromium-host.test.mjs")).isFile());

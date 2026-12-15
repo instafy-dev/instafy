@@ -412,8 +412,8 @@ test("the required check reads every part's receipt from the downloaded artifact
   const receipts = (await browserUiParts(t)).map((part) => part.receipt);
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-browser-parts-"));
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
-  // Download layout: one folder per artifact; the first part also keeps the
-  // co-browsing fixture's results beside its own.
+  // Retain coverage of older artifacts with nested receipts and unrelated
+  // fixture results alongside them. New shards each upload one directory.
   const write = (relative, receipt) => {
     fs.mkdirSync(path.dirname(path.join(folder, relative)), { recursive: true });
     fs.writeFileSync(path.join(folder, relative), `${JSON.stringify(receipt)}\n`);
@@ -429,6 +429,10 @@ test("the required check reads every part's receipt from the downloaded artifact
   write("browser-ui-rendering-2/required-browser-result.json", receipts[1]);
   assert.equal(quiet(["browser-ui", folder]), 0);
   assert.equal(output.at(-1), `[required-browser] browser-ui: ${REQUIRED_BROWSER_LANES["browser-ui"].minimumTests} tests passed in 2 parts; passed\n`);
+  // Both shards now put their receipt directly under the artifact directory.
+  fs.renameSync(path.join(folder, "browser-ui-rendering-1/browser-ui/required-browser-result.json"),
+    path.join(folder, "browser-ui-rendering-1/required-browser-result.json"));
+  assert.equal(quiet(["browser-ui", folder]), 0);
   // A linked folder is not followed, so a receipt cannot be counted twice.
   fs.symlinkSync(path.join(folder, "browser-ui-rendering-2"), path.join(folder, "linked"));
   assert.equal(readPartReceipts(folder).length, 2);
