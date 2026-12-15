@@ -1,0 +1,108 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { buildModel } from "../build";
+import { readPhoto } from "../photo";
+import { PhotoScan } from "../PhotoScan";
+
+vi.mock("../photo", () => ({ readPhoto: vi.fn() }));
+vi.mock("../build", () => ({ buildModel: vi.fn() }));
+
+const photos = Array.from({ length: 8 }, (_, i) => new File([String(i)], i + ".jpg"));
+const dialog = document.createElement("div");
+let root: ReturnType<typeof createRoot>;
+const cancel = vi.fn(), open = vi.fn(), started = vi.fn();
+const button = (text: string) => [...dialog.querySelectorAll("button")].find(b => b.textContent === text);
+const input = (label: string) => dialog.querySelector<HTMLInputElement>('input[aria-label="' + label + '"]')!;
+const value = async (label: string, value: string) => {
+  const field = [...dialog.querySelectorAll("label")].find(node => node.textContent === label)!.querySelector("input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
+async function select(files: File[]) {
+  await act(async () => {
+    const picker = input("Choose scan photos");
+    Object.defineProperty(picker, "files", { configurable: true, value: files });
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+beforeEach(async () => {
+  vi.resetAllMocks();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  vi.mocked(readPhoto).mockImplementation(async file => ({
+    width: 1, height: 1, mask: Uint8Array.of(Number(file.name[0])), fingerprint: file.name,
+  }));
+  document.body.appendChild(dialog);
+  root = createRoot(dialog);
+  await act(async () => root.render(<PhotoScan onCancel={cancel} onOpen={open} onHasViews={started} />));
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  dialog.remove();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it("waits for consent, preserves partial captures and rejects duplicates and excess files", async () => {
+  expect(readPhoto).not.toHaveBeenCalled();
+  expect(input("Take a scan photo").getAttribute("capture")).toBe("environment");
+  expect(button("Build 3D model")).toBeUndefined();
+  await select([photos[0], photos[0]]);
+  expect(dialog.textContent).toContain("1 of 8 views");
+  expect(dialog.textContent).toContain("already");
+  await select(photos);
+  expect(dialog.textContent).toContain("up to 7");
+  expect(readPhoto).toHaveBeenCalledTimes(2);
+  expect(started).toHaveBeenCalledWith(true);
+  await act(async () => button("Discard scan")!.click());
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(buildModel).not.toHaveBeenCalled();
+});
+
+it("keeps all eight aligned views on failure and sends only ordered masks and measurements to the worker", async () => {
+  await select(photos);
+  const build = button("Build 3D model")!;
+  expect(build.disabled).toBe(true);
+  await value("Height (mm)", "9");
+  expect(build.disabled).toBe(true);
+  await value("Height (mm)", "80,5");
+  await value("Width (mm)", "-2");
+  expect(build.disabled).toBe(true);
+  await value("Width (mm)", "120");
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label^="View 2,"]')!.click());
+  await act(async () => button("Move earlier")!.click());
+  await select([new File(["new"], "9.jpg")]);
+  expect(dialog.textContent).toContain("8 of 8 views");
+  vi.mocked(buildModel).mockRejectedValueOnce(new Error("Check the measured width."));
+  await act(async () => build.click());
+  expect(dialog.textContent).toContain("Check the measured width.");
+  expect(open).not.toHaveBeenCalled();
+  const request = vi.mocked(buildModel).mock.calls[0][0];
+  expect(request).toEqual({ heightMm: 80.5, widthMm: 120,
+    views: [9, 0, 2, 3, 4, 5, 6, 7].map(i => ({ width: 1, height: 1, mask: Uint8Array.of(i) })),
+  });
+  await value("Width (mm)", "");
+  const bytes = Uint8Array.of(1, 2);
+  vi.mocked(buildModel).mockResolvedValueOnce(bytes);
+  await act(async () => build.click());
+  expect(open).toHaveBeenCalledWith(bytes, expect.any(AbortSignal));
+});
+
+it("aborts pending work on discard and ignores a late worker result", async () => {
+  let resolve!: (bytes: Uint8Array<ArrayBuffer>) => void;
+  vi.mocked(buildModel).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  await select(photos);
+  await value("Height (mm)", "80");
+  await act(async () => button("Build 3D model")!.click());
+  const signal = vi.mocked(buildModel).mock.calls[0][1];
+  await act(async () => button("Discard scan")!.click());
+  expect(signal.aborted).toBe(true);
+  await act(async () => resolve(Uint8Array.of(1)));
+  expect(open).not.toHaveBeenCalled();
+});

@@ -52,6 +52,7 @@ public final class InstafyARPlugin: CAPPlugin, CAPBridgedPlugin {
         Task { @MainActor in
             var status = JSObject()
             for feature in Feature.allCases { status[feature.rawValue] = feature.supported }
+            status["editableObject"] = Feature.scanObject.supported
             call.resolve(status)
         }
     }
@@ -108,10 +109,16 @@ public final class InstafyARPlugin: CAPPlugin, CAPBridgedPlugin {
                 case .measurement(let metres):
                     self.finish(call, payload: ["metres": metres])
                 case .scan:
+                    // Legacy clients and room scans always receive the original USDZ.
+                    let editable = feature == .scanObject && call.getString("format") == "glb"
                     Task { @MainActor in
                         do {
-                            let data = try await Task.detached(priority: .userInitiated) { try files.readScan() }.value
-                            self.finish(call, payload: ["format": "usdz", "dataBase64": data])
+                            let result = try await Task.detached(priority: .userInitiated) {
+                                try await files.captureResult(editableObject: editable)
+                            }.value
+                            self.finish(call, payload: ["format": result.format, "dataBase64": result.dataBase64])
+                        } catch is CancellationError {
+                            self.finish(call, payload: ["cancelled": true])
                         } catch {
                             self.finish(call, error: error as? InstafyARError ?? .storage)
                         }
@@ -146,7 +153,18 @@ public final class InstafyARPlugin: CAPPlugin, CAPBridgedPlugin {
         guard pending === call else { return }
         pending = nil
         previewSource = nil
-        if let error { call.reject(error.rawValue) } else { call.resolve(payload) }
+        if let error {
+            let code: String?
+            switch error {
+            case .camera: code = "CAMERA_DENIED"
+            case .oversized: code = "MODEL_TOO_LARGE"
+            case .object: code = "INCOMPLETE_OBJECT"
+            default: code = nil
+            }
+            call.reject(error.rawValue, code)
+        } else {
+            call.resolve(payload)
+        }
         bridge?.releaseCall(call)
     }
 }

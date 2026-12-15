@@ -14,6 +14,7 @@ import {
 } from "react";
 import { CubeScan, Globe, Page, WebWindow } from "iconoir-react";
 import { modelFormat } from "../../../ar/modelFile";
+import { ChatScanDialog } from "./ARDialog";
 import { useWorkspaceStore } from "../../../store";
 import { useLocation } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -1364,6 +1365,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // Reload latest reads the way the Files panel does and writes its buffer.
   const updateWorkspace = useCodeUpdater();
   const { mode: filesVersioningMode, originId: filesVersioningOriginId } = useActiveWorkspaceVersioning();
+  // Keep a local capture through an access refresh. Never redirect a save
+  // to a different origin, chat, user or space.
+  const [scanScope, setScanScope] = useState<{ chat: string; origin: string; mode: "stateless" | "desktop" } | null>(null);
+  const scanWritable = !projectWriteDisabled && !projectAccessBlocked && !projectAccessUnavailable && !projectAccessPending;
+  const scanTarget = surfaceScope && activeProjectId && filesVersioningOriginId && scanWritable &&
+    (filesVersioningMode === "stateless" || filesVersioningMode === "desktop")
+    ? { chat: surfaceScope, origin: filesVersioningOriginId, mode: filesVersioningMode } as const : null;
+  useEffect(() => {
+    if (scanScope && scanScope.chat !== surfaceScope) setScanScope(null);
+  }, [scanScope, surfaceScope]);
   const [imageLightbox, setImageLightbox] = useState<ImageLightboxState | null>(null);
   const [attachmentOperationPending, setSendingAttachment] = useState(false);
 
@@ -3390,10 +3401,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     mapFeature && selectedPreview ? { previewId: selectedPreview.previewId, details: mapFeature } : undefined,
     modelPart,
   ), [surfaces, browserSessionOpen, sentPageStaged, browserActivePageTitle, browserComposerShown, fileDetails, surfaceScope, mapFeature, selectedPreview, modelPart]);
-  const showArtifactPicker = Boolean(surfaceScope && artifacts.choices.length && !normalizedJobThread &&
+  const canUseChatArtifact = Boolean(surfaceScope && !normalizedJobThread &&
     !skillSetupConversation && !pendingBrowserLaunchMode && !projectWriteDisabled &&
     !editingQueuedItem && !restoredMessageStash && !workerQuestionReply.active && !guardedReview(activeConversation?.reviewDraft) &&
     !inputValue.trimStart().startsWith("/"));
+  const showArtifactPicker = canUseChatArtifact && artifacts.choices.length > 0;
   const restoredArtifact = !editingQueuedItem && restoredContext.metadata?.artifactContext;
   const restoredLabel = isArtifactVersion(restoredArtifact) ? artifactVersionLabel(restoredArtifact)
     : !editingQueuedItem && restoredContext.label;
@@ -6569,7 +6581,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       !projectAccessPending && !projectAccessBlocked && !projectAccessUnavailable && projectCapabilitiesResolved &&
       remoteConversationHistoryResolved && !remoteConversationHistoryError && !isInitialHistoryLoading &&
       !initialHistoryError && activeConversation?.lifecycleStatus === "active" && !activeConversation.remoteSummaryPending),
-    protectedView: Boolean(protectedViewer || previewHistoryOpen || mapFeature || modelPart || dirtyFilePaths || surfaces.artifactPicked || hasBrowserView ||
+    protectedView: Boolean(scanScope || protectedViewer || previewHistoryOpen || mapFeature || modelPart || dirtyFilePaths || surfaces.artifactPicked || hasBrowserView ||
       browserApprovalAttention || pendingBrowserLaunchMode || workerQuestionReply.active || editingQueuedItem ||
       queueEditPending || restoredMessageStash || inputValue || imageAttachments.length || activeConversation?.draft ||
       activeConversation?.nextDraft || activeConversation?.reviewDraft),
@@ -7610,6 +7622,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           onOpenNewBrowser: handlePrepareNewBrowserSession,
           onOpenInvite: () => setAddMenuOpen(true),
           onImportGithubRepo: beginGithubImport,
+          onScanPhotos: scanTarget && canUseChatArtifact ? () => setScanScope(scanTarget) : undefined,
           onSelectConnector: handleSelectConnector,
           onBrowseConnectors: openConnectBrowse,
           onConnectAi: user ? openGettingStartedConnectModal : undefined,
@@ -7736,6 +7749,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           void skillsImport.handleSubmitImport({ closeModalOnSuccess: true });
         }}
       />
+      {scanScope && scanScope.chat === surfaceScope && activeProjectId && <ChatScanDialog
+        key={scanScope.chat} projectId={activeProjectId}
+        versioning={scanTarget?.origin === scanScope.origin && scanTarget.mode === scanScope.mode
+          ? { mode: scanScope.mode, originId: scanScope.origin } : null}
+        onClose={() => setScanScope(null)}
+        onUse={canUseChatArtifact && !protectedViewer && !previewHistoryOpen
+          ? path => openSurfaceFile({ path, projectId: activeProjectId, returnTarget: "assistant" }, "chat")
+          : undefined} />}
       {agentProfileModal ? (
         // Event-driven profile opens (mention chips, narrow speaker labels) have
         // no anchor, so the card presents as a centered modal at every width.
