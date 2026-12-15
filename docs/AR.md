@@ -22,6 +22,8 @@ The phone handles permission prompts. Chat cannot confirm placement, see the cam
 
 ## Edit and save a model
 
+When a reply saves a model in a versioned space, tap the filename with the cube to open the current file in the conversation. The model becomes the automatic context for your next message. Use **View changes** to review the saved changes or **History** in the viewer to inspect an earlier version. Opening the file does not start AR.
+
 Ask for a table 80 cm wide, 45 cm high and 50 cm deep. The skill creates a metric GLB and can inspect, move, rotate, resize or annotate models. Keep the JSON recipe to revise individual parts. The sample recipe builds a 400-triangle table with those dimensions.
 
 1. Open the GLB and check the width, height and depth in millimetres. Drag to orbit and pinch or scroll to zoom. These gestures change only the camera.
