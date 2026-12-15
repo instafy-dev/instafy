@@ -20,6 +20,25 @@ describe("draftArtifactContext", () => {
     });
   });
 
+  it("blocks a removed model even with a pick, omits nearby references and keeps a pinned revision", () => {
+    const path = "models/chair.glb";
+    const model = { kind: "model", path };
+    const nearby = { kind: "file", path: "bench.txt" };
+    const metadata = { artifactContext: { ...model, modelSelection: { state: "reselect" } },
+      artifactAwareness: { mode: "picked", open: [model, nearby] } };
+    const missing = new Set([path]);
+    const selection = { state: "verified" as const, revision: "a".repeat(40), blobOid: "b".repeat(40), nodeIndex: 2 };
+    const pick = { path, details: { selection, label: "Seat" } };
+    expect(draftArtifactContext(metadata, undefined, pick, missing)).toMatchObject({
+      blocked: true, label: "File unavailable", metadata: {},
+    });
+    const target = { ...model, revision: selection.revision, blobOid: selection.blobOid };
+    expect(draftArtifactContext({ ...metadata, artifactContext: target }, undefined, pick, missing)).toEqual({
+      metadata: { artifactContext: target, artifactAwareness: { mode: "picked", open: [nearby] } },
+    });
+    expect(draftArtifactContext(metadata, undefined, undefined, new Set()).label).toBe("Select the part again");
+  });
+
   it("only enables fresh picks that the restored draft can use", () => {
     const model = { kind: "model", path: "table.glb" };
     const target = { ...model, modelSelection: { state: "reselect" } };

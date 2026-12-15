@@ -34,7 +34,7 @@ export function draftArtifactContext(
   unavailableFiles?: ReadonlySet<string>,
 ) {
   const target = metadata?.artifactContext;
-  const unavailable = (item: unknown) => isRecord(item) && item.kind === "file" &&
+  const unavailable = (item: unknown) => isRecord(item) && (item.kind === "file" || item.kind === "model") &&
     typeof item.path === "string" && unavailableFiles?.has(item.path);
   if (isRecord(target) && unavailable(target) && !("revision" in target)) {
     // The caller must wait for recovery or an explicit removal. Never send

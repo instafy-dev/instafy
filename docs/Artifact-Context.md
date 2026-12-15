@@ -15,9 +15,11 @@ Open a map and a document of addresses in the same conversation. Return to the m
 - **Other open views** help resolve references such as “the document” or “the other model.” The agent receives up to ten additional references from the same conversation, prioritizing recently visited views.
 - **Unopened items** can be found on demand in this space. The agent can search for files, list previews or inspect saved copies and available project history. If the target is missing, changed or still ambiguous, the agent should ask before editing.
 
-## When an open document disappears
+## When an open document or model disappears
 
 If someone moves or removes an open document in a versioned space, Studio keeps the text in the editor. **Local copy** means the saved path is gone. If Studio could not check the file, it says so separately. You can keep editing and use **Download copy** to keep your text before leaving the space. **Retry** checks the original path again. Saving stays off until Studio can verify the file. If different text comes back while you have edits, Chat offers the usual conflict choices.
+
+If a saved GLB moves or disappears, Studio keeps the model, scale, rotation and note in the open viewer. **Save copy** writes a separate file when you have write access. **Download GLB** keeps a local copy. **Retry** checks the original location again. If a different model returns, save any adjustments you want to keep, then reset the view and clear the note to load it. After recovery, select the part again before asking for a change.
 
 While the path is unavailable, Studio leaves the live file out of **Auto**, the picker and other open views sent with a message. An earlier version you deliberately chose in History stays selected. For a restored message that needs the live file, retry in the viewer or choose **Remove file reference** to keep the wording without that file.
 

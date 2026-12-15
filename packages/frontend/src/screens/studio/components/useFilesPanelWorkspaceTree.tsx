@@ -45,6 +45,9 @@ export type ExplorerMenuState = {
 } | null;
 
 export type ViewerActionHandlers = {
+  refreshModel?: (
+    result: ControllerWorkspaceEntry | NonNullable<CodeFile["refreshIssue"]>, signal: AbortSignal, rev?: string | null,
+  ) => void;
   markTextRefresh: (base: CodeFile, issue: CodeFile["refreshIssue"], signal: AbortSignal) => void;
   openImageFile: (entry: ControllerWorkspaceEntry) => Promise<void>;
   openTextFile: (
@@ -488,10 +491,10 @@ export function useFilesPanelWorkspaceTree({
   // mode lists them together, and only the root waits on a runtime sync
   // unless `syncMode` is "blocking".
   const reloadTree = useCallback(
-    async (options?: { rev?: string | null; syncMode?: "background" | "blocking"; rootOnly?: boolean; textParent?: string }) => {
+    async (options?: { rev?: string | null; syncMode?: "background" | "blocking"; rootOnly?: boolean; viewerParent?: string }) => {
       const pathsToRefresh = new Set<string>([normalizedRootPath]);
-      // Closing a folder in the explorer does not close its document.
-      if (options?.textParent !== undefined) pathsToRefresh.add(options.textParent);
+      // Closing a folder in the explorer does not close its viewer.
+      if (options?.viewerParent !== undefined) pathsToRefresh.add(options.viewerParent);
       if (!options?.rootOnly) {
         expandedDirectoriesRef.current.forEach((path) => {
           if (path) {
@@ -508,7 +511,7 @@ export function useFilesPanelWorkspaceTree({
       if (versioned) {
         const reload = (path: string, rev: string | null) =>
           loadDirectory(path, {
-            force: true, requireFresh: path === options?.textParent, ...(rev ? { rev } : {}),
+            force: true, requireFresh: path === options?.viewerParent, ...(rev ? { rev } : {}),
             onListingRev: served => listingRevs.set(normalizePath(path), served),
           })
             .then((entries) => {
@@ -803,11 +806,14 @@ export function useFilesPanelWorkspaceTree({
       const viewed = viewerStateRef.current;
       const text = versioned && viewed?.mode === "text" && viewed.entry && viewerActionsRef.current
         ? versionedOptionsRef.current?.getBuffer(viewed.entry.path) : null;
-      const textParent = text && !text.isNew ? getParentPath(normalizePath(text.path)) ?? "" : undefined;
+      const modelPath = versioned && viewed?.mode === "unsupported" && viewerActionsRef.current?.refreshModel
+        ? viewed.entry?.path : undefined;
+      const path = text && !text.isNew ? text.path : modelPath;
+      const viewerParent = path ? getParentPath(normalizePath(path)) ?? "" : undefined;
       // Every listing is read at one commit: the event's, or (for a manual
       // refresh) whatever the root listing was served from.
       const { reloaded, rev: viewerRev, listingRevs } = await reloadTree({
-        rev: options?.rev, textParent,
+        rev: options?.rev, viewerParent,
         syncMode: options?.forceSync ? "blocking" : undefined,
       });
 
@@ -818,20 +824,31 @@ export function useFilesPanelWorkspaceTree({
         return;
       }
 
+      if (modelPath && viewerParent !== undefined) {
+        // Keep the mounted editor even if the new entry is a directory or
+        // advertises a different content type. Only the model reader can swap its bytes.
+        const listing = reloaded[viewerParent];
+        const entry = listing?.find(item => item.path === modelPath);
+        viewerActionsRef.current?.refreshModel?.(
+          entry?.kind === "file" ? entry : listing ? "missing" : "failed", signal, listingRevs.get(viewerParent),
+        );
+        return;
+      }
+
       if (versioned && currentViewer.mode === "text") {
-        if (!text || textParent === undefined || text.path !== currentViewer.entry.path ||
+        if (!text || viewerParent === undefined || text.path !== currentViewer.entry.path ||
             !sameReadBase(text, versionedOptionsRef.current?.getBuffer(text.path)) ||
             (text.originId && pinnedOriginId && text.originId !== pinnedOriginId)) return;
         // Only this refresh's exact path on the same origin can establish
         // availability. Never fall back to the cached entry (and its old blob).
-        const listing = reloaded[textParent];
+        const listing = reloaded[viewerParent];
         const entry = listing?.find(item => item.path === text.path);
         if (entry?.kind !== "file") {
           viewerActionsRef.current?.markTextRefresh(text, listing ? "missing" : "failed", signal);
           return;
         }
         try {
-          await refreshViewerEntryFromWorkspace(entry, signal, listingRevs.get(textParent));
+          await refreshViewerEntryFromWorkspace(entry, signal, listingRevs.get(viewerParent));
         } catch {
           viewerActionsRef.current?.markTextRefresh(text, "failed", signal);
         }
