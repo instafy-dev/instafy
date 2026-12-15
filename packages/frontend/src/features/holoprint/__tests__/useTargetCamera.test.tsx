@@ -198,6 +198,26 @@ describe("useTargetCamera", () => {
     expect(video.srcObject).toBeNull();
   });
 
+  it("waits for a muted lens to start, and handles a detached video without frame callbacks", async () => {
+    source.track.muted = true;
+    await start();
+    act(() => frame(0));
+    expect(camera.state).toBe("starting");
+    expect(drawImage).not.toHaveBeenCalled();
+    source.track.muted = false;
+    act(() => frame(100));
+    expect(camera.state).toBe("live");
+    act(() => camera.stop());
+    getUserMedia.mockResolvedValueOnce(webcam().stream);
+    await start();
+    video.currentTime = 0.1;
+    await tick(200);
+    expect(camera.state).toBe("live");
+    expect(drawImage).toHaveBeenCalledTimes(2);
+    await tick(1100);
+    expect(camera.state).toBe("error");
+  });
+
   it("ends fallback capture when video time freezes instead of reusing stale frames", async () => {
     fallback = true;
     await start();

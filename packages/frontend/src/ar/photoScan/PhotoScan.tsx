@@ -3,6 +3,7 @@ import { Camera, MediaImage } from "iconoir-react";
 import { Button } from "../../components/Button";
 import { Input } from "../../components/Input";
 import { LoadingStatus } from "../../components/LoadingStatus";
+import { ScanCamera, useScanCamera } from "./ScanCamera";
 import { buildModel } from "./build";
 import { readPhoto } from "./photo";
 import { MAX_HEIGHT_MM, MIN_HEIGHT_MM, VIEW_COUNT, type ScanPhoto } from "./types";
@@ -29,7 +30,8 @@ function millimetres(value: string) {
   return /^\d+(?:[.,]\d+)?$/.test(value.trim()) ? Number(value.replace(",", ".")) : NaN;
 }
 
-export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan }: {
+export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan, closing = false }: {
+  closing?: boolean;
   onOpen: (bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal) => Promise<void>;
   onCancel: () => void;
   onHasViews: (hasViews: boolean) => void;
@@ -43,6 +45,8 @@ export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan }: {
   const [progress, setProgress] = useState("");
   const operation = useRef<AbortController | null>(null);
   const camera = useRef<HTMLInputElement>(null);
+  const live = useScanCamera(closing);
+  const canStart = typeof navigator.mediaDevices?.getUserMedia === "function";
   const picker = useRef<HTMLInputElement>(null);
   useEffect(() => () => operation.current?.abort(), []);
 
@@ -75,6 +79,7 @@ export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan }: {
     const files = Array.from(input.files ?? []);
     input.value = "";
     if (!files.length) return;
+    live.stop();
     const slots = replacing ? 1 : VIEW_COUNT - photos.length;
     if (files.length > slots) {
       setError(replacing ? "Choose one replacement for this view." : "Choose up to " + slots + " more photos.");
@@ -117,6 +122,18 @@ export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan }: {
     });
   }
 
+  if (live.state === "starting" || live.state === "live") {
+    return <ScanCamera camera={live} photos={photos} active={active} direction={directions[active]}
+      onCapture={photo => {
+        const next = photos.slice();
+        next[active] = photo;
+        if (replacing || next.length === VIEW_COUNT) live.stop();
+        onHasViews(true);
+        setPhotos(next);
+        setActive(next.length);
+      }} />;
+  }
+
   return <div className="flex flex-col gap-3" data-testid="photo-scan">
     {onDepthScan && !photos.length && <div className="flex flex-col items-start gap-2 rounded-xl bg-slate-100 p-3 dark:bg-white/5">
       <h3 className="font-semibold">Guided object capture</h3>
@@ -133,7 +150,7 @@ export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan }: {
     </div>
     {complete ? <p>Check that all eight outlines match the object in order. Select a view to move or replace it.</p> :
       <p>Center an opaque object against a plain, contrasting background. Keep the camera fixed, level with the middle.
-        Leave a margin all around. Start at the front and turn the object clockwise by 45° between photos.</p>}
+        Leave a margin all around. Start at the front and turn the object 45° clockwise between photos, as seen from above.</p>}
     <div role="group" aria-label="Views in clockwise order" className="grid grid-cols-4 gap-2 sm:grid-cols-8">
       {directions.map((label, index) => {
         const selected = index === active;
@@ -161,15 +178,20 @@ export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan }: {
       <Button size="sm" variant="ghost" isDisabled={busy} onPress={() => { setActive(photos.length); setError(""); }}>Done</Button>
     </div>}
     {(!complete || replacing) && <>
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="primary" icon={<Camera className="size-4" />} isDisabled={busy} onPress={() => camera.current?.click()}>
-          {replacing ? "Retake view " : "Take photo "}{active + 1}
+      <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+        {canStart && <Button className="col-span-2" size="sm" variant="primary" icon={<Camera className="size-4" />}
+          isDisabled={busy || closing} onPress={() => { setError(""); live.start(); }}>Start camera</Button>}
+        <Button size="sm" variant={canStart ? "outline" : "primary"} isDisabled={busy} onPress={() => camera.current?.click()}>
+          {canStart ? "Single photo" : (replacing ? "Retake view " : "Take photo ") + (active + 1)}
         </Button>
         <Button size="sm" variant="outline" icon={<MediaImage className="size-4" />}
           isDisabled={busy} onPress={() => picker.current?.click()}>{replacing ? "Replace photo" : "Choose photos"}</Button>
       </div>
-      <p className="text-xs">Use JPEG, PNG or WebP up to 16 MiB and 25 MP each. Choose photos in turn order.
-        Photos stay on this device. Only the model is saved when you choose Save copy.</p>
+      {live.error && <p role="alert" className="text-rose-700 dark:text-rose-300">{live.error}</p>}
+      <div className="space-y-1 text-xs">
+        {canStart && <p>Start camera keeps the preview open between shots. Stop anytime to review your outlines.</p>}
+        <p>Photos stay on this device. Choose files in turn order. JPEG, PNG or WebP up to 16 MiB and 25 MP each.</p>
+      </div>
     </>}
     {complete && <>
       <p>Measure the object from base to top to set the scale. Add its width from the front to double-check the result.</p>

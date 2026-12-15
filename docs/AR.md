@@ -36,12 +36,20 @@ Ask for a table 80 cm wide, 45 cm high and 50 cm deep. The skill creates a metri
 Open **+ → Scan from photos** in a writable, versioned chat, or **Files → File actions → 3D & AR → Scan from photos**. Use an ordinary camera or existing photos as described below. Supported iPhones and iPads also offer [Scan with depth](#scan-with-depth).
 
 1. Pick a rigid, opaque object. Put it against a plain contrasting background with soft lighting. Mark its centre and eight turn positions. Keep the camera fixed, level with the middle of the object and far enough away to limit perspective distortion. Keep the same zoom and leave a margin around the object.
-2. Select **Take photo** or **Choose photos**. Your device controls capture and permissions. Start at the front. Rotate the object clockwise by 45° as seen from above for each new picture. Keep the centre fixed. If selecting several photos, choose them in turn order.
+2. Start at the front. On devices with a live camera, tap **Start camera**, allow camera access and check the highlighted outline. Tap **Capture view 1**. Turn the object 45° clockwise as seen from above. Its front should move left in the picture. Keep the centre fixed and capture each of the remaining seven views. You can also use **Single photo** or **Take photo** for one picture at a time, or **Choose photos** to pick files in turn order.
 3. Check all eight outlines. Select a view to move or replace it. Retake clipped, low-contrast or crowded views. The scanner compares opposite outlines and checks the result against the views. Byte-for-byte repeats are rejected. Symmetry and re-encoding can hide repeated angles, so check the order yourself.
 4. Enter the measured base-to-top **Height (mm)** between 10 and 2000. **Width (mm)** is an optional independent check from the front. If the estimate differs by more than 10% or 2 mm, whichever is larger, check the measurement and retake views. Width never stretches the model to fit.
 5. Choose **Build 3D model**, inspect the dimensions and orbit the model. **Download GLB** keeps a local copy. **Save copy** writes a new file to the space. In chat, **Use saved copy in chat** opens that file as the current artifact. A draft or open history view can block the handoff. Finish that work and open the saved model from Files. The scan does not send a message.
 
-Use static JPEG, PNG or WebP up to 16 MiB, 25 megapixels and 8192 pixels per side. Export HEIC to JPEG first. The browser decodes the chosen files locally and keeps outlines and file fingerprints in memory during the scan. Instafy sends only the model on save. The phone's camera and photo library can keep their own copies. Closing a scan or leaving the chat can lose unsaved work. Scans in progress do not sync across devices.
+### Live camera and retakes
+
+Opening the scanner leaves the camera off. **Start camera** requests video only. On phones and tablets the live preview requires a confirmed rear camera. If it is unavailable or you deny permission, use the system camera or photo picker. A desktop webcam may have no lens label.
+
+The outline updates as you adjust the backdrop and framing. Only a tap on **Capture view** adds an outline. Blank, clipped or repeated frames and changes in apparent height can prevent capture. The scanner cannot tell whether you have turned the object by exactly 45°. Inspect the angles before building.
+
+**Stop camera** returns to the outlines. Select one to retake it. Live capture stops after the eighth view, after a replacement, after 90 seconds without a capture, or when you close the dialog or leave the foreground. Starting again requires a tap. An interruption leaves previously accepted outlines in the open scan.
+
+Use static JPEG, PNG or WebP files up to 16 MiB, 25 megapixels and 8192 pixels per side. Export HEIC to JPEG first. The browser processes frames and files locally. The current scan keeps outlines and fingerprints in memory. Instafy sends only the model on save. The phone's system camera and photo library can keep their own copies. Closing a scan or leaving the chat can lose unsaved work. Scans in progress do not sync across devices.
 
 The GLB contains a uniformly coloured model in metres. The outer shape is an estimate from silhouettes. Thin parts, shadows, hidden recesses, reflective surfaces, camera tilt and off-centre rotation can change the result. Inspect and measure it before relying on its fit. The scanner does not recover textures. It can [group surfaces for editing](#select-a-surface-on-a-scan).
 
@@ -144,7 +152,7 @@ up. If a new model fails to load, the last good view stays open. Choose
 | GLB viewer, edits and export | WebGL 2 | WebGL 2 | WebGL 2 |
 | AR placement | Unavailable | Quick Look, with local GLB to USDZ conversion | ARCore and SceneView, GLB |
 | Two-point measurement | Unavailable | ARKit | ARCore |
-| Scan from photos (GLB) | Local photos and WebGL 2 | Photo picker and WebGL 2 | Photo picker and WebGL 2 |
+| Scan from photos (GLB) | Local files or live camera, WebGL 2 | Photo picker or supported rear camera, WebGL 2 | Photo picker or supported rear camera, WebGL 2 |
 | Guided Object Capture (GLB or USDZ) | Unavailable | iOS 17+ with Object Capture and on-device reconstruction | Unavailable |
 | Room scan | Unavailable | iOS 16+ with RoomPlan support | Unavailable |
 | USDZ | Save or download | Quick Look and scan output | Save or download |

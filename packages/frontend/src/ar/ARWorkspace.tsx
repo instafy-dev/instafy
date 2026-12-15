@@ -22,6 +22,8 @@ export type { ModelPart } from "./modelParts";
 export interface ARWorkspaceProps {
   /** Enter the photo flow directly from a chat and return there on cancel. */
   onExitPhotoScan?: () => void;
+  /** Stop the scan camera while the dialog confirms whether to discard edits. */
+  confirmingClose?: boolean;
   source?: { format: ModelFormat; url: string };
   refresh?: ModelRefresh;
   comparing?: boolean;
@@ -186,7 +188,7 @@ function download(file: ModelFile) {
 
 export default function ARWorkspace({
   source, refresh, comparing, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange,
-  selectedPart, selectedPartBlobOid, onPickPart, onExitPhotoScan,
+  selectedPart, selectedPartBlobOid, onPickPart, onExitPhotoScan, confirmingClose,
 }: ARWorkspaceProps) {
   const [status, setStatus] = useState(NO_AR);
   const [asset, setAsset] = useState<Asset>();
@@ -321,7 +323,7 @@ export default function ARWorkspace({
   );
   return <div className="h-full overflow-y-auto overscroll-contain text-sm text-slate-700 dark:text-slate-200">
     <div className="mx-auto flex max-w-3xl flex-col gap-3 p-4">
-      {!source && !asset && photos && <PhotoScan onHasViews={setHasViews}
+      {!source && !asset && photos && <PhotoScan closing={confirmingClose} onHasViews={setHasViews}
         onDepthScan={depthAvailable ? async signal => {
           setHasViews(true);
           try {

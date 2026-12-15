@@ -1,4 +1,4 @@
-import { MAX_EDGE, MAX_HEIGHT_MM, MIN_HEIGHT_MM, VIEW_COUNT, type ScanMesh, type Silhouette } from "./types";
+import { consistentScale, MAX_EDGE, MAX_HEIGHT_MM, MIN_HEIGHT_MM, VIEW_COUNT, type ScanMesh, type Silhouette } from "./types";
 import { contour } from "./hullSurface";
 
 const RETAKE = "The outlines don’t agree. Turn the object 45° clockwise each time and keep the camera level and still.";
@@ -175,7 +175,7 @@ export function reconstruct(views: readonly Silhouette[], heightMm: number): Sca
   if (!Array.isArray(views) || views.length !== VIEW_COUNT) throw new Error("Take all eight views at 45° intervals.");
   const frames = Array.from(views, measure);
   const scales = frames.map(frame => frame.scale);
-  if (Math.max(...scales) > 1.15 * Math.min(...scales)) {
+  if (!consistentScale(scales)) {
     throw new Error("The object’s height changed between photos. Keep the camera distance and zoom fixed.");
   }
   // Bound memory independently of input image size or the physical scale.
