@@ -134,6 +134,23 @@ describe("CredentialsConnectModal", () => {
     expect(props.onConnectCodex).toHaveBeenCalledOnce();
   });
 
+  it("shows which spaces will use the subscription and allows opting out before connecting", async () => {
+    const onChange = vi.fn();
+    const props = createProps({ connectModalStep: "codex", firstChatGptDefault: { selected: true, onChange } });
+    const checkbox = () => document.querySelector<HTMLInputElement>('[data-testid="credentials-default-first-chatgpt"]');
+    await act(async () => root.render(<CredentialsConnectModal {...props} />));
+    expect(checkbox()?.checked).toBe(true);
+    expect(checkbox()?.closest("label")?.textContent).toContain("all your spaces");
+    await act(async () => checkbox()?.click());
+    expect(onChange).toHaveBeenCalledWith(false);
+    await act(async () => root.render(<CredentialsConnectModal {...props} connectPending />));
+    expect(checkbox()?.disabled).toBe(true);
+    await act(async () => root.render(<CredentialsConnectModal {...props} signInAgainOf="Existing" />));
+    expect(checkbox()).toBeNull();
+    await act(async () => root.render(<CredentialsConnectModal {...props} connectModalStep="openai" />));
+    expect(checkbox()).toBeNull();
+  });
+
   it("offers only the device sign-in while it signs a ChatGPT sign-in in again", async () => {
     // Desktop's import is available here, and a plain ChatGPT step offers it.
     const props = createProps({ connectModalStep: "codex", signInAgainOf: "Work plan" });

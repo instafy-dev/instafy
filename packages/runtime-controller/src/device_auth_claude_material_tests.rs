@@ -163,6 +163,7 @@ pub(super) async fn complete_codex_device_login(
                 client_id: "inert-client".to_string(),
                 device_auth_id: "inert-device-auth".to_string(),
                 replaces_credential_id,
+                preserve_default: false,
             },
         })
         .await;

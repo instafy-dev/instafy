@@ -590,6 +590,7 @@ fn the_status_says_whether_a_sign_in_replaced_its_old_one() {
                 client_id: "inert-client".to_string(),
                 device_auth_id: "inert-device-auth".to_string(),
                 replaces_credential_id: None,
+                preserve_default: false,
             },
         };
         let body = serde_json::to_value(local_device_auth_status_response(session)).expect("json");
@@ -621,6 +622,74 @@ fn the_status_says_whether_a_sign_in_replaced_its_old_one() {
     );
     // A sign-in that replaced nothing says nothing about it.
     assert_eq!(status(None), (json!("completed"), Value::Null, Value::Null));
+}
+
+// The managed allowance may expire between showing the first-login choice
+// and finishing the device flow. This fixture has no available managed AI.
+#[tokio::test]
+async fn device_login_can_save_without_selecting_a_default() -> anyhow::Result<()> {
+    let pool = require_origin_test_pool("device login preserves default").await?;
+    let owner = Uuid::new_v4();
+    ensure_test_user(&pool, &owner).await?;
+    let outcome = std::panic::AssertUnwindSafe(async {
+        let issuer = issuer_for(Some("first")).await;
+        issuer
+            .mock_async(|when, then| {
+                when.method(POST).path("/api/accounts/deviceauth/usercode");
+                then.status(200).json_body(json!({
+                    "device_auth_id": "inert-device-auth",
+                    "user_code": "INERT-CODE",
+                    "interval": 1,
+                }));
+            })
+            .await;
+        let _issuer = EnvVarGuard::set("CODEX_DEVICE_AUTH_ISSUER", &issuer.base_url());
+        let state = test_state(&pool);
+        let bearer = bearer_for(&state, &owner)?;
+        let app = router().with_state(state.clone());
+        let (status, session) = call_router(
+            &app,
+            Some(&bearer),
+            "POST",
+            "/me/auth/device/codex/start".to_string(),
+            Some(json!({"preserveDefault":true})),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{session}");
+        let session_id: Uuid = serde_json::from_value(session["sessionId"].clone())?;
+        let credential = eventually("a completed ChatGPT login", || async {
+            match state
+                .device_auth_sessions
+                .get(&session_id)
+                .await
+                .map(|s| s.status)
+            {
+                Some(DeviceAuthStatus::Completed {
+                    credential_id: Some(id),
+                    ..
+                }) => Ok(Some(id)),
+                Some(DeviceAuthStatus::Pending) => Ok(None),
+                _ => anyhow::bail!("device login did not complete"),
+            }
+        })
+        .await?;
+        assert!(
+            !sql_one::<bool>(
+                &pool,
+                "select is_default from user_credentials where id = $1",
+                &[&credential],
+            )
+            .await?
+        );
+        Ok::<(), anyhow::Error>(())
+    })
+    .catch_unwind()
+    .await;
+    sql(&pool, "delete from auth.users where id = $1", &[&owner]).await?;
+    match outcome {
+        Ok(result) => result,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
 }
 
 #[tokio::test]

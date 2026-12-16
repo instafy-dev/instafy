@@ -172,6 +172,16 @@ describe("useChatCredentialGate cache seeding across spaces", () => {
     expect(captured?.aiOnboardingOpen).toBe(false);
   });
 
+  it("keeps the first-login capability from the current controller for chat setup", async () => {
+    resolvedRequirements();
+    controllerMocks.getRequirements.mockResolvedValue({
+      success: true, requiresUserCredentials: false, proxyBackend: "openai",
+      hasDefaultCredential: false, canDefaultFirstChatGpt: true, managedAi, error: null,
+    });
+    await act(async () => root.render(<Harness options={baseOptions()} />));
+    expect(captured?.credentialRequirements.canDefaultFirstChatGpt).toBe(true);
+  });
+
   it("opens a new space on the same user's resolved answer instead of a cold check", async () => {
     resolvedRequirements();
     await act(async () => root.render(<Harness options={baseOptions()} />));

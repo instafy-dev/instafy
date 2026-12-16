@@ -94,9 +94,21 @@ Managed Instafy AI can run without a user-provided provider key and burn the sha
 - Set `BILLING_UNITS_PER_USD` if you want the UI to expose USD equivalents for the shared balance
 
 A person's spaces run on their default AI connection when they have one, and on managed AI
-otherwise. A newly saved connection becomes the default only when the person asks for it
-(`makeDefault` on `POST /me/credentials/codex`, Make default, or connecting from chat), or when
-managed AI cannot run their turns. `GET /me/credentials/requirements` reports
+otherwise. When managed AI is available, the first personal ChatGPT setup offers a
+preselected account-wide default. Clear **Use ChatGPT as my default AI** before signing
+in to keep using the included allowance. Pre-existing accounts keep their saved choices.
+
+Studio checks `canDefaultFirstChatGpt` from `GET /me/credentials/requirements`. It saves
+the new connection without switching (`makeDefault: false` on import or
+`preserveDefault: true` on device start). If selected, Studio requests
+`POST /me/credentials/:id/default-if-first` after saving the login and, for device
+sign-in, verifying it. The controller checks the account again so this operation cannot
+replace another default. Studio never retries a refused selection as an unconditional
+switch. The explicit **Make default** action and `makeDefault` on
+`POST /me/credentials/codex` remain available. When managed AI cannot run turns, the
+controller can still select a first connection as before.
+
+`GET /me/credentials/requirements` reports
 `managedAi.available` whether or not the person has a default, and `managedAi.unavailableReason`
 when it is false: `disabled`, `no_proxy` (`PROXY_BASE_URL` unset), `proxy_unreachable` (its
 `/healthz` failed), `proxy_needs_credential` (it reports `requiresCredential=true` and the

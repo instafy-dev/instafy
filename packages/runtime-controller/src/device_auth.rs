@@ -194,6 +194,7 @@ pub(crate) enum DeviceAuthProviderState {
         /// (`replacesCredentialId`), whose place it takes when it is saved if
         /// that one is still live and of the same account (`chatgpt_sign_in`).
         replaces_credential_id: Option<Uuid>,
+        preserve_default: bool,
     },
     Github {
         client_id: String,
@@ -271,6 +272,10 @@ struct DeviceAuthStartBody {
     /// live ChatGPT sign-ins. GitHub's sign-in replaces no connection.
     #[serde(default)]
     replaces_credential_id: Option<String>,
+    /// Leave the default alone until the person finishes setup. During the
+    /// device flow their remaining managed allowance may have changed.
+    #[serde(default)]
+    preserve_default: bool,
 }
 
 /// The 422 for a `replacesCredentialId` that names no connection the sign-in
@@ -425,13 +430,6 @@ pub(crate) async fn chatgpt_sign_in(
     replaces: Option<Uuid>,
     account_id: Option<&str>,
 ) -> Result<ChatGptSignIn, (HttpStatusCode, Json<ApiError>)> {
-    transaction
-        .query_one(
-            "select pg_advisory_xact_lock(hashtextextended($1, 0))",
-            &[&format!("credential-labels:{user_id}")],
-        )
-        .await
-        .map_err(|error| internal_error(format!("failed to lock connection names: {error}")))?;
     let reserved = crate::config::managed_ai_credential_id();
     let replaced = match replaces {
         Some(replaced_id) => transaction
@@ -1548,6 +1546,7 @@ async fn start_device_auth(
                     client_id: client_id.clone(),
                     device_auth_id: challenge.device_auth_id.clone(),
                     replaces_credential_id,
+                    preserve_default: start.preserve_default && replaces_credential_id.is_none(),
                 },
             };
 
@@ -1913,16 +1912,16 @@ async fn poll_codex_device_auth(state: AppState, session_id: Uuid) {
         return;
     };
 
-    let (issuer, client_id, device_auth_id, replaces_credential_id) =
-        match session.provider_state.clone() {
-            DeviceAuthProviderState::Codex {
-                issuer,
-                client_id,
-                device_auth_id,
-                replaces_credential_id,
-            } => (issuer, client_id, device_auth_id, replaces_credential_id),
-            _ => return,
-        };
+    let DeviceAuthProviderState::Codex {
+        issuer,
+        client_id,
+        device_auth_id,
+        replaces_credential_id,
+        preserve_default,
+    } = session.provider_state.clone()
+    else {
+        return;
+    };
 
     let mut interval = Duration::from_secs(session.poll_interval_seconds.max(1));
     let deadline = session.expires_at;
@@ -1966,7 +1965,7 @@ async fn poll_codex_device_auth(state: AppState, session_id: Uuid) {
                             credentials::NewCredentialLabel::ChatGptSignIn {
                                 replaces: replaces_credential_id,
                             },
-                            None,
+                            preserve_default.then_some(false),
                         )
                         .await;
 
@@ -3022,6 +3021,7 @@ mod device_auth_session_tests {
                 client_id: "test-client".to_string(),
                 device_auth_id: "test-device-auth".to_string(),
                 replaces_credential_id: None,
+                preserve_default: false,
             },
         }
     }

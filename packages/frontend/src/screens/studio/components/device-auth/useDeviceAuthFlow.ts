@@ -23,6 +23,8 @@ export type DeviceAuthFlowBeginOptions = {
    * second sign-in is named "ChatGPT 2".
    */
   replacesCredentialId?: string | null;
+  /** Wait for setup to confirm the new ChatGPT login before changing defaults. */
+  preserveDefault?: boolean;
 };
 
 export type DeviceAuthFlowCompletionResult =
@@ -83,7 +85,9 @@ export function useDeviceAuthFlow({
           ? await controllerClient.credentials.startDeviceAuth(options.provider, {
               replacesCredentialId: options.replacesCredentialId,
             })
-          : await controllerClient.credentials.startDeviceAuth(options.provider);
+          : options.provider === "codex" && options.preserveDefault === true
+            ? await controllerClient.credentials.startDeviceAuth("codex", { preserveDefault: true })
+            : await controllerClient.credentials.startDeviceAuth(options.provider);
         if (beginGenerationRef.current !== generation) {
           return;
         }

@@ -209,6 +209,10 @@ pub(crate) fn router() -> Router<AppState> {
             post(set_my_default_credential),
         )
         .route(
+            "/me/credentials/:credential_id/default-if-first",
+            post(default_first_chatgpt_login),
+        )
+        .route(
             "/me/credentials/default",
             delete(clear_my_default_credential),
         )
@@ -252,6 +256,22 @@ fn my_session_response(
     Ok(MySessionResponse {
         user_id: user_id.to_string(),
     })
+}
+
+/// Serialize imports, device sign-ins and first-login selection for this user.
+/// The eligibility check must see any connection a concurrent save committed.
+async fn lock_credential_choices(
+    transaction: &Transaction<'_>,
+    user_id: Uuid,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    transaction
+        .query_one(
+            "select pg_advisory_xact_lock(hashtextextended($1, 0))",
+            &[&format!("credential-labels:{user_id}")],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to lock connection names: {error}")))?;
+    Ok(())
 }
 
 pub(crate) async fn insert_user_credential(
@@ -311,6 +331,7 @@ pub(crate) async fn insert_user_credential(
         .await
         .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
 
+    lock_credential_choices(&transaction, user_id).await?;
     let (label, replacement) = match label {
         NewCredentialLabel::Given(label) => (label, None),
         NewCredentialLabel::ChatGptSignIn { replaces } => {
@@ -627,6 +648,9 @@ pub(crate) struct CredentialRequirementsResponse {
     pub(crate) requires_user_credentials: bool,
     pub(crate) proxy_backend: String,
     pub(crate) has_default_credential: bool,
+    /// The new login would be this person's first saved connection, ever.
+    /// This is a UI hint. The write checks the history again under lock.
+    pub(crate) can_default_first_chat_gpt: bool,
     pub(crate) managed_ai: ManagedAiAccessResponse,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) error: Option<String>,
@@ -1184,12 +1208,14 @@ pub(crate) fn build_managed_ai_access_response(
 fn build_credential_requirements_response(
     proxy_requirements: ProxyCredentialRequirements,
     has_default_credential: bool,
+    can_default_first_chat_gpt: bool,
     managed_ai: ManagedAiAccessResponse,
 ) -> CredentialRequirementsResponse {
     CredentialRequirementsResponse {
         requires_user_credentials: !has_default_credential && !managed_ai.available,
         proxy_backend: proxy_requirements.proxy_backend,
         has_default_credential,
+        can_default_first_chat_gpt,
         managed_ai,
         error: proxy_requirements.error,
     }
@@ -1228,6 +1254,7 @@ async fn get_my_credential_requirements(
             requires_user_credentials: true,
             proxy_backend: "disabled".to_string(),
             has_default_credential: false,
+            can_default_first_chat_gpt: false,
             managed_ai,
             error: None,
         }));
@@ -1249,9 +1276,17 @@ async fn get_my_credential_requirements(
         .transaction()
         .await
         .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
-    let has_default_credential = load_default_credential_id(&transaction, Some(user_id))
-        .await?
-        .is_some();
+    // Revoking or clearing a default does not restart first-time setup.
+    let choices = transaction
+        .query_typed_one(
+            "select (select id from user_credentials
+                     where user_id = $1 and is_default and revoked_at is null limit 1) as active_default,
+                    not exists (select 1 from user_credentials where user_id = $1) as first_login",
+            typed![&user_id],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to check credential choices: {error}")))?;
+    let has_default_credential = usable_user_credential_id(choices.get("active_default")).is_some();
     let window = managed_ai_prompt_window();
     let window_start = Utc::now() - window;
     let daily_prompts_used =
@@ -1275,6 +1310,7 @@ async fn get_my_credential_requirements(
     Ok(Json(build_credential_requirements_response(
         proxy_requirements,
         has_default_credential,
+        choices.get("first_login"),
         managed_ai,
     )))
 }
@@ -2344,6 +2380,73 @@ async fn create_my_codex_credential(
     }))
 }
 
+/// Complete an opted-in first connection after saving or verifying it. Unlike
+/// Make default, this endpoint never clears another selection. A late retry
+/// simply reads back the current choice if setup is no longer applicable.
+async fn default_first_chatgpt_login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(credential_id_raw): AxumPath<String>,
+) -> Result<Json<CreateCredentialResponse>, (StatusCode, Json<ApiError>)> {
+    let context = authenticate_request(&state.config, &headers).await?;
+    let user_id = require_user_session(&context)?;
+    let credential_id = Uuid::from_str(credential_id_raw.trim())
+        .map_err(|_| bad_request("credentialId must be a valid UUID"))?;
+    if is_managed_ai_credential_id(&credential_id) {
+        return Err(not_found("credential not found"));
+    }
+
+    let mut connection = state
+        .pool
+        .get()
+        .await
+        .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
+    let transaction = connection
+        .transaction()
+        .await
+        .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
+    lock_credential_choices(&transaction, user_id).await?;
+    let row = transaction
+        .query_opt(
+            "select is_default,
+                    not (metadata ? 'default_cleared') and not exists (
+                        select 1 from user_credentials where user_id = $1 and id <> $2
+                    ) as eligible
+             from user_credentials
+             where user_id = $1 and id = $2 and kind = $3 and revoked_at is null
+             for no key update",
+            &[&user_id, &credential_id, &CREDENTIAL_KIND_CODEX_AUTH_JSON],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to check first login: {error}")))?
+        .ok_or_else(|| not_found("credential not found"))?;
+
+    let selected: bool = row.get("is_default");
+    let eligible: bool = row.get("eligible");
+    if !selected && eligible {
+        transaction
+            .execute(
+                "update user_credentials set is_default = true, updated_at = now()
+                 where id = $1 and user_id = $2 and revoked_at is null",
+                &[&credential_id, &user_id],
+            )
+            .await
+            .map_err(|error| internal_error(format!("failed to select first login: {error}")))?;
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(|error| internal_error(format!("failed to commit first login choice: {error}")))?;
+
+    Ok(Json(CreateCredentialResponse {
+        credential_id: credential_id.to_string(),
+        kind: CREDENTIAL_KIND_CODEX_AUTH_JSON.to_string(),
+        is_default: selected || eligible,
+        agent_id: None,
+        agent_handle: None,
+    }))
+}
+
 async fn set_my_default_credential(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2470,9 +2573,14 @@ async fn clear_my_default_credential(
         .await
         .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
 
+    // Remember a deliberate switch back to Instafy AI. Even if this is the
+    // only login, a delayed first-login retry must not undo that choice.
     let updated = transaction
         .execute(
-            "update user_credentials set is_default = false, updated_at = now()
+            "update user_credentials set is_default = false, updated_at = now(),
+                metadata = case when kind = 'codex_auth_json'
+                                then metadata || jsonb_build_object('default_cleared', true)
+                                else metadata end
              where user_id = $1 and is_default = true and revoked_at is null",
             &[&user_id],
         )

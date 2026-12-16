@@ -9,6 +9,7 @@ import {
 } from "react";
 import { NavArrowLeft } from "iconoir-react";
 import { Button, IconButton } from "../../../components/Button";
+import { Checkbox } from "../../../components/Checkbox";
 import { Field } from "../../../components/Field";
 import { Input } from "../../../components/Input";
 import { InlineNotice } from "../../../components/InlineNotice";
@@ -87,6 +88,7 @@ export type CredentialsConnectModalProps = {
    * which replace nothing, stay off that step.
    */
   signInAgainOf?: string | null;
+  firstChatGptDefault?: { selected: boolean; onChange: (selected: boolean) => void };
   hasCodexLogin?: boolean;
   connectPending: boolean;
   deviceAuthBusy: boolean;
@@ -134,6 +136,7 @@ export function CredentialsConnectModal({
   connectModalOpen,
   connectModalStep,
   signInAgainOf = null,
+  firstChatGptDefault,
   hasCodexLogin = false,
   connectPending,
   deviceAuthBusy,
@@ -275,6 +278,16 @@ export function CredentialsConnectModal({
             </InlineNotice>
           ) : null}
 
+          {firstChatGptDefault && !signingInAgain ? (
+            <Checkbox
+              label="Use ChatGPT as my default AI"
+              description="New prompts in all your spaces use your plan."
+              isSelected={firstChatGptDefault.selected}
+              onChange={firstChatGptDefault.onChange}
+              isDisabled={modalBusy || !canManageAiConnections || codexDeviceAuthSession?.status === "pending"}
+              data-testid="credentials-default-first-chatgpt"
+            />
+          ) : null}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Text variant="bodyStrong" tone="secondary">
               {codexChoiceTitle}

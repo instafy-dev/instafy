@@ -3,7 +3,7 @@
 //! included Instafy AI sat unused: the first connection a person saves used
 //! to become their default on its own, and the default answers for every
 //! space. Instafy AI now stays the default while it can run their turns,
-//! unless they ask for the connection (`makeDefault`, or "Make default"
+//! unless they choose it during setup (`makeDefault`, or "Make default"
 //! later). The requirements response also says Instafy AI is available to
 //! someone whose default is their own AI, instead of "unavailable".
 
@@ -114,6 +114,9 @@ async fn connecting_own_ai_keeps_instafy_ai_the_default_unless_asked() -> anyhow
         // default, so a new space still runs on the included AI.
         let app = app_for(true);
         let token = token_for(&included_user)?;
+        let (_, requirements) =
+            send(&app, &token, "GET", "/me/credentials/requirements", None).await?;
+        assert_eq!(requirements["canDefaultFirstChatGpt"], json!(true));
         let (status, created) = send(
             &app,
             &token,
@@ -143,6 +146,7 @@ async fn connecting_own_ai_keeps_instafy_ai_the_default_unless_asked() -> anyhow
         );
         assert_eq!(requirements["requiresUserCredentials"], json!(false));
         assert_eq!(requirements["managedAi"]["available"], json!(true));
+        assert_eq!(requirements["canDefaultFirstChatGpt"], json!(false));
 
         // Asking for it is an explicit choice, and it wins.
         let (status, created) = send(
@@ -211,6 +215,123 @@ async fn connecting_own_ai_keeps_instafy_ai_the_default_unless_asked() -> anyhow
         )
         .await?;
     cleanup
+        .execute("delete from auth.users where id = any($1)", &[&users])
+        .await?;
+    match outcome {
+        Ok(result) => result,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+#[tokio::test]
+async fn first_chatgpt_default_cannot_override_a_later_choice() -> anyhow::Result<()> {
+    use futures_util::FutureExt;
+
+    let pool = crate::tests::require_origin_test_pool("first ChatGPT default").await?;
+    let mut config = build_app_config("", "", "");
+    config.credential_keys =
+        Some(crate::config::CredentialEncryptionKey::for_test("default-choice-test-key").into());
+    let users = vec![Uuid::new_v4(), Uuid::new_v4()];
+    let token_for = |user_id| {
+        crate::auth::issue_controller_token(&config, user_id)
+            .map(|issued| issued.token)
+            .map_err(|(_, error)| anyhow::anyhow!(error.0.message))
+    };
+    let token = token_for(&users[0])?;
+    let other = token_for(&users[1])?;
+    let app = crate::credentials::router().with_state(build_test_state(pool.clone(), config));
+    let connect = async |token: &str, body: Value| -> anyhow::Result<Uuid> {
+        let (status, created) =
+            send(&app, token, "POST", "/me/credentials/codex", Some(body)).await?;
+        anyhow::ensure!(status == StatusCode::OK, "{status}: {created}");
+        Ok(serde_json::from_value(created["credentialId"].clone())?)
+    };
+    let request = async |token: &str, id: Uuid| {
+        send(
+            &app,
+            token,
+            "POST",
+            &format!("/me/credentials/{id}/default-if-first"),
+            None,
+        )
+        .await
+    };
+
+    let outcome = std::panic::AssertUnwindSafe(async {
+        for user in &users {
+            ensure_test_user(&pool, user).await?;
+        }
+        let first = connect(&token, codex_login("First", Some(false))).await?;
+        let key = connect(
+            &other,
+            json!({
+                "authJson": {"OPENAI_API_KEY": "fixture-api-key"}, "makeDefault": false,
+            }),
+        )
+        .await?;
+        for (bearer, id) in [(&other, first), (&other, key)] {
+            assert_eq!(request(bearer, id).await?.0, StatusCode::NOT_FOUND);
+        }
+
+        // Two completions for one login agree, even after a credential probe
+        // has updated the row's usage timestamp.
+        pool.get()
+            .await?
+            .execute(
+                "update user_credentials set last_used_at = now() where id = $1",
+                &[&first],
+            )
+            .await?;
+        let (a, b) = tokio::try_join!(request(&token, first), request(&token, first))?;
+        for (status, result) in [a, b] {
+            assert_eq!(status, StatusCode::OK, "{result}");
+            assert_eq!(result["credentialId"], json!(first));
+            assert_eq!(result["isDefault"], true);
+        }
+        let (status, _) = send(&app, &token, "DELETE", "/me/credentials/default", None).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(request(&token, first).await?.1["isDefault"], false);
+
+        // A setup finished elsewhere. Neither a late request nor revoking
+        // its competitor makes this new login the first one.
+        let second = connect(&token, codex_login("Second", Some(true))).await?;
+        assert_eq!(request(&token, first).await?.1["isDefault"], false);
+        let (_, listed) = send(&app, &token, "GET", "/me/credentials", None).await?;
+        assert!(listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == json!(second) && row["isDefault"] == true));
+
+        let added = connect(&other, codex_login("Another", Some(false))).await?;
+        assert_eq!(request(&other, added).await?.1["isDefault"], false);
+        let (status, _) = send(
+            &app,
+            &other,
+            "DELETE",
+            &format!("/me/credentials/{key}"),
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(request(&other, added).await?.1["isDefault"], false);
+        let (status, _) = send(
+            &app,
+            &other,
+            "DELETE",
+            &format!("/me/credentials/{added}"),
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(request(&other, added).await?.0, StatusCode::NOT_FOUND);
+        Ok::<(), anyhow::Error>(())
+    })
+    .catch_unwind()
+    .await;
+
+    pool.get()
+        .await?
         .execute("delete from auth.users where id = any($1)", &[&users])
         .await?;
     match outcome {

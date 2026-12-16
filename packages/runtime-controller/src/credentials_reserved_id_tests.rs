@@ -399,6 +399,11 @@ async fn credential_routes_answer_the_reserved_id_as_unknown() -> anyhow::Result
 
         for (method, path, body) in [
             ("POST", format!("/me/credentials/{reserved}/default"), None),
+            (
+                "POST",
+                format!("/me/credentials/{reserved}/default-if-first"),
+                None,
+            ),
             ("POST", format!("/me/credentials/{reserved}/test"), None),
             ("DELETE", format!("/me/credentials/{reserved}"), None),
             (

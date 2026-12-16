@@ -51,6 +51,7 @@ type CredentialRequirementState = {
   requiresUserCredentials: boolean | null;
   proxyBackend: string | null;
   hasDefaultCredential: boolean;
+  canDefaultFirstChatGpt?: boolean;
   managedAi: {
     enabled: boolean;
     available: boolean;
@@ -474,6 +475,7 @@ export function useChatCredentialGate({
       requiresUserCredentials: result.requiresUserCredentials,
       proxyBackend: result.proxyBackend ?? null,
       hasDefaultCredential: result.hasDefaultCredential,
+      canDefaultFirstChatGpt: result.canDefaultFirstChatGpt,
       managedAi: result.managedAi ?? null,
       error: result.error ?? null,
     });

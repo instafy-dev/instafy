@@ -592,6 +592,12 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     // move while the connect modal is open.
     isCredentialDefault: (credentialId: string) =>
       Boolean(credentialsById.get(credentialId)?.isDefault),
+    // Older controllers and anyone who already chose a connection keep the
+    // existing save-only flow. The controller checks again after sign-in.
+    offerFirstChatGptDefault: section === "connections" && !activeCredentials.length &&
+      credentialRequirements?.success === true && credentialRequirements.canDefaultFirstChatGpt === true &&
+      !credentialRequirements.hasDefaultCredential && credentialRequirements.managedAi?.enabled === true &&
+      credentialRequirements.managedAi.available,
     // Adding a second sign-in here, including a device login, never moves
     // existing chats to it. Make default on the new row does.
     newConnectionDefault: () => codexCredentials.some((credential) => credential.isDefault) ||
@@ -1706,7 +1712,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     // may defer, so opening setup immediately afterwards would lose the draft.
     guardAgentNavigation(() => {
       dismissAgentProfileModal();
-      openConnectModalAtStep(step);
+      openConnectModalAtStep(step, { fromAgent: true });
     });
   }, [agentProviderDraft, dismissAgentProfileModal, guardAgentNavigation, openConnectModalAtStep]);
 
@@ -2322,7 +2328,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
                   <CredentialsConnectionChoices
                     canUseDesktopConnect={connectModalProps.canUseDesktopConnect}
                     desktopCodexAuthJsonStatus={connectModalProps.desktopCodexAuthJsonStatus}
-                    isDisabled={!canManageAiConnections || loading}
+                    isDisabled={!canManageAiConnections || loading || credentialRequirements === null}
                     onChoose={(step) => openConnectModalAtStep(step, { returnOnBack: true })}
                     testIdPrefix="credentials-provider-choice"
                   />

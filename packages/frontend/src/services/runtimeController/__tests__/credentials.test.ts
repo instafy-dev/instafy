@@ -21,11 +21,13 @@ vi.mock("../core", () => ({
 }));
 
 import {
+  getCredentialRequirements,
   getDeviceAuthStatus,
   listMyCredentials,
   parseManagedAiAccess,
   parseSubscriptionUsage,
   renameMyCredential,
+  setDefaultCredential,
   startDeviceAuth,
 } from "../credentials";
 
@@ -172,12 +174,76 @@ describe("listed and renamed credentials", () => {
   });
 });
 
+describe("first ChatGPT connection", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("only offers the automatic default when the controller explicitly allows it", async () => {
+    for (const value of [true, false, undefined, "false", 1]) {
+      vi.stubGlobal("fetch", vi.fn(answer(200, { canDefaultFirstChatGpt: value })));
+      expect((await getCredentialRequirements()).canDefaultFirstChatGpt).toBe(value === true);
+    }
+  });
+
+  const first = { credentialId: "cred-1", kind: "codex_auth_json", isDefault: true };
+
+  it("uses the guarded route for setup and keeps the ordinary Make default route separate", async () => {
+    const fetchMock = vi.fn(answer(200, first));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await setDefaultCredential("cred-1", { onlyIfFirstChatGpt: true })).toEqual({
+      success: true,
+      ...first,
+    });
+    expect(sent(fetchMock)).toMatchObject({
+      url: "http://controller.test/me/credentials/cred-1/default-if-first",
+      method: "POST",
+      headers: { authorization: "Bearer token-123" },
+    });
+    await setDefaultCredential("cred-1");
+    expect(sent(fetchMock, 1).url).toBe("http://controller.test/me/credentials/cred-1/default");
+  });
+
+  it.each([
+    [404, {}],
+    [200, { ...first, isDefault: false }],
+    [200, { ...first, credentialId: "cred-2" }],
+    [200, { ...first, kind: "openai_api_key" }],
+    [200, { ...first, isDefault: "true" }],
+  ] as const)("rejects an unconfirmed default without an unconditional retry (%s, %j)", async (status, body) => {
+    const fetchMock = vi.fn(answer(status, body));
+    vi.stubGlobal("fetch", fetchMock);
+    expect((await setDefaultCredential("cred-1", { onlyIfFirstChatGpt: true })).success).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sent(fetchMock).url).toBe("http://controller.test/me/credentials/cred-1/default-if-first");
+  });
+});
+
 describe("startDeviceAuth", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  it("names the sign-in it replaces, and sends no body otherwise", async () => {
+  it("sends preserveDefault only for a new ChatGPT sign-in that requests it", async () => {
+    const fetchMock = vi.fn(answer(200, { sessionId: "session-1" }));
+    vi.stubGlobal("fetch", fetchMock);
+    await startDeviceAuth("codex", { preserveDefault: true });
+    expect(sent(fetchMock)).toMatchObject({
+      url: "http://controller.test/me/auth/device/codex/start",
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: { preserveDefault: true },
+    });
+
+    await startDeviceAuth("codex", { replacesCredentialId: "old", preserveDefault: true });
+    expect(sent(fetchMock, 1).body).toEqual({ replacesCredentialId: "old" });
+    await startDeviceAuth("codex", { preserveDefault: false });
+    expect(sent(fetchMock, 2).body).toBeUndefined();
+    await startDeviceAuth("github", { preserveDefault: true });
+    expect(sent(fetchMock, 3).body).toBeUndefined();
+  });
+
+  it("keeps the existing requests for replacements and ordinary sign-ins", async () => {
     const fetchMock = vi.fn(
       answer(200, {
         sessionId: "session-1",

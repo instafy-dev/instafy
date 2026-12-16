@@ -437,7 +437,7 @@ describe("useCredentialsConnectFlow default choice", () => {
   let container: HTMLDivElement;
   let root: Root;
 
-  async function mount(newConnectionDefault?: () => boolean | undefined) {
+  async function mount(newConnectionDefault?: () => boolean | undefined, offerFirstChatGptDefault = false) {
     await act(async () => {
       root.render(
         <Harness
@@ -447,6 +447,7 @@ describe("useCredentialsConnectFlow default choice", () => {
             notifyAiConfigChanged: vi.fn(),
             showStatus: vi.fn(),
             newConnectionDefault,
+            offerFirstChatGptDefault,
           }}
         />,
       );
@@ -492,6 +493,85 @@ describe("useCredentialsConnectFlow default choice", () => {
     container.remove();
     captured = null;
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  async function firstLogin() {
+    await mount(() => false, true);
+    await act(async () => { captured?.openConnectModal(); });
+    await act(async () => { captured?.connectModalProps.onStepChange("codex"); });
+  }
+
+  it("defaults the first verified device login through the guarded operation only", async () => {
+    await firstLogin();
+    expect(captured?.connectModalProps.firstChatGptDefault?.selected).toBe(true);
+    await act(async () => { captured?.connectModalProps.onBeginDeviceAuth("codex"); });
+    expect(deviceAuthMocks.begin).toHaveBeenCalledWith(expect.objectContaining({ preserveDefault: true }));
+    expect(await completeChatGptLogin()).toEqual({ success: true });
+    expect(controllerMocks.setDefault).toHaveBeenCalledExactlyOnceWith(
+      "chatgpt-credential", { onlyIfFirstChatGpt: true },
+    );
+  });
+
+  it("preserves an opt-out across a device sign-in and resets it on the next setup", async () => {
+    await firstLogin();
+    await act(async () => { captured?.connectModalProps.firstChatGptDefault?.onChange(false); });
+    expect(captured?.connectModalProps.firstChatGptDefault?.selected).toBe(false);
+    await act(async () => { captured?.connectModalProps.onBeginDeviceAuth("codex"); });
+    expect(deviceAuthMocks.begin).toHaveBeenCalledWith(expect.objectContaining({ preserveDefault: true }));
+    await completeChatGptLogin();
+    expect(controllerMocks.setDefault).not.toHaveBeenCalled();
+    await act(async () => { captured?.connectModalProps.onClose(); });
+    await firstLogin();
+    expect(captured?.connectModalProps.firstChatGptDefault?.selected).toBe(true);
+  });
+
+  it("keeps a failed verification or a conflicting choice from overriding a default", async () => {
+    await firstLogin();
+    await act(async () => { captured?.connectModalProps.onBeginDeviceAuth("codex"); });
+    controllerMocks.test.mockResolvedValueOnce({ success: true, ok: false });
+    expect((await completeChatGptLogin())?.warning).toBeTruthy();
+    expect(controllerMocks.setDefault).not.toHaveBeenCalled();
+    controllerMocks.setDefault.mockResolvedValueOnce({ success: false });
+    expect((await completeChatGptLogin())?.warning).toContain("default");
+    expect(controllerMocks.setDefault).toHaveBeenCalledExactlyOnceWith(
+      "chatgpt-credential", { onlyIfFirstChatGpt: true },
+    );
+  });
+
+  it.each([true, false])("honors the first Desktop login choice (%s) without overriding another default", async (selected) => {
+    desktopMocks.available = true;
+    desktopMocks.connect.mockResolvedValue({ success: true, credentialId: "desktop-credential", kind: "codex_auth_json", isDefault: false });
+    await firstLogin();
+    if (!selected) await act(async () => { captured?.connectModalProps.firstChatGptDefault?.onChange(false); });
+    await act(async () => { await captured?.connectModalProps.onConnectCodex(); });
+    expect(desktopMocks.connect).toHaveBeenCalledWith(expect.objectContaining({ makeDefault: false }));
+    if (selected) expect(controllerMocks.setDefault).toHaveBeenCalledExactlyOnceWith(
+      "desktop-credential", { onlyIfFirstChatGpt: true },
+    );
+    else expect(controllerMocks.setDefault).not.toHaveBeenCalled();
+  });
+
+  it.each(["codex_auth_json", "openai_api_key"])("only promotes a login from an upload classified as %s", async (kind) => {
+    await firstLogin();
+    controllerMocks.createCodex.mockResolvedValue({ success: true, credentialId: "imported", kind, isDefault: false });
+    await act(async () => {
+      captured?.connectModalProps.onUploadFile({
+        target: { files: [{ text: async () => "{}" }], value: "auth.json" },
+      } as unknown as ChangeEvent<HTMLInputElement>);
+    });
+    expect(controllerMocks.createCodex).toHaveBeenCalledWith(expect.objectContaining({ makeDefault: false }));
+    if (kind === "codex_auth_json") expect(controllerMocks.setDefault).toHaveBeenCalledExactlyOnceWith(
+      "imported", { onlyIfFirstChatGpt: true },
+    );
+    else expect(controllerMocks.setDefault).not.toHaveBeenCalled();
+  });
+
+  it("offers no first-login switch for an agent connection or reauthentication", async () => {
+    await mount(() => false, true);
+    await act(async () => { captured?.openConnectModalAtStep("codex", { fromAgent: true }); });
+    expect(captured?.connectModalProps.firstChatGptDefault).toBeUndefined();
+    await act(async () => { captured?.openConnectModalToReplace({ id: "current", label: "Work" }, "codex"); });
+    expect(captured?.connectModalProps.firstChatGptDefault).toBeUndefined();
   });
 
   it("keeps Instafy AI the default when the caller says so", async () => {
