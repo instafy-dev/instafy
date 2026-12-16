@@ -301,6 +301,8 @@ describe("untrusted review receipts", () => {
     for (const error of [
       "The slicer reported an unstable print. Try supports or another orientation.",
       "The model exceeds the bed or edge clearance. Reduce the scale or change orientation.",
+      "Model surfaces intersect. Repair the mesh before preparing a print.",
+      "Too many overlapping face bounds to verify. Simplify the mesh and try again.",
       "Untrusted workstation diagnostics",
     ]) {
       respond("status", { ...handle(), state: "failed", error });

@@ -69,6 +69,61 @@ test("closed edges alone are insufficient when distinct shells touch at a single
   assert.throws(() => prepareGeometry(input, upright), /non-manifold vertex/i);
 });
 
+// Replace the bottom face of a 125 mm tetrahedron with three faces meeting
+// at the tip of a dent. Every pair of faces shares at least one vertex.
+const tetrahedron = [[0, 0, 0], [1/8, 0, 0], [0, 1/8, 0], [0, 0, 1/8]];
+function dent(tip, indexed = true) {
+  return fixture({
+    points: [...tetrahedron, tip], indexed,
+    triangles: [[0, 1, 3], [1, 2, 3], [2, 0, 3], [1, 0, 4], [2, 1, 4], [0, 2, 4]],
+  });
+}
+
+test("a concave dent can share vertices but cannot pierce, touch or overlap a neighbor", () => {
+  for (const [orientation, indexed] of [["upright", true], ["on-back", false]]) {
+    const prepare = tip => prepareGeometry(dent(tip, indexed), { ...upright, orientation });
+    assert.equal(prepare([1/32, 1/32, 1/32]).components, 1);
+    // The opposite face lies on x + y + z = 1/8. Edge 0–4 crosses it, then just touches it.
+    assert.throws(() => prepare([1/16, 1/32, 1/16]), /intersect/i);
+    assert.throws(() => prepare([1/32, 1/32, 1/16]), /intersect/i);
+    // Both triangles incident to edge 0–1 occupy the same side of it in the y = 0 plane.
+    assert.throws(() => prepare([1/32, 0, 1/32]), /intersect/i);
+  }
+});
+
+test("a near-coplanar fold retains its side even at very small coordinates", () => {
+  // With Y up, this offset above the bed survives STL conversion. Its sign
+  // decides whether the bottom of the dent folds through the y = 0 wall.
+  const gap = 2 ** -120;
+  assert.equal(prepareGeometry(dent([1/32, gap, 1/32]), upright).components, 1);
+  assert.throws(() => prepareGeometry(dent([1/32, -gap, 1/32]), upright), /intersect/i);
+});
+
+test("a gap must exist both before and after rounding the STL vertices", () => {
+  // Both tips lie inside the shell in the GLB. Centering in mm rounds the
+  // closer tip onto the opposite face at [-54.6875, 0, 54.6875] in the STL.
+  const prepare = gap => prepareGeometry(dent([1/128 - gap, 7/128, 1/16]), upright);
+  assert.equal(prepare(2 ** -26).components, 1);
+  assert.throws(() => prepare(2 ** -31), /intersect/i);
+  // Moving along the face keeps the original tip on it but opens a gap in the STL.
+  const step = 2 ** -27;
+  assert.throws(() => prepareGeometry(dent([1/128 - step, 7/128, 1/16 + step]), upright), /intersect/i);
+});
+
+test("check for contact between faces with no common vertex IDs", () => {
+  const pair = (translation, scale = [0.25, 0.25, 0.25]) => prepareGeometry(fixture({
+    points: tetrahedron,
+    change(doc) {
+      doc.nodes.push({ mesh: 0, translation, scale });
+      doc.scenes[0].nodes.push(1);
+    },
+  }), upright);
+  assert.equal(pair([3/32, 1/32, 1/32]).components, 2);
+  assert.throws(() => pair([3/64, 1/32, 1/32]), /intersect/i); // Piercing.
+  assert.throws(() => pair([1/16, 1/32, 1/32]), /intersect/i); // A vertex on a face.
+  assert.throws(() => pair([3/64, 0, 0], [0.25, -0.25, -0.25]), /intersect/i); // Collinear edges.
+});
+
 test("refuse gaps, non-manifold edges, flipped faces and degenerate triangles", () => {
   const check = (triangles, expected) => assert.throws(() => prepareGeometry(fixture({ triangles }), upright), expected);
   check(faces.slice(1), /open/i);

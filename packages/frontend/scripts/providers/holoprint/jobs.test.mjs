@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { prepareJob, request } from "./fixtures.mjs";
+import { fixture, prepareJob, request } from "./fixtures.mjs";
 import { createStation } from "./jobs.mjs";
 import { fingerprint, MAX_GLB, readRequest } from "./request.mjs";
 
@@ -231,6 +231,37 @@ test("a queued replacement that expired before cleanup never starts work", async
   await setImmediate();
   assert.equal(tasks.length, 1);
   closed(station, waiting, "expired");
+});
+
+test("a corner through the opposite wall fails in the real worker before review", { timeout: 10_000 }, async t => {
+  // A closed, consistently wound box with positive volume. PrusaSlicer 2.9.2
+  // can slice it without warnings even with corner 6 through the bottom.
+  const box = fixture({
+    points: [
+      [0, 0, 0], [0.1, 0, 0], [0.1, 0.08, 0], [0, 0.08, 0],
+      [0, 0, 0.02], [0.1, 0, 0.02], [0.065, 0.03, -0.005], [0, 0.08, 0.02],
+    ],
+    triangles: [
+      [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4],
+      [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7],
+    ],
+  });
+  const events = [];
+  let done;
+  const settled = new Promise(resolve => { done = resolve; });
+  const station = open(t, { prepareJob: undefined, onChange(receipt) {
+    events.push(receipt.state);
+    if (receipt.state !== "preparing") done(receipt);
+  } });
+  const input = request(box);
+  input.settings.supports = true;
+  const job = station.start(input);
+  const failure = await settled;
+  assert.deepEqual(events, ["preparing", "failed"]);
+  assert.equal(failure.error, "Model surfaces intersect. Repair the mesh before preparing a print.");
+  assert.equal(failure.digest, undefined);
+  assert.equal(failure.manifest, undefined);
+  closed(station, job, "failed");
 });
 
 test("slicing failures close the review without exposing local file paths", async t => {
