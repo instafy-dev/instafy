@@ -247,6 +247,48 @@ describe("untrusted review receipts", () => {
     }
   });
 
+  it("reads the exact receipt once after a lost reply without resending the model", async () => {
+    const completed = signed(reviewed(), "completed");
+    host.request.mockRejectedValueOnce(new Error("lost reply"));
+    respond("status", completed);
+    const authorize = vi.fn(allow);
+    expect(await finishReview(base, model, jobId, completed.digest, authorize)).toEqual(completed);
+    expect(authorize).toHaveBeenCalledOnce();
+    expect(host.request).toHaveBeenCalledTimes(2);
+    expect(sent().name).toBe("instafy.holoprint.finish");
+    expect(sent(1)).toEqual({ name: "instafy.holoprint.status", arguments: { jobId }, initialization: { projectId } });
+  });
+
+  it.each(["expired", "invalidated", "cancelled"])("reports a verified %s decision instead of guessing the outcome", async state => {
+    const closed = signed(reviewed(), state);
+    host.request.mockRejectedValueOnce(new Error("lost reply"));
+    respond("status", closed);
+    expect(await finishReview(base, model, jobId, closed.digest, allow)).toEqual(closed);
+    expect(host.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not query the station after leaving the review during a failed finish", async () => {
+    const controller = new AbortController();
+    host.request.mockImplementationOnce(async () => {
+      controller.abort();
+      throw new Error("lost reply");
+    });
+    await expect(finishReview(base, model, jobId, hash("job"), allow, controller.signal)).rejects.toThrow();
+    expect(host.request).toHaveBeenCalledOnce();
+  });
+
+  it.each(["digest", "job", "pending", "unavailable"])("refuses an unconfirmed finish after losing the reply (%s)", async issue => {
+    const completed = signed(reviewed(), "completed");
+    host.request.mockRejectedValueOnce(new Error("lost reply"));
+    if (issue === "unavailable") host.request.mockRejectedValueOnce(new Error("private station error"));
+    else if (issue === "job") respond("status", { ...completed, jobId: otherId });
+    else if (issue === "pending") respond("status", { ...completed, state: "approved" });
+    else respond("status", signed({ ...completed.manifest, expiresAt: completed.expiresAt - 1000 }, "completed"));
+    await expect(finishReview(base, model, jobId, completed.digest, allow)).rejects.toThrow(/Holoprint/i);
+    expect(host.request).toHaveBeenCalledTimes(2);
+    expect(sent(1).name).toBe("instafy.holoprint.status");
+  });
+
   it("accepts only a completed receipt for the exact decision on finish", async () => {
     const finished = signed(reviewed(), "completed");
     respond("finish", finished);

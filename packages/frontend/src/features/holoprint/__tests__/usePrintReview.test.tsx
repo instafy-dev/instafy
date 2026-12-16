@@ -190,7 +190,7 @@ describe("usePrintReview", () => {
     vi.mocked(verifyTransfer).mockImplementationOnce(async () => { vi.setSystemTime(identity.expiresAt); });
     vi.mocked(cancelReview).mockRejectedValueOnce(new Error("not active"));
     await act(() => review.finish());
-    expect(review.progress.message).toMatch(/approval expired/i);
+    expect(review.progress.message).toMatch(/review expired/i);
     expect(review.progress.receipt).toBeUndefined();
     expect(cancelReview).toHaveBeenCalledExactlyOnceWith(plan.source.projectId, identity.jobId);
   });
@@ -218,13 +218,63 @@ describe("usePrintReview", () => {
     expect(finishReview).not.toHaveBeenCalled();
   });
 
+  it.each(["read", "access", "poll"] as const)("expires a stalled %s without waiting for it to settle", async stage => {
+    await prepare();
+    await tick(1000);
+    const wait = pending<void>();
+    if (stage === "read") vi.mocked(currentBytes).mockReturnValueOnce(wait.promise.then(() => snapshot.bytes));
+    if (stage === "access") vi.mocked(verifyTransfer).mockReturnValueOnce(wait.promise);
+    if (stage === "poll") verifySaved.mockReturnValueOnce(wait.promise.then(() => plan.source.revision));
+    else await act(async () => { void review.finish(); });
+    await tick(identity.expiresAt - Date.now());
+    expect(review.progress.phase).toBe("idle");
+    expect(review.progress.message).toMatch(/review expired/i);
+    expect(cancelReview).toHaveBeenCalledExactlyOnceWith(plan.source.projectId, identity.jobId);
+    await act(async () => wait.resolve());
+    expect(review.progress.receipt).toBeUndefined();
+    expect(review.progress.message).toMatch(/review expired/i);
+    expect(cancelReview).toHaveBeenCalledOnce();
+  });
+
+  it("lets a user cancel the final check and ignores it when it returns during a new review", async () => {
+    await prepare();
+    await tick(1000);
+    const wait = pending<void>();
+    vi.mocked(verifyTransfer).mockReturnValueOnce(wait.promise);
+    await act(async () => { void review.finish(); });
+    const signal = vi.mocked(verifyTransfer).mock.calls.at(-1)![2];
+    expect(review.progress.phase).toBe("checking");
+    await act(async () => review.stop());
+    expect(signal.aborted).toBe(true);
+    expect(cancelReview).toHaveBeenCalledExactlyOnceWith(plan.source.projectId, identity.jobId);
+    await prepare();
+    await act(async () => wait.resolve());
+    expect(review.progress).toEqual({ phase: "tracking", receipt: preparing });
+  });
+
+  it("locks only for the station request and honors a completion received after local expiry", async () => {
+    await prepare();
+    await tick(1000);
+    const wait = pending<Receipt>();
+    vi.mocked(finishReview).mockImplementationOnce(async (_plan, _bytes, _id, _digest, authorize) => {
+      await authorize();
+      return wait.promise;
+    });
+    await act(async () => { void review.finish(); });
+    expect(review.progress.phase).toBe("finishing");
+    await tick(identity.expiresAt - Date.now());
+    await act(async () => wait.resolve(receipt("completed")));
+    expect(review.progress).toEqual({ phase: "idle", receipt: receipt("completed") });
+    expect(cancelReview).not.toHaveBeenCalled();
+  });
+
   it("aborts a finish if the viewer closes during the final verification", async () => {
     await prepare();
     await tick(1000);
     const read = pending<Snapshot["bytes"]>();
     vi.mocked(currentBytes).mockReturnValueOnce(read.promise);
     await act(async () => { void review.finish(); });
-    expect(review.progress.phase).toBe("finishing");
+    expect(review.progress.phase).toBe("checking");
     await act(async () => root.render(null));
     await act(async () => read.resolve(snapshot.bytes.slice()));
     expect(cancelReview).toHaveBeenCalledExactlyOnceWith(plan.source.projectId, identity.jobId);

@@ -93,6 +93,8 @@ export async function sha256(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   }
 }
 
+class StationUnavailable extends Error {}
+
 // Use the local provider client with explicit redirect handling. A redirected
 // POST must never send a model to a second host. No cookies or workspace URLs.
 async function exchange(path: string, body?: object) {
@@ -109,7 +111,7 @@ async function exchange(path: string, body?: object) {
     check(record(result) && result.ok === true && result.providerId === provider);
     return result;
   } catch {
-    throw new Error("Could not reach the local Holoprint station. Check the station and selected project.");
+    throw new StationUnavailable("Could not reach the local Holoprint station. Check the station and selected project.");
   } finally {
     clearTimeout(timeout);
   }
@@ -248,7 +250,17 @@ export async function finishReview(
   signal?.throwIfAborted();
   await authorize();
   signal?.throwIfAborted();
-  return call("finish", expected.source.projectId, { jobId, digest, request }, expected);
+  try {
+    return await call("finish", expected.source.projectId, { jobId, digest, request }, expected);
+  } catch (error) {
+    // The station may already have consumed the approval. Read its verified
+    // receipt once. Never replay a finish request or resend the model.
+    if (!(error instanceof StationUnavailable) || signal?.aborted) throw error;
+    const receipt = await getReview(expected.source.projectId, jobId, expected);
+    check(receipt.digest === digest &&
+      ["completed", "expired", "invalidated", "cancelled"].includes(receipt.state));
+    return receipt;
+  }
 }
 
 export async function cancelReview(projectId: string, jobId: string): Promise<void> {
