@@ -24,7 +24,7 @@ function geometry(bytes, settings, signal) {
   });
 }
 
-async function prepare(bytes, plan, signal) {
+export async function prepareDryRun(bytes, plan, signal) {
   const { stl, sizeMm, components, triangles, volumeMm3 } = await geometry(bytes, plan.settings, signal);
   const { bedMm, edgeClearanceMm } = plan.printer;
   requireThat(sizeMm.every((size, axis) => size <= bedMm[axis] - (axis === 2 ? 0 : 2 * edgeClearanceMm)),
@@ -36,7 +36,7 @@ async function prepare(bytes, plan, signal) {
 
 // One operator and one review slot per station. The tool registration has no
 // reference to decide(). Nothing in this process can dispatch to a printer.
-export function createStation({ projectId, printerId, onChange = () => {}, prepareJob = prepare, now = Date.now }) {
+export function createStation({ projectId, printerId, onChange = () => {}, prepareJob = prepareDryRun, now = Date.now }) {
   requireThat(identifier(projectId), "Choose a project ID.");
   const printer = printerProfile(printerId);
   let current;
