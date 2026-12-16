@@ -7,6 +7,7 @@ import {
 } from "../frontendFeatureModule";
 import { PUBLIC_CORE_FRONTEND_FEATURE_MODULE } from "../publicCoreFrontendFeatureModule";
 import { APPLICATION_FRONTEND_FEATURE_MODULES } from "../publicFrontendFeatureManifest";
+import { SILHOUETTE_SCAN_MODULE } from "../silhouette/silhouetteFeatureModule";
 import { CLAUDE_CODE_FRONTEND_FEATURE_MODULE } from "../claudeCode/claudeCodeFeatureModule";
 
 describe("the turnEngines slot", () => {
@@ -40,6 +41,7 @@ describe("the turnEngines slot", () => {
     expect(APPLICATION_FRONTEND_FEATURE_MODULES).toEqual([
       PUBLIC_CORE_FRONTEND_FEATURE_MODULE,
       CLAUDE_CODE_FRONTEND_FEATURE_MODULE,
+      SILHOUETTE_SCAN_MODULE,
     ]);
     const composition = createFrontendFeatureComposition(APPLICATION_FRONTEND_FEATURE_MODULES);
     expect(composition.turnEngines.map((engine) => engine.id)).toEqual(["claude-code"]);

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { CubeScan } from "iconoir-react";
 import { Button } from "../components/Button";
 import { Input } from "../components/Input";
@@ -12,8 +12,7 @@ import { disposeModel, mountView, type ModelCameraView, type ModelScene } from "
 import { useModelRefresh, type ModelRefresh } from "./useModelRefresh";
 import { modelCopy, prepare, previewAsset, type Asset } from "./modelPreview";
 import { capabilities, measure, NO_AR, previewFormat, scan } from "./nativeAR";
-
-const ScanWorkspace = lazy(() => import("./photoScan/ScanWorkspace"));
+import { getPhotoScanner } from "../features/modelActionRegistry";
 
 // Only a locally created preview may add tools. They are never inferred from
 // file metadata or passed to the saved copy, AR export or chat context.
@@ -199,7 +198,8 @@ export default function ARWorkspace({
 }: ARWorkspaceProps) {
   const [status, setStatus] = useState(NO_AR);
   const [asset, setAsset] = useState<Asset & { tools?: PreviewTools }>();
-  const [photos, setPhotos] = useState(!!onExitPhotoScan);
+  const ScanWorkspace = getPhotoScanner()?.Workspace;
+  const [photos, setPhotos] = useState(!!ScanWorkspace && !!onExitPhotoScan);
   const [hasViews, setHasViews] = useState(false);
   const [distance, setDistance] = useState<number>();
   const [unsavedMeasurement, setUnsavedMeasurement] = useState(false);
@@ -325,7 +325,7 @@ export default function ARWorkspace({
 
   const saveError = "Could not save this copy. Check space access and available storage.";
   const canPreview = asset && status.preview && (asset.scene || asset.file.format === previewFormat());
-  const depthAvailable = Boolean(status.scanObject && status.editableObject);
+  const depthAvailable = Boolean(ScanWorkspace && status.scanObject && status.editableObject);
   const tools = source ? undefined : asset?.tools;
   const originalOnly = photos && asset?.file.format === "usdz";
   const updateStatus = update.waiting && !comparing && !busy && (
@@ -341,7 +341,7 @@ export default function ARWorkspace({
   );
   return <div className="h-full overflow-y-auto overscroll-contain text-sm text-slate-700 dark:text-slate-200">
     <div className="mx-auto flex max-w-3xl flex-col gap-3 p-4">
-      {!source && !asset && photos && (
+      {!source && !asset && photos && ScanWorkspace && (
         <Suspense fallback={<LoadingStatus>Loading scanner…</LoadingStatus>}>
           <ScanWorkspace closing={confirmingClose} onHasViews={setHasViews} depthAvailable={depthAvailable}
             onOpen={open}
@@ -371,11 +371,11 @@ export default function ARWorkspace({
           <Button size="sm" isDisabled={busy} onPress={() => input.current?.click()}>Import model</Button>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" isDisabled={busy} onPress={() => {
+          {ScanWorkspace && <Button size="sm" variant="outline" isDisabled={busy} onPress={() => {
             setError("");
             setSaved("");
             setPhotos(true);
-          }}>Scan from photos</Button>
+          }}>Scan from photos</Button>}
           {(["scanObject", "scanRoom"] as const).map(method => status[method] && (
             <Button key={method} size="sm" variant="outline" isDisabled={busy} onPress={() => void run(async () => {
               const file = await scan(method);
@@ -427,7 +427,7 @@ export default function ARWorkspace({
           {!source && <Button size="sm" variant="ghost" isDisabled={busy} onPress={() => {
             setAsset(undefined);
             setHash(undefined);
-            setPhotos(!!onExitPhotoScan);
+            setPhotos(!!ScanWorkspace && !!onExitPhotoScan);
             setNativeScan(false);
             setSaved("");
             setError("");

@@ -214,6 +214,9 @@ const frontendFeatureApiRuntimeBridgePath = fileURLToPath(
 const frontendFeatureApiUiPath = fileURLToPath(
   new URL("./src/feature-api/ui.ts", import.meta.url),
 );
+const frontendFeatureApiScanWorkerPath = fileURLToPath(
+  new URL("./src/feature-api/scan-worker.ts", import.meta.url),
+);
 const frontendFeatureApiVoicePath = fileURLToPath(
   new URL("./src/feature-api/voice.ts", import.meta.url),
 );
@@ -361,6 +364,10 @@ export default defineConfig(({ mode, command }) => {
       {
         find: /^@instafy\/frontend\/feature-api\/voice$/,
         replacement: frontendFeatureApiVoicePath,
+      },
+      {
+        find: /^@instafy\/frontend\/feature-api\/scan-worker$/,
+        replacement: frontendFeatureApiScanWorkerPath,
       },
     ],
     dedupe: [

@@ -61,13 +61,15 @@ function turnTools(request: PhotoScanRequest, reversed: boolean): PreviewTools {
   };
 }
 
-export default function ScanWorkspace({ closing, depthAvailable, onHasViews, onOpen, onCancel }: {
+export interface ScanWorkspaceProps {
   closing?: boolean;
   depthAvailable: boolean;
   onHasViews: (hasViews: boolean) => void;
   onOpen: (file: ModelFile, signal: AbortSignal, tools: PreviewTools) => Promise<void>;
   onCancel: () => void;
-}) {
+}
+
+export default function ScanWorkspace({ closing, depthAvailable, onHasViews, onOpen, onCancel }: ScanWorkspaceProps) {
   async function captureDepth(signal: AbortSignal) {
     onHasViews(true);
     try {

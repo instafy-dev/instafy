@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { gitBlobOid } from "../../utils/gitBlobOid";
+import { registerPhotoScanner } from "../../features/modelActionRegistry";
+import { SILHOUETTE_SCAN_MODULE } from "../../features/silhouette/silhouetteFeatureModule";
 import ARWorkspace from "../ARWorkspace";
 import { mountView } from "../modelScene";
 import { buildModel } from "../photoScan/build";
@@ -153,6 +155,7 @@ it("rebuilds only a fresh scan, retaining the previous model and saved handoff i
   vi.mocked(readPhoto).mockImplementation(async file => ({ ...views[Number(file.name)], fingerprint: file.name }));
   const build = vi.mocked(buildModel);
   build.mockResolvedValueOnce(triangle());
+  registerPhotoScanner(SILHOUETTE_SCAN_MODULE.photoScanners?.[0]);
   try {
     await act(async () => root.render(<ARWorkspace onExitPhotoScan={vi.fn()} onUseSavedCopy={vi.fn()}
       saveCopy={save} onViewProtectionChange={protect} />));
@@ -196,6 +199,7 @@ it("rebuilds only a fresh scan, retaining the previous model and saved handoff i
     }));
     await click("Reverse turn order");
   } finally {
+    registerPhotoScanner(undefined);
     await act(async () => root.unmount());
     container.remove();
     vi.restoreAllMocks();

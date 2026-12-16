@@ -427,6 +427,12 @@ export interface FrontendModelActionContribution {
   Receiver?: ComponentType<SavedModelLinkProps>;
 }
 
+/** One trusted build-time scanner owns capture from a fresh draft through retakes. */
+export interface FrontendPhotoScannerContribution {
+  Workspace: ComponentType<import("../ar/photoScan/ScanWorkspace").ScanWorkspaceProps>;
+  createWorker: () => Worker;
+}
+
 export interface FrontendFeatureContributions {
   assistantProviders?: readonly AssistantProviderDefinition[];
   capabilityAssistantProviders?: readonly AssistantProviderDefinition[];
@@ -442,6 +448,7 @@ export interface FrontendFeatureContributions {
   visionClassifierRegistrations?: readonly VisionClassifierRegistration[];
   turnEngines?: readonly FrontendTurnEngineContribution[];
   modelActions?: readonly FrontendModelActionContribution[];
+  photoScanners?: readonly FrontendPhotoScannerContribution[];
 }
 
 export type FrontendFeatureModule = InstafyFeatureModule<FrontendFeatureContributions>;
@@ -462,6 +469,7 @@ export interface FrontendFeatureComposition {
   visionClassifierRegistrations: readonly VisionClassifierRegistration[];
   turnEngines: readonly FrontendTurnEngineContribution[];
   modelActions: readonly FrontendModelActionContribution[];
+  photoScanner: FrontendPhotoScannerContribution | undefined;
 }
 
 function assertUniqueContributionIds<TContribution>(
@@ -568,6 +576,8 @@ export function createFrontendFeatureComposition(
     "turnEngines",
   );
   const modelActions = collectInstafyFeatureModuleContributions(validatedModules, "modelActions");
+  const photoScanners = collectInstafyFeatureModuleContributions(validatedModules, "photoScanners");
+  if (photoScanners.length > 1) throw new Error("Choose at most one photo scanner in the frontend manifest.");
 
   assertUniqueContributionIds("assistant provider", assistantProviders, (provider) => provider.id);
   assertUniqueContributionIds(
@@ -651,5 +661,6 @@ export function createFrontendFeatureComposition(
     visionClassifierRegistrations,
     turnEngines,
     modelActions,
+    photoScanner: photoScanners[0],
   });
 }

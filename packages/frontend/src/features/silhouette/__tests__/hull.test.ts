@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { reconstruct } from "../hull";
-import { scanGlb } from "../model";
-import { MAX_EDGE, VIEW_COUNT, type ScanMesh, type Silhouette } from "../types";
+import { scanGlb } from "../../../ar/photoScan/model";
+import { MAX_EDGE, VIEW_COUNT, type ScanMesh, type Silhouette } from "../../../ar/photoScan/types";
 
 // Orthographic photographs of solids defined in mm. Each horizontal
 // section is a set of rectangles [left, right, back, front] in XZ.

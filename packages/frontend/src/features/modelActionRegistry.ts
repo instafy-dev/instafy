@@ -1,5 +1,5 @@
 import { createContext } from "react";
-import type { FrontendModelActionContribution } from "./frontendFeatureModule";
+import type { FrontendModelActionContribution, FrontendPhotoScannerContribution } from "./frontendFeatureModule";
 
 /** Present only while this file is the selected surface of a saved chat. */
 export const ModelConversation = createContext<string | null>(null);
@@ -13,4 +13,14 @@ export function registerModelActions(contributions: readonly FrontendModelAction
 
 export function getModelActions(): readonly FrontendModelActionContribution[] {
   return actions;
+}
+
+let scanner: FrontendPhotoScannerContribution | undefined;
+
+export function registerPhotoScanner(contribution: FrontendPhotoScannerContribution | undefined) {
+  scanner = contribution;
+}
+
+export function getPhotoScanner() {
+  return scanner;
 }
