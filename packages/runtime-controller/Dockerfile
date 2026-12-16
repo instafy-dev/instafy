@@ -37,6 +37,7 @@ ARG UTIL_LINUX_MIN_VERSION=2.38.1-5+deb12u4
 ARG BSDUTILS_MIN_VERSION=1:2.38.1-5+deb12u4
 # The pinned bookworm base has glibc 2.36-9+deb12u14; 2.36-9+deb12u15 fixes CVE-2026-136270.
 ARG GLIBC_MIN_VERSION=2.36-9+deb12u15
+ARG SHADOW_MIN_VERSION=1:4.13.1+dfsg1-0+deb12u1
 RUN apt-get update && apt-get install -y --no-install-recommends \
       apt \
       bsdutils \
@@ -54,7 +55,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libsmartcols1 \
       libuuid1 \
       libzstd1 \
+      login \
       mount \
+      passwd \
       perl-base \
       util-linux \
       util-linux-extra \
@@ -63,7 +66,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && test -n "${APT_MIN_VERSION}" && test -n "${PAM_MIN_VERSION}" \
     && test -n "${ZSTD_MIN_VERSION}" && test -n "${ZLIB_MIN_VERSION}" \
     && test -n "${UTIL_LINUX_MIN_VERSION}" && test -n "${BSDUTILS_MIN_VERSION}" \
-    && test -n "${GLIBC_MIN_VERSION}" \
+    && test -n "${GLIBC_MIN_VERSION}" && test -n "${SHADOW_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpcre2-8-0)" ge "${PCRE2_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' perl-base)" ge "${PERL_BASE_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' apt)" ge "${APT_MIN_VERSION}" \
@@ -78,6 +81,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libblkid1)" ge "${UTIL_LINUX_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc-bin)" ge "${GLIBC_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge "${GLIBC_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' login)" ge "${SHADOW_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' passwd)" ge "${SHADOW_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libmount1)" ge "${UTIL_LINUX_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libsmartcols1)" ge "${UTIL_LINUX_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libuuid1)" ge "${UTIL_LINUX_MIN_VERSION}" \

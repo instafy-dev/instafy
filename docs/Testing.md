@@ -421,9 +421,13 @@ runner before those jobs need it.
 
 Debian service final stages explicitly refresh inherited security packages and
 check distribution-specific minimum versions after installation. Installing an
-unrelated package does not refresh every vulnerable base package. Bookworm
-services enforce the PCRE2 and Perl-base floors; Trixie services additionally
-enforce gzip and SQLite floors. `node --test scripts/check-production-image-inputs.test.mjs`
+unrelated package can leave inherited packages unchanged. Both releases
+refresh `passwd` from the Debian shadow package. Bookworm also refreshes
+`login` from shadow. Trixie refreshes `login.defs` from shadow and keeps
+`login` in the util-linux group. The Trixie runtime uses the same checks.
+Keep the `1:` epoch in both shadow version checks so an older release
+cannot pass the comparison.
+`node --test scripts/check-production-image-inputs.test.mjs`
 checks every Debian publisher cell plus the standalone speech-host image.
 The Alpine provider-service image installs musl, zlib, OpenSSL and the Docker CLI
 toolchain at minimum versions (`"name>=${*_MIN_VERSION}"`), never exact pins:
