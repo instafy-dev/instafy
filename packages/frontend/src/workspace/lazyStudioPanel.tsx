@@ -1,30 +1,14 @@
 import {
-  Component,
   lazy,
-  Suspense,
   useCallback,
   useState,
   type ComponentType,
   type ReactNode,
 } from "react";
+import { LazyBoundary } from "../components/LazyBoundary";
 import { Button } from "../components/Button";
 import { LoadingStatus } from "../components/LoadingStatus";
 import { StudioPanelPerformanceProbe } from "../telemetry/StudioPanelPerformance";
-
-class PanelErrorBoundary extends Component<{
-  children: ReactNode;
-  fallback: ReactNode;
-}, { failed: boolean }> {
-  state = { failed: false };
-
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-
-  render() {
-    return this.state.failed ? this.props.fallback : this.props.children;
-  }
-}
 
 /** Keep optional panel downloads and their failures inside the selected panel. */
 export function lazyStudioPanel<Props extends object>(
@@ -65,12 +49,12 @@ export function lazyStudioPanel<Props extends object>(
     );
 
     return (
-      <PanelErrorBoundary key={attempt} fallback={<>{error}<StudioPanelPerformanceProbe error /></>}>
-        <Suspense fallback={<>{loading}<StudioPanelPerformanceProbe loading /></>}>
-          <Panel {...props} />
-          <StudioPanelPerformanceProbe />
-        </Suspense>
-      </PanelErrorBoundary>
+      <LazyBoundary key={attempt}
+        error={<>{error}<StudioPanelPerformanceProbe error /></>}
+        loading={<>{loading}<StudioPanelPerformanceProbe loading /></>}>
+        <Panel {...props} />
+        <StudioPanelPerformanceProbe />
+      </LazyBoundary>
     );
   };
 }

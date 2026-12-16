@@ -1,34 +1,17 @@
 import {
-  Component,
   lazy,
-  Suspense,
   useCallback,
   useState,
   type ComponentProps,
   type ComponentType,
-  type ReactNode,
 } from "react";
+import { LazyBoundary } from "../../../components/LazyBoundary";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { Button } from "../../../components/Button";
 import { LoadingStatus } from "../../../components/LoadingStatus";
 import type { BrowserSessionModal } from "./BrowserSessionModal";
 
 type BrowserSessionModalProps = ComponentProps<typeof BrowserSessionModal>;
-
-class BrowserCodeErrorBoundary extends Component<{
-  children: ReactNode;
-  fallback: ReactNode;
-}, { failed: boolean }> {
-  state = { failed: false };
-
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-
-  render() {
-    return this.state.failed ? this.props.fallback : this.props.children;
-  }
-}
 
 function BrowserCodeFallback({
   browserProps,
@@ -102,11 +85,11 @@ export function createLazyBrowserSessionModal(
     }, []);
 
     return (
-      <BrowserCodeErrorBoundary key={attempt} fallback={<BrowserCodeFallback browserProps={props} retry={retry} />}>
-        <Suspense fallback={<BrowserCodeFallback browserProps={props} />}>
-          <Viewer {...props} />
-        </Suspense>
-      </BrowserCodeErrorBoundary>
+      <LazyBoundary key={attempt}
+        error={<BrowserCodeFallback browserProps={props} retry={retry} />}
+        loading={<BrowserCodeFallback browserProps={props} />}>
+        <Viewer {...props} />
+      </LazyBoundary>
     );
   };
 }

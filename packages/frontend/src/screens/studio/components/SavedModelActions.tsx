@@ -1,4 +1,5 @@
-import { Suspense, useCallback, useMemo } from "react";
+import { useCallback, useMemo } from "react";
+import { LazyBoundary } from "../../../components/LazyBoundary";
 import { getModelActions } from "../../../features/modelActionRegistry";
 import type { SavedModelActionProps } from "../../../features/frontendFeatureModule";
 import type { ModelEditorState } from "../../../ar/ARWorkspace";
@@ -30,10 +31,14 @@ export function SavedModelActions({ projectId, originId, path, editor, unavailab
   const input = useMemo(() =>
     savedModel({ projectId, originId, path }, live, blockedReason, revision, blobOid),
     [projectId, originId, path, live, revision, blobOid, blockedReason]);
+  // One missing bundle can affect several actions. Show a single status and
+  // keep every working action mounted alongside the editor.
+  const unavailableTool = <span role="status" data-model-tool-error
+    className="text-xs text-slate-500 dark:text-slate-400 [&~[data-model-tool-error]]:hidden">Tool unavailable</span>;
   return <>{getModelActions().map(({ id, Action }) => (
-    <Suspense key={JSON.stringify([id, projectId, originId, path, revision])} fallback={null}>
+    <LazyBoundary key={JSON.stringify([id, projectId, originId, path, revision])} error={unavailableTool}>
       <Action {...input} />
-    </Suspense>
+    </LazyBoundary>
   ))}</>;
 }
 
@@ -103,8 +108,8 @@ export function ModelLinkReceivers({ tabs, projectId, originId, activePath, acti
 
   if (!paths.length) return null;
   return <>{getModelActions().map(({ id, Receiver }) => Receiver && (
-    <Suspense key={id} fallback={null}>
+    <LazyBoundary key={id} error={null}>
       <Receiver {...{ projectId, originId, conversationId, paths, activePath, resolve }} />
-    </Suspense>
+    </LazyBoundary>
   ))}</>;
 }
