@@ -97,8 +97,10 @@ fn automatic_reselection_exposes_no_target_for_an_independent_follow_up() {
     assert_ne!(AUTO_RESELECT, RESELECT);
     for routing in [true, false] {
         let prompt = section(root.path(), Some(&metadata), routing).unwrap();
-        assert_eq!(prompt, AUTO_RESELECT);
-        assert!(prompt.contains("stop and ask the person to reselect"));
+        assert!(prompt.starts_with(AUTO_RESELECT));
+        assert_eq!(prompt.contains("instafy-ar/SKILL.md"), !routing);
+        assert!(prompt.contains("normal chat reply with no actions"));
+        assert!(prompt.contains("tap the part again"));
         assert!(prompt.contains("separate whole copy you returned earlier"));
         assert!(prompt.contains("Verify its path and full blob ID"));
         for private in [PATH, "private-label", "other.md", "nodeIndex"] {

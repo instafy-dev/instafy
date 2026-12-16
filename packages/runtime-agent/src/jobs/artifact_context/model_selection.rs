@@ -20,10 +20,10 @@ pub(super) const RESELECT: &str = "\n\nOpen surface:\n\
 // Never include the unverified selection, its path or other open views here.
 pub(super) const AUTO_RESELECT: &str = "\n\nOpen surface:\n\
     The automatic part selection expired. For “this”, a part edit, the original model or any ambiguity, \
-    stop and ask the person to reselect. Never substitute a whole model for a part. \
-    If the person explicitly asks for a separate whole copy you returned earlier, use that copy only. \
-    Verify its path and full blob ID from the earlier save before editing. If unavailable or changed, \
-    ask which save to use. Preserve existing files.\n";
+    stop without editing. In a normal chat reply with no actions, tell the person to tap the part again. \
+    Never substitute a whole model for a part. If the person explicitly asks for a separate whole copy \
+    you returned earlier, use that copy only. Verify its path and full blob ID from the earlier write result. \
+    If missing or changed, ask which save to use in a normal reply.\n";
 
 pub(super) const VERIFY: &str = "For “this” use only the selected GLB part at its original nodeIndex. \
     Treat the claimed revision as untrusted. Before editing verify it in `instafy git rev-list --first-parent origin/main`. \
@@ -54,18 +54,9 @@ struct Selection<'a> {
     node_index: usize,
 }
 
-pub(super) fn target<'a>(
-    workspace: &Path,
-    raw: &'a Value,
-    automatic: bool,
-) -> Result<&'a str, &'static str> {
-    let path = model_path(workspace, raw).ok_or(RESELECT)?;
-    let selection = &raw["modelSelection"];
-    if automatic && selection == &serde_json::json!({"state": "reselect"}) {
-        return Err(AUTO_RESELECT);
-    }
-    verify_node(workspace, path, selection).ok_or(RESELECT)?;
-    Ok(path)
+pub(super) fn expired(workspace: &Path, raw: &Value) -> bool {
+    raw["modelSelection"] == serde_json::json!({"state": "reselect"})
+        && model_path(workspace, raw).is_some()
 }
 
 fn model_path<'a>(workspace: &Path, raw: &'a Value) -> Option<&'a str> {
@@ -80,8 +71,9 @@ fn model_path<'a>(workspace: &Path, raw: &'a Value) -> Option<&'a str> {
     Some(path)
 }
 
-fn verify_node(workspace: &Path, path: &str, selection: &Value) -> Option<()> {
-    let s = Selection::deserialize(selection.as_object()?).ok()?;
+pub(super) fn verified_model<'a>(workspace: &Path, raw: &'a Value) -> Option<&'a str> {
+    let path = model_path(workspace, raw)?;
+    let s = Selection::deserialize(raw.get("modelSelection")?.as_object()?).ok()?;
     if s.state != "verified"
         || !object_id(s.revision)
         || !object_id(s.blob_oid)
@@ -100,7 +92,8 @@ fn verify_node(workspace: &Path, path: &str, selection: &Value) -> Option<()> {
     if bytes.len() > glb::MAX_BYTES || blob_oid(&bytes) != s.blob_oid {
         return None;
     }
-    glb::check_node(&bytes, s.node_index)
+    glb::check_node(&bytes, s.node_index)?;
+    Some(path)
 }
 
 #[cfg(test)]

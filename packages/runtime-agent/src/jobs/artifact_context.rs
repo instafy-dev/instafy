@@ -16,6 +16,11 @@ const MAX_OPEN_BYTES: usize = 4096;
 
 pub(super) const DISCOVERY: &str = "\nFind files via `rg --files`, sites via `instafy preview list --json`, older versions in chat, copies or `instafy git log`.\n";
 
+const GLB: &str = "For a GLB, use `.agents/skills/instafy-ar/SKILL.md` if installed. Inspect the saved model first. \
+    scalePercent and yaw (degrees) are viewer changes relative to that file. Apply them only once. \
+    For shape changes use its matching recipe if available. Save requested edits as a new verified copy \
+    and return its relative path in inline backticks.";
+
 const PREVIOUS: &str = "For version comparisons, build a separate pair of saves for EACH requested artifact. \
     Run `instafy git --literal-pathspecs log --first-parent --diff-filter=ACMRT --format=%H -n 2 origin/main -- <one-path>` \
     separately for each file. For a map alone, group its config and declared local layer paths in that map's lookup. \
@@ -216,12 +221,7 @@ impl<'a> Artifact<'a> {
                     return None;
                 }
                 match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
-                    "glb" => {
-                        "For a GLB, use `.agents/skills/instafy-ar/SKILL.md` if installed. Inspect the saved model first. \
-                        scalePercent and yaw (degrees) are viewer changes relative to that file. Apply them only once. \
-                        For shape changes use its matching recipe if available. Save requested edits as a new verified copy \
-                        and return its relative path in inline backticks."
-                    }
+                    "glb" => GLB,
                     "usdz" if scale_percent.unwrap_or(100) == 100 && yaw.unwrap_or(0) == 0 => {
                         "USDZ is an iOS preview. The instafy-ar skill cannot edit it. Ask for the source model if needed."
                     }
@@ -276,10 +276,15 @@ pub(super) fn section(workspace: &Path, metadata: Option<&Value>, routing: bool)
     // A malformed primary must never promote a different tab to the target.
     if let Some(raw) = metadata.get("artifactContext") {
         if raw.get("modelSelection").is_some() {
-            let automatic = matches!(awareness, Some((false, _)));
-            let path = match model_selection::target(workspace, raw, automatic) {
-                Ok(path) => path,
-                Err(guidance) => return Some(guidance.to_owned()),
+            if matches!(awareness, Some((false, _))) && model_selection::expired(workspace, raw) {
+                let mut notice = model_selection::AUTO_RESELECT.to_owned();
+                if !routing {
+                    notice.push_str(GLB);
+                }
+                return Some(notice);
+            }
+            let Some(path) = model_selection::verified_model(workspace, raw) else {
+                return Some(model_selection::RESELECT.to_owned());
             };
             keys.push(Key::Path(path));
             model_part = true;
