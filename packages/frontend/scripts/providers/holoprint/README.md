@@ -116,8 +116,10 @@ Each new accepted preparation invalidates the previous active review. A decision
 
 - Static, embedded, opaque, single-scene triangle geometry with float32 positions, optional normals and optional unsigned indices. Up to 400,000 expanded triangles. Textured, animated, compressed and multi-shell jobs are unsupported.
 - The worker converts metres to millimetres, applies the scene transforms, checks topology, winding, nonzero volume and STL precision, centers XY and grounds Z. Upright maps model Y up to bed Z up. On-back keeps the model's XYZ axes.
+- Before slicing, the worker checks the transformed GLB and the rounded STL for intersections. It allows triangles to meet along their shared edge or vertex. A crossing, other contact or a coplanar overlap fails the job without a review. Repair the model and save a new revision before trying again.
+- The worker compares at most eight million triangle pairs with overlapping bounds. If the check reaches its limit, simplify the mesh and prepare a fresh review. Valid models with many faces meeting at a single point can also reach this limit.
 - The synthetic PLA profile has a 250 × 210 × 220 mm bed, 5 mm XY margin, 0.4 mm nozzle and 1.75 mm filament. Reported mass and time are estimates. Warnings, missing or incomplete output and settings mismatches prevent review. Geometry has a 30 s limit and slicing a 120 s limit with 64 MiB maximum output.
-- Passing does not establish wall thickness, freedom from self-intersections, support adequacy, real material behavior, machine compatibility or physical safety.
+- These checks do not certify wall thickness, support adequacy, real material behavior, machine compatibility or physical safety.
 
 ## Regression tests
 

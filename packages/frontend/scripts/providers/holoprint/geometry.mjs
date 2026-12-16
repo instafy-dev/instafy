@@ -1,3 +1,4 @@
+import { checkIntersections } from "./geometry-intersections.mjs";
 import { readGeometry } from "./geometry-glb.mjs";
 
 function check(value, message) {
@@ -135,5 +136,7 @@ export function prepareGeometry(glbBytes, { scalePermille, orientation }) {
   const stl = Buffer.alloc(84 + 50 * triangles);
   stl.writeUInt32LE(triangles, 80);
   const { ids, sizeMm } = place(points, min, max, stl);
-  return { stl, sizeMm, triangles, ...measure(stl, adjacency(ids), points) };
+  const measurements = measure(stl, adjacency(ids), points);
+  checkIntersections(points, stl, ids);
+  return { stl, sizeMm, triangles, ...measurements };
 }

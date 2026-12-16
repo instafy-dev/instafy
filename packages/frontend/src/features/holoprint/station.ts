@@ -139,6 +139,8 @@ export async function findStation(): Promise<Printer | null> {
 
 const knownFailures = new Set([
   "The model exceeds the bed or edge clearance. Reduce the scale or change orientation.",
+  "Model surfaces intersect. Repair the mesh before preparing a print.",
+  "Too many overlapping face bounds to verify. Simplify the mesh and try again.",
   "Separate shells require an operator to check the model before slicing.",
   "The slicer reported an unstable print. Try supports or another orientation.",
   "Slicer warning or repair. Check the geometry, orientation, supports and bed fit.",
