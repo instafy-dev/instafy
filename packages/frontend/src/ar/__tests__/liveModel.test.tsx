@@ -102,6 +102,44 @@ it("keeps a pick through an unrelated save and restores only the camera when the
   expect(onPick).toHaveBeenCalledExactlyOnceWith(part, "b");
 });
 
+it("downloads a local copy without interrupting the verified chat selection", async () => {
+  const part = { nodeIndex: 0, label: "Part 1" };
+  await act(async () => root.render(
+    <ARWorkspace source={{ format: "glb", url: "a" }} onPickPart={vi.fn()} selectedPart={part}
+      selectedPartBlobOid="a" onEditorState={onEditorState} />,
+  ));
+  const menu = host.querySelector<HTMLSelectElement>('select[aria-label="Model part"]')!;
+  const button = [...host.querySelectorAll("button")].find(b => b.textContent === "Download GLB")!;
+  expect(menu.value).toBe("0");
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const createUrl = vi.fn(() => "blob:local");
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL = createUrl;
+    static revokeObjectURL = vi.fn();
+  });
+  vi.useFakeTimers();
+  try {
+    onEditorState.mockClear();
+    act(() => button.click());
+    await act(async () => {});
+    expect(click).toHaveBeenCalledOnce();
+    // Even a transient null or busy notification discards the parent's pick.
+    expect(onEditorState).not.toHaveBeenCalled();
+    expect(menu.value).toBe("0");
+
+    createUrl.mockImplementationOnce(() => { throw new Error("Export failed"); });
+    act(() => button.click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Could not export this model.");
+    expect(click).toHaveBeenCalledOnce();
+    expect(onEditorState).not.toHaveBeenCalled();
+    expect(menu.value).toBe("0");
+  } finally {
+    vi.advanceTimersByTime(30_000);
+    vi.useRealTimers();
+    click.mockRestore();
+  }
+});
+
 it("keeps a stale chat target distinct from choosing the whole model, even after a missed tap", async () => {
   const onPick = vi.fn();
   const show = (required: boolean, prompt?: "checking" | "reselect") => act(async () => root.render(
