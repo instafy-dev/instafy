@@ -444,7 +444,7 @@ import {
 import { previewDisplayTitle } from "./previewHost/hostMessages";
 import { SitePreviewPanel } from "./SitePreviewPanel";
 import { FileHistoryOpenContext } from "./fileHistoryOpen";
-import { ModelConversation } from "../../../features/modelActionRegistry";
+import { getPhotoScanner, ModelConversation } from "../../../features/modelActionRegistry";
 import { askOutcomesFromRuns, composerAskSender, siteAskAccess } from "./previewHost/siteAsks";
 import type { SiteAskHost } from "./previewHost/useSiteAsks";
 import { endOwnPresentation } from "./previewHost/followStore";
@@ -1394,7 +1394,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // to a different origin, chat, user or space.
   const [scanScope, setScanScope] = useState<{ chat: string; origin: string; mode: "stateless" | "desktop" } | null>(null);
   const scanWritable = !projectWriteDisabled && !projectAccessBlocked && !projectAccessUnavailable && !projectAccessPending;
-  const scanTarget = surfaceScope && activeProjectId && filesVersioningOriginId && scanWritable &&
+  const scanTarget = getPhotoScanner() && surfaceScope && activeProjectId && filesVersioningOriginId && scanWritable &&
     (filesVersioningMode === "stateless" || filesVersioningMode === "desktop")
     ? { chat: surfaceScope, origin: filesVersioningOriginId, mode: filesVersioningMode } as const : null;
   useEffect(() => {

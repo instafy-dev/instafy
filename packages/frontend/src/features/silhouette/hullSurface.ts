@@ -1,4 +1,4 @@
-import type { ScanMesh } from "./types";
+import type { ScanMesh } from "../../ar/photoScan/types";
 
 const MAX_VERTICES = 200_000;
 const MAX_TRIANGLES = 400_000;

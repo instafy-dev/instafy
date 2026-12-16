@@ -44,3 +44,8 @@ it("checks independent measurements without stretching the object to fit them", 
   expect(() => scanGlb(mesh, 90)).toThrow();
   expect(() => scanGlb({ ...mesh, indices: Uint32Array.of(0, 1, 2, 0, 2, 3, 4, 3, 0, 1, 0, 3) }, 80)).toThrow();
 });
+
+it("rejects unused vertices that would make a shorter mesh appear to match the measured height", () => {
+  const positions = new Float32Array([...mesh.positions, 0, 0.1, 0]);
+  expect(() => scanGlb({ ...mesh, positions }, 100)).toThrow(/solid shape/);
+});

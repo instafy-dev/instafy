@@ -9,6 +9,7 @@
     "./feature-api/controller": "./src/feature-api/controller.ts",
     "./feature-api/runtime": "./src/feature-api/runtime.ts",
     "./feature-api/runtime-bridge": "./src/feature-api/runtimeBridge.ts",
+    "./feature-api/scan-worker": "./src/feature-api/scan-worker.ts",
     "./feature-api/ui": "./src/feature-api/ui.ts",
     "./feature-api/voice": "./src/feature-api/voice.ts"
   },

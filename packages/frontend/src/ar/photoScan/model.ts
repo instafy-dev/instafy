@@ -12,12 +12,18 @@ function mismatch(actual: number, measured?: number) {
 /** Create a self-contained, untextured GLB. No camera data or source photos
  * cross the boundary to the GLB editor, workspace or AR viewer. */
 export function scanGlb({ positions, indices }: ScanMesh, heightMm: number, widthMm?: number, depthMm?: number) {
-  const count = positions.length / 3;
   const invalid = "Couldn’t build a solid shape. Check the outlines and try again.";
+  if (!(positions instanceof Float32Array) || !(indices instanceof Uint32Array)) throw new Error(invalid);
+  const count = positions.length / 3;
   if (!Number.isInteger(count) || count < 4 || indices.length < 12 || indices.length % 3 ||
       indices.some(i => i >= count) || !positions.every(Number.isFinite)) throw new Error(invalid);
   const length = positions.byteLength * 2 + indices.byteLength;
   checkSize(28 + length);
+  // Bounding boxes include all positions. The viewer only draws indexed
+  // triangles, so an unused outlier could otherwise pass a measurement check.
+  const used = new Uint8Array(count);
+  for (const index of indices) used[index] = 1;
+  if (used.includes(0)) throw new Error(invalid);
   const geometry = new BufferGeometry();
   geometry.setAttribute("position", new BufferAttribute(positions, 3));
   geometry.setIndex(new BufferAttribute(indices, 1));

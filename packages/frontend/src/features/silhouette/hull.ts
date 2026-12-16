@@ -1,4 +1,4 @@
-import { consistentScale, MAX_EDGE, MAX_HEIGHT_MM, MIN_HEIGHT_MM, VIEW_COUNT, type ScanMesh, type Silhouette } from "./types";
+import { consistentScale, MAX_EDGE, MAX_HEIGHT_MM, MIN_HEIGHT_MM, VIEW_COUNT, type ScanMesh, type Silhouette } from "../../ar/photoScan/types";
 import { contour } from "./hullSurface";
 
 const RETAKE = "The outlines don’t agree. Turn the object 45° clockwise each time and keep the camera level and still.";

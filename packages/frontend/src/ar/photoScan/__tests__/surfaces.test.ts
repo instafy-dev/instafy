@@ -4,7 +4,7 @@ import { editedGlb, initialEdit, parseGlb } from "../../glb";
 import { disposeModel, exportUsdz, loadScene, type ModelScene } from "../../modelScene";
 import { packScan, scanGlb } from "../model";
 import { groupScanSurfaces } from "../surfaceModel";
-import { contour } from "../hullSurface";
+import { contour } from "../../../features/silhouette/hullSurface";
 import { scanSurfaces } from "../surfaces";
 
 const cube = new Float32Array([

@@ -18,11 +18,11 @@ function model(objectCapture = false) {
   return Buffer.concat([header, json, Buffer.from(new Uint32Array([bin.length, 0x004e4942]).buffer), bin]);
 }
 
-async function mount(page: Page) {
+async function mount(page: Page, scanner = true) {
   const scannerRequests: string[] = [];
   page.on("request", request => {
     const path = new URL(request.url()).pathname;
-    if (path.includes("/src/ar/photoScan/")) scannerRequests.push(path);
+    if (path.includes("/src/ar/photoScan/") || path.includes("reconstruct.worker")) scannerRequests.push(path);
   });
   const deps = await resolveViteReactDependencies(page);
   const main = `
@@ -30,6 +30,11 @@ async function mount(page: Page) {
     import ReactNS from "${deps.react}";
     import ReactDomClientNS from "${deps.reactDomClient}";
     import ARWorkspace from "/src/ar/ARWorkspace.tsx";
+    ${scanner ? `
+      import { registerPhotoScanner } from "/src/features/modelActionRegistry.ts";
+      import { SILHOUETTE_SCAN_MODULE } from "/src/features/silhouette/silhouetteFeatureModule.ts";
+      registerPhotoScanner(SILHOUETTE_SCAN_MODULE.photoScanners[0]);
+    ` : ""}
     const React = ReactNS.default ?? ReactNS;
     const root = (ReactDomClientNS.default ?? ReactDomClientNS).createRoot(document.getElementById("root"));
     const onTransform = transform => {
@@ -106,6 +111,15 @@ test("edits a local model and reopens the saved GLB with the same dimensions and
   expect((await download).suggestedFilename()).toBe("model.glb");
   expect(scannerRequests).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("keeps local model import available in a build without a photo scanner", async ({ page }) => {
+  const scannerRequests = await mount(page, false);
+  await expect(page.getByRole("button", { name: "Import model" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Scan from photos" })).toHaveCount(0);
+  await page.getByLabel("3D model file").setInputFiles({ name: "model.glb", mimeType: "model/gltf-binary", buffer: model() });
+  await expect(page.getByRole("button", { name: "Save copy" })).toBeVisible();
+  expect(scannerRequests).toEqual([]);
 });
 
 test("opens a saved capture without loading the scanner or offering fresh capture controls", async ({ page }) => {

@@ -28,12 +28,12 @@ test("service-role names never reach the browser build", () => {
 // built from parts: workflow-guard.test.mjs keeps the tool's name out of this folder's files.
 const LANE_MODULE = ["CLA", "UDE_CODE_FRONTEND_FEATURE_MODULE"].join("");
 
-test("the hosted manifest composes public core, the local-engine lane and then the performance bridge", () => {
+test("the hosted manifest composes public core, the local-engine lane, photo scanner and performance bridge", () => {
   const manifest = fs.readFileSync(path.join(REPOSITORY_ROOT, HOSTED_MANIFEST_RELATIVE_PATH), "utf8");
   assert.match(
     manifest,
     new RegExp(
-      `APPLICATION_FRONTEND_FEATURE_MODULES = Object\\.freeze\\(\\[\\n  PUBLIC_CORE_FRONTEND_FEATURE_MODULE,\\n  ${LANE_MODULE},\\n  STUDIO_PERFORMANCE_FEATURE_MODULE,\\n\\]\\);`,
+      `APPLICATION_FRONTEND_FEATURE_MODULES = Object\\.freeze\\(\\[\\n  PUBLIC_CORE_FRONTEND_FEATURE_MODULE,\\n  ${LANE_MODULE},\\n  SILHOUETTE_SCAN_MODULE,\\n  STUDIO_PERFORMANCE_FEATURE_MODULE,\\n\\]\\);`,
       "u",
     ),
   );
