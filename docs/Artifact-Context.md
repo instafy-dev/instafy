@@ -15,6 +15,10 @@ Open a map and a document of addresses in the same conversation. Return to the m
 - **Other open views** help resolve references such as “the document” or “the other model.” The agent receives up to ten additional references from the same conversation, prioritizing recently visited views.
 - **Unopened items** can be found on demand in this space. The agent can search for files, list previews or inspect saved copies and available project history. If the target is missing, changed or still ambiguous, the agent should ask before editing.
 
+## When someone else saves a document
+
+If you have unsaved edits in a versioned space, the editor keeps your draft. Choose **Review in chat** to see your options. In split view they already appear in Chat. **Dismiss** keeps your draft. **Reload latest** replaces it with the saved version. **Merge for me** sends the original text and your draft to the assistant, including edits you made after the warning. Opening the review alone sends nothing.
+
 ## When an open document or model disappears
 
 If someone moves or removes an open document in a versioned space, Studio keeps the text in the editor. **Local copy** means the saved path is gone. If Studio could not check the file, it says so separately. You can keep editing and use **Download copy** to keep your text before leaving the space. **Retry** checks the original path again. Saving stays off until Studio can verify the file. If different text comes back while you have edits, Chat offers the usual conflict choices.

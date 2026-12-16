@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { sanitizeChatUploadFileName } from "../../../../conversations/conversationSubmitHelpers";
+import { conflictForMerge } from "../workspaceFileStaleNoticeStore";
 import { ChatAttachmentUploadError } from "../../../../lib/chatAttachments";
 import {
   buildWorkspaceFileStaleMergeRequest,
@@ -9,6 +10,47 @@ import {
 } from "../workspaceFileStaleMerge";
 
 const large = (seed: string) => seed.repeat(Math.ceil(MERGE_SNAPSHOT_INLINE_LIMIT / seed.length));
+
+describe("conflictForMerge", () => {
+  const file = {
+    id: "doc", path: "doc.md", label: "doc.md", originId: "origin",
+    generated: "base", modified: "edited again",
+  };
+  const notice = {
+    projectId: "space", path: file.path, label: file.label, originId: file.originId,
+    baseText: file.generated, localText: "first edit", detectedAt: 1,
+  };
+
+  it.each(["edited again", ""])("uses the current draft including a full deletion (%j)", (modified) => {
+    const merge = conflictForMerge(notice, "space", "origin", { ...file, modified });
+    expect(merge).toEqual({ ...notice, localText: modified });
+    expect(notice.localText).toBe("first edit");
+    const { prompt } = buildWorkspaceFileStaleMergeRequest(merge!, { canAttachFiles: false });
+    expect(prompt).not.toContain("first edit");
+    expect(prompt).toContain(`\n${modified}\n`);
+  });
+
+  it("does not submit a discarded draft or another read", () => {
+    expect(conflictForMerge(notice, "another", "origin", file)).toBeNull();
+    expect(conflictForMerge(notice, "space", null, file)).toBeNull();
+    expect(conflictForMerge(notice, "space", "origin", undefined)).toBeNull();
+    for (const patch of [{ modified: "base" }, { path: "other" }, { generated: "other" }, { originId: "other" }]) {
+      expect(conflictForMerge(notice, "space", "origin", { ...file, ...patch })).toBeNull();
+    }
+  });
+
+  it("recognizes an empty new file as an unsaved change", () => {
+    const empty = { ...file, isNew: true, generated: "", modified: "" };
+    expect(conflictForMerge({ ...notice, baseText: "" }, "space", "origin", empty)?.localText).toBe("");
+  });
+
+  it("keeps the existing Desktop and legacy snapshots", () => {
+    const desktop = { ...notice, variant: "desktop" as const };
+    const legacy = { ...notice, originId: null };
+    expect(conflictForMerge(desktop, "space", "origin", file)).toBe(desktop);
+    expect(conflictForMerge(legacy, "space", null, file)).toBe(legacy);
+  });
+});
 
 describe("buildWorkspaceFileStaleMergeRequest", () => {
   it("sends large versions as two attached text snapshots, never as workspace files", async () => {

@@ -205,6 +205,7 @@ import {
   type TypingIndicatorPhase,
 } from "./typingIndicatorState";
 import {
+  conflictForMerge,
   readWorkspaceFileStaleNotice,
   type WorkspaceFileStaleNotice,
   writeWorkspaceFileStaleNotice,
@@ -1672,10 +1673,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       if (!ensureProjectWriteAccess()) {
         return;
       }
-      // Large versions go to the agent as two attached snapshots in this
-      // chat's Storage folder; without attachment storage they stay inline.
+      // Capture any edits since the warning only when the user requests a merge.
+      const current = useWorkspaceStore.getState();
+      const file = current.state.code.files.find((entry) => entry.path === notice.path);
+      const merge = conflictForMerge(notice, current.activeProjectId, filesVersioningOriginId, file);
+      if (!merge) {
+        setWorkspaceFileStaleError("This draft has changed or is unavailable. Reopen the file to check your edits.");
+        return;
+      }
       await sendWorkspaceFileStaleMerge({
-        notice,
+        notice: merge,
         chatAttachments,
         submit: (prompt, options) => onSubmit(conversationId, prompt, options),
       });
@@ -1698,6 +1705,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     createConversation,
     ensureProjectWriteAccess,
     handleWorkspaceFileStaleDismiss,
+    filesVersioningOriginId,
     onInputChange,
     onSubmit,
     workspaceFileStaleNotice,
@@ -2335,6 +2343,17 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     loadNewer: messageContext.loadNewer,
     onReachLatest: returnToLatestMessages,
   });
+
+  const visibleConflict = workspaceFileStaleNotice && !unavailableFiles.has(workspaceFileStaleNotice.path)
+    ? workspaceFileStaleNotice : null;
+  const reviewFileConflict = useCallback(() => {
+    selectSurface("chat");
+    requestAnimationFrame(() => {
+      const title = scrollContainerRef.current?.querySelector<HTMLElement>("[data-file-conflict]");
+      title?.focus({ preventScroll: true });
+      title?.scrollIntoView({ block: "center" });
+    });
+  }, [scrollContainerRef, selectSurface]);
 
   const { hasNewMessages, jumpToLatest: jumpToNewMessages } = useChatNewMessages({
     visitKey: scrollSnapshotKey,
@@ -7132,8 +7151,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             />
             <ChatPostTranscriptAuxiliaryRows
               jobThreadPresent={Boolean(jobThread)}
-              workspaceFileStaleNotice={workspaceFileStaleNotice && unavailableFiles.has(workspaceFileStaleNotice.path)
-                ? null : workspaceFileStaleNotice}
+              workspaceFileStaleNotice={visibleConflict}
               workspaceFileStaleBusy={workspaceFileStaleBusy}
               workspaceFileStaleError={workspaceFileStaleError}
               onWorkspaceFileStaleMerge={() => void handleWorkspaceFileStaleMerge()}
@@ -7362,6 +7380,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               conversationId: activeConversationControllerId, files: surfaces.files,
               dirtyFiles: excludedModels,
             } : undefined}
+            conflictNotice={jobThread ? null : visibleConflict}
+            onReviewConflict={chatVisible || jobThread ? undefined : reviewFileConflict}
             modelPartViewer={modelPartViewer}
             onMissingFile={onMissingFile}
             onUseVersion={canChooseVersion && selectedFile ? chooseFileVersion : undefined}
