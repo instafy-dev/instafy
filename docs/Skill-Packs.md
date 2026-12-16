@@ -190,3 +190,11 @@ places" once the turn is done. It names its commands in `bin` and labels their s
 A pack whose `activity` breaks a rule still loads; the runtime drops its labels with a warning, and
 the installer warns too. Only packs installed with the runtime supply labels: a pack a space
 imports itself never does.
+
+## Large optional executables
+
+A managed pack can declare exact versions in `tools` in its manifest and resolve an executable on
+first use. The [optional hosted tool cache](../docker/skill-tools/README.md) shares verified
+read-only binaries across disposable workers on one Docker host. Operators can prewarm an
+expensive dependency or seed a local mirror. The pack still ships its own commands and support
+files. The standard runtime needs no extra service or volume.

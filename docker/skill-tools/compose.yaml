@@ -1,0 +1,23 @@
+# One per trusted Docker host. Never mount a workspace, a login or a Docker socket here.
+services:
+  cache:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    pids_limit: 32
+    healthcheck:
+      test: ["CMD", "python3", "-I", "-B", "-c", "import socket; s = socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect('/store/request.sock')"]
+      interval: 10s
+      timeout: 4s
+      retries: 3
+      start_period: 3m
+    volumes:
+      - store:/store
+      - ${INSTAFY_TOOL_CONFIG:?Set the absolute tool configuration directory}:/config:ro
+      - ${INSTAFY_TOOL_BUNDLES:?Set the absolute offline mirror directory}:/bundles:ro
+volumes:
+  store:
+    name: ${INSTAFY_TOOL_VOLUME:-instafy-skill-tools}

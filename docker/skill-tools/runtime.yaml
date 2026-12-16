@@ -1,0 +1,21 @@
+# Optional provider compose file. The cache service owns the external volume.
+services:
+  proxy:
+    extends:
+      file: ../docker-compose.runtime.provider.yml
+      service: proxy
+  runtime:
+    extends:
+      file: ../docker-compose.runtime.provider.yml
+      service: runtime
+    volumes:
+      - type: volume
+        source: store
+        target: /usr/local/share/instafy-tools
+        read_only: true
+        volume:
+          nocopy: true
+volumes:
+  store:
+    external: true
+    name: ${INSTAFY_TOOL_VOLUME:-instafy-skill-tools}
