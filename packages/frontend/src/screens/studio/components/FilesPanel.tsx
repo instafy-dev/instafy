@@ -87,6 +87,7 @@ import {
 } from "./useFilesPanelWorkspaceTree";
 import type { FilesPanelMobileView } from "../../studioFilesMobileView";
 import { getStudioWorkspaceOwnerKey, type StudioDirectoryListingListener } from "../useStudioKnownFiles";
+import { currentConflictText, type WorkspaceFileStaleNotice } from "./workspaceFileStaleNoticeStore";
 import { useActiveWorkspaceVersioning } from "../../../workspace/useActiveWorkspaceVersioning";
 import {
   filesOwnRevisions,
@@ -127,6 +128,9 @@ interface FilesPanelProps {
   modelPartViewer?: ModelPartViewer;
   modelTabs?: ModelTabs;
   onUseVersion?: UseFileVersion;
+  /** Chat owns conflict resolution. A hidden transcript can offer review from its editor. */
+  conflictNotice?: WorkspaceFileStaleNotice | null;
+  onReviewConflict?: () => void;
   /** A conversation owns selection; suppress global file-tab navigation. */
   embeddedOpenRequest?: OpenWorkspaceFileEventDetail | null;
   initialRootPath?: string;
@@ -482,6 +486,8 @@ function isInstafyManagedPath(path: string): boolean {
 export function FilesPanel({
   onViewProtectionChange,
   onMissingFile,
+  conflictNotice,
+  onReviewConflict,
   embeddedOpenRequest,
   onArtifactDetails,
   modelPartViewer,
@@ -822,6 +828,7 @@ export function FilesPanel({
       const onAction =
         action?.kind === "resolve"
           ? () => {
+              if (onReviewConflict) return onReviewConflict();
               requestUrlPush();
               openPanelTab("chat", { activate: true });
             }
@@ -840,7 +847,7 @@ export function FilesPanel({
         action && onAction ? { actionLabel: action.label, onAction } : undefined,
       );
     },
-    [openPanelTab, requestUrlPush, showStatus],
+    [onReviewConflict, openPanelTab, requestUrlPush, showStatus],
   );
 
   const discardBuffers = useCallback(
@@ -2778,6 +2785,8 @@ export function FilesPanel({
   const modelStatus = viewedModel?.busy ? "Working…" : viewedModel?.dirty ? "Unsaved adjustments" : modelIssue ? "Local copy" : null;
   const refreshIssue = viewerState.mode === "text" && activeFile?.path === viewerState.entry?.path
     ? activeFile?.refreshIssue : undefined;
+  const hasConflict = conflictNotice && conflictNotice.path === textPath &&
+    currentConflictText(conflictNotice, activeProjectId, filesVersioning.originId, activeFile) !== undefined;
   const viewerPanel = useMemo(
     () => (
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
@@ -2808,6 +2817,21 @@ export function FilesPanel({
             {" "}Your copy stays open here.
           </InlineNotice>
         )}
+        {hasConflict && onReviewConflict && (
+          <InlineNotice
+            role="status"
+            appearance="bar"
+            tone="warning"
+            data-testid="document-conflict"
+            actions={
+              <Button size="xs" variant="outline" data-testid="review-document-conflict" onPress={onReviewConflict}>
+                Review in chat
+              </Button>
+            }
+          >
+            A newer version was saved. Your edits are still here.
+          </InlineNotice>
+        )}
         <div className={`flex-1 min-h-0 overflow-hidden bg-white ${DARK_PANEL_BG_CLASS}`}>{viewerBody}</div>
         {viewerState.entry && viewerState.entry.kind === "file" ? (
           <FileDetailsFooter
@@ -2816,8 +2840,8 @@ export function FilesPanel({
               ? versionedSaving || saveMode ? "Saving…" : isFileBufferDirty(activeFile) ? "Unsaved changes" :
                 refreshIssue ? "Local copy" : !versioned && activeFileHasVersionChanges ? "Draft saved · version pending" : "Saved"
               : modelStatus}
-            // The listing can describe a replacement we could not read.
-            facts={refreshIssue || modelIssue ? [] : describeFileViewerFacts({
+            // The listing can describe a replacement instead of the visible copy.
+            facts={refreshIssue || hasConflict || modelIssue ? [] : describeFileViewerFacts({
               size: viewerSize,
               modified: viewerModifiedAt,
               mimeType: viewerState.entry.mimeType,
@@ -2826,7 +2850,7 @@ export function FilesPanel({
         ) : null}
       </div>
     ),
-    [activeFile, activeProjectId, getPendingActiveFileContent, refreshFromWorkspaceCommit, refreshIssue, modelIssue,
+    [activeFile, activeProjectId, getPendingActiveFileContent, refreshFromWorkspaceCommit, refreshIssue, hasConflict, onReviewConflict, modelIssue,
       viewerBody, viewerHeader, modelStatus, viewerSize, viewerModifiedAt, viewerState.entry, viewerState.mode, projectWriteDisabled, reportHistory, versionedSaving, saveMode, versioned, activeFileHasVersionChanges]
   );
 

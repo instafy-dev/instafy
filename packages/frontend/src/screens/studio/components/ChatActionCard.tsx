@@ -18,7 +18,7 @@ export type ChatActionCardAction = {
 export type ChatActionCardProps = {
   icon?: ReactNode;
   overline?: string | null;
-  title: string;
+  title: ReactNode;
   description?: string | null;
   children?: ReactNode;
   actions: ChatActionCardAction[];

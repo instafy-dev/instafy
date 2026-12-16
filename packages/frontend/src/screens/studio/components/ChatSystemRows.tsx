@@ -377,7 +377,7 @@ export function ChatPostTranscriptAuxiliaryRows({
           <ChatActionCard
             testId="workspace-file-stale-card"
             overline="Space"
-            title={`"${workspaceFileStaleNotice.label}" changed`}
+            title={<span tabIndex={-1} data-file-conflict>{`"${workspaceFileStaleNotice.label}" changed`}</span>}
             description={
               workspaceFileStaleNotice.variant === "desktop"
                 ? SAVE_COPY.desktopStaleDescription

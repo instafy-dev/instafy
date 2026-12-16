@@ -10,7 +10,7 @@ import * as modelHistory from "../modelVersionHistory";
 import { ConversationFileContext } from "../../../../workspace/ConversationFileContext";
 import type { ARWorkspaceProps } from "../../../../ar/ARWorkspace";
 import { TestCodeProvider, testCodeHandle } from "./filesPanelTestCode";
-import { writeWorkspaceFileStaleNotice } from "../workspaceFileStaleNoticeStore";
+import { type WorkspaceFileStaleNotice, writeWorkspaceFileStaleNotice } from "../workspaceFileStaleNoticeStore";
 import { gitBlobOid } from "../../../../utils/gitBlobOid";
 import { resetFilesOwnRevisionsForTests } from "../filesVersioning";
 import { useWorkspaceStore } from "../../../../store";
@@ -1641,6 +1641,49 @@ describe("FilesPanel one Save", () => {
       expect(saveUnavailable()).toBe(true);
       expect(file()).toMatchObject({ refreshIssue: "failed", modified: "edited", blobOid: BLOB_A });
       expect(staleEvents).toHaveLength(0);
+    });
+
+    it("shows a live conflict only for the matching conversation draft and leaves review to Chat", async () => {
+      const request = { path: "README.md", projectId: "space-a", markdownView: "edit" as const };
+      const entry = { path: request.path, name: request.path, kind: "file", blobOid: BLOB_A };
+      mocks.listAt.mockResolvedValue({ ok: true, entries: [entry], rev: REV_1, originId: "origin-1" });
+      mocks.readAt.mockResolvedValue({ ok: true, file: { ...response.file,
+        contentText: "saved", rev: REV_1, blobOid: BLOB_A } });
+      const review = vi.fn();
+      const show = async (notice?: WorkspaceFileStaleNotice) => {
+        await act(async () => root.render(
+          <TestCodeProvider initial={{ files: [buffer()], activeFileId: request.path }}>
+            <FilesPanel previewOwnerId="chat" embeddedOpenRequest={request}
+              conflictNotice={notice} onReviewConflict={review} />
+          </TestCodeProvider>,
+        ));
+        await settle();
+      };
+      await show();
+      const editor = query("monaco-mock");
+      expect(editor).not.toBeNull();
+      await peerListing([{ ...entry, blobOid: theirs }]);
+      expect(staleEvents).toHaveLength(1);
+      const notice = staleEvents[0] as WorkspaceFileStaleNotice;
+      for (const mismatch of [{ projectId: "other" }, { path: "other.md" },
+        { originId: "other" }, { baseText: "old base" }]) {
+        await show({ ...notice, ...mismatch });
+        expect(query("document-conflict")).toBeNull();
+      }
+      await show(notice);
+      expect(query("document-conflict")?.textContent).toContain("A newer version");
+      await edit("still editing");
+      expect(review).not.toHaveBeenCalled();
+      await act(async () => query("review-document-conflict")!.click());
+      expect(review).toHaveBeenCalledTimes(1);
+      expect(file()).toMatchObject({ modified: "still editing", generated: "saved" });
+      expect(query("monaco-mock")).toBe(editor);
+      await show();
+      expect(query("document-conflict")).toBeNull();
+      expect(file().modified).toBe("still editing");
+      await edit("saved");
+      await show(notice);
+      expect(query("document-conflict")).toBeNull();
     });
 
     it("keeps a reopened draft local until a returned file is verified as text", async () => {
