@@ -63,6 +63,8 @@ node scripts/holoprint-station.mjs --project "$SPACE_ID" --printer bench-01 --or
 4. **Prepare dry run** transfers the saved bytes to the local station and supersedes its previous review. Check the dimensions, mass and time. Open **Job details** for the full hashes. Only the operator terminal accepts the approval or rejection described above.
 5. After approval, **Finish dry run** rechecks the file and consumes that one decision. Changing settings, closing an active review or losing access requests cancellation. A disconnected browser may be unable to cancel. Check the terminal or wait for expiry before trying again.
 
+Before sending the model for either step, Studio checks the revision, station and space connection again after reading and encoding the file. Disconnecting and reconnecting Holoprint invalidates an open review, even on the same station. Reopen **Print review** to start a new one. Removing access cannot recall data already sent.
+
 The action depends on discovery of the matching local station, Web Crypto and WebGL 2. A remote phone cannot reach a desktop station via loopback. The hosted app uses a separate build manifest.
 
 ## Preview from one viewpoint

@@ -3,11 +3,11 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { attachment, currentBytes, type ReviewInput, type Snapshot } from "../reviewAccess";
+import { attachment, currentBytes, verifyTransfer, type ReviewInput, type Snapshot } from "../reviewAccess";
 import { cancelReview, finishReview, getReview, prepareReview, type Plan, type Receipt } from "../station";
 import { usePrintReview } from "../usePrintReview";
 
-vi.mock("../reviewAccess", () => ({ attachment: vi.fn(), currentBytes: vi.fn() }));
+vi.mock("../reviewAccess", () => ({ attachment: vi.fn(), currentBytes: vi.fn(), verifyTransfer: vi.fn() }));
 vi.mock("../station", () => ({
   prepareReview: vi.fn(), getReview: vi.fn(), finishReview: vi.fn(), cancelReview: vi.fn(),
 }));
@@ -27,7 +27,7 @@ const plan: Plan = {
     scalePermille: 1000, orientation: "upright", layerMicrons: 200, infillPercent: 15, supports: false, quantity: 1,
   },
 };
-const snapshot: Snapshot = { source: plan.source, bytes: new Uint8Array([1, 2]), attachmentId: "linked" };
+const snapshot: Snapshot = { source: plan.source, bytes: new Uint8Array([1, 2]), attachmentKey: "linked" };
 const size = [40, 20, 35] as const;
 const preparing: Receipt = { ...identity, state: "preparing" };
 
@@ -69,9 +69,17 @@ describe("usePrintReview", () => {
     vi.useFakeTimers({ now });
     vi.resetAllMocks();
     verifySaved.mockResolvedValue(plan.source.revision);
-    vi.mocked(attachment).mockResolvedValue(snapshot.attachmentId);
+    vi.mocked(attachment).mockResolvedValue(snapshot.attachmentKey);
     vi.mocked(currentBytes).mockResolvedValue(snapshot.bytes.slice());
-    vi.mocked(prepareReview).mockResolvedValue(preparing);
+    vi.mocked(verifyTransfer).mockResolvedValue(undefined);
+    vi.mocked(prepareReview).mockImplementation(async (_plan, _bytes, authorize) => {
+      await authorize();
+      return preparing;
+    });
+    vi.mocked(finishReview).mockImplementation(async (_plan, _bytes, _id, _digest, authorize) => {
+      await authorize();
+      return receipt("completed");
+    });
     vi.mocked(getReview).mockResolvedValue(receipt("approved"));
     vi.mocked(cancelReview).mockResolvedValue(undefined);
     root = createRoot(document.createElement("div"));
@@ -92,7 +100,7 @@ describe("usePrintReview", () => {
     vi.mocked(prepareReview).mockReturnValueOnce(late.promise);
     await act(async () => { void review.prepare(plan.settings, size); });
     expect(review.progress.phase).toBe("checking");
-    const signal = vi.mocked(prepareReview).mock.calls[0][2];
+    const signal = vi.mocked(prepareReview).mock.calls[0][3];
     if (action === "close") {
       await act(async () => root.render(null));
     } else {
@@ -121,10 +129,9 @@ describe("usePrintReview", () => {
     expect(review.progress.receipt?.state).toBe("approved");
     const fresh = snapshot.bytes.slice();
     vi.mocked(currentBytes).mockResolvedValueOnce(fresh);
-    vi.mocked(finishReview).mockResolvedValueOnce(receipt("completed"));
     await act(async () => { await Promise.all([review.finish(), review.finish()]); });
     expect(currentBytes).toHaveBeenCalledTimes(2);
-    expect(finishReview).toHaveBeenCalledExactlyOnceWith(plan, fresh, identity.jobId, receipt("approved").digest, expect.any(AbortSignal));
+    expect(finishReview).toHaveBeenCalledExactlyOnceWith(plan, fresh, identity.jobId, receipt("approved").digest, expect.any(Function), expect.any(AbortSignal));
     expect(vi.mocked(finishReview).mock.calls[0][1]).toBe(fresh);
     expect(review.progress).toEqual({ phase: "idle", receipt: receipt("completed") });
     await tick(5000);
@@ -160,6 +167,32 @@ describe("usePrintReview", () => {
     expect(getReview).toHaveBeenCalledTimes(2);
     expect(cancelReview).not.toHaveBeenCalled();
     expect(finishReview).not.toHaveBeenCalled();
+  });
+
+  it.each(["prepare", "finish"])("stops a %s transfer when the final check fails", async action => {
+    if (action === "finish") {
+      await prepare();
+      await tick(1000);
+    }
+    vi.mocked(verifyTransfer).mockRejectedValueOnce(new Error("private station"));
+    if (action === "finish") await act(() => review.finish());
+    else await prepare();
+    expect(review.progress.phase).toBe("stale");
+    expect(review.progress.message).not.toContain("private station");
+    expect(review.progress.receipt).toBeUndefined();
+    if (action === "finish") expect(cancelReview).toHaveBeenCalledExactlyOnceWith(plan.source.projectId, identity.jobId);
+    else expect(cancelReview).not.toHaveBeenCalled();
+  });
+
+  it("stops an approved job that expires during the final check", async () => {
+    await prepare();
+    await tick(1000);
+    vi.mocked(verifyTransfer).mockImplementationOnce(async () => { vi.setSystemTime(identity.expiresAt); });
+    vi.mocked(cancelReview).mockRejectedValueOnce(new Error("not active"));
+    await act(() => review.finish());
+    expect(review.progress.message).toMatch(/approval expired/i);
+    expect(review.progress.receipt).toBeUndefined();
+    expect(cancelReview).toHaveBeenCalledExactlyOnceWith(plan.source.projectId, identity.jobId);
   });
 
   it("refuses an expired approval even if the status poll has not fired", async () => {

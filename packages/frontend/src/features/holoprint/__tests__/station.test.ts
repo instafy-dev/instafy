@@ -50,6 +50,7 @@ function reviewed() {
 function respond(tool: string, value: unknown) {
   host.request.mockResolvedValueOnce({ ...envelope, name: "instafy.holoprint." + tool, value });
 }
+const allow = async () => {};
 const sent = (index = 0) => JSON.parse(host.request.mock.calls[index][1].body);
 
 beforeEach(() => {
@@ -81,7 +82,7 @@ describe("Holoprint station identity and transport", () => {
     for (const url of ["https://station.example", "http://127.0.0.1.example", "http://user@localhost", "http://localhost/proxy"]) {
       host.url = url;
       expect(await findStation()).toBeNull();
-      await expect(prepareReview(base, model)).rejects.toThrow();
+      await expect(prepareReview(base, model, allow)).rejects.toThrow();
     }
     expect(host.request).not.toHaveBeenCalled();
   });
@@ -119,13 +120,34 @@ describe("Holoprint station identity and transport", () => {
 });
 
 describe("explicit uploads and project-scoped review", () => {
+  it.each(["prepare", "finish"])("requires final permission after encoding for %s", async action => {
+    const encoded = vi.spyOn(globalThis, "btoa");
+    try {
+      const transfer = (authorize: () => Promise<void>, signal?: AbortSignal) => action === "prepare"
+        ? prepareReview(base, model, authorize, signal)
+        : finishReview(base, model, jobId, hash("job"), authorize, signal);
+      const reject = vi.fn(async () => {
+        expect(encoded).toHaveBeenCalledOnce();
+        expect(host.request).not.toHaveBeenCalled();
+        throw new Error("detached");
+      });
+      await expect(transfer(reject)).rejects.toThrow("detached");
+      expect(reject).toHaveBeenCalledOnce();
+      const controller = new AbortController();
+      await expect(transfer(async () => controller.abort(), controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+      expect(host.request).not.toHaveBeenCalled();
+    } finally {
+      encoded.mockRestore();
+    }
+  });
+
   it("snapshots bytes and the plan before hashing and sends only the protocol fields", async () => {
     expect(await sha256(model)).toBe(hash(model));
     const input = structuredClone(base);
     const bytes = model.slice();
     const first = { ...handle(), state: "preparing" };
     respond("prepare", first);
-    const result = prepareReview(input, bytes);
+    const result = prepareReview(input, bytes, allow);
     input.settings.supports = true;
     bytes.fill(0);
     expect(await result).toEqual(first);
@@ -142,7 +164,7 @@ describe("explicit uploads and project-scoped review", () => {
     expect(sent(1)).toEqual({ name: "instafy.holoprint.status", arguments: { jobId }, initialization });
     const completed = { ...ready, state: "completed" };
     respond("finish", completed);
-    expect(await finishReview(base, model, jobId, ready.digest)).toEqual(completed);
+    expect(await finishReview(base, model, jobId, ready.digest, allow)).toEqual(completed);
     expect(sent(2)).toEqual({
       name: "instafy.holoprint.finish", arguments: { jobId, digest: ready.digest, request }, initialization,
     });
@@ -161,20 +183,20 @@ describe("explicit uploads and project-scoped review", () => {
     for (const source of [
       { ...base.source, blobOid: "f".repeat(40) }, { ...base.source, sha256: hash("other") },
       { ...base.source, path: "../other.glb" }, { ...base.source, url: "private" },
-    ]) await expect(prepareReview({ ...base, source }, model)).rejects.toThrow();
+    ]) await expect(prepareReview({ ...base, source }, model, allow)).rejects.toThrow();
     const settings = { ...base.settings, command: "unsupported" };
-    await expect(prepareReview({ ...base, settings }, model)).rejects.toThrow();
-    await expect(finishReview(base, new Uint8Array([0]), jobId, hash("job"))).rejects.toThrow();
+    await expect(prepareReview({ ...base, settings }, model, allow)).rejects.toThrow();
+    await expect(finishReview(base, new Uint8Array([0]), jobId, hash("job"), allow)).rejects.toThrow();
     await expect(getReview("different", jobId, base)).rejects.toThrow();
     vi.stubGlobal("crypto", {});
-    await expect(prepareReview(base, model)).rejects.toThrow(/Web Crypto/);
+    await expect(prepareReview(base, model, allow)).rejects.toThrow(/Web Crypto/);
     expect(host.request).not.toHaveBeenCalled();
   });
 
   it("aborts during hashing but preserves an in-flight handle so the original review can be cancelled", async () => {
     const controller = new AbortController();
-    const prepare = prepareReview(base, model, controller.signal);
-    const finish = finishReview(base, model, jobId, hash("job"), controller.signal);
+    const prepare = prepareReview(base, model, allow, controller.signal);
+    const finish = finishReview(base, model, jobId, hash("job"), allow, controller.signal);
     controller.abort();
     await Promise.all([prepare, finish].map(promise => expect(promise).rejects.toMatchObject({ name: "AbortError" })));
     expect(host.request).not.toHaveBeenCalled();
@@ -184,7 +206,7 @@ describe("explicit uploads and project-scoped review", () => {
       expect(init.signal.aborted).toBe(false);
       return { ...envelope, name: "instafy.holoprint.prepare", value: { ...handle(), state: "preparing" } };
     });
-    expect((await prepareReview(base, model, inflight.signal)).jobId).toBe(jobId);
+    expect((await prepareReview(base, model, allow, inflight.signal)).jobId).toBe(jobId);
   });
 });
 
@@ -228,9 +250,9 @@ describe("untrusted review receipts", () => {
   it("accepts only a completed receipt for the exact decision on finish", async () => {
     const finished = signed(reviewed(), "completed");
     respond("finish", finished);
-    await expect(finishReview(base, model, jobId, hash("other"))).rejects.toThrow();
+    await expect(finishReview(base, model, jobId, hash("other"), allow)).rejects.toThrow();
     respond("finish", { ...finished, state: "approved" });
-    await expect(finishReview(base, model, jobId, finished.digest)).rejects.toThrow();
+    await expect(finishReview(base, model, jobId, finished.digest, allow)).rejects.toThrow();
   });
 
   it("preserves known actionable warnings and redacts other station error text", async () => {
