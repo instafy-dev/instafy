@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import zlib from "node:zlib";
+import "../docker/skill-tools/client.test.mjs";
 
 import {
   DEFAULT_PIN,
@@ -358,6 +359,20 @@ test("writes one shim per bin with the install root", async () => {
   const refused = spawnSync(process.execPath, [script, "--from", source, "--out", tempOut(), "--install-root", "relative/root"], { encoding: "utf8" });
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /--install-root must be an absolute path/u);
+});
+
+test("preserves exact tool requirements and rejects install instructions", () => {
+  const install = (tools) => {
+    const { files } = packFiles("demo", { manifest: { tools } });
+    const out = tempOut();
+    installFromFolder({ from: writeFolder(files), out });
+    return JSON.parse(fs.readFileSync(path.join(out, "demo", MANIFEST), "utf8")).tools;
+  };
+  const declared = { demo: "4.3.2", "tool-2": "1.0-beta+1" };
+  assert.deepEqual(install(declared), declared);
+  for (const tools of [null, [], { demo: "^2" }, { demo: "latest" }, { demo: { url: "https://example.org" } }, { "../demo": "1" }]) {
+    assert.throws(() => install(tools), /tools must map|invalid tool name/u);
+  }
 });
 
 test("refuses a bin outside the pack", async () => {

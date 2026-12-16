@@ -378,6 +378,18 @@ export function checkPack(files, { name, version = null, tree_sha256 = null }) {
   if (tree_sha256 !== null && tree.tree_sha256 !== tree_sha256) fail(`${name}: content tree_sha256 ${tree.tree_sha256} is not the pinned ${tree_sha256}`);
   if (manifest.files !== undefined && manifest.files !== tree.files) fail(`${name}: ${MANIFEST} counts ${manifest.files} files, the pack has ${tree.files}`);
   if (manifest.bytes !== undefined && manifest.bytes !== tree.bytes) fail(`${name}: ${MANIFEST} counts ${manifest.bytes} bytes, the pack has ${tree.bytes}`);
+  // Declarations are inert. Only the operator's catalog can supply binaries at run time.
+  if (manifest.tools !== undefined) {
+    const tools = manifest.tools;
+    if (!tools || typeof tools !== "object" || Array.isArray(tools) || Object.keys(tools).length > 64) {
+      fail(`${name}: tools must map up to 64 tool names to exact versions`);
+    }
+    for (const [tool, requested] of Object.entries(tools)) {
+      if (!/^[a-z][a-z0-9-]{0,62}$/u.test(tool) || typeof requested !== "string" || !/^[0-9][A-Za-z0-9._+-]{0,63}$/u.test(requested)) {
+        fail(`${name}: invalid tool name or version in ${MANIFEST}`);
+      }
+    }
+  }
   const skill = manifest.skill ?? manifest.skills?.[0];
   if (typeof skill !== "string" || !files.has(safeRelative(skill, `${name} skill`))) fail(`${name}: the skill file ${JSON.stringify(skill)} is missing`);
   const entry = manifest.cli?.entry ?? manifest.entry;
