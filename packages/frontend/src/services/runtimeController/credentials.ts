@@ -391,7 +391,7 @@ export async function listMyCredentials(params?: {
 
 export async function setDefaultCredential(
   credentialId: string,
-  params?: { accessToken?: string | null },
+  params?: { accessToken?: string | null; onlyIfFirstChatGpt?: boolean },
 ): Promise<SetDefaultCredentialResult> {
   if (!runtimeControllerEnabled) {
     return {
@@ -413,9 +413,12 @@ export async function setDefaultCredential(
     return { success: false, error: "Missing controller session token." };
   }
 
+  // An older controller must reject first-time setup rather than interpret
+  // an unknown option on /default as an unconditional switch.
+  const action = params?.onlyIfFirstChatGpt ? "default-if-first" : "default";
   try {
     const response = await fetch(
-      `${requestContext.baseUrl}/me/credentials/${encodeURIComponent(normalizedId)}/default`,
+      `${requestContext.baseUrl}/me/credentials/${encodeURIComponent(normalizedId)}/${action}`,
       {
         method: "POST",
         headers: {
@@ -446,6 +449,13 @@ export async function setDefaultCredential(
         success: false,
         error: "Controller response missing credentialId.",
       };
+    }
+
+    if (
+      action === "default-if-first" &&
+      (resolvedCredentialId !== normalizedId || kind !== "codex_auth_json" || isDefault !== true)
+    ) {
+      return { success: false, error: "Could not confirm ChatGPT as the default connection." };
     }
 
     return { success: true, credentialId: resolvedCredentialId, kind, isDefault };
@@ -508,6 +518,8 @@ export async function startDeviceAuth(
      * default and agents) and retires that one.
      */
     replacesCredentialId?: string | null;
+    /** Keep the existing default even if the included allowance runs out during sign-in. */
+    preserveDefault?: boolean;
   },
 ): Promise<StartDeviceAuthResult> {
   if (!runtimeControllerEnabled) {
@@ -524,15 +536,19 @@ export async function startDeviceAuth(
     const startUrl = `${requestContext.baseUrl}/me/auth/device/${encodeURIComponent(provider)}/start`;
     const replacesCredentialId = params?.replacesCredentialId?.trim() ?? "";
 
-    // Without a replacement the start sends no body, as before.
+    const body = replacesCredentialId
+      ? { replacesCredentialId }
+      : provider === "codex" && params?.preserveDefault === true
+        ? { preserveDefault: true }
+        : null;
     const response = await fetch(startUrl, {
       method: "POST",
       headers: {
         authorization: `Bearer ${resolvedAccessToken}`,
         accept: "application/json",
-        ...(replacesCredentialId ? { "content-type": "application/json" } : {}),
+        ...(body ? { "content-type": "application/json" } : {}),
       },
-      ...(replacesCredentialId ? { body: JSON.stringify({ replacesCredentialId }) } : {}),
+      ...(body ? { body: JSON.stringify(body) } : {}),
     });
 
     if (!response.ok) {
@@ -813,6 +829,8 @@ export interface CredentialRequirementsResult {
   requiresUserCredentials: boolean;
   proxyBackend: string | null;
   hasDefaultCredential: boolean;
+  /** The controller can still select the person's first ChatGPT connection during setup. */
+  canDefaultFirstChatGpt?: boolean;
   managedAi: {
     enabled: boolean;
     available: boolean;
@@ -945,6 +963,7 @@ export async function getCredentialRequirements(params?: {
       requiresUserCredentials: Boolean(payload.requiresUserCredentials),
       proxyBackend: typeof payload.proxyBackend === "string" ? payload.proxyBackend : null,
       hasDefaultCredential: Boolean(payload.hasDefaultCredential),
+      canDefaultFirstChatGpt: payload.canDefaultFirstChatGpt === true,
       managedAi: parseManagedAiAccess(payload.managedAi),
       error: typeof payload.error === "string" ? payload.error : undefined,
     };

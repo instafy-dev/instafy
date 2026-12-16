@@ -4558,10 +4558,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     notifyAiConfigChanged: emitAiConfigChanged,
     showStatus,
     onOpenAiManager: openAiManager,
-    // Connecting from chat ("Connect your own AI", the AI gate) is choosing
-    // that AI over Instafy AI. An existing own default keeps its old rules.
-    newConnectionDefault: () =>
-      credentialRequirements.hasDefaultCredential || defaultAiCredential ? undefined : true,
+    offerFirstChatGptDefault: credentialRequirements.canDefaultFirstChatGpt === true &&
+      !agentDefaultAi.hasDefaultCredential && !availableCredentials.length &&
+      credentialRequirements.managedAi?.enabled === true && credentialRequirements.managedAi.available,
+    // Connecting from chat chooses personal AI unless a personal default is already set.
+    newConnectionDefault: () => !credentialRequirements.hasDefaultCredential && !defaultAiCredential,
   });
   const {
     beginGithubDeviceAuth,

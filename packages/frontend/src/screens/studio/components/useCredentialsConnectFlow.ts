@@ -58,6 +58,15 @@ function savedLabelOf(target: CredentialReplaceTarget | null): string | null {
   return savableCredentialLabel(target?.savedLabel);
 }
 
+// A saved login remains usable even if another tab changed the default.
+// Never retry a rejected conditional selection as a regular Make default.
+async function selectFirstChatGpt(credentialId: string): Promise<{ success: true; warning?: string }> {
+  const result = await setDefaultCredential(credentialId, { onlyIfFirstChatGpt: true }).catch(() => null);
+  return result?.success
+    ? { success: true }
+    : { success: true, warning: CHATGPT_CONNECTION_DEFAULT_WARNING };
+}
+
 async function readJsonFile(file: File): Promise<unknown> {
   const contents = await file.text();
   return JSON.parse(contents) as unknown;
@@ -90,6 +99,7 @@ type UseCredentialsConnectFlowOptions = {
    * (which keeps Instafy AI the default while it can run their turns).
    */
   newConnectionDefault?: () => boolean | undefined;
+  offerFirstChatGptDefault?: boolean;
 };
 
 type UseCredentialsConnectFlowResult = {
@@ -97,7 +107,7 @@ type UseCredentialsConnectFlowResult = {
   openConnectModal: () => void;
   openConnectModalAtStep: (
     step: CredentialsConnectModalStep,
-    options?: { returnOnBack?: boolean },
+    options?: { returnOnBack?: boolean; fromAgent?: boolean },
   ) => void;
   /**
    * Opens the modal to replace an existing credential rather than add one: an
@@ -120,6 +130,7 @@ export function useCredentialsConnectFlow({
   onOpenAiManager,
   isCredentialDefault,
   newConnectionDefault,
+  offerFirstChatGptDefault = false,
 }: UseCredentialsConnectFlowOptions): UseCredentialsConnectFlowResult {
   // Read when a connection is saved, like isCredentialDefault: the default
   // can move while the modal is open.
@@ -155,6 +166,10 @@ export function useCredentialsConnectFlow({
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [connectModalStep, setConnectModalStep] = useState<CredentialsConnectModalStep>("picker");
   const returnOnBackRef = useRef(false);
+  // Undefined means no checkbox was offered. Snapshot the choice when a
+  // device sign-in starts so a rerender cannot change what was requested.
+  const [firstDefault, setFirstDefault] = useState<boolean>();
+  const deviceFirstDefault = useRef<boolean | undefined>(undefined);
   // A ref, not state: handleConnectApiKey has a long explicit dependency array,
   // and a state value read inside it would be captured stale — the replace
   // would silently degrade into a plain add, leaving two live credentials with
@@ -186,6 +201,7 @@ export function useCredentialsConnectFlow({
       replaced?: boolean | null;
       notReplacedReason?: "different_account" | "account_unknown" | "gone" | null;
     }): Promise<{ success: true; warning?: string }> => {
+      const firstChoice = deviceFirstDefault.current;
       if (!credentialId) {
         return {
           success: true,
@@ -227,9 +243,10 @@ export function useCredentialsConnectFlow({
         };
       }
 
-      // The controller saved it without taking the default from Instafy AI;
-      // keep it that way unless this connect is the person's choice of AI.
-      if (newConnectionDefaultRef.current?.() === false) {
+      if (firstChoice === true) {
+        return selectFirstChatGpt(credentialId);
+      }
+      if (firstChoice === false || newConnectionDefaultRef.current?.() === false) {
         return { success: true };
       }
 
@@ -302,16 +319,18 @@ export function useCredentialsConnectFlow({
 
   const openConnectModal = useCallback(() => {
     returnOnBackRef.current = false;
+    setFirstDefault(offerFirstChatGptDefault ? true : undefined);
     setConnectModalOpen(true);
     setConnectModalStep("picker");
     setShowAdvanced(false);
     resetDeviceAuthFlow();
     completedDeviceAuthSessionRef.current = null;
-  }, [resetDeviceAuthFlow]);
+  }, [offerFirstChatGptDefault, resetDeviceAuthFlow]);
 
   const openConnectModalAtStep = useCallback(
-    (step: CredentialsConnectModalStep, options?: { returnOnBack?: boolean }) => {
+    (step: CredentialsConnectModalStep, options?: { returnOnBack?: boolean; fromAgent?: boolean }) => {
       returnOnBackRef.current = options?.returnOnBack === true;
+      setFirstDefault(offerFirstChatGptDefault && !options?.fromAgent ? true : undefined);
       replaceTargetRef.current = null;
       setSignInAgainOf(null);
       setConnectModalOpen(true);
@@ -320,12 +339,13 @@ export function useCredentialsConnectFlow({
       resetDeviceAuthFlow();
       completedDeviceAuthSessionRef.current = null;
     },
-    [resetDeviceAuthFlow],
+    [offerFirstChatGptDefault, resetDeviceAuthFlow],
   );
 
   const openConnectModalToReplace = useCallback(
     (credential: CredentialReplaceTarget, step: CredentialsConnectModalStep) => {
       openConnectModalAtStep(step);
+      setFirstDefault(undefined);
       replaceTargetRef.current = credential;
       if (step === "codex") {
         setSignInAgainOf(credential.label);
@@ -385,15 +405,18 @@ export function useCredentialsConnectFlow({
         // Sign in again names the sign-in it replaces; the controller then
         // replaces that one when this one finishes, even if Studio is gone.
         deviceSignInReplacesRef.current = replaceTargetRef.current?.id ?? null;
+        deviceFirstDefault.current = firstDefault;
         await beginDeviceAuthFlow({
           provider,
           replacesCredentialId: deviceSignInReplacesRef.current,
+          // Defer selection until verification, even if the included allowance runs out.
+          ...(firstDefault !== undefined ? { preserveDefault: true } : {}),
         });
       } finally {
         setConnectPending(false);
       }
     },
-    [beginDeviceAuthFlow, connectPending, resetDeviceAuthFlow, showStatus, userPresent],
+    [beginDeviceAuthFlow, connectPending, firstDefault, resetDeviceAuthFlow, showStatus, userPresent],
   );
 
   const cancelDeviceAuthSession = useCallback(async () => {
@@ -460,6 +483,18 @@ export function useCredentialsConnectFlow({
     showStatus,
   ]);
 
+  const finishImport = useCallback(async (result: { credentialId?: string; kind?: string; isDefault?: boolean }) => {
+    const selection = firstDefault && result.kind === "codex_auth_json" && result.credentialId && !result.isDefault
+      ? await selectFirstChatGpt(result.credentialId)
+      : null;
+    if (selection?.warning) showStatus(selection.warning, "warning", 6500);
+    else showStatus("Codex credentials connected.", "success", 3500);
+    setLabelDraft("");
+    await loadCredentials({ silent: true });
+    notifyAiConfigChanged("codex_connected");
+    closeConnectModal();
+  }, [closeConnectModal, firstDefault, loadCredentials, notifyAiConfigChanged, showStatus]);
+
   const handleConnectCodex = useCallback(async () => {
     if (!runtimeControllerEnabled || !controllerBaseUrl) {
       showStatus("BYOC needs a configured controller (VITE_CONTROLLER_URL).", "error", 4500);
@@ -482,17 +517,13 @@ export function useCredentialsConnectFlow({
       try {
         const result = await connectDesktopCodexAuthJson({
           label: typedLabel || "Codex on this computer",
-          ...newConnectionDefaultOption(),
+          ...(firstDefault === undefined ? newConnectionDefaultOption() : { makeDefault: false }),
         });
         if (!result.success) {
           showStatus(result.error ?? "Unable to save credentials.", "error", 5000);
           return;
         }
-        showStatus("Codex credentials connected.", "success", 3500);
-        setLabelDraft("");
-        await loadCredentials({ silent: true });
-        notifyAiConfigChanged("codex_connected");
-        closeConnectModal();
+        await finishImport(result);
       } catch {
         showStatus("Unable to connect the local Codex login.", "error", 5000);
       } finally {
@@ -505,12 +536,11 @@ export function useCredentialsConnectFlow({
   }, [
     beginDeviceAuth,
     canUseDesktopConnect,
-    closeConnectModal,
     connectPending,
+    finishImport,
+    firstDefault,
     labelDraft,
-    loadCredentials,
     newConnectionDefaultOption,
-    notifyAiConfigChanged,
     showStatus,
     typedLabelOrRefusal,
     userPresent,
@@ -584,17 +614,13 @@ export function useCredentialsConnectFlow({
         const result = await createCodexCredential({
           authJson,
           label: typedLabel || "Browser upload",
-          ...newConnectionDefaultOption(),
+          ...(firstDefault === undefined ? newConnectionDefaultOption() : { makeDefault: false }),
         });
         if (!result.success) {
           showStatus(result.error ?? "Unable to save credentials.", "error", 5000);
           return;
         }
-        showStatus("Codex credentials connected.", "success", 3500);
-        setLabelDraft("");
-        await loadCredentials({ silent: true });
-        notifyAiConfigChanged("codex_connected");
-        closeConnectModal();
+        await finishImport(result);
       } catch {
         showStatus("Unable to read auth.json from this computer.", "error", 5000);
       } finally {
@@ -602,11 +628,10 @@ export function useCredentialsConnectFlow({
       }
     },
     [
-      closeConnectModal,
+      finishImport,
+      firstDefault,
       labelDraft,
-      loadCredentials,
       newConnectionDefaultOption,
-      notifyAiConfigChanged,
       showStatus,
       typedLabelOrRefusal,
       userPresent,
@@ -863,6 +888,9 @@ export function useCredentialsConnectFlow({
       connectModalOpen,
       connectModalStep,
       signInAgainOf,
+      firstChatGptDefault: firstDefault === undefined
+        ? undefined
+        : { selected: firstDefault, onChange: setFirstDefault },
       connectPending,
       apiKeyPendingProvider,
       showAdvanced,

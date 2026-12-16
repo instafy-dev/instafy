@@ -24,7 +24,7 @@ const mocks = vi.hoisted(() => ({
   createCodexCredential: vi.fn(),
   createAgent: vi.fn(),
   agentProfileProps: null as ComponentProps<typeof AgentProfileModal> | null,
-  connectFlowOptions: null as { newConnectionDefault?: () => boolean | undefined } | null,
+  connectFlowOptions: null as { offerFirstChatGptDefault?: boolean; newConnectionDefault?: () => boolean | undefined } | null,
   deleteAgent: vi.fn(),
   getCredentialRequirements: vi.fn(),
   listAgents: vi.fn(),
@@ -310,6 +310,42 @@ describe("CredentialsSettingsCard", () => {
     expect(container.querySelector('[data-testid="credentials-managed-ai-unavailable"]')?.textContent).toContain(message);
     expect(container.textContent).not.toContain("use your own connection to continue");
     expect(container.querySelector<HTMLButtonElement>('[data-testid="credentials-use-managed-ai"]')?.disabled).toBe(chooseDisabled);
+  });
+
+  it("waits for the initial default policy before opening ChatGPT setup", async () => {
+    const fresh = { ...managedRequirements, canDefaultFirstChatGpt: true };
+    let resolve!: (value: typeof fresh) => void;
+    mocks.getCredentialRequirements.mockReturnValueOnce(new Promise<typeof fresh>(done => { resolve = done; }));
+    mocks.listCredentials.mockResolvedValue({ success: true, credentials: [] });
+    await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+    const choose = () => container.querySelector<HTMLButtonElement>('[data-testid="credentials-provider-choice-codex"]');
+    await act(async () => { choose()?.click(); });
+    expect(mocks.openConnectModalAtStep).not.toHaveBeenCalled();
+    await act(async () => { resolve(fresh); await flush(); });
+    expect(mocks.connectFlowOptions?.offerFirstChatGptDefault).toBe(true);
+    await act(async () => { choose()?.click(); });
+    expect(mocks.openConnectModalAtStep).toHaveBeenCalledOnce();
+  });
+
+  it("offers a first ChatGPT default only for a confirmed fresh account in Connections", async () => {
+    const fresh = { ...managedRequirements, canDefaultFirstChatGpt: true };
+    mocks.listCredentials.mockResolvedValue({ success: true, credentials: [] });
+    mocks.getCredentialRequirements.mockResolvedValue(fresh);
+    await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+    expect(mocks.connectFlowOptions?.offerFirstChatGptDefault).toBe(true);
+    expect(mocks.connectFlowOptions?.newConnectionDefault?.()).toBe(false); // API keys still save only.
+
+    await act(async () => { root.render(<CredentialsSettingsCard section="agents" />); await flush(); });
+    expect(mocks.connectFlowOptions?.offerFirstChatGptDefault).toBe(false);
+
+    for (const [key, requirements] of [
+      ["older", managedRequirements], ["previous", { ...fresh, canDefaultFirstChatGpt: false }],
+      ["chosen", { ...fresh, hasDefaultCredential: true }], ["failed", { ...fresh, success: false }],
+    ] as const) {
+      mocks.getCredentialRequirements.mockResolvedValue(requirements);
+      await act(async () => { root.render(<CredentialsSettingsCard key={key} />); await flush(); });
+      expect(mocks.connectFlowOptions?.offerFirstChatGptDefault).toBe(false);
+    }
   });
 
   it("adds connections without taking the default from an available Instafy AI", async () => {
@@ -939,13 +975,13 @@ describe("CredentialsSettingsCard", () => {
     await act(async () => mocks.agentProfileProps!.onConnectCredential!());
     await click("Discard and leave");
     expect(mocks.agentProfileProps?.isOpen).toBe(false);
-    expect(mocks.openConnectModalAtStep).toHaveBeenCalledExactlyOnceWith("codex");
+    expect(mocks.openConnectModalAtStep).toHaveBeenCalledExactlyOnceWith("codex", { fromAgent: true });
     expect(router.state.location.search).toBe("?panel=ai");
     mocks.openConnectModalAtStep.mockClear();
     await openAgent();
     await act(async () => mocks.agentProfileProps!.onConnectCredential!());
     expect(mocks.agentProfileProps?.isOpen).toBe(false);
-    expect(mocks.openConnectModalAtStep).toHaveBeenCalledExactlyOnceWith("codex");
+    expect(mocks.openConnectModalAtStep).toHaveBeenCalledExactlyOnceWith("codex", { fromAgent: true });
     expect(document.querySelector('[aria-label="Unfinished work"]')).toBeNull();
     router.dispose();
   });

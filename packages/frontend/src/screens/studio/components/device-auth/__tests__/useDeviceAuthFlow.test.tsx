@@ -112,7 +112,7 @@ describe("useDeviceAuthFlow", () => {
     expect(captured?.busy).toBe(false);
   });
 
-  it("names the ChatGPT sign-in a new one replaces, and nothing otherwise", async () => {
+  it("keeps ordinary sign-in and replacement requests unchanged", async () => {
     sdkMock.startDeviceAuth.mockResolvedValue({ success: false, error: "Stopped by the test." });
 
     await act(async () => captured?.begin({ provider: "codex", replacesCredentialId: "old-chatgpt" }));
@@ -121,6 +121,19 @@ describe("useDeviceAuthFlow", () => {
     await act(async () => captured?.begin({ provider: "codex", replacesCredentialId: null }));
     expect(sdkMock.startDeviceAuth).toHaveBeenLastCalledWith("codex");
     expect(sdkMock.startDeviceAuth.mock.lastCall).toHaveLength(1);
+  });
+
+  it("asks the controller to defer choosing the first ChatGPT default until setup completes", async () => {
+    sdkMock.startDeviceAuth.mockResolvedValue({ success: false, error: "Stopped by the test." });
+
+    await act(async () => captured?.begin({ provider: "codex", replacesCredentialId: null, preserveDefault: true }));
+    expect(sdkMock.startDeviceAuth).toHaveBeenLastCalledWith("codex", { preserveDefault: true });
+
+    await act(async () => captured?.begin({ provider: "codex", replacesCredentialId: "old", preserveDefault: true }));
+    expect(sdkMock.startDeviceAuth).toHaveBeenLastCalledWith("codex", { replacesCredentialId: "old" });
+
+    await act(async () => captured?.begin({ provider: "github", preserveDefault: true }));
+    expect(sdkMock.startDeviceAuth).toHaveBeenLastCalledWith("github");
   });
 
   it("hands the completion what the controller did with the sign-in it replaces", async () => {

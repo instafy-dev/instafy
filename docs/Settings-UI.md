@@ -818,9 +818,21 @@ connection. Keep quota exhaustion or service unavailability distinct from the ch
 Instafy AI is available or not whichever connection is the default, and when it cannot run turns
 the row says why in plain words (today's prompts are used and when more come, the server is not
 set up to run it, or it cannot be reached). Make default is offered while it can run turns or only
-today's prompts are used. Adding a connection from this page never takes the default from an
-available Instafy AI; connecting from chat ("Connect your own AI", the AI gate) is the person's
-choice of AI and does.
+today's prompts are used.
+
+When Instafy AI is available and the controller confirms there have been no personal
+connections, **Use ChatGPT as my default AI** starts checked in ChatGPT setup from
+Connections or chat. Uncheck it to keep Instafy AI. The choice applies to new prompts
+in every space that follows the account default. An agent with its own connection keeps it.
+Desktop login, importing a ChatGPT login and device sign-in all honor the choice. Device
+sign-in waits for verification before switching. If the switch cannot be confirmed, check
+the Default badge and choose **Make default** on the saved login if needed.
+
+Adding an API key in Connections, creating an agent or signing in again does not opt into
+this behavior. The first-login offer stays off for accounts with earlier connections, even
+removed ones. Older controllers keep the previous setup behavior. Connecting explicitly
+from chat can still select a personal AI when there is no personal default.
+
 Controllers without managed AI show "Unavailable on this server" without a Default badge,
 quota or switch action. An unresolved or failed capability check must not be presented as
 confirmed unavailability. Reserve the separate status summary for loading, errors or a saved

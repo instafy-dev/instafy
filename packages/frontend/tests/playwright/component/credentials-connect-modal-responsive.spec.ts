@@ -22,9 +22,11 @@ async function mountCredentialsConnectModal(
 
     function Fixture() {
       const [showAdvanced, setShowAdvanced] = React.useState(false);
+      const [selected, onChange] = React.useState(true);
       const [labelDraft, setLabelDraft] = React.useState("");
       return h(CredentialsConnectModal, {
         canManageAiConnections: true,
+        firstChatGptDefault: { selected, onChange },
         canUseDesktopConnect: false,
         desktopCodexAuthJsonStatus: null,
         connectModalOpen: true,
@@ -139,6 +141,10 @@ test.describe("advanced AI connection layout", () => {
   test("keeps the narrow modal stacked in a wide desktop viewport", async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 768 });
     await mountCredentialsConnectModal(page, { desktopLike: true });
+    const firstDefault = page.getByRole("checkbox", { name: /Use ChatGPT as my default AI/ });
+    await expect(firstDefault).toBeChecked();
+    await firstDefault.press("Space");
+    await expect(firstDefault).not.toBeChecked();
     const chooseAuthJson = page.getByTestId("credentials-codex-auth-json-upload");
     await expect(chooseAuthJson).toBeVisible();
     await expect(chooseAuthJson).toHaveText("Import auth.json");
@@ -182,6 +188,11 @@ test.describe("advanced AI connection layout", () => {
   }) => {
     await page.setViewportSize({ width: 360, height: 640 });
     await mountCredentialsConnectModal(page, { desktopLike: false });
+    const firstDefault = page.getByTestId("credentials-default-first-chatgpt");
+    await expect(firstDefault).toBeInViewport();
+    await expect(firstDefault).toBeChecked();
+    await page.getByText("Use ChatGPT as my default AI", { exact: true }).click();
+    await expect(firstDefault).not.toBeChecked();
     await openAdvancedOptions(page);
 
     const panel = page.getByTestId("credentials-codex-advanced-options");
