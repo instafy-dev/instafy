@@ -195,7 +195,7 @@ async function call(tool: Tool, projectId: string, args: Record<string, unknown>
     exact(receipt, [...keys, "error"]);
     check(typeof receipt.error === "string");
     return { ...receipt, error: knownFailures.has(receipt.error)
-      ? receipt.error : "The dry run failed. Check the model and local slicer." };
+      ? receipt.error : "The dry run stopped. Check the station terminal for details." };
   }
   if (state !== "preparing" && (manifest || ["awaiting_approval", "approved", "completed", "rejected"].includes(state))) {
     exact(receipt, [...keys, "manifest", "digest"]);
