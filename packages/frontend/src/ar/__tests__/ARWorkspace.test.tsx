@@ -118,6 +118,11 @@ it("protects local notes, adjustments and pending copies without requiring a sou
     ));
     expect(protect.mock.calls).toEqual([[false]]);
     expect(container.querySelector("select")).toBeNull();
+    const adjust = container.querySelector<HTMLButtonElement>('button[aria-label="Adjust model"]')!;
+    const panel = document.getElementById(adjust.getAttribute("aria-controls")!)!;
+    expect(panel.hidden).toBe(true);
+    await act(async () => adjust.click());
+    expect(panel.hidden).toBe(false);
     await change("Model note", "local note");
     expect(protect).toHaveBeenLastCalledWith(true);
     await change("Model note", "");
@@ -129,6 +134,14 @@ it("protects local notes, adjustments and pending copies without requiring a sou
     await act(async () => finish("copy.glb"));
     expect(protect).toHaveBeenLastCalledWith(false);
     await change("Scale", "120");
+    await change("Rotation", "42");
+    await act(async () => adjust.click());
+    expect(panel.hidden).toBe(true);
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Reset view"]')!.click());
+    expect(vi.mocked(mountView).mock.results.at(-1)!.value.reset).toHaveBeenCalledOnce();
+    await act(async () => adjust.click());
+    expect(panel.querySelector<HTMLInputElement>('[aria-label="Scale"]')?.value).toBe("120");
+    expect(panel.querySelector<HTMLInputElement>('[aria-label="Rotation"]')?.value).toBe("42");
     expect(protect).toHaveBeenLastCalledWith(true);
     expect(editor).not.toHaveBeenCalledWith(expect.anything());
   } finally {
@@ -147,7 +160,7 @@ it("rebuilds only a fresh scan, retaining the previous model and saved handoff i
   document.body.appendChild(container);
   const root = createRoot(container);
   const save = vi.fn(async () => "first.glb"), protect = vi.fn();
-  const button = (text: string) => [...container.querySelectorAll("button")].find(b => b.textContent === text);
+  const button = (text: string) => [...container.querySelectorAll("button")].find(b => (b.getAttribute("aria-label") ?? b.textContent) === text);
   const click = (text: string) => act(async () => button(text)!.click());
   const views = Array.from({ length: 8 }, (_, i) => ({
     width: 40, height: 40, mask: new Uint8Array(1600).fill(1, 0, (5 + 3 * i) * 40),

@@ -28,8 +28,8 @@ When a reply saves a model in a versioned space, tap the filename with the cube 
 
 Ask for a table 80 cm wide, 45 cm high and 50 cm deep. The skill creates a metric GLB and can inspect, move, rotate, resize or annotate models. Keep the JSON recipe to revise individual parts. The sample recipe builds a 400-triangle table with those dimensions.
 
-1. Open the GLB and check the width, height and depth in millimetres. Drag to orbit and pinch or scroll to zoom. These gestures change only the camera.
-2. Set **Scale** to 120% and **Rotation** to 90°. The axis-aligned dimensions should read **600 × 540 × 960 mm**. Add a note. Existing notes are plain text and may describe an earlier size.
+1. Open the GLB and check the width, height and depth in millimetres. Drag to orbit and pinch or scroll to zoom. These gestures change only the camera. The circular arrow at the top right recenters the view without changing the model.
+2. Choose **Adjust model** (the pencil at the top right). Set **Scale** to 120% and **Rotation** to 90°. The axis-aligned dimensions should read **600 × 540 × 960 mm**. Add a note. Existing notes are plain text and may describe an earlier size.
 3. **Save copy** creates a new file beside the opened file, or in the selected folder for imports and scans. Reopen it to check dimensions and notes. A reopened copy starts at 100% of its new size. Saving uses the space's usual versioned origin or the active legacy draft. A read-only space cannot save a copy.
 4. On a supported phone, **View in AR** opens placement at the edited size. Moving the object around the room does not save a world anchor. Use **Save copy** for edits in the 3D viewer.
 
@@ -68,7 +68,7 @@ On iOS 17 or later, the native app checks for both guided Object Capture and loc
 1. Allow camera access, centre a stationary object in even light, tap **Detect object**, fit the box and choose **Start scan**. Walk around the object. Apple's [guided capture](https://developer.apple.com/videos/play/wwdc2023/10191/) collects images and depth data. Keep the object still throughout.
 2. Follow the dial and feedback for lighting, framing and movement. **Finish scan** requires a completed pass. **Another pass** lets you cover the top or lower sides from a different height. Running out of photos before a full pass requires a retake. A completed pass stays valid if the next one runs out of photos.
 3. Keep the app open during reconstruction. Cancelling or backgrounding ends the capture. Incomplete stitching, too few usable images or a missing output are reported as failures. The editable model starts with one uniform colour. Photos and intermediate files stay in the native operation's temporary directory.
-4. Open **Check scale** before saving. Measure the actual object's height from base to top, enter millimetres and choose **Apply scale**. This adjusts all axes together. Compare a second measurement with the displayed dimensions. Scale is adjustable from 10% to 300% of the estimate. **Reset view** clears scale and rotation. An estimated size can be inaccurate even if the shape looks right.
+4. Open **Check scale** before saving. Measure the actual object's height from base to top, enter millimetres and choose **Apply scale**. This adjusts all axes together. Compare a second measurement with the displayed dimensions. Scale is adjustable from 10% to 300% of the estimate. In **Adjust model**, choose **Reset size and rotation** to restore the estimate. **Reset view** only recenters the camera. An estimated size can be inaccurate even if the shape looks right.
 5. Inspect the result, try **View in AR** and choose **Save copy** when ready. In chat, **Use saved copy in chat** focuses that GLB. The saved model reopens at 100% of its new size.
 
 For the original textured model, use **Files → 3D & AR → Scan as USDZ**. Older shells call this **Scan object**. Room scans also use USDZ. If editable conversion fails, a valid original within the file limit can still be previewed, downloaded or explicitly saved as USDZ. It can contain photographic textures. It cannot be edited in Studio. An imported USDZ is never passed through the capture converter.
@@ -86,7 +86,7 @@ Grouping keeps the same triangles and dimensions. A selected color applies only 
 ## Edit a part in chat
 
 Open a saved GLB from chat and tap a part, or choose it with the keyboard
-in **Part**. Dragging still orbits the view. Check the highlighted part and
+from **Whole model** at the top left. Dragging still orbits the view. Check the highlighted part and
 the name above the input, then ask “Make this blue.” The selected part is
 a mesh-bearing node. Repeated names are distinguished by node number.
 Selecting a part does not change the exported model or the scale and
@@ -149,8 +149,8 @@ When Studio receives a save for the same file in a versioned space, the viewer
 keeps your camera angle and relative zoom as the model changes. Camera movement
 stays on this device. While you compare versions, Studio keeps both selections
 in place. Close History to see the latest save. If you have local adjustments,
-use **Save copy** to keep them, then **Reset view** and clear your note to catch
-up. If a new model fails to load, the last good view stays open. Choose
+use **Save copy** to keep them. To catch up, open **Adjust model**, choose
+**Reset size and rotation** if needed and clear your note. If a new model fails to load, the last good view stays open. Choose
 **Try again** to request the file again.
 
 ## Availability and data

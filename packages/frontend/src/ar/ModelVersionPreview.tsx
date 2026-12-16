@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Button } from "../components/Button";
+import { Refresh } from "iconoir-react";
+import { ModelViewButton } from "./ModelViewButton";
 import { LoadingStatus } from "../components/LoadingStatus";
 import { initialEdit } from "./glb";
 import { disposeModel, loadScene, mountView, type ModelScene } from "./modelScene";
@@ -70,7 +71,7 @@ export default function ModelVersionPreview({ bytes, label, framingRadius, onRea
   return (
     <div className="min-w-0 space-y-1">
       <div className="relative overflow-hidden rounded-xl bg-slate-100">
-        <canvas aria-label={label} ref={canvas}
+        <canvas aria-label={label} aria-description="Drag to orbit. Pinch or scroll to zoom." ref={canvas}
           className="block h-[26dvh] min-h-44 w-full touch-none cursor-grab active:cursor-grabbing sm:h-[min(42dvh,26rem)]" />
         {error ? (
           <p className="absolute inset-0 overflow-auto bg-slate-100 p-2 text-sm text-slate-700 sm:p-4" role="alert">{error}</p>
@@ -83,15 +84,12 @@ export default function ModelVersionPreview({ bytes, label, framingRadius, onRea
             <LoadingStatus>Opening model…</LoadingStatus>
           </div>
         )}
+        {!error && dimensions && <div className="absolute right-3 top-3">
+          <ModelViewButton label={`Reset view of ${label}`} onPress={() => view.current?.reset()}>
+            <Refresh aria-hidden="true" />
+          </ModelViewButton>
+        </div>}
       </div>
-      {!error && dimensions && (
-        <div className="flex flex-wrap items-center justify-center gap-2 text-xs sm:justify-between">
-          <span className="max-sm:sr-only">Drag to orbit. Pinch or scroll to zoom.</span>
-          <Button size="sm" variant="ghost" aria-label={`Reset view of ${label}`} onPress={() => view.current?.reset()}>
-            Reset view
-          </Button>
-        </div>
-      )}
     </div>
   );
 }
