@@ -421,9 +421,15 @@ export default function ARWorkspace({
           }, "Could not open AR. Check camera access and use a simpler model up to 12 MiB.")}>View in AR</Button>}
           {saveCopy && <Button size="sm" variant={canPreview ? "outline" : "primary"} isDisabled={busy || typeof saved !== "string"}
             onPress={() => void run(() => save(modelCopy(asset, edit)), saveError)}>{originalOnly ? "Save USDZ copy" : "Save copy"}</Button>}
-          <Button size="sm" variant="outline" isDisabled={busy} onPress={() => void run(async () => {
-            download(modelCopy(asset, edit));
-          }, "Could not export this model.")}>Download {asset.file.format.toUpperCase()}</Button>
+          <Button size="sm" variant="outline" isDisabled={busy} onPress={() => {
+            // A synchronous download leaves the verified source and part selection intact.
+            try {
+              download(modelCopy(asset, edit));
+              setError("");
+            } catch {
+              setError("Could not export this model.");
+            }
+          }}>Download {asset.file.format.toUpperCase()}</Button>
           {!source && <Button size="sm" variant="ghost" isDisabled={busy} onPress={() => {
             setAsset(undefined);
             setHash(undefined);

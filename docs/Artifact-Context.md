@@ -47,7 +47,7 @@ Use **+ → Scan from photos** in a writable, versioned chat. [Capture eight vie
 
 ## Point to a model part
 
-Open a saved GLB in a versioned chat. Tap the part in the viewer or choose it in **Part**. On a table, for instance, select the pedestal and ask “Make this blue.” The highlighted mesh and the label beside the filename tell you what is selected. You can switch back to Chat on a phone. Choose **Whole model** in the viewer or **Use whole model** in the context menu to clear the pick.
+Open a saved GLB in a versioned chat. Tap the part in the viewer or choose it in **Part**. On a table, for instance, select the pedestal and ask “Make this blue.” The highlighted mesh and the label beside the filename tell you what is selected. You can switch back to Chat on a phone. **Download GLB** saves a local copy and keeps the selected part in chat. Choose **Whole model** in the viewer or **Use whole model** in the context menu to clear the pick.
 
 The selection refers to a mesh-bearing node in the original file. A model exported as a single mesh has one selectable part. It cannot distinguish features inside that mesh. Save or reset local adjustments before selecting a part. A changed file, ambiguous hit, unverified revision or restored draft requires a fresh selection. [Editing a part](AR.md#edit-a-part-in-chat) requires an AR skill with part support.
 
