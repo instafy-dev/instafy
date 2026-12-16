@@ -2,9 +2,16 @@ import { BufferAttribute, BufferGeometry } from "three";
 import { checkSize, MAX_MODEL_BYTES } from "../modelFile";
 import { MAX_HEIGHT_MM, MIN_HEIGHT_MM, VIEW_COUNT, type ScanMesh } from "./types";
 
+// Height sets the scale. Other measurements check the reconstructed geometry
+// without stretching individual axes to fit an inconsistent capture.
+function mismatch(actual: number, measured?: number) {
+  return measured !== undefined && (!Number.isFinite(measured) || measured <= 0 ||
+    Math.abs(actual - measured) > Math.max(2, measured * 0.1));
+}
+
 /** Create a self-contained, untextured GLB. No camera data or source photos
  * cross the boundary to the GLB editor, workspace or AR viewer. */
-export function scanGlb({ positions, indices }: ScanMesh, heightMm: number, widthMm?: number) {
+export function scanGlb({ positions, indices }: ScanMesh, heightMm: number, widthMm?: number, depthMm?: number) {
   const count = positions.length / 3;
   const invalid = "Couldn’t build a solid shape. Check the outlines and try again.";
   if (!Number.isInteger(count) || count < 4 || indices.length < 12 || indices.length % 3 ||
@@ -19,11 +26,12 @@ export function scanGlb({ positions, indices }: ScanMesh, heightMm: number, widt
   const size = box.max.clone().sub(box.min).multiplyScalar(1000);
   if (size.x <= 0 || size.z <= 0 || !Number.isFinite(heightMm) || heightMm < MIN_HEIGHT_MM ||
       heightMm > MAX_HEIGHT_MM || Math.abs(size.y - heightMm) > 0.1) throw new Error(invalid);
-  // The second measurement checks the fit. Do not stretch individual axes
-  // to make inconsistent photos or measurements look correct.
-  if (widthMm !== undefined && (!Number.isFinite(widthMm) || widthMm <= 0 ||
-      Math.abs(size.x - widthMm) > Math.max(2, widthMm * 0.1))) {
+  if (mismatch(size.x, widthMm)) {
     throw new Error("The scan looks " + Math.round(size.x) + " mm wide. Check the front view, height and width.");
+  }
+  if (mismatch(size.z, depthMm)) {
+    throw new Error("Estimated depth is " + Math.round(size.z * 100) / 100 +
+      " mm. Check the measurements or retake Right (3) and Left (7) straight on.");
   }
   geometry.computeVertexNormals();
   const normals = geometry.getAttribute("normal").array;

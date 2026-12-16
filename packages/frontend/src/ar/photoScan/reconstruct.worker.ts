@@ -6,7 +6,7 @@ import type { ScanRequest, ScanResult } from "./types";
 self.onmessage = ({ data }: MessageEvent<ScanRequest>) => {
   try {
     const scan = "capture" in data ? data.capture :
-      scanGlb(reconstruct(data.views, data.heightMm), data.heightMm, data.widthMm);
+      scanGlb(reconstruct(data.views, data.heightMm), data.heightMm, data.widthMm, data.depthMm);
     // A large scan can fit in the viewer even if grouping exhausts a
     // worker's available memory. Preserve that original on allocation errors.
     let bytes = scan;

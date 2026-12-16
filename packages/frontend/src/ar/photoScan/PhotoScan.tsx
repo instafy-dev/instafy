@@ -45,6 +45,7 @@ export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan, closing =
   const [active, setActive] = useState(0);
   const [height, setHeight] = useState("");
   const [width, setWidth] = useState("");
+  const [depth, setDepth] = useState("");
   const [error, setError] = useState("");
   const [progress, setProgress] = useState("");
   const operation = useRef<AbortController | null>(null);
@@ -59,10 +60,12 @@ export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan, closing =
   const busy = Boolean(progress);
   const heightMm = millimetres(height);
   const widthMm = width.trim() ? millimetres(width) : undefined;
+  const depthMm = depth.trim() ? millimetres(depth) : undefined;
   const validHeight = heightMm >= MIN_HEIGHT_MM && heightMm <= MAX_HEIGHT_MM;
   const validWidth = widthMm === undefined || (Number.isFinite(widthMm) && widthMm > 0);
+  const validDepth = depthMm === undefined || (Number.isFinite(depthMm) && depthMm > 0);
 
-  const canBuild = complete && validHeight && validWidth && (!turns.length || checked);
+  const canBuild = complete && validHeight && validWidth && validDepth && (!turns.length || checked);
 
   function updatePhotos(next: ScanPhoto[]) {
     setChecked(false);
@@ -128,7 +131,7 @@ export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan, closing =
     void run(async signal => {
       setProgress("Building the model on this device…");
       const views = photos.map(({ width, height, mask }) => ({ width, height, mask }));
-      const request = { views, heightMm, widthMm };
+      const request = { views, heightMm, widthMm, depthMm };
       const bytes = await buildModel(request, signal);
       if (!signal.aborted) await onOpen(bytes, signal, request);
     });
@@ -217,19 +220,24 @@ export function PhotoScan({ onOpen, onCancel, onHasViews, onDepthScan, closing =
         <Checkbox className="mt-1" isDisabled={busy} isSelected={checked} onChange={setChecked}
           label="I checked the 45° turns" />
       </div>}
-      <p>Measure the object from base to top to set the scale. Add its width from the front to double-check the result.</p>
-      <div className="flex flex-wrap gap-3">
-        <label className="min-w-32 flex-1">Height (mm)
-          <Input className="mt-1" size="sm" inputMode="decimal" disabled={busy} value={height} placeholder="10–2000"
+      <p>Height sets the scale. Width across the front and depth from front to back are optional checks.</p>
+      <div className="grid grid-cols-3 items-end gap-2 text-xs">
+        <label className="min-w-0">Height (mm)
+          <Input className="mt-1 placeholder:text-xs" size="sm" inputMode="decimal" disabled={busy} value={height} placeholder="10–2000"
             aria-invalid={Boolean(height) && !validHeight} onChange={event => { setHeight(event.target.value); setError(""); }} />
         </label>
-        <label className="min-w-32 flex-1">Width (mm)
-          <Input className="mt-1" size="sm" inputMode="decimal" disabled={busy} value={width} placeholder="Optional"
+        <label className="min-w-0">Width (mm)
+          <Input className="mt-1 placeholder:text-xs" size="sm" inputMode="decimal" disabled={busy} value={width} placeholder="Optional"
             aria-invalid={!validWidth} onChange={event => { setWidth(event.target.value); setError(""); }} />
+        </label>
+        <label className="min-w-0">Depth (mm)
+          <Input className="mt-1 placeholder:text-xs" size="sm" inputMode="decimal" disabled={busy} value={depth} placeholder="Optional"
+            aria-invalid={!validDepth} onChange={event => { setDepth(event.target.value); setError(""); }} />
         </label>
       </div>
       {height && !validHeight && <p role="alert">Enter a height between 10 and 2000 mm.</p>}
       {!validWidth && <p role="alert">Enter a positive width or leave it blank.</p>}
+      {!validDepth && <p role="alert">Enter a positive depth or leave it blank.</p>}
       <p className="text-xs">This estimates the outer shape. Recesses hidden in all views can fill in.</p>
     </>}
     {progress && <LoadingStatus>{progress}</LoadingStatus>}
