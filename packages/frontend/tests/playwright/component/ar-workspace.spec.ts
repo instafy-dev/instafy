@@ -148,6 +148,13 @@ test("turns eight local silhouettes into a measured copy and reopens it in chat"
   await expect(button("Build 3D model")).toBeDisabled();
   await page.getByLabel("Height (mm)").fill("80");
   await page.getByLabel("Width (mm)").fill("100");
+  const depth = page.getByLabel("Depth (mm)");
+  await depth.fill("40");
+  await button("Build 3D model").click();
+  await expect(page.getByText(/Estimated depth.*Right.*Left/)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText("8 of 8 views")).toBeVisible();
+  await expect(button("Save copy")).toHaveCount(0);
+  await depth.fill("20");
   await button("Build 3D model").click();
   const hint = page.getByText(/Estimated from eight outlines/);
   await expect(hint).toBeVisible({ timeout: 20_000 });

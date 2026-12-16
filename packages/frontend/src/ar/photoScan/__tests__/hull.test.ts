@@ -1,15 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { reconstruct } from "../hull";
+import { scanGlb } from "../model";
 import { MAX_EDGE, VIEW_COUNT, type ScanMesh, type Silhouette } from "../types";
 
 // Orthographic photographs of solids defined in mm. Each horizontal
 // section is a set of rectangles [left, right, back, front] in XZ.
 type Section = [number, number, number, number][];
-function views(section: (y: number) => Section, scale = 2): Silhouette[] {
+function views(section: (y: number) => Section, scale = 2, sideError = 0): Silhouette[] {
   return Array.from({ length: VIEW_COUNT }, (_, i) => {
     const width = 240, height = 220;
     const mask = new Uint8Array(width * height);
-    const a = i * Math.PI / 4, c = Math.cos(a), s = Math.sin(a);
+    const a = i * Math.PI / 4 + (i % 4 === 2 ? sideError : 0), c = Math.cos(a), s = Math.sin(a);
     for (let row = 0; row < height; row++) {
       const y = 40 + (height / 2 + i % 3 - row - 0.5) / scale;
       if (y < 0 || y > 80) continue;
@@ -141,6 +142,15 @@ describe("metric silhouette hull", () => {
 });
 
 describe("capture validation", () => {
+  it("catches matched side views five degrees late even when the height and front width match", () => {
+    const mesh = reconstruct(views(arch, 2, 5 * Math.PI / 180), 80);
+    expect(bounds(mesh).size[2] * 1000).toBeGreaterThan(27);
+    expect(() => scanGlb(mesh, 80, 100)).not.toThrow();
+    expect(() => scanGlb(mesh, 80, 100, 20)).toThrow(/depth.*Right.*Left/i);
+    const retaken = reconstruct(views(arch), 80);
+    expect(() => scanGlb(retaken, 80, 100, 20)).not.toThrow();
+  });
+
   const frames = views(arch);
   const first = frames[0];
   const replace = (value: Silhouette) => [value, ...frames.slice(1)];

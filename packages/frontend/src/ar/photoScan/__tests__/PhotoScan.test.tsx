@@ -100,6 +100,31 @@ it("keeps all eight aligned views on failure and sends only ordered masks and me
   expect(open).toHaveBeenCalledWith(bytes, expect.any(AbortSignal), { ...request, widthMm: undefined });
 });
 
+it("checks depth without width and keeps both measurements and outlines for a side retake", async () => {
+  await select(photos);
+  const build = button("Build 3D model")!;
+  await value("Height (mm)", "80");
+  for (const bad of ["0", "-1", "3e2", "1.2.3"]) {
+    await value("Depth (mm)", bad);
+    expect(build.disabled).toBe(true);
+    expect(dialog.textContent).toContain("positive depth");
+  }
+  await value("Depth (mm)", "20,5");
+  vi.mocked(buildModel).mockRejectedValueOnce(new Error("Check depth."));
+  await act(async () => build.click());
+  expect(open).not.toHaveBeenCalled();
+  expect(dialog.textContent).toContain("Check depth.");
+  expect(buildModel).toHaveBeenCalledWith(
+    { views: photos.map((_, i) => outline(i)), heightMm: 80, widthMm: undefined, depthMm: 20.5 }, expect.any(AbortSignal));
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label^="View 3,"]')!.click());
+  await select([new File(["new"], "9.jpg")]);
+  expect(dialog.textContent).not.toContain("Check depth.");
+  vi.mocked(buildModel).mockResolvedValueOnce(Uint8Array.of(1, 2));
+  await act(async () => build.click());
+  expect(open).toHaveBeenCalledWith(expect.anything(), expect.any(AbortSignal),
+    { heightMm: 80, widthMm: undefined, depthMm: 20.5, views: [0, 1, 9, 3, 4, 5, 6, 7].map(outline) });
+});
+
 it("aborts pending work on discard and ignores a late worker result", async () => {
   let resolve!: (bytes: Uint8Array<ArrayBuffer>) => void;
   vi.mocked(buildModel).mockReturnValueOnce(new Promise(done => { resolve = done; }));

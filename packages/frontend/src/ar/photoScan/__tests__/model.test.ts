@@ -34,6 +34,11 @@ it("keeps a measured, standalone mesh through an edit, reload and native preview
 
 it("checks independent measurements without stretching the object to fit them", () => {
   expect(scanGlb(mesh, 80, 101)).toEqual(scanGlb(mesh, 80));
+  expect(scanGlb(mesh, 80, undefined, 21)).toEqual(scanGlb(mesh, 80));
+  expect(scanGlb(mesh, 80, 101, 18)).toEqual(scanGlb(mesh, 80));
+  for (const depth of [17.9, 23, 0, -1, NaN, Infinity]) {
+    expect(() => scanGlb(mesh, 80, 100, depth)).toThrow(/depth/i);
+  }
   expect(() => scanGlb(mesh, 80, 60)).toThrow(/100 mm wide/);
   expect(() => scanGlb(mesh, 80, Number.NaN)).toThrow();
   expect(() => scanGlb(mesh, 90)).toThrow();
