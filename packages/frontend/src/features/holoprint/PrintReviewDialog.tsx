@@ -35,10 +35,10 @@ export default function PrintReviewDialog(props: Props) {
     const { signal } = controller;
     setLoading(true);
     try {
-      const id = attach ? await connect(viewer.projectId, signal) : await attachment(viewer.projectId);
+      const key = attach ? await connect(viewer.projectId, signal) : await attachment(viewer.projectId);
       signal.throwIfAborted();
-      if (id) {
-        const saved = await loadSnapshot(viewer, id, signal);
+      if (key) {
+        const saved = await loadSnapshot(viewer, key, signal);
         if (!signal.aborted) setSnapshot(saved);
       }
     } catch {

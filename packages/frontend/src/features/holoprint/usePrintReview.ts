@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { attachment, currentBytes, type ReviewInput, type Snapshot } from "./reviewAccess";
+import { attachment, currentBytes, verifyTransfer, type ReviewInput, type Snapshot } from "./reviewAccess";
 import {
   cancelReview, finishReview, getReview, prepareReview,
   type Plan, type Receipt, type Settings,
@@ -19,6 +19,7 @@ type Progress = { phase: "checking" | "finishing" | "tracking" | "idle" | "stale
 
 const live = (r: Receipt) => ["preparing", "awaiting_approval", "approved"].includes(r.state);
 const stale = "The saved version, station or space access could not be verified. Close this review and check the file and extension.";
+const expired = "Approval expired. Check the station before preparing another dry run.";
 const lost = "Couldn’t confirm the job. Check the station before trying again.";
 
 function discard(run: Run) {
@@ -56,6 +57,8 @@ export function usePrintReview(viewer: ReviewInput, snapshot: Snapshot) {
     active.current = null;
     set({ phase: message === stale ? "stale" : "idle", message });
     if (run) void discard(run).catch(() => {
+      // An already expired job cannot be cancelled at the station.
+      if (message === expired) return;
       set(current => current.phase !== "idle" || current.receipt ? current : {
         phase: "idle", message: "Cancellation couldn’t be confirmed. Check the local station.",
       });
@@ -91,10 +94,10 @@ export function usePrintReview(viewer: ReviewInput, snapshot: Snapshot) {
     try {
       if (Date.now() - run.verifiedAt > 4000) {
         message = stale;
-        const [revision, id] = await Promise.all([
+        const [revision, key] = await Promise.all([
           viewer.verifySaved(run.controller.signal), attachment(viewer.projectId),
         ]);
-        if (revision !== snapshot.source.revision || id !== snapshot.attachmentId) throw new Error();
+        if (revision !== snapshot.source.revision || key !== snapshot.attachmentKey) throw new Error();
         run.verifiedAt = Date.now();
       }
       if (active.current !== run || run.finishing) return;
@@ -118,9 +121,11 @@ export function usePrintReview(viewer: ReviewInput, snapshot: Snapshot) {
     try {
       const bytes = await currentBytes(viewer, snapshot, run.controller.signal);
       run.controller.signal.throwIfAborted();
-      run.verifiedAt = Date.now();
-      message = lost;
-      const job = await prepareReview(run.plan, bytes, run.controller.signal);
+      const job = await prepareReview(run.plan, bytes, async () => {
+        await verifyTransfer(viewer, snapshot, run.controller.signal);
+        run.verifiedAt = Date.now();
+        message = lost;
+      }, run.controller.signal);
       if (active.current !== run) {
         await cancelReview(viewer.projectId, job.jobId);
         return;
@@ -142,9 +147,15 @@ export function usePrintReview(viewer: ReviewInput, snapshot: Snapshot) {
     try {
       const bytes = await currentBytes(viewer, snapshot, run.controller.signal);
       run.controller.signal.throwIfAborted();
-      message = lost;
-      if (Date.now() >= job.expiresAt) throw new Error();
-      const completed = await finishReview(run.plan, bytes, job.jobId, job.digest, run.controller.signal);
+      if (Date.now() >= job.expiresAt) return stop(expired);
+      const completed = await finishReview(run.plan, bytes, job.jobId, job.digest, async () => {
+        await verifyTransfer(viewer, snapshot, run.controller.signal);
+        if (Date.now() >= job.expiresAt) {
+          message = expired;
+          throw new Error();
+        }
+        message = lost;
+      }, run.controller.signal);
       accept(run, completed);
     } catch {
       if (active.current === run) stop(message);

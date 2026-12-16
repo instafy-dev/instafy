@@ -219,9 +219,13 @@ async function upload(plan: Plan, bytes: Uint8Array<ArrayBuffer>) {
   };
 }
 
-export async function prepareReview(plan: Plan, bytes: Uint8Array<ArrayBuffer>, signal?: AbortSignal): Promise<Receipt> {
+export async function prepareReview(
+  plan: Plan, bytes: Uint8Array<ArrayBuffer>, authorize: () => Promise<void>, signal?: AbortSignal,
+): Promise<Receipt> {
   const expected = structuredClone(plan);
   const request = await upload(expected, bytes);
+  signal?.throwIfAborted();
+  await authorize();
   // Once sent, let the caller receive the handle even if the view changes. It
   // needs that handle to cancel the superseded job on the station.
   signal?.throwIfAborted();
@@ -236,11 +240,13 @@ export async function getReview(projectId: string, jobId: string, plan: Plan): P
 }
 
 export async function finishReview(
-  plan: Plan, bytes: Uint8Array<ArrayBuffer>, jobId: string, digest: string, signal?: AbortSignal,
+  plan: Plan, bytes: Uint8Array<ArrayBuffer>, jobId: string, digest: string, authorize: () => Promise<void>, signal?: AbortSignal,
 ): Promise<Receipt> {
   check(job(jobId) && hash(digest));
   const expected = structuredClone(plan);
   const request = await upload(expected, bytes);
+  signal?.throwIfAborted();
+  await authorize();
   signal?.throwIfAborted();
   return call("finish", expected.source.projectId, { jobId, digest, request }, expected);
 }

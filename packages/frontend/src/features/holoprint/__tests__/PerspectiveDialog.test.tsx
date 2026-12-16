@@ -77,7 +77,7 @@ it("aborts pending reads and ignores completion on a revoked space", async () =>
 it("revalidates before using the exact reviewed snapshot and placement", async () => {
   const { render, viewer } = setup();
   const settings = { orientation: "on-back" as const, scalePermille: 1250 };
-  const snapshot = { bytes, source: { ...scope, revision, sha256: "a".repeat(64) }, attachmentId: "station" };
+  const snapshot = { bytes, source: { ...scope, revision, sha256: "a".repeat(64) }, attachmentKey: "station" };
   await render({}, { snapshot, settings });
   expect(viewer.verifySaved).toHaveBeenCalledOnce();
   expect(viewer.readSaved).not.toHaveBeenCalled();
@@ -86,7 +86,7 @@ it("revalidates before using the exact reviewed snapshot and placement", async (
 
 it("doesn't expose stale review bytes when the access check fails", async () => {
   const { render, el } = setup();
-  const snapshot = { bytes, source: { ...scope, revision, sha256: "a".repeat(64) }, attachmentId: "station" };
+  const snapshot = { bytes, source: { ...scope, revision, sha256: "a".repeat(64) }, attachmentKey: "station" };
   await render({ verifySaved: async () => { throw Error("private detail"); } }, {
     snapshot, settings: { orientation: "upright", scalePermille: 1000 },
   });
