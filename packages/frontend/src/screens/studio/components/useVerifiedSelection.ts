@@ -7,7 +7,7 @@ import { onWorkspaceReconnect } from "./workspaceReconnect";
 export function useVerifiedSelection<P extends { path: string; originId: string }, D>(
   projectId: string | null, chat: string | null, resource: string | null, dirty: Set<string>,
   { verify, checking, stale, relatedFile }: {
-    verify: (projectId: string, pick: P, signal: AbortSignal) => Promise<D>;
+    verify: (projectId: string, pick: P, signal: AbortSignal, revision?: string) => Promise<D>;
     checking: D;
     stale: D;
     relatedFile?: (details: D) => string | undefined;
@@ -54,14 +54,14 @@ export function useVerifiedSelection<P extends { path: string; originId: string 
     const { pick } = active;
     const { originId } = pick;
     let controller: AbortController | undefined;
-    const check = () => {
+    const check = (revision?: string) => {
       controller?.abort();
       controller = new AbortController();
       const { signal } = controller;
       // Suspend the previous hint while rechecking. A delayed response may
       // never replace a more recent click, or revive a stale selection.
       setFocus(prev => prev?.active === active && prev.details !== checking ? { ...prev, details: checking } : prev);
-      void verify(projectId, pick, signal).then(details => {
+      void verify(projectId, pick, signal, revision).then(details => {
         if (!signal.aborted) setFocus(prev => prev?.active === active
           ? { ...prev, details, related: relatedFile?.(details) } : prev);
       }, () => {
@@ -70,11 +70,11 @@ export function useVerifiedSelection<P extends { path: string; originId: string 
     };
     check();
     const unsubscribe = filesOwnRevisions().subscribe(commit => {
-      if (commit.projectId === projectId && commit.originId === originId) check();
+      if (commit.projectId === projectId && commit.originId === originId) check(commit.rev ?? undefined);
     });
     function received(event: Event) {
       const detail = (event as CustomEvent).detail;
-      if (detail?.kind === "workspace.commit" && detail.projectId === projectId && detail.data?.originId === originId) check();
+      if (detail?.kind === "workspace.commit" && detail.projectId === projectId && detail.data?.originId === originId) check(detail.data.rev ?? undefined);
     }
     const unsubscribeReconnect = onWorkspaceReconnect(projectId, check);
     window.addEventListener("instafy:workspace-commit", received);

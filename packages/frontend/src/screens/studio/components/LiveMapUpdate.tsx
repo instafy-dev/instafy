@@ -2,14 +2,13 @@ import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Refresh } from "iconoir-react";
 import { IconButton } from "../../../components/Button";
 import { Spinner } from "../../../components/Spinner";
-import { controllerClient } from "../../../sdk/instafy";
-import { OBJECT_ID, pinnedOrigin, type FileHistoryScope } from "./fileVersionHistory";
+import { OBJECT_ID } from "./fileVersionHistory";
 import { followSavedRevision } from "./followSavedRevision";
 import { filesOwnRevisions } from "./filesVersioning";
-import { savedMapInputs } from "./savedMapInputs";
+import { latestMapRevision, savedMapInputs } from "./savedMapInputs";
 import { onWorkspaceReconnect } from "./workspaceReconnect";
 
-export type MapCheckpoint = { key: string; rev: string; inputs?: string };
+export type MapCheckpoint = { key: string; rev: string | null; inputs?: string };
 
 export interface MapMachine {
   runtimeId: string;
@@ -23,22 +22,13 @@ interface Props extends MapMachine {
   originId: string;
   path: string;
   listedRev: string | null;
+  onRecovered?: (rev: string) => void;
 }
 
 const unavailable = "Couldn’t verify the saved map and its layers. This view may be out of date.";
 
-async function latestMapRevision(scope: FileHistoryScope) {
-  const listing = await controllerClient.workspace.files.listAt({
-    ...pinnedOrigin(scope), path: scope.path, syncMode: "blocking",
-  });
-  if (!listing?.ok || listing.originId !== scope.originId || !listing.rev || !OBJECT_ID.test(listing.rev) ||
-      listing.entries.length !== 1) return null;
-  const entry = listing.entries[0];
-  return entry.kind === "file" && entry.path === scope.path ? listing.rev : null;
-}
-
 /** The gateway owns the saved files. A separate machine serves the open map. */
-export function LiveMapUpdate({ projectId, originId, path, runtimeId, folderOrigin, onMessage, listedRev, checkpoint }: Props) {
+export function LiveMapUpdate({ projectId, originId, path, runtimeId, folderOrigin, onMessage, listedRev, onRecovered, checkpoint }: Props) {
   const [pending, setPending] = useState(false);
   const [retry, setRetry] = useState<() => void>();
   const waiting = useRef<{ rev: string } | "reconnect" | null>(null);
@@ -52,17 +42,19 @@ export function LiveMapUpdate({ projectId, originId, path, runtimeId, folderOrig
     let work = Promise.resolve();
     let lookups = 0;
     let receipts = 0;
+    setPending(false);
+    setRetry(undefined);
 
     async function update(rev: string, recoveredAt?: number) {
       if (signal.aborted) return;
       const superseded = () => recoveredAt !== undefined && receipts !== recoveredAt;
       let message = unavailable;
       try {
-        const previous = checkpoint.current;
+        const previous = listedRev ? checkpoint.current : null;
         const inputs = await savedMapInputs(scope, rev, signal);
         // A missing layer in the initial revision must not block its repair.
         // Only the baseline may be unknown. Always verify the target above.
-        const before = previous && previous.rev !== rev
+        const before = previous?.rev && previous.rev !== rev
           ? previous.inputs ?? await savedMapInputs(scope, previous.rev, signal).catch(() => undefined)
           : undefined;
         if (signal.aborted || superseded()) return;
@@ -78,17 +70,21 @@ export function LiveMapUpdate({ projectId, originId, path, runtimeId, folderOrig
         if (signal.aborted) return;
         if (result === "current") {
           checkpoint.current = { key, rev, inputs };
+          if (!superseded()) onRecovered?.(rev);
           return;
         }
         if (result === "blocked") message = "This map has local changes. Save them before retrying the update.";
+        else seen.delete(rev);
       } catch {
-        // Leave the last view and both History selections in place.
+        // The stream can outlive file access. Let reconnect retry this head
+        // while keeping the last view and both History selections in place.
+        seen.delete(rev);
       } finally {
         if (!signal.aborted) setPending(false);
       }
       if (!signal.aborted && !superseded()) {
         onMessage(message);
-        setRetry(() => () => enqueue(rev, true));
+        setRetry(() => () => reconnect(true));
       }
     }
 
@@ -99,34 +95,38 @@ export function LiveMapUpdate({ projectId, originId, path, runtimeId, folderOrig
 
     // A restore can reach this tab through the save receipt and the event
     // stream in either order. Serialize updates so they never race for a lease.
-    function enqueue(rev: unknown, retrying = false) {
-      if (signal.aborted || typeof rev !== "string" || !OBJECT_ID.test(rev) || (!retrying && seen.has(rev))) return;
-      if (!listedRev) {
+    function enqueue(rev: unknown) {
+      if (signal.aborted || typeof rev !== "string" || !OBJECT_ID.test(rev) || seen.has(rev)) return;
+      if (!listedRev && !onRecovered) {
         waiting.current = { rev };
         return;
       }
-      receipts++;
+      // A receipt can arrive before an unpinned listing reflects the save.
+      // Verify its exact config and layers before trusting a recovered map.
+      const sequence = ++receipts;
+      setRetry(undefined);
       remember(rev);
-      work = work.then(() => update(rev));
+      work = work.then(() => update(rev, listedRev ? undefined : sequence));
     }
 
     // The stream has no replay. Allow a new receipt to proceed during the
     // lookup, then discard a late answer before it can move the checkout.
     async function reconnect(retrying = false) {
       if (signal.aborted) return;
-      if (!listedRev) {
+      if (!listedRev && !onRecovered) {
         waiting.current = "reconnect";
         return;
       }
       const request = ++lookups;
       const start = receipts;
-      const rev = await latestMapRevision(scope).catch(() => null);
+      const head = await latestMapRevision(scope, "blocking").catch(() => null);
+      const rev = head?.rev;
       work = work.then(() => {
         if (signal.aborted || request !== lookups || start !== receipts) return;
         if (!rev) {
           onMessage(unavailable);
           setRetry(() => () => reconnect(true));
-        } else if (rev === checkpoint.current?.rev) {
+        } else if (listedRev && rev === checkpoint.current?.rev) {
           setRetry(undefined);
           onMessage(null);
         } else if (retrying || !seen.has(rev)) {
@@ -140,6 +140,14 @@ export function LiveMapUpdate({ projectId, originId, path, runtimeId, folderOrig
       const previous = checkpoint.current;
       if (!previous || previous.key !== key) checkpoint.current = { key, rev: listedRev };
       else if (previous.rev !== listedRev) enqueue(listedRev);
+    } else if (onRecovered) {
+      // Only a map-aware frame can request another probe. A missing initial
+      // listing gives us no baseline, even if a reconnect remounts this view.
+      if (checkpoint.current?.key !== key) checkpoint.current = { key, rev: null };
+      onMessage(unavailable);
+      setRetry(() => () => reconnect(true));
+    }
+    if (listedRev || onRecovered) {
       if (waiting.current === "reconnect") void reconnect();
       else enqueue(waiting.current?.rev);
       waiting.current = null;
@@ -165,7 +173,7 @@ export function LiveMapUpdate({ projectId, originId, path, runtimeId, folderOrig
       window.removeEventListener("instafy:workspace-commit", received);
       onMessage(null);
     };
-  }, [projectId, originId, path, runtimeId, folderOrigin, onMessage, listedRev, checkpoint]);
+  }, [projectId, originId, path, runtimeId, folderOrigin, onMessage, listedRev, onRecovered, checkpoint]);
 
   if (pending) return <span role="status" aria-label="Updating map"><Spinner size="sm" /></span>;
   return retry ? <IconButton size="sm" variant="ghost" aria-label="Retry map update" title="Retry map update" onPress={retry}>

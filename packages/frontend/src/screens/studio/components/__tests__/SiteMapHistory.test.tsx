@@ -44,10 +44,10 @@ describe("Site map history", () => {
   const checkpoint = { current: null as MapCheckpoint | null };
   let root: Root;
   let container: HTMLDivElement;
-  const history = () => container.querySelector("button");
-  const render = async (folder = "sites/walk", runtimeId = "host") => {
+  const history = () => container.querySelector<HTMLButtonElement>("button[data-path]");
+  const render = async (folder = "sites/walk", runtimeId = "host", supportsMapResume = true) => {
     await act(async () => root.render(<SiteMapHistory projectId="space" pageFolder={folder}
-      runtimeId={runtimeId} checkpoint={checkpoint} onUpdateMessage={mocks.feedback} onMapVerified={mocks.verified} />));
+      runtimeId={runtimeId} supportsMapResume={supportsMapResume} checkpoint={checkpoint} onUpdateMessage={mocks.feedback} onMapVerified={mocks.verified} />));
   };
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout"] });
@@ -310,6 +310,7 @@ describe("Site map history", () => {
     expect(mocks.feedback).toHaveBeenCalledWith(expect.stringMatching(/local|unsaved/i));
     const retry = container.querySelector<HTMLButtonElement>('[aria-label="Retry map update"]');
     expect(retry).toBeTruthy();
+    mocks.list.mockResolvedValueOnce({ ...listing, rev: a });
     await act(async () => retry!.click());
     expect(mocks.follow).toHaveBeenCalledTimes(2);
     expect(mocks.feedback).toHaveBeenLastCalledWith(null);
@@ -357,7 +358,8 @@ describe("Site map history", () => {
     await act(async () => push());
     expect(mocks.follow).not.toHaveBeenCalled();
     expect(mocks.feedback).toHaveBeenCalledWith(expect.stringMatching(/out of date/));
-    mocks.list.mockResolvedValueOnce(layers(a, b)).mockResolvedValueOnce(layers(first, b));
+    mocks.list.mockResolvedValueOnce({ ...listing, rev: a })
+      .mockResolvedValueOnce(layers(a, b)).mockResolvedValueOnce(layers(first, b));
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Retry map update"]')!.click());
     expect(mocks.follow).not.toHaveBeenCalled();
     expect(mocks.feedback).toHaveBeenLastCalledWith(null);
@@ -449,9 +451,144 @@ describe("Site map history", () => {
     expect(mocks.follow).toHaveBeenCalledTimes(4);
   });
 
+  const retryUpdate = () => container.querySelector<HTMLButtonElement>('[aria-label="Retry map update"]');
+
+  it("retries at the current saved head when a layer was repaired without a receipt", async () => {
+    await render();
+    const mounted = history();
+    configWithLayers();
+    mocks.list.mockResolvedValueOnce(layers(a, "invalid"));
+    await act(async () => push());
+    expect(retryUpdate()).toBeTruthy();
+    mocks.list.mockResolvedValueOnce({ ...listing, rev: b })
+      .mockResolvedValueOnce(layers(b, b)).mockResolvedValueOnce(layers(first, first));
+    await act(async () => retryUpdate()!.click());
+    expect(mocks.follow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...target, saved: b }));
+    expect(checkpoint.current?.rev).toBe(b);
+    expect(history()).toBe(mounted);
+    expect(retryUpdate()).toBeNull();
+  });
+
+  it.each([true, false])("retries a receipt that arrived offline on reconnect (initial map present %s)", async present => {
+    if (!present) mocks.list.mockResolvedValueOnce(null);
+    await render();
+    mocks.read.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => push());
+    expect(retryUpdate()).toBeTruthy();
+    expect(mocks.follow).not.toHaveBeenCalled();
+    mocks.list.mockResolvedValueOnce({ ...listing, rev: a });
+    await act(async () => reconnect());
+    expect(mocks.follow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(target));
+    expect(history()?.dataset.path).toBe(config);
+    expect(retryUpdate()).toBeNull();
+  });
+
+  it("drops a late manual retry when a new save arrives", async () => {
+    await render();
+    mocks.read.mockRejectedValueOnce(new Error("configuration removed"));
+    await act(async () => push());
+    let finish!: () => void;
+    mocks.list.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ...listing, rev: a }); }));
+    await act(async () => retryUpdate()!.click());
+    await act(async () => push(b));
+    await act(async () => finish());
+    expect(mocks.follow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ saved: b }));
+    expect(retryUpdate()).toBeNull();
+  });
+
+  it.each(["receipt", "reconnect", "retry"])("recovers a missing map at startup on %s", async trigger => {
+    mocks.list.mockResolvedValueOnce({ ...listing, entries: [] });
+    await render();
+    expect(mocks.verified).toHaveBeenLastCalledWith(null);
+    expect(history()).toBeNull();
+    await act(async () => { push(a, "elsewhere"); reconnect("other"); });
+    expect(mocks.list).toHaveBeenCalledOnce();
+    if (trigger !== "receipt") mocks.list.mockResolvedValueOnce({ ...listing, rev: b });
+    await act(async () => {
+      if (trigger === "receipt") push(b);
+      else if (trigger === "reconnect") reconnect();
+      else retryUpdate()!.click();
+    });
+    if (trigger === "receipt") {
+      expect(mocks.list).toHaveBeenCalledOnce();
+      expect(mocks.read).toHaveBeenCalledWith(expect.objectContaining({ path: config, originId: "origin" }), b);
+    } else {
+      expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ path: config, syncMode: "blocking" }));
+    }
+    expect(mocks.follow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...target, saved: b }));
+    expect(checkpoint.current?.rev).toBe(b);
+    expect(mocks.verified).toHaveBeenLastCalledWith("origin");
+    expect(history()?.dataset.path).toBe(config);
+    expect(retryUpdate()).toBeNull();
+  });
+
+  it("does not mistake the repaired head for an initially missing map after remount", async () => {
+    mocks.list.mockResolvedValueOnce(null);
+    await render();
+    await act(async () => root.render(null));
+    mocks.list.mockResolvedValueOnce({ ...listing, rev: a });
+    await render();
+    expect(mocks.read).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: config }), a);
+    expect(mocks.follow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(target));
+  });
+
+  it("keeps the newest repair when another receipt arrives during layer verification", async () => {
+    mocks.list.mockResolvedValueOnce(null);
+    await render();
+    let finish!: () => void;
+    mocks.read.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ text: '{"version":2,"layers":[]}', blobOid: a });
+    }));
+    await act(async () => push(a));
+    await act(async () => push(b));
+    await act(async () => finish());
+    expect(mocks.follow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ saved: b }));
+    expect(checkpoint.current?.rev).toBe(b);
+    expect(history()?.dataset.path).toBe(config);
+  });
+
+  it("drops recovery controls and a delayed response when the frame loses map support", async () => {
+    mocks.list.mockResolvedValueOnce(null);
+    await render();
+    let finish!: () => void;
+    mocks.list.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ...listing, rev: a }); }));
+    await act(async () => retryUpdate()!.click());
+    await render("sites/walk", "host", false);
+    await act(async () => finish());
+    expect(mocks.follow).not.toHaveBeenCalled();
+    expect(retryUpdate()).toBeNull();
+    expect(mocks.verified).not.toHaveBeenCalledWith("origin");
+  });
+
+  it("rechecks a save received before both a failed listing and the map handshake", async () => {
+    let finish!: () => void;
+    mocks.list.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(null); }));
+    await render("sites/walk", "host", false);
+    await act(async () => push());
+    await act(async () => finish());
+    expect(mocks.list).toHaveBeenCalledOnce();
+    expect(retryUpdate()).toBeNull();
+    await render();
+    expect(mocks.follow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(target));
+  });
+
+  it("leaves ordinary sites alone and never follows an invalid listing advertised as a map", async () => {
+    mocks.list.mockResolvedValue({ ...listing, rev: "bad" });
+    await render("sites/walk", "host", false);
+    await act(async () => { push(); reconnect(); });
+    expect(mocks.list).toHaveBeenCalledOnce();
+    expect(history()).toBeNull();
+    expect(retryUpdate()).toBeNull();
+    await render();
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+    expect(mocks.verified).not.toHaveBeenCalledWith("origin");
+    expect(mocks.read).not.toHaveBeenCalled();
+    expect(mocks.follow).not.toHaveBeenCalled();
+  });
+
   it("rechecks the map on workspace recovery if the initial read failed", async () => {
     mocks.list.mockRejectedValueOnce(new Error("offline"));
-    await render();
+    await render("sites/walk", "host", false);
     expect(history()).toBeNull();
     mocks.availability.recoveryVersion++;
     await render();
@@ -494,7 +631,7 @@ describe("Site map history", () => {
     { ok: false },
   ])("ignores a missing or mismatched configuration %o", async result => {
     mocks.list.mockResolvedValueOnce(result);
-    await render();
+    await render("sites/walk", "host", false);
     expect(history()).toBeNull();
   });
 

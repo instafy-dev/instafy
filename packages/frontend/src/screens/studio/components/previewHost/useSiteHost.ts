@@ -301,6 +301,7 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
     follow,
     /** An ask waiting for the person's confirm in Studio's own strip (the intent said `confirm: true`). */
     askConfirm: siteAsks.confirm,
+    supports,
     supportsView: supports.includes("view"),
     location: {
       site: locationSite,

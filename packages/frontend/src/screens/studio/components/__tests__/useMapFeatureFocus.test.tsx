@@ -192,6 +192,7 @@ describe("a map feature in chat", () => {
     expect(verify).toHaveBeenCalledTimes(1);
     await peer("origin");
     expect(verify).toHaveBeenCalledTimes(2);
+    expect(verify.mock.calls.at(-1)?.[3]).toBe("e".repeat(40));
     expect(focus.details).toEqual(details);
     verify.mockRejectedValueOnce(new Error("changed"));
     await act(async () => filesOwnRevisions().recordCommit({
