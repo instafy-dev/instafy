@@ -1,7 +1,7 @@
 use std::future::{Future, IntoFuture};
 use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
@@ -27,10 +27,63 @@ use runtime_contracts::AccessTokenClaims;
 
 #[derive(Clone)]
 struct AppState {
+    activity: ProxyActivity,
     config: Arc<GitEdgeConfig>,
     http: reqwest::Client,
     validator: TokenValidator,
     route_cache: Arc<RwLock<std::collections::HashMap<String, CachedRoute>>>,
+}
+
+/// A single process-local interval. A request can end before its upload
+/// or response stream does, so the last owner records the end of activity.
+#[derive(Clone)]
+struct ProxyActivity {
+    interval: Arc<Mutex<Interval>>,
+}
+
+struct Interval {
+    active: usize,
+    idle_since: Instant,
+}
+
+struct ProxyRequest(ProxyActivity);
+
+impl ProxyActivity {
+    fn new() -> Self {
+        Self {
+            interval: Arc::new(Mutex::new(Interval {
+                active: 0,
+                idle_since: Instant::now(),
+            })),
+        }
+    }
+
+    fn begin(&self) -> Arc<ProxyRequest> {
+        self.interval.lock().unwrap().active += 1;
+        Arc::new(ProxyRequest(self.clone()))
+    }
+
+    /// Read after graceful shutdown. A request still active or finishing
+    /// at or after the signal invalidates the entire pre-stop interval.
+    fn quiet_seconds(&self, stopped_at: Instant) -> u64 {
+        let interval = self.interval.lock().unwrap();
+        if interval.active != 0 {
+            return 0;
+        }
+        stopped_at
+            .saturating_duration_since(interval.idle_since)
+            .as_secs()
+    }
+}
+
+impl Drop for ProxyRequest {
+    fn drop(&mut self) {
+        let mut interval = self.0.interval.lock().unwrap();
+        interval.active -= 1;
+        if interval.active == 0 {
+            interval.idle_since = Instant::now();
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -81,7 +134,11 @@ async fn main() -> anyhow::Result<()> {
     let bind_port = config.bind_port;
     let shards = config.shards.clone();
 
+    let addr: SocketAddr = format!("{}:{}", bind_host, bind_port).parse()?;
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let activity = ProxyActivity::new();
     let state = AppState {
+        activity: activity.clone(),
         config,
         http,
         validator,
@@ -93,13 +150,17 @@ async fn main() -> anyhow::Result<()> {
         .route("/*path", any(handle_proxy))
         .with_state(state);
 
-    let addr: SocketAddr = format!("{}:{}", bind_host, bind_port).parse()?;
     info!(%addr, shards = ?shards, "git-edge listening");
-
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    serve(listener, app, stop, maintenance, SHUTDOWN_DRAIN_LIMIT)
-        .await
-        .map_err(Into::into)
+    serve(
+        listener,
+        app,
+        activity,
+        stop,
+        maintenance,
+        SHUTDOWN_DRAIN_LIMIT,
+    )
+    .await
+    .map_err(Into::into)
 }
 
 /// Resolves on SIGTERM, which `docker stop` and most supervisors send, or
@@ -134,6 +195,7 @@ fn stop_signal() -> io::Result<impl Future<Output = &'static str>> {
 async fn serve(
     listener: tokio::net::TcpListener,
     app: Router,
+    activity: ProxyActivity,
     stop: impl Future<Output = &'static str> + Send,
     maintenance: impl Future<Output = ()> + Send,
     drain_limit: Duration,
@@ -151,6 +213,7 @@ async fn serve(
         _ = maintenance => None,
         result = &mut server => return result,
     };
+    let stopped_at = Instant::now();
     let _ = shutdown.send(());
     let signal = match ordinary {
         Some(signal) => signal,
@@ -164,6 +227,8 @@ async fn serve(
                     // that are still streaming after the handler returned.
                     // Keep the terminal acknowledgement independent of RUST_LOG.
                     result?;
+                    let quiet = activity.quiet_seconds(stopped_at);
+                    eprintln!("git-edge maintenance quiet-seconds={quiet}");
                     eprintln!("git-edge maintenance drain complete");
                     return Ok(());
                 }
@@ -187,6 +252,7 @@ async fn handle_proxy(
     State(state): State<AppState>,
     request: Request,
 ) -> Result<axum::response::Response, ServiceError> {
+    let active = state.activity.begin();
     let (parts, body) = request.into_parts();
     let (_repo_dir, repo_name) = parse_repo_segment(parts.uri.path())?;
     let scope = required_scope(&parts.method, parts.uri.path(), parts.uri.query())?;
@@ -204,7 +270,7 @@ async fn handle_proxy(
     } else {
         None
     };
-    forward(&state, parts, body, &repo_name, claims.as_ref()).await
+    forward(&state, parts, body, &repo_name, claims.as_ref(), active).await
 }
 
 /// Send a request on to its shard once `claims` (validated; `None` only
@@ -217,6 +283,7 @@ async fn forward(
     body: axum::body::Body,
     repo_name: &str,
     claims: Option<&AccessTokenClaims>,
+    active: Arc<ProxyRequest>,
 ) -> Result<axum::response::Response, ServiceError> {
     let uri = &parts.uri;
     let scope = required_scope(&parts.method, uri.path(), uri.query())?;
@@ -245,6 +312,7 @@ async fn forward(
         push_scope,
         uri,
         body,
+        active,
     )
     .await?;
     if scope == GIT_DELETE_SCOPE {
@@ -353,6 +421,7 @@ async fn proxy_request(
     push_scope: Option<&str>,
     uri: &Uri,
     body: axum::body::Body,
+    active: Arc<ProxyRequest>,
 ) -> Result<axum::response::Response, ServiceError> {
     let mut upstream = shard_base.clone();
     let path = uri.path().trim_start_matches('/');
@@ -382,7 +451,11 @@ async fn proxy_request(
         req = req.header(GIT_PUSH_SCOPE_HEADER, scope);
     }
 
-    req = req.body(reqwest::Body::wrap_stream(body_stream.map(|chunk| {
+    // Keep both streams counted until EOF or cancellation, including
+    // an upload whose upstream has already sent response headers.
+    let upload = active.clone();
+    req = req.body(reqwest::Body::wrap_stream(body_stream.map(move |chunk| {
+        let _ = &upload;
         chunk.map_err(|error| {
             io::Error::new(
                 io::ErrorKind::Other,
@@ -409,9 +482,10 @@ async fn proxy_request(
         out_headers.append(header_name, header_value);
     }
 
-    let stream = resp
-        .bytes_stream()
-        .map(|item| item.map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error)));
+    let stream = resp.bytes_stream().map(move |item| {
+        let _ = &active;
+        item.map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))
+    });
 
     let mut response = axum::response::Response::new(axum::body::Body::from_stream(stream));
     *response.status_mut() = axum::http::StatusCode::from_u16(status.as_u16())
@@ -424,6 +498,38 @@ async fn proxy_request(
 mod tests {
     use super::*;
     use git_service::routing::GIT_PERSIST_SCOPE;
+
+    #[test]
+    fn quiet_time_ends_at_the_signal_and_rounds_down() {
+        let activity = ProxyActivity::new();
+        let start = activity.interval.lock().unwrap().idle_since;
+        assert_eq!(
+            activity.quiet_seconds(start + Duration::from_millis(1999)),
+            1
+        );
+
+        // A request can still be dispatched while the listener closes.
+        let stop = Instant::now();
+        drop(activity.begin());
+        assert_eq!(activity.quiet_seconds(stop), 0);
+    }
+
+    #[test]
+    fn quiet_time_restarts_only_after_the_last_stream_drops() {
+        let activity = ProxyActivity::new();
+        let first = activity.begin();
+        let upload = first.clone();
+        let second = activity.begin();
+        let later = Instant::now() + Duration::from_secs(30);
+        drop(first);
+        drop(second);
+        assert_eq!(activity.quiet_seconds(later), 0);
+        let stop = Instant::now();
+        drop(upload);
+        assert_eq!(activity.quiet_seconds(stop), 0);
+        let end = activity.interval.lock().unwrap().idle_since;
+        assert_eq!(activity.quiet_seconds(end + Duration::from_secs(2)), 2);
+    }
 
     #[test]
     fn repository_deletion_never_inherits_skip_auth() {
@@ -495,6 +601,7 @@ mod tests {
                 push_scope,
                 &uri,
                 axum::body::Body::empty(),
+                ProxyActivity::new().begin(),
             )
             .await
             .unwrap();
@@ -578,6 +685,7 @@ mod tests {
     async fn the_edge_marks_exactly_the_pushes_a_rolling_saves_grant_allows() {
         let (shard, mut received) = recording_shard().await;
         let state = AppState {
+            activity: ProxyActivity::new(),
             config: Arc::new(GitEdgeConfig {
                 bind_host: "127.0.0.1".to_string(),
                 bind_port: 0,
@@ -643,7 +751,17 @@ mod tests {
                 .into_parts();
             let grant = grant.cloned();
             let state = state.clone();
-            async move { forward(&state, parts, body, PROJECT_ID, grant.as_ref()).await }
+            async move {
+                forward(
+                    &state,
+                    parts,
+                    body,
+                    PROJECT_ID,
+                    grant.as_ref(),
+                    state.activity.begin(),
+                )
+                .await
+            }
         };
         for (grant, request, expected) in cases {
             for forged in [None, Some(GIT_PERSIST_SCOPE), Some("git.write"), Some("")] {
@@ -709,6 +827,7 @@ mod tests {
         let served = tokio::spawn(serve(
             listener,
             app,
+            ProxyActivity::new(),
             async move {
                 let _ = stopped.await;
                 "test"
