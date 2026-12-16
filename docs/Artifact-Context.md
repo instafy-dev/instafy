@@ -53,6 +53,8 @@ The selection refers to a mesh-bearing node in the original file. A model export
 
 While Studio checks the saved model, the **Part** menu keeps your keyboard position. Wait for the part name above the input before sending. If **Select again** appears, tap the part again or choose **Whole model** explicitly. A tap on empty space during this check or prompt leaves the target unchanged.
 
+If **Auto** shows **Select again** for the original, you can still ask about a separate copy the agent just saved. For example, “Make the whole violet copy you just made 120 mm wide.” The agent must verify the exact save first. If that copy changed or the request is unclear, it asks which save you mean. A request like “make this blue” still needs a fresh tap.
+
 A restored draft about a part still needs a part on that model. **Clear selection** returns the draft to **Select again**. It keeps your text and never switches the request to the entire model.
 
 ## Override or pause

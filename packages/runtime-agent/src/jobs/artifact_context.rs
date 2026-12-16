@@ -266,7 +266,8 @@ fn awareness(metadata: &Value) -> Option<(bool, &[Value])> {
 
 pub(super) fn section(workspace: &Path, metadata: Option<&Value>, routing: bool) -> Option<String> {
     let metadata = metadata?;
-    let (picked, open) = awareness(metadata).unwrap_or_default();
+    let awareness = awareness(metadata);
+    let (picked, open) = awareness.unwrap_or_default();
     let mut keys = Vec::new();
     let mut guidance = Vec::new();
     let mut primary = String::from("null");
@@ -275,8 +276,10 @@ pub(super) fn section(workspace: &Path, metadata: Option<&Value>, routing: bool)
     // A malformed primary must never promote a different tab to the target.
     if let Some(raw) = metadata.get("artifactContext") {
         if raw.get("modelSelection").is_some() {
-            let Some(path) = model_selection::verified_model(workspace, raw) else {
-                return Some(model_selection::RESELECT.to_owned());
+            let automatic = matches!(awareness, Some((false, _)));
+            let path = match model_selection::target(workspace, raw, automatic) {
+                Ok(path) => path,
+                Err(guidance) => return Some(guidance.to_owned()),
             };
             keys.push(Key::Path(path));
             model_part = true;

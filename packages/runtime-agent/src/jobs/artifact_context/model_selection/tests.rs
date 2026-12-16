@@ -90,11 +90,68 @@ fn original_node_survives_both_routes_without_labels() {
 }
 
 #[test]
+fn automatic_reselection_exposes_no_target_for_an_independent_follow_up() {
+    let root = tempfile::tempdir().unwrap();
+    let mut metadata = save(root.path(), &encode(&model().to_string()));
+    metadata["artifactContext"]["modelSelection"] = json!({"state":"reselect"});
+    assert_ne!(AUTO_RESELECT, RESELECT);
+    for routing in [true, false] {
+        let prompt = section(root.path(), Some(&metadata), routing).unwrap();
+        assert_eq!(prompt, AUTO_RESELECT);
+        assert!(prompt.contains("stop and ask the person to reselect"));
+        assert!(prompt.contains("separate whole copy you returned earlier"));
+        assert!(prompt.contains("Verify its path and full blob ID"));
+        for private in [PATH, "private-label", "other.md", "nodeIndex"] {
+            assert!(!prompt.contains(private));
+        }
+    }
+
+    // Missing or malformed awareness must not default to automatic focus.
+    for awareness in [
+        json!({"mode":"picked","open":[]}),
+        json!({"mode":"unknown","open":[]}),
+        json!({"mode":"auto"}),
+        json!({"mode":"auto","open":[],"extra":true}),
+    ] {
+        let mut bad = metadata.clone();
+        bad["artifactAwareness"] = awareness;
+        reselect(root.path(), &bad);
+    }
+    metadata
+        .as_object_mut()
+        .unwrap()
+        .remove("artifactAwareness");
+    reselect(root.path(), &metadata);
+}
+
+#[test]
+fn automatic_reselection_requires_only_a_model_path_and_the_exact_marker() {
+    let root = tempfile::tempdir().unwrap();
+    let mut metadata = save(root.path(), &encode(&model().to_string()));
+    metadata["artifactContext"]["modelSelection"] = json!({"state":"reselect"});
+    for change in [
+        json!({"kind":"file"}),
+        json!({"path":"../twins.GLB"}),
+        json!({"path":"parts/twins.usdz"}),
+        json!({"revision":"a".repeat(40)}),
+        json!({"mapSelection":{"state":"reselect"}}),
+        json!({"modelSelection":{"state":"reselect","nodeIndex":2}}),
+        json!({"modelSelection":{"state":"pending"}}),
+    ] {
+        let mut bad = metadata.clone();
+        bad["artifactContext"]
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        reselect(root.path(), &bad);
+    }
+}
+
+#[test]
 fn stale_or_mixed_selections_never_fall_back_to_another_view() {
     let root = tempfile::tempdir().unwrap();
     let metadata = save(root.path(), &encode(&model().to_string()));
     for change in [
-        json!({"modelSelection":{"state":"reselect"}}),
         json!({"modelSelection":null}),
         json!({"modelSelection":["verified","a".repeat(40),metadata["artifactContext"]["modelSelection"]["blobOid"],2]}),
         json!({"kind":"file"}),
