@@ -31,7 +31,7 @@ pub(super) const VERIFY: &str = "For “this” use only the selected GLB part a
     current origin/main. The regular file and working copy must still match blobOid. If anything is missing, \
     changed or ambiguous, stop and ask to reselect.\n";
 
-pub(super) const EDIT: &str = "Before naming a copy or describing the part, run \
+const EDIT: &str = "Before naming a copy or describing the part, run \
     `node .agents/skills/instafy-ar/scripts/ar.mjs inspect <source.glb> --node-index <nodeIndex> --expect-blob <blobOid>` \
     with literal argv. If an older skill lacks these inspect flags, say “the selected part”. Otherwise require \
     selectedPart.nodeIndex to match the selection. On failure or mismatch, stop and ask to reselect. \
@@ -44,6 +44,59 @@ pub(super) const EDIT: &str = "Before naming a copy or describing the part, run 
     materials or geometry before changing them and rebind only the selected node. Save a new GLB copy, preserving \
     the source, drafts and unrelated work. Verify the result and untouched parts with a GLB reader before returning \
     its relative path in backticks.";
+
+const SCENE_EDIT: &str = "This GLB previews an editable scene. For a requested part recolor use only \
+    `scene-edit recolor-part <source.glb> <blobOid> <nodeIndex> '<#RRGGBB>' <new-stem>` \
+    with literal argv, the verified selection, a quoted color and an unused neutral output stem. \
+    On failure or an unsupported edit, stop and explain. Never edit the preview alone or substitute another target. \
+    Verify the new scene and preview preserve unrelated parts. Return both relative paths in backticks.";
+
+const SCENE_BLOCKED: &str = "The editable scene record could not be verified. Stop before editing. \
+    Ask the person to refresh the preview from the saved scene and select the part again. Never edit the preview alone.";
+
+const NO_EDITOR: &str = "This GLB previews an editable scene. Its editor is unavailable here. \
+    Stop before editing and explain that the scene needs its editor. Never edit the preview alone.";
+
+pub(super) fn edit(workspace: &Path, path: &str, raw: &Value) -> &'static str {
+    let available = crate::skill_packs::installed_packs().iter().any(|pack| {
+        crate::skill_packs::linked_pack_bins(&pack.name)
+            .iter()
+            .any(|command| command == "scene-edit")
+    });
+    edit_rule(workspace, path, raw, available)
+}
+
+// The record can identify the preview but never supplies a command, source
+// path or prompt text. Leave unrelated JSON alone. Fail closed on ambiguity.
+fn edit_rule(workspace: &Path, path: &str, raw: &Value, available: bool) -> &'static str {
+    const LIMIT: u64 = 64 * 1024;
+    let Some((stem, _)) = path.rsplit_once('.') else {
+        return SCENE_BLOCKED;
+    };
+    let Ok(root) = WorkspaceDir::open(workspace) else {
+        return SCENE_BLOCKED;
+    };
+    let record = format!("{stem}.scene.json");
+    let file = match root.open_file(&record) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return EDIT,
+        Ok(file) if valid_reference(workspace, &record, None) => file,
+        _ => return SCENE_BLOCKED,
+    };
+    let mut bytes = Vec::new();
+    if file.take(LIMIT + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > LIMIT {
+        return SCENE_BLOCKED;
+    }
+    let Ok(json::Document(record)) = serde_json::from_slice(&bytes) else {
+        return SCENE_BLOCKED;
+    };
+    if record.get("glb").is_none() {
+        return EDIT;
+    }
+    if record["glb"]["path"] != path || record["glb"]["blob"] != raw["modelSelection"]["blobOid"] {
+        return SCENE_BLOCKED;
+    }
+    if available { SCENE_EDIT } else { NO_EDITOR }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

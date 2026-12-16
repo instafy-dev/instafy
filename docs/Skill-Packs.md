@@ -114,6 +114,23 @@ the runtime's copy of its pack. Where a login shell drops the
 runtime's folder (some Linux hosts outside the image), a skill should say how to run the command
 without it, for example `node "$INSTAFY_SKILL_PACKS_DIR/<pack>/scripts/<command>.mjs"`.
 
+### Editing a selected part of a 3D preview
+
+An optional pack can expose `scene-edit` in `bin` for editable scenes. Save a sibling
+`<stem>.scene.json` of at most 64 KiB with `glb.path` set to the workspace-relative preview
+path and `glb.blob` set to its Git blob ID. When the person selects a part in that GLB,
+the runtime checks the selection and record before telling the agent to use the linked command.
+
+```sh
+scene-edit recolor-part <source.glb> <blobOid> <nodeIndex> '#RRGGBB' <new-stem>
+```
+
+The pack must verify the preview, its original node index and the matching saved source again.
+Treat the record as untrusted data. Reject stale, ambiguous or unsupported edits. Save a new
+source, preview and record while preserving other parts and previous files. If the record is
+stale or the command is unavailable, the agent stops before editing. Standalone GLBs keep
+their normal part editing workflow.
+
 ## Settings and state
 
 A pack's manifest may list the settings its scripts read, as exact names or `PREFIX_*` patterns:
