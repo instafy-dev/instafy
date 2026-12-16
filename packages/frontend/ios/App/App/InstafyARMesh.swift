@@ -116,6 +116,13 @@ enum InstafyARMesh {
                     }
                 }
                 indices.append(remap[source])
+                // Reconstruction can produce a face with two identical corners
+                // after welding. It contributes no surface or normal.
+                if i % 3 == 2 {
+                    let end = indices.count
+                    let a = indices[end - 3], b = indices[end - 2], c = indices[end - 1]
+                    if a == b || b == c || c == a { indices.removeLast(3) }
+                }
             }
         }
 
