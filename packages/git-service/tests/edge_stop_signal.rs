@@ -68,7 +68,7 @@ fn wait_until_refusing(port: u16) {
             _ => std::thread::sleep(Duration::from_millis(20)),
         }
     }
-    panic!("git-edge still takes connections after SIGTERM");
+    panic!("git-edge still takes connections after a stop");
 }
 
 fn wait_for_exit(edge: &mut Edge, within: Duration) -> ExitStatus {
@@ -82,12 +82,46 @@ fn wait_for_exit(edge: &mut Edge, within: Duration) -> ExitStatus {
     panic!("git-edge did not exit within {within:?}");
 }
 
-fn send_sigterm(edge: &Edge) {
+fn signal(edge: &Edge, name: &str) {
     let status = Command::new("kill")
-        .args(["-TERM", &edge.0.id().to_string()])
+        .args([name, &edge.0.id().to_string()])
         .status()
         .expect("run kill");
-    assert!(status.success(), "kill -TERM failed: {status}");
+    assert!(status.success(), "kill {name} failed: {status}");
+}
+
+fn start_edge(port: u16, shard_url: &str, level: &str) -> Edge {
+    let mut edge = Edge(
+        Command::new(EDGE_BIN)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("RUST_LOG", level)
+            .env("NO_COLOR", "1")
+            .env("GIT_EDGE_BIND_HOST", "127.0.0.1")
+            .env("GIT_EDGE_BIND_PORT", port.to_string())
+            .env("GIT_EDGE_SKIP_AUTH", "1")
+            .env("GIT_SHARDS", shard_url)
+            .env("GIT_JWKS_URL", "http://127.0.0.1:9/jwks")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start git-edge"),
+    );
+    wait_until_serving(&mut edge, port);
+
+    edge
+}
+
+fn acknowledgement(edge: &mut Edge) -> String {
+    let mut output = String::new();
+    edge.0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut output)
+        .unwrap();
+    output
 }
 
 #[test]
@@ -118,24 +152,7 @@ fn sigterm_finishes_the_proxied_request_and_exits_zero() {
     });
 
     let port = free_port();
-    let mut edge = Edge(
-        Command::new(EDGE_BIN)
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("RUST_LOG", "info")
-            .env("NO_COLOR", "1")
-            .env("GIT_EDGE_BIND_HOST", "127.0.0.1")
-            .env("GIT_EDGE_BIND_PORT", port.to_string())
-            .env("GIT_EDGE_SKIP_AUTH", "1")
-            .env("GIT_SHARDS", &shard_url)
-            .env("GIT_JWKS_URL", "http://127.0.0.1:9/jwks")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("start git-edge"),
-    );
-    wait_until_serving(&mut edge, port);
+    let mut edge = start_edge(port, &shard_url, "info");
 
     // A clone's first request, held at the shard when the stop comes.
     let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -155,7 +172,7 @@ fn sigterm_finishes_the_proxied_request_and_exits_zero() {
         "{head}"
     );
 
-    send_sigterm(&edge);
+    signal(&edge, "-TERM");
     wait_until_refusing(port);
     assert!(
         edge.0.try_wait().unwrap().is_none(),
@@ -171,6 +188,7 @@ fn sigterm_finishes_the_proxied_request_and_exits_zero() {
 
     let status = wait_for_exit(&mut edge, Duration::from_secs(10));
     assert_eq!(status.code(), Some(0), "{status}");
+    assert!(acknowledgement(&mut edge).is_empty());
     let mut log = String::new();
     edge.0
         .stdout
@@ -182,4 +200,111 @@ fn sigterm_finishes_the_proxied_request_and_exits_zero() {
         log.contains("signal=\"SIGTERM\"") || log.contains("signal=SIGTERM"),
         "{log}"
     );
+}
+
+const ACK: &str = "git-edge maintenance drain complete\n";
+
+#[test]
+fn idle_maintenance_reports_completion_even_with_logging_disabled() {
+    let port = free_port();
+    let mut edge = start_edge(port, "http://127.0.0.1:9/", "off");
+    signal(&edge, "-USR1");
+    assert_eq!(
+        wait_for_exit(&mut edge, Duration::from_secs(5)).code(),
+        Some(0)
+    );
+    assert_eq!(acknowledgement(&mut edge), ACK);
+    wait_until_refusing(port);
+}
+
+// Deliver response headers and part of the body before closing admission.
+// A counter released at handler return would declare this stream drained.
+fn streaming_edge() -> (Edge, u16, TcpStream, TcpStream) {
+    let shard = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = free_port();
+    let edge = start_edge(
+        port,
+        &format!("http://{}/", shard.local_addr().unwrap()),
+        "off",
+    );
+    let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    client
+        .write_all(
+            b"GET /demo.git/info/refs?service=git-upload-pack HTTP/1.1\r\nhost: edge\r\n\r\n",
+        )
+        .unwrap();
+    shard.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut upstream = loop {
+        match shard.accept() {
+            Ok((socket, _)) => break socket,
+            Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => panic!("missing shard request: {e}"),
+        }
+    };
+    upstream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    read_until(&mut upstream, b"\r\n\r\n");
+    upstream.write_all(
+        b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 5\r\nconnection: close\r\n\r\nhe",
+    ).unwrap();
+    let first = read_until(&mut client, b"\r\n\r\nhe");
+    assert!(first.starts_with(b"HTTP/1.1 200 "));
+    (edge, port, upstream, client)
+}
+
+fn read_until(socket: &mut TcpStream, suffix: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![];
+    while !bytes.ends_with(suffix) {
+        assert!(bytes.len() < 8192);
+        let mut byte = [0];
+        socket.read_exact(&mut byte).unwrap();
+        bytes.push(byte[0]);
+    }
+    bytes
+}
+
+#[test]
+fn maintenance_preserves_a_stream_beyond_the_normal_deadline_and_can_restart() {
+    let (mut edge, port, mut upstream, mut client) = streaming_edge();
+    signal(&edge, "-USR1");
+    wait_until_refusing(port);
+    std::thread::sleep(Duration::from_millis(8250));
+    assert!(edge.0.try_wait().unwrap().is_none());
+    upstream.write_all(b"llo").unwrap();
+    let mut last = String::new();
+    client.read_to_string(&mut last).unwrap();
+    assert_eq!(last, "llo");
+    assert_eq!(
+        wait_for_exit(&mut edge, Duration::from_secs(5)).code(),
+        Some(0)
+    );
+    assert_eq!(acknowledgement(&mut edge), ACK);
+
+    let mut restarted = start_edge(port, "http://127.0.0.1:9/", "off");
+    signal(&restarted, "-TERM");
+    assert_eq!(
+        wait_for_exit(&mut restarted, Duration::from_secs(5)).code(),
+        Some(0)
+    );
+    assert!(acknowledgement(&mut restarted).is_empty());
+}
+
+#[test]
+fn an_ordinary_stop_interrupts_maintenance_without_acknowledgement() {
+    let (mut edge, port, _upstream, _client) = streaming_edge();
+    signal(&edge, "-USR1");
+    wait_until_refusing(port);
+    signal(&edge, "-TERM");
+    assert_eq!(
+        wait_for_exit(&mut edge, Duration::from_secs(15)).code(),
+        Some(0)
+    );
+    assert!(acknowledgement(&mut edge).is_empty());
 }

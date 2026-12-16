@@ -198,7 +198,26 @@ Clients still use their authorized workspace reader to fetch changed content.
 - `git-edge` stops on SIGTERM (what `docker stop` sends) or SIGINT: it stops taking connections,
   lets the requests it is proxying finish for up to eight seconds, under Docker's default
   ten-second stop timeout, and exits with status 0. Restart instances one at a time so the others
-  take new requests.
+  take new requests. Status 0 alone cannot distinguish the eight-second cutoff from a clean drain.
+
+### Planned Git edge maintenance
+
+On Unix, send SIGUSR1 to close the listener and let admitted HTTP requests finish without
+the ordinary eight-second cutoff. For a container that runs this version of `git-edge` directly
+as PID 1, use `docker stop --signal SIGUSR1 --timeout -1 <container-id>`. Confirm image support
+before sending the signal. Remove the instance from traffic first. With one edge, expect an
+outage until it or a replacement is healthy. A Git operation can span multiple HTTP requests.
+
+The server writes the exact line `git-edge maintenance drain complete` to standard error only
+after its HTTP connections have finished, even when logging is disabled. Require the new line
+from the same process, a successful exit and a stopped container. A disconnected client may
+have ended a transfer early. Verify the affected Git refs and data separately.
+
+A stalled transfer can keep maintenance pending indefinitely. If observation times out,
+recheck the same process before acting. A subsequent SIGTERM or SIGINT requests an ordinary
+bounded stop and suppresses the maintenance acknowledgement. Never treat a missing
+acknowledgement as permission to discard the host. To restore a stopped, unchanged container,
+start that same container and verify health and an authenticated Git read before routing traffic.
 
 ### Sharding
 - Each repo belongs to exactly one primary shard: `{project_id → shard_id}`.
