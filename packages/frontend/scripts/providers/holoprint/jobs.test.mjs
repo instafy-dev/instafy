@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { fixture, prepareJob, request } from "./fixtures.mjs";
-import { createStation } from "./jobs.mjs";
-import { fingerprint, MAX_GLB, readRequest } from "./request.mjs";
+import { createStation, prepareDryRun } from "./jobs.mjs";
+import { fingerprint, MAX_GLB, readRequest, sha256 } from "./request.mjs";
 
 function open(t, options = {}) {
   const station = createStation({ projectId: "studio", printerId: "bench-01", prepareJob, ...options });
@@ -231,6 +231,32 @@ test("a queued replacement that expired before cleanup never starts work", async
   await setImmediate();
   assert.equal(tasks.length, 1);
   closed(station, waiting, "expired");
+});
+
+test("a local inspection can refuse the prepared slice before any decision", {
+  skip: process.env.INSTAFY_TEST_PRUSA !== "1" && "Requires Linux with PrusaSlicer 2.9.2 and prlimit",
+}, async t => {
+  let settle;
+  const settled = new Promise(resolve => { settle = resolve; });
+  const station = open(t, {
+    async prepareJob(bytes, plan, signal) {
+      const result = await prepareDryRun(bytes, plan, signal);
+      assert.equal(sha256(result.bytes), result.report.sha256);
+      assert.deepEqual(result.mesh.sizeMm, [30, 24, 6]);
+      throw new Error("Local inspection failed.");
+    },
+    onChange(receipt) {
+      if (receipt.state !== "preparing") settle(receipt);
+    },
+  });
+  const input = request(fixture());
+  Object.assign(input.settings, { orientation: "on-back", scalePermille: 300 });
+  const job = station.start(input);
+  const failure = await settled;
+  assert.equal(failure.error, "Local inspection failed.");
+  assert.equal(failure.digest, undefined);
+  assert.equal(failure.manifest, undefined);
+  closed(station, job, "failed");
 });
 
 test("a corner through the opposite wall fails in the real worker before review", { timeout: 10_000 }, async t => {

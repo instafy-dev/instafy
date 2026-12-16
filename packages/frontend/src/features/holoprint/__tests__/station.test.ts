@@ -307,7 +307,7 @@ describe("untrusted review receipts", () => {
     ]) {
       respond("status", { ...handle(), state: "failed", error });
       const receipt = await getReview(projectId, jobId, base);
-      expect(receipt.error).toBe(error.startsWith("Untrusted") ? "The dry run failed. Check the model and local slicer." : error);
+      expect(receipt.error).toBe(error.startsWith("Untrusted") ? "The dry run stopped. Check the station terminal for details." : error);
     }
   });
 });

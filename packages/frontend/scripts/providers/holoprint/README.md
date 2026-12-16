@@ -132,9 +132,24 @@ Each new accepted preparation invalidates the previous active review. A decision
 - The synthetic PLA profile has a 250 × 210 × 220 mm bed, 5 mm XY margin, 0.4 mm nozzle and 1.75 mm filament. Reported mass and time are estimates. Warnings, missing or incomplete output and settings mismatches prevent review. Geometry has a 30 s limit and slicing a 120 s limit with 64 MiB maximum output.
 - These checks do not certify wall thickness, support adequacy, real material behavior, machine compatibility or physical safety.
 
+## Add a local inspection
+
+A trusted Linux launcher can import `createStation` and `prepareDryRun` from `jobs.mjs` to check the exact slice before review. Wrap the default preparation in the existing `prepareJob` option. Forward the cancellation signal and return the original result unchanged.
+
+```js
+async function prepareJob(bytes, plan, signal) {
+  const result = await prepareDryRun(bytes, plan, signal)
+  // Your local check throws a short, operator-safe error to stop review.
+  await inspectLocally(result.bytes, result.mesh, result.report, plan, signal)
+  return result
+}
+```
+
+This keeps the worker checks, bed limits and slicer in one place. Keep the inspection local and bounded. Do not save or expose machine commands. The station still owns the receipt and operator decision. No inspection is loaded by the default launcher.
+
 ## Regression tests
 
-Run from `packages/frontend`. The first command works without a slicer. The second explicitly requires both native tests to run.
+Run from `packages/frontend`. The first command works without a slicer. The second explicitly requires all native tests to run.
 
 ```sh
 node --test scripts/local-provider-*.test.mjs scripts/providers/holoprint/*.test.mjs
