@@ -243,8 +243,9 @@ test("removing only the finite routing, builder, cache, scanner-host and registr
   // The latest coordinator re-pin changes only comments and concurrency.
   // The push pass queues behind the exact merge-group Build and publication
   // remains serialized at job scope.
-  // Only max-parallel changed in the services publisher, from two to four.
-  const pins = ["02b8dc8c0b7abdc663e7af492bc1f88b1b8941bf58a8123c9ebbc0605deb0ebc",
+  // The services publisher now tests Git edge on the scanned image and
+  // checks that same local image ID before each push attempt.
+  const pins = ["77c167d23cdedc845e1ef9ccc6c71827f177f197e52a2eb33995820e5d51e389",
     "80b8f535fe57621f801ef72c188fc131a75ed88506f6a355190ee2e3cf92c81a", "749921c0499b4dc2c6301b00bd9f18269ece01fc7dff4a992ee8bb8cd6cf2cf3"];
   for (const [index, file] of files.entries()) assert.equal(createHash("sha256").update(reconstruct(file, read(file))).digest("hex"), pins[index]);
   const enrolled = fs.readFileSync(path.join(root, "scripts/check-public-release-workflows.test.mjs"), "utf8");

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
+import { checkGitEdgeImage } from "./check-git-edge-image.mjs";
 import { extractDockerPushDigest } from "./lib/dockerPushDigest.mjs";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
@@ -171,6 +172,92 @@ test("every service is scanned before registry login and publication", () => {
     source,
     /name: Upload sealed release manifest[\s\S]*?retention-days: 90/u,
   );
+});
+
+test("only Git edge must pass the isolated stop check before login and push the same image", () => {
+  const source = readWorkflow();
+  const publish = source.slice(source.indexOf("\n  publish:\n"), source.indexOf("\n  manifest:\n"));
+  const beforeLogin = publish.slice(0, publish.indexOf("- name: Login to GHCR"));
+  assert.doesNotMatch(beforeLogin,
+    /docker login|secrets\.|github\.token|GITHUB_TOKEN|registry-auth|DOCKER_AUTH_CONFIG|DOCKER_CONFIG|credHelpers|credsStore/u);
+  assertOrdered(publish,
+    "- name: Scan amd64 release candidate",
+    "- name: Verify Git edge maintenance in the scanned image\n        if: matrix.key == 'gitEdge'\n        id: edge_maintenance",
+    'image_id="$(node scripts/check-git-edge-image.mjs "$RELEASE_TAG" "$RELEASE_COMMIT")"',
+    'echo "image_id=$image_id" >> "$GITHUB_OUTPUT"',
+    "- name: Login to GHCR after the gate passes",
+    "CHECKED_EDGE_ID: ${{ steps.edge_maintenance.outputs.image_id }}",
+    "for attempt in 1 2 3 4; do",
+    'if [[ "$IMAGE_KEY" == gitEdge ]]; then',
+    '[[ "$CHECKED_EDGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]',
+    'test "$(docker image inspect --format \'{{.Id}}\' "$RELEASE_TAG")" = "$CHECKED_EDGE_ID"',
+    'docker push "$RELEASE_TAG"',
+  );
+});
+
+function imageCheck(change = () => {}) {
+  const imageId = "sha256:" + "1".repeat(64);
+  const container = "2".repeat(64);
+  const commit = "3".repeat(40);
+  const image = "ghcr.io/instafy-dev/instafy-git-edge:" + commit;
+  const calls = [];
+  let elapsed = 0;
+  const responses = {
+    image: imageId + ' linux amd64 ["/usr/local/bin/git-edge"] plain',
+    revision: commit, create: container, inspect: "exited 0 false 0 " + imageId,
+    logs: "git-edge maintenance quiet-seconds=1\ngit-edge maintenance drain complete\n",
+  };
+  change(responses);
+  function run(args) {
+    calls.push(args);
+    const command = args[0] === "image" && args.at(-1) === imageId ? "revision" : args[0];
+    const value = responses[command] ?? "";
+    if (value === "fail") throw new Error("private diagnostic");
+    return command === "logs" ? { stdout: "", stderr: value } : { stdout: value, stderr: "" };
+  }
+  return { calls, container, imageId,
+    verify: () => checkGitEdgeImage(image, commit, run, ms => { elapsed += ms; }, () => elapsed) };
+}
+
+test("the maintenance check signals and cleans up only its own isolated test container", async () => {
+  const { calls, container, imageId, verify } = imageCheck();
+  assert.equal(await verify(), imageId);
+  const create = calls.find(args => args[0] === "create");
+  assert.equal(create.at(-1), imageId);
+  for (const flag of ["--pull=never", "--network=none", "--read-only", "--cap-drop=ALL", "--user=65534:65534"]) {
+    assert.ok(create.includes(flag));
+  }
+  assert.deepEqual(calls.filter(args => args[0] === "exec").map(args => args.slice(-2)),
+    [["/healthz", "200"], ["/invalid", "404"], ["/healthz", "200"]]);
+  assert.deepEqual(calls.find(args => args[0] === "stop"), ["stop", "--signal", "SIGUSR1", "--timeout", "7", container]);
+  assert.deepEqual(calls.at(-1), ["rm", "--force", container]);
+});
+
+test("reject other images, ambiguous exits and old or incomplete acknowledgements", async () => {
+  for (const change of [
+    r => { r.image = r.image.replace("amd64", "arm64"); },
+    r => { r.image = r.image.replace("plain", "extra"); },
+    r => { r.image = r.image.replace("git-edge", "other"); },
+    r => { r.revision = "a".repeat(40); },
+    r => { r.create = "existing-container-name"; },
+  ]) {
+    const { verify, calls } = imageCheck(change);
+    await assert.rejects(verify(), /failed at (image|create)\./u);
+    assert.ok(calls.every(args => ["image", "create"].includes(args[0])));
+  }
+  for (const change of [
+    r => { r.exec = "fail"; }, r => { r.stop = "fail"; }, r => { r.rm = "fail"; },
+    r => { r.inspect = r.inspect.replace(" 0 ", " 137 "); },
+    r => { r.inspect = r.inspect.replace("false", "true"); },
+    r => { r.logs = "git-edge maintenance drain complete\n"; },
+    r => { r.logs = r.logs.replace("=1", "=0"); },
+    r => { r.logs = r.logs.replace("=1", "=3"); },
+    r => { r.logs += r.logs; },
+  ]) {
+    const { verify, calls, container } = imageCheck(change);
+    await assert.rejects(verify(), /^Error: Git edge image check failed at [a-z]+\.$/u);
+    assert.deepEqual(calls.at(-1), ["rm", "--force", container]);
+  }
 });
 
 test("both image workflows parse the tagged digest line emitted by docker push", () => {
