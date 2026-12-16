@@ -204,17 +204,60 @@ fn sigterm_finishes_the_proxied_request_and_exits_zero() {
 
 const ACK: &str = "git-edge maintenance drain complete\n";
 
+fn quiet_seconds(edge: &mut Edge) -> u64 {
+    let output = acknowledgement(edge);
+    let prefix = "git-edge maintenance quiet-seconds=";
+    let seconds = output
+        .strip_prefix(prefix)
+        .unwrap()
+        .split_once('\n')
+        .unwrap()
+        .0
+        .parse()
+        .unwrap();
+    assert_eq!(output, format!("{prefix}{seconds}\n{ACK}"));
+    seconds
+}
+
 #[test]
 fn idle_maintenance_reports_completion_even_with_logging_disabled() {
     let port = free_port();
+    let begun = Instant::now();
     let mut edge = start_edge(port, "http://127.0.0.1:9/", "off");
+    std::thread::sleep(Duration::from_millis(1100));
+    assert!(answers_health(port));
     signal(&edge, "-USR1");
     assert_eq!(
         wait_for_exit(&mut edge, Duration::from_secs(5)).code(),
         Some(0)
     );
-    assert_eq!(acknowledgement(&mut edge), ACK);
+    let quiet = quiet_seconds(&mut edge);
+    assert!((1..=begun.elapsed().as_secs()).contains(&quiet));
     wait_until_refusing(port);
+}
+
+#[test]
+fn even_a_rejected_request_resets_the_quiet_interval() {
+    let port = free_port();
+    let mut edge = start_edge(port, "http://127.0.0.1:9/", "off");
+    std::thread::sleep(Duration::from_millis(1100));
+    let begun = Instant::now();
+    let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    client
+        .write_all(b"GET /invalid HTTP/1.1\r\nhost: edge\r\nconnection: close\r\n\r\n")
+        .unwrap();
+    let mut response = String::new();
+    client.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 404 "), "{response:?}");
+    signal(&edge, "-USR1");
+    assert_eq!(
+        wait_for_exit(&mut edge, Duration::from_secs(5)).code(),
+        Some(0)
+    );
+    assert!(quiet_seconds(&mut edge) <= begun.elapsed().as_secs());
 }
 
 // Deliver response headers and part of the body before closing admission.
@@ -273,6 +316,8 @@ fn read_until(socket: &mut TcpStream, suffix: &[u8]) -> Vec<u8> {
 #[test]
 fn maintenance_preserves_a_stream_beyond_the_normal_deadline_and_can_restart() {
     let (mut edge, port, mut upstream, mut client) = streaming_edge();
+    // A counter released at handler return would now report a quiet second.
+    std::thread::sleep(Duration::from_millis(1100));
     signal(&edge, "-USR1");
     wait_until_refusing(port);
     std::thread::sleep(Duration::from_millis(8250));
@@ -285,7 +330,7 @@ fn maintenance_preserves_a_stream_beyond_the_normal_deadline_and_can_restart() {
         wait_for_exit(&mut edge, Duration::from_secs(5)).code(),
         Some(0)
     );
-    assert_eq!(acknowledgement(&mut edge), ACK);
+    assert_eq!(quiet_seconds(&mut edge), 0);
 
     let mut restarted = start_edge(port, "http://127.0.0.1:9/", "off");
     signal(&restarted, "-TERM");

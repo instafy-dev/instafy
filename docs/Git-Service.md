@@ -213,6 +213,14 @@ after its HTTP connections have finished, even when logging is disabled. Require
 from the same process, a successful exit and a stopped container. A disconnected client may
 have ended a transfer early. Verify the affected Git refs and data separately.
 
+Immediately before that acknowledgement, the edge reports
+`git-edge maintenance quiet-seconds=N` on standard error. This counts whole seconds on a
+monotonic clock from the start of serving or the end of the last proxy request, whichever
+came later, until the process observed SIGUSR1. Rejected requests reset the interval.
+Health probes leave it unchanged. An active request or a request handled during shutdown
+reports zero, even after a long drain. The interval describes only this process. A Git
+client can pause between requests and a shard can still be working.
+
 A stalled transfer can keep maintenance pending indefinitely. If observation times out,
 recheck the same process before acting. A subsequent SIGTERM or SIGINT requests an ordinary
 bounded stop and suppresses the maintenance acknowledgement. Never treat a missing
