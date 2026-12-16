@@ -73,7 +73,7 @@ On iOS 17 or later, the native app checks for both guided Object Capture and loc
 
 For the original textured model, use **Files → 3D & AR → Scan as USDZ**. Older shells call this **Scan object**. Room scans also use USDZ. If editable conversion fails, a valid original within the file limit can still be previewed, downloaded or explicitly saved as USDZ. It can contain photographic textures. It cannot be edited in Studio. An imported USDZ is never passed through the capture converter.
 
-The converter accepts only the native session's local model, up to 96 MiB. It flattens transforms into metres, centres the model on the floor, removes textures, and computes normals. It accepts up to 256 mesh parts, 500,000 input vertices and 500,000 triangles, subject to the 12 MiB output limit. A refreshed native shell is required for this feature.
+The converter accepts only the native session's local model, up to 96 MiB. It flattens transforms into metres, centres the model on the floor, removes textures, and computes normals. If two corners of a triangle coincide exactly after welding, the converter drops that triangle. It still rejects invalid normals or a model with no usable surface. It accepts up to 256 mesh parts, 500,000 input vertices and 500,000 triangles, subject to the 12 MiB output limit. A refreshed native shell is required for this feature.
 
 ## Select a surface on a scan
 

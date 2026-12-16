@@ -28,8 +28,9 @@ final class InstafyARTests: XCTestCase {
 
     // A metre-based USDA wedge in a stored ZIP, with a 90° parent rotation,
     // translation and nonuniform child scale. Final size is 100 × 60 × 40 mm.
+    // The ninth face [0, 1, 0] collapses to a line. Keep all eight real faces.
     private let wedge = Data(base64Encoded:
-        "UEsDBAoAAAAAAGCLjl2/BYI9ZAMAAGQDAAAMABYAd2VkZ2UtbS51c2RhhhkSAAAAAAAAAAAAAAAAAAAAAAAAACN1c2RhIDEu" +
+        "UEsDBAoAAAAAAGCLjl0TYTG6bgMAAG4DAAAMABYAd2VkZ2UtbS51c2RhhhkSAAAAAAAAAAAAAAAAAAAAAAAAACN1c2RhIDEu" +
         "MAooCiAgICBkZWZhdWx0UHJpbSA9ICJTeW50aGV0aWMiCiAgICBtZXRlcnNQZXJVbml0ID0gMQogICAgdXBBeGlzID0gIlki" +
         "CikKCmRlZiBYZm9ybSAiU3ludGhldGljIgp7CiAgICBkb3VibGUzIHhmb3JtT3A6dHJhbnNsYXRlID0gKDAuMDIsIDAuMDEs" +
         "IC0wLjAxKQogICAgZmxvYXQgeGZvcm1PcDpyb3RhdGVZID0gOTAKICAgIHVuaWZvcm0gdG9rZW5bXSB4Zm9ybU9wT3JkZXIg" +
@@ -39,11 +40,11 @@ final class InstafyARTests: XCTestCase {
         "CiAgICAgICAgewogICAgICAgICAgICBwb2ludDNmW10gcG9pbnRzID0gWygwLCAwLCAwKSwgKDAsIDAsIDAuMDgpLCAoMCwg" +
         "MC4wNCwgMC4wMTYpLCAoMC4wMiwgMCwgMCksICgwLjAyLCAwLCAwLjA4KSwgKDAuMDIsIDAuMDQsIDAuMDE2KV0KICAgICAg" +
         "ICAgICAgZmxvYXQzW10gZXh0ZW50ID0gWygwLCAwLCAwKSwgKDAuMDIsIDAuMDQsIDAuMDgpXQogICAgICAgICAgICBpbnRb" +
-        "XSBmYWNlVmVydGV4Q291bnRzID0gWzMsIDMsIDMsIDMsIDMsIDMsIDMsIDNdCiAgICAgICAgICAgIGludFtdIGZhY2VWZXJ0" +
-        "ZXhJbmRpY2VzID0gWzAsMSwyLCAzLDUsNCwgMCwzLDQsIDAsNCwxLCAxLDQsNSwgMSw1LDIsIDAsMiw1LCAwLDUsM10KICAg" +
-        "ICAgICAgICAgdW5pZm9ybSB0b2tlbiBzdWJkaXZpc2lvblNjaGVtZSA9ICJub25lIgogICAgICAgIH0KICAgIH0KfQpQSwEC" +
-        "AAAKAAAAAABgi45dvwWCPWQDAABkAwAADAAWAAAAAAAAAAAAAAAAAAAAd2VkZ2UtbS51c2RhhhkSAAAAAAAAAAAAAAAAAAAA" +
-        "AAAAAFBLBQYAAAAAAQABAFAAAACkAwAAAAA="
+        "XSBmYWNlVmVydGV4Q291bnRzID0gWzMsIDMsIDMsIDMsIDMsIDMsIDMsIDMsIDNdCiAgICAgICAgICAgIGludFtdIGZhY2VW" +
+        "ZXJ0ZXhJbmRpY2VzID0gWzAsMSwyLCAzLDUsNCwgMCwzLDQsIDAsNCwxLCAxLDQsNSwgMSw1LDIsIDAsMiw1LCAwLDUsMywg" +
+        "MCwxLDBdCiAgICAgICAgICAgIHVuaWZvcm0gdG9rZW4gc3ViZGl2aXNpb25TY2hlbWUgPSAibm9uZSIKICAgICAgICB9CiAg" +
+        "ICB9Cn0KUEsBAgAACgAAAAAAYIuOXRNhMbpuAwAAbgMAAAwAFgAAAAAAAAAAAIABAAAAAHdlZGdlLW0udXNkYYYZEgAAAAAA" +
+        "AAAAAAAAAAAAAAAAAABQSwUGAAAAAAEAAQBQAAAArgMAAAAA"
     )!
 
     func testEditableCaptureAndOriginalUseDifferentFormats() async throws {
@@ -67,6 +68,7 @@ final class InstafyARTests: XCTestCase {
         XCTAssertEqual(nodes.count, 1)
         XCTAssertEqual((nodes[0]["extras"] as? [String: Bool])?["objectCapture"], true)
         let accessors = try XCTUnwrap(doc["accessors"] as? [[String: Any]])
+        XCTAssertEqual(accessors.last?["count"] as? Int, 8 * 3)
         let min = try XCTUnwrap(accessors.first?["min"] as? [Double])
         let max = try XCTUnwrap(accessors.first?["max"] as? [Double])
         for (i, expected) in [100.0, 60.0, 40.0].enumerated() {
