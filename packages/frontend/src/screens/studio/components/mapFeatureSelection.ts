@@ -1,7 +1,7 @@
-import { controllerClient } from "../../../sdk/instafy";
+import { latestMapRevision } from "./savedMapInputs";
 import { isRecord } from "../../../utils/isRecord";
 import { isArtifactPath } from "../../../workspace/artifactPath";
-import { OBJECT_ID, pinnedOrigin, readFileVersion, type FileHistoryScope } from "./fileVersionHistory";
+import { OBJECT_ID, readFileVersion, type FileHistoryScope } from "./fileVersionHistory";
 import { isMapConfigPath, localLayerPath } from "./mapVersionPaths";
 
 export type MapFeatureProof = { layerId: string; featureId: string; configBlobOid: string; layerBlobOid: string };
@@ -50,23 +50,25 @@ function selectedLabel(data: unknown, featureId: string) {
 /** Resolve the rendered bytes at one current, authorized workspace revision.
  * A layer can change without its config, and an unrelated save can advance HEAD. */
 export async function verifyMapFeature(
-  scope: FileHistoryScope, proof: MapFeatureProof, signal: AbortSignal,
+  scope: FileHistoryScope, proof: MapFeatureProof, signal: AbortSignal, receipt?: string,
 ): Promise<MapFeatureDetails> {
   signal.throwIfAborted();
   const checked = parseMapFeatureProof(proof);
   if (!checked || !isMapConfigPath(scope.path)) throw new Error(INVALID);
-  const listing = await controllerClient.workspace.files.listAt({
-    ...pinnedOrigin(scope), path: scope.path, syncMode: "blocking",
-  });
+  const head = await latestMapRevision(scope, "blocking");
   signal.throwIfAborted();
-  if (!listing?.ok || listing.originId !== scope.originId || !listing.rev || !OBJECT_ID.test(listing.rev) ||
-      listing.entries.length !== 1) throw new Error(INVALID);
-  const entry = listing.entries[0];
-  if (entry.kind !== "file" || entry.path !== scope.path ||
-      (entry.blobOid != null && entry.blobOid !== checked.configBlobOid)) throw new Error(INVALID);
+  if (!head || (head.blobOid != null && head.blobOid !== checked.configBlobOid)) throw new Error(INVALID);
 
-  const revision = listing.rev;
+  const revision = head.rev;
   async function read(path: string, expected: string): Promise<unknown> {
+    // The head and the event may arrive out of order. Neither alone can
+    // confirm a place when they disagree. Require the same bytes in both.
+    if (receipt !== undefined && receipt !== revision) {
+      if (typeof receipt !== "string" || !OBJECT_ID.test(receipt)) throw new Error(INVALID);
+      const saved = await readFileVersion({ ...scope, path }, receipt);
+      signal.throwIfAborted();
+      if (saved.blobOid !== expected) throw new Error(INVALID);
+    }
     const file = await readFileVersion({ ...scope, path }, revision);
     signal.throwIfAborted();
     if (file.blobOid !== expected) throw new Error(INVALID);

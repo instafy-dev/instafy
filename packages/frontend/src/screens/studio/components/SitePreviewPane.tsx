@@ -579,6 +579,7 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
           {frameOnScreen && pageFolder ? (
             <SiteMapHistory key={JSON.stringify([projectId, previewId, pageFolder, frameKey])}
               projectId={projectId} pageFolder={pageFolder} runtimeId={page?.runtimeId ?? null}
+              supportsMapResume={host.supports.includes("map-resume")}
               checkpoint={mapCheckpoint} onUpdateMessage={setMapUpdateMessage} onMapVerified={onMapVerified}
               onUseVersion={onUseVersion && isArtifactPath(pageFolder) ? ((mapConfigPath, { revision, blobOid }) => {
                 if (mapConfigPath === pageFolder + "/map.config.json" && isMapConfigPath(mapConfigPath)) {

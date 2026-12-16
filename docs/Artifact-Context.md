@@ -31,6 +31,10 @@ A map needs a current engine that supports `map-selection` and a versioned works
 
 You can switch to Chat and back without tapping the same place again. With `map-selection-confirm`, a live update to a different layer can also keep your place. Studio waits for the map to reopen the same card, compares the four identifiers against the original tap, then checks the saved files again. Changing the selected layer or the map configuration requires a fresh tap. If you choose the whole map during an update, that choice stays in effect.
 
+If a saved configuration or layer disappears, a live hosted map can still show its last view. **Retry map update** checks the latest saved files. A map that supports `map-resume` can also pick up a repair on the next save or reconnect, even if the configuration was missing when you opened it. Save any conflicting local changes before retrying. An explicit version from Map history stays pinned.
+
+When the save notification and workspace listing point to different revisions, Studio checks the selected place against both. A replacement that reuses the same ID with different data requires a new tap.
+
 The map can keep an open card and a highlighted marker while you look around. The line under the map title shows what Chat can use. **In chat · Pier** means the next message will refer to Pier. **Tap again for chat** asks you to tap a current place, even if its card is still open. Choosing the whole map removes the line.
 
 **Checking place…** means Studio is verifying the selection. **Select again** means the place is ambiguous, has local changes, is stale or could not be verified. Select a current feature, or choose the whole map. Sending before verification finishes asks for a fresh selection. An older map kit keeps its whole-site behavior.

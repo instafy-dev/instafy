@@ -21,8 +21,8 @@ export function mapChatStatus(previewId: string, details?: MapFeatureDetails): M
   return { previewId, text: "Tap again for chat", needsTap: true };
 }
 
-function verify(projectId: string, { originId, path, proof }: PickedFeature, signal: AbortSignal) {
-  return verifyMapFeature({ projectId, originId, path, kind: "map" }, proof, signal);
+function verify(projectId: string, { originId, path, proof }: PickedFeature, signal: AbortSignal, revision?: string) {
+  return verifyMapFeature({ projectId, originId, path, kind: "map" }, proof, signal, revision);
 }
 
 export function useMapFeatureFocus(projectId: string | null, chat: string | null, previewId: string | null, dirty: Set<string>) {

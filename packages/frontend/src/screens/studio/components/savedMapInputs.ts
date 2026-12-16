@@ -3,6 +3,16 @@ import { isRecord } from "../../../utils/isRecord";
 import { OBJECT_ID, pinnedOrigin, readFileVersion, type FileHistoryScope } from "./fileVersionHistory";
 import { isMapConfigPath, localLayerPath } from "./mapVersionPaths";
 
+export async function latestMapRevision(scope: FileHistoryScope, syncMode?: "blocking") {
+  const listing = await controllerClient.workspace.files.listAt({
+    ...pinnedOrigin(scope), path: scope.path, ...(syncMode && { syncMode }),
+  });
+  if (!listing?.ok || listing.originId !== scope.originId || !listing.rev || !OBJECT_ID.test(listing.rev) ||
+      listing.entries.length !== 1) return null;
+  const entry = listing.entries[0];
+  return entry.kind === "file" && entry.path === scope.path ? { rev: listing.rev, blobOid: entry.blobOid } : null;
+}
+
 /** Compare two saved snapshots, even when one event covers several commits.
  * A listing per data directory avoids downloading GeoJSON on unrelated saves. */
 export async function savedMapInputs(scope: FileHistoryScope, rev: string, signal: AbortSignal) {

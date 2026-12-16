@@ -75,6 +75,33 @@ describe("verifying the saved feature", () => {
     });
   });
 
+  it("checks a receipt ahead of the listing before keeping the same place ID", async () => {
+    const { claim } = await serve();
+    const receipt = "d".repeat(40);
+    const replacement = await saved(layerPath, collection(feature(7, "Replacement")), receipt);
+    const configAtSave = await saved(scope.path, config, receipt);
+    read.mockResolvedValueOnce({ ok: true, file: configAtSave })
+      .mockResolvedValueOnce({ ok: true, file: await saved(scope.path, config, rev) })
+      .mockResolvedValueOnce({ ok: true, file: replacement });
+    await expect(verifyMapFeature(scope, claim, new AbortController().signal, receipt)).rejects.toThrow();
+    expect(read).toHaveBeenLastCalledWith({ ...origin, path: layerPath, rev: receipt });
+  });
+
+  it("keeps the selection if both revisions have the same config and selected layer", async () => {
+    const { claim } = await serve();
+    const receipt = "e".repeat(40);
+    const files = await Promise.all([rev, receipt].flatMap(revision => [
+      saved(scope.path, config, revision), saved(layerPath, collection(feature(7)), revision),
+    ]));
+    read.mockImplementation(async request => {
+      const file = files.find(item => request.path === item.path && request.rev === item.rev);
+      return file ? { ok: true, file } : null;
+    });
+    const details = await verifyMapFeature(scope, claim, new AbortController().signal, receipt);
+    expect(details.selection).toMatchObject({ state: "verified", revision: rev });
+    expect(read).toHaveBeenCalledTimes(4);
+  });
+
   it("handles embedded data, including a BOM, using only the verified configuration", async () => {
     const map = { version: 1, layers: [{ ...stops, data: collection(feature("7", "South pier")) }] };
     const { claim } = await serve("\uFEFF" + JSON.stringify(map));
