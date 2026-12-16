@@ -60,6 +60,17 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let stop = stop_signal().context("failed to install the stop signal handlers")?;
+    #[cfg(unix)]
+    let maintenance = {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut drain = signal(SignalKind::user_defined1())
+            .context("failed to install the maintenance signal handler")?;
+        async move {
+            let _ = drain.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let maintenance = std::future::pending();
     let config = Arc::new(GitEdgeConfig::from_env()?);
     let http = reqwest::Client::builder()
         .user_agent("instafy-git-edge/0.1")
@@ -86,7 +97,7 @@ async fn main() -> anyhow::Result<()> {
     info!(%addr, shards = ?shards, "git-edge listening");
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    serve(listener, app, stop, SHUTDOWN_DRAIN_LIMIT)
+    serve(listener, app, stop, maintenance, SHUTDOWN_DRAIN_LIMIT)
         .await
         .map_err(Into::into)
 }
@@ -117,27 +128,49 @@ fn stop_signal() -> io::Result<impl Future<Output = &'static str>> {
     })
 }
 
-/// Serves `app` until `stop` resolves, then closes the listener and lets
-/// the requests in progress finish for at most `drain_limit`.
+/// Close admission on either signal. A maintenance stop can wait for long
+/// Git streams. An ordinary stop still has its own deadline, even when it
+/// arrives during maintenance, and must never acknowledge a clean drain.
 async fn serve(
     listener: tokio::net::TcpListener,
     app: Router,
-    stop: impl Future<Output = &'static str> + Send + 'static,
+    stop: impl Future<Output = &'static str> + Send,
+    maintenance: impl Future<Output = ()> + Send,
     drain_limit: Duration,
 ) -> io::Result<()> {
-    let (stopping, stopped) = tokio::sync::oneshot::channel::<()>();
+    let (shutdown, requested) = tokio::sync::oneshot::channel();
     let server = axum::serve(listener, app.into_make_service())
         .with_graceful_shutdown(async move {
-            let signal = stop.await;
-            info!(signal, "git-edge stopping; finishing requests in progress");
-            let _ = stopping.send(());
+            let _ = requested.await;
         })
         .into_future();
-    tokio::pin!(server);
-    tokio::select! {
+    tokio::pin!(server, stop);
+    let ordinary = tokio::select! {
+        biased;
+        signal = &mut stop => Some(signal),
+        _ = maintenance => None,
         result = &mut server => return result,
-        _ = stopped => {}
-    }
+    };
+    let _ = shutdown.send(());
+    let signal = match ordinary {
+        Some(signal) => signal,
+        None => {
+            info!("git-edge stopping for maintenance");
+            tokio::select! {
+                biased;
+                signal = &mut stop => signal,
+                result = &mut server => {
+                    // Axum waits for connections, including response bodies
+                    // that are still streaming after the handler returned.
+                    // Keep the terminal acknowledgement independent of RUST_LOG.
+                    result?;
+                    eprintln!("git-edge maintenance drain complete");
+                    return Ok(());
+                }
+            }
+        }
+    };
+    info!(signal, "git-edge stopping; finishing requests in progress");
     match tokio::time::timeout(drain_limit, server).await {
         Ok(result) => result,
         Err(_) => {
@@ -680,6 +713,7 @@ mod tests {
                 let _ = stopped.await;
                 "test"
             },
+            std::future::pending(),
             limit,
         ));
         let client = tokio::spawn(reqwest::get(format!("http://{addr}/stall")));
