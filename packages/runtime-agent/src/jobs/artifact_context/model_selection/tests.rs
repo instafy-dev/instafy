@@ -90,6 +90,63 @@ fn original_node_survives_both_routes_without_labels() {
 }
 
 #[test]
+fn an_editable_preview_requires_its_matching_record_and_installed_command() {
+    let root = tempfile::tempdir().unwrap();
+    let mut metadata = save(root.path(), &encode(&model().to_string()));
+    let file = root.path().join("parts/twins.scene.json");
+    let mut record = json!({
+        "glb": {"path": PATH, "blob": metadata["artifactContext"]["modelSelection"]["blobOid"]},
+        "note": "private-instructions", "command": "private-command"
+    });
+    fs::write(&file, record.to_string()).unwrap();
+    for mode in ["auto", "picked"] {
+        metadata["artifactAwareness"]["mode"] = json!(mode);
+        let raw = &metadata["artifactContext"];
+        assert_eq!(edit_rule(root.path(), PATH, raw, false), NO_EDITOR);
+        assert_eq!(edit_rule(root.path(), PATH, raw, true), SCENE_EDIT);
+        for routing in [true, false] {
+            let prompt = section(root.path(), Some(&metadata), routing).unwrap();
+            assert!(prompt.contains(VERIFY) && prompt.contains(&raw.to_string()));
+            assert!(!prompt.contains("private-") && !prompt.contains("instafy-ar"));
+            assert_eq!(
+                prompt.contains(SCENE_EDIT) || prompt.contains(NO_EDITOR),
+                !routing
+            );
+        }
+    }
+    assert!(
+        SCENE_EDIT
+            .contains("recolor-part <source.glb> <blobOid> <nodeIndex> '<#RRGGBB>' <new-stem>")
+    );
+    let raw = &metadata["artifactContext"];
+    for (field, wrong) in [("path", "other.glb".to_string()), ("blob", "0".repeat(40))] {
+        let saved = record["glb"][field].take();
+        record["glb"][field] = json!(wrong);
+        fs::write(&file, record.to_string()).unwrap();
+        assert_eq!(edit_rule(root.path(), PATH, raw, true), SCENE_BLOCKED);
+        record["glb"][field] = saved;
+    }
+    for invalid in [
+        "{".into(),
+        r#"{"glb":null,"glb":{}}"#.into(),
+        " ".repeat(65537),
+    ] {
+        fs::write(&file, invalid).unwrap();
+        assert_eq!(edit_rule(root.path(), PATH, raw, true), SCENE_BLOCKED);
+    }
+    fs::write(&file, r#"{"notes":"unrelated"}"#).unwrap();
+    assert_eq!(edit_rule(root.path(), PATH, raw, true), EDIT);
+    fs::remove_file(&file).unwrap();
+    assert_eq!(edit_rule(root.path(), PATH, raw, true), EDIT);
+    #[cfg(unix)]
+    {
+        fs::write(root.path().join("other.json"), record.to_string()).unwrap();
+        std::os::unix::fs::symlink("../other.json", &file).unwrap();
+        assert_eq!(edit_rule(root.path(), PATH, raw, true), SCENE_BLOCKED);
+    }
+}
+
+#[test]
 fn automatic_reselection_exposes_no_target_for_an_independent_follow_up() {
     let root = tempfile::tempdir().unwrap();
     let mut metadata = save(root.path(), &encode(&model().to_string()));

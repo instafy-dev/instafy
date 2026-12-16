@@ -16,7 +16,7 @@ const MAX_OPEN_BYTES: usize = 4096;
 
 pub(super) const DISCOVERY: &str = "\nFind files via `rg --files`, sites via `instafy preview list --json`, older versions in chat, copies or `instafy git log`.\n";
 
-const GLB: &str = "For a GLB, use `.agents/skills/instafy-ar/SKILL.md` if installed. Inspect the saved model first. \
+const GLB: &str = "For a GLB without a selected part, use `.agents/skills/instafy-ar/SKILL.md` if installed. Inspect the saved model first. \
     scalePercent and yaw (degrees) are viewer changes relative to that file. Apply them only once. \
     For shape changes use its matching recipe if available. Save requested edits as a new verified copy \
     and return its relative path in inline backticks.";
@@ -288,7 +288,9 @@ pub(super) fn section(workspace: &Path, metadata: Option<&Value>, routing: bool)
             };
             keys.push(Key::Path(path));
             model_part = true;
-            guidance.push(model_selection::EDIT);
+            if !routing {
+                guidance.push(model_selection::edit(workspace, path, raw));
+            }
         } else if raw.get("mapSelection").is_some() {
             let Some(id) = map_selection::verified_preview(workspace, raw) else {
                 // A stale selection must never silently become a request to
