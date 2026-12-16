@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { CubeScan } from "iconoir-react";
 import { Button } from "../components/Button";
 import { Input } from "../components/Input";
@@ -11,16 +11,18 @@ import type { ModelPart, PartFocus, PartPick } from "./modelParts";
 import { disposeModel, mountView, type ModelCameraView, type ModelScene } from "./modelScene";
 import { useModelRefresh, type ModelRefresh } from "./useModelRefresh";
 import { modelCopy, prepare, previewAsset, type Asset } from "./modelPreview";
-import { capabilities, measure, NO_AR, objectScanError, previewFormat, scan } from "./nativeAR";
-import { buildModel } from "./photoScan/build";
-import type { PhotoScanRequest } from "./photoScan/types";
+import { capabilities, measure, NO_AR, previewFormat, scan } from "./nativeAR";
 
-// Viewing a saved model does not need the camera or photo decoder.
-const PhotoScan = lazy(() => import("./photoScan/PhotoScan").then(module => ({ default: module.PhotoScan })));
+const ScanWorkspace = lazy(() => import("./photoScan/ScanWorkspace"));
 
-// Only a fresh eight-view preview owns the outlines. Never infer them from
-// file metadata or attach them to a saved copy, AR export or chat context.
-type TurnOrder = { request: PhotoScanRequest; reversed: boolean };
+// Only a locally created preview may add tools. They are never inferred from
+// file metadata or passed to the saved copy, AR export or chat context.
+type BuildPreview = (signal: AbortSignal) => Promise<{ file: ModelFile; tools: PreviewTools }>;
+export interface PreviewTools {
+  correction?: (props: { disabled: boolean; rebuild: (build: BuildPreview, failure: string) => void }) => ReactNode;
+  calibration?: ComponentType<{ heightMm: number; percent: number; busy: boolean; onScale: (percent: number) => void }>;
+  warning?: string;
+}
 
 export type ModelEditorState = { blobOid: string; byteLength?: number; dirty: boolean; busy: boolean };
 export type { ModelRefresh };
@@ -48,37 +50,6 @@ export interface ARWorkspaceProps {
   saveCopy?: (format: ModelFormat | "json", bytes: Uint8Array) => Promise<string | { localPath: string }>;
 }
 
-function ScanScale({ heightMm, percent, busy, onScale }: {
-  heightMm: number;
-  percent: number;
-  busy: boolean;
-  onScale: (percent: number) => void;
-}) {
-  const [height, setHeight] = useState("");
-  const mm = /^\d+(?:[.,]\d+)?$/.test(height.trim()) ? Number(height.replace(",", ".")) : NaN;
-  const scale = mm * 100 / heightMm;
-  const valid = scale >= 10 && scale <= 300;
-  const display = (value: number) => Math.round(heightMm * value / 10) / 10;
-  const matched = Math.abs(scale - percent) < 0.000001;
-  return <details className="rounded-xl bg-slate-100 p-3 dark:bg-white/5">
-    <summary className="cursor-pointer">Check scale · estimated height {display(percent)} mm</summary>
-    <p className="my-2 text-xs">Measure the real object from base to top. Applying its height scales the width
-      and depth in proportion. Check another dimension before relying on the fit.</p>
-    <div className="flex flex-wrap items-end gap-2">
-      <label className="min-w-32 flex-1">Measured height (mm)
-        <Input size="sm" inputMode="decimal" value={height} disabled={busy}
-          aria-invalid={Boolean(height) && !valid} onChange={event => setHeight(event.target.value)} />
-      </label>
-      <Button size="sm" variant="outline" isDisabled={busy || !valid || matched}
-        onPress={() => onScale(scale)}>Apply scale</Button>
-    </div>
-    {height && (valid ? <p className="mt-2 text-xs" role="status">
-      {matched ? "Applied height" : "Proposed height"} {display(scale)} mm at {Math.round(scale * 100) / 100}%.
-    </p> : <p className="mt-2 text-xs" role="alert">Enter a height between {display(10)} and {display(300)} mm.
-      Check the units or try another scan.</p>)}
-  </details>;
-}
-
 function partInstruction(prompt: PartFocus["prompt"], edit: Edit, groupedScan: boolean, failed: boolean) {
   if (prompt === "checking") return "Checking this part against the saved model…";
   const adjusted = edit.percent !== initialEdit.percent || edit.yaw !== initialEdit.yaw;
@@ -89,7 +60,7 @@ function partInstruction(prompt: PartFocus["prompt"], edit: Edit, groupedScan: b
   return groupedScan ? "Tap a surface again for chat." : "Tap a part again for chat.";
 }
 
-function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPick, updateStatus, calibrate, turnControl }: {
+function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPick, updateStatus, calibration: Calibration, correction }: {
   scene: ModelScene;
   edit: Edit;
   onEdit: (value: Edit) => void;
@@ -98,9 +69,10 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
   partFocus?: PartFocus;
   onPick?: (part: PartPick) => void;
   updateStatus: ReactNode;
-  calibrate: boolean;
-  turnControl?: ReactNode;
+  calibration?: PreviewTools["calibration"];
+  correction?: ReactNode;
 }) {
+  const calibrate = !!Calibration;
   const canvas = useRef<HTMLCanvasElement>(null);
   const view = useRef<ReturnType<typeof mountView> | null>(null);
   const camera = useRef<ModelCameraView | null>(null);
@@ -167,7 +139,7 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
         onEdit({ ...initialEdit, note: edit.note });
       }}>Reset view</Button>
     </div>
-    {turnControl}
+    {correction}
     {pickable && <div className="flex items-center gap-3">
       <span className="w-16 shrink-0">Part</span>
       <Select native size="sm" aria-label="Model part" aria-describedby={updateStatus ? undefined : hintId}
@@ -199,7 +171,7 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
     {scene.fromPhotos && <p className="text-xs">Estimated from eight outlines. Check hidden surfaces and scale before use.</p>}
     {scene.fromObjectCapture && !calibrate &&
       <p className="text-xs">Object Capture estimate. Check the dimensions against the real object.</p>}
-    {calibrate && scene.heightMm > 0 && <ScanScale key={scene.model.uuid}
+    {Calibration && scene.heightMm > 0 && <Calibration key={scene.model.uuid}
       heightMm={scene.heightMm} percent={edit.percent} busy={busy} onScale={percent => onEdit({ ...edit, percent })} />}
     {scene.notes.length > 0 && <div className="rounded-xl bg-slate-100 p-3 dark:bg-white/5">
       <p className="mb-1 text-xs font-medium">Saved notes · Dimensions in notes may be outdated</p>
@@ -226,7 +198,7 @@ export default function ARWorkspace({
   selectedPart, selectedPartBlobOid, partFocus, onPickPart, onExitPhotoScan, confirmingClose,
 }: ARWorkspaceProps) {
   const [status, setStatus] = useState(NO_AR);
-  const [asset, setAsset] = useState<Asset & { turns?: TurnOrder }>();
+  const [asset, setAsset] = useState<Asset & { tools?: PreviewTools }>();
   const [photos, setPhotos] = useState(!!onExitPhotoScan);
   const [hasViews, setHasViews] = useState(false);
   const [distance, setDistance] = useState<number>();
@@ -319,29 +291,25 @@ export default function ARWorkspace({
     }
   }
 
-  async function open(file: ModelFile, signal?: AbortSignal, turns?: TurnOrder) {
+  async function open(file: ModelFile, signal?: AbortSignal, tools?: PreviewTools) {
     const next = await prepare(file);
     if (signal?.aborted || lifetime.current?.signal.aborted) {
       if (next.scene) disposeModel(next.scene.model);
       return;
     }
-    setAsset({ ...next, turns });
+    setAsset({ ...next, tools });
     setSaved("");
-    if (!turns || !asset?.turns) setEdit(initialEdit);
+    // A rebuild replaces the geometry while keeping the current edits.
+    if (!asset) setEdit(initialEdit);
   }
 
-  const turns = !source && asset?.turns;
-  function reverseTurns() {
+  function rebuild(build: BuildPreview, failure: string) {
     const signal = lifetime.current?.signal;
-    if (!turns || !signal || confirmingClose) return;
+    if (!signal || confirmingClose) return;
     void run(async () => {
-      // Reversing the cycle keeps Front and the same adjacent pairs. Rebuild
-      // the surfaces in their corrected positions. Keep the original for undo.
-      const { request, reversed } = turns;
-      const [front, ...other] = request.views;
-      const bytes = await buildModel(reversed ? request : { ...request, views: [front, ...other.reverse()] }, signal);
-      if (!signal.aborted) await open({ format: "glb", bytes }, signal, { request, reversed: !reversed });
-    }, "Couldn’t change the turn order. Your previous model is still open.");
+      const next = await build(signal);
+      if (!signal.aborted) await open(next.file, signal, next.tools);
+    }, failure);
   }
 
   async function save(file: { format: ModelFormat | "json"; bytes: Uint8Array }) {
@@ -357,7 +325,8 @@ export default function ARWorkspace({
 
   const saveError = "Could not save this copy. Check space access and available storage.";
   const canPreview = asset && status.preview && (asset.scene || asset.file.format === previewFormat());
-  const depthAvailable = status.scanObject && status.editableObject;
+  const depthAvailable = Boolean(status.scanObject && status.editableObject);
+  const tools = source ? undefined : asset?.tools;
   const originalOnly = photos && asset?.file.format === "usdz";
   const updateStatus = update.waiting && !comparing && !busy && (
     dirty ? <p role="status" className="min-w-[12rem] flex-1 rounded-lg bg-amber-500/10 px-2 py-1">
@@ -374,28 +343,8 @@ export default function ARWorkspace({
     <div className="mx-auto flex max-w-3xl flex-col gap-3 p-4">
       {!source && !asset && photos && (
         <Suspense fallback={<LoadingStatus>Loading scanner…</LoadingStatus>}>
-          <PhotoScan closing={confirmingClose} onHasViews={setHasViews}
-            onDepthScan={depthAvailable ? async signal => {
-              setHasViews(true);
-              try {
-                const file = await scan("editableObject");
-                if (!file || signal.aborted) return;
-                // Grouping is optional. If the device cannot start a worker the
-                // original native scan is still editable and can be saved.
-                if (file.format === "glb") {
-                  const bytes = await buildModel({ capture: file.bytes }, signal).catch(() => file.bytes);
-                  if (!signal.aborted) await open({ ...file, bytes }, signal);
-                } else await open(file, signal);
-              } catch (error) {
-                throw new Error(objectScanError(error));
-              } finally {
-                if (!signal.aborted) setHasViews(false);
-              }
-            } : undefined}
-            onOpen={async (bytes, signal, request) => {
-              await open({ format: "glb", bytes }, signal, { request, reversed: false });
-              if (!signal.aborted) setHasViews(false);
-            }}
+          <ScanWorkspace closing={confirmingClose} onHasViews={setHasViews} depthAvailable={depthAvailable}
+            onOpen={open}
             onCancel={() => {
               setHasViews(false);
               if (onExitPhotoScan) onExitPhotoScan();
@@ -458,20 +407,12 @@ export default function ARWorkspace({
       </>}
       {!asset && updateStatus}
       {asset && <>
-        {originalOnly && <p role="alert">Couldn’t create an editable shape. You can preview or save the original
-          USDZ, which may include photo textures. Try eight photos for an editable model.</p>}
+        {tools?.warning && <p role="alert">{tools.warning}</p>}
         {asset.scene ? <ModelEditor scene={asset.scene} edit={edit} onEdit={next => { setSaved(""); setEdit(next); }}
           busy={busy} updateStatus={updateStatus} selectedPart={replaced ? null : selectedPart}
           partFocus={replaced ? { required: !!partFocus?.required, prompt: "reselect" } : partFocus}
-          calibrate={photos && !source && asset.scene.fromObjectCapture}
-          turnControl={turns && <div className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-100 p-2 dark:bg-white/5">
-            <p role="status" className="min-w-36 flex-1 text-xs">{turns.reversed
-              ? "Turn order reversed. The first view is still the front."
-              : "If the front moved right on your first turn, reverse the order."}</p>
-            <Button size="sm" variant="outline" className="min-w-36" isDisabled={busy || confirmingClose} onPress={reverseTurns}>
-              {turns.reversed ? "Undo reversal" : "Reverse turn order"}
-            </Button>
-          </div>}
+          calibration={asset.scene.fromObjectCapture ? tools?.calibration : undefined}
+          correction={tools?.correction?.({ disabled: busy || !!confirmingClose, rebuild })}
           onPick={canPick ? part => onPickPart(part, loadedOid) : undefined} /> :
           <p>USDZ model · {(asset.file.bytes.length / 1048576).toFixed(2)} MiB. Preview it in the iOS app.</p>}
         <div className="flex flex-wrap gap-2">

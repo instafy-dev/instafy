@@ -5,9 +5,8 @@ import {
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { parseGlb, type Edit } from "./glb";
-import { checkSize } from "./modelFile";
+import { checkSize, SILHOUETTE_VIEWS } from "./modelFile";
 import { collectParts, mountPartPicker, type PartPick } from "./modelParts";
-import { VIEW_COUNT } from "./photoScan/types";
 
 // Only indexed vertices participate in an indexed draw. Unused positions
 // must not affect framing, scale readouts or the floor plane.
@@ -54,7 +53,7 @@ export async function loadScene(bytes: Uint8Array<ArrayBuffer>) {
   }
   const notes = doc.nodes.flatMap(node => typeof node.extras?.note === "string" ? [node.extras.note] : []);
   const parts = collectParts(model, doc.nodes, parser.associations);
-  const fromPhotos = doc.nodes.some(node => node.extras?.silhouetteViews === VIEW_COUNT);
+  const fromPhotos = doc.nodes.some(node => node.extras?.silhouetteViews === SILHOUETTE_VIEWS);
   const fromObjectCapture = doc.nodes.some(node => node.extras?.objectCapture === true);
   return { model, radius, notes, parts, fromPhotos, fromObjectCapture, heightMm };
 }

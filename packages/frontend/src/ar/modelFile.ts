@@ -1,4 +1,6 @@
 export const MAX_MODEL_BYTES = 12 * 1024 * 1024;
+/** Number recorded in the silhouetteViews tag of a saved photo model. */
+export const SILHOUETTE_VIEWS = 8;
 export type ModelFormat = "glb" | "usdz";
 export type ModelFile = { format: ModelFormat; bytes: Uint8Array<ArrayBuffer> };
 

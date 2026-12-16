@@ -53,14 +53,6 @@ export async function scan(method: "scanObject" | "scanRoom" | "editableObject")
   return { format: result.format, bytes: Uint8Array.from(atob(result.dataBase64), c => c.charCodeAt(0)) };
 }
 
-export function objectScanError(error: unknown) {
-  const code = error && typeof error === "object" && "code" in error ? error.code : null;
-  if (code === "CAMERA_DENIED") return "Allow camera access for Instafy in Settings or choose existing photos.";
-  if (code === "MODEL_TOO_LARGE") return "The model exceeds 12 MiB. Try a smaller object or use eight photos.";
-  if (code === "INCOMPLETE_OBJECT") return "The scan was incomplete. Keep the object still and capture every side in good light.";
-  return "Couldn’t open the scan. Retry with good lighting or use eight photos.";
-}
-
 export async function measure() {
   const result = await native.measure();
   if ("cancelled" in result) return null;
