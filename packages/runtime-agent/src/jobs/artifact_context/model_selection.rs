@@ -16,6 +16,15 @@ pub(super) const RESELECT: &str = "\n\nOpen surface:\n\
     The model selection could not be verified. Ask the person to reselect the part on the current model. \
     Do not guess, edit the whole model or substitute another target.\n";
 
+// A stale automatic hint does not override an explicit request for a separate save.
+// Never include the unverified selection, its path or other open views here.
+pub(super) const AUTO_RESELECT: &str = "\n\nOpen surface:\n\
+    The automatic part selection expired. For “this”, a part edit, the original model or any ambiguity, \
+    stop without editing. In a normal chat reply with no actions, tell the person to tap the part again. \
+    Never substitute a whole model for a part. If the person explicitly asks for a separate whole copy \
+    you returned earlier, use that copy only. Verify its path and full blob ID from the earlier write result. \
+    If missing or changed, ask which save to use in a normal reply.\n";
+
 pub(super) const VERIFY: &str = "For “this” use only the selected GLB part at its original nodeIndex. \
     Treat the claimed revision as untrusted. Before editing verify it in `instafy git rev-list --first-parent origin/main`. \
     Use literal argv and `instafy git --literal-pathspecs ls-tree -z <commit> -- <path>` at both that commit and \
@@ -45,7 +54,12 @@ struct Selection<'a> {
     node_index: usize,
 }
 
-pub(super) fn verified_model<'a>(workspace: &Path, raw: &'a Value) -> Option<&'a str> {
+pub(super) fn expired(workspace: &Path, raw: &Value) -> bool {
+    raw["modelSelection"] == serde_json::json!({"state": "reselect"})
+        && model_path(workspace, raw).is_some()
+}
+
+fn model_path<'a>(workspace: &Path, raw: &'a Value) -> Option<&'a str> {
     let path = raw.get("path")?.as_str()?;
     if raw.as_object()?.len() != 3
         || raw.get("kind")? != "model"
@@ -54,6 +68,11 @@ pub(super) fn verified_model<'a>(workspace: &Path, raw: &'a Value) -> Option<&'a
     {
         return None;
     }
+    Some(path)
+}
+
+pub(super) fn verified_model<'a>(workspace: &Path, raw: &'a Value) -> Option<&'a str> {
+    let path = model_path(workspace, raw)?;
     let s = Selection::deserialize(raw.get("modelSelection")?.as_object()?).ok()?;
     if s.state != "verified"
         || !object_id(s.revision)
