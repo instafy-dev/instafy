@@ -200,6 +200,50 @@ Clients still use their authorized workspace reader to fetch changed content.
   ten-second stop timeout, and exits with status 0. Restart instances one at a time so the others
   take new requests. Status 0 alone cannot distinguish the eight-second cutoff from a clean drain.
 
+### Pausing new Git grants
+
+Apply the [Git grant migration](../supabase/migrations/20261216125230_git_grant_maintenance.sql)
+before upgrading controllers. Each authorized Git token request now makes one additional
+read on the primary database after signing and before returning the token. All issuers must
+run this version, share that primary and resolve the same table in their search path.
+The controller database role needs read access under row-level security. Verify Git Edge
+authentication is enabled. During a hold, the controller returns HTTP 503 for
+new read, write, persist and service delete grants. A missing row, failed read or standby
+also prevents issuance. Existing grants remain valid. Health checks that request new Git
+grants will fail during the hold.
+
+For a full outage, first block new work, finish pending runtime saves and verify their refs.
+Keep other producers stopped independently through verification. Generate and retain a
+fresh UUID for this operation. Never reuse a previous ID. As database owner on the primary,
+bind `$1` to the UUID and acquire the hold in a single committed statement.
+
+```sql
+update public.git_grant_maintenance set hold_id = $1
+where singleton and hold_id is null returning hold_id;
+```
+
+Require exactly one result and confirm the same ID in a fresh read after commit. If the
+result is uncertain, stop and reconcile ownership. A hold survives restarts without a timeout.
+Confirm that an otherwise authorized request on every issuer returns HTTP 503 with
+`Git access is paused`. From confirmation, wait at least **3,606 seconds plus the maximum issuer-to-validator clock
+skew** for previous grants to expire. This covers the 3,600-second limit, five seconds of
+validator leeway and the inclusive final second. A delayed response still carries its
+original expiry. Separately check all in-flight operations, shard writes and edge quiet time.
+Recheck ownership before each stop and cutover. Restart verification after any change of
+primary, issuer set or hold.
+
+When the service is ready for authenticated verification, release only the hold acquired by
+this operation. Bind `$1` to the retained UUID. Require one updated row and confirm the
+release on the primary.
+
+```sql
+update public.git_grant_maintenance set hold_id = null
+where singleton and hold_id = $1 returning singleton;
+```
+
+With ordinary producers still stopped, verify reads, a test push, a fresh clone and expected
+refs before reopening access. A later stop requires a new hold and a new expiry interval.
+
 ### Planned Git edge maintenance
 
 Test a **local image** before putting it into service. Run

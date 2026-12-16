@@ -7774,6 +7774,23 @@ struct GitShardRouteResponse {
     shard_url: String,
 }
 
+// Check on the primary *after* signing. An open snapshot must postdate the
+// token's issue time, so even a delayed response cannot extend the maximum
+// grant lifetime beyond a subsequently committed pause. Never cache the read
+// or put it in an earlier authorization transaction.
+async fn git_grants_open(pool: &PgPool) -> Result<bool> {
+    let row = pool
+        .get()
+        .await?
+        .query_typed_one(
+            "select hold_id is null and not pg_is_in_recovery()
+             from git_grant_maintenance where singleton",
+            &[],
+        )
+        .await?;
+    Ok(row.try_get(0)?)
+}
+
 #[instrument(skip_all)]
 async fn post_git_access_token(
     State(state): State<AppState>,
@@ -7981,6 +7998,24 @@ async fn post_git_access_token(
     } else {
         mint_scoped_token(&state.config, token_request)?
     };
+
+    match git_grants_open(&state.pool).await {
+        Ok(true) => {}
+        Ok(false) => return Err(crate::errors::service_unavailable("Git access is paused")),
+        Err(error) => {
+            warn!(%error, "could not confirm Git grant availability");
+            return Err(crate::errors::service_unavailable(
+                "Git access is unavailable",
+            ));
+        }
+    }
+
+    // A lease-bound token can have just one second left before the read.
+    if minted.expires_at.timestamp() <= Utc::now().timestamp() {
+        return Err(crate::errors::service_unavailable(
+            "Git grant expired during the availability check",
+        ));
+    }
 
     let response = GitAccessTokenResponse {
         project_id,

@@ -2509,6 +2509,24 @@ async fn a_rolling_save_grant_holds_only_while_its_write_job_does() -> anyhow::R
         assert_eq!(claims.lease_id, Some(fx.runtime_lease_id.to_string()));
         assert_eq!(claims.run_id, Some(run_id.to_string()));
         assert!(claims.exp - claims.iat <= 60, "{claims:?}");
+        // A valid workspace grant cannot bypass a Git maintenance hold.
+        let mut paused = fx.state.clone();
+        let request = git_token_request(fx.project_id, &grant);
+        crate::tests::with_empty_keyed_tables(&["git_grant_maintenance"], |pool| async move {
+            pool.get()
+                .await?
+                .execute(
+                    "insert into git_grant_maintenance (hold_id) values (gen_random_uuid())",
+                    &[],
+                )
+                .await?;
+            paused.pool = pool;
+            let (status, body) = send(&paused, request).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert!(body.get("token").is_none());
+            Ok(())
+        })
+        .await?;
         let exchange = |bearer: String| {
             let state = fx.state.clone();
             let project_id = fx.project_id;

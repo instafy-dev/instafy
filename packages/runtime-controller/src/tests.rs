@@ -6921,6 +6921,99 @@ async fn support_report_routes_enforce_request_and_cooldown_limits() -> anyhow::
 }
 
 #[tokio::test]
+async fn git_grant_hold_is_shared_and_only_its_owner_can_resume() -> anyhow::Result<()> {
+    with_empty_keyed_tables(&["projects", "git_grant_maintenance"], |pool| async move {
+        let config = build_app_config(
+            test_origin_private_key(),
+            test_origin_public_key(),
+            "git-maintenance",
+        );
+        let project = Uuid::new_v4();
+        let owner = Uuid::new_v4();
+        let user = crate::auth::issue_controller_token(&config, &owner)
+            .map_err(|error| controller_error("issue owner token", error))?
+            .token;
+        let operator = pool.get().await?;
+        operator
+            .execute(
+                "insert into projects (id, owner_user_id, project_type, status)
+                 values ($1, $2, 'customer', 'active')",
+                &[&project, &owner],
+            )
+            .await?;
+
+        let request = |scope: &str, bearer: &str| {
+            let app =
+                crate::origins::router().with_state(build_test_state(pool.clone(), config.clone()));
+            let request = Request::builder()
+                .method("POST")
+                .uri(format!("/projects/{project}/git/access_token"))
+                .header("authorization", format!("Bearer {bearer}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"scopes": [scope], "ttlSeconds": 7200}).to_string(),
+                ))
+                .unwrap();
+            async move {
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status();
+                let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(json.get("token").is_some(), status == StatusCode::OK);
+                (status, json["expiresIn"].as_i64())
+            }
+        };
+        // A missing row is not permission to issue a grant.
+        assert_eq!(
+            request("git.read", &user).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        operator
+            .execute("insert into git_grant_maintenance default values", &[])
+            .await?;
+        assert_eq!(
+            request("git.read", &user).await,
+            (StatusCode::OK, Some(3600))
+        );
+        let pause = "update git_grant_maintenance set hold_id = $1
+                     where singleton and hold_id is null";
+        let resume = "update git_grant_maintenance set hold_id = null
+                      where singleton and hold_id = $1";
+        let hold = Uuid::new_v4();
+        assert_eq!(operator.execute(pause, &[&hold]).await?, 1);
+        assert_eq!(operator.execute(pause, &[&Uuid::new_v4()]).await?, 0);
+        for (scope, caller) in [
+            ("git.read", user.as_str()),
+            ("git.write", user.as_str()),
+            ("git.delete", "internal"),
+        ] {
+            assert_eq!(
+                request(scope, caller).await.0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
+        // Authorization still precedes the hold.
+        assert_eq!(request("git.delete", &user).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(operator.execute(resume, &[&hold]).await?, 1);
+        assert_eq!(request("git.write", &user).await.0, StatusCode::OK);
+        let new_hold = Uuid::new_v4();
+        assert_eq!(operator.execute(pause, &[&new_hold]).await?, 1);
+        assert_eq!(operator.execute(resume, &[&hold]).await?, 0);
+        assert_eq!(
+            request("git.read", &user).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(operator.execute(resume, &[&new_hold]).await?, 1);
+        assert_eq!(
+            request("git.delete", "internal").await,
+            (StatusCode::OK, Some(60))
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn project_roles_gate_write_credentials_and_scoped_token_exchanges() -> anyhow::Result<()> {
     let Some(pool) = setup_origin_test_pool().await? else {
         eprintln!("skipping project role authorization test: TEST_DATABASE_URL not set");
