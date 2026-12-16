@@ -1,9 +1,9 @@
 # Match codex/codex-rs/rust-toolchain.toml. codex-feedback uses VecDeque::retain_back (Rust 1.99).
 ARG RUST_TOOLCHAIN=1.99.1
 ARG RUST_IMAGE=rust:${RUST_TOOLCHAIN}-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd
-# Go 1.26.11 or newer: 1.26.10's net/http has CVE-2026-97054, which the publishers' Trivy gate rejects.
-ARG GO_VERSION=1.26.11
-ARG GO_IMAGE=golang:${GO_VERSION}-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0
+# Keep the builder on the Go minor used by the browser component tests in build.yml.
+ARG GO_VERSION=1.26.12
+ARG GO_IMAGE=golang:${GO_VERSION}-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff
 ARG NODE_IMAGE=node:24-bookworm-slim@sha256:6f7b03f7c2c8e2e784dcf9295400527b9b1270fd37b7e9a7285cf83b6951452d
 ARG CLI_NODE_IMAGE=node:22-bookworm-slim@sha256:6c74791e557ce11fc957704f6d4fe134a7bc8d6f5ca4403205b2966bd488f6b3
 ARG PLAYWRIGHT_VERSION=1.61.1
@@ -45,6 +45,7 @@ ARG APT_MIN_VERSION=3.0.4
 ARG ZSTD_MIN_VERSION=1.5.7+dfsg-1+deb13u1
 # The pinned trixie base has libc6 2.41-12+deb13u3; 2.41-12+deb13u6 fixes CVE-2026-136270.
 ARG GLIBC_MIN_VERSION=2.41-12+deb13u6
+ARG SHADOW_MIN_VERSION=1:4.17.5-0+deb13u1
 ARG WEBDEV_BASE=mcr.microsoft.com/playwright:v1.61.1-noble@sha256:5b8f294aff9041b7191c34a4bab3ac270157a28774d4b0660e9743297b697e48
 # The pinned Playwright base ships OpenSSL 3.0.13-0ubuntu3.11; 3.0.13-0ubuntu3.16 fixes CVE-2026-84782.
 ARG WEBDEV_OPENSSL_MIN_VERSION=3.0.13-0ubuntu3.16
@@ -364,6 +365,7 @@ ARG SQLITE3_MIN_VERSION
 ARG APT_MIN_VERSION
 ARG ZSTD_MIN_VERSION
 ARG GLIBC_MIN_VERSION
+ARG SHADOW_MIN_VERSION
 ARG RATHOLE_VERSION=0.5.0
 ARG RATHOLE_SHA256_AMD64
 ARG RATHOLE_SHA256_ARM64
@@ -400,7 +402,9 @@ RUN test -n "${CHROMIUM_MIN_VERSION}" && \
       libsqlite3-0 \
       libzstd1 \
       login \
+      login.defs \
       mount \
+      passwd \
       procps \
       ripgrep \
       fluxbox \
@@ -419,7 +423,7 @@ RUN test -n "${CHROMIUM_MIN_VERSION}" && \
       "$(dpkg-query -W -f='${Version}' chromium)" ge "${CHROMIUM_MIN_VERSION}" \
     && test -n "${GZIP_MIN_VERSION}" && test -n "${PCRE2_MIN_VERSION}" && test -n "${SQLITE3_MIN_VERSION}" \
     && test -n "${APT_MIN_VERSION}" && test -n "${ZSTD_MIN_VERSION}" \
-    && test -n "${GLIBC_MIN_VERSION}" \
+    && test -n "${GLIBC_MIN_VERSION}" && test -n "${SHADOW_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' gzip)" ge "${GZIP_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpcre2-8-0)" ge "${PCRE2_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libsqlite3-0)" ge "${SQLITE3_MIN_VERSION}" \
@@ -428,6 +432,8 @@ RUN test -n "${CHROMIUM_MIN_VERSION}" && \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge "${ZSTD_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc-bin)" ge "${GLIBC_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge "${GLIBC_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' login.defs)" ge "${SHADOW_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' passwd)" ge "${SHADOW_MIN_VERSION}" \
     && rm -rf /var/lib/apt/lists/*
 
 RUN npm install -g "npm@${NPM_VERSION}" && \

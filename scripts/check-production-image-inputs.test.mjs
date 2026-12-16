@@ -171,14 +171,15 @@ test("runtime image inputs reject the vulnerable Chromium and Go crypto baseline
   );
 
   const webrtcSenderModule = read("packages/browser-webrtc-sender/go.mod");
-  assert.match(webrtcSenderModule, /^\s*golang\.org\/x\/crypto v0\.58\.0 \/\/ indirect$/mu);
-  // x/net 0.62.0 fixes CVE-2026-78661 in the sender's HTML parser dependency.
-  assert.match(webrtcSenderModule, /^\s*golang\.org\/x\/net v0\.62\.0 \/\/ indirect$/mu);
+  assert.equal(runtimeDefaults.get("GO_VERSION"), "1.26.12");
+  assert.match(webrtcSenderModule, /^\s*golang\.org\/x\/crypto v0\.60\.0 \/\/ indirect$/mu);
+  assert.match(webrtcSenderModule, /^\s*golang\.org\/x\/net v0\.64\.0 \/\/ indirect$/mu);
+  assert.match(webrtcSenderModule, /^\s*golang\.org\/x\/sys v0\.50\.0 \/\/ indirect$/mu);
   // pion/dtls 3.1.14 fixes CVE-2026-135388, CVE-2026-135389, CVE-2026-135390 and CVE-2026-135392.
   assert.match(webrtcSenderModule, /^\s*github\.com\/pion\/dtls\/v3 v3\.1\.14 \/\/ indirect$/mu);
 });
 
-test("base runtime explicitly refreshes inherited gzip, PCRE2, SQLite, apt, zstd and glibc and rejects obsolete versions", () => {
+test("base runtime refreshes inherited Debian packages and enforces minimum versions", () => {
   const source = read("docker/runtime/Dockerfile");
   const defaults = argumentDefaults(source);
   const runtime = dockerfileStage(source, "runtime");
@@ -192,6 +193,8 @@ test("base runtime explicitly refreshes inherited gzip, PCRE2, SQLite, apt, zstd
     // glibc 2.41-12+deb13u6 fixes CVE-2026-136270.
     ["libc-bin", "GLIBC_MIN_VERSION", "2.41-12+deb13u6"],
     ["libc6", "GLIBC_MIN_VERSION", "2.41-12+deb13u6"],
+    ["login.defs", "SHADOW_MIN_VERSION", "1:4.17.5-0+deb13u1"],
+    ["passwd", "SHADOW_MIN_VERSION", "1:4.17.5-0+deb13u1"],
   ];
   for (const [name, argument, minimum] of packages) {
     assert.equal(defaults.get(argument), minimum);
@@ -227,6 +230,8 @@ test("every published Debian service refreshes inherited packages at its release
     // glibc 2.36-9+deb12u15 fixes CVE-2026-136270.
     ["libc-bin", "GLIBC_MIN_VERSION", "2.36-9+deb12u15"],
     ["libc6", "GLIBC_MIN_VERSION", "2.36-9+deb12u15"],
+    ["login", "SHADOW_MIN_VERSION", "1:4.13.1+dfsg1-0+deb12u1"],
+    ["passwd", "SHADOW_MIN_VERSION", "1:4.13.1+dfsg1-0+deb12u1"],
   ];
   const trixiePackages = [
     ["gzip", "GZIP_MIN_VERSION", "1.13-1+deb13u1"],
@@ -240,6 +245,8 @@ test("every published Debian service refreshes inherited packages at its release
     // glibc 2.41-12+deb13u6 fixes CVE-2026-136270.
     ["libc-bin", "GLIBC_MIN_VERSION", "2.41-12+deb13u6"],
     ["libc6", "GLIBC_MIN_VERSION", "2.41-12+deb13u6"],
+    ["login.defs", "SHADOW_MIN_VERSION", "1:4.17.5-0+deb13u1"],
+    ["passwd", "SHADOW_MIN_VERSION", "1:4.17.5-0+deb13u1"],
   ];
   const expected = new Map([
     ["packages/runtime-controller/Dockerfile", ["bookworm", bookwormPackages]],

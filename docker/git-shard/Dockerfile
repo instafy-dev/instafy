@@ -42,6 +42,7 @@ ARG ZLIB_MIN_VERSION=1:1.3.dfsg+really1.3.1-1+deb13u1
 ARG ZSTD_MIN_VERSION=1.5.7+dfsg-1+deb13u1
 # libc6 2.41-12+deb13u6 fixes CVE-2026-136270.
 ARG GLIBC_MIN_VERSION=2.41-12+deb13u6
+ARG SHADOW_MIN_VERSION=1:4.17.5-0+deb13u1
 RUN apt-get update && apt-get install -y --no-install-recommends \
       apt \
       bsdutils \
@@ -55,14 +56,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libsqlite3-0 \
       libzstd1 \
       login \
+      login.defs \
       mount \
+      passwd \
       perl-base \
       util-linux \
       zlib1g \
     && test -n "${GZIP_MIN_VERSION}" && test -n "${PCRE2_MIN_VERSION}" \
     && test -n "${SQLITE3_MIN_VERSION}" && test -n "${PERL_BASE_MIN_VERSION}" \
     && test -n "${APT_MIN_VERSION}" && test -n "${ZLIB_MIN_VERSION}" \
-    && test -n "${ZSTD_MIN_VERSION}" && test -n "${GLIBC_MIN_VERSION}" \
+    && test -n "${ZSTD_MIN_VERSION}" && test -n "${GLIBC_MIN_VERSION}" && test -n "${SHADOW_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' gzip)" ge "${GZIP_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpcre2-8-0)" ge "${PCRE2_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libsqlite3-0)" ge "${SQLITE3_MIN_VERSION}" \
@@ -73,6 +76,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge "${ZSTD_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc-bin)" ge "${GLIBC_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge "${GLIBC_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' login.defs)" ge "${SHADOW_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' passwd)" ge "${SHADOW_MIN_VERSION}" \
     && rm -rf /var/lib/apt/lists/*
 ARG BUILD_ARTIFACT_DIR=release
 COPY --from=builder /src/packages/git-service/target/${BUILD_ARTIFACT_DIR}/git-shard /usr/local/bin/git-shard
