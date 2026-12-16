@@ -2,6 +2,8 @@
 
 Open a GLB in **Files** to inspect it. Use **File actions → 3D & AR** (under **More file actions** on desktop) to import a local model, measure a distance or start a scan. The viewer works in any space, including spaces without the agent skill. No printer or external viewing service is involved.
 
+Some builds add tools beside **History**. If **Tool unavailable** appears, you can keep editing and save a copy. Save any local changes before reloading Studio to try the missing tool again. Opening the conversation on a device without those tools still opens your saved files.
+
 ## Ask an agent to create a model
 
 Open **Connect a tool**, search for **Instafy AR** and confirm the installation. The [skill](https://github.com/instafy-dev/ar-skill-pack/tree/main/skills/instafy-ar) is installed in this space only. The equivalent chat command is
