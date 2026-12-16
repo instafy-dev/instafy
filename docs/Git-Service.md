@@ -202,6 +202,14 @@ Clients still use their authorized workspace reader to fetch changed content.
 
 ### Planned Git edge maintenance
 
+Test a **local image** before putting it into service. Run
+`node scripts/check-git-edge-image.mjs IMAGE` on a Docker host that can run its architecture.
+The check starts a disposable, unprivileged container without external networking. It checks
+health, sends a rejected request, waits, checks health again and stops that container with
+SIGUSR1. It requires the quiet interval and a successful drain on standard error before it
+returns the tested local image ID. It removes the test container on exit. The test uses
+`/bin/bash` in the image for loopback HTTP. It never signals a serving container.
+
 On Unix, send SIGUSR1 to close the listener and let admitted HTTP requests finish without
 the ordinary eight-second cutoff. For a container that runs this version of `git-edge` directly
 as PID 1, use `docker stop --signal SIGUSR1 --timeout -1 <container-id>`. Confirm image support

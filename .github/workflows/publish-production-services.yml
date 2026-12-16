@@ -291,6 +291,18 @@ jobs:
             --no-progress \
             "$RELEASE_TAG"
 
+      - name: Verify Git edge maintenance in the scanned image
+        if: matrix.key == 'gitEdge'
+        id: edge_maintenance
+        shell: bash
+        env:
+          RELEASE_COMMIT: ${{ needs.authorize.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          image_id="$(node scripts/check-git-edge-image.mjs "$RELEASE_TAG" "$RELEASE_COMMIT")"
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "image_id=$image_id" >> "$GITHUB_OUTPUT"
+
       - name: Login to GHCR after the gate passes
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
@@ -303,6 +315,7 @@ jobs:
         shell: bash
         env:
           IMAGE_KEY: ${{ matrix.key }}
+          CHECKED_EDGE_ID: ${{ steps.edge_maintenance.outputs.image_id }}
           RELEASE_COMMIT: ${{ needs.authorize.outputs.commit_sha }}
         run: |
           set -euo pipefail
@@ -311,6 +324,10 @@ jobs:
           # some layers. Retry only this already-scanned local image; never rebuild.
           push_succeeded=false
           for attempt in 1 2 3 4; do
+            if [[ "$IMAGE_KEY" == gitEdge ]]; then
+              [[ "$CHECKED_EDGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+              test "$(docker image inspect --format '{{.Id}}' "$RELEASE_TAG")" = "$CHECKED_EDGE_ID"
+            fi
             attempt_log="${push_log}.attempt-${attempt}"
             if docker push "$RELEASE_TAG" 2>&1 | tee "$attempt_log"; then
               mv "$attempt_log" "$push_log"
