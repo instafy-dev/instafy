@@ -79,6 +79,17 @@ In a Holoprint-enabled build, open **Perspective** on a saved GLB or on the sele
 4. Choose **Start camera**, allow video and face the center of the preview. Set your measured eye-to-screen distance (300–1400 mm), then choose **Set center** once the marker is detected. Move sideways slowly, keeping the marker facing the display. Return to the neutral pose before recentering.
 5. If the marker disappears or two are visible, manual control takes over. Tracking resumes when a single valid marker returns. **Stop camera**, closing the preview or hiding the page stops capture. Frames and tracking coordinates stay in memory on this device.
 
+### Align an angled projector
+
+Use **Align projector** in Perspective to correct a trapezoidal image on a flat surface. This only changes the local preview. The chosen revision, print size, orientation and job settings stay fixed.
+
+1. Position the projector and window first. Mark a rectangle on the projection surface with its top edge facing up. A flat landscape A4 sheet works. Measure the actual width and height in millimeters, each between 50 and 3,000.
+2. Enter both measurements. Drag each crosshair to the corresponding physical corner. Use arrows to move one pixel at a time or Shift and arrows for ten. If the corners cross or the angle is too steep, move the projector and start again.
+3. Check that the white cross hits the intersection of the physical diagonals. Compare the projected grid spacing with the listed cell size in both directions. Choose **Use alignment** only if these agree. A curved surface or lens distortion can leave interior errors even when the corners line up.
+4. For tracking, keep the camera level and facing straight out from the surface. Center the viewer on the measured rectangle and measure the perpendicular distance. Only the projector can be off axis. Starting alignment stops camera capture. Start it again explicitly after alignment.
+
+Closing Perspective discards the alignment. Hiding the tab or a detected shift of the viewport, window or zoom clears it and stops tracking. Recheck the grid with **Adjust corners** after moving equipment. Studio cannot detect physical movement of the projector. Use **Reset alignment** to return to a fitted preview.
+
 While camera access is pending or active, Studio also checks the live source on opening and six seconds after each successful check. If the file changes or verification fails or takes over 12 seconds, the preview closes its camera and asks you to reopen. The check uses workspace metadata when possible. A desktop working file without a blob ID can require a local reread and hash.
 
 The pose assumes a centered camera lens and estimates head translation from the marker relative to its starting position. A tilted head, a distant or obscured marker, lens distortion and digital zoom can introduce drift or drop tracking. This is a single-view display experiment. Use actual measurements to judge fit. Physical display, camera and projection alignment still need a bench check.

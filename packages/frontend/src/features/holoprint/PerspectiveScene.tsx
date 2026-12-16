@@ -8,8 +8,11 @@ import {
   clipped, depthOffset, dimensions, fitScale, projectScreen,
   type Dimensions, type Eye, type Orientation,
 } from "./perspectiveProjection";
+import type { ProjectorPlane } from "./projectorPlane";
 
-type View = { orientation: Orientation; scalePermille: number; eye: Eye; mmPerPixel: number | null };
+type View = {
+  orientation: Orientation; scalePermille: number; eye: Eye; mmPerPixel: number | null; plane?: ProjectorPlane;
+};
 type Size = Dimensions & { clipped: boolean };
 type Props = View & { bytes: Uint8Array<ArrayBuffer>; onSize: (size: Size | null) => void };
 
@@ -47,6 +50,9 @@ function mount(canvas: HTMLCanvasElement, model: Group, notify: Props["onSize"],
     // Without a physical calibration use a fixed virtual short edge. The
     // object stays still as the eye moves, including changes in distance.
     const pitch = view.mmPerPixel ?? 180 / Math.min(w, h);
+    // Keep the eye and the frustum in the physical plane's coordinate system.
+    // The final canvas warp corrects the projector after depth testing.
+    const calibrated = view.mmPerPixel !== null || !!view.plane;
     const changed = !previous || state?.orientation !== view.orientation;
     if (changed) {
       // loadScene wraps the original glTF scene in an identity Group.
@@ -57,8 +63,9 @@ function mount(canvas: HTMLCanvasElement, model: Group, notify: Props["onSize"],
       box.getSize(span);
       box.getCenter(center);
     }
-    if (changed || resized || state?.mmPerPixel !== view.mmPerPixel || state?.scalePermille !== view.scalePermille) {
-      const scale = view.mmPerPixel === null ? fitScale(span, w * pitch, h * pitch) : view.scalePermille;
+    if (changed || resized || state?.plane !== view.plane ||
+        state?.mmPerPixel !== view.mmPerPixel || state?.scalePermille !== view.scalePermille) {
+      const scale = calibrated ? view.scalePermille : fitScale(span, w * pitch, h * pitch);
       const origin = new Vector3(0, 0, depthOffset(span.z * scale));
       display.scale.setScalar(scale);
       display.position.copy(center).multiplyScalar(-scale).add(origin);
@@ -68,9 +75,10 @@ function mount(canvas: HTMLCanvasElement, model: Group, notify: Props["onSize"],
     state = view;
     width = w;
     height = h;
-    projectScreen(camera, view.eye, w * pitch, h * pitch, span.z * display.scale.z);
+    projectScreen(camera, view.eye, view.plane?.widthMm ?? w * pitch,
+      view.plane?.heightMm ?? h * pitch, span.z * display.scale.z);
     const size = dimensions(nativeSpan, view.orientation, view.scalePermille);
-    const cut = view.mmPerPixel !== null && clipped(camera, display, bounds);
+    const cut = calibrated && clipped(camera, display, bounds);
     renderer.render(scene, camera);
     if (!previous || previous.clipped !== cut || previous.width !== size.width ||
       previous.height !== size.height || previous.depth !== size.depth) {
@@ -93,18 +101,18 @@ function mount(canvas: HTMLCanvasElement, model: Group, notify: Props["onSize"],
   };
 }
 
-export function PerspectiveScene({ bytes, orientation, scalePermille, eye, mmPerPixel, onSize }: Props) {
+export function PerspectiveScene({ bytes, orientation, scalePermille, eye, plane, mmPerPixel, onSize }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const view = useRef<ReturnType<typeof mount> | null>(null);
-  const latest = useRef({ orientation, scalePermille, eye, mmPerPixel });
+  const latest = useRef({ orientation, scalePermille, eye, plane, mmPerPixel });
   const report = useRef(onSize);
   const [status, setStatus] = useState<"opening" | "ready" | "failed">("opening");
 
   useLayoutEffect(() => { report.current = onSize; }, [onSize]);
   useLayoutEffect(() => {
-    latest.current = { orientation, scalePermille, eye, mmPerPixel };
+    latest.current = { orientation, scalePermille, eye, plane, mmPerPixel };
     view.current?.update(latest.current);
-  }, [orientation, scalePermille, eye, mmPerPixel]);
+  }, [orientation, scalePermille, eye, plane, mmPerPixel]);
 
   useEffect(() => {
     const element = canvas.current!;
@@ -140,7 +148,9 @@ export function PerspectiveScene({ bytes, orientation, scalePermille, eye, mmPer
   }, [bytes]);
 
   return <>
-    <canvas ref={canvas} aria-label="Perspective preview" className="pointer-events-none absolute inset-0 block h-full w-full" />
+    <canvas ref={canvas} aria-label="Perspective preview"
+      style={plane && { transformOrigin: "0 0", transform: plane.transform }}
+      className="pointer-events-none absolute inset-0 block h-full w-full" />
     {status !== "ready" && <div className="pointer-events-none absolute inset-0 grid place-items-center bg-slate-100 p-4 text-sm text-slate-700">
       {status === "opening" ? <LoadingStatus>Opening model…</LoadingStatus> :
         <span role="alert">Couldn’t render the preview. Check the model and WebGL 2 support.</span>}
