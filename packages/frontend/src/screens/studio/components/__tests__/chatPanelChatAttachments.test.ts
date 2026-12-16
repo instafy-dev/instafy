@@ -58,8 +58,10 @@ describe("ChatPanel chat attachments", () => {
   });
 
   it("sends a merge through the attachment-aware helper with the space's answer and the files it builds", () => {
+    // Resolve the current draft at submission time, even when it needs attachments.
+    expect(chatPanel).toContain("const merge = conflictForMerge(notice, current.activeProjectId, filesVersioningOriginId, file);");
     const merge = callArguments(chatPanel, "sendWorkspaceFileStaleMerge");
-    expect(merge).toContain("notice,");
+    expect(merge).toContain("notice: merge,");
     expect(merge).toContain("chatAttachments,");
     // The helper's options (the snapshot files) reach the submit flow as they are.
     expect(merge).toContain("submit: (prompt, options) => onSubmit(conversationId, prompt, options),");
