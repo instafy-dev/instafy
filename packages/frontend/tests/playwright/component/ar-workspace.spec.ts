@@ -22,7 +22,7 @@ async function mount(page: Page) {
   const scannerRequests: string[] = [];
   page.on("request", request => {
     const path = new URL(request.url()).pathname;
-    if (/\/photoScan\/(PhotoScan|ScanCamera|photo|coverage)\.tsx?$/.test(path)) scannerRequests.push(path);
+    if (path.includes("/src/ar/photoScan/")) scannerRequests.push(path);
   });
   const deps = await resolveViteReactDependencies(page);
   const main = `
@@ -108,6 +108,15 @@ test("edits a local model and reopens the saved GLB with the same dimensions and
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test("opens a saved capture without loading the scanner or offering fresh capture controls", async ({ page }) => {
+  const scannerRequests = await mount(page);
+  await page.getByLabel("3D model file").setInputFiles({ name: "capture.glb", mimeType: "model/gltf-binary", buffer: model(true) });
+  await expect(page.getByText(/Object Capture estimate/)).toBeVisible();
+  await expect(page.getByLabel("Measured height (mm)")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reverse turn order" })).toHaveCount(0);
+  expect(scannerRequests).toEqual([]);
+});
+
 test("turns eight local silhouettes into a measured copy and reopens it in chat", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const scannerRequests = await mount(page);
@@ -117,6 +126,8 @@ test("turns eight local silhouettes into a measured copy and reopens it in chat"
   await expect(button("Scan with depth")).toHaveCount(0);
   await expect(page.getByLabel("Take a scan photo")).toHaveAttribute("capture", "environment");
   expect(scannerRequests).toContain("/src/ar/photoScan/PhotoScan.tsx");
+  expect(scannerRequests).toContain("/src/ar/photoScan/build.ts");
+  expect(scannerRequests.some(path => path.includes("reconstruct.worker"))).toBe(false);
   // Orthographic projections of a 100 × 80 × 20 mm box at 45° intervals.
   const views = await page.evaluate(() => Array.from({ length: 8 }, (_, i) => {
     const canvas = document.createElement("canvas");
@@ -140,6 +151,7 @@ test("turns eight local silhouettes into a measured copy and reopens it in chat"
   await button("Build 3D model").click();
   const hint = page.getByText(/Estimated from eight outlines/);
   await expect(hint).toBeVisible({ timeout: 20_000 });
+  expect(scannerRequests.some(path => path.includes("reconstruct.worker"))).toBe(true);
   await expect(page.getByText(/This scan has .* surfaces/)).toBeVisible();
   await expect(button("Use saved copy in chat")).toHaveCount(0);
   await button("Save copy").click();
@@ -195,8 +207,12 @@ test("repairs a backwards scan without losing the front, edits or original copy"
   await build([0, 1, 2, 3, 4, 5, 6, 7]);
   await expect(body).toHaveAttribute("data-blob", /^[a-f0-9]{40}$/);
   const correct = (await body.getAttribute("data-blob"))!;
+  await page.getByLabel("Model note").fill("First scan only");
+  await page.getByRole("slider", { name: "Scale" }).press("ArrowRight");
   await button("Discard").click();
   await build([0, 7, 6, 5, 4, 3, 2, 1]);
+  await expect(page.getByLabel("Model note")).toHaveValue("");
+  await expect(body).toHaveAttribute("data-transform", JSON.stringify({ scalePercent: 100, yaw: 0 }));
   await expect(body).not.toHaveAttribute("data-blob", correct);
   const mirror = (await body.getAttribute("data-blob"))!;
   await page.getByLabel("Model note").fill("Check raised corner");

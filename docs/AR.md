@@ -33,7 +33,7 @@ Ask for a table 80 cm wide, 45 cm high and 50 cm deep. The skill creates a metri
 
 ## Scan from photos
 
-Open **+ → Scan from photos** in a writable, versioned chat, or **Files → File actions → 3D & AR → Scan from photos**. The scanner is built into Studio and works without the optional Instafy AR agent skill. Use an ordinary camera or existing photos. Supported iPhones and iPads also offer [Scan with depth](#scan-with-depth).
+Open **+ → Scan from photos** in a writable, versioned chat, or **Files → File actions → 3D & AR → Scan from photos**. Studio loads the scanner when you choose it. Opening a saved model, including a previous scan, leaves capture and reconstruction unloaded. The scanner works without the optional Instafy AR agent skill. Use an ordinary camera or existing photos. Supported iPhones and iPads also offer [Scan with depth](#scan-with-depth).
 
 1. Pick a rigid, opaque object. Put it against a plain contrasting background with soft lighting. Mark its centre and eight turn positions. Keep the camera fixed, level with the middle of the object and far enough away to limit perspective distortion. Keep the same zoom and leave a margin around the object.
 2. Start at the front. On devices with a live camera, tap **Start camera**, allow camera access and check the highlighted outline. Tap **Capture view 1**. Turn the object 45° clockwise as seen from above. Its front should move left in the picture. Keep the centre fixed and capture each of the remaining seven views. You can also use **Single photo** or **Take photo** for one picture at a time, or **Choose photos** to pick files in turn order.

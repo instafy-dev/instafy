@@ -156,7 +156,7 @@ it("rebuilds only a fresh scan, retaining the previous model and saved handoff i
   try {
     await act(async () => root.render(<ARWorkspace onExitPhotoScan={vi.fn()} onUseSavedCopy={vi.fn()}
       saveCopy={save} onViewProtectionChange={protect} />));
-    await act(async () => { await import("../photoScan/PhotoScan"); });
+    await act(async () => { await import("../photoScan/ScanWorkspace"); });
     const input = container.querySelector<HTMLInputElement>('[aria-label="Choose scan photos"]')!;
     Object.defineProperty(input, "files", { value: views.map((_, i) => new File([""], String(i))) });
     await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });

@@ -1,4 +1,4 @@
-export const VIEW_COUNT = 8;
+export { SILHOUETTE_VIEWS as VIEW_COUNT } from "../modelFile";
 export const MIN_HEIGHT_MM = 10;
 export const MAX_HEIGHT_MM = 2000;
 export const MAX_EDGE = 384;

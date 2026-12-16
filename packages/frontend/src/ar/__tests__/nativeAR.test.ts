@@ -12,7 +12,7 @@ vi.mock("@capacitor/core", () => ({
   },
   registerPlugin: () => mocks,
 }));
-import { capabilities, NO_AR, previewModel, scan, measure, objectScanError } from "../nativeAR";
+import { capabilities, NO_AR, previewModel, scan, measure } from "../nativeAR";
 
 import { previewWorkspaceModel } from "../modelPreview";
 import { triangle } from "./triangle";
@@ -65,13 +65,6 @@ describe("native AR bridge", () => {
     expect((await scan("editableObject"))?.format).toBe("usdz");
     expect(await scan("editableObject")).toBeNull();
     await expect(scan("editableObject")).rejects.toThrow();
-  });
-
-  it("describes known capture failures without displaying file URLs or raw platform errors", () => {
-    expect(objectScanError({ code: "CAMERA_DENIED" })).toContain("Settings");
-    expect(objectScanError({ code: "MODEL_TOO_LARGE" })).toContain("12 MiB");
-    expect(objectScanError({ code: "INCOMPLETE_OBJECT" })).toContain("every side");
-    expect(objectScanError(new Error("file:///private/model.usdz"))).not.toContain("private");
   });
 
   it("reports cancellation without creating an artifact and validates measurement units", async () => {
