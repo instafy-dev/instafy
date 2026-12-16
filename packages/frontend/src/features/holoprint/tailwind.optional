@@ -1,0 +1,2 @@
+This feature is absent from both bundled Studio manifests.
+Skip its Tailwind utilities in public and hosted builds.

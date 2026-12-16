@@ -30,6 +30,13 @@ and branded UI stay in the integration package, while the application depends
 only on the generic feature API. This is deliberately a trusted build-time
 plugin seam, not a runtime marketplace or arbitrary remote-code loader.
 
+Tailwind scans source files independently of JavaScript imports. A feature absent
+from both the public and hosted manifests can add a `tailwind.optional` file to
+its directory under `packages/frontend/src/features/`. Those two builds then
+skip the directory when generating utilities. Remove the marker when adding the
+feature to either bundled manifest. Custom manifests retain the full scan so
+they can compose optional modules without losing styles.
+
 ## Filesystem Model
 - Hosted workers materialize per-space workspaces under `WORKSPACE_ROOT/<project_id>`.
 - The hosted workspace gateway (the controller's `HOSTED_ORIGIN_ENDPOINT`) keeps no working
