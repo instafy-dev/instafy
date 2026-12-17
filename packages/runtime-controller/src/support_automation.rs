@@ -117,26 +117,27 @@ pub(super) async fn claim(
     // At most one event per destination. Different schedulers can take
     // different destinations. A crashed scheduler loses its lease as usual.
     let rows = state.pool.get().await?.query(
-        "with due as (
+        &format!("with due as (
            select a.id, pending.id as event_id, login.id as subscription_id
              from support_automation_routes r
              join automations a on a.id=r.automation_id and a.user_id=r.owner_id
                   and a.project_id=r.project_id and a.conversation_id=r.conversation_id
              left join user_credentials login on login.user_id=r.owner_id
-                  and login.id::text=a.metadata->>'supportSubscription'
+                  and login.id::text=coalesce(a.metadata->'supportSubscription'->>'credentialId',
+                                               a.metadata->>'supportSubscription')
                   and login.is_default and login.revoked_at is null and login.kind='codex_auth_json'
                   and login.id::text<>$4 and login.id<>'00000000-0000-0000-0000-000000000000'
              join lateral (
                 select e.id, e.activity_at from support_automation_events e
                 join bug_reports b on b.id=e.report_id
                 where e.route_id=r.id and e.run_id is null and not e.superseded
+                  and (not (a.metadata ? 'supportSubscription') or (login.id is not null and {}))
                   and b.user_id=r.reporter_id and r.project_id is distinct from b.project_id
                   and (r.all_source_projects or r.source_project_id is not distinct from b.project_id)
                   and b.status<>'resolved' and b.customer_last_message_at=e.activity_at
                 order by e.activity_at,e.id limit 1
              ) pending on true
             where r.enabled and ($1::uuid is null or a.id=$1)
-              and (not (a.metadata ? 'supportSubscription') or login.id is not null)
               and a.status='active' and a.mode='prompt' and a.result_visibility='private'
               and (a.locked_until is null or a.locked_until<=now())
               and exists (select 1 from projects where id=a.project_id and status<>'deleted')
@@ -147,6 +148,7 @@ pub(super) async fn claim(
          )
          update automations a set locked_until=now()+($3::bigint * interval '1 second')
           from due where a.id=due.id returning a.*, due.event_id, due.subscription_id",
+          subscription::PIN_MATCH),
         &[&only, &AUTOMATION_SCHEDULER_BATCH_SIZE, &AUTOMATION_SCHEDULER_LOCK_SECONDS,
           &crate::config::MANAGED_AI_CREDENTIAL_ID],
     ).await?;
@@ -228,22 +230,23 @@ impl Claim {
     ) -> ApiResult<()> {
         require_private_thread(transaction, project, owner, conversation).await?;
         let valid = transaction.query_opt(
-            "select a.id from automations a
+            &format!("select a.id from automations a
               join support_automation_routes r on r.automation_id=a.id and r.enabled
                 and r.owner_id=a.user_id and r.project_id=a.project_id and r.conversation_id=a.conversation_id
               join support_automation_events e on e.route_id=r.id and e.id=$2
+              left join user_credentials login on login.id=$9::uuid and login.user_id=a.user_id
               join bug_reports b on b.id=e.report_id and b.user_id=r.reporter_id
                 and r.project_id is distinct from b.project_id
                 and (r.all_source_projects or r.source_project_id is not distinct from b.project_id)
              where a.id=$1 and a.project_id=$3 and a.user_id=$4 and a.conversation_id=$5
                and a.locked_until=$6 and a.locked_until>clock_timestamp() and a.updated_at=$7
                and (case when $9::uuid is null then not (a.metadata ? 'supportSubscription')
-                         else a.metadata->>'supportSubscription'=$9::uuid::text end)
+                         else login.id is not null and {} end)
                and a.status='active' and a.mode='prompt' and a.result_visibility='private'
                and b.status<>'resolved' and b.customer_last_message_at=e.activity_at
                and not exists (select 1 from agent_jobs where conversation_id=$5
                    and status in ('queued','leased') and run_id is distinct from $8)
-             for update of a skip locked for update of r,b",
+             for update of a skip locked for update of r,b", subscription::PIN_MATCH),
             &[&self.automation_id, &self.event_id, &project, &owner, &conversation,
               &self.locked_until, &self.revision, &run, &self.subscription],
         ).await.map_err(|_| internal_error("failed to check support dispatch"))?;

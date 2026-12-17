@@ -599,14 +599,34 @@ async fn failed_event_insertion_rolls_back_customer_submission() -> anyhow::Resu
 
 #[tokio::test]
 async fn support_subscription_blocks_missing_swapped_and_revoked_logins() -> anyhow::Result<()> {
-    with_fixture("support-subscription", check_subscription_worker).await
+    with_fixture("support-subscription", async |case| {
+        check_subscription_worker(case, false).await
+    })
+    .await
 }
 
-async fn check_subscription_worker(case: &SupportAutomation) -> anyhow::Result<()> {
+#[tokio::test]
+async fn single_submission_only_runs_matching_steps_once_on_the_pinned_subscription(
+) -> anyhow::Result<()> {
+    with_fixture("support-single", async |case| {
+        check_subscription_worker(case, true).await
+    })
+    .await
+}
+
+async fn check_subscription_worker(case: &SupportAutomation, single: bool) -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
     let selected = Uuid::new_v4();
     let url = format!("/automations/{}", case.automation_id);
     let patch = |body| automation_json_request(&case.app, "PATCH", &url, &case.owner_token, body);
-    let pin = json!({"supportSubscription":selected});
+    let pin = if single {
+        json!({"supportSubscription":{
+            "schemaVersion":1, "credentialId":selected, "reporterId":case.reporter_id,
+            "oneSubmissionSha256":hex::encode(Sha256::digest(SHARED_STEPS.as_bytes()))
+        }})
+    } else {
+        json!({"supportSubscription":selected})
+    };
     assert_eq!(
         patch(json!({"metadata":pin})).await?.0,
         StatusCode::BAD_REQUEST
@@ -629,6 +649,25 @@ async fn check_subscription_worker(case: &SupportAutomation) -> anyhow::Result<(
             .await?;
     assert_eq!(status, StatusCode::OK);
     assert!(updated["metadata"].get("supportSubscription").is_none());
+    if single {
+        case.set_all_sources(true).await?;
+        // Earlier ordinary reports and other reproductions still reach Support.
+        // They cannot run or block the single authorized event.
+        let ordinary = case.report().await?;
+        case.elapse_report_cooldown(ordinary).await?;
+        let (status, other) = automation_json_request(
+            &case.app,
+            "POST",
+            "/support/reports",
+            &case.reporter_token,
+            json!({"expectedUserId":case.reporter_id,"clientRequestId":Uuid::new_v4(),
+                   "message":"Unrelated","automationReproduction":"Different steps"}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::CREATED);
+        case.elapse_report_cooldown(Uuid::parse_str(other["id"].as_str().unwrap())?)
+            .await?;
+    }
     let (status, _) = automation_json_request(
         &case.app,
         "POST",
@@ -708,6 +747,29 @@ async fn check_subscription_worker(case: &SupportAutomation) -> anyhow::Result<(
         &[&selected],
     )
     .await?;
+    if single {
+        let set_pin = async |value: Value| {
+            sql(
+                &case.pool,
+                "update automations set metadata=$2 where id=$1",
+                &[&case.automation_id, &value],
+            )
+            .await
+        };
+        for (field, invalid) in [
+            ("reporterId", json!(case.operator_id)),
+            ("schemaVersion", json!(2)),
+            ("oneSubmissionSha256", json!(null)),
+            ("unknown", json!(true)),
+        ] {
+            let mut changed = pin.clone();
+            changed["supportSubscription"][field] = invalid;
+            set_pin(changed).await?;
+            case.tick().await?;
+            assert_eq!(case.jobs().await?, 0, "{field}");
+        }
+        set_pin(pin.clone()).await?;
+    }
     tokio::try_join!(case.tick(), case.tick())?;
     assert_eq!(case.jobs().await?, 1);
     let job: Uuid = sql_one(
@@ -814,6 +876,25 @@ async fn check_subscription_worker(case: &SupportAutomation) -> anyhow::Result<(
             "CODEX_MODEL_PROVIDER":"openai","CODEX_AGENT_REASONING_EFFORT":"ultra"
         })
     );
+    if single {
+        sql(
+            &case.pool,
+            "update automations set metadata=jsonb_set(metadata,
+            '{supportSubscription,oneSubmissionSha256}', 'null') where id=$1",
+            &[&case.automation_id],
+        )
+        .await?;
+        assert_eq!(
+            agent_call(&renew, json!({"lease_attempt":1})).await?.0,
+            StatusCode::FORBIDDEN
+        );
+        sql(
+            &case.pool,
+            "update automations set metadata=$2 where id=$1",
+            &[&case.automation_id, &pin],
+        )
+        .await?;
+    }
     sql(
         &case.pool,
         "update user_credentials set revoked_at=now() where id=$1",
@@ -840,6 +921,43 @@ async fn check_subscription_worker(case: &SupportAutomation) -> anyhow::Result<(
         agent_call("/agent/secrets", json!({"jobId":job})).await?.0,
         StatusCode::FORBIDDEN
     );
+    if single {
+        sql(
+            &case.pool,
+            "update agent_jobs set status='completed' where id=$1",
+            &[&job],
+        )
+        .await?;
+        sql(
+            &case.pool,
+            "update user_credentials set revoked_at=null where id=$1",
+            &[&selected],
+        )
+        .await?;
+        let first: Uuid = sql_one(
+            &case.pool,
+            "select report_id from support_automation_events where id=$1",
+            &[&event],
+        )
+        .await?;
+        case.elapse_report_cooldown(first).await?;
+        assert_eq!(
+            case.follow_up(first, Uuid::new_v4()).await?.0,
+            StatusCode::CREATED
+        );
+        let (status, _) = automation_json_request(
+            &case.app,
+            "POST",
+            "/support/reports",
+            &case.reporter_token,
+            json!({"expectedUserId":case.reporter_id,"clientRequestId":Uuid::new_v4(),
+                   "message":"Same steps again","automationReproduction":SHARED_STEPS}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::CREATED);
+        tokio::try_join!(case.tick(), case.tick())?;
+        assert_eq!(case.jobs().await?, 1);
+    }
     Ok(())
 }
 

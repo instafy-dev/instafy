@@ -141,6 +141,33 @@ If the connection or model becomes unavailable during a job, the job
 cannot switch to Instafy AI, an API key or another subscription. A hosted
 machine can still incur runtime charges independently of model usage.
 
+### Limit a subscription to one matching submission
+
+For a one-time test with an existing reporter, keep the destination paused
+and use a new, unused automation. A trusted operator can replace the UUID
+string in `automations.metadata.supportSubscription` with an object containing
+exactly these four fields.
+
+| Field | Required value |
+| --- | --- |
+| `schemaVersion` | Number `1` |
+| `credentialId` | The owner's default ChatGPT connection UUID |
+| `reporterId` | The authenticated reporter UUID on the route |
+| `oneSubmissionSha256` | Lowercase SHA-256 of the UTF-8 bytes of the exact reproduction steps as stored |
+
+Use synthetic steps agreed in advance. The ordinary description and private
+diagnostics are never inputs to this check. Only a new submission with those
+explicitly shared steps can start a job. Other reports and replies still reach
+Support. Older reports are never backfilled. A committed job consumes the
+authorization, including when that job later fails. A failed launch before
+commit leaves the event pending. A worker can renew its own active lease.
+
+Verify the current controller and scheduler versions and the credential
+before enabling the route. An older scheduler expecting a UUID string cannot
+dispatch with the object. Leave a used destination paused and disable its
+route. Removing the restriction or changing it back to a UUID can release
+other pending events.
+
 ### Sharing reproduction steps
 
 The report form checks `GET /support/automation-availability` for the

@@ -10,6 +10,25 @@ pub(crate) const SCOPE: &str = "support.event";
 pub(crate) const JOB_MARKER: &str = "support_subscription_only";
 type ResultOf<T> = Result<T, (StatusCode, Json<ApiError>)>;
 
+// Shared by scheduler selection, transactional binding and live lease checks.
+// The original UUID string is a reusable pin. The versioned object permits
+// one explicitly shared reproduction, without scanning the reporter's inbox.
+// A committed event can renew its own lease. A new event can never consume
+// the same authorization, even after the first job finishes or fails.
+pub(super) const PIN_MATCH: &str = "(
+    a.metadata->'supportSubscription'=to_jsonb(login.id)
+    or (e.kind='submitted' and e.source_id=e.report_id
+        and (e.job_id is not null or (a.last_run_at is null and not exists (
+            select 1 from support_automation_events used
+             where used.route_id=r.id and used.run_id is not null)))
+        and exists (
+            select 1 from support_automation_reproductions s
+             where s.submission_id=e.id and a.metadata->'supportSubscription'=jsonb_build_object(
+               'schemaVersion',1,'credentialId',login.id,'reporterId',r.reporter_id,
+               'oneSubmissionSha256',encode(sha256(convert_to(s.steps,'UTF8')),'hex'))
+        ))
+)";
+
 fn unavailable() -> (StatusCode, Json<ApiError>) {
     crate::forbidden("Private Support subscription unavailable")
 }
@@ -25,7 +44,8 @@ pub(crate) async fn authorize_dispatch(
 ) -> ResultOf<()> {
     let row = tx
         .query_opt(
-            "select a.metadata->>'supportSubscription' as pin, a.user_id
+            "select coalesce(a.metadata->'supportSubscription'->>'credentialId',
+                             a.metadata->>'supportSubscription') as pin, a.user_id
            from automations a
           where a.conversation_id=$1 and a.metadata ? 'supportSubscription'",
             &[&conversation],
@@ -117,7 +137,8 @@ pub(super) async fn require_bound_job(
         .filter(|id| !id.is_nil() && !crate::credentials::is_managed_ai_credential_id(id))
         .ok_or_else(unavailable)?;
     tx.query_opt(
-        "select j.id from agent_jobs j
+        &format!(
+            "select j.id from agent_jobs j
            join support_automation_events e on e.job_id=j.id and e.run_id=j.run_id
            join support_automation_routes r on r.id=e.route_id and r.enabled
                 and r.project_id=j.project_id and r.conversation_id=j.conversation_id
@@ -127,13 +148,14 @@ pub(super) async fn require_bound_job(
            join automations a on a.id=r.automation_id and a.user_id=r.owner_id
                 and a.project_id=r.project_id and a.conversation_id=r.conversation_id
                 and a.status='active' and a.result_visibility='private' and a.mode='prompt'
-           join user_credentials u on u.id=j.credential_id and u.user_id=r.owner_id
-                and u.id::text=a.metadata->>'supportSubscription'
-                and u.kind='codex_auth_json' and u.revoked_at is null and u.is_default
+           join user_credentials login on login.id=j.credential_id and login.user_id=r.owner_id
+                and {PIN_MATCH}
+                and login.kind='codex_auth_json' and login.revoked_at is null and login.is_default
           where j.id=$1 and j.credential_id=$2 and j.status='leased'
             and j.engine is null and j.grant_ids is null and j.persistent_model_requests is null
             and j.intent='feature' and j.payload->'support_subscription_only'='true'::jsonb
-            and j.lease_expires_at>clock_timestamp() for share of u",
+            and j.lease_expires_at>clock_timestamp() for share of login"
+        ),
         &[&job, &id],
     )
     .await
