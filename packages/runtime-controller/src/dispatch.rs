@@ -1050,6 +1050,25 @@ fn notice_agent_identity(target: &AgentTarget) -> JsonValue {
     identity
 }
 
+/// A mixed message can permit edits while a single recipient may only read.
+/// Keep that agent's run and job on the direct plan-only lease contract.
+/// The shared prompt and the other recipients keep their own permissions.
+fn apply_target_write_scope(
+    request: &mut DispatchPromptNormalized,
+    target: &AgentTarget,
+    scope: Option<&AgentWriteScopeAssignment>,
+) {
+    apply_agent_write_scope_metadata(&mut request.metadata, scope);
+    if target.claude_code && scope.is_some_and(AgentWriteScopeAssignment::is_read_only) {
+        request.execution_mode = EXECUTION_MODE_PLAN_ONLY.to_string();
+        request.workspace_mode = WORKSPACE_MODE_SHARED_READ.to_string();
+        request.metadata["execution_mode"] = json!(EXECUTION_MODE_PLAN_ONLY);
+        request.metadata["executionMode"] = json!(WORKSPACE_MODE_SHARED_READ);
+        request.metadata["workspaceMode"] = json!(WORKSPACE_MODE_SHARED_READ);
+        request.metadata["writeIntent"] = json!(false);
+    }
+}
+
 fn inject_agent_target_metadata(metadata: &mut JsonValue, target: &AgentTarget) {
     let map = ensure_object(metadata);
     let mut agent_map = JsonMap::new();
@@ -3049,8 +3068,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 chosen.backup,
             );
         }
-        apply_agent_write_scope_metadata(
-            &mut run_request.metadata,
+        apply_target_write_scope(
+            &mut run_request,
+            target,
             write_scope_plan.get(&target.handle),
         );
         insert_run_record(&transaction, &project, &run_request, run_id, &prompt_id).await?;
@@ -3827,8 +3847,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
             &mut agent_request.metadata,
             &target.handle,
         )?;
-        apply_agent_write_scope_metadata(
-            &mut agent_request.metadata,
+        apply_target_write_scope(
+            &mut agent_request,
+            target,
             write_scope_plan.get(&target.handle),
         );
         if skill_mode_ambient_evaluation {
