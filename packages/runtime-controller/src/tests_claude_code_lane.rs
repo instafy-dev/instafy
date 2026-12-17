@@ -2197,36 +2197,83 @@ async fn a_claude_code_turn_held_to_part_of_the_space_is_refused_before_anything
                     .await?;
             }
 
-            for (what, body, scope) in [
+            for (what, body, scope, expect_writer) in [
                 (
                     "an explicit read-only scope",
                     lane_send(lane_metadata(
                         json!({ "writeScope": { "mode": "read_only" } }),
                     )),
                     "read_only",
+                    false,
                 ),
                 (
                     "two agents without write intent",
                     both(json!({ "writeIntent": false })),
                     "read_only",
+                    false,
+                ),
+                (
+                    "read-only beside a writer",
+                    both_with_scopes(json!({ "claude": "read_only" })),
+                    "read_only",
+                    true,
                 ),
                 (
                     "beside an agent that only reads",
                     both_with_scopes(json!({ "helper": "read_only" })),
                     "unscoped",
+                    false,
                 ),
                 (
                     "in its turn beside another agent that writes",
                     both(json!({})),
                     "unscoped",
+                    false,
                 ),
             ] {
                 let (status, response) = lane.send(&owner, chat, &body).await?;
                 anyhow::ensure!(status == StatusCode::OK, "{what}: {status} {response}");
-                let (lane_jobs, _) = lane.jobs_of(&response).await?;
+                let (lane_jobs, other_jobs) = lane.jobs_of(&response).await?;
                 assert_eq!(lane_jobs.len(), 1, "{what}: {response}");
                 let job = &lane_jobs[0];
                 assert_lane_job(job, space.owner, lane.owner_claude, what);
+                if scope == "read_only" {
+                    assert_eq!(job.payload["executionMode"], json!("shared_read"), "{what}");
+                    assert_eq!(
+                        job.payload["metadata"]["execution_mode"],
+                        json!("plan_only"),
+                        "{what}"
+                    );
+                    assert_eq!(job.payload["writeIntent"], json!(false), "{what}");
+                    assert_eq!(
+                        job.payload["metadata"]["writeIntent"],
+                        json!(false),
+                        "{what}"
+                    );
+                    assert!(!crate::origins::job_allows_workspace_mutation(&job.payload));
+                    let run = lane
+                        .metadata_of(
+                            "select metadata from runs where id = $1",
+                            job.run_id.expect("run"),
+                        )
+                        .await?;
+                    assert_eq!(run["execution_mode"], json!("plan_only"), "{what}");
+                    assert_eq!(run["executionMode"], json!("shared_read"), "{what}");
+                    assert_eq!(run["workspaceMode"], json!("shared_read"), "{what}");
+                    assert_eq!(run["writeIntent"], json!(false), "{what}");
+                } else {
+                    assert_eq!(
+                        job.payload["executionMode"],
+                        json!("shared_write"),
+                        "{what}"
+                    );
+                }
+                if expect_writer {
+                    assert_eq!(other_jobs.len(), 1);
+                    let writer = &other_jobs[0].payload;
+                    assert_eq!(writer["executionMode"], json!("shared_write"));
+                    assert!(crate::origins::job_allows_workspace_mutation(writer));
+                }
                 assert_eq!(
                     job.payload["metadata"]["writeScope"]["mode"],
                     json!(scope),

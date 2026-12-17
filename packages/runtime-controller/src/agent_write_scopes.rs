@@ -128,6 +128,10 @@ impl AgentWriteScopeAssignment {
         )
     }
 
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.mode == AgentWriteScopeMode::ReadOnly
+    }
+
     pub(crate) fn is_coordination_required(&self) -> bool {
         self.mode == AgentWriteScopeMode::CoordinationRequired
     }
