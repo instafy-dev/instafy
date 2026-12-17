@@ -197,6 +197,10 @@ pub(crate) fn router() -> Router<AppState> {
             post(test_my_credential),
         )
         .route(
+            "/me/credentials/:credential_id/test-support-subscription",
+            post(test_my_support_subscription),
+        )
+        .route(
             "/projects/:project_id/editor/completions",
             post(request_project_editor_completion),
         )
@@ -1983,14 +1987,136 @@ fn sanitize_conversation_title(raw: &str) -> Option<String> {
     }
 }
 
-async fn probe_credential_via_proxy(
+// Keep this opt-in sample separate from /test. An older controller would
+// silently ignore new request fields and test the login's ordinary default.
+async fn test_my_support_subscription(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: axum::body::Bytes,
+) -> Result<Json<JsonValue>, (StatusCode, Json<ApiError>)> {
+    let context = authenticate_request(&state.config, &headers).await?;
+    let user = require_user_session(&context)?;
+    if !body.is_empty() {
+        return Err(bad_request("This check takes no request body"));
+    }
+    let id = Uuid::parse_str(&id).map_err(|_| bad_request("credentialId must be a valid UUID"))?;
+    if id.is_nil()
+        || is_managed_ai_credential_id(&id)
+        || !can_probe_support_subscription(&state, user, id).await?
+    {
+        return Err(not_found("Default ChatGPT connection unavailable"));
+    }
+
+    // The proxy calls back to lease this exact credential. Release the pool
+    // slot first, then check for revocation or a changed default before OK.
+    let ok = probe_support_subscription(&state, id)
+        .await
+        .unwrap_or(false)
+        && can_probe_support_subscription(&state, user, id).await?;
+    Ok(Json(json!({"ok":ok})))
+}
+
+async fn can_probe_support_subscription(
+    state: &AppState,
+    user: Uuid,
+    id: Uuid,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    let unavailable = || internal_error("Unable to check ChatGPT connection");
+    let connection = state.pool.get().await.map_err(|_| unavailable())?;
+    let row = connection.query_opt(
+        "select limit_resets_at, subscription_usage, statement_timestamp() as now
+           from user_credentials
+          where id=$1 and user_id=$2 and kind='codex_auth_json' and is_default and revoked_at is null",
+        &[&id, &user],
+    ).await.map_err(|_| unavailable())?;
+    Ok(row.is_some_and(|row| {
+        let usage: Option<JsonValue> = row.get("subscription_usage");
+        crate::sign_in_room::credential_limit(
+            row.get("limit_resets_at"),
+            usage.as_ref(),
+            row.get("now"),
+        )
+        .is_none()
+    }))
+}
+
+const SUPPORT_MODEL: &str = "gpt-6.3-astra";
+const SUPPORT_EFFORT: &str = "xhigh";
+
+async fn probe_support_subscription(state: &AppState, id: Uuid) -> Option<bool> {
+    // A standalone proxy may ignore the grant and use its own static key.
+    // Require authenticated controller integration and never follow redirects.
+    let base = state
+        .config
+        .proxy_base_url
+        .as_deref()?
+        .trim()
+        .trim_end_matches('/');
+    let client = &state.origin_proxy_client;
+    let health = client
+        .get(format!("{base}/healthz"))
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+        .ok()?;
+    if !health.status().is_success() {
+        return None;
+    }
+    let health: JsonValue = health.json().await.ok()?;
+    if health["status"] != "ok"
+        || health["controllerIntegration"] != true
+        || health["authenticationRequired"] != true
+        || health["backend"] != "remote_dynamic"
+        || health["requiresCredential"] != true
+    {
+        return None;
+    }
+    let result = credential_probe_request(state, id, Probe::Support)?
+        .send()
+        .await
+        .ok()?;
+    if !result.status().is_success() {
+        return None;
+    }
+    let answer: JsonValue = result.json().await.ok()?;
+    // Reasoning may precede the reply. Accept exactly one assistant text,
+    // with no tool call, refusal or incomplete response alongside it.
+    let mut messages = answer["output"]
+        .as_array()?
+        .iter()
+        .filter(|item| item["type"] != "reasoning");
+    let message = messages.next()?;
+    let [part] = message["content"].as_array()?.as_slice() else {
+        return None;
+    };
+    Some(
+        answer["status"] == "completed"
+            && answer["error"].is_null()
+            && answer["incomplete_details"].is_null()
+            && answer["model"] == SUPPORT_MODEL
+            && answer["reasoning"]["effort"] == SUPPORT_EFFORT
+            && messages.next().is_none()
+            && message["type"] == "message"
+            && message["role"] == "assistant"
+            && part["type"] == "output_text"
+            && part["text"].as_str()?.trim() == "OK",
+    )
+}
+
+enum Probe<'a> {
+    Default(&'a str),
+    Support,
+}
+
+fn credential_probe_request(
     state: &AppState,
     credential_id: Uuid,
-    model: &str,
-) -> Result<CredentialProbeResult, (StatusCode, Json<ApiError>)> {
+    probe: Probe<'_>,
+) -> Option<reqwest::RequestBuilder> {
     let synthetic_project_id = Uuid::new_v4();
     let synthetic_runtime_id = Uuid::new_v4();
-    let Some(proxy_envelope) = issue_proxy_envelope(
+    let proxy_envelope = issue_proxy_envelope(
         &state.config,
         &synthetic_project_id,
         &synthetic_runtime_id,
@@ -2000,16 +2126,10 @@ async fn probe_credential_via_proxy(
         Some("octo"),
         Some("Octo"),
         Some("Credential verification probe"),
-    ) else {
-        return Ok(CredentialProbeResult {
-            ok: false,
-            output: Some("AI proxy is not configured; unable to verify credentials.".to_string()),
-        });
-    };
+    )?;
 
     let endpoint = format!("{}/v1/responses", proxy_envelope.url.trim_end_matches('/'));
-    let body = json!({
-        "model": model,
+    let mut body = json!({
         "input": [
             {
                 "type": "message",
@@ -2025,17 +2145,42 @@ async fn probe_credential_via_proxy(
         "stream": false,
     });
 
-    let response = match state
-        .http_client
-        .post(&endpoint)
-        .bearer_auth(&proxy_envelope.token)
-        .header("content-type", "application/json")
-        .header("accept", "application/json")
-        .timeout(PROXY_ANSWER_TIMEOUT)
-        .json(&body)
-        .send()
-        .await
-    {
+    let client = match probe {
+        Probe::Default(model) => {
+            body["model"] = json!(model);
+            &state.http_client
+        }
+        Probe::Support => {
+            body["model"] = json!(SUPPORT_MODEL);
+            body["reasoning"] = json!({"effort":SUPPORT_EFFORT});
+            body["tool_choice"] = json!("none");
+            &state.origin_proxy_client
+        }
+    };
+    Some(
+        client
+            .post(&endpoint)
+            .bearer_auth(&proxy_envelope.token)
+            .header("content-type", "application/json")
+            .header("accept", "application/json")
+            .timeout(PROXY_ANSWER_TIMEOUT)
+            .json(&body),
+    )
+}
+
+async fn probe_credential_via_proxy(
+    state: &AppState,
+    credential_id: Uuid,
+    model: &str,
+) -> Result<CredentialProbeResult, (StatusCode, Json<ApiError>)> {
+    let Some(request) = credential_probe_request(state, credential_id, Probe::Default(model))
+    else {
+        return Ok(CredentialProbeResult {
+            ok: false,
+            output: Some("AI proxy is not configured; unable to verify credentials.".to_string()),
+        });
+    };
+    let response = match request.send().await {
         Ok(response) => response,
         Err(error) => {
             tracing::warn!(?error, "credential test proxy request failed");
