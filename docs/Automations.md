@@ -143,9 +143,13 @@ Instafy proxy. It uses the owner's subscription allowance and starts no job
 or runtime. Only the owner's active default ChatGPT connection is eligible.
 The controller rejects a known plan limit before sending the prompt.
 
-Require HTTP 200 and `{"ok":true}`. The proxy must use `remote_dynamic`
-with authenticated controller grants and a required credential. The completed
-response must confirm the expected model, effort and reply.
+Require HTTP 200 and `{"ok":true}`. The proxy must authenticate controller
+grants. A `remote_dynamic` proxy must require a credential. A `remote_static`
+proxy qualifies only when it requires a signed credential claim, refuses
+platform and credential-free requests, and reports no active static
+credential or pinned platform model. The probe always requests the selected
+personal login. The completed response must confirm the expected model,
+effort and reply.
 A missing field, refusal, changed default or failed connection
 leaves access unverified. Keep the automation paused in that case. The
 ordinary connection test checks the default model and cannot confirm Ultra.
