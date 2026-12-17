@@ -62,4 +62,7 @@ export function resolveDesktopDownloadsConfig(
   };
 }
 
-export const desktopDownloadsConfig = resolveDesktopDownloadsConfig(import.meta.env);
+export const desktopDownloadsConfig = resolveDesktopDownloadsConfig({
+  VITE_DOWNLOADS_BASE_URL: import.meta.env.VITE_DOWNLOADS_BASE_URL,
+  VITE_DESKTOP_DOWNLOADS_PREFIX: import.meta.env.VITE_DESKTOP_DOWNLOADS_PREFIX,
+});
