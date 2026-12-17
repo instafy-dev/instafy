@@ -134,6 +134,22 @@ automation without the restriction follows the owner's usual AI selection.
    the job used the selected subscription and that no managed AI usage was
    recorded. Pause the automation again before changing its connection.
 
+### Check Astra Ultra access
+
+To check the subscription before enabling intake, the owner can explicitly
+send an authenticated `POST /me/credentials/:credential_id/test-support-subscription`
+with an empty body. This sends a short, fixed prompt through the configured
+Instafy proxy. It uses the owner's subscription allowance and starts no job
+or runtime. Only the owner's active default ChatGPT connection is eligible.
+The controller rejects a known plan limit before sending the prompt.
+
+Require HTTP 200 and `{"ok":true}`. The proxy must use `remote_dynamic`
+with authenticated controller grants and a required credential. The completed
+response must confirm the expected model, effort and reply.
+A missing field, refusal, changed default or failed connection
+leaves access unverified. Keep the automation paused in that case. The
+ordinary connection test checks the default model and cannot confirm Ultra.
+
 The worker requests `gpt-6.3-astra` with Codex's **Ultra** preset. The
 Astra catalog resolves this preset to `xhigh` for inference. If the required
 connection is missing, revoked or no longer the default, dispatch waits.

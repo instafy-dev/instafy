@@ -19,6 +19,13 @@ async fn state_with_proxy(
     pool: PgPool,
     answer: MethodRouter,
 ) -> anyhow::Result<(AppState, AbortingTask<()>)> {
+    state_with_routes(pool, Router::new().route("/v1/responses", answer)).await
+}
+
+async fn state_with_routes(
+    pool: PgPool,
+    routes: Router,
+) -> anyhow::Result<(AppState, AbortingTask<()>)> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let mut config = build_app_config(
         test_origin_private_key(),
@@ -28,11 +35,158 @@ async fn state_with_proxy(
     config.proxy_base_url = Some(format!("http://{}", listener.local_addr()?));
     config.proxy_signing_secret = Some("proxy-wait-signing".to_string());
     let server = spawn_aborting(async move {
-        axum::serve(listener, Router::new().route("/v1/responses", answer))
+        axum::serve(listener, routes)
             .await
             .expect("serve the fake AI proxy");
     });
     Ok((build_test_state(pool, config), server))
+}
+
+#[tokio::test]
+async fn support_subscription_probe_is_private_and_never_uses_another_login() -> anyhow::Result<()>
+{
+    use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
+    use std::sync::{Arc, Mutex};
+
+    let pool = require_origin_test_pool_with_max_size("Support subscription probe", 1).await?;
+    let owner = Uuid::new_v4();
+    let login = Uuid::new_v4();
+    let active = json!({
+        "status": "ok", "backend": "remote_dynamic", "requiresCredential": true,
+        "controllerIntegration": true, "authenticationRequired": true
+    });
+    let integrated = Arc::new(Mutex::new(active.clone()));
+    let health = integrated.clone();
+    let answer = Arc::new(Mutex::new((StatusCode::OK, JsonValue::Null)));
+    let reply = answer.clone();
+    let (sent, received) = std::sync::mpsc::channel();
+    let callback_pool = pool.clone();
+    let routes = Router::new()
+        .route(
+            "/healthz",
+            get(move || async move { Json(health.lock().unwrap().clone()) }),
+        )
+        .route(
+            "/v1/responses",
+            post(
+                move |headers: HeaderMap, Json(body): Json<JsonValue>| async move {
+                    let mut validation = Validation::new(Algorithm::HS256);
+                    validation.set_audience(&["proxy"]);
+                    let claims = decode::<JsonValue>(
+                        headers["authorization"]
+                            .to_str()
+                            .unwrap()
+                            .strip_prefix("Bearer ")
+                            .unwrap(),
+                        &DecodingKey::from_secret(b"proxy-wait-signing"),
+                        &validation,
+                    )
+                    .unwrap()
+                    .claims;
+                    sent.send((claims, body)).unwrap();
+                    // The real proxy leases the credential from the controller.
+                    let _slot = timeout(Duration::from_secs(5), callback_pool.get())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let (status, payload) = reply.lock().unwrap().clone();
+                    (status, Json(payload))
+                },
+            ),
+        );
+    let (state, _server) = state_with_routes(pool.clone(), routes).await?;
+    let bearer = |id| {
+        crate::auth::issue_controller_token(&state.config, &id)
+            .map(|issued| format!("Bearer {}", issued.token))
+            .map_err(|(_, error)| anyhow::anyhow!(error.0.message))
+    };
+    let mine = bearer(owner)?;
+    let other = bearer(Uuid::new_v4())?;
+    let app = router().with_state(state);
+    let uri = |id| format!("/me/credentials/{id}/test-support-subscription");
+    let probe = || call_router(&app, Some(&mine), "POST", uri(login), None);
+    ensure_test_user(&pool, &owner).await?;
+    let outcome = async {
+        sql(
+            &pool,
+            "insert into user_credentials (id,user_id,kind,nonce_b64,ciphertext_b64,is_default)
+             values ($1,$2,'codex_auth_json','fixture','fixture',true)",
+            &[&login, &owner],
+        ).await?;
+        let success = json!({
+            "status": "completed", "error": null, "model": "gpt-6.3-astra",
+            "reasoning": {"effort": "xhigh"},
+            "output": [{"type": "message", "role": "assistant",
+                        "content": [{"type": "output_text", "text": "OK"}]}]
+        });
+        *answer.lock().unwrap() = (StatusCode::OK, success.clone());
+        anyhow::ensure!(
+            probe().await? == (StatusCode::OK, json!({"ok": true})),
+            "Support probe must verify access"
+        );
+        let (claims, body) = received.try_recv()?;
+        anyhow::ensure!(
+            claims["credential_id"] == json!(login) && claims.get("run_id").is_none()
+                && claims.get("job_id").is_none() && claims["native_web_search"] == false
+        );
+        anyhow::ensure!(body == json!({
+            "model": "gpt-6.3-astra", "reasoning": {"effort": "xhigh"},
+            "stream": false, "tool_choice": "none",
+            "input": [{"type": "message", "role": "user",
+                       "content": [{"type": "input_text", "text": CREDENTIAL_PROBE_PROMPT}]}]
+        }));
+
+        for (status, pointer, value) in [
+            (StatusCode::FORBIDDEN, "/status", json!("completed")),
+            (StatusCode::OK, "/status", json!("failed")),
+            (StatusCode::OK, "/error", json!({"message": "provider error"})),
+            (StatusCode::OK, "/model", json!("different-model")),
+            (StatusCode::OK, "/reasoning", JsonValue::Null),
+            (StatusCode::OK, "/reasoning/effort", json!("low")),
+            (StatusCode::OK, "/output/0/content/0/type", json!("refusal")),
+            (StatusCode::OK, "/output/0/content/0/text", json!("private provider detail")),
+        ] {
+            let mut payload = success.clone();
+            *payload.pointer_mut(pointer).unwrap() = value;
+            *answer.lock().unwrap() = (status, payload);
+            anyhow::ensure!(probe().await? == (StatusCode::OK, json!({"ok": false})));
+            received.try_recv()?;
+        }
+        for field in ["controllerIntegration", "authenticationRequired", "requiresCredential", "backend"] {
+            let mut invalid = active.clone();
+            invalid[field] = if field == "backend" { json!("remote_static") } else { json!(false) };
+            *integrated.lock().unwrap() = invalid;
+            anyhow::ensure!(probe().await? == (StatusCode::OK, json!({"ok": false})));
+        }
+        *integrated.lock().unwrap() = active;
+        for auth in [None, Some(other.as_str()), Some("Bearer service-role-token")] {
+            let (status, _) = call_router(&app, auth, "POST", uri(login), None).await?;
+            anyhow::ensure!(status.is_client_error());
+        }
+        for id in [Uuid::nil(), crate::config::managed_ai_credential_id()] {
+            let (status, _) = call_router(&app, Some(&mine), "POST", uri(id), None).await?;
+            anyhow::ensure!(status.is_client_error());
+        }
+        let custom = json!({"input": "arbitrary", "model": "other"});
+        let (status, _) = call_router(&app, Some(&mine), "POST", uri(login), Some(custom)).await?;
+        anyhow::ensure!(status == StatusCode::BAD_REQUEST);
+        for change in [
+            "kind='openai_api_key'",
+            "kind='codex_auth_json',is_default=false",
+            "is_default=true,limit_resets_at=now()+interval '1 hour'",
+            "limit_resets_at=null,subscription_usage=jsonb_build_object('windows',
+                jsonb_build_array(jsonb_build_object('usedPercent',100,'resetAt',extract(epoch from now())+3600)))",
+            "subscription_usage=null,revoked_at=now()",
+        ] {
+            let update = format!("update user_credentials set {change} where id=$1");
+            sql(&pool, &update, &[&login]).await?;
+            anyhow::ensure!(probe().await?.0.is_client_error());
+        }
+        anyhow::ensure!(received.try_recv().is_err(), "unexpected proxy request");
+        Ok(())
+    }.await;
+    sql(&pool, "delete from auth.users where id=$1", &[&owner]).await?;
+    outcome
 }
 
 /// The pool has one connection, as if every other one were busy. A request
