@@ -7,7 +7,7 @@ use jsonwebtoken::errors::ErrorKind as JwtErrorKind;
 use jsonwebtoken::{
     decode, encode, Algorithm, DecodingKey, EncodingKey, Header as JwtHeader, Validation,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -15,19 +15,30 @@ use crate::author_identity::AuthorClaims;
 use crate::{config::AppConfig, internal_error, unauthorized, ApiError};
 use runtime_contracts::AccessTokenClaims;
 
-/// The signed payload: the shared claims plus the optional author claims of
-/// a workspace-write token. The author claims are serialized next to the
-/// shared ones instead of extending [`AccessTokenClaims`], so no other crate
-/// that builds or checks those claims changes; origins that do not read
-/// `author_name` / `author_email` ignore them.
-#[derive(Serialize)]
-struct SignedAccessTokenClaims<'a> {
+/// A run can return to the same runtime under a different job lease.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SupportEventLease {
+    pub job_id: Uuid,
+    pub attempt: i32,
+}
+
+enum TokenDetail {
+    Author(AuthorClaims),
+    SupportEvent(SupportEventLease),
+}
+
+/// Keep purpose-specific signed fields alongside the shared claims so
+/// other crates can continue verifying just [`AccessTokenClaims`].
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct SignedAccessTokenClaims {
     #[serde(flatten)]
-    claims: &'a AccessTokenClaims,
+    pub claims: AccessTokenClaims,
     #[serde(skip_serializing_if = "Option::is_none")]
-    author_name: Option<&'a str>,
+    author_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    author_email: Option<&'a str>,
+    author_email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub support_event: Option<SupportEventLease>,
 }
 
 #[derive(Debug)]
@@ -152,7 +163,32 @@ pub fn mint_scoped_token_with_author(
     request: ScopedTokenRequest,
     author: Option<AuthorClaims>,
 ) -> Result<MintedAccessToken, (StatusCode, Json<ApiError>)> {
-    mint_scoped_token_inner(config, request, None, None, None, None, author)
+    mint_scoped_token_inner(
+        config,
+        request,
+        None,
+        None,
+        None,
+        None,
+        author.map(TokenDetail::Author),
+    )
+}
+
+pub(crate) fn mint_job_token(
+    config: &AppConfig,
+    request: ScopedTokenRequest,
+    runtime_generation: Option<Uuid>,
+    support_event: Option<SupportEventLease>,
+) -> Result<MintedAccessToken, (StatusCode, Json<ApiError>)> {
+    mint_scoped_token_inner(
+        config,
+        request,
+        runtime_generation,
+        None,
+        None,
+        None,
+        support_event.map(TokenDetail::SupportEvent),
+    )
 }
 
 pub fn mint_scoped_token_with_runtime_generation(
@@ -182,7 +218,7 @@ pub fn mint_scoped_token_with_browser_actor(
         None,
         actor_label,
         browser_session_id,
-        author,
+        author.map(TokenDetail::Author),
     )
 }
 
@@ -215,7 +251,7 @@ fn mint_scoped_token_inner(
     latest_expires_at: Option<DateTime<Utc>>,
     actor_label: Option<String>,
     browser_session_id: Option<String>,
-    author: Option<AuthorClaims>,
+    detail: Option<TokenDetail>,
 ) -> Result<MintedAccessToken, (StatusCode, Json<ApiError>)> {
     let private_key_pem = config
         .origin_token_private_key
@@ -274,10 +310,16 @@ fn mint_scoped_token_inner(
         browser_session_id,
     };
 
+    let (author_name, author_email, support_event) = match detail {
+        Some(TokenDetail::Author(author)) => (Some(author.name), Some(author.email), None),
+        Some(TokenDetail::SupportEvent(lease)) => (None, None, Some(lease)),
+        None => (None, None, None),
+    };
     let signed = SignedAccessTokenClaims {
-        claims: &claims,
-        author_name: author.as_ref().map(|author| author.name.as_str()),
-        author_email: author.as_ref().map(|author| author.email.as_str()),
+        claims,
+        author_name,
+        author_email,
+        support_event,
     };
     let token = encode(&header, &signed, &encoding_key)
         .map_err(|error| internal_error(format!("failed to sign access token: {error}")))?;
@@ -297,6 +339,21 @@ pub fn decode_scoped_token(
     token: &str,
     token_label: &str,
 ) -> Result<AccessTokenClaims, (StatusCode, Json<ApiError>)> {
+    decode_claims(config, token, token_label)
+}
+
+pub(crate) fn decode_event_token(
+    config: &AppConfig,
+    token: &str,
+) -> Result<SignedAccessTokenClaims, (StatusCode, Json<ApiError>)> {
+    decode_claims(config, token, "job token")
+}
+
+fn decode_claims<T: serde::de::DeserializeOwned + Clone>(
+    config: &AppConfig,
+    token: &str,
+    token_label: &str,
+) -> Result<T, (StatusCode, Json<ApiError>)> {
     let decoding_source = config
         .origin_token_public_key
         .as_ref()
@@ -313,12 +370,11 @@ pub fn decode_scoped_token(
     validation.validate_exp = true;
     validation.validate_aud = false;
 
-    let token_data = decode::<AccessTokenClaims>(token, &decoding_key, &validation).map_err(
-        |error| match error.kind() {
+    let token_data =
+        decode::<T>(token, &decoding_key, &validation).map_err(|error| match error.kind() {
             JwtErrorKind::ExpiredSignature => unauthorized(format!("{token_label} expired")),
             _ => unauthorized(format!("invalid {token_label}")),
-        },
-    )?;
+        })?;
 
     Ok(token_data.claims)
 }

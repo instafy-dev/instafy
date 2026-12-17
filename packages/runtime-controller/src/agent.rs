@@ -2365,11 +2365,14 @@ fn mint_job_controller_token(
     // Start from the read-only-aware base scopes: `prompt.execute` plus a
     // conditional `fs.write` that the import-hardening pass withholds from jobs
     // that declare read-only execution.
-    let mut scopes = if job
+    let support_event = job
         .payload
         .get(crate::automations::subscription::JOB_MARKER)
-        .is_some()
-    {
+        .map(|_| crate::tokens::SupportEventLease {
+            job_id: job.id,
+            attempt: job.lease_attempts,
+        });
+    let mut scopes = if support_event.is_some() {
         // A private intake job can claim and read its own event. It cannot
         // start another turn, change automations or mint a Git token.
         vec![crate::automations::subscription::SCOPE.to_string()]
@@ -2393,10 +2396,12 @@ fn mint_job_controller_token(
         lease_id: runtime_lease_id.map(Uuid::to_string),
         run_id: job.run_id.map(|id| id.to_string()),
         prefer_runtime: None,
-        ttl_seconds: None,
+        // The event CLI uses the same grant to recheck the case after
+        // a long turn. Both endpoints verify this precise lease on use.
+        ttl_seconds: support_event.map(|_| 3600),
     };
 
-    match mint_scoped_token_with_runtime_generation(config, request, runtime_generation) {
+    match crate::tokens::mint_job_token(config, request, runtime_generation, support_event) {
         Ok(token) => Some(token),
         Err((status, Json(error))) => {
             warn!(
@@ -9611,6 +9616,34 @@ mod tests {
             "legacy job token",
         )
         .expect("decode legacy job token");
+        assert_eq!(
+            legacy_claims.exp - legacy_claims.iat,
+            config.origin_token_ttl_seconds
+        );
+        // A self-hosted Support worker needs its event for a final check
+        // after a long turn. No ordinary job token should last longer.
+        let mut support = build_job();
+        support.payload["support_subscription_only"] = json!(true);
+        let event = mint_job_controller_token(
+            &config,
+            Some(&runtime_id),
+            None,
+            Some(runtime_generation),
+            &support,
+            true,
+        )
+        .expect("private worker event token");
+        let event = decode_scoped_token(&config, &event.token, "support event").unwrap();
+        assert_eq!(event.exp - event.iat, 3600);
+        assert_eq!(
+            event.scopes,
+            ["support.event", crate::origins::JOB_TOKEN_SEPARATED_SCOPE]
+        );
+        assert_eq!(event.lease_id, None);
+        assert_eq!(
+            event.runtime_generation,
+            Some(runtime_generation.to_string())
+        );
         assert_eq!(
             legacy_claims.lease_id.as_deref(),
             Some(runtime_lease_id.to_string().as_str())
