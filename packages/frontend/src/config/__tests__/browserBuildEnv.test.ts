@@ -17,8 +17,8 @@ it("bundles the requested browser settings without copying the entire Vite envir
     envPrefix: [],
     logLevel: "silent",
     define: {
-      "import.meta.env.VITE_DOWNLOADS_BASE_URL": JSON.stringify("https://downloads.example.test"),
-      "import.meta.env.VITE_INSTAFY_SPEECH_BASE_URL": JSON.stringify("https://speech.example.test"),
+      "import.meta.env.VITE_DESKTOP_DOWNLOADS_PREFIX": JSON.stringify("test-downloads-prefix"),
+      "import.meta.env.VITE_INSTAFY_TRANSCRIPTION_MODEL": JSON.stringify("test-speech-model"),
       "import.meta.env.VITE_UNUSED_SETTING": JSON.stringify("unused-browser-setting"),
     },
     build: {
@@ -36,8 +36,8 @@ it("bundles the requested browser settings without copying the entire Vite envir
     }
   }
   const code = chunks.join("\n");
-  expect(code.includes("https://downloads.example.test")).toBe(true);
-  expect(code.includes("https://speech.example.test")).toBe(true);
+  expect(code.includes("test-downloads-prefix")).toBe(true);
+  expect(code.includes("test-speech-model")).toBe(true);
   expect(code.includes("unused-browser-setting")).toBe(false);
   expect(code.includes("VITE_UNUSED_SETTING")).toBe(false);
 });
