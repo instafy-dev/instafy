@@ -1043,7 +1043,7 @@ async function resolveProjectScopedSpeechRoute(options: {
   }
 
   return {
-    route: publishedRoutes.length > 0 ? null : createEnvSpeechRoute(import.meta.env),
+    route: publishedRoutes.length > 0 ? null : createEnvSpeechRoute(),
     hasPublishedRoutes: publishedRoutes.length > 0,
   };
 }
@@ -1058,14 +1058,9 @@ async function resolveProjectRuntimeTranscriptionConfig(options?: {
     capability: "transcription",
   });
   if (resolvedRoute.route) {
-    return getRuntimeTranscriptionBackendConfig(
-      import.meta.env,
-      toSpeechRouteOverride(resolvedRoute.route),
-    );
+    return getRuntimeTranscriptionBackendConfig(undefined, toSpeechRouteOverride(resolvedRoute.route));
   }
-  return resolvedRoute.hasPublishedRoutes
-    ? null
-    : getRuntimeTranscriptionBackendConfig(import.meta.env);
+  return resolvedRoute.hasPublishedRoutes ? null : getRuntimeTranscriptionBackendConfig();
 }
 
 export async function resolveProjectRuntimeSpeechSynthesisConfig(options?: {
@@ -1078,14 +1073,9 @@ export async function resolveProjectRuntimeSpeechSynthesisConfig(options?: {
     capability: "synthesis",
   });
   if (resolvedRoute.route) {
-    return getRuntimeSpeechSynthesisBackendConfig(
-      import.meta.env,
-      toSpeechRouteOverride(resolvedRoute.route),
-    );
+    return getRuntimeSpeechSynthesisBackendConfig(undefined, toSpeechRouteOverride(resolvedRoute.route));
   }
-  return resolvedRoute.hasPublishedRoutes
-    ? null
-    : getRuntimeSpeechSynthesisBackendConfig(import.meta.env);
+  return resolvedRoute.hasPublishedRoutes ? null : getRuntimeSpeechSynthesisBackendConfig();
 }
 
 export async function resolveSpeechTranscriptionBackendForProject(options?: {

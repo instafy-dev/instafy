@@ -175,6 +175,10 @@ cp packages/frontend/.env.example packages/frontend/.env
 # edit packages/frontend/.env to add VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY
 ```
 
+Every `VITE_` setting is public. Read each setting by name, such as
+`import.meta.env.VITE_DOWNLOADS_BASE_URL`. Passing the entire `import.meta.env`
+object to a helper copies unrelated settings into the browser and mobile bundles.
+
 ### Server and test env
 
 The local stack generates its ignored server configuration under `docker/`. Keep controller,

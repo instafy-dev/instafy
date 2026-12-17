@@ -271,7 +271,7 @@ describe("speechService", () => {
     });
 
     expect(getRuntimeTranscriptionBackendConfigMock).toHaveBeenCalledWith(
-      expect.anything(),
+      undefined,
       expect.objectContaining({
         baseUrl: "https://project-route.example.com/provider",
         authToken: "route-token",
@@ -393,7 +393,7 @@ describe("speechService", () => {
 
     expect(readDiscoveredDesktopLanSpeechRoutesMock).toHaveBeenCalledWith(projectRoutes);
     expect(getRuntimeTranscriptionBackendConfigMock).toHaveBeenCalledWith(
-      expect.anything(),
+      undefined,
       expect.objectContaining({
         baseUrl: "http://instafy-macbook-pro.local:8796",
         authToken: "desktop-lan-token",

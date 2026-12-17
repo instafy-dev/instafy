@@ -1,6 +1,7 @@
 import type { AudioArtifact } from "./audioArtifact";
 import { encodeAudioArtifactDataUrl } from "./audioArtifact";
 import { resolveControllerSpeechProxyRequest } from "../services/runtimeController/speech";
+import { readSpeechRouteEnv } from "./speechRoute";
 import {
   nativeSpeechBridgeAvailable,
   nativeSpeechBridgeTranscribe,
@@ -67,7 +68,13 @@ export async function withDirectSpeechTimeout<T>(
 }
 
 export function getRuntimeTranscriptionBackendConfig(
-  env: RuntimeTranscriptionEnv = import.meta.env,
+  env: RuntimeTranscriptionEnv = {
+    ...readSpeechRouteEnv(),
+    VITE_INSTAFY_TRANSCRIPTION_URL: import.meta.env.VITE_INSTAFY_TRANSCRIPTION_URL,
+    VITE_INSTAFY_TRANSCRIPTION_TOKEN: import.meta.env.VITE_INSTAFY_TRANSCRIPTION_TOKEN,
+    VITE_INSTAFY_TRANSCRIPTION_MODEL: import.meta.env.VITE_INSTAFY_TRANSCRIPTION_MODEL,
+    VITE_INSTAFY_TRANSCRIPTION_LANGUAGE: import.meta.env.VITE_INSTAFY_TRANSCRIPTION_LANGUAGE,
+  },
   routeOverride?: RuntimeSpeechRouteOverride | null,
 ): RuntimeTranscriptionBackendConfig | null {
   const overrideBaseUrl = trimEnvValue(routeOverride?.baseUrl);
@@ -159,7 +166,7 @@ export async function transcribeRuntimeAudio(options: {
   accessToken?: string | null;
   config?: RuntimeTranscriptionBackendConfig | null;
 }): Promise<string> {
-  const config = options.config ?? getRuntimeTranscriptionBackendConfig(options.env ?? import.meta.env);
+  const config = options.config ?? getRuntimeTranscriptionBackendConfig(options.env);
   if (!config) {
     throw new Error("Mounted runtime transcription is not configured.");
   }

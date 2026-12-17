@@ -3,6 +3,7 @@ import {
   encodeAudioArtifactDataUrl,
 } from "./audioArtifact";
 import { resolveControllerSpeechProxyRequest } from "../services/runtimeController/speech";
+import { readSpeechRouteEnv } from "./speechRoute";
 import {
   nativeSpeechBridgeAvailable,
   nativeSpeechBridgeSynthesize,
@@ -78,7 +79,11 @@ function createTimedRequestSignal(options?: {
 }
 
 export function getRuntimeSpeechSynthesisBackendConfig(
-  env: RuntimeSpeechSynthesisEnv = import.meta.env,
+  env: RuntimeSpeechSynthesisEnv = {
+    ...readSpeechRouteEnv(),
+    VITE_INSTAFY_SYNTHESIS_URL: import.meta.env.VITE_INSTAFY_SYNTHESIS_URL,
+    VITE_INSTAFY_SYNTHESIS_TOKEN: import.meta.env.VITE_INSTAFY_SYNTHESIS_TOKEN,
+  },
   routeOverride?: RuntimeSpeechRouteOverride | null,
 ): RuntimeSpeechSynthesisBackendConfig | null {
   const overrideBaseUrl = trimEnvValue(routeOverride?.baseUrl);
@@ -133,7 +138,7 @@ export async function synthesizeRuntimeSpeech(options: {
   audioDataUrl?: string;
   mimeType?: string;
 }> {
-  const config = options.config ?? getRuntimeSpeechSynthesisBackendConfig(options.env ?? import.meta.env);
+  const config = options.config ?? getRuntimeSpeechSynthesisBackendConfig(options.env);
   if (!config) {
     throw new Error("Mounted runtime speech synthesis is not configured.");
   }

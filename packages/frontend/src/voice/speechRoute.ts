@@ -83,7 +83,15 @@ export function inferSpeechRouteConnectionTypeFromBaseUrl(baseUrl: string): stri
   }
 }
 
-export function createEnvSpeechRoute(env: SpeechRouteEnv = import.meta.env): SpeechRoute | null {
+// Read named fields so Vite does not embed unrelated settings in every client.
+export function readSpeechRouteEnv(): SpeechRouteEnv {
+  return {
+    VITE_INSTAFY_SPEECH_BASE_URL: import.meta.env.VITE_INSTAFY_SPEECH_BASE_URL,
+    VITE_INSTAFY_SPEECH_TOKEN: import.meta.env.VITE_INSTAFY_SPEECH_TOKEN,
+  };
+}
+
+export function createEnvSpeechRoute(env: SpeechRouteEnv = readSpeechRouteEnv()): SpeechRoute | null {
   const baseUrl = normalizeSpeechRouteBaseUrl(env.VITE_INSTAFY_SPEECH_BASE_URL);
   if (!baseUrl) {
     return null;
