@@ -263,6 +263,13 @@ each field's Return/Enter behavior are unchanged. This uses the Capacitor Keyboa
 plugin with native viewport resizing and requires an updated native binary. Older
 shells and Safari keep their system behavior; Android's keyboard policy is unchanged.
 
+On iPhone, Studio responds to Capacitor's `keyboardWillShow` and `keyboardWillHide`
+window events so the composer moves as the animation starts. Studio drops the bottom
+safe-area inset while the keyboard covers the home indicator and restores it on dismissal.
+The native web view paints the area behind the closing keyboard with Studio's canvas
+color for the device's appearance. That color change requires a new app binary and
+does not follow a separate in-app appearance override.
+
 Login keeps the document as its only scroll owner and respects the shared native safe-area insets.
 On Android, a shared fixed backdrop paints the top status area using the page canvas, so scrolling
 content cannot show through the transparent system bar. It uses the existing top inset without
@@ -280,7 +287,7 @@ keyboard dismissal on the native candidate as well as the simulated viewport fix
 The compact navigation drawer opens from the fixed sidebar button at the far left of the header;
 the current tab's icon and title are separate from that control. An overview's bar
 yields to a resized software keyboard.
-The viewport observer does not install a native keyboard listener or alter resize/accessory policy.
+The viewport observer leaves the native keyboard's resize and accessory settings unchanged.
 Hardware-keyboard focus alone keeps the overview bar visible; pinch zoom is not classified as a keyboard.
 The transient navigation picker follows the visual viewport, fits short lists and caps long lists
 with scrolling. Its search stays mounted beside Close; section switching and Forward yield space

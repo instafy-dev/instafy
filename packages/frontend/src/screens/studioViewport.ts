@@ -30,20 +30,15 @@ export function shouldResetStudioDocumentScroll(scrollX: number, scrollY: number
   );
 }
 
-export function buildStudioViewportStyle(viewportHeightPx: number | null): CSSProperties {
+export function buildStudioViewportStyle(viewportHeightPx: number | null, keyboardOpen = false): CSSProperties {
   // The Studio root also carries viewport-unit fallback utilities. Override both
   // dimensions so `min-height: 100vh` cannot outgrow the visual viewport while
   // a mobile browser's address bar or software keyboard is visible.
-  if (viewportHeightPx === null) {
-    return {
-      height: STUDIO_VIEWPORT_HEIGHT_VALUE,
-      minHeight: STUDIO_VIEWPORT_HEIGHT_VALUE,
-    };
-  }
-
   return {
     height: STUDIO_VIEWPORT_HEIGHT_VALUE,
     minHeight: STUDIO_VIEWPORT_HEIGHT_VALUE,
-    ["--studio-vh" as const]: `${viewportHeightPx}px`,
-  } as CSSProperties;
+    ...(viewportHeightPx !== null && { "--studio-vh": `${viewportHeightPx}px` }),
+    // The keyboard covers the home indicator before the iPhone web view shrinks.
+    ...(keyboardOpen && { "--instafy-safe-area-inset-bottom": "0px" }),
+  };
 }

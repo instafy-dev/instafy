@@ -151,6 +151,19 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         return configuration
     }
 
+    override func capacitorDidLoad() {
+        super.capacitorDidLoad()
+        // Match Studio's canvas while WebKit repaints the area uncovered by
+        // the closing keyboard. The default system background flashes black.
+        let studioCanvas = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 20 / 255, green: 20 / 255, blue: 20 / 255, alpha: 1)
+                : .white
+        }
+        webView?.backgroundColor = studioCanvas
+        webView?.scrollView.backgroundColor = studioCanvas
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         bridge?.registerPluginInstance(InstafyARPlugin())
