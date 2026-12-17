@@ -1611,6 +1611,29 @@ struct LeasingRuntime {
     accepts_attachment_downloads: bool,
 }
 
+// A local-engine job never carries routing metadata. Recheck the checkout
+// recorded on the run instead, so another machine with that login cannot
+// silently move the work to an unrelated folder. The same test applies to
+// the two proxy turns. Skip the lookup on ordinary proxy jobs.
+macro_rules! checkout_allows_lease {
+    ($runtime:literal) => {
+        concat!(
+            "((aj.engine is null and aj.payload #> '{metadata,parallelDecision,split}' is distinct from 'true'::jsonb)
+              or not exists (
+                  select 1 from runs work where work.id = aj.run_id
+                    and work.metadata #> '{parallelDecision,split}' = 'true'::jsonb
+                    and not exists (
+                        select from origin_instances i join workspace_origins o on o.id = i.origin_id
+                         where i.project_id = aj.project_id and o.project_id = aj.project_id
+                           and i.runtime_id = ", $runtime, "
+                           and i.status = 'online' and o.metadata -> 'savesToSpaceGit' = 'true'::jsonb
+                           and i.origin_id::text = work.metadata #>> '{parallelDecision,originId}'
+                    )
+              ))"
+        )
+    };
+}
+
 // A target alone is a preference. Stop/requeue or deleting a runtime can
 // clear that FK, and spread can bypass it. Check the controller's original
 // requirement both when choosing a job and when locking it for the lease.
@@ -1619,7 +1642,8 @@ macro_rules! placement_allows_lease {
         concat!(
             "(not (aj.payload ? 'required_runtime_id') or (aj.target_runtime_id = ",
             $runtime,
-            " and aj.payload ->> 'required_runtime_id' = aj.target_runtime_id::text))"
+            " and aj.payload ->> 'required_runtime_id' = aj.target_runtime_id::text)) and ",
+            checkout_allows_lease!($runtime)
         )
     };
 }
@@ -5453,6 +5477,7 @@ pub(crate) async fn enqueue_agent_job_record(
     run_id: &Uuid,
     prompt_id: &Uuid,
     target_runtime_id: Option<Uuid>,
+    require_target: bool,
     credential_id: Option<Uuid>,
     claude_code_login_ids: &[Uuid],
     provider_conversation_state: Option<&JsonValue>,
@@ -5466,7 +5491,7 @@ pub(crate) async fn enqueue_agent_job_record(
     {
         return Err(not_found("credential not found"));
     }
-    let payload_json = build_agent_job_payload(
+    let mut payload_json = build_agent_job_payload(
         project,
         context,
         request,
@@ -5474,6 +5499,14 @@ pub(crate) async fn enqueue_agent_job_record(
         prompt_id,
         provider_conversation_state,
     )?;
+    // A user-approved parallel pair needs separate workspaces even if a
+    // runtime disconnects. The lease must never relax a pin to a preference.
+    if require_target {
+        let runtime = target_runtime_id
+            .filter(|_| request.claude_code_lane.is_none())
+            .ok_or_else(|| internal_error("parallel turn missing its runtime"))?;
+        payload_json["required_runtime_id"] = json!(runtime);
+    }
     let (parent_job_id, plan_group_id, agent_role) =
         extract_job_hierarchy_from_payload(&payload_json);
     let payload_param = PgJson(&payload_json);

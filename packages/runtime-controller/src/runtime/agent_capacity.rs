@@ -286,6 +286,10 @@ pub(crate) async fn check_retry(
             "select 1 from conversation_messages m
          join agent_jobs j on j.run_id = m.run_id and j.conversation_id = m.conversation_id
          where m.conversation_id = $1 and m.id = $2 and j.payload ? 'required_runtime_id'
+           -- An automatic pair's pin lasts one send. Its plain retry cannot
+           -- request a new split and has no relative placement to reproduce.
+           and (j.payload ? 'required_placement' or
+                j.payload #> '{metadata,parallelDecision,split}' is distinct from 'true'::jsonb)
          limit 1",
             &[&conversation, &failure],
         )

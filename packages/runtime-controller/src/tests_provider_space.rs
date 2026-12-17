@@ -823,3 +823,15 @@ pub(crate) fn user(user_id: Uuid) -> RequestContext {
         scoped_claims: None,
     }
 }
+
+/// Register one independent checkout that syncs through the space's Git.
+pub(crate) const GIT_ORIGIN: &str = r#"
+    with o as (
+        insert into workspace_origins (id, project_id, mode, endpoint, metadata)
+        values (gen_random_uuid(), $1, 'desktop', 'http://localhost', '{"savesToSpaceGit":true}')
+        returning id, project_id, mode, endpoint, metadata
+    )
+    insert into origin_instances (id, project_id, runtime_id, origin_id, required, mode, status,
+                                  endpoint, protocols, metadata)
+    select gen_random_uuid(), project_id, $2, id, true, mode, 'online', endpoint,
+           array['http']::text[], metadata from o"#;

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolvePromptAgentSelection } from "../../../../conversations/assistantMentions";
 import { AgentRoutePreview, savedChangeAction, suggestedReviewer } from "../AgentRoutePreview";
 import type { AgentRoute } from "../agentRoute";
+import { useAutomaticPartner } from "../useAutomaticPartner";
 
 // The component tests in Chromium and WebKit exercise the real popover and Lexical tag.
 vi.mock("../../../../components/aria/StudioPopover", () => ({
@@ -66,6 +67,92 @@ describe("agent routing before send", () => {
     partial: false, reply: "", quoted: "", shortened: false, savedLater: false, feedbackTo: null,
   };
   const onAddAgent = vi.fn();
+  function PartnerDraft({ draft, scope = "one", id = "help", disabled = false,
+    primaryCredential = "private", helperLogin = "local", writerCredential = "other" }: {
+    draft: string; scope?: string; id?: string; disabled?: boolean;
+    primaryCredential?: string; helperLogin?: string; writerCredential?: string;
+  }) {
+    const agents = [
+      { handle: "build", id: "lead", credentialId: primaryCredential, reasoningEffort: null },
+      { handle: "review", id, credentialId: null, reasoningEffort: null },
+      { handle: "write", id: "author", credentialId: writerCredential, reasoningEffort: "high" },
+      { handle: "same", id: "same", credentialId: "private", reasoningEffort: null },
+      { handle: "disconnected", id: "offline", credentialId: null, reasoningEffort: null },
+      { handle: "default", id: "default", credentialId: null, reasoningEffort: null },
+      { handle: "long", id: "long", credentialId: "third", reasoningEffort: "persistent" },
+    ];
+    const routes = new Map(agents.map(({ handle }) => [handle, handle === "review" ? { ...reviewer, connectionKey: helperLogin }
+      : handle === "disconnected" ? { ...reviewer, handle } : { ...builder, handle }]));
+    const selection = resolvePromptAgentSelection({
+      prompt: draft, assistantEnabled: true, extraAgentHandles: [], configuredAgentHandles: routes.keys(),
+      stickyMentionedAgent: "build",
+    });
+    const partnerPicker = useAutomaticPartner({ draft, selection, routes, agents, draftKey: scope, disabled });
+    return <AgentRoutePreview menu={openTag(selection.targetHandles[0]!)} draft={draft} routes={routes}
+      handoff={null} onDraft={onDraft} onManage={onManage} selection={selection} partnerPicker={partnerPicker}
+      canEdit disabled={false} busy={false} />;
+  }
+
+  it("offers a helper only inside the primary tag, without adding a recipient or altering the draft", () => {
+    const draft = "@build Finish this order";
+    act(() => root.render(<PartnerDraft draft={draft} />));
+    const select = Array.from(host.querySelectorAll("select")).find(option =>
+      option.labels?.[0]?.textContent === "Ask for help if useful")!;
+    expect(Array.from(select.options, o => o.text)).toEqual(["No helper", "@review", "@write"]);
+    expect(select.value).toBe("");
+    const pick = (id: string) => {
+      select.value = id;
+      act(() => { select.dispatchEvent(new Event("change", { bubbles: true })); });
+    };
+    pick("help");
+    const indication = () => host.querySelector('[data-testid="agent-route-preview"]');
+    expect(indication()?.textContent).toContain("@review can help");
+    act(() => root.render(<PartnerDraft draft={draft + " please"} />));
+    expect(select.value).toBe("help");
+    pick("author");
+    expect(indication()?.textContent).toContain("@write can help");
+    press("@write can help");
+    expect(select.value).toBe("");
+    expect(indication()).toBeNull();
+    expect(onDraft).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["help", { primaryCredential: "another" }],
+    ["help", { helperLogin: "another" }],
+    ["author", { writerCredential: "another" }],
+  ] as const)("clears %s when a sign-in changes on the same agents (%j)", (id, changed) => {
+    const draft = "@build Finish this order";
+    const select = () => host.querySelector<HTMLSelectElement>('select[aria-describedby$="-partner-note"]')!;
+    act(() => root.render(<PartnerDraft draft={draft} />));
+    select().value = id;
+    act(() => { select().dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(select().value).toBe(id);
+    act(() => root.render(<PartnerDraft draft={draft} {...changed} />));
+    expect(select().value).toBe("");
+    act(() => root.render(<PartnerDraft draft={draft} />));
+    expect(select().value).toBe("");
+  });
+
+  it("drops consent on a scope or recipient change, a reused handle, or an ineligible draft", () => {
+    const draft = "@build Finish this order";
+    for (const other of [
+      { scope: "two" }, { id: "replacement" }, { disabled: true }, { draft: "@write Another task" },
+      { draft: "@review Other task" }, { draft: "@build and @review both" }, { draft: "Follow up" },
+      { draft: "@build [[conversation:other]]" }, { draft: "@build\n> From review\n> Earlier text" },
+    ]) {
+      act(() => root.render(<PartnerDraft draft={draft} />));
+      const select = host.querySelector<HTMLSelectElement>('select[aria-describedby$="-partner-note"]')!;
+      select.value = "help";
+      act(() => { select.dispatchEvent(new Event("change", { bubbles: true })); });
+      expect(select.value).toBe("help");
+      act(() => root.render(<PartnerDraft draft={draft} {...other} />));
+      expect(host.textContent).not.toContain("@review can help");
+      act(() => root.render(<PartnerDraft draft={draft} />));
+      expect(host.querySelector<HTMLSelectElement>('select[aria-describedby$="-partner-note"]')?.value).toBe("");
+    }
+  });
+
   function showReview(routes: Map<string, AgentRoute>) {
     const selection = resolvePromptAgentSelection({
       prompt: "", assistantEnabled: true, extraAgentHandles: [], configuredAgentHandles: routes.keys(),

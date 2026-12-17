@@ -154,6 +154,59 @@ describe("useChatSubmitFlow queued composer draft", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
+  const request = { primaryId: "primary", partnerId: "second", partnerHandle: "lee" };
+  const partnerChoice = {
+    primaryHandle: "octo", draftKey: JSON.stringify(["user-1", "project-1", "conversation-local"]), request,
+  };
+  const direct = {
+    isAssistantTyping: false,
+    activeProjectId: "project-1",
+    inputValue: "@octo Update the report",
+    resolvePromptAgentTargets: () => ({ ...OCTO_SELECTION, explicitMentionedHandles: ["octo"], mentionedHandles: ["octo"] }),
+  };
+
+  it("offers help on this direct human send without changing the prompt or a follow-up", async () => {
+    const options = createOptions(direct);
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    await act(async () => { await resultRef.current?.submitMessage(undefined, { intent: "send", partnerChoice }); });
+    await act(async () => { await resultRef.current?.submitMessage(); });
+    const [first, next] = vi.mocked(options.performSubmit).mock.calls;
+    expect(first?.[0].message).toBe(direct.inputValue);
+    expect(first?.[0].metadata).toEqual({ input: { kind: "person" }, automaticPartner: request });
+    expect(next?.[0].metadata).not.toHaveProperty("automaticPartner");
+  });
+
+  it("keeps helper consent out of queues, retries, other scopes and restricted sends", async () => {
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    const mount = async (overrides: Partial<HookOptions>) => {
+      const options = createOptions({ ...direct, ...overrides });
+      await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+      return options;
+    };
+    const busy = await mount({ isAssistantTyping: true });
+    await act(async () => { await resultRef.current?.submitMessage(undefined, { intent: "send", partnerChoice }); });
+    expect(vi.mocked(busy.enqueueServerSendQueueItem).mock.calls[0]?.[0].metadata).not.toHaveProperty("automaticPartner");
+    const idle = await mount({});
+    await act(async () => {
+      await resultRef.current?.submitMessage({ message: direct.inputValue, editorState: null, metadata: { automaticPartner: request } },
+        { automatic: true, partnerChoice });
+      await resultRef.current?.submitMessage(undefined, { partnerChoice, metadata: { writeIntent: false } });
+      await resultRef.current?.submitMessage(undefined, { partnerChoice, metadata: { replyContext: { text: "private" } } });
+    });
+    expect(idle.performSubmit).toHaveBeenCalledTimes(3);
+    for (const [payload] of vi.mocked(idle.performSubmit).mock.calls) expect(payload.metadata).not.toHaveProperty("automaticPartner");
+    for (const overrides of [
+      { activeProjectId: "project-2" }, { currentUserId: "user-2" }, { activeConversationId: "other" },
+      { inputValue: "@octo [[message:other]]" }, { imageFiles: [new File(["x"], "example.png")] },
+      { composerArtifact: { kind: "file" as const, path: "notes.md" } },
+    ]) {
+      const options = await mount(overrides);
+      await act(async () => { await resultRef.current?.submitMessage(undefined, { intent: "send", partnerChoice }); });
+      expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0].metadata).not.toHaveProperty("automaticPartner");
+    }
+  });
+
   it("keeps the typed draft when a programmatic send is queued behind a busy assistant", async () => {
     // The conversational-undo chip sends its own text while the user is still
     // typing. Queueing it must not empty the composer: that text never came

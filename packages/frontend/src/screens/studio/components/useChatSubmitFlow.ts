@@ -31,6 +31,7 @@ import {
 import { resolvePrivateConversationInvitePrompt } from "./chatPrivateConversationInvitePrompt";
 import { workspaceArtifactMetadata, type ArtifactAwareness, type ComposerArtifact } from "./composerArtifact";
 import { buildChatSubmitPlan, type ChatSubmitOverride } from "./chatSubmitPlanning";
+import { partnerPrimary, type PartnerChoice } from "./useAutomaticPartner";
 import { runChatSubmitPreflight } from "./chatSubmitPreflight";
 import { pressedBrowserCardSites } from "./browserRequest";
 import {
@@ -53,6 +54,8 @@ export type SubmitMessageFn = (
     metadata?: Record<string, unknown> | null;
     intent?: "send" | "queue" | "steer";
     expectedActiveJobId?: string | null;
+    /** A one-send choice from the agent menu. Never read it from saved metadata. */
+    partnerChoice?: PartnerChoice;
     /**
      * Sent by the app on the person's behalf (the automatic retry of a failed
      * run), not by them. Such a send leaves the composer, its staged
@@ -425,6 +428,7 @@ export function useChatSubmitFlow({
     // Keep saved views out of participation checks and human-only messages.
     // The target may have changed since the user stashed a draft.
     const { artifactContext, artifactAwareness, ...messageMetadata } = override?.metadata ?? options?.metadata ?? {};
+    delete messageMetadata.automaticPartner;
     const savedWorkspace = override && (artifactContext || artifactAwareness)
       ? { artifactContext, artifactAwareness } : undefined;
     const detachedStash = options?.fromComposer && override && !override.runtimeOverride &&
@@ -988,12 +992,23 @@ export function useChatSubmitFlow({
       return false;
     }
 
+    // Attach after all queue, invitation and participation paths have returned.
+    // The helper is eligible for this message, never an added recipient.
+    const choice = options?.partnerChoice;
+    const partner = choice && !override && !automatic && requestedIntent === "send" && !options.metadata &&
+      !allowWhileBusy && !isAssistantTyping && !sendingAttachment && !carriedImages.length &&
+      !reviewDraft && !skillSetupConversation && !workspaceMetadata && !terminalRequest &&
+      !personalBrowserActive && !sharedBrowserActive && !shouldApplyBrowserPageTarget && !shouldApplyNewBrowserLaunch &&
+      !baseSubmitMetadata.mentionedUserIds && messageRequiresAi && participationPreflight.mode === "unchanged" &&
+      currentUserId && activeProjectId && choice.draftKey === JSON.stringify([currentUserId, activeProjectId, activeConversationId]) &&
+      choice.primaryHandle === partnerPrimary(messageToSend, agentSelection)
+      ? choice.request : undefined;
     const sent = await performSubmit({
       message: dispatchedMessage,
       composerMessage: messageToSend,
       editorState,
       imageFiles: carriedImages,
-      metadata: submitMetadata,
+      metadata: partner ? { ...submitMetadata, automaticPartner: partner } : submitMetadata,
       runtimeOverride: submitRuntimeOverride,
       expectedLaneIdle: !allowWhileBusy && !participationBypassesBusySerialization,
       automatic,

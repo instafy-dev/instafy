@@ -1964,7 +1964,20 @@ A person's message can name several of their agents and give each its own part, 
 
 In a personal chat, start with an agent mention to split work into steps. A preface such as “Please” leaves the prompt whole. Handles inside backticks, Markdown quote lines beginning with `>`, and delegated messages stay in the instruction text. They do not split the message. An unmatched backtick in a quote cannot hide a later instruction.
 
-Each agent has one turn per message. A reference such as “@review check @build’s work” is allowed. In “@build draft, then @review check, then @build revise”, the last instruction needs a second turn. Dispatch refuses the send before it creates any jobs so the person can send the revision separately.
+When assigning steps by mention, give each agent one turn per message. A reference such as “@review check @build’s work” is allowed. In “@build draft, then @review check, then @build revise”, the last instruction needs a second turn. Dispatch refuses the send before it creates any jobs so the person can send the revision separately.
+
+**Optional help on one send.** The owner can open one primary agent's mention and choose
+**Ask for help if useful**. If the controller admits a [split](Multi-Agent-Evaluation.md#asking-for-help-on-one-message),
+both writers receive the owner's full request and separate assignments. Each can edit the
+whole space in its own checkout. Instructions to keep edits separate rely on the agents.
+A Claude Code helper still passes `check_target` as a direct owner turn without a runtime pin.
+Its login must be ready on the owner's second runtime. If the primary runtime can take
+that login too, dispatch skips the split. No job token can start a Claude Code turn.
+The two runtimes need distinct online origins that save to the space's Git repository.
+For this opt-in only, the lease rechecks each run's chosen origin. A computer with the
+same login and a different checkout cannot take over that part.
+After both writers succeed without a recorded conflict, the proxy-backed
+primary gets a second, read-only turn to check the combined result.
 
 **In turns (D53).** When a person's own message names two or more agents, may change files (`writeIntent`), and gives none of them a write scope of its own, each agent's turn gets the whole space (`unscoped`, with `inTurns: true` in its write scope), and the turns run one after another, in the order the message names them:
 - Dispatch records on each agent's job after the first the jobs of every agent named before it, `agent_jobs.after_job_ids`, in the transaction that queues them. It stamps the job's run with those runs and agents, `takesTurns: {version: 1, after: [{runId, agent}, …]}` (RC/message_turns.rs). A client's own `takesTurns` is removed.

@@ -41,7 +41,7 @@ pub(crate) struct AgentWriteScopeAssignment {
 }
 
 impl AgentWriteScopeAssignment {
-    fn read_only(rationale: impl Into<String>) -> Self {
+    pub(crate) fn read_only(rationale: impl Into<String>) -> Self {
         Self {
             mode: AgentWriteScopeMode::ReadOnly,
             owned_paths: Vec::new(),
@@ -65,7 +65,7 @@ impl AgentWriteScopeAssignment {
         }
     }
 
-    fn unscoped(rationale: impl Into<String>) -> Self {
+    pub(crate) fn unscoped(rationale: impl Into<String>) -> Self {
         Self {
             mode: AgentWriteScopeMode::Unscoped,
             owned_paths: Vec::new(),

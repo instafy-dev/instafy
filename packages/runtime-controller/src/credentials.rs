@@ -29,6 +29,9 @@ use crate::model_defaults::{
 use crate::typed_sql::typed;
 use crate::{bad_request, internal_error, not_found, unauthorized, ApiError, AppState};
 
+mod parallel_parts;
+pub(crate) use parallel_parts::choose_parallel_parts;
+
 pub(crate) const CREDENTIAL_KIND_CODEX_AUTH_JSON: &str = "codex_auth_json";
 const CREDENTIAL_KIND_OPENAI_API_KEY: &str = "openai_api_key";
 const PROVIDER_OPENAI: &str = "openai";
@@ -2044,7 +2047,7 @@ async fn can_probe_support_subscription(
 const SUPPORT_MODEL: &str = "gpt-6.3-astra";
 const SUPPORT_EFFORT: &str = "xhigh";
 
-async fn probe_support_subscription(state: &AppState, id: Uuid) -> Option<bool> {
+async fn require_personal_proxy(state: &AppState) -> Option<()> {
     // A standalone proxy may ignore the grant and use its own static key.
     // Require authenticated controller integration and never follow redirects.
     let base = state
@@ -2085,14 +2088,10 @@ async fn probe_support_subscription(state: &AppState, id: Uuid) -> Option<bool> 
     {
         return None;
     }
-    let result = credential_probe_request(state, id, Probe::Support)?
-        .send()
-        .await
-        .ok()?;
-    if !result.status().is_success() {
-        return None;
-    }
-    let answer: JsonValue = result.json().await.ok()?;
+    Some(())
+}
+
+fn completed_assistant_text(answer: &JsonValue) -> Option<&str> {
     // Reasoning may precede the reply. Accept exactly one assistant text,
     // with no tool call, refusal or incomplete response alongside it.
     let mut messages = answer["output"]
@@ -2103,17 +2102,33 @@ async fn probe_support_subscription(state: &AppState, id: Uuid) -> Option<bool> 
     let [part] = message["content"].as_array()?.as_slice() else {
         return None;
     };
+    if answer["status"] != "completed"
+        || !answer["error"].is_null()
+        || !answer["incomplete_details"].is_null()
+        || messages.next().is_some()
+        || message["type"] != "message"
+        || message["role"] != "assistant"
+        || part["type"] != "output_text"
+    {
+        return None;
+    }
+    part["text"].as_str()
+}
+
+async fn probe_support_subscription(state: &AppState, id: Uuid) -> Option<bool> {
+    require_personal_proxy(state).await?;
+    let result = credential_probe_request(state, id, Probe::Support)?
+        .send()
+        .await
+        .ok()?;
+    if !result.status().is_success() {
+        return None;
+    }
+    let answer: JsonValue = result.json().await.ok()?;
     Some(
-        answer["status"] == "completed"
-            && answer["error"].is_null()
-            && answer["incomplete_details"].is_null()
-            && answer["model"] == SUPPORT_MODEL
+        answer["model"] == SUPPORT_MODEL
             && answer["reasoning"]["effort"] == SUPPORT_EFFORT
-            && messages.next().is_none()
-            && message["type"] == "message"
-            && message["role"] == "assistant"
-            && part["type"] == "output_text"
-            && part["text"].as_str()?.trim() == "OK",
+            && completed_assistant_text(&answer)?.trim() == "OK",
     )
 }
 

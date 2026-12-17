@@ -1,0 +1,240 @@
+//! One owner send, two independent direct turns and one read-only check.
+//! Only the classifier is mocked. Dispatch and both runtime leases use HTTP.
+use super::*;
+use axum::http::HeaderMap;
+use axum::routing::{get, post};
+use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
+
+const SIGNING: &str = "test-parallel-classifier";
+const IMPORT: &str = "implement the CSV importer in import.rs";
+const EXPORT: &str = "build the JSON exporter in export.rs";
+
+fn request(lane: &Lane, partner: Uuid, task: &str) -> JsonValue {
+    json!({
+        "promptText": format!("@helper {task}"),
+        "intent": "feature",
+        "runtimeId": lane.space().runtime,
+        "metadata": metadata_for(&["helper"], json!({
+            "automaticPartner": {
+                "primaryId": lane.space().owner_agent,
+                "partnerId": partner,
+                "partnerHandle": CLAUDE
+            }
+        }))
+    })
+}
+
+async fn register_pair(lane: &Lane) -> anyhow::Result<()> {
+    let s = lane.space();
+    sql(
+        lane.pool(),
+        "update runtimes set status = case when id in ($2, $3) then 'ready' else 'offline' end,
+                             last_seen_at = now() where project_id = $1",
+        &[&s.project_id, &s.runtime, &lane.desktop],
+    )
+    .await?;
+    for (runtime, readiness) in [
+        (s.runtime, lane_not_ready(s.owner)),
+        (lane.desktop, lane_ready(s.owner)),
+    ] {
+        sql(
+            lane.pool(),
+            crate::tests_provider_space::GIT_ORIGIN,
+            &[&s.project_id, &runtime],
+        )
+        .await?;
+        let mut caps = capabilities(Some(s.owner), readiness);
+        crate::runtime::set_runtime_generation_capability(&mut caps, Uuid::new_v4());
+        lane.set_capabilities(runtime, caps).await?;
+    }
+    // Both profiles have the same handle. A foreign id must never silently
+    // select the owner's profile or use another person's login.
+    for (id, person) in [(lane.owner_claude, s.owner), (lane.member_claude, s.member)] {
+        sql(
+            lane.pool(),
+            "update user_agents set claude_code_login_id = $2 where id = $1",
+            &[&id, &first_login_of(person)],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_owner_send_leases_both_writers_before_the_read_only_check() -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let proxy = format!("http://{}", listener.local_addr()?);
+    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let routes = Router::new()
+        .route(
+            "/healthz",
+            get(|| async {
+                Json(json!({
+                    "status": "ok", "backend": "remote_dynamic", "requiresCredential": true,
+                    "controllerIntegration": true, "authenticationRequired": true
+                }))
+            }),
+        )
+        .route(
+            "/v1/responses",
+            post(
+                move |headers: HeaderMap, Json(body): Json<JsonValue>| async move {
+                    let mut validation = Validation::new(Algorithm::HS256);
+                    validation.set_audience(&["proxy"]);
+                    let claims = decode::<JsonValue>(
+                        headers["authorization"]
+                            .to_str()
+                            .unwrap()
+                            .strip_prefix("Bearer ")
+                            .unwrap(),
+                        &DecodingKey::from_secret(SIGNING.as_bytes()),
+                        &validation,
+                    )
+                    .unwrap()
+                    .claims;
+                    sent.send((claims, body)).unwrap();
+                    Json(json!({
+                        "status": "completed",
+                        "output": [{"type":"message", "role":"assistant", "content":[{
+                            "type":"output_text", "text":json!([IMPORT, EXPORT]).to_string()
+                        }]}]
+                    }))
+                },
+            ),
+        );
+    let _server = crate::tests::spawn_aborting(async move {
+        axum::serve(listener, routes)
+            .await
+            .expect("test classifier");
+    });
+    with_lane(
+        "automatic-partner",
+        |config, _| {
+            config.proxy_base_url = Some(proxy);
+            config.proxy_signing_secret = Some(SIGNING.to_string());
+        },
+        |lane| async move {
+            register_pair(&lane).await?;
+            let s = lane.space();
+            let task = format!("Please {IMPORT} and {EXPORT}. Keep the existing schema and test both.");
+            for body in [
+                request(&lane, lane.member_claude, &task),
+                request(&lane, lane.owner_claude, &format!("Work alone. {task}")),
+            ] {
+                let chat = lane.chat().await?;
+                let id = lane.admitted(chat, &body).await?;
+                assert_eq!(lane.jobs_in(chat).await?, vec![id]);
+                let job = lane.job(id).await?;
+                assert_eq!(job.credential_id, Some(lane.owner_credential));
+                assert_eq!(job.payload["prompt_text"], body["promptText"]);
+                assert_never_holds(&job.payload, &["automaticPartner"], "solo job");
+                assert!(received.try_recv().is_err(), "solo work must skip classification");
+                lane.end_job(id).await?;
+            }
+
+            let body = request(&lane, lane.owner_claude, &task);
+            let (status, reply) = lane.send(&lane.owner(), s.log, &body).await?;
+            assert_eq!(status, StatusCode::OK, "{reply}");
+            let (claims, input) = received.try_recv().expect("one classifier request");
+            assert_eq!(claims["credential_id"], json!(lane.owner_credential));
+            assert_eq!(claims["project_id"], json!(s.project_id));
+            assert!(claims.get("job_id").is_none());
+            assert_eq!(input["input"][0]["content"][0]["text"], task);
+            assert_eq!(input["tools"], json!([]));
+            assert_eq!(input["tool_choice"], "none");
+            assert!(received.try_recv().is_err());
+            let [primary_id, partner_id, check_id]: [Uuid; 3] =
+                serde_json::from_value(reply["jobIds"].clone())
+                    .map_err(|e| anyhow::anyhow!("expected split and check: {e}: {reply}"))?;
+            let primary = lane.job(primary_id).await?;
+            let partner = lane.job(partner_id).await?;
+            let check = lane.job(check_id).await?;
+            assert_lane_job(&partner, s.owner, lane.owner_claude, "partner");
+            assert_never_holds(&partner.payload, &["required_runtime_id", "parallelDecision"], "local turn");
+            for job in [&primary, &check] {
+                assert_eq!(job.credential_id, Some(lane.owner_credential));
+                assert_eq!(job.target_runtime_id, Some(s.runtime));
+                assert_eq!(job.payload["required_runtime_id"], json!(s.runtime));
+                assert_eq!(job.payload["metadata"]["agent"]["id"], json!(s.owner_agent));
+            }
+            for job in [&primary, &partner, &check] {
+                assert_eq!(job.grant_ids, None);
+                assert_eq!(job.parent_job_id, None);
+                assert_eq!(job.plan_group_id, None);
+                assert_eq!(job.agent_role, None);
+                assert_never_holds(&job.payload, &["automaticPartner"], "direct turn");
+                assert!(job.payload["prompt_text"].as_str().unwrap().contains(&task));
+            }
+            for (writer, own, other) in [(&primary, IMPORT, EXPORT), (&partner, EXPORT, IMPORT)] {
+                let prompt = writer.payload["prompt_text"].as_str().unwrap();
+                assert!(prompt.find(own).unwrap() < prompt.find(other).unwrap(), "{prompt}");
+                assert!(crate::origins::job_allows_workspace_mutation(&writer.payload));
+                assert_eq!(writer.payload["executionMode"], "shared_write");
+                assert_eq!(writer.payload["metadata"]["writeScope"]["mode"], "unscoped");
+                assert_eq!(lane.turn_of(writer.run_id.unwrap()).await?.1, None);
+            }
+            assert!(!crate::origins::job_allows_workspace_mutation(&check.payload));
+            assert_eq!(check.payload["writeIntent"], false);
+            assert_eq!(check.payload["executionMode"], "shared_read");
+            assert_eq!(check.payload["metadata"]["writeScope"]["mode"], "read_only");
+            assert_eq!(check.payload["metadata"]["parallelCheck"], true);
+            assert_eq!(
+                lane.turn_of(check.run_id.unwrap()).await?.1,
+                Some(vec![primary_id, partner_id])
+            );
+            let stored: String = sql_one(
+                lane.pool(),
+                "select content from conversation_messages where conversation_id = $1 and role = 'user'",
+                &[&s.log],
+            ).await?;
+            assert_eq!(stored, body["promptText"].as_str().unwrap());
+
+            // Both leases overlap. Finishing the primary frees the exact
+            // runtime required for verification but not the dependency.
+            lane.lease_one(s.runtime, primary_id).await?;
+            let move_origin = "update origin_instances set origin_id=$2 where runtime_id=$1";
+            let original: Uuid = sql_one(lane.pool(),
+                "select origin_id from origin_instances where runtime_id=$1", &[&lane.desktop]).await?;
+            let wrong: Uuid = sql_one(lane.pool(),
+                "select origin_id from origin_instances where runtime_id=$1", &[&s.runtime]).await?;
+            sql(lane.pool(), move_origin, &[&lane.desktop, &wrong]).await?;
+            lane.leases_nothing(lane.desktop, "different checkout with the same login").await?;
+            sql(lane.pool(), move_origin, &[&lane.desktop, &original]).await?;
+            let local = lane.lease_one(lane.desktop, partner_id).await?;
+            for key in ["controller_token", "proxy", "grants", "grant_token", "credential_id"] {
+                assert!(local.get(key).is_none(), "local turn received {key}");
+            }
+            assert_eq!(local["claude_code_login_id"], json!(first_login_of(s.owner)));
+            assert_eq!(lane.job(partner_id).await?.claude_code_login_id, Some(first_login_of(s.owner)));
+            assert_eq!(lane.job(primary_id).await?.status, "leased");
+            let done = json!({"outcome":"succeeded","summary":"Implemented my part."});
+            lane.harness.complete(s.runtime, primary_id, done.clone()).await?;
+            lane.leases_nothing(s.runtime, "partner is still working").await?;
+            lane.harness.complete(lane.desktop, partner_id, done.clone()).await?;
+            // A successful checkpoint followed by a partial save must
+            // never be advertised as a confirmed sync.
+            sql(lane.pool(),
+                r#"update agent_jobs set artifacts = '[
+                   {"kind":"origin/apply","metadata":{"gitSyncStatus":"synced"}},
+                   {"kind":"origin/apply","metadata":{"gitSyncStatus":"partial"}}
+                ]'::jsonb where id=$1"#, &[&primary_id]).await?;
+            let verification = lane.lease_one(s.runtime, check_id).await?;
+            assert!(verification.get("workspace_token").is_none());
+            assert!(verification["payload"]["prompt_text"].as_str().unwrap().contains("0 of 2 agents"));
+            lane.harness.complete(s.runtime, check_id, done).await?;
+            let failure = Uuid::new_v4();
+            sql(lane.pool(),
+                "insert into conversation_messages (id, conversation_id, project_id, prompt_id, run_id, role, content)
+                 select $2, conversation_id, project_id, prompt_id, run_id, 'assistant', 'Check interrupted.'
+                   from agent_jobs where id=$1", &[&check_id, &failure]).await?;
+            let mut resend = body.clone();
+            resend["metadata"] = metadata_for(&["helper"], json!({"retryOfMessageId":failure}));
+            let (status, result) = lane.send(&lane.owner(), s.log, &resend).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{result}");
+            assert!(result.to_string().contains("Send a new message"), "{result}");
+            assert_eq!(lane.jobs_in(s.log).await?.len(), 3);
+            Ok(())
+        },
+    )
+    .await
+}

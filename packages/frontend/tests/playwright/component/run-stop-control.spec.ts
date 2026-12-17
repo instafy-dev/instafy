@@ -100,6 +100,47 @@ test("an ordinary @tag opens options from the keyboard without sending or changi
   expect(errors).toEqual([]);
 });
 
+for (const mobile of [false, true]) {
+  test.describe(mobile ? "Mobile helper" : "Desktop helper", () => {
+    test.use({ hasTouch: mobile, isMobile: mobile, viewport: mobile ? { width: 320, height: 640 } : { width: 1200, height: 800 } });
+    test("one message can ask for help without changing the draft or the next message", async ({ page }) => {
+      const errors = await openFixture(page, "ordinary");
+      const input = page.getByTestId("chat-input");
+      const draft = "@alpha Organize the tasks and write a summary.";
+      await input.fill(draft);
+      const tag = agentTag(page);
+      const open = () => mobile ? tag.tap() : tag.click();
+      const picker = agentOptions(page).getByLabel("Ask for help if useful");
+      await open();
+      await expect(picker).toHaveValue("");
+      await expect(picker).toBeInViewport({ ratio: 1 });
+      if (mobile) expect((await picker.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await picker.selectOption("engineering-reviewer");
+      await closeAgentOptions(page);
+      await expect(tag).toHaveAccessibleName("Options for @alpha, @engineering-reviewer can help");
+      const clear = page.getByRole("button", { name: "Remove @engineering-reviewer as helper" });
+      await expect(clear).toBeInViewport({ ratio: 1 });
+      expect((await clear.boundingBox())!.height).toBeGreaterThanOrEqual(mobile ? 44 : 24);
+      if (mobile) await clear.tap(); else await clear.click();
+      await expect(tag).toHaveAccessibleName("Options for @alpha");
+      await open();
+      await expect(picker).toHaveValue("");
+      await picker.selectOption("sage");
+      await closeAgentOptions(page);
+      await expect(input).toHaveText(draft);
+      await expect(page.getByTestId("sent-messages")).toHaveText("[]");
+      await page.getByTestId("chat-send-button").click();
+      await expect(page.getByTestId("sent-messages")).toHaveText(JSON.stringify([draft]));
+      await expect(page.getByRole("button", { name: "Remove @sage as helper" })).toHaveCount(0);
+      await input.fill("@alpha And now?");
+      await open();
+      await expect(picker).toHaveValue("");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      expect(errors).toEqual([]);
+    });
+  });
+}
+
 test("wide review drafts keep their side controls", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 800 });
   const errors = await openFixture(page, "review");

@@ -372,7 +372,8 @@ const TURNS_OF_A_RETRIED_MESSAGE_SQL: &str = concat!(
     failed_prerequisite!("job"),
     "
                  ) then 'failed' else job.status end as status,
-            tries.back
+            tries.back,
+            job.payload #> '{metadata,parallelCheck}' = 'true'::jsonb as parallel_check
        from tries
        join agent_jobs job
          on job.prompt_id = tries.prompt_id
@@ -409,9 +410,6 @@ pub(crate) async fn agents_a_retry_runs(
     handles: &[String],
     follow_on: &FollowOns,
 ) -> Result<Option<Vec<String>>, (StatusCode, Json<ApiError>)> {
-    if handles.len() < 2 {
-        return Ok(None);
-    }
     let Some(failure_id) = metadata
         .get("retryOfMessageId")
         .and_then(JsonValue::as_str)
@@ -430,6 +428,19 @@ pub(crate) async fn agents_a_retry_runs(
                 "failed to read the turns of the message a retry names: {error}"
             ))
         })?;
+    // Retrying the original message would give a failed read-only check a
+    // writable turn or repeat a successful writer. Never replay that split.
+    if rows
+        .iter()
+        .any(|row| row.get::<_, Option<bool>>("parallel_check") == Some(true))
+    {
+        return Err(crate::bad_request(
+            "Some changes may already be saved. Send a new message to check the result or finish the remaining work.",
+        ));
+    }
+    if handles.len() < 2 {
+        return Ok(None);
+    }
     let turns = rows
         .iter()
         .filter_map(|row| {
@@ -579,6 +590,37 @@ pub(crate) async fn resume_after_waiting(
         .get::<_, Option<Vec<Uuid>>>("after_job_ids")
         .is_some_and(|earlier| !earlier.is_empty());
     let claude_code = job.get::<_, Option<String>>("engine").is_some();
+    if waited
+        && !claude_code
+        && payload.pointer("/metadata/parallelCheck") == Some(&JsonValue::Bool(true))
+    {
+        // A successful turn can leave unsaved files on its own machine.
+        // Do not feed peer output or raw artifacts into the verifier's prompt.
+        let earlier: Vec<Uuid> = job.get("after_job_ids");
+        let synced: i64 = transaction.query_one(
+            "select count(*) from agent_jobs j
+              where j.project_id=$1 and j.prompt_id=$2 and j.id=any($3) and j.status='completed'
+                and j.artifacts @> '[{\"kind\":\"origin/apply\",\"metadata\":{\"gitSyncStatus\":\"synced\"}}]'::jsonb
+                and not exists (
+                    select from jsonb_array_elements(
+                        case when jsonb_typeof(j.artifacts)='array' then j.artifacts else '[]'::jsonb end
+                    ) a where a->>'kind' = 'origin/apply-error'
+                       or (a->>'kind' = 'origin/apply'
+                           and a#>>'{metadata,gitSyncStatus}' is distinct from 'synced')
+                )",
+            &[project_id, &job.get::<_,Option<Uuid>>("prompt_id"), &earlier]
+        ).await.map_err(|e|internal_error(format!("check parallel saves: {e}")))?.get(0);
+        if let Some(text) = payload.get("prompt_text").and_then(JsonValue::as_str) {
+            let warning = if synced == 2 {
+                ""
+            } else {
+                " Disclose that a save was not confirmed. Do not claim all changes were saved."
+            };
+            payload["prompt_text"] = json!(format!(
+                "Confirmed synced saves from {synced} of 2 agents.{warning}\n{text}"
+            ));
+        }
+    }
     if !waited || !(claude_code || payload.get(STATE).is_some()) {
         return Ok(());
     }

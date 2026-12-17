@@ -77,6 +77,39 @@ cleanup removes the child from its manager before awaiting shutdown in a detache
 An empty manager therefore does not prove that this pending cleanup has finished. The
 runtime does not claim complete process containment or a verified barrier for that case.
 
+## Asking for help on one message
+
+In an existing, idle chat you started, begin a plain text request with one `@handle`.
+Open that mention and choose another of your agents under **Ask for help if useful**.
+The choice applies only to this send. **No helper** is the default. Drafts, queued
+messages, retries and goals do not inherit it. Both agents can see the full request.
+
+The primary needs a personal connection through the Instafy proxy. The helper needs a
+different personal connection or your own eligible Claude Code login. Both agents must
+use their first-choice sign-ins with persistent mode off. Use an
+ordinary writable message without attachments, browser access, device grants or a
+review request.
+
+The primary connection can make one tool-free decision using the message alone. It can
+pick two distinct phrases from the request for independent coding work. Unclear answers
+and timeouts leave the work with the primary. The controller rechecks both profiles and
+capacity before splitting. The space must allow at least two agents per plan and have
+two free slots after queued and leased jobs. Both runtimes must be idle, self-hosted,
+private to the same owner in the space and reporting recent heartbeats. Each needs
+agent support, no Personal Browser and a distinct online origin configured to save to
+the space's Git repository (`savesToSpaceGit: true`). At dispatch, only the second of
+the pair may take the Claude Code helper's login. Proxy jobs stay pinned. Claude Code
+uses the normal owner-only lease. All three leases require the online Git checkout
+chosen for the run, even if the same login is ready on another computer.
+
+Both writers get whole-space access. The instructions to edit separate files and stop
+on overlap are advisory. After both succeed, the primary gets a read-only turn to check
+the combined result and run the requested tests. A failed, canceled or conflicted
+prerequisite blocks this turn. A missing save confirmation prompts a warning to the
+verifier. Check the actual revision and test output before counting a success.
+If a turn fails, send a new message to check or finish what remains. Retrying the
+original message could repeat saved work, so the controller rejects that retry.
+
 ## Live research and tool requirements
 
 Plan agents may set `requiresTools: true` for live reads, commands or tests. This is a
@@ -477,6 +510,25 @@ Every top-level agent lease should expose enough timing to tell whether work was
 
 The controller currently includes this as `leaseMetrics` in `/agent/lease` responses and `run.progress` lease events. Write-heavy fanout also carries per-job `writeScope` metadata in job metadata and run events.
 
+### Comparing one agent with optional help
+
+1. Use fresh chats and clean checkouts of the same revision. Alternate **No helper** and
+   an invited helper on the same task, primary account, model, tools and test command.
+   Include a task with independent edits and a control where the edits depend on each
+   other. Record any other delegation, including native helpers.
+2. Time from pressing Send through the final result, including verification. Record
+   `parallelDecision.split` and `parallelDecision.planningMs` when present. Planning
+   happens before jobs exist. Measure the wait for each lease, each writer's duration,
+   the gap from the last writer finishing to the check starting, and the check itself.
+3. Use distinct runtime IDs and overlapping tool activity to establish concurrent work.
+   For parallel edits, also capture interleaved file changes attributable to both writers
+   on comparable clocks. Overlapping leases alone show scheduling. Git save times can
+   be sequential even when edits overlap.
+4. Inspect each writer's `origin/apply` result for sync, conflict or error evidence.
+   Grade the saved tree from a clean checkout with the same independent tests in every
+   trial. Report total times and pass rates, including solo fallbacks and failed trials.
+   Break out actual splits so a fast fallback cannot be mistaken for a parallel gain.
+
 For filesystem checks, distinguish runtime setup from worker edits. Capture a prepared workspace
 baseline or declare exact bootstrap asset hashes before execution; do not ignore an entire
 guidance directory. Protect existing and read-only files, reject unexpected or altered support
@@ -497,7 +549,7 @@ Write-scope modes:
 
 - `owned`: the agent may edit only the listed `ownedPaths`; other listed paths are read-only.
 - `read_only`: the agent can inspect context without writing.
-- `unscoped`: the whole space, when there is no sibling writer to coordinate with, or for each agent a person's own message names when that message may write and gives none of them a scope: those agents take turns, one after another in the order the message names them (`inTurns: true`, docs/Local-Engine-Turns.md 11.22).
+- `unscoped` gives access to the whole space. Writers named together usually take turns in mention order (`inTurns: true`, [Local-engine turns, 11.22](Local-Engine-Turns.md#1122-a-message-to-several-agents)). An [optional helper](#asking-for-help-on-one-message) can write concurrently in a separate checkout.
 - `coordination_required`: invalid, missing or overlapping editable scope was detected; the runtime-agent completes with a coordination-required answer and does not edit files.
 
 ## Runtime Final-Output Modes

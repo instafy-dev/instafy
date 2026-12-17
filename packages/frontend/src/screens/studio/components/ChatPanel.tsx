@@ -384,6 +384,7 @@ import {
 import { ChatComposerSurface } from "./ChatComposerSurface";
 import { AgentRoutePreview, savedChangeAction } from "./AgentRoutePreview";
 import { useComposerAgentOptions } from "./useComposerAgentOptions";
+import { useAutomaticPartner, type PartnerPicker } from "./useAutomaticPartner";
 import { useViewerSignIns } from "../../../conversations/aiSignIns";
 import { agentRoutes } from "./agentRoute";
 import { latestHandoff, reviewRequest, selectedReplyHandoff } from "./agentHandoffDraft";
@@ -2551,6 +2552,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     },
   });
   const submitMessageRef = useRef<SubmitMessageFn>(async () => false);
+  const partnerPickerRef = useRef<PartnerPicker>(undefined);
   const queuedEditSubmitRef = useRef<(override?: Parameters<SubmitMessageFn>[0]) => Promise<boolean> | null>(() => null);
   const composerPrimaryActionRef = useRef<{
     mode: "send" | "steer";
@@ -2626,12 +2628,18 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             metadata,
           }
         : options;
+    // Only the explicit Send action can spend this choice. Keep it out of
+    // programmatic requests, drafts and restored or edited queue entries.
+    const picker = !nextOverride && !metadata && options?.intent === "send" && !automatic
+      ? partnerPickerRef.current : undefined;
     const submitted = await submitMessageRef.current(
       nextOverride,
       // A restored stash is the composer's own draft, sent as an override to
       // keep the recipients it was stashed with: the tray's images go with it.
-      restoredStash && restoredEnvelope ? { ...nextOptions, fromComposer: true } : nextOptions,
+      restoredStash && restoredEnvelope ? { ...nextOptions, fromComposer: true }
+        : picker?.choice ? { ...nextOptions, partnerChoice: picker.choice } : nextOptions,
     );
+    if (submitted && picker?.choice && picker.choice === partnerPickerRef.current?.choice) picker.choose("");
     if (submitted && !automatic && !readRunFailureRetryOf({ metadata: explicitMetadata ?? null }) &&
         pendingReplyContextRef.current === pendingReplyContext) {
       pendingReplyContextRef.current = null;
@@ -6228,7 +6236,18 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const agentOptionsDisabled = Boolean(workerQuestionReply.active || editingQueuedItem || queueEditPending ||
     restoredMessageStash || projectWriteDisabled || normalizedJobThread || browserComposerActive ||
     onboardingInputLocked || composerPrimaryActionMode === "steer");
-  const agentMenu = useComposerAgentOptions(composerDraftKey, routes, activeConversation?.reviewDraft, agentOptionsDisabled);
+  const partnerPicker = useAutomaticPartner({
+    draftKey: composerDraftKey, draft: inputValue, selection: composerSelection, agents: availableAgents, routes,
+    disabled: Boolean(agentOptionsDisabled || !currentUserId || !activeProjectId || !runtimeControllerEnabled ||
+      activeConversation?.reviewDraft || activeConversation?.nextDraft || activeConversationEntry?.activeGoal?.status === "active" ||
+      activeConversationEntry?.threadKind || activeConversationEntry?.startedByOther ||
+      assistantTurnPending || sendingAttachment || imageAttachments.length || pendingReplyContextRef.current ||
+      inputEditorState?.includes('"user-mention"') || skillSetupConversation || pendingBrowserLaunchMode ||
+      workspaceArtifactMetadata(composerArtifact, composerAwareness)),
+  });
+  partnerPickerRef.current = partnerPicker;
+  const agentMenu = useComposerAgentOptions(composerDraftKey, routes, activeConversation?.reviewDraft,
+    agentOptionsDisabled, partnerPicker?.choice?.request.partnerHandle);
 
   const dismissNotificationsNudge = useCallback(() => {
     setNotificationsNudgeOpen(false);
@@ -7526,6 +7545,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             handoff={handoff}
             disabled={agentOptionsDisabled}
             menu={agentMenu}
+            partnerPicker={partnerPicker}
             canEdit={!imageAttachments.length && !pendingReplyContextRef.current}
             busy={assistantTurnPending}
             onWait={activeConversationControllerId && !messageStashMutating && !imageAttachments.length && inputValue.trim()

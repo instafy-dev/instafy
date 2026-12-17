@@ -49,7 +49,7 @@ function Harness({ conversation, onReady }: { conversation: ConversationState; o
   return null;
 }
 
-describe("browser continuation through real submit flow and controller dispatch", () => {
+describe("real submit flow and controller dispatch", () => {
   let root: Root;
   let container: HTMLDivElement;
   let conversation: ConversationState;
@@ -67,6 +67,35 @@ describe("browser continuation through real submit flow and controller dispatch"
   afterEach(async () => {
     await act(async () => root.unmount()); container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it("sends a one-time helper beside the explicit recipient, only on the controller request", async () => {
+    const text = "@alpha Organize the tasks and write a summary.";
+    const automaticPartner = { primaryId: "primary", partnerId: "helper", partnerHandle: "sage" };
+    const options = {
+      expectedLaneIdle: true, agentHandles: ["alpha", "sage"], imageFiles: [], editorState: null,
+      metadata: { input: { kind: "person" }, automaticPartner },
+    };
+    await flow.handleSubmit("conversation-local", text, options);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(sendMessage.mock.calls[0][0]).toMatchObject({
+      conversationId: CONTROLLER_ID, promptText: text, expectedLaneIdle: true, projectId: PROJECT_ID,
+      metadata: {
+        input: { kind: "person" }, automaticPartner, clientMessageId: expect.any(String), writeIntent: true,
+        agentSelection: { active: ["octo"], mentions: ["alpha"] },
+        agentCollaboration: { mode: "inline", policySkillPath: ".agents/skills/instafy-agent-collaboration/SKILL.md" },
+      },
+    });
+    expect(Object.keys(sendMessage.mock.calls[0][0].metadata).sort()).toEqual([
+      "agentCollaboration", "agentSelection", "automaticPartner", "client", "clientMessageId", "input", "writeIntent",
+    ]);
+    expect(appendMessages.mock.calls[0][1][0].metadata).not.toHaveProperty("automaticPartner");
+    expect(resolveParticipation).not.toHaveBeenCalled();
+    await flow.handleSubmit("conversation-local", "Next step?", options);
+    await flow.handleSubmit("conversation-local", text, { ...options, metadata: { ...options.metadata, writeIntent: false } });
+    await flow.handleSubmit("conversation-local", text, { ...options, dispatchInput: "Different message" });
+    expect(sendMessage).toHaveBeenCalledTimes(4);
+    for (const [payload] of sendMessage.mock.calls.slice(1)) expect(payload.metadata).not.toHaveProperty("automaticPartner");
   });
 
   it.each(["controller unavailable", "expectedLaneIdle: browser lane is busy"])("rejects failed dispatch: %s", async (message) => {

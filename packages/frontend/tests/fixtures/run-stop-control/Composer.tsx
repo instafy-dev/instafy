@@ -19,11 +19,12 @@ const baselineActionAppearance = {
 const reviewImageBytes = Uint8Array.from(atob(reviewImageUrl.split(",")[1]), character => character.charCodeAt(0));
 
 /** The real composer and Lexical editor; only submission and peripheral panes are inert. */
-export function Composer({ controller, replyContext, readOnly, recording, viewNavigation, queueReview, utilityReview, attachmentCount, attachmentSending = false, fullPage = false, newTab = false, stashMessages, composerActions, scrollbarInset, accessNotice, accessChecking, chatInputOverrides }: { controller: ChatRunStopController; replyContext?: (draft: string, change: (text: string) => void) => ReactNode; readOnly: boolean; recording: boolean; viewNavigation?: ReactNode; queueReview?: { count: number; initialDraft?: string; withStash?: boolean }; utilityReview?: { goalStatus: "active" | "paused" | "blocked" }; attachmentCount?: number; attachmentSending?: boolean; fullPage?: boolean; newTab?: boolean; stashMessages?: string[]; composerActions?: Partial<Parameters<typeof ChatComposerSurface>[0]["composerActionMenuProps"]>; scrollbarInset?: number; accessNotice?: string; accessChecking?: boolean; chatInputOverrides?: Partial<Parameters<typeof ChatComposerSurface>[0]["chatInputProps"]> }) {
+export function Composer({ controller, draftState, replyContext, readOnly, recording, viewNavigation, queueReview, utilityReview, attachmentCount, attachmentSending = false, fullPage = false, newTab = false, stashMessages, composerActions, scrollbarInset, accessNotice, accessChecking, chatInputOverrides }: { controller: ChatRunStopController; draftState?: [string, (value: string) => void]; replyContext?: (draft: string, change: (text: string) => void) => ReactNode; readOnly: boolean; recording: boolean; viewNavigation?: ReactNode; queueReview?: { count: number; initialDraft?: string; withStash?: boolean }; utilityReview?: { goalStatus: "active" | "paused" | "blocked" }; attachmentCount?: number; attachmentSending?: boolean; fullPage?: boolean; newTab?: boolean; stashMessages?: string[]; composerActions?: Partial<Parameters<typeof ChatComposerSurface>[0]["composerActionMenuProps"]>; scrollbarInset?: number; accessNotice?: string; accessChecking?: boolean; chatInputOverrides?: Partial<Parameters<typeof ChatComposerSurface>[0]["chatInputProps"]> }) {
   const overlay = useRef<HTMLDivElement>(null);
   const input = useRef<ChatInputHandle>(null);
   const image = useRef<HTMLInputElement>(null);
-  const [draft, setDraft] = useState(queueReview?.initialDraft ?? "");
+  const localDraft = useState(queueReview?.initialDraft ?? "");
+  const [draft, setDraft] = draftState ?? localDraft;
   const [editorState, setEditorState] = useState<string | null>(null);
   const [sent, setSent] = useState<string[]>([]);
   const [imageLightbox, setImageLightbox] = useState<{ src: string; alt: string } | null>(null);
@@ -56,7 +57,7 @@ export function Composer({ controller, replyContext, readOnly, recording, viewNa
   })));
   const [restoredStashId, setRestoredStashId] = useState<string | null>(null);
   const [newTabPending, setNewTabPending] = useState(newTab);
-  const onDraftChange = useCallback((value: string, state: string | null) => { setDraft(value); setEditorState(state); }, []);
+  const onDraftChange = useCallback((value: string, state: string | null) => { setDraft(value); setEditorState(state); }, [setDraft]);
   const focusInput = useCallback(() => input.current?.focus(), []);
   const queue = useQueueReview({ count: queueReview?.count ?? 0, draft, editorState, onDraftChange, focusInput, setSent, readOnly });
   const send = () => {

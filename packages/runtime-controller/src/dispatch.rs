@@ -38,6 +38,10 @@ use crate::{
 mod agent_faces;
 #[path = "dispatch_agent_review.rs"]
 mod agent_review;
+#[path = "dispatch_automatic_partner.rs"]
+mod automatic_partner;
+#[path = "dispatch_partner_capacity.rs"]
+mod partner_capacity;
 
 pub(crate) const DEFAULT_PROMPT_INTENT: &str = "feature";
 const DEFAULT_PROMPT_PRIORITY: i32 = 100;
@@ -1667,6 +1671,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
     timings: &mut DispatchPhaseTimings,
 ) -> Result<DispatchPromptResponse, (StatusCode, Json<ApiError>)> {
     let started = Instant::now();
+    let candidate = Box::pin(automatic_partner::plan(state, context, &mut request)).await?;
     crate::conversation_goals::strip_job_claims(&mut request.metadata);
     if request.goal_wakeup.is_none()
         && crate::conversation_goals::is_legacy_automatic_continuation(&request.metadata)
@@ -2966,24 +2971,72 @@ pub(crate) async fn process_dispatch_prompt_timed(
         }
     }
 
+    // Only the two authorized, independent checkouts may work without taking
+    // turns. A normal multi-recipient send retains its original ordering.
+    let split = match candidate {
+        Some(candidate)
+            if plain_turn
+                && may_take_turns
+                && !automation_evaluation
+                && conversation.created_by == context.user_id
+                && conversation.thread_kind.is_none()
+                && subscription.is_none()
+                && existing_recorded_message.is_none()
+                && busy_agent_turns.is_empty()
+                && follow_on.is_empty()
+                && automatic_retry_claim.is_none()
+                && hand_back_claim.is_none()
+                && site_intent_claim.is_none() =>
+        {
+            Box::pin(candidate.admit(
+                state,
+                context,
+                &transaction,
+                &mut request,
+                &mut agent_runs,
+                &mut prompt_segments,
+                runtime_id,
+            ))
+            .await?
+        }
+        _ => None,
+    };
     let agent_handles_for_scope: Vec<String> = agent_runs
         .iter()
         .map(|(_, target)| target.handle.clone())
         .collect();
-    let write_scope_plan = build_agent_write_scope_plan(
-        &request.metadata,
-        &request.prompt_text,
-        &agent_handles_for_scope,
-        &prompt_segments,
-        may_take_turns,
-    );
+    let write_scope_plan = if split.is_some() {
+        agent_handles_for_scope
+            .into_iter()
+            .map(|handle| {
+                (
+                    handle,
+                    AgentWriteScopeAssignment::unscoped(
+                        "independent assignment on a separate runtime",
+                    ),
+                )
+            })
+            .collect()
+    } else {
+        build_agent_write_scope_plan(
+            &request.metadata,
+            &request.prompt_text,
+            &agent_handles_for_scope,
+            &prompt_segments,
+            may_take_turns,
+        )
+    };
     // Sharing a writable space serializes turns regardless of success.
     // "Then" also orders read-only work and needs the earlier results.
     let takes_turns = write_scope_plan
         .values()
         .any(AgentWriteScopeAssignment::takes_turns);
-    let prerequisites =
-        |target: &AgentTarget| follow_on.get(&target.handle).filter(|_| may_take_turns);
+    let prerequisites = |id: &Uuid, target: &AgentTarget| {
+        split
+            .as_ref()
+            .and_then(|s| s.required(id))
+            .or_else(|| follow_on.get(&target.handle).filter(|_| may_take_turns))
+    };
     // A Claude Code agent's turn can be held to the whole space or to none of
     // it: it runs read-only under a read-only scope (11.12), and takes its
     // turn with the whole space when a message's agents take turns (11.22).
@@ -3037,7 +3090,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
             .filter_map(|turn| turn.run_id)
             .map(|busy_run_id| (busy_run_id, target.handle.as_str()))
             .collect();
-        let required = prerequisites(target);
+        let required = prerequisites(run_id, target);
         waited_for.extend(crate::message_turns::waited_for(
             &earlier_turn_runs,
             takes_turns,
@@ -3068,11 +3121,14 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 chosen.backup,
             );
         }
-        apply_target_write_scope(
-            &mut run_request,
-            target,
-            write_scope_plan.get(&target.handle),
-        );
+        let scope = split
+            .as_ref()
+            .and_then(|s| s.configure(run_id, &mut run_request))
+            .or_else(|| write_scope_plan.get(&target.handle));
+        apply_target_write_scope(&mut run_request, target, scope);
+        if let Some(split) = &split {
+            split.record_origin(run_id, &mut run_request.metadata);
+        }
         insert_run_record(&transaction, &project, &run_request, run_id, &prompt_id).await?;
     }
 
@@ -3847,11 +3903,11 @@ pub(crate) async fn process_dispatch_prompt_timed(
             &mut agent_request.metadata,
             &target.handle,
         )?;
-        apply_target_write_scope(
-            &mut agent_request,
-            target,
-            write_scope_plan.get(&target.handle),
-        );
+        let scope = split
+            .as_ref()
+            .and_then(|s| s.configure(run_id, &mut agent_request))
+            .or_else(|| write_scope_plan.get(&target.handle));
+        apply_target_write_scope(&mut agent_request, target, scope);
         if skill_mode_ambient_evaluation {
             if let Some(participants) = ambient_ai_participants.as_ref() {
                 ensure_object(&mut agent_request.metadata)
@@ -3993,6 +4049,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
             run_id,
             &prompt_id,
             queued_runtime_id,
+            split.is_some() && !target.claude_code,
             target.credential_id,
             &target.claude_code_login_ids,
             provider_conversation_state.as_ref(),
@@ -4027,7 +4084,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     &earlier_turn_jobs,
                     takes_turns,
                     target.claude_code,
-                    prerequisites(target),
+                    prerequisites(run_id, target),
                 )
                 .into_iter()
                 .map(|(job, _)| job),

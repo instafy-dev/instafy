@@ -10,11 +10,13 @@ export function useComposerAgentOptions(
   routes: ReadonlyMap<string, AgentRoute>,
   review?: AgentReview,
   disabled = false,
+  partnerHandle?: string,
 ) {
   const [opened, setOpened] = useState<OpenMention | null>(null);
   const key = JSON.stringify([draftKey, review?.sourceMessageId]);
   const close = useCallback(() => setOpened(null), []);
   const restrictions = [
+    partnerHandle && `@${partnerHandle} can help`,
     review?.mode === "review" && "Read only",
     review?.requireDifferentAi && "Different provider required",
   ].filter(Boolean).join(" · ");

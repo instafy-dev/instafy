@@ -7932,3 +7932,6 @@ mod backup_ais;
 
 #[path = "tests_message_dependencies.rs"]
 mod dependencies;
+
+#[path = "tests_automatic_partner.rs"]
+mod automatic_partner;
