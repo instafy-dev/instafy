@@ -1,5 +1,5 @@
 import { getStudioWindow, getStudioWindows } from "./desktopWindows";
-import { type BrowserWindow, app, dialog } from "electron";
+import { app, autoUpdater as nativeUpdater, dialog } from "electron";
 import { autoUpdater } from "electron-updater";
 import { desktopLog } from "./logging";
 import { settleDesktopUpdaterDownload } from "./desktopUpdaterDownload";
@@ -63,6 +63,7 @@ let lastCheckStartedAtMs = 0;
 let declinedVersion: string | null = null;
 
 let promptInFlight = false;
+let macUpdateInFlight = false;
 let pendingDownloadedPromptVersion: string | null = null;
 let suppressAvailablePrompt = false;
 let installRequestHandler: DesktopUpdaterInstallRequestHandler | null = null;
@@ -92,11 +93,15 @@ function buildDesktopUpdaterStatus(): DesktopUpdaterStatus {
   };
 }
 
-function getFocusedWindow(): BrowserWindow | null {
-  return getStudioWindow();
+function showUpdaterMessageBox(options: Electron.MessageBoxOptions) {
+  const window = getStudioWindow();
+  return window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options);
 }
 
 async function runDesktopUpdateCheck(options: { suppressPrompts?: boolean; throttleMs?: number } = {}) {
+  if (desktopUpdaterStatus.phase === "downloading") {
+    return desktopUpdaterStatus;
+  }
   if (options.throttleMs && Date.now() - lastCheckStartedAtMs < options.throttleMs) {
     return desktopUpdaterStatus;
   }
@@ -143,6 +148,9 @@ async function runDesktopUpdateCheck(options: { suppressPrompts?: boolean; throt
 }
 
 async function downloadDesktopUpdateNow() {
+  if (desktopUpdaterStatus.phase === "downloading" || desktopUpdaterStatus.phase === "downloaded") {
+    return desktopUpdaterStatus;
+  }
   if (!app.isPackaged) {
     desktopUpdaterStatus.isEnabled = false;
     desktopUpdaterStatus.lastError = "Desktop updates are only available in packaged builds.";
@@ -159,6 +167,51 @@ async function downloadDesktopUpdateNow() {
     },
   );
   return desktopUpdaterStatus;
+}
+
+// With autoInstallOnAppQuit disabled, MacUpdater's "update-downloaded" only
+// means its authenticated loopback feed is listening. Normally quitAndInstall
+// would start Squirrel's asynchronous staging after we already stopped the
+// runtime and approved quit. Finish that work before offering a restart.
+function runMacUpdateStep(step: "stage" | "install"): Promise<boolean> {
+  return new Promise((resolve) => {
+    let feed = "";
+    const finish = (ready: boolean) => {
+      clearTimeout(timer);
+      app.removeListener("will-quit", onReady);
+      nativeUpdater.removeListener("update-downloaded", onStaged);
+      nativeUpdater.removeListener("update-not-available", onFailure);
+      nativeUpdater.removeListener("error", onFailure);
+      macUpdateInFlight = false;
+      resolve(ready);
+    };
+    const onReady = () => finish(true);
+    // A timed-out Squirrel download can finish during a later attempt. Only
+    // accept a ZIP from this download's local MacUpdater proxy.
+    const onStaged = (_event: unknown, _notes: string, _name: string, _date: Date, url: string) => {
+      if (typeof url === "string" && url.startsWith(`${feed}/`)) onReady();
+    };
+    const onFailure = () => finish(false);
+    const timer = setTimeout(onFailure, step === "stage" ? 120_000 : 30_000);
+    timer.unref();
+    macUpdateInFlight = true;
+    nativeUpdater.once("error", onFailure);
+    try {
+      if (step === "stage") {
+        feed = nativeUpdater.getFeedURL().replace(/\/+$/, "");
+        if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(feed)) return onFailure();
+        nativeUpdater.on("update-downloaded", onStaged);
+        nativeUpdater.once("update-not-available", onFailure);
+        nativeUpdater.checkForUpdates();
+      } else {
+        // quitAndInstall returns void even if the native restart stalls.
+        app.once("will-quit", onReady);
+        autoUpdater.quitAndInstall();
+      }
+    } catch {
+      onFailure();
+    }
+  });
 }
 
 async function requestDownloadedDesktopUpdateInstall(
@@ -195,7 +248,7 @@ async function requestDownloadedDesktopUpdateInstall(
   const activeInstallRequest = installRequestInFlight;
   try {
     desktopUpdaterStatus.lastInstallRequestAccepted = await activeInstallRequest;
-    desktopUpdaterStatus.lastError = undefined;
+    if (desktopUpdaterStatus.lastInstallRequestAccepted) desktopUpdaterStatus.lastError = undefined;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     desktopUpdaterStatus.lastError = message;
@@ -216,12 +269,18 @@ export function isDesktopUpdaterReadyToInstall(): boolean {
  * Performs the native installer handoff after the main process has approved an
  * update restart. Callers must complete runtime/job shutdown coordination first.
  */
-export function performDesktopUpdaterInstallAfterQuitApproved(): boolean {
+export async function performDesktopUpdaterInstallAfterQuitApproved(): Promise<boolean> {
   if (!isDesktopUpdaterReadyToInstall()) {
     return false;
   }
-  autoUpdater.quitAndInstall();
-  return true;
+  if (process.platform !== "darwin") {
+    autoUpdater.quitAndInstall();
+    return true;
+  }
+  if (await runMacUpdateStep("install")) return true;
+  desktopUpdaterStatus.phase = "error";
+  desktopUpdaterStatus.lastError = "macOS could not restart Instafy. Reopen the app or use the signed installer.";
+  return false;
 }
 
 function setWindowDownloadIndicator(value: number) {
@@ -236,16 +295,14 @@ function setWindowDownloadIndicator(value: number) {
 export async function checkForDesktopUpdatesInteractively() {
   const status = await runDesktopUpdateCheck();
   if (status.phase === "up_to_date") {
-    const window = getFocusedWindow() ?? undefined;
-    await dialog.showMessageBox(window, {
+    await showUpdaterMessageBox({
       type: "info",
       buttons: ["OK"],
       title: "You're up to date",
       message: `Instafy ${status.currentVersion} is the latest version.`,
     });
   } else if (status.phase === "error") {
-    const window = getFocusedWindow() ?? undefined;
-    await dialog.showMessageBox(window, {
+    await showUpdaterMessageBox({
       type: "warning",
       buttons: ["OK"],
       title: "Could not check for updates",
@@ -276,8 +333,7 @@ async function showDownloadedDesktopUpdatePrompt(version: string) {
 
   promptInFlight = true;
   try {
-    const window = getFocusedWindow() ?? undefined;
-    const result = await dialog.showMessageBox(window, {
+    const result = await showUpdaterMessageBox({
       type: "info",
       buttons: ["Restart and install", "Later"],
       defaultId: 0,
@@ -329,6 +385,9 @@ export function startDesktopUpdater(options: StartDesktopUpdaterOptions = {}) {
   });
 
   autoUpdater.on("error", (error) => {
+    // MacUpdater re-emits Squirrel errors. The native step handles these
+    // without passing native paths or the local feed URL to the renderer.
+    if (macUpdateInFlight) return;
     const message = error instanceof Error ? error.message : String(error);
     if (desktopUpdaterStatus.phase !== "downloaded") {
       desktopUpdaterStatus.phase = "error";
@@ -370,8 +429,7 @@ export function startDesktopUpdater(options: StartDesktopUpdaterOptions = {}) {
     promptInFlight = true;
     let shouldDownload = false;
     try {
-      const window = getFocusedWindow() ?? undefined;
-      const result = await dialog.showMessageBox(window, {
+      const result = await showUpdaterMessageBox({
         type: "info",
         buttons: ["Download update", "Later"],
         defaultId: 0,
@@ -413,6 +471,19 @@ export function startDesktopUpdater(options: StartDesktopUpdaterOptions = {}) {
 
   autoUpdater.on("update-downloaded", async (info) => {
     setWindowDownloadIndicator(clearDesktopUpdaterDownloadProgress(desktopUpdaterStatus));
+    if (process.platform === "darwin" && !(await runMacUpdateStep("stage"))) {
+      const message = "macOS could not prepare the update. Try downloading it again or use the signed installer.";
+      desktopUpdaterStatus.phase = "error";
+      desktopUpdaterStatus.lastError = message;
+      desktopLog("warn", "[instafy-desktop] macOS update staging failed");
+      await showUpdaterMessageBox({
+        type: "warning",
+        buttons: ["OK"],
+        title: "Could not prepare update",
+        message,
+      }).catch(() => undefined);
+      return;
+    }
     desktopUpdaterStatus.phase = "downloaded";
     desktopUpdaterStatus.availableVersion = info.version;
     desktopUpdaterStatus.lastDownloadedAt = new Date().toISOString();
