@@ -71,6 +71,23 @@ impl Split {
         request.metadata["workspaceMode"] = json!(WORKSPACE_MODE_SHARED_READ);
         request.metadata["writeIntent"] = json!(false);
         request.metadata["parallelCheck"] = json!(true);
+        // Dispatch has already picked this direct, read-only follow-up. As
+        // with a team continuation, there is nothing left to route. Require
+        // fresh command evidence without proposing any commands on its behalf.
+        request.metadata["agentRoutingPreflight"] = json!({
+            "kind": "agent/routing-preflight",
+            "source": "runtime-controller",
+            "route": "direct",
+            "reason": "Verify the two completed parts together",
+            "requiresCommandExecution": true,
+            "requiresContextLookup": false,
+            "workspaceFileChangeRequirement": "none",
+            "requiresWorkspaceFileChanges": false,
+            "observationCommands": []
+        });
+        let expectations = ensure_object(&mut request.metadata["runtimeExpectations"]);
+        expectations.insert("commandExecution".into(), json!(true));
+        expectations.insert("workspaceFileChanges".into(), json!(false));
         Some(&self.check_scope)
     }
 }
@@ -405,9 +422,12 @@ impl Candidate {
         runs.push((partner, helper));
         runs.push((check, verifier));
         let check_prompt = format!(
-            "Verify the integrated workspace against the original request below. Check both parts and run the requested combined tests now. \
-             Do not edit files or delegate. Report what passed, what remains incomplete and any missing saves. \
-             Keep it brief.\n\nOriginal request:\n{}", invite.text
+            "Verify both parts in the current workspace. Stay read-only. Do not edit or delegate. \
+             Start with the requested safe combined tests and inspect the relevant changes, using separate calls in the same round when possible. \
+             If no tests were specified, choose a focused check that exercises both parts. \
+             Use instafy git for workspace history. If the checks cover the request and both changes are present, stop. \
+             Investigate failures, missing coverage or uncertain saves as needed. Honor any additional checks the user requested. \
+             Briefly report what passed, what could not be checked and anything missing.\n\nOriginal request:\n{}", invite.text
         );
         Ok(Some(Split {
             partner,

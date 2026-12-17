@@ -103,10 +103,17 @@ uses the normal owner-only lease. All three leases require the online Git checko
 chosen for the run, even if the same login is ready on another computer.
 
 Both writers get whole-space access. The instructions to edit separate files and stop
-on overlap are advisory. After both succeed, the primary gets a read-only turn to check
-the combined result and run the requested tests. A failed, canceled or conflicted
-prerequisite blocks this turn. A missing save confirmation prompts a warning to the
-verifier. Check the actual revision and test output before counting a success.
+on overlap are advisory. A failed, canceled or conflicted prerequisite blocks the final
+check. Once both succeed, the primary checks the combined result in a read-only turn.
+The controller already knows the route for this check, so the runtime can skip the
+routing model call. The verifier still needs fresh command evidence. It starts with
+the requested safe tests and inspects the changes in the current workspace.
+
+When each writer reports one complete Git save and the two revision ranges connect,
+the verifier gets the starting and ending revisions for a focused comparison. A save
+receipt alone cannot establish that the current workspace contains both changes.
+Missing, partial, ambiguous or disconnected saves require direct inspection and a
+warning about anything unconfirmed. Verify the actual test output and saved tree.
 If a turn fails, send a new message to check or finish what remains. Retrying the
 original message could repeat saved work, so the controller rejects that retry.
 

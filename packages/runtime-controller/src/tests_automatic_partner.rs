@@ -62,6 +62,15 @@ async fn register_pair(lane: &Lane) -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn one_owner_send_leases_both_writers_before_the_read_only_check() -> anyhow::Result<()> {
+    exercise_split("automatic-partner", false).await
+}
+
+#[tokio::test]
+async fn a_partial_save_warns_instead_of_supplying_a_diff_base() -> anyhow::Result<()> {
+    exercise_split("partial-save", true).await
+}
+
+async fn exercise_split(name: &'static str, partial: bool) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let proxy = format!("http://{}", listener.local_addr()?);
     let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
@@ -108,7 +117,7 @@ async fn one_owner_send_leases_both_writers_before_the_read_only_check() -> anyh
             .expect("test classifier");
     });
     with_lane(
-        "automatic-partner",
+        name,
         |config, _| {
             config.proxy_base_url = Some(proxy);
             config.proxy_signing_secret = Some(SIGNING.to_string());
@@ -178,6 +187,16 @@ async fn one_owner_send_leases_both_writers_before_the_read_only_check() -> anyh
             assert_eq!(check.payload["executionMode"], "shared_read");
             assert_eq!(check.payload["metadata"]["writeScope"]["mode"], "read_only");
             assert_eq!(check.payload["metadata"]["parallelCheck"], true);
+            for job in [&primary, &partner] {
+                assert!(job.payload["metadata"].get("agentRoutingPreflight").is_none());
+            }
+            let route = &check.payload["metadata"]["agentRoutingPreflight"];
+            assert_eq!(route["route"], "direct");
+            assert_eq!(route["source"], "runtime-controller");
+            assert_eq!(route["observationCommands"], json!([]));
+            assert_eq!(route["requiresCommandExecution"], true);
+            assert_eq!(check.payload["metadata"]["runtimeExpectations"]["commandExecution"], true);
+            assert_eq!(check.payload["metadata"]["runtimeExpectations"]["workspaceFileChanges"], false);
             assert_eq!(
                 lane.turn_of(check.run_id.unwrap()).await?.1,
                 Some(vec![primary_id, partner_id])
@@ -211,16 +230,31 @@ async fn one_owner_send_leases_both_writers_before_the_read_only_check() -> anyh
             lane.harness.complete(s.runtime, primary_id, done.clone()).await?;
             lane.leases_nothing(s.runtime, "partner is still working").await?;
             lane.harness.complete(lane.desktop, partner_id, done.clone()).await?;
-            // A successful checkpoint followed by a partial save must
-            // never be advertised as a confirmed sync.
-            sql(lane.pool(),
-                r#"update agent_jobs set artifacts = '[
-                   {"kind":"origin/apply","metadata":{"gitSyncStatus":"synced"}},
-                   {"kind":"origin/apply","metadata":{"gitSyncStatus":"partial"}}
-                ]'::jsonb where id=$1"#, &[&primary_id]).await?;
+            let (base, mid, tip) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
+            for (id, from, to) in [(primary_id, &mid, &tip), (partner_id, &base, &mid)] {
+                let mut artifacts = vec![json!({"kind":"origin/apply","metadata":{
+                    "gitSyncStatus":"synced", "gitSyncAttempted":true, "gitBaseRev":from, "gitRev":to
+                }}), json!({"kind":"other","text":"private peer data"})];
+                if partial && id == primary_id {
+                    // A synced checkpoint followed by a partial save is insufficient.
+                    artifacts.push(json!({"kind":"origin/apply","metadata":{"gitSyncStatus":"partial"}}));
+                }
+                sql(lane.pool(), "update agent_jobs set artifacts=$2 where id=$1",
+                    &[&id, &PgJson(artifacts)]).await?;
+            }
             let verification = lane.lease_one(s.runtime, check_id).await?;
             assert!(verification.get("workspace_token").is_none());
-            assert!(verification["payload"]["prompt_text"].as_str().unwrap().contains("0 of 2 agents"));
+            let prompt = verification["payload"]["prompt_text"].as_str().unwrap();
+            if partial {
+                assert!(prompt.contains("1 of 2 agents"));
+                assert!(!prompt.contains("instafy git diff"));
+            } else {
+                assert!(prompt.contains(&format!("instafy git diff {base}")));
+                assert!(prompt.contains(&tip));
+            }
+            assert!(!prompt.contains("private peer data"));
+            assert!(prompt.contains("requested safe combined tests"));
+            assert!(!prompt.contains("Implemented my part."));
             lane.harness.complete(s.runtime, check_id, done).await?;
             let failure = Uuid::new_v4();
             sql(lane.pool(),
