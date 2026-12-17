@@ -161,6 +161,15 @@ If the connection or model becomes unavailable during a job, the job
 cannot switch to Instafy AI, an API key or another subscription. A hosted
 machine can still incur runtime charges independently of model usage.
 
+The subscription worker can claim its event and recheck shared steps for
+up to one hour on the same live job attempt. Every request rechecks the
+private route, assignment and subscription. A retry receives a fresh token
+even on the same machine. The previous token stops working.
+
+Drain active subscription jobs before upgrading the controller. Tokens
+issued before the upgrade lack the attempt binding and cannot be reused.
+Keep the route paused until older controllers have retired.
+
 ### Limit a subscription to one matching submission
 
 For a one-time test with an existing reporter, keep the destination paused

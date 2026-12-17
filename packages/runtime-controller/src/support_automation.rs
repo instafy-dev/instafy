@@ -336,8 +336,12 @@ async fn access_event(
     event_id: Uuid,
     operation: EventOperation,
 ) -> ApiResult<Json<JsonValue>> {
-    let context = authenticate_request(&state.config, headers).await?;
     let unavailable = || not_found("support event unavailable");
+    // Both endpoints require a controller-signed job credential. Read
+    // the lease binding from the same signed payload as the shared claims.
+    let bearer = crate::auth::bearer_token(headers).ok_or_else(unavailable)?;
+    let signed = crate::tokens::decode_event_token(&state.config, &bearer)?;
+    let claims = &signed.claims;
     let storage_error = |_| internal_error("failed to claim support event");
     let mut connection = state
         .pool
@@ -345,7 +349,6 @@ async fn access_event(
         .await
         .map_err(|_| internal_error("support storage unavailable"))?;
     let transaction = connection.transaction().await.map_err(storage_error)?;
-    let claims = context.scoped_claims.as_ref().ok_or_else(unavailable)?;
     let subscription_token = crate::auth::claims_have_scopes(claims, &[subscription::SCOPE]);
     let required = if subscription_token {
         subscription::SCOPE
@@ -423,6 +426,18 @@ async fn access_event(
     )
     .await?;
     if current.job_id != job.job_id || current.subject_user_id != job.subject_user_id {
+        return Err(unavailable());
+    }
+    // The run and even the runtime can survive a retry. The job row is
+    // locked now. Reject earlier attempts and pre-upgrade event tokens.
+    if subscription_token
+        && (claims.exp <= Utc::now().timestamp()
+            || signed.support_event
+                != Some(crate::tokens::SupportEventLease {
+                    job_id: current.job_id,
+                    attempt: current.lease().attempt,
+                }))
+    {
         return Err(unavailable());
     }
     // Transaction-start time can predate a wait on the job row. Even a

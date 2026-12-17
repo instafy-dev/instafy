@@ -853,6 +853,39 @@ async fn check_subscription_worker(case: &SupportAutomation, single: bool) -> an
         .as_str()
         .context("missing event token")?;
     let claim = format!("/support/automation-events/{event}/claim");
+    // A grant minted before this controller could sign the job attempt
+    // must not be able to claim the event, even on the first attempt.
+    let legacy = mint_scoped_token(
+        &case.state.config,
+        ScopedTokenRequest {
+            audience: runtime.to_string(),
+            subject: case.owner_id.to_string(),
+            project_id: case.project_id.to_string(),
+            origin_id: None,
+            runtime_id: Some(runtime.to_string()),
+            protocol: None,
+            scopes: vec![
+                "support.event".into(),
+                crate::origins::JOB_TOKEN_SEPARATED_SCOPE.into(),
+            ],
+            lease_id: Some(active_lease.to_string()),
+            run_id: Some(
+                lease["jobs"][0]["run_id"]
+                    .as_str()
+                    .context("missing run")?
+                    .to_owned(),
+            ),
+            prefer_runtime: None,
+            ttl_seconds: Some(300),
+        },
+    )
+    .map_err(|error| controller_error("legacy support token", error))?;
+    assert_eq!(
+        automation_json_request(&case.app, "POST", &claim, &legacy.token, json!({}))
+            .await?
+            .0,
+        StatusCode::NOT_FOUND
+    );
     let (status, receipt) =
         automation_json_request(&case.app, "POST", &claim, token, json!({})).await?;
     assert_eq!(status, StatusCode::OK, "{receipt}");
@@ -862,8 +895,43 @@ async fn check_subscription_worker(case: &SupportAutomation, single: bool) -> an
         automation_json_request(&case.app, "GET", &reproduction, token, Value::Null).await?;
     assert_eq!(status, StatusCode::OK, "{shared}");
     assert_eq!(shared["untrustedSteps"], SHARED_STEPS);
+    // Re-leasing the same job on the very same runtime keeps the run,
+    // machine lease, owner and subscription. Only the job attempt changes.
+    sql(
+        &case.pool,
+        "update agent_jobs set status='queued', leased_by_runtime_id=null,
+            lease_expires_at=null, leased_at=null where id=$1",
+        &[&job],
+    )
+    .await?;
+    let (status, retry) = agent_call(
+        "/agent/lease",
+        json!({"max":1, "supports_workspace_token":true}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(retry["jobs"][0]["id"], json!(job));
+    for (method, path) in [("POST", &claim), ("GET", &reproduction)] {
+        assert_eq!(
+            automation_json_request(&case.app, method, path, token, Value::Null)
+                .await?
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    let token = retry["jobs"][0]["controller_token"]
+        .as_str()
+        .context("missing retry event token")?;
+    let (status, replayed) =
+        automation_json_request(&case.app, "POST", &claim, token, json!({})).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(replayed, receipt);
+    let (status, reread) =
+        automation_json_request(&case.app, "GET", &reproduction, token, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reread, shared);
     let renew = format!("/agent/jobs/{job}/proxy-token");
-    let (status, envelope) = agent_call(&renew, json!({"lease_attempt":1})).await?;
+    let (status, envelope) = agent_call(&renew, json!({"lease_attempt":2})).await?;
     assert_eq!(status, StatusCode::OK, "{envelope}");
     check_grant(&envelope["token"])?;
     let (status, result) = agent_call("/agent/secrets", json!({"jobId":job})).await?;
@@ -885,7 +953,7 @@ async fn check_subscription_worker(case: &SupportAutomation, single: bool) -> an
         )
         .await?;
         assert_eq!(
-            agent_call(&renew, json!({"lease_attempt":1})).await?.0,
+            agent_call(&renew, json!({"lease_attempt":2})).await?.0,
             StatusCode::FORBIDDEN
         );
         sql(
@@ -914,7 +982,7 @@ async fn check_subscription_worker(case: &SupportAutomation, single: bool) -> an
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        agent_call(&renew, json!({"lease_attempt":1})).await?.0,
+        agent_call(&renew, json!({"lease_attempt":2})).await?.0,
         StatusCode::FORBIDDEN
     );
     assert_eq!(
