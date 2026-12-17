@@ -5,6 +5,7 @@ import { Button, IconButton } from "../../../components/Button";
 import { Checkbox } from "../../../components/Checkbox";
 import { StudioPopover } from "../../../components/aria/StudioPopover";
 import type { AgentMentionMenu } from "./useComposerAgentOptions";
+import type { PartnerPicker } from "./useAutomaticPartner";
 import { Select } from "../../../components/Select";
 import { Text } from "../../../components/Text";
 import { guardedReview, type AgentReview } from "../../../conversations/agentReview";
@@ -17,6 +18,7 @@ import { firstRouteWarning, routeWarning, type AgentRoute } from "./agentRoute";
 type PreviewProps = {
   draft: string;
   menu?: AgentMentionMenu;
+  partnerPicker?: PartnerPicker;
   selection: ResolvedPromptAgentSelection;
   routes: ReadonlyMap<string, AgentRoute>;
   handoff: AgentHandoff | null;
@@ -110,10 +112,11 @@ function ReviewAction({ handoff, routes, onAddAgent, onDraft }: Pick<PreviewProp
   );
 }
 
-function AgentOptions({ menu, recipient, picker, review, onReviewChange, addReply }: {
+function AgentOptions({ menu, recipient, picker, partnerPicker, review, onReviewChange, addReply }: {
   menu: AgentMentionMenu;
   recipient: AgentRoute;
   picker: ReactNode;
+  partnerPicker?: PartnerPicker;
   review?: AgentReview;
   onReviewChange: PreviewProps["onReviewChange"];
   addReply?: ReactNode;
@@ -134,6 +137,20 @@ function AgentOptions({ menu, recipient, picker, review, onReviewChange, addRepl
           {recipient.provider ?? "Provider unavailable"}{recipient.backup ? " (backup)" : ""}
           {recipient.accountLabel ? ` · ${recipient.accountLabel}` : ""}
         </Text>
+        {partnerPicker && (
+          <div className="space-y-1">
+            <label htmlFor={`${id}-partner`}>Ask for help if useful</label>
+            <Select native size="sm" id={`${id}-partner`} aria-describedby={`${id}-partner-note`}
+              selectClassName="pointer-coarse:min-h-11" value={partnerPicker.choice?.request.partnerId ?? ""}
+              onChange={event => partnerPicker.choose(event.target.value)}>
+              <option value="">No helper</option>
+              {partnerPicker.partners.map(agent => <option key={agent.id} value={agent.id}>@{agent.handle}</option>)}
+            </Select>
+            <Text id={`${id}-partner-note`} variant="caption" tone="muted">
+              Can edit a separate part of this task.
+            </Text>
+          </div>
+        )}
         {review?.mode === "feedback" ? (
           <Button type="button" variant="text" size="xs" onPress={() => { menu.close(); onReviewChange?.(); }}>
             Switch to regular message
@@ -160,7 +177,7 @@ function AgentOptions({ menu, recipient, picker, review, onReviewChange, addRepl
 }
 
 export function AgentRoutePreview({
-  selection, routes, draft, menu, nextDraft, handoff, onDraft, onManage, onWait, disabled, canEdit, busy,
+  selection, routes, draft, menu, partnerPicker, nextDraft, handoff, onDraft, onManage, onWait, disabled, canEdit, busy,
   reviewDraft, reviewRefusal, onReviewChange, onAddAgent, supportsReview = true,
 }: PreviewProps) {
   // Only the unsent follow-up is persisted with the chat's draft. Undo is local.
@@ -219,6 +236,7 @@ export function AgentRoutePreview({
   ) : null;
   const options = selected && menu ? (
     <AgentOptions menu={menu} recipient={selected} picker={picker} onReviewChange={onReviewChange}
+      partnerPicker={selected.handle === target ? partnerPicker : undefined}
       review={selected.handle === target && !multi ? reviewDraft : undefined}
       addReply={selected.handle === target ? addReply : undefined} />
   ) : null;
@@ -226,12 +244,19 @@ export function AgentRoutePreview({
   // Never strand a restricted draft when the user deletes its recipient.
   const missingRecipient = guarded && (!leading || !routes.has(target));
   const grouped = multi && (steps.some(step => step.dependent) || (steps[0] && draft.slice(0, steps[0].index).trim()));
-  if (!nextDraft && !sticky && !repeated && !warning && !grouped && !split && !reviewRefusal && !missingRecipient) {
+  const helper = partnerPicker?.choice?.request.partnerHandle;
+  if (!helper && !nextDraft && !sticky && !repeated && !warning && !grouped && !split && !reviewRefusal && !missingRecipient) {
     return options;
   }
   return <>
     {options}
-    <div data-testid="agent-route-preview" className={`mx-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-xl bg-slate-50 px-3 py-1 text-xs text-slate-700 dark:text-slate-200 ${DARK_PANEL_SOFT_BG_CLASS}`}>
+    <div data-testid="agent-route-preview" className={`mx-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-xl bg-slate-50 px-3 ${helper ? "w-fit" : "py-1"} text-xs text-slate-700 dark:text-slate-200 ${DARK_PANEL_SOFT_BG_CLASS}`}>
+      {helper && (
+        <Button type="button" variant="text" size="xs" className="min-h-6 min-w-0 max-w-full"
+          aria-label={`Remove @${helper} as helper`} onPress={() => partnerPicker?.choose("")}>
+          <span className="truncate">@{helper} can help</span><Xmark className="size-4 shrink-0" aria-hidden="true" />
+        </Button>
+      )}
       {showRoute && (sticky || grouped) ? (
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 py-1" data-testid="agent-route-targets">
           {targetHandles.map((handle, i) => {

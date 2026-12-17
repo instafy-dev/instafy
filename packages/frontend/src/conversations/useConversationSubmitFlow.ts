@@ -3,6 +3,7 @@ import {
   controllerClient,
 } from "../sdk/instafy";
 import { generateUUID } from "../utils/uuid";
+import { isRecord } from "../utils/isRecord";
 import { LOCAL_CAPABILITY_DEFINITIONS } from "../capabilities/localCapabilityCatalog";
 import { resolveSingleLocalCapabilityHandleForPrompt } from "../capabilities/localCapabilityRuntime";
 import { getChatClientSessionId } from "./chatClientIdentity";
@@ -401,6 +402,10 @@ export function useConversationSubmitFlow({
         showStatus(error instanceof Error ? error.message : String(error), "error", 4500);
         return;
       }
+      // This one-send permission belongs only to the outgoing controller
+      // request, never to an optimistic message, title, retry or transcript.
+      const automaticPartner = submittedMetadata.automaticPartner;
+      delete submittedMetadata.automaticPartner;
       const terminalRequest = parseTerminalCommandRequest(trimmed);
       if (terminalRequest && terminalRequest.command.length === 0) {
         showStatus("Add a command after /terminal.", "error", 4000);
@@ -981,10 +986,15 @@ export function useConversationSubmitFlow({
           }).catch(() => null);
         }
 
+        const direct = automaticPartner && options?.expectedLaneIdle && !receipt &&
+          sourceConversationId === targetConversationId && !sourceConversation.threadKind && !sourceConversation.startedByOther &&
+          !attachmentFiles.length && !goalMetadata && !terminalRequest && !localBuiltInCapabilityHandle &&
+          dispatchTrimmed === trimmed && effectiveAgentSelection.explicitMentionedHandles.length === 1 &&
+          Object.keys(submittedMetadata).length === 1 && isRecord(submittedMetadata.input) && submittedMetadata.input.kind === "person";
         const dispatched = await dispatch(
           targetConversationId,
           dispatchTrimmed,
-          promptMetadata,
+          direct ? { ...promptMetadata, automaticPartner } : promptMetadata,
           runtimeOverride,
           targetConversation,
           terminalRequest ? "terminal_command" : undefined,

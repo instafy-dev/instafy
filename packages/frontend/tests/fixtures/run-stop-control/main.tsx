@@ -15,6 +15,7 @@ import type { TurnActivity } from "../../../src/screens/studio/components/turnAc
 import type { ChatMessage } from "../../../src/screens/studio/types";
 import { Composer } from "./Composer";
 import { useComposerAgentOptions } from "../../../src/screens/studio/components/useComposerAgentOptions";
+import { useAutomaticPartner } from "../../../src/screens/studio/components/useAutomaticPartner";
 import { AgentRoutePreview } from "../../../src/screens/studio/components/AgentRoutePreview";
 import type { AgentReview } from "../../../src/conversations/agentReview";
 import { resolvePromptAgentSelection } from "../../../src/conversations/assistantMentions";
@@ -246,16 +247,24 @@ const initialHandles = ["alpha", "engineering-reviewer", "sage"];
 // The chat pane clips at the mobile header. Keep the actual review controls
 // and editor, with an inert refusal and no submission to a controller.
 function ReviewComposer({ followUp }: { followUp: boolean }) {
+  const draftState = useState("");
   const [review, setReview] = useState<AgentReview>();
   const [agentHandles, setAgentHandles] = useState(params.has("solo") ? ["alpha"] : initialHandles);
   const routes = useMemo(() => new Map(agentHandles.map(handle => [handle, {
     handle, primary: "Codex", provider: "Codex", engine: false, backup: false, resetsAt: null,
     accountLabel: "European Engineering Product and Infrastructure Review Group",
   }])), [agentHandles]);
-  const menu = useComposerAgentOptions("fixture", routes, review);
+  const selection = resolvePromptAgentSelection({
+    prompt: draftState[0], assistantEnabled: true, extraAgentHandles: [], configuredAgentHandles: agentHandles,
+  });
+  const partnerPicker = useAutomaticPartner({
+    draftKey: "fixture", draft: draftState[0], selection, routes, disabled: !!review,
+    agents: agentHandles.map(handle => ({ id: handle, handle, credentialId: handle, reasoningEffort: null })),
+  });
+  const menu = useComposerAgentOptions("fixture", routes, review, false, partnerPicker?.choice?.request.partnerHandle);
   const controller = useChatRunStop({ conversationId: null, targets: [], canStop: false, viewerUserId: null });
   return <main className="relative mt-[57px] h-[calc(100dvh-57px)] overflow-hidden">
-    <Composer controller={controller} readOnly={false} recording={false} fullPage
+    <Composer controller={controller} readOnly={false} recording={false} fullPage draftState={draftState}
       chatInputOverrides={{ agentHandles, agentMentionMenu: menu.trigger }}
       replyContext={(draft, onDraft) => (
         <AgentRoutePreview menu={menu} draft={draft} handoff={followUp ? feedbackHandoff : handoff} routes={routes}
@@ -264,7 +273,7 @@ function ReviewComposer({ followUp }: { followUp: boolean }) {
             if (settings) setReview(settings);
             onDraft(text);
           }}
-          selection={resolvePromptAgentSelection({ prompt: draft, assistantEnabled: true, extraAgentHandles: [], configuredAgentHandles: agentHandles })}
+          selection={selection} partnerPicker={partnerPicker}
           reviewDraft={review} onReviewChange={setReview} canEdit busy={false} disabled={false} onManage={() => {}}
           reviewRefusal={review?.requireDifferentAi
             ? "Couldn’t confirm a different provider. Select the @tag to choose another agent or turn off the check."
