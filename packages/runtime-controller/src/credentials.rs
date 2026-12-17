@@ -2064,11 +2064,24 @@ async fn probe_support_subscription(state: &AppState, id: Uuid) -> Option<bool> 
         return None;
     }
     let health: JsonValue = health.json().await.ok()?;
+    // The backend label describes configured credentials. A proxy can
+    // have a static key installed while refusing the entire platform lane.
+    // In that case every request must carry a signed credential claim, and
+    // the proxy leases that exact credential from the controller.
+    let lane = &health["platformLane"];
+    let claims_only = health["backend"] == "remote_static"
+        && health["requiresCredential"] == false
+        && health["credentialClaimRequired"] == true
+        && health["credentialLeaseProtocol"] == 1
+        && lane["servedBy"] == "refused"
+        && lane["sessionTokensRefused"] == true
+        && lane.get("staticCredentialKind") == Some(&JsonValue::Null)
+        && lane.get("pinnedModel") == Some(&JsonValue::Null);
+    let dynamic = health["backend"] == "remote_dynamic" && health["requiresCredential"] == true;
     if health["status"] != "ok"
         || health["controllerIntegration"] != true
         || health["authenticationRequired"] != true
-        || health["backend"] != "remote_dynamic"
-        || health["requiresCredential"] != true
+        || !(dynamic || claims_only)
     {
         return None;
     }

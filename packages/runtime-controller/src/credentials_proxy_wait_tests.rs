@@ -158,6 +158,44 @@ async fn support_subscription_probe_is_private_and_never_uses_another_login() ->
             *integrated.lock().unwrap() = invalid;
             anyhow::ensure!(probe().await? == (StatusCode::OK, json!({"ok": false})));
         }
+        // A proxy can be configured with a static key yet refuse every
+        // platform request. A personal credential claim must still be leased.
+        let strict = json!({
+            "status":"ok","backend":"remote_static","requiresCredential":false,
+            "controllerIntegration":true,"authenticationRequired":true,
+            "credentialClaimRequired":true,"credentialLeaseProtocol":1,
+            "platformLane":{"servedBy":"refused","sessionTokensRefused":true,
+                "staticCredentialKind":null,"pinnedModel":null}
+        });
+        *answer.lock().unwrap() = (StatusCode::OK, success.clone());
+        *integrated.lock().unwrap() = strict.clone();
+        anyhow::ensure!(
+            probe().await? == (StatusCode::OK, json!({"ok": true})),
+            "an authenticated proxy refusing platform credentials must probe the personal login"
+        );
+        let (strict_claims, strict_body) = received.try_recv()?;
+        anyhow::ensure!(strict_claims["credential_id"] == json!(login)
+            && strict_claims.get("run_id").is_none() && strict_body == body);
+        for (pointer, value) in [
+            ("/backend", json!("unknown")),
+            ("/controllerIntegration", json!(false)),
+            ("/authenticationRequired", json!(false)),
+            ("/requiresCredential", json!(true)),
+            ("/credentialClaimRequired", json!(false)),
+            ("/credentialLeaseProtocol", json!(2)),
+            ("/platformLane/servedBy", json!("static")),
+            ("/platformLane/servedBy", json!("controller_lease")),
+            ("/platformLane/sessionTokensRefused", json!(false)),
+            ("/platformLane/staticCredentialKind", json!("api_key")),
+            ("/platformLane/pinnedModel", json!("another-model")),
+            ("/platformLane", json!({"servedBy":"refused","sessionTokensRefused":true})),
+        ] {
+            let mut invalid = strict.clone();
+            *invalid.pointer_mut(pointer).unwrap() = value;
+            *integrated.lock().unwrap() = invalid;
+            anyhow::ensure!(probe().await? == (StatusCode::OK, json!({"ok": false})));
+            anyhow::ensure!(received.try_recv().is_err(), "unexpected inference for {pointer}");
+        }
         *integrated.lock().unwrap() = active;
         for auth in [None, Some(other.as_str()), Some("Bearer service-role-token")] {
             let (status, _) = call_router(&app, auth, "POST", uri(login), None).await?;
