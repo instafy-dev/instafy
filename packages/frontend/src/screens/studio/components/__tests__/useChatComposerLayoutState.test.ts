@@ -5,7 +5,9 @@ import {
 } from "../useChatComposerLayoutState";
 
 describe("getHistoryPrefetchThresholdPx", () => {
-  it("requests the next page half a viewport before the top", () => {
+  it("starts two viewports early only while scrolling toward older messages", () => {
+    expect(getHistoryPrefetchThresholdPx(800, -1)).toBe(1600);
+    expect(getHistoryPrefetchThresholdPx(800, 1)).toBe(400);
     expect(getHistoryPrefetchThresholdPx(800)).toBe(400);
     expect(getHistoryPrefetchThresholdPx(1200)).toBe(600);
   });

@@ -113,6 +113,10 @@ against freshly loaded Home activity, so deleted or inaccessible cached names
 are not resurrected; older chats outside that activity remain discoverable via
 Chats and search. The shortcuts follow Home's selected team filter.
 
+In live chats and chats opened from search, scrolling up starts loading older
+messages within two screens of the top. When the page arrives, Studio keeps the
+message you are reading in place, even if you kept scrolling during the request.
+
 Scrolling down near the end of a historical message window automatically loads
 the next page while preserving the reading position. Search-result reveals and
 restored visits do not start additional newer-page requests by themselves. If a

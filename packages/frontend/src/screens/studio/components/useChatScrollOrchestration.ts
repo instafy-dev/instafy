@@ -177,10 +177,7 @@ export function useChatScrollController({
     stalledPages: 0,
     pendingPage: null,
   });
-  // Only the request-time scrollHeight is remembered: the landing offsets the
-  // container's *current* scrollTop by how much the content grew. Storing the
-  // request-time scrollTop too would snap the user back to wherever they were
-  // when the page was asked for, undoing any scrolling they did while it loaded.
+  // Height is a fallback for windows without a visible message to anchor.
   const historyPaginationRef = useRef<{ pending: boolean; scrollHeight: number }>({
     pending: false,
     scrollHeight: 0,
@@ -304,11 +301,13 @@ export function useChatScrollController({
       clearHistoryScrollAnchor();
       return false;
     }
-    const nextScrollTop = anchorRow && anchor.messageAnchor
-      ? node.scrollTop + anchorRow.getBoundingClientRect().top - node.getBoundingClientRect().top - anchor.messageAnchor.offset
-      : anchor.baseScrollTop + Math.max(0, node.scrollHeight - anchor.baseScrollHeight);
-    node.scrollTop = nextScrollTop;
+    const delta = anchorRow && anchor.messageAnchor
+      ? anchorRow.getBoundingClientRect().top - node.getBoundingClientRect().top - anchor.messageAnchor.offset
+      : anchor.baseScrollTop + Math.max(0, node.scrollHeight - anchor.baseScrollHeight) - node.scrollTop;
+    if (Math.abs(delta) >= 0.5) node.scrollTop += delta;
     anchor.appliedScrollTop = node.scrollTop;
+    // The correction's scroll event must not hide the mobile composer.
+    lastComposerScrollTopRef.current = node.scrollTop;
     lastScrollHeightRef.current = node.scrollHeight;
     return true;
   }, [clearHistoryScrollAnchor]);
@@ -698,23 +697,28 @@ export function useChatScrollController({
       return;
     }
     const { scrollHeight } = historyPaginationRef.current;
-    const delta = Math.max(0, container.scrollHeight - scrollHeight);
-    // Offset from where the user is *now*, not where they were at request time:
-    // trackpad momentum keeps them moving while the page is in flight, and the
-    // prepend must keep the text under their eyes wherever that carried them.
-    container.scrollTop = container.scrollTop + delta;
-    lastScrollHeightRef.current = container.scrollHeight;
     historyPaginationRef.current = { pending: false, scrollHeight: 0 };
+    // The boundary captured the reader's position just before React inserted
+    // the page. Only correct what the browser hasn't already anchored, even
+    // if a reply below the reader grew while the request was in flight.
+    const key = activeSnapshotKeyRef.current;
+    const anchor = key && conversationScrollSnapshots.get(key)?.anchor;
+    if (anchor) {
+      startHistoryScrollAnchor(container, anchor);
+      if (applyHistoryScrollAnchor()) return;
+    }
+    container.scrollTop += Math.max(0, container.scrollHeight - scrollHeight);
+    lastComposerScrollTopRef.current = container.scrollTop;
+    lastScrollHeightRef.current = container.scrollHeight;
     if (activeMessageTargetRef.current) {
-      // Target windows may next append newer messages. A height-only prepend
-      // settle would mistake that growth for older content and move the reader.
-      const messageAnchor = readVisibleMessageAnchor(container);
-      if (messageAnchor) startHistoryScrollAnchor(container, messageAnchor);
+      // A search window can next append newer messages below the target.
+      const visible = readVisibleMessageAnchor(container);
+      if (visible) startHistoryScrollAnchor(container, visible);
       else clearHistoryScrollAnchor();
     } else {
       startHistoryScrollAnchor(container);
     }
-  }, [clearHistoryScrollAnchor, isHistoryLoading, messages, startHistoryScrollAnchor]);
+  }, [applyHistoryScrollAnchor, clearHistoryScrollAnchor, isHistoryLoading, messages, startHistoryScrollAnchor]);
 
   useLayoutEffect(() => {
     if (historyAutoFillRef.current.snapshotKey === scrollSnapshotKey) {

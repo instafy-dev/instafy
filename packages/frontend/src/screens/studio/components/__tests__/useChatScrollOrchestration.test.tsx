@@ -339,6 +339,42 @@ describe("useChatScrollController", () => {
     expect(controller!.isHistoryReadingReady()).toBe(true);
   });
 
+  it.each([0, 400])("keeps the live reading position when the browser already compensated %i px of a prepend", async (browserShift) => {
+    const conversationId = `prepend-${browserShift}`;
+    let controller: ReturnType<typeof useChatScrollController>;
+    const render = async (rows: AnchorRow[], height: number, loading = false) => {
+      await act(async () => root.render(<AnchorHarness conversationId={conversationId}
+        rows={rows} scrollHeight={height} hasMoreHistory isHistoryLoading={loading}
+        onController={value => { controller = value; }} />));
+    };
+    const original = [{ id: "reading", top: 0, height: 300 }, { id: "later", top: 300, height: 500 }];
+    await render(original, 800);
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    node.scrollTop = 320;
+    await act(async () => controller.requestOlderMessages());
+    await render(original, 800, true);
+
+    // Momentum carried the reader to a different message before the scroll event.
+    // Simulate native anchoring as soon as the older row enters the DOM.
+    let top = 70;
+    const shift = () => node.querySelector('[data-chat-scroll-message-id="older"]') ? browserShift : 0;
+    Object.defineProperty(node, "scrollTop", {
+      get: () => top + shift(),
+      set: (value: number) => { top = value - shift(); },
+    });
+    const rows = [{ id: "older", top: 0, height: 400 }, ...original.map(row => ({ ...row, top: row.top + 400 }))];
+    // The reply below also grows by 100px in the same commit.
+    await render(rows, 1300);
+    expect(node.scrollTop).toBe(470);
+    expect(controller!.lastComposerScrollTopRef.current).toBe(470);
+    await render(rows, 1400);
+    expect(node.scrollTop).toBe(470);
+    rows[1].top += 60;
+    await act(async () => resizeCallback?.([], {} as ResizeObserver));
+    expect(node.scrollTop).toBe(530);
+    expect(controller!.lastComposerScrollTopRef.current).toBe(530);
+  });
+
   it("does not reinterpret a newer append as prepend settling after loading older history", async () => {
     const historyVisit = { ...visit("both-directions", "both-directions-visit"), messageId: "matched" };
     const originalRows = [{ id: "matched", top: 0, height: 300 }, { id: "later", top: 300, height: 300 }];
@@ -484,6 +520,24 @@ describe("useChatScrollController", () => {
 
     expect(loadOlderMessages).toHaveBeenCalledTimes(2);
     expect(container.querySelector('[data-testid="history-underfilled"]')?.textContent).toBe("filled");
+  });
+
+  it("keeps following new content if the reader returned to the bottom before older history landed", async () => {
+    let controller: ReturnType<typeof useChatScrollController>;
+    const render = async (height: number, rows: AnchorRow[]) => {
+      await act(async () => root.render(<AnchorHarness conversationId="return-to-bottom" rows={rows}
+        scrollHeight={height} hasMoreHistory onController={value => { controller = value; }} />));
+    };
+    await render(400, [{ id: "latest", top: 0, height: 400 }]);
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    node.scrollTop = 50;
+    await act(async () => controller.requestOlderMessages());
+    node.scrollTop = 200;
+    await render(600, [{ id: "older", top: 0, height: 200 }, { id: "latest", top: 200, height: 400 }]);
+    expect(node.scrollTop).toBe(400);
+    Object.defineProperty(node, "scrollHeight", { configurable: true, value: 680 });
+    await act(async () => resizeCallback?.([], {} as ResizeObserver));
+    expect(node.scrollTop).toBe(480);
   });
 
   it("restores the visible message after older cached rows are trimmed on a tab revisit", async () => {

@@ -2,7 +2,7 @@
 
 import { act, useRef, type MutableRefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useChatComposerLayoutState } from "../useChatComposerLayoutState";
 
 // Opening a pane beside chat narrows the transcript from the full panel to the
@@ -17,7 +17,7 @@ let autoScrollRef: MutableRefObject<boolean> | null = null;
 let pinnedRef: MutableRefObject<number | null> | null = null;
 const box = { width: 1152, height: 848, scrollHeight: 1578 };
 
-function Harness() {
+function Harness({ requestOlderMessages }: { requestOlderMessages?: () => void }) {
   const composerOverlayRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -38,7 +38,7 @@ function Harness() {
     composerGhostSuggestionRemainder: null,
     composerOverlayRef,
     editingQueuedItemActive: false,
-    hasMoreHistory: false,
+    hasMoreHistory: Boolean(requestOlderMessages),
     imageAttachmentCount: 0,
     inputValue: "",
     isChatInputFocused: () => false,
@@ -48,7 +48,7 @@ function Harness() {
     pinnedScrollTopRef: pinned,
     queuedSummaryItemCount: 0,
     recordScrollPosition: () => {},
-    requestOlderMessages: () => {},
+    requestOlderMessages: requestOlderMessages ?? (() => {}),
     rootRef,
     scrollContainerRef,
     sendingAttachment: false,
@@ -101,6 +101,19 @@ afterEach(() => {
   scroller = null;
   autoScrollRef = null;
   pinnedRef = null;
+});
+
+it("prefetches two screens ahead on the way up without loading on a bottom pin or a downward scroll", async () => {
+  const load = vi.fn();
+  Object.assign(box, { height: 700, scrollHeight: 2000 });
+  await act(async () => root.render(<Harness requestOlderMessages={load} />));
+  pinnedRef!.current = 1300;
+  await scrollEvent(1300);
+  expect(load).not.toHaveBeenCalled();
+  await scrollEvent(1200);
+  expect(load).toHaveBeenCalledOnce();
+  await scrollEvent(1250);
+  expect(load).toHaveBeenCalledOnce();
 });
 
 describe("useChatComposerLayoutState: a reflow is not the reader scrolling", () => {
