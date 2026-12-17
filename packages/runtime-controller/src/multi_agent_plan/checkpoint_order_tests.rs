@@ -149,7 +149,9 @@ async fn final_checkpoint_waits_for_early_lead_and_recovers_every_terminal_hando
             ).await?;
             let early: Uuid = row.get("id");
             let early_payload = row.get::<_, PgJson<serde_json::Value>>("payload").0;
-            assert!(early_payload["prompt_text"].as_str().unwrap().contains("RUNNING"));
+            let early_prompt = early_payload["prompt_text"].as_str().unwrap();
+            assert!(early_prompt.contains(&format!("job={second} status=leased [pending at snapshot]")));
+            assert!(!early_prompt.contains("[RUNNING]"));
 
             // This was the live race: the last worker ends before the queued or
             // running early lead. Neither its callback nor recovery may queue final.

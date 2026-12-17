@@ -132,6 +132,12 @@ usable by ordinary jobs, but cannot supply trusted settings to parallel scoped w
 Read-only workers can use the compact, tool-free lane when the runtime has completely read
 all declared files within the observation budgets. Truncated files, missing or invalid paths,
 directory samples and omitted paths use the existing read-only Codex tool path instead.
+If an assignment requires a command or live tool observation, its planner should name the
+check and set `requiresTools` for that worker. Even a complete preview cannot satisfy that
+requirement. A worker can still ask a necessary question before performing the check.
+Ordinary file generators can return edited contents but cannot run commands. Give verification
+to a tool-capable turn, or keep the edits and tests together in the original authorized turn.
+The lead checkpoint is read-only. Requesting spread alone does not enable isolated execution.
 Observation limits and workspace permissions are unchanged; tools can fetch relevant missing
 evidence, not broader authority. A complete preview describes only the declared files, not
 proof that the plan covered every dependency or that the review is correct.
@@ -297,6 +303,13 @@ drop any `multiAgentPlan` they carry, so none of them counts as a team's worker 
 its plan group or names another job as its parent.
 
 Self-hosted runtimes must register themselves; a spread request cannot start more of them.
+For a plan started on the built-in `self-hosted` provider, the controller can select up to
+`desiredSlots - 1` additional idle computers already registered by the same person in the same
+space. It checks recent heartbeats and binds those registrations to this plan. Personal Browser
+sessions, newly joined computers and replacement registrations do not inherit that selection.
+Only unpinned workers using their own AI connection can use these extra slots. The parent
+remains eligible if a peer is unavailable. Two online computers do not guarantee simultaneous
+work. Check worker start and finish times, distinct runtime IDs and actual execution evidence.
 Spread fairness yields work only to ready/running group runtimes with a recent heartbeat,
 so requested or stale slots do not strand a sibling in the queue.
 

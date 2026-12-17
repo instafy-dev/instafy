@@ -5586,6 +5586,12 @@ pub(crate) async fn lease_next_agent_job(
                        aj.created_at,
                        aj.engine,
                        aj.payload #>> '{user_id}' as job_user_id,
+                       case when $10 and aj.target_runtime_id is null
+                                  and aj.agent_role = 'worker' and aj.credential_id is not null
+                                  and aj.engine is null and aj.grant_ids is null
+                                  and aj.payload #>> '{metadata,multiAgentPlan,role}' = 'worker'
+                            then aj.payload #> '{metadata,multiAgentPlan,privatePeers}'
+                       end as private_peers,
                        ", job_allows_spread!(), " as allows_spread,
                        lower(replace(btrim(coalesce(
                            aj.payload #>> '{metadata,browserTransport}',
@@ -5724,6 +5730,19 @@ pub(crate) async fn lease_next_agent_job(
                                 not allows_spread
                                 or multi_agent_group_id is null
                                 or multi_agent_parent_runtime_id = $2::text
+                                -- A self-hosted peer has no allocator lease.
+                                -- Only this group's selected registration can
+                                -- help. The parent stays eligible throughout.
+                                or (private_peers is not null and exists (
+                                    select 1 from runtimes peer
+                                    where peer.id = $2 and peer.project_id = $1
+                                      and peer.provider = 'self-hosted'
+                                      and peer.status in ('ready','running')
+                                      and peer.active_lease_id is null
+                                      and peer.capabilities #>> '{_instafySelfHostedAccess,mode}' = 'private'
+                                      and peer.capabilities #>> '{_instafySelfHostedAccess,ownerUserId}' = job_user_id
+                                      and private_peers ? ", crate::multi_agent_plan::private_peer_key!("multi_agent_group_id"), "
+                                ))
                                 or exists (
                                     select 1
                                     from runtimes r

@@ -2901,8 +2901,8 @@ async fn a_refused_final_lead_blocks_the_goal_its_planning_turn_holds() -> anyho
     Ok(())
 }
 
-/// The plan-authoring message of a read-only plan with two credential-less
-/// scouts, spread over runtimes when `spread` says so.
+/// The plan-authoring message of a read-only plan with two scouts, spread
+/// over runtimes when `spread` says so.
 fn scout_plan_message(spread: bool) -> serde_json::Value {
     let mut details = json!({
         "mode": "read_only",
@@ -2950,9 +2950,120 @@ async fn lease_plan_group_job(
     Ok(leased.map(|job| job.id))
 }
 
-/// A spread plan's workers are not pinned, but only the plan's parent runtime
-/// or extra runtimes started for the plan on the parent's provider may take
-/// them. Authored on a desktop, with workers that have no credential of their
+/// An own-key team may use a second private runtime while the first is busy.
+/// The invitation belongs to that plan and to the runtime's current registration.
+#[tokio::test]
+async fn private_spread_workers_lease_only_on_enrolled_owner_runtimes() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping private team spread test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let space = ManagedSpace::seed(pool, "private-team-spread").await?;
+    let test_result: anyhow::Result<()> = async {
+        let pool = &space.pool;
+        let owner = space.owner_user_id;
+        let project = space.project_id;
+        let parent = space.desktop_runtime_id;
+        let state = build_test_state(pool.clone(), space.config("private-team-spread"));
+        let key = Uuid::new_v4();
+        for (handle, credential) in [
+            ("planner", key),
+            ("scout-a", Uuid::new_v4()),
+            ("scout-b", Uuid::new_v4()),
+        ] {
+            seed_custom_agent(pool, &owner, &credential, &Uuid::new_v4(), handle, "Own key").await?;
+        }
+
+        let peer = Uuid::new_v4();
+        let other_owner = Uuid::new_v4();
+        let stale = Uuid::new_v4();
+        let browser = Uuid::new_v4();
+        // Make the ineligible runtimes newer than the qualifying peer. They
+        // must not take its only slot even if they have a fresher heartbeat.
+        for (id, person) in [
+            (peer, owner),
+            (other_owner, Uuid::new_v4()),
+            (browser, owner),
+            (stale, owner),
+        ] {
+            insert_private_runtime(pool, &project, &id, &person, &Uuid::new_v4()).await?;
+        }
+        pool.get().await?.execute(
+            "update runtimes set last_seen_at = now() - interval '1 hour' where id = $1",
+            &[&stale],
+        ).await?;
+        pool.get().await?.execute(
+            "update runtimes set capabilities = capabilities || $2 where id = $1",
+            &[&browser, &PgJson(json!({"personalBrowser": {"enabled": true, "ownerUserId": owner}}))],
+        ).await?;
+
+        for slots in [1, 2] {
+            let (conversation, run, job, payload) = insert_leased_plan_job(
+                &space, parent, Some(key), json!({"agent":{"handle":"planner"}}),
+            ).await?;
+            let mut message = scout_plan_message(true);
+            message["details"]["runtimeRouting"]["desiredSlots"] = json!(slots);
+            let handled = crate::multi_agent_plan::maybe_execute_multi_agent_plan_message(
+                &state, &payload, job, Some(run), &message, "Review the README and docs.", None, None,
+            ).await.map_err(|error| controller_error("start a private team", error))?;
+            assert!(handled);
+            let group: Uuid = pool.get().await?.query_one(
+                "select plan_group_id from agent_jobs
+                 where conversation_id = $1 and parent_job_id = $2 and agent_role = 'worker'
+                   and status = 'queued' and target_runtime_id is null and credential_id is not null
+                 group by plan_group_id having count(*) = 2",
+                &[&conversation, &job],
+            ).await?.get(0);
+            let lease = |id| lease_plan_group_job(pool, project, id, true, group);
+            let first = lease(parent).await?.expect("the parent can take a scout");
+            if slots == 1 {
+                assert_eq!(lease(peer).await?, None, "one slot keeps both scouts on the parent");
+                continue;
+            }
+
+            // The helper rolls back its claim. Hold that worker while probing the second.
+            lease_job_to(pool, first, parent).await?;
+            let late = Uuid::new_v4();
+            insert_private_runtime(pool, &project, &late, &owner, &Uuid::new_v4()).await?;
+            pool.get().await?.execute(
+                "update runtimes set last_seen_at = now() where id = $1", &[&stale],
+            ).await?;
+            for id in [parent, other_owner, browser, stale, late] {
+                assert_eq!(lease(id).await?, None, "ineligible runtime {id}");
+            }
+            assert_eq!(
+                lease_plan_group_job(pool, project, space.hosted_runtime_id, false, group).await?,
+                None,
+                "a hosted machine outside the plan cannot take the second scout"
+            );
+            let second = lease(peer).await?.expect("the enrolled peer can work in parallel");
+            assert_ne!(first, second);
+
+            pool.get().await?.execute(
+                "update agent_jobs set target_runtime_id = $2,
+                 payload = payload || jsonb_build_object('required_runtime_id', $2::uuid) where id = $1",
+                &[&second, &parent],
+            ).await?;
+            assert_eq!(lease(peer).await?, None, "an exact placement wins");
+            pool.get().await?.execute(
+                "update agent_jobs set target_runtime_id = null, payload = payload - 'required_runtime_id'
+                 where id = $1", &[&second],
+            ).await?;
+            assert_eq!(lease(peer).await?, Some(second));
+            pool.get().await?.execute(
+                "update runtimes set capabilities = capabilities || $2 where id = $1",
+                &[&peer, &PgJson(json!({"_instafyRuntimeTokenGeneration": Uuid::new_v4()}))],
+            ).await?;
+            assert_eq!(lease(peer).await?, None, "a new registration cannot inherit the plan");
+        }
+        Ok(())
+    }.await;
+    let cleanup = space.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// Authored on a desktop, with workers that have no credential of their
 /// own, the plan is refused like a pinned one: no worker is queued and the
 /// planning run fails with the reason. The same plan authored on a
 /// non-canonical managed runtime queues its workers unpinned, and that
