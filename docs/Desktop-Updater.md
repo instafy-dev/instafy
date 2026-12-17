@@ -163,6 +163,15 @@ The Electron app should:
 3. install on quit / restart
 4. expose lean updater status in the desktop shell for future telemetry/diagnostics
 
+On macOS, the ZIP download finishes before the native installer has verified
+and staged the app. Instafy keeps showing a download in progress until
+Squirrel confirms it is ready. If preparation fails or takes over two minutes,
+Instafy keeps local work running and offers a retry through App updates.
+After a coordinated restart request, Instafy waits up to 30 seconds for
+Electron to start quitting. If the restart stalls, the previous quit approval
+expires and the next attempt checks for active jobs again. Reopen Instafy to
+restore local services, then retry or use the signed macOS installer.
+
 #### Job-aware quit and update invariant
 
 Installing an update, restarting, and an ordinary application quit all use the

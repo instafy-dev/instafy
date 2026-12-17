@@ -1619,13 +1619,26 @@ async function coordinateDesktopQuit(installUpdate: boolean): Promise<boolean> {
     desktopQuitApproved = true;
     if (pendingDesktopUpdateInstall) {
       try {
-        if (performDesktopUpdaterInstallAfterQuitApproved()) {
+        if (await performDesktopUpdaterInstallAfterQuitApproved()) {
           return true;
         }
       } catch (error) {
         desktopLog("error", "[instafy-desktop] updater installer handoff failed", {
           message: error instanceof Error ? error.message : String(error),
         });
+      }
+      if (process.platform === "darwin") {
+        // Only this shutdown was approved. A new job after a failed handoff
+        // must still pass through the normal drain and quit checks.
+        desktopQuitApproved = false;
+        await showDesktopQuitMessageBox({
+          type: "warning",
+          buttons: ["OK"],
+          title: "Update did not restart Instafy",
+          message: "macOS could not restart Instafy to install the update.",
+          detail: "Local services stopped for the restart. Quit and reopen Instafy, then retry or use the signed installer.",
+        }).catch(() => undefined);
+        return false;
       }
     }
     app.quit();
