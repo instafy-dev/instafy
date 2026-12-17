@@ -71,6 +71,7 @@ pub mod routing_check;
 mod routing_evidence;
 mod routing_recovery;
 mod save_report;
+mod scoped_worker_planning;
 #[cfg(test)]
 mod scoped_worker_tests;
 pub(crate) mod worker_input_routing;
@@ -10102,7 +10103,7 @@ impl JobProcessor {
                 || explicit_shared_browser_execution
                 || expects_generic_mcp_tool_execution,
         );
-        suppress_multi_agent_plan_actions_for_worker(job, &mut outcome);
+        self.check_team_plan_actions(job, &mut outcome);
         log_browser_requests_dropped_as_read(job, &output.final_json);
         suppress_browser_requests_where_unsupported(job, &mut outcome);
         choice_question::say_in_words_where_not_offered(job, &mut outcome);
@@ -10648,6 +10649,14 @@ impl JobProcessor {
                                 prompt_text,
                                 scoped_worker_path_observation.as_ref(),
                             )
+                        } else if is_multi_agent_worker_job(job)
+                            && scoped_worker_requires_tools(job)
+                            && !observed_command_execution
+                            && !has_mcp_tool_call_message(&interim_messages)
+                        {
+                            // An inert worker still needs its scope, evidence requirement
+                            // and human-decision path on the existing recovery attempt.
+                            prompt.to_string()
                         } else if is_multi_agent_lead_continuation_job(job) {
                             retry_needs_collaboration_policy = true;
                             codex_missing_final_lead_continuation_recovery_prompt(prompt_text)
@@ -10745,6 +10754,9 @@ impl JobProcessor {
                 enrich_prompt_context_metrics(&mut retry_prompt_context, &retry_prompt);
             }
             if retry_needs_collaboration_policy {
+                if is_explicit_team_planning_job(job) {
+                    retry_prompt.push_str(&self.team_worker_guidance());
+                }
                 append_collaboration_result_policy_to_recovery(
                     &mut retry_prompt,
                     &mut retry_prompt_context,
@@ -10992,7 +11004,7 @@ impl JobProcessor {
             retry_outcome.read_files =
                 normalize_codex_read_files(&workspace_dir, retry_outcome.read_files);
             held_pages.leave_out_returned(&workspace_dir, &mut retry_outcome.files);
-            suppress_multi_agent_plan_actions_for_worker(job, &mut retry_outcome);
+            self.check_team_plan_actions(job, &mut retry_outcome);
             log_browser_requests_dropped_as_read(job, &retry_output.final_json);
             suppress_browser_requests_where_unsupported(job, &mut retry_outcome);
             choice_question::say_in_words_where_not_offered(job, &mut retry_outcome);
@@ -11459,7 +11471,7 @@ impl JobProcessor {
                     extract_codex_outcome(&finalization_output.final_json)?;
                 user_input_request::validate_outcome_scope(job, &finalization_outcome)?;
                 finalization_outcome.files.clear();
-                suppress_multi_agent_plan_actions_for_worker(job, &mut finalization_outcome);
+                self.check_team_plan_actions(job, &mut finalization_outcome);
                 log_browser_requests_dropped_as_read(job, &finalization_output.final_json);
                 suppress_browser_requests_where_unsupported(job, &mut finalization_outcome);
                 choice_question::say_in_words_where_not_offered(job, &mut finalization_outcome);
@@ -12557,8 +12569,9 @@ impl JobProcessor {
             prompt_metric_bool(&conversation_context.metrics, "statefulThreadRestored");
         let mut prompt_section_metrics = JsonMap::new();
 
+        let worker_requires_tools = multi_agent_worker && scoped_worker_requires_tools(job);
         if multi_agent_worker
-            && !scoped_worker_requires_tools(job)
+            && !worker_requires_tools
             && let Some(observation) = scoped_worker_path_observation
             && observation.complete
         {
@@ -12919,6 +12932,12 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
         }
 
         if multi_agent_planning_turn || lead_continuation_checkpoint {
+            append_prompt_section(
+                &mut prompt,
+                &mut prompt_section_metrics,
+                "teamWorkerExecution",
+                &self.team_worker_guidance(),
+            );
             let settings = job
                 .payload
                 .get("metadata")
@@ -13056,12 +13075,12 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                 "responseContract",
                 "\nLead checkpoint response contract:\n\
                 - Return one JSON object: { \"summary\": string, \"files\": [], optional \"actions\": [] }. No Markdown fences.\n\
-                - Put the final user-facing answer in `summary`, following the supplied collaboration skill and any explicit user-requested format.\n\
+                - For an early failure checkpoint give only a short progress update. At the final checkpoint put the answer in `summary`, following the collaboration skill and requested format.\n\
                 - Use sibling outcomes in the latest request as primary evidence.\n\
                 - If tools are needed, run bounded commands at declared handoff or exact sibling paths; do not add an extra `bash -lc` wrapper or rediscover the workspace.\n\
-                - Keep `files` empty unless explicitly write-scoped and this checkpoint actually changes files.\n\
+                - Keep `files` empty. This checkpoint is read-only.\n\
                 - Emit follow-up `actions` only when sibling outcomes show concrete missing work or a blocked capability needed before a final answer.\n\
-                - Save context cards only for durable conclusions, unresolved risks, or routing hints useful for future follow-ups.\n",
+                - Save context only for durable findings useful for follow-ups.\n",
             );
             append_prompt_section(
                 &mut prompt,
@@ -13247,19 +13266,28 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
             );
             if write_scoped_worker {
                 worker_response_contract.push_str(
-                    "\
-                - This worker is write-scoped. When making edits you MUST create/edit/delete only the owned paths from the write-scope guardrail. A necessary human decision may defer required work through request_user_input.\n\
-                - For write-scoped file changes, either use the `apply_patch` tool to make the actual workspace changes or include full post-change file contents in `files[].content` / `files[].contentBase64` so the runtime can write them.\n\
-                - When creating a new file with `apply_patch`, use `*** Add File:` and workspace-relative paths.\n\
-                - Populate `files` with each workspace file you changed, including at least `{ \"path\": string, \"workspacePath\": string }` and a `change` object when reliable.\n",
+                    "- This worker is write-scoped. When making edits you MUST create/edit/delete only the owned paths from the write-scope guardrail. A necessary human decision may defer required work through request_user_input.\n",
+                );
+                if self.isolated_workers.enabled {
+                    worker_response_contract.push_str(
+                        "- Use the `apply_patch` tool in your private snapshot. For a new file use `*** Add File:` and workspace-relative paths. Populate `files` with each workspace file you changed, including `path` and `workspacePath`.\n",
+                    );
+                } else if direct_owned_write_scopes(workspace_dir, job).is_some() {
+                    worker_response_contract.push_str(
+                        "- You have no execution tools. Use the supplied inputs and return the full post-change contents of each owned file as `{ \"path\": string, \"content\": string }` in `files`. Never claim to have run checks.\n",
+                    );
+                } else {
+                    worker_response_contract.push_str(
+                        "- Inspect existing files before editing. Use the `apply_patch` tool with workspace-relative paths. Populate `files` with each workspace file you changed, including `path` and `workspacePath`.\n",
+                    );
+                }
+            } else if !worker_requires_tools {
+                worker_response_contract.push_str(
+                    "- Use scoped file or external-source observations first. If more evidence is needed, use available read-only tools or report the gap.\n",
                 );
             }
             worker_response_contract.push_str(
-                "\
-                - Do not emit `multi_agent_plan`; this job is already one sibling lane inside a lead-authored plan.\n\
-                - If scoped path observations are included, synthesize from them first and call out missing/insufficient paths as gaps.\n\
-                - If scoped external-source observations are included, they satisfy the first-pass source-observation requirement. Review from them now; if surrounding source is missing or excerpts are truncated, report that as a gap instead of stalling.\n\
-                - If no scoped observations are included and workspace evidence is required, make one bounded read-only observation or clearly report the blocker.\n\
+                "- Do not emit `multi_agent_plan`; this job is already one sibling lane inside a lead-authored plan.\n\
                 - Keep the summary compact: findings/evidence, gaps, and what the lead should know.\n",
             );
             append_prompt_section(
@@ -13293,10 +13321,10 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                 - Preparation is structure discovery only: inspect file lists/manifests/configs for scopes, not findings.\n\
                 - Declare exact paths/globs in `multi_agent_plan.handoffPaths`, worker prompts, and `writeScope.readOnlyPaths`; avoid private scratch paths.\n\
                 - `multi_agent_plan` shape: { type, rationale, thresholdReason, mode, handoffPaths?, agents[], lead, runtimeRouting?, presentation? }.\n\
-                - Each agent: { handle, label, prompt, scopeSummary, writeScope? }. Preserve user-supplied task labels in `label`.\n\
+                - Each agent: { handle, label, prompt, scopeSummary, writeScope?, requiresTools? }. Preserve user-supplied task labels in `label`.\n\
                 - Before broad/cross-chat planning, search soft context/cards and prior conversations when overlap is plausible.\n\
                 - Preserve explicit worker counts and exact source locators; keep each durable lane compact, self-contained, and scoped.\n\
-                - Save/update one compact context card for durable team focus, inputs, open questions, or prior thread. Do not create an ownership ledger.\n\
+                - If scopes and inputs are clear, plan immediately after any required checks. Save context only for useful follow-ups.\n\
                 - For writes, prefer exact disjoint `write_scoped.ownedPaths`. Use `ownedPathGlobs` for unsafe one-machine parallel edits only with explicit `writeScope.advisoryLock` metadata and worker instructions to acquire/release the matching visible `tmp/instafy-locks/<scope>.lock` directory.\n\
                 - If scope overlaps and no advisory-lock convention is explicitly accepted, ask one coordination question instead of racing.\n",
             );
@@ -13370,7 +13398,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
             } else {
                 ""
             },
-            "- { type: 'multi_agent_plan', rationale: string, thresholdReason: string, mode: 'read_only' | 'write_scoped', optional handoffPaths: string[], agents: [{ handle: string, label: string, prompt: string, scopeSummary: string, optional writeScope: object }, ...the selected durable worker lanes], lead: { leadHandle: string, continuationPrompt: string, optional expectedReportFormat: string only for an explicit user-requested format }, optional runtimeRouting: { strategy: 'reuse' | 'spread', optional desiredSlots: number, optional rationale: string }, optional presentation: { optional workerEvidenceVisibility: 'hidden' | 'compact' | 'expanded' | 'surface_on_failure', optional leadSummaryVisibility: 'hidden' | 'compact', optional showThresholdReason: boolean } }\n\
+            "- { type: 'multi_agent_plan', rationale: string, thresholdReason: string, mode: 'read_only' | 'write_scoped', optional handoffPaths: string[], agents: [{ handle: string, label: string, prompt: string, scopeSummary: string, optional writeScope: object, optional requiresTools: boolean }, ...the selected durable worker lanes], lead: { leadHandle: string, continuationPrompt: string, optional expectedReportFormat: string only for an explicit user-requested format }, optional runtimeRouting: { strategy: 'reuse' | 'spread', optional desiredSlots: number, optional rationale: string }, optional presentation: { optional workerEvidenceVisibility: 'hidden' | 'compact' | 'expanded' | 'surface_on_failure', optional leadSummaryVisibility: 'hidden' | 'compact', optional showThresholdReason: boolean } }\n\
               - { type: 'goal_update', status: 'active' | 'paused' | 'completed' | 'blocked' | 'canceled', optional objective: string, optional progressSummary: string, optional doneWhen: string, optional stopWhen: string, optional operation: 'clear' }\n\
               - Emit `goal_update` when the latest user request explicitly asks to create, set, start, update, pause, resume, complete, block, cancel, or clear a conversation goal, or when an active conversation goal is included and this turn has concrete evidence that the goal changed. Use status `active` with `objective` to create or update a goal. Do not infer goals from ordinary questions or small one-off requests.\n\
               - A request to create/start a goal also authorizes starting the work now. Do not respond with only a goal-created acknowledgement or a suggestion to start later.\n\
@@ -13487,6 +13515,14 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
         );
 
         if multi_agent_worker {
+            if worker_requires_tools {
+                append_prompt_section(
+                    &mut prompt,
+                    &mut prompt_section_metrics,
+                    "workerToolRequirement",
+                    "\nBefore reporting a result, run the required check in this turn. Use a relevant command or an available MCP tool within your authorized scope. File previews and supplied observations alone are insufficient. Check the outcome and report the evidence or exact failure. A necessary human decision may come first through request_user_input.\n",
+                );
+            }
             append_prompt_section(
                 &mut prompt,
                 &mut prompt_section_metrics,
@@ -17501,9 +17537,9 @@ fn codex_missing_final_scoped_worker_observation_recovery_prompt(
 fn codex_missing_final_lead_continuation_recovery_prompt(prompt_text: &str) -> String {
     format!(
         "You are the Instafy Studio lead agent finishing a multi-agent checkpoint.\n\
-        The sibling jobs are already terminal and their outcomes are included in the latest request below.\n\
+        Sibling outcomes are included in the latest request below.\n\
         Do not run context recovery, do not inspect the workspace, and do not create another team plan.\n\
-        Produce the final user-facing synthesis from sibling evidence only. If the evidence is only path-state or has gaps, say that plainly.\n\
+        Answer from sibling evidence only. Give a brief progress update at an early failure checkpoint and the final synthesis only once all workers finish. State any gaps plainly.\n\
         Return exactly one JSON object, no Markdown: {{\"summary\":string,\"files\":[]}}. Do not end with reasoning only.\n\n\
         Latest lead checkpoint request:\n{}",
         prompt_text.trim()
@@ -20915,9 +20951,11 @@ fn build_scoped_worker_path_observation(
     }
 
     let mut section = String::from(
-        "\nScoped path observations collected by the runtime before model execution:\n\
-        Use these bounded read-only observations as concrete evidence for this worker lane. Do not re-read these paths unless you need to resolve an explicit gap; produce the requested compact review from this evidence and name any gaps.\n",
+        "\nScoped path observations collected by the runtime before model execution:\n",
     );
+    if !scoped_worker_requires_tools(job) {
+        section.push_str("Use these bounded read-only observations as concrete evidence for this worker lane. Do not re-read these paths unless you need to resolve an explicit gap; produce the requested compact review from this evidence and name any gaps.\n");
+    }
     let mut artifact_entries = Vec::new();
     let mut remaining_snippet_chars = SCOPED_WORKER_TOTAL_SNIPPET_CHARS;
     let mut observed_paths = HashSet::new();
@@ -39255,7 +39293,8 @@ pub(crate) mod tests {
     #[test]
     fn write_scoped_multi_agent_worker_prompt_includes_file_change_instructions() {
         let tmp = tempdir().expect("temp dir");
-        let processor = test_job_processor(tmp.path());
+        let mut processor = test_job_processor(tmp.path());
+        processor.isolated_workers.enabled = true;
         let project_id = Uuid::new_v4();
         let metadata = json!({
             "multiAgentPlan": {
@@ -39294,11 +39333,9 @@ pub(crate) mod tests {
         assert!(prompt.contains("multi-agent-smoke/alpha.txt"));
         assert!(prompt.contains("This worker is write-scoped."));
         assert!(prompt.contains("MUST create/edit/delete only the owned paths"));
-        assert!(prompt.contains("use the `apply_patch` tool"));
-        assert!(prompt.contains("include full post-change file contents"));
+        assert!(prompt.contains("Use the `apply_patch` tool"));
         assert!(prompt.contains("*** Add File:"));
         assert!(prompt.contains("Populate `files` with each workspace file you changed"));
-        assert!(prompt.contains("files[].contentBase64"));
         assert!(prompt.contains("Do not emit `multi_agent_plan`"));
 
         let sections = metrics

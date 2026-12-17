@@ -178,9 +178,8 @@ pub(crate) async fn maybe_execute_multi_agent_plan_message(
     };
 
     let preferred_parent_runtime_id = extract_runtime_preference_id(job_payload);
-    let parent_runtime_id = load_parent_job_leased_runtime_id(state, job_id)
-        .await
-        .or(preferred_parent_runtime_id);
+    let leased_runtime = load_parent_job_leased_runtime_id(state, job_id).await;
+    let parent_runtime_id = leased_runtime.or(preferred_parent_runtime_id);
     let mut metadata =
         build_worker_dispatch_metadata(&plan, group_id, job_id, run_id, parent_runtime_id);
     // The team's clock: its lead's, when a lead plans again, else one started now, when the plan
@@ -192,12 +191,23 @@ pub(crate) async fn maybe_execute_multi_agent_plan_message(
     );
     team_clock::stamp(&mut metadata, team_clock.as_ref());
     let runtime_provider = load_parent_runtime_provider(state, project_id, parent_runtime_id).await;
-    let worker_runtime_id = match plan
-        .runtime_routing
-        .as_ref()
-        .map(|routing| routing.strategy)
-    {
-        Some(RuntimeRoutingStrategy::Spread) => None,
+    let worker_runtime_id = match plan.runtime_routing.as_ref() {
+        Some(routing) if routing.strategy == RuntimeRoutingStrategy::Spread => {
+            let extra = routing.desired_slots.unwrap_or(1).saturating_sub(1);
+            if let (Some(parent), Some(owner), Some("self-hosted"), true) = (
+                leased_runtime,
+                user_id,
+                runtime_provider.as_deref(),
+                extra > 0,
+            ) {
+                let peers =
+                    private_plan_peers(state, project_id, parent, owner, group_id, extra).await;
+                if !peers.is_empty() {
+                    metadata["multiAgentPlan"]["privatePeers"] = json!(peers);
+                }
+            }
+            None
+        }
         _ => parent_runtime_id,
     };
 
@@ -2492,6 +2502,75 @@ fn runtime_routing_metadata(plan: &SkillMultiAgentPlan) -> Option<JsonValue> {
         value["rationale"] = JsonValue::String(rationale.clone());
     }
     Some(value)
+}
+
+// Private machines do not have allocator leases. Bind the controller's choice
+// to this plan and registration without publishing the other machines' IDs or
+// token generations in job metadata. The signed lease poll still checks the
+// caller's identity and ownership independently.
+macro_rules! private_peer_key {
+    ($group:literal) => {
+        concat!(
+            "encode(sha256(convert_to(",
+            $group,
+            " || ':' || peer.id::text || ':' ||
+              (peer.capabilities ->> '_instafyRuntimeTokenGeneration'), 'UTF8')), 'hex')"
+        )
+    };
+}
+pub(crate) use private_peer_key;
+
+async fn private_plan_peers(
+    state: &AppState,
+    project: Uuid,
+    parent: Uuid,
+    owner: Uuid,
+    group: Uuid,
+    extra: usize,
+) -> Vec<String> {
+    // On lookup failure the parent can still complete all siblings, just
+    // as when it is the only computer online.
+    let Ok(connection) = state.pool.get().await else {
+        warn!(%group, "unable to check available self-hosted team members");
+        return Vec::new();
+    };
+    let rows = connection
+        .query(
+            concat!(
+                "select ",
+                private_peer_key!("$4::uuid::text"),
+                "
+             from runtimes peer
+             join runtimes lead on lead.project_id = peer.project_id and lead.id = $2
+             where peer.project_id = $1 and peer.id <> lead.id
+               and lead.provider = 'self-hosted' and peer.provider = lead.provider
+               and lead.active_lease_id is null and peer.active_lease_id is null
+               and lead.capabilities #>> '{_instafySelfHostedAccess,mode}' = 'private'
+               and peer.capabilities #>> '{_instafySelfHostedAccess,mode}' = 'private'
+               and lead.capabilities #>> '{_instafySelfHostedAccess,ownerUserId}' = $3::uuid::text
+               and peer.capabilities #>> '{_instafySelfHostedAccess,ownerUserId}' = $3::uuid::text
+               and not (lead.capabilities ?| array['personalBrowser','personal_browser'])
+               and not (peer.capabilities ?| array['personalBrowser','personal_browser'])
+               and nullif(peer.capabilities ->> '_instafyRuntimeTokenGeneration','') is not null
+               and peer.status in ('ready','running')
+               and peer.last_seen_at >= statement_timestamp() - interval '90 seconds'
+               and not exists (
+                   select 1 from agent_jobs busy where busy.project_id = $1
+                     and busy.leased_by_runtime_id = peer.id and busy.status = 'leased'
+                     and busy.lease_expires_at > statement_timestamp()
+               )
+             order by peer.last_seen_at desc, peer.id limit $5"
+            ),
+            &[&project, &parent, &owner, &group, &(extra as i64)],
+        )
+        .await;
+    match rows {
+        Ok(rows) => rows.into_iter().map(|row| row.get(0)).collect(),
+        Err(error) => {
+            warn!(%group, %error, "unable to select self-hosted team members");
+            Vec::new()
+        }
+    }
 }
 
 async fn maybe_ensure_parallel_runtime_slots(

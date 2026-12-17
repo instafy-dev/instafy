@@ -331,9 +331,128 @@ fn tool_requirement_preserves_read_only_worker_tools_even_with_complete_file_pre
         .unwrap();
     assert_ne!(metrics["promptMode"], "scoped_worker_preobserved");
     assert!(!prompt.contains("produce the lane report from the evidence below"));
+    assert!(prompt.contains("run the required check in this turn"));
+    assert!(prompt.contains("A necessary human decision may come first"));
+    assert!(prompt.contains("complete cached source"));
+    assert!(!prompt.contains("Do not re-read these paths"));
+    assert!(!prompt.contains("satisfy the first-pass"));
     assert!(metadata_requests_read_only_workspace(
         job.payload.get("metadata")
     ));
+}
+
+#[test]
+fn team_planner_and_writer_see_the_launch_mode_even_if_metadata_disagrees() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut processor = test_job_processor(temp.path());
+    for isolated in [false, true] {
+        processor.isolated_workers.enabled = isolated;
+        let render = |mut metadata: JsonValue| {
+            metadata["runtimeExecutionCapabilities"] = json!({"isolatedToolsEnabled": !isolated});
+            let job = test_lease_job(Some("feature"), json!({"metadata":metadata}));
+            processor
+                .build_prompt_with_text(
+                    &Uuid::new_v4(),
+                    &job,
+                    temp.path(),
+                    "Update `dates.js` and verify the result.",
+                    true,
+                    None,
+                    &[],
+                    None,
+                    None,
+                )
+                .unwrap()
+                .0
+        };
+        let planner = render(json!({"agentCollaboration":{"mode":"team_plan"}}));
+        assert!(planner.contains("requiresTools: true"));
+        assert_eq!(
+            planner.contains("without confirmed isolated execution, even with spread"),
+            !isolated
+        );
+        assert!(planner.contains("lead checkpoint is read-only"));
+        assert_eq!(
+            planner.contains("offers experimental isolated writers"),
+            isolated
+        );
+        assert_eq!(
+            planner.contains("Owned-file workers here have no tools"),
+            !isolated
+        );
+
+        let writer = render(json!({
+            "multiAgentPlan":{"role":"worker"},
+            "writeScope":{"mode":"owned","ownedPaths":["dates.js"]}
+        }));
+        assert_eq!(writer.contains("Use the `apply_patch` tool"), isolated);
+        assert_eq!(
+            writer.contains("return the full post-change contents"),
+            !isolated
+        );
+        assert!(!writer.contains("run the required check in this turn"));
+        if !isolated {
+            let glob_writer = render(json!({
+                "multiAgentPlan":{"role":"worker"},
+                "writeScope":{"mode":"owned","ownedPathGlobs":["src/*.js"]}
+            }));
+            assert!(glob_writer.contains("Use the `apply_patch` tool"));
+            assert!(!glob_writer.contains("You have no execution tools"));
+        }
+    }
+}
+
+#[test]
+fn only_known_incompatible_local_writers_stop_the_plan_before_dispatch() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut processor = test_job_processor(temp.path());
+    let job = test_lease_job(
+        Some("feature"),
+        json!({"metadata":{"agentCollaboration":{"mode":"team_plan"}}}),
+    );
+    for (isolated, route, slots, writer_needs_tools, blocked) in [
+        (false, None, 2, true, true),
+        (false, Some("reuse"), 2, true, true),
+        (false, Some("reuse"), 2, false, false),
+        (true, Some("reuse"), 2, true, false),
+        (false, Some("parallel"), 2, true, false),
+        (false, Some("spread"), 1, true, true),
+    ] {
+        processor.isolated_workers.enabled = isolated;
+        let scope = if route.is_none() {
+            json!(["dates.js"])
+        } else {
+            json!({"mode":"owned","ownedPaths":["dates.js"]})
+        };
+        let mut outcome = extract_codex_outcome(&json!({
+            "summary":"Starting the team.", "files":[],
+            "actions":[{"type":"multi_agent_plan","mode":"write_scoped",
+                "runtimeRouting":{"strategy":route,"desiredSlots":slots},
+                "agents":[
+                    {"handle":"writer","prompt":"Update dates.","requiresTools":writer_needs_tools,
+                     "writeScope":scope},
+                    {"handle":"reader","prompt":"Check fees.","requiresTools":true,
+                     "writeScope":{"mode":"read_only","readOnlyPaths":["fees.js"]}}
+                ],
+                "lead":{"leadHandle":"lead","continuationPrompt":"Verify the result."}
+            }]
+        }))
+        .unwrap();
+        processor.check_team_plan_actions(&job, &mut outcome);
+        assert!(outcome_defers_workspace_file_changes(&outcome));
+        let messages = build_final_messages_from_outcome(&outcome, None);
+        if blocked {
+            assert!(messages.is_empty());
+            assert!(outcome.summary.contains("can’t run tools"));
+        } else {
+            assert_eq!(messages.len(), 1);
+            assert_eq!(
+                messages[0].message_type.as_deref(),
+                Some("multi_agent_plan")
+            );
+            assert_eq!(outcome.summary, "Starting the team.");
+        }
+    }
 }
 
 #[test]
