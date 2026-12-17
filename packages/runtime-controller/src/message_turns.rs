@@ -562,6 +562,56 @@ pub(crate) async fn wait_for(
     Ok(())
 }
 
+/// Only a single, complete turn-end save can identify this writer's range.
+/// Never put paths, agent replies or arbitrary receipt text into a prompt.
+fn writer_range(receipts: &JsonValue) -> Option<(&str, &str)> {
+    let [save] = receipts.as_array()?.as_slice() else {
+        return None;
+    };
+    let m = &save["metadata"];
+    if save["kind"] != "origin/apply"
+        || !m["lane"].is_null()
+        || m["gitSyncStatus"] != "synced"
+        || m["gitSyncAttempted"] != true
+        || !m["gitSyncError"].is_null()
+        || !m["recoveryRef"].is_null()
+        || ["conflictedPaths", "rejectedPaths"]
+            .iter()
+            .any(|key| !m[*key].is_null() && !m[*key].as_array().is_some_and(Vec::is_empty))
+    {
+        return None;
+    }
+    let base = m["gitBaseRev"].as_str()?;
+    let tip = m["gitRev"].as_str()?;
+    let valid = |s: &str| matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit());
+    (valid(base) && valid(tip) && base.len() == tip.len() && !base.eq_ignore_ascii_case(tip))
+        .then_some((base, tip))
+}
+
+fn verification_hint(receipts: &[JsonValue]) -> String {
+    let ranges: Vec<_> = receipts.iter().filter_map(writer_range).collect();
+    // A publish can incorporate its peer through a merge commit. Only join
+    // adjacent ranges. Completion times do not determine their Git order.
+    if let &[(a, b), (c, d)] = ranges.as_slice() {
+        let span = if b.eq_ignore_ascii_case(c) && !a.eq_ignore_ascii_case(d) {
+            Some((a, d))
+        } else if d.eq_ignore_ascii_case(a) && !c.eq_ignore_ascii_case(b) {
+            Some((c, b))
+        } else {
+            None
+        };
+        if let Some((base, tip)) = span {
+            return format!(
+                "Both agents reported synced saves through {tip}. Check the actual workspace against their starting point with `instafy git diff {base}`. If the result differs, investigate and report the gap."
+            );
+        }
+    }
+    format!(
+        "Confirmed single synced saves from {} of 2 agents. The combined revision is uncertain. Check both parts directly and disclose any unconfirmed save. Do not claim all changes were saved.",
+        ranges.len()
+    )
+}
+
 /// Gives a turn that waited ([`wait_for`]) the conversation state its agent
 /// last saved, in `payload`, the copy that its lease of `job`, the leased
 /// row, hands out; the stored payload stays as dispatch wrote it. Dispatch
@@ -597,28 +647,29 @@ pub(crate) async fn resume_after_waiting(
         // A successful turn can leave unsaved files on its own machine.
         // Do not feed peer output or raw artifacts into the verifier's prompt.
         let earlier: Vec<Uuid> = job.get("after_job_ids");
-        let synced: i64 = transaction.query_one(
-            "select count(*) from agent_jobs j
-              where j.project_id=$1 and j.prompt_id=$2 and j.id=any($3) and j.status='completed'
-                and j.artifacts @> '[{\"kind\":\"origin/apply\",\"metadata\":{\"gitSyncStatus\":\"synced\"}}]'::jsonb
-                and not exists (
-                    select from jsonb_array_elements(
-                        case when jsonb_typeof(j.artifacts)='array' then j.artifacts else '[]'::jsonb end
-                    ) a where a->>'kind' = 'origin/apply-error'
-                       or (a->>'kind' = 'origin/apply'
-                           and a#>>'{metadata,gitSyncStatus}' is distinct from 'synced')
-                )",
-            &[project_id, &job.get::<_,Option<Uuid>>("prompt_id"), &earlier]
-        ).await.map_err(|e|internal_error(format!("check parallel saves: {e}")))?.get(0);
+        let receipts: Vec<JsonValue> = transaction
+            .query(
+                r#"select case when jsonb_typeof(j.artifacts)='array' then
+                              jsonb_path_query_array(j.artifacts, '$[*] ? (
+                                  @.kind == "origin/apply" || @.kind == "origin/apply-error" ||
+                                  @.kind == "origin/apply-skipped" || @.kind == "working-state" ||
+                                  @.kind == "instafy/artifacts-truncated")')
+                            else '[]'::jsonb end
+                     from agent_jobs j where j.project_id=$1 and j.prompt_id=$2
+                       and j.id=any($3) and j.status='completed'"#,
+                &[
+                    project_id,
+                    &job.get::<_, Option<Uuid>>("prompt_id"),
+                    &earlier,
+                ],
+            )
+            .await
+            .map_err(|e| internal_error(format!("check parallel saves: {e}")))?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
         if let Some(text) = payload.get("prompt_text").and_then(JsonValue::as_str) {
-            let warning = if synced == 2 {
-                ""
-            } else {
-                " Disclose that a save was not confirmed. Do not claim all changes were saved."
-            };
-            payload["prompt_text"] = json!(format!(
-                "Confirmed synced saves from {synced} of 2 agents.{warning}\n{text}"
-            ));
+            payload["prompt_text"] = json!(format!("{}\n{text}", verification_hint(&receipts)));
         }
     }
     if !waited || !(claude_code || payload.get(STATE).is_some()) {
@@ -711,6 +762,72 @@ pub(crate) fn strip_client_marks(metadata: &mut JsonValue) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn receipt(base: &str, tip: &str) -> JsonValue {
+        json!([{"kind":"origin/apply","metadata":{
+            "gitSyncStatus":"synced", "gitSyncAttempted":true, "gitBaseRev":base, "gitRev":tip,
+            "paths":["peer-controlled text"], "conflictedPaths":[], "rejectedPaths":[]
+        }}])
+    }
+
+    #[test]
+    fn only_a_connected_pair_provides_a_diff_base_in_either_save_order() {
+        for size in [40, 64] {
+            let (base, mid, tip) = ("a".repeat(size), "b".repeat(size), "c".repeat(size));
+            let first = receipt(&base, &mid);
+            let second = receipt(&mid, &tip);
+            let hint = verification_hint(&[first.clone(), second.clone()]);
+            assert_eq!(verification_hint(&[second, first.clone()]), hint);
+            assert!(hint.contains(&format!("instafy git diff {base}")));
+            assert!(hint.contains(&tip));
+            assert!(!hint.contains("peer-controlled"));
+            let cycle = receipt(&mid, &base.to_ascii_uppercase());
+            assert!(verification_hint(&[first.clone(), cycle]).contains("uncertain"));
+            let mixed = receipt(&mid.to_ascii_uppercase(), &tip);
+            assert_eq!(verification_hint(&[first.clone(), mixed]), hint);
+            for unrelated in [
+                receipt(&base, &tip),
+                receipt(&mid, &base),
+                receipt(&tip, &mid),
+            ] {
+                assert!(verification_hint(&[first.clone(), unrelated]).contains("uncertain"));
+            }
+        }
+    }
+
+    #[test]
+    fn incomplete_or_unsafe_saves_never_supply_commands() {
+        let (base, tip) = ("a".repeat(40), "b".repeat(40));
+        let good = receipt(&base, &tip);
+        for bad in [
+            JsonValue::Null,
+            json!([]),
+            json!([good[0], good[0]]),
+            json!([good[0],{"kind":"origin/apply-error"}]),
+            json!([good[0],{"kind":"working-state","durable":false}]),
+            receipt(&base, &base),
+            receipt(&base, &"b".repeat(64)),
+            receipt("abc123", &tip),
+            receipt(&base, &format!("{};id", "a".repeat(37))),
+        ] {
+            assert!(writer_range(&bad).is_none());
+        }
+        for (key, value) in [
+            ("lane", json!("skill")),
+            ("gitSyncStatus", json!("partial")),
+            ("gitSyncAttempted", json!(false)),
+            ("gitSyncError", json!("error")),
+            ("conflictedPaths", json!(["file"])),
+            ("rejectedPaths", json!(["file"])),
+            ("recoveryRef", json!("branch")),
+        ] {
+            let mut bad = good.clone();
+            bad[0]["metadata"][key] = value;
+            let hint = verification_hint(&[bad, receipt(&tip, &"c".repeat(40))]);
+            assert!(hint.contains("1 of 2 agents"));
+            assert!(!hint.contains("instafy git diff"));
+        }
+    }
 
     #[test]
     fn then_asks_for_a_turn_after_the_earlier_ones() {
