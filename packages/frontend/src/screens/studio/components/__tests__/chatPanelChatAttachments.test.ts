@@ -71,8 +71,11 @@ describe("ChatPanel chat attachments", () => {
   it("sends a restored stash as the composer's own draft, so the tray's images go with it", () => {
     const start = chatPanel.indexOf("const invokeSubmitMessage = useCallback<SubmitMessageFn>");
     const body = chatPanel.slice(start, chatPanel.indexOf("return submitted;", start));
+    // A restored draft carries the tray images. Its override also rules
+    // out spending an unrelated helper choice from the current composer.
+    expect(body).toContain("const picker = !nextOverride && !metadata");
     expect(body).toMatch(
-      /submitMessageRef\.current\(\s*nextOverride,[\s\S]*?restoredStash && restoredEnvelope \? \{ \.\.\.nextOptions, fromComposer: true \} : nextOptions,\s*\);/,
+      /submitMessageRef\.current\(\s*nextOverride,[\s\S]*?restoredStash && restoredEnvelope \? \{ \.\.\.nextOptions, fromComposer: true \}\s*: picker\?\.choice \? \{ \.\.\.nextOptions, partnerChoice: picker\.choice \} : nextOptions,\s*\);/,
     );
   });
 

@@ -1938,6 +1938,17 @@ async fn create_runtime_spread_scope_tables(client: &tokio_postgres::Client) -> 
                 id uuid PRIMARY KEY,
                 metadata jsonb
             );
+            CREATE TEMP TABLE workspace_origins (
+                id uuid PRIMARY KEY,
+                project_id uuid NOT NULL,
+                metadata jsonb
+            );
+            CREATE TEMP TABLE origin_instances (
+                project_id uuid NOT NULL,
+                runtime_id uuid,
+                origin_id uuid,
+                status text
+            );
             CREATE TEMP TABLE claude_code_logins (
                 id uuid PRIMARY KEY,
                 user_id uuid NOT NULL,
@@ -14042,6 +14053,17 @@ async fn a_job_a_stop_cancels_while_a_lease_waits_is_not_leased() -> anyhow::Res
                 claude_code_login_id uuid,
                 after_job_ids uuid[]
             );
+            CREATE TABLE workspace_origins (
+                id uuid PRIMARY KEY,
+                project_id uuid NOT NULL,
+                metadata jsonb
+            );
+            CREATE TABLE origin_instances (
+                project_id uuid NOT NULL,
+                runtime_id uuid,
+                origin_id uuid,
+                status text
+            );
             CREATE TABLE claude_code_logins (
                 id uuid PRIMARY KEY,
                 user_id uuid NOT NULL,
@@ -14976,48 +14998,10 @@ async fn lease_next_agent_job_scopes_grouped_runtime_spread_to_plan_runtimes() -
                 claude_code_login_ids uuid[],
                 claude_code_login_id uuid,
                 after_job_ids uuid[]
-            );
-            ALTER TABLE agent_jobs ADD COLUMN agent_role text;
-            CREATE TEMP TABLE runs (
-                id uuid PRIMARY KEY,
-                metadata jsonb
-            );
-            CREATE TEMP TABLE claude_code_logins (
-                id uuid PRIMARY KEY,
-                user_id uuid NOT NULL,
-                created_at timestamptz NOT NULL DEFAULT now(),
-                limit_resets_at timestamptz
-            );
-            CREATE TEMP TABLE upstream_pacing (
-                upstream_key text PRIMARY KEY,
-                cooldown_until timestamptz,
-                ceiling double precision NOT NULL,
-                last_rate_limited_at timestamptz NOT NULL,
-                decreased_at timestamptz NOT NULL,
-                updated_at timestamptz NOT NULL DEFAULT now()
-            );
-            CREATE TEMP TABLE project_multi_agent_settings (
-                project_id uuid PRIMARY KEY,
-                max_agents_per_plan integer NOT NULL DEFAULT 64,
-                max_concurrent_agents integer NOT NULL DEFAULT 8,
-                max_native_subagents integer NOT NULL DEFAULT 3
-            );
-            CREATE TEMP TABLE runtimes (
-                id uuid PRIMARY KEY,
-                project_id uuid NOT NULL,
-                provider text NOT NULL DEFAULT 'instafy-cloud',
-                status text NOT NULL,
-                capabilities jsonb NOT NULL DEFAULT '{}'::jsonb,
-                active_lease_id uuid,
-                last_seen_at timestamptz DEFAULT now()
-            );
-            CREATE TEMP TABLE runtime_leases (
-                id uuid PRIMARY KEY,
-                metadata jsonb,
-                released_at timestamptz
             );",
         )
         .await?;
+    create_runtime_spread_scope_tables(&client).await?;
 
     let project_id = Uuid::new_v4();
     let parent_runtime_id = Uuid::new_v4();
