@@ -160,8 +160,11 @@ export async function research(file: string, options: Options) {
         if (!state.read(`run-${revision}`)) {
           if (slots === undefined) {
             const cap = await get<Capacity>(project + "/agent-capacity");
-            slots = Math.min(cap.idleRuntimes, cap.readyRuntimes - active.size,
-              cap.teamWorkerSlotsAvailable - active.size, limit - active.size);
+            // With a cold space, dispatching one proxy job lets the controller
+            // start the runtime. Never create extra work for busy machines.
+            const cold = cap.readyRuntimes === 0 && !active.size;
+            const available = cold ? 1 : Math.min(cap.idleRuntimes, cap.readyRuntimes - active.size);
+            slots = Math.min(available, cap.teamWorkerSlotsAvailable - active.size, limit - active.size);
             if (!Number.isInteger(slots)) throw new Error("Invalid research capacity.");
           }
           if (slots <= 0) continue;

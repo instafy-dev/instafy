@@ -46,8 +46,12 @@ function invalid(reason: string): never {
   throw new Error(`Invalid research plan (${reason}). No proposed tasks were sent.`);
 }
 
+function unwrap(text: string) {
+  return text.trim().match(/^```(?:json)?([\s\S]*)```$/i)?.[1] ?? text;
+}
+
 export function parsePlan(answer: string, names: string[], allowHelper: boolean): Task[] {
-  const json = answer.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? answer;
+  const json = unwrap(answer);
   let nodes;
   try { nodes = JSON.parse(json)?.nodes; } catch { invalid("expected JSON"); }
   if (!Array.isArray(nodes) || nodes.length > 10) invalid("expected up to ten tasks");
@@ -110,7 +114,7 @@ export function withVerification(tasks: Task[], names: string[]): Task[] {
 // A branch can split its own documents further. Children cannot acquire new
 // inputs, delegate to another account, or introduce back edges into the outer graph.
 export function expandBranch(text: string, parent: Task, depth: number): Task[] | null {
-  const raw = text.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? text;
+  const raw = unwrap(text);
   let branch;
   try { branch = JSON.parse(raw); } catch { return null; }
   if (!branch || !Object.prototype.hasOwnProperty.call(branch, "subprojects")) return null;

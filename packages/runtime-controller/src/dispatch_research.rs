@@ -2,14 +2,14 @@
 //! findings, so it must neither name extra recipients nor reach a local engine.
 
 use super::{
-    AgentTarget, EXECUTION_MODE_PLAN_ONLY, WORKSPACE_MODE_SHARED_READ, normalize_agent_handle,
+    normalize_agent_handle, AgentTarget, EXECUTION_MODE_PLAN_ONLY, WORKSPACE_MODE_SHARED_READ,
 };
-use crate::auth::{RequestContext, require_user_session};
+use crate::auth::{require_user_session, RequestContext};
 use crate::conversations::{ConversationMessageRow, ConversationPromptBody, ConversationRecord};
-use crate::{ApiError, bad_request, forbidden};
-use axum::{Json, http::StatusCode};
+use crate::{bad_request, forbidden, ApiError};
+use axum::{http::StatusCode, Json};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 type Error = (StatusCode, Json<ApiError>);
@@ -64,7 +64,8 @@ impl Message {
     }
 }
 
-pub(super) fn check_conversation(
+pub(super) async fn check_conversation(
+    transaction: &tokio_postgres::Transaction<'_>,
     context: &RequestContext,
     chat: &ConversationRecord,
 ) -> Result<(), Error> {
@@ -72,6 +73,24 @@ pub(super) fn check_conversation(
     if chat.visibility != "private" || chat.created_by != Some(owner) {
         return Err(forbidden(
             "Start research in a private conversation you created.",
+        ));
+    }
+    // A previously private study may since have been shared. A new
+    // revision contains the full documents, including any corrections.
+    if transaction
+        .query_opt(
+            "select 1 from conversation_participants
+             where conversation_id = $1 and user_id <> $2 limit 1",
+            &[&chat.id, &owner],
+        )
+        .await
+        .map_err(|error| {
+            crate::internal_error(format!("failed to check research participants: {error}"))
+        })?
+        .is_some()
+    {
+        return Err(forbidden(
+            "This conversation has other participants. Start a new private study.",
         ));
     }
     Ok(())
@@ -117,7 +136,7 @@ pub(super) fn check_replay(
 mod tests {
     use super::*;
     use crate::tests::{sql, sql_one};
-    use crate::tests_provider_space::{SERVICE_ROLE, with_space};
+    use crate::tests_provider_space::{with_space, SERVICE_ROLE};
 
     fn body(agent: Uuid) -> Value {
         json!({
@@ -138,18 +157,16 @@ mod tests {
         ] {
             let mut request = body(Uuid::new_v4());
             request[field] = json!(invalid);
-            assert!(
-                serde_json::from_value::<Message>(request)
-                    .unwrap()
-                    .into_prompt()
-                    .is_err()
-            );
+            assert!(serde_json::from_value::<Message>(request)
+                .unwrap()
+                .into_prompt()
+                .is_err());
         }
     }
 
     #[tokio::test]
-    async fn private_research_binds_the_proxy_profile_and_replays_only_that_step()
-    -> anyhow::Result<()> {
+    async fn private_research_binds_the_proxy_profile_and_replays_only_that_step(
+    ) -> anyhow::Result<()> {
         with_space("research-send", true, |h| async move {
             let space = &h.space;
             let owner = h.token(space.owner);
@@ -262,14 +279,24 @@ mod tests {
                 )
                 .await?;
             assert_eq!(status, StatusCode::BAD_REQUEST);
+            sql(
+                &h.pool,
+                "insert into conversation_participants (conversation_id, user_id, role, added_by)
+                 values ($1, $2, 'member', $3)",
+                &[&space.log, &space.member, &space.owner],
+            )
+            .await?;
+            let mut next = step;
+            next["clientMessageId"] = json!("step-2");
+            assert_eq!(post(next).await?.0, StatusCode::FORBIDDEN);
             Ok(())
         })
         .await
     }
 
     #[tokio::test]
-    async fn changed_profiles_cannot_move_generated_text_to_a_default_or_local_login()
-    -> anyhow::Result<()> {
+    async fn changed_profiles_cannot_move_generated_text_to_a_default_or_local_login(
+    ) -> anyhow::Result<()> {
         with_space("research-recipient", false, |h| async move {
             let space = &h.space;
             let owner = h.token(space.owner);

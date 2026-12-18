@@ -1873,7 +1873,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
         conversations::ensure_conversation_record(&transaction, &project, &mut request, context)
             .await?;
     if request.research_agent_id.is_some() {
-        research::check_conversation(context, &conversation)?;
+        research::check_conversation(&transaction, context, &conversation).await?;
     }
 
     if request.allow_internal_review {

@@ -28,7 +28,7 @@ const subprojects = [
   { id: "quote", owner: "root", task: "Inspect price", sources: ["price"] },
 ];
 
-type Scenario = "default" | "oneSlot" | "rejectResearch" | "missingHelper" | "extraParticipant" | "interrupt";
+type Scenario = "default" | "cold" | "oneSlot" | "rejectResearch" | "missingHelper" | "extraParticipant" | "interrupt";
 async function setup(scenario: Scenario = "default") {
   const oneSlot = scenario === "oneSlot";
   let interrupt = scenario === "interrupt";
@@ -52,6 +52,9 @@ async function setup(scenario: Scenario = "default") {
     if (req.method === "GET") {
       if (req.url === `/me/agents?projectId=${projectId}`) return reply(scenario === "missingHelper" ? [lead] : [lead, helper]);
       if (url.pathname === `/projects/${projectId}/agent-capacity`) {
+        if (scenario === "cold" && !sends.length) {
+          return reply({ idleRuntimes: 0, readyRuntimes: 0, teamWorkerSlotsAvailable: 2, profiles: [] });
+        }
         return reply({ idleRuntimes: oneSlot ? 1 : 2, readyRuntimes: 2, teamWorkerSlotsAvailable: 2, profiles: [] });
       }
       if (url.pathname === `/projects/${projectId}/multi-agent-settings`) {
@@ -220,4 +223,12 @@ it("never falls back to an ordinary message when research dispatch is unsupporte
   const { run, sends } = await setup("rejectResearch");
   await expect(run()).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("404") });
   expect(sends.map(s => s.step)).toEqual(["plan"]);
+});
+
+
+it("submits a single planner to start a cold space", async () => {
+  const { run, sends } = await setup("cold");
+  expect(await run()).toMatchObject({ answer: "Aster" });
+  expect(sends[0].step).toBe("plan");
+  expect(sends.filter(s => s.step === "plan")).toHaveLength(1);
 });
