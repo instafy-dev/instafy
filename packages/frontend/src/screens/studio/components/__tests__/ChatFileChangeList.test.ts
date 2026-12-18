@@ -1168,9 +1168,10 @@ describe("ChatFileChangeList", () => {
     });
 
     it("does not retarget a saved copy when a previous turn answers late", async () => {
-      const first = Promise.withResolvers<string>();
-      const second = Promise.withResolvers<string>();
-      const find = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      let answerFirst!: (path: string) => void;
+      const find = vi.fn()
+        .mockImplementationOnce(() => new Promise<string>(resolve => { answerFirst = resolve; }))
+        .mockResolvedValueOnce("../private.svg");
       registerArtifactChangeReviews([{
         id: "art", resolve: files => ({ label: "Art", primaryPath: files[0].path, paths: [files[0].path] }),
         Comparison: () => null, findBeforePath: find,
@@ -1180,7 +1181,7 @@ describe("ChatFileChangeList", () => {
         await renderCard({ files, commitRange: gitRange });
         await renderCard({ files, commitRange: { ...gitRange, head: "c".repeat(40) } });
         expect(find.mock.calls[0][0].signal.aborted).toBe(true);
-        await act(async () => { first.resolve("original.svg"); second.resolve("../private.svg"); });
+        await act(async () => { answerFirst("original.svg"); });
         expect(container.querySelector('[data-testid="chat-compare-versions"]')).toBeNull();
       } finally {
         registerArtifactChangeReviews([]);
