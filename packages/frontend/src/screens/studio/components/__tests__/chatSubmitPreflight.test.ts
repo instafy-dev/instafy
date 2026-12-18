@@ -108,6 +108,12 @@ describe("chatSubmitPreflight", () => {
     expect(params.clearQueuedComposerDraft).not.toHaveBeenCalled();
   });
 
+  it("keeps an idle text send independent of a failed status check", async () => {
+    const params = createParams({ resolveRuntimeAvailable: async () => { throw new Error("offline"); } });
+    await expect(runChatSubmitPreflight(params)).resolves.toMatchObject({ status: "continue" });
+    expect(params.recoverRuntime).not.toHaveBeenCalled();
+  });
+
   it("lets queued text prompts retry through the durable controller path before runtime is ready", async () => {
     const params = createParams({
       override: {

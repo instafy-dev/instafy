@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import type { ResolvedPromptAgentSelection } from "../../../conversations/assistantMentions";
 import { agentSteps } from "../../../conversations/agentHandoff";
 import { guardedReview, readPromptAgentReview, readReviewSourceId, type AgentReview } from "../../../conversations/agentReview";
@@ -17,6 +17,7 @@ import type {
 } from "../../../services/runtimeController/runtimes";
 import type { StatusIntent } from "../../../status/useStatus";
 import { logAppWarn } from "../../../debug/appLogs";
+import { manualStopHold } from "../../../runtime/idlePauseRegistry";
 import {
   runtimeEntryIsDispatchable,
   runtimeEntryIsReady,
@@ -404,6 +405,8 @@ export function useChatSubmitFlow({
   targetsWaitForBusyAgents: (targetAgentHandles: string[]) => boolean;
 }) {
   const submitMessageInFlightRef = useRef(false);
+  const recoveryScope = useRef(0);
+  useLayoutEffect(() => () => { recoveryScope.current += 1; }, [activeProjectId, currentUserId]);
   const [pendingSubmission, setPendingSubmission] = useState<{
     sendingIn?: string | null;
     intent?: "queue" | "steer";
@@ -413,6 +416,8 @@ export function useChatSubmitFlow({
       return false;
     }
 
+    const scopeAtSend = recoveryScope.current;
+    const stopAtSend = manualStopHold(activeProjectId);
     const allowWhileBusy = options?.allowWhileBusy ?? false;
     const requestedIntent = options?.intent ?? "send";
     const automatic = options?.automatic === true;
@@ -938,7 +943,12 @@ export function useChatSubmitFlow({
       pinToBottom,
       queueCurrentMessage,
       queueMessageToServer,
-      recoverRuntime: requestRuntimeRecovery,
+      recoverRuntime: () => {
+        // A late status check must not undo a Stop or start a workspace we left.
+        if (scopeAtSend === recoveryScope.current && stopAtSend === manualStopHold(activeProjectId)) {
+          requestRuntimeRecovery();
+        }
+      },
       resolveRuntimeAvailable,
       runtimeControllerEnabled,
       sendingAttachment: participationBypassesBusySerialization ? false : sendingAttachment,

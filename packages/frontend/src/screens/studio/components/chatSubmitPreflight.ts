@@ -471,9 +471,18 @@ export async function runChatSubmitPreflight(
   }
 
   if (params.messageRequiresRuntime) {
-    const runtimeAvailable = await params.resolveRuntimeAvailable();
-    if (!runtimeAvailable) {
-      if (params.runtimeControllerEnabled && params.attachedImageCount === 0) {
+    const runtimeAvailable = params.resolveRuntimeAvailable();
+    const controllerText = params.runtimeControllerEnabled && params.attachedImageCount === 0;
+    // The controller accepts idle text even when the machine is asleep. Check
+    // for recovery in parallel so dispatch can release the composer immediately.
+    if (controllerText && !params.override && !params.isAssistantTyping && !params.sendingAttachment) {
+      void runtimeAvailable.then(ready => {
+        if (!ready) params.recoverRuntime();
+      }).catch(() => undefined);
+      return { status: "continue", editorState };
+    }
+    if (!(await runtimeAvailable)) {
+      if (controllerText) {
         params.recoverRuntime();
         return { status: "continue", editorState };
       }
