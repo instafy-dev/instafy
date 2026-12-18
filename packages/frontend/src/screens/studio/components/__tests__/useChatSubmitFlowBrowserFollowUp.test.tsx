@@ -296,6 +296,22 @@ describe("a message from the chat right after a browser turn", () => {
     expect(payload(options).metadata).not.toHaveProperty("artifactAwareness");
   });
 
+  it("keeps the active model, map and brief on a normal turn after skill setup", async () => {
+    const model = { kind: "model" as const, path: "plinth.glb" };
+    const open: ArtifactAwareness = { mode: "auto", open: [
+      { kind: "preview", previewId: "vienna-1234" }, { kind: "file", path: "brief.md" },
+    ] };
+    const options = createOptions({
+      composerArtifact: model, composerAwareness: open, skillSetupConversation: true,
+    });
+    expect(await submit(options)).toBe(true);
+    const sent = payload(options);
+    expect(sent.metadata).toMatchObject({ artifactContext: model, artifactAwareness: open });
+    expect(sent.metadata).not.toHaveProperty("browserTransport");
+    expect(sent.metadata).not.toHaveProperty("browserPageId");
+    expect(sent.runtimeOverride).toBeNull();
+  });
+
   it("keeps a skill setup reply in chat even with the browser selected", async () => {
     const options = createOptions({
       composerArtifact: { kind: "browser" }, composerBrowserTransport: "shared", skillSetupConversation: true,

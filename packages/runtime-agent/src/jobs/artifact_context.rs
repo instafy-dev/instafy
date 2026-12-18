@@ -53,7 +53,13 @@ pub(super) fn applies(job: &super::LeaseJob, prompt: &str) -> bool {
                 .iter()
                 .any(|key| metadata.get(key).is_some())
         })
-        && !super::conversation_began_with_skill_setup(job)
+        // A setup expands its slash command into instructions before the
+        // prompt is built. Exclude that turn, not every later workspace edit.
+        && !job
+            .payload
+            .get("prompt_text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.trim_start().starts_with('/'))
 }
 
 #[derive(Deserialize, Clone, Copy)]

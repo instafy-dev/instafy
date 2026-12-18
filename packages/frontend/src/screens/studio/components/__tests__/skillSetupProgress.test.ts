@@ -1,0 +1,37 @@
+import { describe, expect, it } from "vitest";
+import type { ChatMessage } from "../../types";
+import { skillSetupProgress } from "../skillSetupProgress";
+
+const user = (content: string): ChatMessage => ({ id: "1", role: "user", content, timestamp: 1 });
+const agent = (metadata: ChatMessage["metadata"]): ChatMessage => ({
+  id: "2", role: "assistant", content: "Added Writer.", timestamp: 2, metadata: { source: "agent", ...metadata },
+});
+const opener = user("/skills import ./writer --start");
+const receipt = (setupRequested?: boolean, skills = [{ name: "writer" }]) => agent({
+  kind: "update", outcome: "in_progress", details: { kind: "skills/import", setupRequested, skills },
+});
+
+describe("skill setup progress on a live turn", () => {
+  it("distinguishes plain imports and setup even when only the job is loaded", () => {
+    expect(skillSetupProgress([receipt(true)])).toBe("Setting up Writer…");
+    expect(skillSetupProgress([receipt()])).toBeNull();
+    expect(skillSetupProgress([user("/skills import ./writer"), receipt()])).toBeNull();
+    expect(skillSetupProgress([opener, receipt()])).toBe("Setting up Writer…");
+    expect(skillSetupProgress([user("/skill start writer")])).toBe("Setting up skill…");
+  });
+
+  it("uses only a bounded slug or a count from the runtime", () => {
+    expect(skillSetupProgress([receipt(true, [{ name: "../secret" }])])).toBe("Setting up skill…");
+    expect(skillSetupProgress([receipt(true, [{ name: "a" }, { name: "b" }])])).toBe("Setting up 2 tools…");
+    expect(skillSetupProgress([agent({ details: { kind: "skills/import", setupRequested: true } })])).toBeNull();
+  });
+
+  it("drops the setup on a reply, failure, cancellation or another turn, even before presence catches up", () => {
+    for (const end of [
+      agent({ outcome: "success" }), agent({ outcome: "failure" }),
+      agent({ source: "controller", kind: "run_cancellation" }), user("Write a draft"),
+    ]) {
+      expect(skillSetupProgress([opener, receipt(true), end])).toBeNull();
+    }
+  });
+});

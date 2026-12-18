@@ -17,6 +17,7 @@ import { SkillsImportModal } from "./SkillsImportModal";
 import { SettingsShell } from "./SettingsShell";
 import { requestConnectTools } from "./connectToolRequest";
 import { useSkillsImportFlow } from "./useSkillsImportFlow";
+import { skillSetupProgress } from "./skillSetupProgress";
 import { isVersionedFilesMode, LEGACY_FILES_VERSIONING, type FilesVersioning } from "./filesVersioning";
 import { skillsWorkspaceReads, toggleSkillAsVersion, uninstallSkillAsVersion } from "./skillsWorkspaceWrites";
 
@@ -560,8 +561,9 @@ export function SkillsPanel() {
     () => skillsWorkspaceReads(readsVersioning, versioned, effectiveRuntimeId ?? null),
     [effectiveRuntimeId, readsVersioning, versioned],
   );
-  const { activeConversationId, assistantEnabled, onSubmit, isAssistantTyping } =
+  const { activeConversationId, assistantEnabled, onSubmit, isAssistantTyping, isAssistantDispatching, messages } =
     useConversation();
+  const setupLabel = isAssistantTyping || isAssistantDispatching ? skillSetupProgress(messages) : null;
   const { openPanelTab, requestUrlPush } = useWorkspaceTabs();
   const guardNavigation = useStudioGuardedNavigation();
 
@@ -771,7 +773,7 @@ export function SkillsPanel() {
     onSubmit,
     showStatus,
     loadSkills,
-    // Only the toast's "Open chat" action leaves Settings; the flow never navigates.
+    // The person can open chat from the toast or the setup line.
     onOpenChat: () => openPanelTab("chat"),
   });
 
@@ -1001,6 +1003,7 @@ export function SkillsPanel() {
       <InstalledSkillsSection
         hasProject={hasProject}
         loading={loading}
+        setup={setupLabel ? { label: setupLabel, openChat: () => openPanelTab("chat", { activate: true }) } : null}
         skills={ownSkills}
         includedSkills={includedSkills}
         error={error}
@@ -1055,7 +1058,7 @@ export function SkillsPanel() {
         }}
       />
 
-      {isAssistantTyping ? (
+      {isAssistantTyping && !setupLabel ? (
         <Text variant="caption" tone="muted">
           Assistant is currently processing a run. Skill list refreshes automatically after commits.
         </Text>

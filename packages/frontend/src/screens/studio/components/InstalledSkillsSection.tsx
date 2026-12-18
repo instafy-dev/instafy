@@ -36,6 +36,7 @@ type IncludedSkill = {
 type InstalledSkillsSectionProps = {
   hasProject: boolean;
   loading: boolean;
+  setup?: { label: string; openChat: () => void } | null;
   skills: InstalledSkillsSectionSkill[];
   includedSkills?: IncludedSkill[];
   error: string | null;
@@ -57,6 +58,7 @@ type InstalledSkillsSectionProps = {
 export function InstalledSkillsSection({
   hasProject,
   loading,
+  setup,
   skills,
   includedSkills = [],
   error,
@@ -75,6 +77,7 @@ export function InstalledSkillsSection({
   onOpenSkillFile,
 }: InstalledSkillsSectionProps) {
   const isLargeScreen = useStudioDesktopLayout();
+  const empty = skills.length === 0 && includedSkills.length === 0;
   const sectionRef = useRef<HTMLElement | null>(null);
   const retryFocused = useRef(false);
   useLayoutEffect(() => {
@@ -124,10 +127,17 @@ export function InstalledSkillsSection({
           </MenuTrigger>
         </div>
       </div>
-      <Text variant="bodyCompact" tone="secondary">
-        Instructions available to the AI in this space.
-      </Text>
-      {loading && skills.length > 0 && !error ? <LoadingStatus>Refreshing skills…</LoadingStatus> : null}
+      {setup ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <LoadingStatus className="min-w-0 [overflow-wrap:anywhere]">{setup.label}</LoadingStatus>
+          <Button variant="text" preset="inline" onPress={setup.openChat}>Open chat</Button>
+        </div>
+      ) : (
+        <Text variant="bodyCompact" tone="secondary">
+          Instructions available to the AI in this space.
+        </Text>
+      )}
+      {!setup && loading && skills.length > 0 && !error ? <LoadingStatus>Refreshing skills…</LoadingStatus> : null}
       {workspaceUnavailable && skills.length > 0 ? <Text variant="caption" tone="muted">Showing the last loaded skills.</Text> : null}
 
       {!hasProject ? (
@@ -146,9 +156,9 @@ export function InstalledSkillsSection({
             Retry
           </Button>
         </div>
-      ) : workspaceUnavailable && skills.length === 0 && includedSkills.length === 0 ? null : loading && skills.length === 0 ? (
+      ) : empty && (workspaceUnavailable || setup) ? null : loading && skills.length === 0 && !setup ? (
         <LoadingStatus>Loading skills…</LoadingStatus>
-      ) : skills.length === 0 && includedSkills.length === 0 ? (
+      ) : empty ? (
         <div className="space-y-3">
           <Text variant="caption" tone="muted">
             No installed skills yet.

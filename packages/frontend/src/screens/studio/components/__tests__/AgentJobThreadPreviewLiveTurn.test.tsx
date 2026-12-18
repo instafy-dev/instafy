@@ -264,6 +264,26 @@ describe("AgentJobThreadPreviewLayout live turn", () => {
     },
   );
 
+  it("keeps setup visible between steps, then retires the live line when the reply arrives", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const running = [
+      agentUpdate("import", "", "Added Writer.", base - 1, {
+        kind: "skills/import", setupRequested: true, skills: [{ name: "writer" }],
+      }),
+      ...earlierSteps(),
+    ];
+    await renderTurn(running);
+    expect(activityLine()?.textContent).toBe("Setting up Writer…");
+    expect(activityLine()?.querySelector(".instafy-status-sweep")).toBeInstanceOf(HTMLElement);
+
+    live.inFlight = false;
+    await renderTurn([...running, reply("reply", "What would you like to write?", base + 4_000)]);
+    await act(async () => { vi.advanceTimersByTime(ACTIVITY_LABEL_HOLD_MS); });
+    expect(container.textContent).not.toContain("Setting up");
+    expect(container.textContent).toContain("What would you like to write?");
+  });
+
   it("gives up the live line once, at completion, together with the reply", async () => {
     vi.useFakeTimers();
     onTestFinished(() => {

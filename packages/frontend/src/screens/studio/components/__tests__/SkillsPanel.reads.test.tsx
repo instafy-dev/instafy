@@ -4,6 +4,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatMessage } from "../../types";
 import { SkillsPanel } from "../SkillsPanel";
 
 /** A pack SKILL.md as the runtime writes it into a space: its marker line names the sha256 of the file without that line. */
@@ -14,6 +15,7 @@ function runtimeSkillCopy(unmarkedHead: string, rest: string): string {
 }
 
 const mocks = vi.hoisted(() => ({
+  chat: { isAssistantTyping: false, messages: [] as ChatMessage[] },
   list: vi.fn(),
   openPanelTab: vi.fn(),
   requestConnectTools: vi.fn(),
@@ -66,7 +68,7 @@ vi.mock("../../../../conversations/useConversation", () => ({
     assistantEnabled: false,
     onInputChange: vi.fn(),
     onSubmit: vi.fn(),
-    isAssistantTyping: false,
+    ...mocks.chat,
   }),
 }));
 vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({
@@ -120,6 +122,7 @@ describe("SkillsPanel reads", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     vi.stubGlobal("CSS", { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, "\\$&") });
     vi.clearAllMocks();
+    mocks.chat = { isAssistantTyping: false, messages: [] };
     mocks.versioning.mode = "legacy";
     mocks.versioning.originId = null;
     mocks.versioningInputs.length = 0;
@@ -152,6 +155,44 @@ describe("SkillsPanel reads", () => {
     await act(async () => container.querySelector<HTMLElement>('[data-testid="skills-actions"]')?.click());
     return document.querySelector('[role="menu"]');
   }
+
+  it("keeps setup in sight above the list while its chat is working, with a way back", async () => {
+    const opener: ChatMessage = { id: "1", role: "user", content: "/skills import ./writer --start", timestamp: 1 };
+    mocks.chat = { isAssistantTyping: true, messages: [opener] };
+    await render();
+    const status = () => container.querySelector('[role="status"]')?.textContent;
+    expect(status()).toBe("Adding skills…");
+
+    const report: ChatMessage = {
+      id: "2", role: "assistant", content: "Added Writer.", timestamp: 2,
+      metadata: {
+        source: "agent", kind: "update", outcome: "in_progress",
+        details: { kind: "skills/import", setupRequested: true, skills: [{ name: "writer" }] },
+      },
+    };
+    mocks.chat.messages = [opener, report];
+    await render();
+    expect(status()).toBe("Setting up Writer…");
+    expect(container.querySelector('[data-testid="skills-list"]')).not.toBeNull();
+    const open = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Open chat");
+    await act(async () => open?.click());
+    expect(mocks.openPanelTab).toHaveBeenCalledWith("chat", { activate: true });
+
+    mocks.chat.isAssistantTyping = false;
+    await render();
+    expect(status()).toBeUndefined();
+    expect(container.textContent).not.toContain("Open chat");
+  });
+
+  it("never announces an empty list while the new skill is being added", async () => {
+    mocks.list.mockResolvedValue([]);
+    mocks.chat = { isAssistantTyping: true, messages: [
+      { id: "1", role: "user", content: "/skills import ./writer --start", timestamp: 1 },
+    ] };
+    await render();
+    expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
+    expect(container.textContent).not.toContain("No installed skills");
+  });
 
   it("keeps custom import and restore defaults in the menu when empty", async () => {
     mocks.list.mockResolvedValue([]);

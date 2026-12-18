@@ -1,11 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
 import { BufferGeometry, Float32BufferAttribute, Group, Mesh } from "three";
 import { editedGlb, initialEdit, parseGlb } from "../glb";
-import { MAX_MODEL_BYTES, readModel } from "../modelFile";
+import { MAX_MODEL_BYTES, modelDownloadName, readModel } from "../modelFile";
 import { disposeModel, loadScene, modelBounds, exportUsdz } from "../modelScene";
 import { triangle } from "./triangle";
 
 describe("3D models", () => {
+  it("uses only a safe workspace basename matching the downloaded format", () => {
+    expect(modelDownloadName("usdz", "models/Étagère 2.USDZ")).toBe("Étagère 2.USDZ");
+    expect(modelDownloadName("usdz")).toBe("model.usdz");
+    for (const path of [
+      undefined, ".glb", "../plinth.glb", "folder\\name.glb", "models/photo.usdz",
+      "model.glb.exe", "wrong\u202e.glb", "a*b.glb", "COM1.glb", "é".repeat(126) + ".glb",
+    ]) expect(modelDownloadName("glb", path)).toBe("model.glb");
+  });
+
   it("preserves the mesh and wraps a copy with scale, rotation and note", async () => {
     const bytes = triangle();
     const next = editedGlb(bytes, { percent: 150, yaw: 90, note: "Check height" });

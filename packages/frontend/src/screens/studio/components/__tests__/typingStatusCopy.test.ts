@@ -30,6 +30,17 @@ describe("the typing row before a turn's first step", () => {
     }
   });
 
+  it("names setup in place of thinking and preserves a workspace or approval wait", () => {
+    const setup = { state: null, agentName: "Octo", runStatus: "in_progress" as const, setupLabel: "Setting up Writer…", waiting };
+    expect(resolveSingleAgentTypingStatus(setup)).toEqual({
+      label: "Setting up Writer…", ariaLabel: "Octo status: Setting up Writer…",
+    });
+    expect(resolveSingleAgentTypingStatus({ ...setup, waiting: machineStarting })).toEqual(machineStarting);
+    expect(resolveSingleAgentTypingStatus({
+      ...setup, runStatus: "awaiting_approval", state: { phase: "waiting", label: "Waiting for approval…" },
+    }).label).toBe("Waiting for approval…");
+  });
+
   it("says a run held for an approval waits for it, and a context rewrite what it is", () => {
     expect(
       resolveSingleAgentTypingStatus({

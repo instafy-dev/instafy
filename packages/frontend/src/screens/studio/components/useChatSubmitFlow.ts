@@ -435,7 +435,7 @@ export function useChatSubmitFlow({
     );
     // A queued message, restored stash or site action is independent of the
     // current draft. A saved workspace target also wins over a now-open browser.
-    const freshDraft = (!override || options?.voiceTranscript) && !automatic && !review && !skillSetupConversation &&
+    const freshDraft = (!override || options?.voiceTranscript) && !automatic && !review &&
       !pendingBrowserLaunchMode && !(override?.message ?? inputValue).trimStart().startsWith("/");
     const artifact = freshDraft ? composerArtifact : null;
     // Keep saved views out of participation checks and human-only messages.
@@ -587,7 +587,7 @@ export function useChatSubmitFlow({
     // Keep the user's text intact. This metadata follows the message through
     // direct sends and the queue, including its original file revision.
     const workspaceMetadata = messageRequiresAi && !participationRecordOnly &&
-      !personalBrowserActive && !sharedBrowserActive && !terminalRequest && !review && !skillSetupConversation
+      !personalBrowserActive && !sharedBrowserActive && !terminalRequest && !review
       ? (freshDraft ? workspaceArtifactMetadata(artifact, composerAwareness) : savedWorkspace) : null;
     const resolvedBaseSubmitMetadata = workspaceMetadata
       ? { ...participationPreflight.metadata, ...workspaceMetadata } : participationPreflight.metadata;
