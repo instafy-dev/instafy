@@ -14,6 +14,7 @@ import {
   type ControllerSendQueueEntryStatus,
   type ConversationSendQueueEventDetail,
 } from "../../../services/runtimeController/sendQueue";
+import { createConversationClientSendId } from "../../../services/runtimeController/sendIntents";
 import type { QueuedChatSendItem } from "./chatSendQueueStorage";
 import type { BrowserSessionPageTarget } from "./browserSessionPages";
 import { readQueuedComposerMetadata, withQueuedComposerMetadata } from "./chatSendQueueComposer";
@@ -126,10 +127,6 @@ export function buildServerSendQueuePromptBody(
         }
       : {}),
   };
-}
-
-function normalizeTargetHandlesKey(handles: string[]): string {
-  return [...handles].sort().join("\u0000");
 }
 
 export function mapServerSendQueueEntryToQueuedItem(
@@ -300,8 +297,10 @@ export function useChatServerSendQueue({
       }
       const conversationId = conversationControllerId;
       const mutation = beginQueueMutation(conversationId);
+      const clientSendId = createConversationClientSendId();
       try {
         const entry = await enqueueSendQueueEntry({
+          clientSendId,
           conversationId,
           message,
           targetAgentHandles: payload.targetAgentHandles,
@@ -319,24 +318,14 @@ export function useChatServerSendQueue({
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         console.warn("[chat] server send queue enqueue failed:", message);
-        // The controller may have committed the row before the request failed
-        // (e.g. a timeout after the INSERT). Reconcile against the server
-        // queue so callers do not re-queue a duplicate through the
-        // localStorage fallback.
+        // A lost response can hide a committed write. Repeating the same
+        // prompt for the same agents is a distinct send.
         const entries = await listSendQueue({ conversationId });
-        if (entries) {
-          const targetKey = normalizeTargetHandlesKey(payload.targetAgentHandles);
-          const committed = entries.some(
-            (candidate) =>
-              candidate.message.promptText === payload.message &&
-              normalizeTargetHandlesKey(candidate.targetAgentHandles) === targetKey,
-          );
-          if (committed) {
-            mutation.commit(() => entries);
-            return true;
-          }
+        if (!entries?.some(entry => entry.conversationId === conversationId && entry.clientSendId === clientSendId)) {
+          return false;
         }
-        return false;
+        mutation.commit(() => entries);
+        return true;
       }
     },
     [beginQueueMutation, conversationControllerId, runtimeControllerEnabled],

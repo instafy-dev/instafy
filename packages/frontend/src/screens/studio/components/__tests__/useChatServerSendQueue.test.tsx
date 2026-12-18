@@ -471,6 +471,7 @@ describe("useChatServerSendQueue", () => {
     });
 
     expect(enqueueSendQueueEntryMock).toHaveBeenCalledWith({
+      clientSendId: expect.any(String),
       conversationId: "controller-conversation-1",
       message: expect.objectContaining({
         promptText: "Follow up on the codec lane",
@@ -548,7 +549,9 @@ describe("useChatServerSendQueue", () => {
     enqueueSendQueueEntryMock.mockRejectedValue(new Error("request timed out"));
     const resultRef = await renderHook("controller-conversation-1");
 
-    listSendQueueMock.mockResolvedValue([createEntry()]);
+    listSendQueueMock.mockImplementation(async () => [
+      createEntry({ clientSendId: enqueueSendQueueEntryMock.mock.calls[0][0].clientSendId }),
+    ]);
     await act(async () => {
       await expect(
         resultRef.current?.enqueueServerSendQueueItem({
@@ -561,6 +564,19 @@ describe("useChatServerSendQueue", () => {
     expect(resultRef.current?.serverSendQueueItems).toEqual([
       expect.objectContaining({ id: "entry-1", message: "Follow up on the codec lane" }),
     ]);
+  });
+
+  it.each(["queued", "failed"] as const)("falls back for a repeat of an older %s prompt", async status => {
+    listSendQueueMock.mockResolvedValue([createEntry({ status, clientSendId: "older-send" })]);
+    enqueueSendQueueEntryMock.mockRejectedValue(new Error("HTTP 503"));
+    const resultRef = await renderHook("controller-conversation-1");
+
+    await act(async () => {
+      await expect(resultRef.current?.enqueueServerSendQueueItem({
+        message: "Follow up on the codec lane",
+        targetAgentHandles: ["octo"],
+      })).resolves.toBe(false);
+    });
   });
 
   it("keeps reporting genuine enqueue failures so callers fall back to localStorage", async () => {

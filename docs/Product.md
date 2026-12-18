@@ -966,6 +966,8 @@ Queued messages start collapsed behind **Queued N** in the composer's top toolba
 shows pending message bubbles above the right side of the composer; long queues scroll within
 that overlay without moving the input. The existing Edit, Send now, Remove and drag/keyboard
 reorder controls remain available. These are pending messages, not sent transcript bubbles.
+Each queued send has its own ID so repeating a prompt counts as a separate request even
+when Studio has to check whether the controller saved it.
 Stashed drafts remain a separate, private collection.
 Escape closes the queue or stash overlay and returns focus to its trigger, unless focus has
 already moved elsewhere, for example into the composer to keep typing.
