@@ -62,9 +62,9 @@ export function decisionPrompt({ question, sources }: Brief, helper: boolean, li
       'DELEGATE then {"helper":[1,2],"lead":[1,3]} using document numbers. Choose this for two substantial independent parts worth doing in parallel. Give each side the common rules and its own records.',
     ] : []),
     'RECURSIVE then an array of steps such as [{"docs":[1,2]},{"docs":[1,3]},{"docs":[4],"needs":[1]}]. Use this when substantial subprojects depend on or share intermediate results. Use docs for document numbers, needs for earlier step numbers (both start at 1). Keep the graph small, at most 10 steps and 4 levels.',
-    "For recursive work, compute shared inputs once and reference those results in each dependent step. Separate independent inputs that could change. Final synthesis is automatic, so omit a step just for writing the answer.",
-    helper ? "When a self-contained part benefits from the helper, mark that independent step with helper:true. It sees only the original question and its own documents." : "No helper is available.",
-    `Up to ${limit} concurrent steps. Every handoff adds a turn and team results require a final review. Answer directly if that is likely faster and equally reliable. Base assignments on the topics, independent of current row values.`,
+    "Choose the smallest reliable plan. Each dependency adds a wait. Combine calculations that can be checked together. Share a result once if multiple decisions rely on it. The final review can combine all branch results with the original documents.",
+    helper ? "For recursive work, use helper:true for a useful independent step. It sees only the question and its documents." : "No helper is available.",
+    `Up to ${limit} concurrent steps. Compare the longest chain of calls plus a full final review with answering directly now. Prefer SOLO when equally reliable. Base assignments on topics, independent of current row values.`,
     JSON.stringify({ question, documents }),
   ].join("\n");
 }
