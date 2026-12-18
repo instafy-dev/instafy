@@ -372,6 +372,23 @@ describe("useChatSubmitFlow group participation ordering", () => {
     expect(resultRef.current?.sendingMessage).toBe(false);
   });
 
+  it("carries a scroll away during the runtime check through to dispatch", async () => {
+    const shouldAutoScrollRef = { current: true };
+    const options = createOptions({
+      activeProjectId: "space", isAssistantTyping: false, runtimeReady: true,
+      credentialsReady: true, outOfCredits: false, shouldAutoScrollRef,
+      resolveGroupParticipationBeforeSubmit: async ({ metadata }) => ({ mode: "dispatch", metadata }),
+      fetchRuntimeStatus: async () => {
+        shouldAutoScrollRef.current = false;
+        return null;
+      },
+    });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    await act(async () => { await resultRef.current!.submitMessage(); });
+    expect(options.performSubmit).toHaveBeenCalledWith(expect.objectContaining({ preserveReadingPosition: true }));
+  });
+
   it("coalesces repeated sends while ambient participation is resolving", async () => {
     let resolveParticipation:
       | ((value: Awaited<ReturnType<HookOptions["resolveGroupParticipationBeforeSubmit"]>>) => void)

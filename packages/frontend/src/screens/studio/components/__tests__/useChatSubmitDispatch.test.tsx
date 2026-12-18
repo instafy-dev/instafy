@@ -88,6 +88,23 @@ describe("useChatSubmitDispatch", () => {
       }),
     );
   });
+  it("clears the submitted draft without pulling an earlier reader to the bottom", async () => {
+    const options: HookOptions = {
+      activeConversationId: "chat", removeSentImageAttachments: vi.fn(),
+      focusInput: vi.fn(), isChatInputFocused: () => true,
+      latestInputValueRef: { current: "Hi" }, mentionableAgentHandles: [],
+      onInputChange: vi.fn(), onSubmit: vi.fn(async () => {}),
+      scrollToBottom: vi.fn(), setSendingAttachment: vi.fn(), shouldAutoScrollRef: { current: false },
+    };
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    await resultRef.current!.performSubmit({ message: "Hi", editorState: null, imageFiles: [], preserveReadingPosition: true });
+    expect(options.onInputChange).toHaveBeenCalledWith("chat", "", null);
+    expect(options.focusInput).not.toHaveBeenCalled();
+    expect(options.scrollToBottom).not.toHaveBeenCalled();
+    expect(options.shouldAutoScrollRef.current).toBe(false);
+  });
+
   it.each(["scrolled up", "changed chats", "still following"])("respects the reader after sending if they %s", async change => {
     let finish!: () => void;
     let frame!: FrameRequestCallback;
