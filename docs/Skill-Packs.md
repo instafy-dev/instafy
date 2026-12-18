@@ -198,3 +198,11 @@ first use. The [optional hosted tool cache](../docker/skill-tools/README.md) sha
 read-only binaries across disposable workers on one Docker host. Operators can prewarm an
 expensive dependency or seed a local mirror. The pack still ships its own commands and support
 files. The standard runtime needs no extra service or volume.
+
+### Blender
+
+The [Blender pack](https://github.com/instafy-dev/ar-skill-pack/tree/v0.2.0/skills/instafy-blender) adds `blend-scene` and `scene-edit`. Run `blend-scene doctor` to check availability. This can prepare Blender on first use. See [examples in Studio](AR.md#make-an-editable-blender-model).
+
+A compatible local executable takes precedence. A configured hosted tool cache is authoritative. When neither is present, the managed plugin on Debian 13 and Ubuntu 24.04 workers (Linux x64 and ARM64) downloads 210–239 MB of SHA-256 pinned packages from Debian over HTTPS. This happens only on demand. Allow 1 GiB of temporary space plus the compressed cache. No package scripts run. The plugin checks cached packages and unpacks a private tool for each job.
+
+A replacement worker reuses the downloads when it inherits the same project cache. A new host or empty cache can require another download. For offline or frequent use across projects, provision the [host cache](../docker/skill-tools/README.md). Local and desktop users can provide Blender 4.5 LTS or 4.3.2 at a standard location or set `BLENDER_BIN` to a trusted absolute executable outside the workspace.

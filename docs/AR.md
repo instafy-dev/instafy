@@ -4,7 +4,13 @@ Open a GLB in **Files** to inspect it. Use **File actions → 3D & AR** (under *
 
 Some builds add tools beside **History**. If **Tool unavailable** appears, you can keep editing and save a copy. Save any local changes before reloading Studio to try the missing tool again. Opening the conversation on a device without those tools still opens your saved files.
 
-## Ask an agent to create a model
+## Make an editable Blender model
+
+On a machine with **Instafy Blender** under **Skills → Included with Instafy**, ask “Make a small two-tier display stand in Blender with a navy base and coral top.” Open the returned GLB to inspect it. Try “Make just the top teal.” The plugin saves a new version. Keep each `.blend`, `.glb` and `.scene.json` together so the agent can reopen the editable scene and check which preview it matches.
+
+Hosted Linux workers prepare Blender the first time you use it, on the same machine. On other machines, see [setup and caching](Skill-Packs.md#blender). The [plugin](https://github.com/instafy-dev/ar-skill-pack/tree/v0.2.0/skills/instafy-blender) builds simple assemblies of boxes and cylinders. It can recolor, move and rotate named parts. Use trusted scenes made by this plugin. A 3D preview does not validate printability.
+
+## Ask the AR skill to create a model
 
 Open **Connect a tool**, search for **Instafy AR** and confirm the installation. The [skill](https://github.com/instafy-dev/ar-skill-pack/tree/main/skills/instafy-ar) is installed in this space only. The equivalent chat command is
 
