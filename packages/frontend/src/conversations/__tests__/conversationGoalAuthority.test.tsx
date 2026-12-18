@@ -50,7 +50,7 @@ vi.mock("../useConversationSubmitFlow", () => ({
 vi.mock("../../status/useStatus", () => ({ useStatus: () => ({ showStatus: vi.fn() }) }));
 vi.mock("../../projects/useProject", () => ({ useProject: () => ({ activeProjectId: "11111111-2222-4333-8444-555555555555" }) }));
 vi.mock("../../providers/AuthProvider", () => ({ useAuth: () => ({ user: { id: "user-1" } }) }));
-vi.mock("../../runtime/useRuntime", () => ({ useRuntime: () => ({ runs: mocks.runs }) }));
+vi.mock("../../runtime/useRuntime", () => ({ useRuntime: () => ({ runs: mocks.runs, runtimeStatuses: [] }) }));
 
 import { useConversation } from "../useConversation";
 import { useConversationRunEffects } from "../useConversationRunEffects";

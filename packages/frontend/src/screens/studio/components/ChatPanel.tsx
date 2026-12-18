@@ -72,6 +72,7 @@ import {
   normalizeConversationGoalProgressSummaryForDisplay,
 } from "../../../conversations/conversationGoals";
 import { isRunActivelyProgressing } from "../../../conversations/runLiveness";
+import { computerWaitLine, isRunLiveForChat } from "../../../conversations/computerWait";
 import {
   newestTurnEngineStartingLine,
   newestWaitingTurnEngine,
@@ -290,6 +291,7 @@ import { useChatSendQueuePresentation } from "./useChatSendQueuePresentation";
 import { useStalledWorkspaceStart } from "./useStalledWorkspaceStart";
 import { useStoppedTurnNotice } from "./useStoppedTurnNotice";
 import { useWaitingForAnotherChat } from "./useWaitingForAnotherChat";
+import { useComputerWait } from "./useComputerWait";
 import {
   isServerQueuedChatSendItem,
   useChatServerSendQueue,
@@ -3315,6 +3317,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
     openBrowserSession(newest.runtimeId);
   }, [activeConversationId, messages, openBrowserSession]);
+  // The chat's machine, which the viewer's turns on their own AI may wait for (computerWait).
+  const chatComputer = runtimeStatuses.find((entry) => entry.runtimeId === effectiveRuntimeId) ?? null;
   const activeConversationRuns = useMemo<RunRecord[]>(() => {
     const controllerId = activeConversationEntry?.controllerId ?? null;
     if (!controllerId) {
@@ -3331,7 +3335,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       if (
         !run ||
         run.conversationId !== controllerId ||
-        !isRunActivelyProgressing(run, nowMs) ||
+        !isRunLiveForChat(run, nowMs, chatComputer, currentUserId) ||
         hasNonRecoverableErrorForRun(run.id)
       ) {
         continue;
@@ -3342,7 +3346,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     for (const run of Object.values(runs ?? {})) {
       if (
         run.conversationId !== controllerId ||
-        !isRunActivelyProgressing(run, nowMs) ||
+        !isRunLiveForChat(run, nowMs, chatComputer, currentUserId) ||
         hasNonRecoverableErrorForRun(run.id)
       ) {
         continue;
@@ -3357,7 +3361,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
     candidates.sort((left, right) => resolveRunSortTimestamp(right) - resolveRunSortTimestamp(left));
     return candidates;
-  }, [activeConversationEntry?.controllerId, activeConversationEntry?.pendingRunIds, messages, runs]);
+  }, [activeConversationEntry?.controllerId, activeConversationEntry?.pendingRunIds, chatComputer, currentUserId, messages, runs]);
   const chatTranscriptIdentityLayout = useMemo(() => resolveChatTranscriptIdentityLayout({
     currentUserId,
     chatClientSessionId,
@@ -3892,6 +3896,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // A turn queued for a few seconds while another chat's turn is at work says
   // that it waits for it.
   const waitingForAnotherChat = useWaitingForAnotherChat(activeConversationRun, runs);
+  // A turn on the viewer's own AI that waits for their own computer says why.
+  const computerWait = useComputerWait({
+    run: assistantTurnPending && !hasMultipleTypingAgents ? activeConversationRun : null,
+    computer: chatComputer,
+    viewerUserId: currentUserId,
+    refreshRuntimeStatuses,
+  });
   const waitingActivityCopy = resolveAgentWaitingActivityCopy({
     displayNames: hasMultipleTypingAgents
       ? typingAgents.map((agent) => agent.displayName)
@@ -3906,6 +3917,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }),
     turnEngineStartingLine: typingTurnEngineStartingLine,
     waitingForAnotherChat,
+    computerWaitLine: computerWait ? computerWaitLine(computerWait) : null,
   });
   // The row before a turn's first step, which the turn's own line takes over
   // from: one "Starting…" from the send until then, however long it takes.
@@ -3919,9 +3931,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     ? (workspaceStarting ? waitingActivityCopy.label : multiTypingStatus.label)
     : singleTypingStatus.label;
   // Every typing label is one truncated line except the runtime-busy notice,
-  // which carries an instruction and is meant to wrap.
-  const typingStatusIsRuntimeBusyNotice =
-    waitingActivityCopy.isRuntimeBusyNotice === true && typingStatusLabel === waitingActivityCopy.label;
+  // which carries an instruction, and a computer's wait, which are meant to wrap.
+  const typingStatusWraps = waitingActivityCopy.wraps === true && typingStatusLabel === waitingActivityCopy.label;
   const typingStatusAriaLabel = hasMultipleTypingAgents
     ? workspaceStarting
       ? waitingActivityCopy.ariaLabel
@@ -3943,11 +3954,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         activeConversationId,
         activeConversationControllerId,
         pendingRunIds: activeConversationEntry?.pendingRunIds ?? [],
+        waitsForComputer: computerWait !== null,
       }),
     [
       activeConversationControllerId,
       activeConversationEntry?.pendingRunIds,
       activeConversationId,
+      computerWait,
       hostedRuntimeEnsuring,
       isAssistantTyping,
       runtimeEnsureError,
@@ -7220,7 +7233,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               onToggleThinkingLabel={() => setIsThinkingLabelExpanded((current) => !current)}
               latestDisplayedMessageId={transcriptTailKey}
               latestDisplayedMessageEndsActiveTurn={transcriptTailEndsActiveTurn}
-              typingStatusWraps={typingStatusIsRuntimeBusyNotice}
+              typingStatusWraps={typingStatusWraps}
               typingStatusNote={typingStatusNote}
               renderAssistantAvatar={renderAssistantAvatar}
             />

@@ -6,7 +6,8 @@ import { useRuntime } from "../runtime/useRuntime";
 import type { ChatMessage } from "../screens/studio/types";
 import { useAuth } from "../providers/AuthProvider";
 import { controllerClient } from "../sdk/instafy";
-import { hasDispatchingSend, isAwaitingLeaseRunStale, isRunActivelyProgressing } from "./runLiveness";
+import { hasDispatchingSend, isAwaitingLeaseRunStale } from "./runLiveness";
+import { isRunLiveForChat } from "./computerWait";
 import { useConversationHistoryState } from "./useConversationHistoryState";
 import {
   buildConversationAgentHandles,
@@ -295,6 +296,8 @@ export function useConversation(): UseConversationResult {
         pendingAgentEvaluationRunIds: pendingAgentEvaluationRunIdsRef.current,
         messages,
       });
+    // The chat's machine, which the viewer's own turns may wait for (computerWait).
+    const computer = runtimeStatuses.find((entry) => entry.runtimeId === effectiveRuntimeId);
 
     if (pendingRunIds.length > 0) {
       for (const runId of pendingRunIds) {
@@ -313,7 +316,7 @@ export function useConversation(): UseConversationResult {
           continue;
         }
         if (
-          isRunActivelyProgressing(run, nowMs) &&
+          isRunLiveForChat(run, nowMs, computer, currentUserId) &&
           !hasNonRecoverableErrorForPendingRun(run.id) &&
           !isSilencedAgentEvaluationRun(run.id, run.metadata)
         ) {
@@ -329,7 +332,7 @@ export function useConversation(): UseConversationResult {
     return Object.values(runs ?? {}).some((run) => {
       if (
         run.conversationId !== controllerId ||
-        !isRunActivelyProgressing(run, nowMs) ||
+        !isRunLiveForChat(run, nowMs, computer, currentUserId) ||
         hasNonRecoverableErrorForPendingRun(run.id) ||
         isSilencedAgentEvaluationRun(run.id, run.metadata)
       ) {
@@ -351,9 +354,12 @@ export function useConversation(): UseConversationResult {
     activeConversation?.controllerId,
     activeConversation?.pendingRunIds,
     activeConversation?.pendingRunSubmittedAt,
+    currentUserId,
+    effectiveRuntimeId,
     messages,
     pendingAgentEvaluationRunIdsRef,
     runs,
+    runtimeStatuses,
   ]);
 
   const isAssistantDispatching = useMemo(

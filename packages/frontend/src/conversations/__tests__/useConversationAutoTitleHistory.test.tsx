@@ -51,7 +51,7 @@ vi.mock("../../providers/AuthProvider", () => ({ useAuth: () => ({ user: { id: "
 vi.mock("../../runtime/useRuntime", () => ({
   useRuntime: () => ({
     preferredRuntimeId: null,
-    runtimeStatuses: {},
+    runtimeStatuses: [],
     effectiveRuntimeId: null,
     effectiveRuntimeSource: null,
     runs: {},

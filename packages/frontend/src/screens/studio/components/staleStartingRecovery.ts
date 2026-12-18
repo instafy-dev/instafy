@@ -13,12 +13,14 @@ export interface ResolveStaleStartingRecoveryKeyInput {
   activeConversationId: string | null;
   activeConversationControllerId: string | null;
   pendingRunIds: string[];
+  /** The turn waits for the viewer's own computer (resolveComputerWait): nothing is starting. */
+  waitsForComputer?: boolean;
 }
 
 export function resolveStaleStartingRecoveryKey(
   input: ResolveStaleStartingRecoveryKeyInput,
 ): string | null {
-  if (!input.isAssistantTyping || input.typingPhase !== "waiting") {
+  if (!input.isAssistantTyping || input.typingPhase !== "waiting" || input.waitsForComputer) {
     return null;
   }
   if (!input.runtimeControllerEnabled || !input.runtimeReady) {

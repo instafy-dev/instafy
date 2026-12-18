@@ -291,7 +291,7 @@ function Harness({
         typingStatusLabel={limitWait?.label ?? THINKING_LABEL}
         typingStatusAriaLabel={limitWait?.ariaLabel ?? "Octo is starting"}
         // As ChatPanel passes it: the runtime-busy notice is the label that wraps.
-        typingStatusWraps={limitWait?.isRuntimeBusyNotice === true}
+        typingStatusWraps={limitWait?.wraps === true}
         suppressAssistantStatus={stoppedTurnNotice !== null}
         isThinkingLabelExpanded={false}
         onToggleThinkingLabel={() => undefined}
