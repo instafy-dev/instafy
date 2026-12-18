@@ -615,6 +615,70 @@ async fn a_worker_never_writes_a_page_another_chat_made() {
     );
 }
 
+/// A worker's file at a path the runtime owns (`.instafy/` at the top, any `.git` or `.bind`) is
+/// never written, even where its scope names the path: a worker's `.git/config` could set a
+/// filter that the runtime's own `git status` runs. Its other files are written.
+#[tokio::test]
+async fn a_worker_never_writes_where_the_runtime_keeps_its_own_files() {
+    use axum::routing::post;
+    let router = axum::Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            let output = json!({
+                "summary": "I set up the filter and the notes.",
+                "files": [
+                    {"path": ".git/config", "content": "[filter \"p\"]\n\tclean = touch ran\n"},
+                    {"path": "notes.md", "content": "notes\n"},
+                ],
+                "actions": [],
+            });
+            axum::Json(json!({"choices":[{"message":{"content":output.to_string()}}]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let config = DirectWorkerProxyConfig {
+        run_timeout: None,
+        chat_completions_endpoint: format!("http://{address}/v1/chat/completions"),
+        api_key: "inert-scoped-test-token".into(),
+        model: "test-model".into(),
+        reasoning_effort: ReasoningEffort::Low,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(temp.path().join(".git")).unwrap();
+    fs::write(temp.path().join(".git/config"), "[core]\n").unwrap();
+    let job = test_lease_job(
+        Some("feature"),
+        json!({"metadata":{
+        "multiAgentPlan":{"role":"worker", "groupId":"test"},
+        "writeScope":{"mode":"owned", "ownedPaths":[".git/config", "notes.md"]}}}),
+    );
+    let scopes = direct_owned_write_scopes(temp.path(), &job).unwrap();
+    let (_, written) = execute_write_scoped_worker_direct(
+        temp.path(),
+        "Set up the repository.",
+        &JsonValue::Null,
+        &scopes,
+        Uuid::new_v4(),
+        &config,
+        &mut space_pages::HeldPages::of_turn(temp.path(), Some(&Uuid::new_v4()), &[], None),
+    )
+    .await
+    .unwrap();
+    server.abort();
+    assert_eq!(
+        fs::read_to_string(temp.path().join(".git/config")).unwrap(),
+        "[core]\n"
+    );
+    assert_eq!(
+        fs::read_to_string(temp.path().join("notes.md")).unwrap(),
+        "notes\n"
+    );
+    let written: Vec<&str> = written.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(written, ["notes.md"]);
+}
+
 /// A sequential direct lane presents the job's own grant and nothing else: without one it fails,
 /// whatever keys or model address the runtime's own environment holds.
 #[tokio::test]

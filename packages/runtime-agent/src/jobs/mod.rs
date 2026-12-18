@@ -16601,6 +16601,16 @@ fn normalize_codex_read_files(
 /// A reply that renames `Foo.txt` to `foo.txt` reports the one deleted and the other created. A
 /// disk that ignores case, as a Mac's does, takes both names for one file, so carrying out that
 /// deletion deleted the file the reply keeps: it takes its new name instead.
+///
+/// Nothing is written, renamed or read through a link. What the disk finds below one is in the
+/// link's target, elsewhere on the machine: `notes -> ~/Documents` and a reply's text for
+/// `notes/todo.md` wrote into the person's Documents. Such a path is left alone and, but for a
+/// deletion, left out of the receipts. A link at the path itself gives way to the reply's file.
+///
+/// Nor is anything written, renamed or deleted where the runtime keeps its own files
+/// ([`is_runtime_owned_workspace_path`]), which the save leaves out too: a reply's `.git/config`
+/// could set a filter whose command the runtime's own next `git status` ran. Such a path is left
+/// alone and left out of the receipts.
 fn normalize_codex_files(
     workspace_dir: &Path,
     files: Vec<CodexFileDescriptor>,
@@ -16615,6 +16625,7 @@ fn normalize_codex_files(
             )
         })
         .filter_map(|file| sanitize_codex_workspace_path(workspace_dir, &file.workspace_path))
+        .filter(|path| !is_runtime_owned_workspace_path(&path.to_string_lossy()))
         .collect();
     let mut normalized = Vec::new();
 
@@ -16632,9 +16643,19 @@ fn normalize_codex_files(
         };
 
         let mut relative_string = sanitized_rel.to_string_lossy().to_string();
+        if is_runtime_owned_workspace_path(&relative_string) {
+            warn!(
+                workspace_path = %file.workspace_path,
+                "codex artifact at a path the runtime owns; nothing is written or saved there"
+            );
+            continue;
+        }
         let target_path = workspace_dir.join(&sanitized_rel);
         let change_kind = file.change.as_ref().map(|descriptor| &descriptor.kind);
         let has_inline_content = file.content.is_some() || file.content_base64.is_some();
+        // Nothing of this folder is there. Looked at before anything changes; each change goes
+        // through the folder with no link followed, so a link put in place since fails it.
+        let below_a_link = is_below_a_link(workspace_dir, &sanitized_rel);
 
         if matches!(change_kind, Some(FileChangeKind::Deleted)) {
             let renamed = kept
@@ -16643,28 +16664,38 @@ fn normalize_codex_files(
             let as_reported = sanitize_relative_workspace_path(&file.workspace_path)
                 .filter(|reported| *reported != sanitized_rel);
             match (renamed, as_reported) {
-                (Some(path), _) => fs::rename(&target_path, workspace_dir.join(path))
-                    .with_context(|| format!("failed to rename workspace path {target_path:?}"))?,
-                // Nothing of this folder is there.
-                (None, _) if is_below_a_link(workspace_dir, &sanitized_rel) => {}
+                _ if below_a_link => {}
+                (Some(path), _) => {
+                    origin_http_server::workspace_fs::WorkspaceDir::open(workspace_dir)
+                        .and_then(|folder| {
+                            folder.rename(&sanitized_rel.to_string_lossy(), &path.to_string_lossy())
+                        })
+                        .with_context(|| {
+                            format!("failed to rename workspace path {target_path:?}")
+                        })?
+                }
                 // Found only without the space's own name, which the reply put first, it can be
                 // another file: the one that the reply deleted may have been in a folder of that
                 // name, which went with it.
                 (None, Some(reported)) if fs::symlink_metadata(&target_path).is_ok() => {
                     relative_string = reported.to_string_lossy().to_string();
                 }
-                (None, _) => delete_path_if_exists(&target_path).with_context(|| {
-                    format!("failed to delete workspace path {:?}", target_path)
-                })?,
+                (None, _) => delete_path_if_exists(workspace_dir, &sanitized_rel)?,
             }
+        } else if below_a_link {
+            warn!(
+                workspace_path = %file.workspace_path,
+                "codex artifact below a link; nothing is written or saved there"
+            );
+            continue;
         } else if has_inline_content {
-            write_inline_file_change(&target_path, &sanitized_rel, &file).with_context(|| {
+            write_inline_file_change(workspace_dir, &sanitized_rel, &file).with_context(|| {
                 format!(
                     "failed to apply inline codex file change for {:?}",
                     sanitized_rel
                 )
             })?;
-        } else if !target_path.exists() {
+        } else if fs::symlink_metadata(&target_path).is_err() {
             warn!(
                 workspace_path = %file.workspace_path,
                 target = %target_path.display(),
@@ -16790,7 +16821,9 @@ fn read_only_coordination_workspace_paths(files: &[CodexFileDescriptor]) -> Hash
 /// `None` when that is nowhere in it. An absolute path tells exactly. Any other starts at the
 /// folder, or at times at the one above it, with the folder's own name first, which is left out
 /// then. Not where the folder holds a folder of that name, as a Django project `mysite` does:
-/// there `mysite/urls.py` is the file in it, and the space's own `urls.py` is another.
+/// there `mysite/urls.py` is the file in it, and the space's own `urls.py` is another. A link of
+/// that name, which is not followed to see what it leads to, counts as such a folder: the path
+/// names the file behind it, never the space's own.
 fn sanitize_codex_workspace_path(workspace_dir: &Path, raw_path: &str) -> Option<PathBuf> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
@@ -16803,7 +16836,9 @@ fn sanitize_codex_workspace_path(workspace_dir: &Path, raw_path: &str) -> Option
         relative = path.strip_prefix(workspace_dir).ok()?;
     } else if let Some(name) = workspace_dir.file_name()
         && let Ok(without_name) = path.strip_prefix(name)
-        && (without_name.as_os_str().is_empty() || !workspace_dir.join(name).is_dir())
+        && (without_name.as_os_str().is_empty()
+            || !fs::symlink_metadata(workspace_dir.join(name))
+                .is_ok_and(|found| found.is_dir() || found.file_type().is_symlink()))
     {
         relative = without_name;
     }
@@ -16844,10 +16879,14 @@ fn sanitize_relative_workspace_path(path: &str) -> Option<PathBuf> {
 
 /// Whether the disk takes `deleted` and `kept`, two spellings of one name
 /// ([`origin_http_server::apply::portable_key`]), for the same file of the folder. Two files
-/// where it tells case apart, and a folder or a link, are not.
+/// where it tells case apart, and a folder or a link, are not, nor is a file below a link, which
+/// is in the link's target.
 fn is_the_same_file(workspace_dir: &Path, deleted: &Path, kept: &Path) -> bool {
     let key = |path: &Path| origin_http_server::apply::portable_key(&path.to_string_lossy());
     let held = |path: &Path| {
+        if is_below_a_link(workspace_dir, path) {
+            return None;
+        }
         fs::symlink_metadata(workspace_dir.join(path))
             .ok()
             .filter(fs::Metadata::is_file)
@@ -16881,33 +16920,40 @@ fn is_below_a_link(workspace_dir: &Path, relative: &Path) -> bool {
     })
 }
 
-fn delete_path_if_exists(path: &Path) -> Result<()> {
-    // The path itself, not what a symbolic link there points to: a dangling link is deleted
-    // too, and a link to a folder is deleted, never the folder.
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() || metadata.file_type().is_symlink() => {
-            fs::remove_file(path).with_context(|| format!("failed to delete file {:?}", path))?;
-        }
-        Ok(metadata) if metadata.is_dir() => {
-            fs::remove_dir_all(path)
-                .with_context(|| format!("failed to delete directory {:?}", path))?;
-        }
-        Ok(_) => {}
+/// Deletes what the space's folder holds at `relative`, through the folder with no link followed
+/// ([`origin_http_server::workspace_fs::WorkspaceDir::remove`]): the path itself, not what a
+/// symbolic link there points to, so a dangling link is deleted too, and a link to a folder is
+/// deleted, never the folder. A space folder that does not open, as one whose own path ends in a
+/// link does not, fails the deletion as it fails a write, never taken for one that holds nothing.
+fn delete_path_if_exists(workspace_dir: &Path, relative: &Path) -> Result<()> {
+    let folder = origin_http_server::workspace_fs::WorkspaceDir::open(workspace_dir)
+        .with_context(|| format!("failed to open the space folder {workspace_dir:?}"))?;
+    match folder.remove(&relative.to_string_lossy()) {
+        Ok(()) => Ok(()),
         // Nothing is there, also when a file now stands where a folder of the path was.
         Err(error)
             if matches!(
                 error.kind(),
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) => {}
+            ) =>
+        {
+            Ok(())
+        }
         Err(error) => {
-            return Err(error).with_context(|| format!("failed to inspect path {:?}", path));
+            Err(error).with_context(|| format!("failed to delete workspace path {relative:?}"))
         }
     }
-    Ok(())
 }
 
+/// Writes a reply's text for `sanitized_rel` through the space's folder, with no link followed
+/// ([`origin_http_server::workspace_fs::WorkspaceDir::replace_file_keeping_mode`]): a link where
+/// a folder of the path would be fails the write, and a link at the path itself gives way to the
+/// file. The file is new, so a hard link elsewhere keeps what it held, and it keeps the
+/// permission bits of the file it replaces, as a write in place did, and its owner and group as
+/// far as the runtime may give them; a file the runtime may not write still refuses it. In a
+/// folder that takes no new file, a file no other hard link names is written in place.
 fn write_inline_file_change(
-    target_path: &Path,
+    workspace_dir: &Path,
     sanitized_rel: &Path,
     file: &CodexFileDescriptor,
 ) -> Result<()> {
@@ -16927,14 +16973,11 @@ fn write_inline_file_change(
         );
     };
 
-    if let Some(parent) = target_path.parent() {
-        fs::create_dir_all(parent).with_context(|| {
-            format!("failed to create parent directories for {:?}", target_path)
-        })?;
-    }
-
-    fs::write(target_path, bytes)
-        .with_context(|| format!("failed to write file {:?}", target_path))?;
+    origin_http_server::workspace_fs::WorkspaceDir::open(workspace_dir)
+        .and_then(|folder| {
+            folder.replace_file_keeping_mode(&sanitized_rel.to_string_lossy(), &mut &bytes[..])
+        })
+        .with_context(|| format!("failed to write file {sanitized_rel:?}"))?;
     Ok(())
 }
 
@@ -19825,7 +19868,6 @@ async fn execute_preobserved_scoped_worker_direct(
 struct ExactOwnedPath {
     display_path: String,
     relative_path: PathBuf,
-    target_path: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -19946,6 +19988,14 @@ async fn execute_write_scoped_worker_direct(
         else {
             bail!("write-scoped worker returned unowned path {path:?}");
         };
+        // Never the runtime's own files, whatever the scope names ([`normalize_codex_files`]).
+        if is_runtime_owned_workspace_path(&owned.display_path) {
+            warn!(
+                workspace_path = %owned.display_path,
+                "write-scoped worker file at a path the runtime owns; nothing is written there"
+            );
+            continue;
+        }
         let content = file
             .get("content")
             .and_then(JsonValue::as_str)
@@ -19965,7 +20015,7 @@ async fn execute_write_scoped_worker_direct(
         let Some(descriptor) = returned.pop() else {
             continue;
         };
-        write_inline_file_change(&owned.target_path, &owned.relative_path, &descriptor)?;
+        write_inline_file_change(workspace_dir, &owned.relative_path, &descriptor)?;
         applied_files.push(json!({
             "path": owned.display_path,
             "change": "modified",
@@ -23510,7 +23560,6 @@ fn resolve_exact_owned_write_scope_path(workspace_dir: &Path, raw: &str) -> Opti
     }
     Some(ExactOwnedPath {
         display_path,
-        target_path: workspace_dir.join(&relative_path),
         relative_path,
     })
 }
@@ -46491,6 +46540,420 @@ pub(crate) mod tests {
             fs::read_to_string(ws.join("folder/kept.txt")).unwrap(),
             "kept"
         );
+    }
+
+    /// What the runtime logs while `run` runs, as a test reads it.
+    fn logged_while<T>(run: impl FnOnce() -> T) -> (T, String) {
+        #[derive(Clone, Default)]
+        struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Logs {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        let value = tracing::subscriber::with_default(subscriber, run);
+        let text = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
+        (value, text)
+    }
+
+    /// A reply's text for a file below a link went to the link's target, elsewhere on the
+    /// machine: `notes -> ~/Documents` and `notes/todo.md` wrote into the person's Documents, and
+    /// a folder the path needed was made there too. Nothing is written there now, at any depth,
+    /// no file below a link is in the receipts, which the save would read through the link, and
+    /// each is logged.
+    #[cfg(unix)]
+    #[test]
+    fn a_reply_writes_nothing_below_a_link() {
+        let tmp = tempdir().unwrap();
+        let ws = tmp.path();
+        let outside = tempdir().unwrap();
+        fs::write(outside.path().join("existing.txt"), "outside").unwrap();
+        std::os::unix::fs::symlink(outside.path(), ws.join("link")).unwrap();
+        let with_text = |path: &str| CodexFileDescriptor {
+            content: Some("from the reply".into()),
+            ..changed_file(path, Some(FileChangeKind::Created))
+        };
+        let reported = ["link/new.txt", "link/sub/new.txt", "link/existing.txt"];
+
+        let (normalized, logged) = logged_while(|| {
+            normalize_codex_files(
+                ws,
+                vec![
+                    with_text(reported[0]),
+                    with_text(reported[1]),
+                    changed_file(reported[2], Some(FileChangeKind::Changed)),
+                ],
+            )
+        });
+
+        let normalized = normalized.unwrap();
+        assert!(normalized.is_empty(), "{:?}", listed_changes(&normalized));
+        for path in reported {
+            assert!(
+                logged.lines().any(|line| line.contains("below a link")
+                    && line.ends_with(&format!("workspace_path={path}"))),
+                "{path}: {logged}"
+            );
+        }
+        let names = fs::read_dir(outside.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["existing.txt"]);
+        assert_eq!(
+            fs::read_to_string(outside.path().join("existing.txt")).unwrap(),
+            "outside"
+        );
+    }
+
+    /// A reply's text for a link to a file elsewhere was written into that file: `cfg ->
+    /// ~/.gitconfig` and a reply for `cfg` rewrote the person's git settings. The link gives way
+    /// to a file of the space's own now, which takes nothing of the other, not its text and not
+    /// its permissions, as the origin replaces a link it saves over.
+    #[cfg(unix)]
+    #[test]
+    fn a_reply_replaces_a_link_with_its_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempdir().unwrap();
+        let ws = tmp.path();
+        let outside = tempdir().unwrap();
+        let target = outside.path().join("target.txt");
+        fs::write(&target, "outside").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&target, ws.join("write-link")).unwrap();
+        // What a new file of the space gets, the umask applied.
+        fs::write(ws.join("created"), "").unwrap();
+        let mode = |path: &Path| fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
+
+        let normalized = normalize_codex_files(
+            ws,
+            vec![CodexFileDescriptor {
+                content: Some("workspace".into()),
+                ..changed_file("write-link", Some(FileChangeKind::Changed))
+            }],
+        )
+        .unwrap();
+
+        assert_eq!(listed_changes(&normalized), [("write-link", "changed")]);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "outside");
+        assert_eq!(mode(&target), 0o755);
+        assert!(
+            fs::symlink_metadata(ws.join("write-link"))
+                .unwrap()
+                .is_file()
+        );
+        assert_eq!(
+            fs::read_to_string(ws.join("write-link")).unwrap(),
+            "workspace"
+        );
+        assert_eq!(mode(&ws.join("write-link")), mode(&ws.join("created")));
+    }
+
+    /// A reply's case-only rename ([`a_reported_case_only_rename_keeps_the_file`]) below a link:
+    /// on a disk that ignores case both names found the file in the link's target, and it was
+    /// renamed there. Nothing below a link is taken for one file under two names, nor renamed.
+    /// Both names are one file on any disk here: on a disk that tells case apart, the second is a
+    /// hard link of the first.
+    #[cfg(unix)]
+    #[test]
+    fn a_case_only_rename_below_a_link_renames_nothing() {
+        let tmp = tempdir().unwrap();
+        let ws = tmp.path();
+        let outside = tempdir().unwrap();
+        for (folder, text) in [(ws, "inside"), (outside.path(), "outside")] {
+            fs::write(folder.join("Foo.txt"), text).unwrap();
+            if !folder.join("foo.txt").exists() {
+                fs::hard_link(folder.join("Foo.txt"), folder.join("foo.txt")).unwrap();
+            }
+        }
+        std::os::unix::fs::symlink(outside.path(), ws.join("link")).unwrap();
+        let names = || {
+            let mut names = fs::read_dir(outside.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+                .collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+        let before = names();
+        // In the space's own folder, the two names are one file.
+        assert!(is_the_same_file(
+            ws,
+            Path::new("Foo.txt"),
+            Path::new("foo.txt")
+        ));
+        assert!(!is_the_same_file(
+            ws,
+            Path::new("link/Foo.txt"),
+            Path::new("link/foo.txt")
+        ));
+
+        normalize_codex_files(
+            ws,
+            vec![
+                changed_file("link/Foo.txt", Some(FileChangeKind::Deleted)),
+                changed_file("link/foo.txt", Some(FileChangeKind::Created)),
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(names(), before);
+        assert_eq!(
+            fs::read_to_string(outside.path().join("Foo.txt")).unwrap(),
+            "outside"
+        );
+    }
+
+    /// A space folder `site` that holds a link `site` to a folder elsewhere. Like a folder of that
+    /// name ([`a_path_in_a_folder_named_like_the_space_is_taken_as_written`]), it keeps
+    /// `site/x.html` as written, and the reply's text went through the link into the other folder.
+    /// Nothing is written there now, nor into the space's own `x.html`, which the reply did not
+    /// name; whether the link leads to a folder is not looked at. Followed, a link to a file or a
+    /// link that leads nowhere is no folder, and the reply's text went into the space's `x.html`.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_named_like_the_space_takes_nothing_through_it() {
+        let outside = tempdir().unwrap();
+        fs::create_dir(outside.path().join("folder")).unwrap();
+        fs::write(outside.path().join("file"), "outside").unwrap();
+        for target in ["folder", "file", "nowhere"] {
+            let tmp = tempdir().unwrap();
+            let ws = tmp.path().join("site");
+            fs::create_dir(&ws).unwrap();
+            std::os::unix::fs::symlink(outside.path().join(target), ws.join("site")).unwrap();
+
+            let normalized = normalize_codex_files(
+                &ws,
+                vec![CodexFileDescriptor {
+                    content: Some("from the reply".into()),
+                    ..changed_file("site/x.html", Some(FileChangeKind::Created))
+                }],
+            )
+            .unwrap();
+
+            assert!(
+                normalized.is_empty(),
+                "{target}: {:?}",
+                listed_changes(&normalized)
+            );
+            assert!(!ws.join("x.html").exists(), "{target}");
+        }
+        assert_eq!(
+            fs::read_dir(outside.path().join("folder")).unwrap().count(),
+            0
+        );
+        assert_eq!(
+            fs::read_to_string(outside.path().join("file")).unwrap(),
+            "outside"
+        );
+        assert!(!outside.path().join("nowhere").exists());
+    }
+
+    /// A reply's text for a file the space holds keeps that file's permissions, as the write in
+    /// place before it did: a `.env` only its owner reads stays so, and a script stays runnable.
+    #[cfg(unix)]
+    #[test]
+    fn a_reply_keeps_the_permissions_of_the_file_it_overwrites() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempdir().unwrap();
+        let ws = tmp.path();
+        let modes = [(".env", 0o600), ("run.sh", 0o755)];
+        for (path, mode) in modes {
+            fs::write(ws.join(path), "before").unwrap();
+            fs::set_permissions(ws.join(path), fs::Permissions::from_mode(mode)).unwrap();
+        }
+
+        normalize_codex_files(
+            ws,
+            modes
+                .iter()
+                .map(|(path, _)| CodexFileDescriptor {
+                    content: Some("after".into()),
+                    ..changed_file(path, Some(FileChangeKind::Changed))
+                })
+                .collect(),
+        )
+        .unwrap();
+
+        for (path, mode) in modes {
+            assert_eq!(
+                fs::read_to_string(ws.join(path)).unwrap(),
+                "after",
+                "{path}"
+            );
+            let found = fs::metadata(ws.join(path)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(found, mode, "{path}");
+        }
+    }
+
+    /// A file of the space with a second hard link elsewhere, as a file shared with another
+    /// folder has: a reply's text was written into the one file both names lead to. The space's
+    /// name gets a file of its own, and the other name keeps what it held.
+    #[cfg(unix)]
+    #[test]
+    fn a_reply_leaves_a_hard_link_elsewhere_as_it_was() {
+        let tmp = tempdir().unwrap();
+        let ws = tmp.path();
+        let outside = tempdir().unwrap();
+        fs::write(ws.join("shared.txt"), "before").unwrap();
+        fs::hard_link(ws.join("shared.txt"), outside.path().join("shared.txt")).unwrap();
+
+        normalize_codex_files(
+            ws,
+            vec![CodexFileDescriptor {
+                content: Some("after".into()),
+                ..changed_file("shared.txt", Some(FileChangeKind::Changed))
+            }],
+        )
+        .unwrap();
+
+        assert_eq!(fs::read_to_string(ws.join("shared.txt")).unwrap(), "after");
+        assert_eq!(
+            fs::read_to_string(outside.path().join("shared.txt")).unwrap(),
+            "before"
+        );
+    }
+
+    /// A folder the runtime may not write takes no new file, so the reply's file in it cannot be
+    /// replaced, but a write in place of a file the runtime may write worked there, and the turn
+    /// failed instead. The file is written in place, with no link followed.
+    #[cfg(unix)]
+    #[test]
+    fn a_reply_writes_a_file_of_a_folder_that_takes_no_new_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempdir().unwrap();
+        let ws = tmp.path();
+        fs::create_dir(ws.join("locked")).unwrap();
+        fs::write(ws.join("locked/file.txt"), "before").unwrap();
+        fs::set_permissions(ws.join("locked"), fs::Permissions::from_mode(0o555)).unwrap();
+
+        let normalized = normalize_codex_files(
+            ws,
+            vec![CodexFileDescriptor {
+                content: Some("after".into()),
+                ..changed_file("locked/file.txt", Some(FileChangeKind::Changed))
+            }],
+        );
+        fs::set_permissions(ws.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(
+            listed_changes(&normalized.unwrap()),
+            [("locked/file.txt", "changed")]
+        );
+        assert_eq!(
+            fs::read_to_string(ws.join("locked/file.txt")).unwrap(),
+            "after"
+        );
+    }
+
+    /// The runtime's own paths (`.instafy/` at the top, any `.git` or `.bind`) are never a reply's
+    /// to write or delete, as they are never its save's: a reply's `.git/config` with a filter,
+    /// and a `.gitattributes` that names it, had the runtime's own next `git status` run the
+    /// filter's command, outside any tool's sandbox, and a reply wrote `.bind`'s admin token.
+    /// Such a path is left alone, logged, and left out of the receipts.
+    #[test]
+    fn a_reply_writes_nothing_where_the_runtime_keeps_its_own_files() {
+        let tmp = tempdir().unwrap();
+        let ws = tmp.path();
+        fs::create_dir_all(ws.join(".git")).unwrap();
+        fs::write(ws.join(".git/config"), "[core]\n").unwrap();
+        fs::write(ws.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::create_dir_all(ws.join("site/.bind")).unwrap();
+        fs::write(ws.join("site/.bind/admin-token"), "kept").unwrap();
+        let with_text = |path: &str| CodexFileDescriptor {
+            content: Some("from the reply".into()),
+            ..changed_file(path, Some(FileChangeKind::Changed))
+        };
+        let owned = [
+            ".git/config",
+            ".instafy/.git/config",
+            "site/.bind/admin-token",
+            "vendor/lib/.GIT/config",
+        ];
+
+        let (normalized, logged) = logged_while(|| {
+            normalize_codex_files(
+                ws,
+                owned
+                    .iter()
+                    .map(|path| with_text(path))
+                    .chain([
+                        changed_file(".git/HEAD", Some(FileChangeKind::Deleted)),
+                        changed_file(".git", Some(FileChangeKind::Deleted)),
+                        with_text(".gitattributes"),
+                    ])
+                    .collect(),
+            )
+        });
+
+        assert_eq!(
+            listed_changes(&normalized.unwrap()),
+            [(".gitattributes", "changed")]
+        );
+        assert_eq!(
+            fs::read_to_string(ws.join(".git/config")).unwrap(),
+            "[core]\n"
+        );
+        assert!(ws.join(".git/HEAD").exists());
+        assert!(!ws.join(".instafy").exists());
+        assert!(!ws.join("vendor").exists());
+        assert_eq!(
+            fs::read_to_string(ws.join("site/.bind/admin-token")).unwrap(),
+            "kept"
+        );
+        for path in owned.iter().chain(&[".git/HEAD", ".git"]) {
+            assert!(
+                logged.lines().any(|line| line.contains("the runtime owns")
+                    && line.ends_with(&format!("workspace_path={path}"))),
+                "{path}: {logged}"
+            );
+        }
+    }
+
+    /// A space folder whose own path ends in a link is refused, as the origin refuses it: a reply's
+    /// text for it fails the turn. Its deletion was taken for a path that held nothing, and listed
+    /// as done, while the file stayed and the save went on to delete the origin's copy.
+    #[cfg(unix)]
+    #[test]
+    fn a_space_folder_reached_through_a_link_takes_no_deletion_either() {
+        let tmp = tempdir().unwrap();
+        let real = tmp.path().join("real");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("gone.txt"), "kept").unwrap();
+        let ws = tmp.path().join("site");
+        std::os::unix::fs::symlink(&real, &ws).unwrap();
+
+        let deleted = normalize_codex_files(
+            &ws,
+            vec![changed_file("gone.txt", Some(FileChangeKind::Deleted))],
+        );
+        let written = normalize_codex_files(
+            &ws,
+            vec![CodexFileDescriptor {
+                content: Some("new".into()),
+                ..changed_file("new.txt", Some(FileChangeKind::Created))
+            }],
+        );
+
+        assert!(
+            deleted.is_err(),
+            "{:?}",
+            deleted.as_deref().map(listed_changes)
+        );
+        assert!(written.is_err());
+        assert_eq!(fs::read_to_string(real.join("gone.txt")).unwrap(), "kept");
+        assert!(!real.join("new.txt").exists());
     }
 
     /// A folder that holds a folder of its own name, as a Django project does: a path that starts

@@ -655,6 +655,15 @@ pub(crate) async fn commit_to_hosted_origin(
         }
 
         let absolute = workspace_dir.join(&normalized);
+        // What the disk finds below a link is in the link's target, elsewhere on the machine.
+        if super::is_below_a_link(workspace_dir, Path::new(&normalized)) {
+            warn!(
+                path = %normalized,
+                absolute = %absolute.display(),
+                "workspace sync skipped a path below a link"
+            );
+            continue;
+        }
         let metadata = match fs::symlink_metadata(&absolute).await {
             Ok(value) => value,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -687,7 +696,9 @@ pub(crate) async fn commit_to_hosted_origin(
             );
             continue;
         }
-        let bytes = fs::read(&absolute)
+        // Read through the folder with no link followed, so that a link put in the file's place
+        // since is not read either, and whether it can run is told by the file that was read.
+        let (bytes, metadata) = read_workspace_file(workspace_dir, &normalized)
             .await
             .with_context(|| format!("failed to read workspace file {}", absolute.display()))?;
         let encoding = if std::str::from_utf8(&bytes).is_ok() {
@@ -776,6 +787,27 @@ pub(crate) async fn commit_to_hosted_origin(
     }
 
     Ok(Some(commit_result))
+}
+
+/// A regular file of the space's folder and its metadata, read with no link followed at its path
+/// or above it ([`origin_http_server::workspace_fs::WorkspaceDir::open_file`]).
+async fn read_workspace_file(
+    workspace_dir: &Path,
+    relative: &str,
+) -> Result<(Vec<u8>, std::fs::Metadata)> {
+    let workspace_dir = workspace_dir.to_path_buf();
+    let relative = relative.to_string();
+    let read = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+        let mut file = origin_http_server::workspace_fs::WorkspaceDir::open(&workspace_dir)?
+            .open_file(&relative)?;
+        let metadata = file.metadata()?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut bytes)?;
+        Ok((bytes, metadata))
+    })
+    .await
+    .context("workspace file read task failed")?;
+    Ok(read?)
 }
 
 /// Where a command lane's checkpoint goes and the gates it must pass: the same job-level
@@ -2795,6 +2827,100 @@ mod tests {
                 .windows(b"reference.txt".len())
                 .any(|part| part == b"reference.txt")
         );
+        Ok(())
+    }
+
+    /// A reported path below a link names a file in the link's target, elsewhere on the machine,
+    /// and a link at the path itself leads elsewhere too. The save reads neither, so no file of
+    /// theirs leaves the machine: `link/secret` was read through the link and uploaded.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_save_reads_nothing_through_a_link() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace)?;
+        std::fs::write(workspace.join("changed.txt"), "requested change\n")?;
+        let outside = tempfile::tempdir()?;
+        std::fs::write(outside.path().join("secret"), "outside secret\n")?;
+        std::os::unix::fs::symlink(outside.path(), workspace.join("link"))?;
+        std::os::unix::fs::symlink(outside.path().join("secret"), workspace.join("leaf-link"))?;
+
+        let apply_bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let bodies_for_handler = Arc::clone(&apply_bodies);
+        let app = Router::new().route(
+            "/apply",
+            post(move |body: axum::body::Bytes| {
+                let bodies = Arc::clone(&bodies_for_handler);
+                async move {
+                    bodies.lock().unwrap().push(body.to_vec());
+                    (AxumStatusCode::OK, r#"{"rev":"linkrev","baseRev":"base"}"#)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let (controller_address, _) =
+            spawn_stub_controller(Uuid::new_v4(), format!("http://{address}")).await;
+        let result = commit_to_hosted_origin(
+            &reqwest::Url::parse(&format!("http://{controller_address}/"))?,
+            "controller-token",
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            None,
+            &workspace,
+            &[
+                changed_file_descriptor("link/secret"),
+                changed_file_descriptor("leaf-link"),
+                changed_file_descriptor("changed.txt"),
+            ],
+            Some(false),
+            None,
+            None,
+            super::DEFAULT_VERSION_TITLE,
+        )
+        .await;
+        server.abort();
+
+        let result = result?.context("expected the changed file to be committed")?;
+        ensure!(result.paths == ["changed.txt"], "{:?}", result.paths);
+        let bodies = apply_bodies.lock().unwrap();
+        ensure!(bodies.len() == 1, "{} saves", bodies.len());
+        let start = bodies[0]
+            .windows(4)
+            .position(|part| part == b"PK\x03\x04")
+            .context("the save carries an archive")?;
+        let archive = ZipArchive::new(Cursor::new(&bodies[0][start..]))?;
+        let names = archive.file_names().collect::<Result<Vec<_>, _>>()?;
+        ensure!(names == ["changed.txt"], "{names:?}");
+        Ok(())
+    }
+
+    /// The save's read itself follows no link, at the path or above it: it is all that stands
+    /// between the save and a link put in a file's place after the checks before it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_saves_read_follows_no_link() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace)?;
+        std::fs::write(workspace.join("changed.txt"), "requested change\n")?;
+        let outside = tempfile::tempdir()?;
+        std::fs::write(outside.path().join("secret"), "outside secret\n")?;
+        std::os::unix::fs::symlink(outside.path(), workspace.join("link"))?;
+        std::os::unix::fs::symlink(outside.path().join("secret"), workspace.join("leaf-link"))?;
+
+        for linked in ["link/secret", "leaf-link"] {
+            let read = super::read_workspace_file(&workspace, linked).await;
+            ensure!(
+                read.is_err(),
+                "{linked} was read: {:?}",
+                read.map(|(bytes, _)| String::from_utf8_lossy(&bytes).into_owned())
+            );
+        }
+        let (bytes, metadata) = super::read_workspace_file(&workspace, "changed.txt").await?;
+        ensure!(bytes == b"requested change\n" && metadata.is_file());
         Ok(())
     }
 
