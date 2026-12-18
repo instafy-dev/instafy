@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, type Dispatch, type MutableRefObject } from "react";
+import { observeConversationDelivery } from "./conversationSendConfirmation";
 import { collectInternalConversationIds } from "./internalConversations";
 import { isAppInForeground } from "../notifications/assistantMessageNotifications";
 import type {
@@ -540,6 +541,7 @@ export function usePendingConversationEffects({
         ackIds.push(message.id);
         return;
       }
+      observeConversationDelivery(message);
       const recommendationDelivery = hasRecommendationOrigin(message.metadata);
       let conversationId = controllerToLocal.get(controllerId) ?? null;
       if (!conversationId && !recommendationDelivery) {

@@ -59,7 +59,7 @@ export interface ConversationState {
   startedByOther?: boolean;
   messages: ChatMessage[];
   draft: string;
-  /** Unsent second half of a split assignment. Never goes in a turn envelope. */
+  /** A split assignment or a recovered send held outside the current draft. */
   nextDraft?: string;
   reviewDraft?: import("./agentReview").AgentReview;
   draftEditorState: string | null;
@@ -113,6 +113,8 @@ interface CreateConversationAction {
   select: boolean;
 }
 
+export type RecoveredDraft = Pick<ConversationState, "draft" | "draftEditorState">;
+
 export type ConversationsAction =
   | CreateConversationAction
   | { type: "SELECT"; id: string }
@@ -133,7 +135,7 @@ export type ConversationsAction =
   | { type: "REMOVE_AGENT_HANDLE"; id: string; handle: string }
   | { type: "APPEND"; id: string; messages: ChatMessage[] }
   | { type: "REPLACE"; id: string; messages: ChatMessage[] }
-  | { type: "REMOVE_UNSENT_MESSAGE"; id: string; clientMessageId: string }
+  | { type: "REMOVE_UNSENT_MESSAGE"; id: string; clientMessageId: string; recover?: RecoveredDraft }
   | {
       type: "UPDATE_MESSAGE";
       conversationId: string;
@@ -686,8 +688,8 @@ export function conversationsReducer(
       };
     }
     case "REMOVE_UNSENT_MESSAGE": {
-      // The person's own message the controller refused to take: it was
-      // never recorded, so only this page's copy of it goes.
+      // Remove only the optimistic copy. A late server row may already
+      // have replaced it while we checked an uncertain response.
       let removed = false;
       const conversations = state.conversations.map((conversation) => {
         if (conversation.localId !== action.id) {
@@ -695,17 +697,24 @@ export function conversationsReducer(
         }
         const nextMessages = conversation.messages.filter(
           (message) =>
-            message.role !== "user" || resolveAppendClientMessageId(message) !== action.clientMessageId,
+            message.role !== "user" || isUuid(message.id) || resolveAppendClientMessageId(message) !== action.clientMessageId,
         );
         if (nextMessages.length === conversation.messages.length) {
           return conversation;
         }
         removed = true;
-        return {
+        const next = {
           ...conversation,
           messages: nextMessages,
           runtimePreference: deriveRuntimePreferenceFromMessages(nextMessages),
         };
+        // Use the current draft even if the original editor was unmounted.
+        // Never slip a failed question into the next message someone sends.
+        if (action.recover && !next.draft.trim()) return { ...next, ...action.recover };
+        if (action.recover && action.recover.draft.trim() !== next.draft.trim()) {
+          next.nextDraft = [action.recover.draft, next.nextDraft].filter(Boolean).join("\n\n");
+        }
+        return next;
       });
       return removed ? { ...state, conversations } : state;
     }

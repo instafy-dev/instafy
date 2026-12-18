@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveEffectiveRuntimeSelection } from "../../runtime/hooks/hostedRuntimePolicySelectors";
 import type { ControllerRuntimeStatusEntry } from "../../sdk/instafy";
 import type { ConversationState } from "../conversationState";
+import { observeConversationDelivery } from "../conversationSendConfirmation";
+import { ControllerApiError } from "../../services/runtimeController/core";
 import { STALE_DISPATCHING_SEND_TIMEOUT_MS } from "../runLiveness";
 
 const ensureRuntimeMock = vi.hoisted(() => vi.fn(async () => null));
@@ -482,6 +484,7 @@ describe("useConversationControllerDispatch marks a send on its way", () => {
     window.history.replaceState({}, "", "/");
     order.length = 0;
     appendMessagesMock.mockReset();
+    listMessagesMock.mockReset();
     sendMessageMock.mockReset();
     showStatusMock.mockReset();
     container = document.createElement("div");
@@ -541,12 +544,77 @@ describe("useConversationControllerDispatch marks a send on its way", () => {
     expect(appendMessagesMock).toHaveBeenCalledTimes(1);
   });
 
+  const echo = {
+    projectId: PROJECT_ID, conversationId: CONTROLLER_CONVERSATION_ID, role: "user" as const,
+    id: "row", promptId: "prompt", runId: "run-1", content: "hello", createdBy: "user-1",
+    metadata: { prompt_metadata: { clientMessageId: "mine" } }, sessionId: null, createdAt: new Date().toISOString(),
+  };
+
+  it.each(["echo", "reply only"])("releases the composer when a late %s beats the POST", async source => {
+    vi.useFakeTimers();
+    try {
+      sendMessageMock.mockReturnValueOnce(new Promise(() => {}));
+      listMessagesMock.mockResolvedValueOnce({ messages: [echo] });
+      const pending = api!.sendPromptToController("conversation-local", "hello", { clientMessageId: "mine" });
+      await vi.advanceTimersByTimeAsync(5_000);
+      observeConversationDelivery({ ...echo, conversationId: "elsewhere" });
+      observeConversationDelivery({ ...echo, createdBy: "other" });
+      observeConversationDelivery({ ...echo, runId: null });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(order).toHaveLength(1);
+      observeConversationDelivery(source === "echo" ? echo : { ...echo, role: "assistant", content: "Hi" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(order[1]).toBe("link run-1 conversation-local");
+      expect(await pending).toMatchObject({ ok: true, runIds: ["run-1"] });
+      expect(sendMessageMock).toHaveBeenCalledOnce();
+      expect(sendMessageMock.mock.calls[0][0].signal.aborted).toBe(true);
+      expect(listMessagesMock).toHaveBeenCalledTimes(source === "echo" ? 0 : 1);
+      expect(appendMessagesMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the full receipt when the reply check finishes after the POST", async () => {
+    vi.useFakeTimers();
+    try {
+      let accept!: (value: unknown) => void;
+      let finishRead!: (value: unknown) => void;
+      sendMessageMock.mockReturnValueOnce(new Promise(resolve => { accept = resolve; }));
+      listMessagesMock.mockReturnValueOnce(new Promise(resolve => { finishRead = resolve; }));
+      const pending = api!.sendPromptToController("conversation-local", "hello", { clientMessageId: "mine" });
+      await vi.advanceTimersByTimeAsync(0);
+      observeConversationDelivery({ ...echo, role: "assistant", content: "Hi" });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(listMessagesMock).toHaveBeenCalledOnce();
+      accept({ runIds: ["run-1", "run-2"] });
+      expect(await pending).toMatchObject({ ok: true, runIds: ["run-1", "run-2"] });
+      finishRead({ messages: [echo] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sendMessageMock.mock.calls[0][0].signal.aborted).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("checks a lost response and keeps explicit controller refusals", async () => {
+    listMessagesMock.mockResolvedValue({ messages: [echo] });
+    sendMessageMock.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockRejectedValueOnce(new ControllerApiError({ status: 403, code: null, message: "Denied", details: null }));
+    const send = () => api!.sendPromptToController("conversation-local", "hello", { clientMessageId: "mine" });
+    expect(await send()).toMatchObject({ ok: true, runIds: ["run-1"] });
+    expect(await send()).toMatchObject({ ok: false, errorMessage: "Denied" });
+    expect(sendMessageMock).toHaveBeenCalledTimes(2);
+    expect(listMessagesMock).toHaveBeenCalledOnce();
+    expect(appendMessagesMock).toHaveBeenCalledOnce();
+  });
+
   it.each(["same", "other message", "other author", "other text"])("checks a stalled send against history (%s)", async (match) => {
     vi.useFakeTimers();
     try {
       sendMessageMock.mockReturnValueOnce(new Promise(() => {}));
       listMessagesMock.mockResolvedValueOnce({ messages: [{
-        role: "user", runId: "run-1", content: match === "other text" ? "hi" : "hello",
+        ...echo, content: match === "other text" ? "hi" : "hello",
         createdBy: match === "other author" ? "user-2" : "user-1",
         metadata: { prompt_metadata: { clientMessageId: match === "other message" ? "another" : "mine" } },
       }] });

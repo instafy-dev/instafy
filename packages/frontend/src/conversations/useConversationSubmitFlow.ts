@@ -1016,6 +1016,12 @@ export function useConversationSubmitFlow({
           removeUnsentMessage(displayConversationId, clientMessageId);
           throw new TurnEngineSendRefusedError(dispatched.turnEngineRefusal);
         }
+        if (!dispatched.ok && options?.onDispatchFailed && displayConversationId === targetConversationId) {
+          removeUnsentMessage(displayConversationId, clientMessageId, {
+            draft: rawInput, draftEditorState: options.editorState ?? null,
+          });
+          options.onDispatchFailed();
+        }
       } else {
         await recordPrompt(
           displayConversationId,

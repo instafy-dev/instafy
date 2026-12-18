@@ -141,12 +141,7 @@ export function useChatSubmitDispatch({
     [clearComposerIfUnchanged],
   );
 
-  /**
-   * Sends one message. Resolves true once it went out, and false when an
-   * attachment upload failed or the controller refused it because a turn
-   * engine can't take it (docs/Local-Engine-Turns.md 11.6): then nothing was
-   * sent, and the draft is back in its composer.
-   */
+  /** A failed send restores the draft and resolves false. */
   const performSubmit = useCallback(
     async (payload: ChatSubmitDispatchPayload): Promise<boolean> => {
       // The person may be writing their next message or reading further up
@@ -180,7 +175,9 @@ export function useChatSubmitDispatch({
       markImageAttachmentsSending?.(carriedImages, true);
       try {
         try {
+          let failed = false;
           await onSubmit(activeConversationId, composerMessage, {
+            onDispatchFailed: touchComposer && !review ? () => { failed = true; } : undefined,
             dispatchInput: payload.message !== composerMessage ? payload.message : null,
             imageFiles: payload.imageFiles,
             onAttachmentsStored:
@@ -191,6 +188,7 @@ export function useChatSubmitDispatch({
             runtimeOverride: payload.runtimeOverride ?? null,
             expectedLaneIdle: payload.expectedLaneIdle,
           });
+          if (failed) return false;
         } catch (error) {
           // The submit flow has already said why in plain copy.
           if (error instanceof ReviewRefused) {

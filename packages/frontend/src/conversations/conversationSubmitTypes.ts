@@ -1,6 +1,6 @@
 import type { ControllerRuntimeStatusEntry } from "../services/runtimeController/runtimes";
 import type { ChatMessage } from "../screens/studio/types";
-import type { ConversationState, CreateConversationOptions } from "./conversationState";
+import type { ConversationState, CreateConversationOptions, RecoveredDraft } from "./conversationState";
 import type { ConversationGoal } from "./conversationGoals";
 
 export interface SubmitConversationRuntimeOverride {
@@ -23,6 +23,8 @@ export interface SubmitConversationOptions {
    * before it is sent, so the composer can take them out of its tray.
    */
   onAttachmentsStored?: () => void;
+  /** Opt the composer into draft recovery and report unconfirmed delivery. */
+  onDispatchFailed?: () => void;
   /**
    * The caller shows a failed attachment upload itself (the merge notice), so
    * the flow only throws the ChatAttachmentUploadError.
@@ -75,8 +77,8 @@ export interface UseConversationSubmitFlowArgs {
   setConversationTitle: (conversationId: string, title: string) => void;
   setConversationGoal: (conversationId: string, goal: ConversationGoal | null, expectedGoal?: ConversationGoal | null) => void;
   appendMessages: (conversationId: string, messages: ChatMessage[]) => void;
-  /** Takes the person's own message the controller refused to take, which it never recorded, out of the chat. */
-  removeUnsentMessage: (conversationId: string, clientMessageId: string) => void;
+  /** Drop a local optimistic message and optionally recover its draft. */
+  removeUnsentMessage: (conversationId: string, clientMessageId: string, recover?: RecoveredDraft) => void;
   updateMessage: (
     conversationId: string,
     messageId: string,

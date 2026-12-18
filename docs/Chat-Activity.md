@@ -122,7 +122,7 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
 
 | Turn | Line |
 |---|---|
-| While Studio checks and sends a message | `Sending…` appears in the sending chat. A stalled dispatch times out after 30 seconds. Studio checks recent messages once for the same client message ID and run. If it cannot confirm delivery, it asks the sender to check the chat before sending again. It never automatically resends an unconfirmed dispatch. |
+| While Studio checks and sends a message | `Sending…` appears in the sending chat. Studio can confirm a send from the live message even if the request stalls. If the connection drops or the 30-second deadline expires, it checks recent messages for the same sender, chat, text, client message ID and run. An unconfirmed message returns to the composer or waits in **Next draft** if you started typing again. Check the chat before sending again. Studio never retries an unconfirmed send automatically. |
 | From acceptance until the first step | `Thinking…` while the turn waits for its lease or the first model step, including internal retries. A stopped workspace shows `Starting workspace…` until the model begins (`resolveWorkspaceStarting`, `resolveTurnRuntimeReady`). After five seconds queued behind another chat, the line says `Waiting for another chat's reply to finish…` without identifying the chat (`anotherChatWaitStartsAt`). A group evaluation stays silent until it speaks. |
 | Running a labelled step | its running label, for example `Looking up places…` (the newest running step wins; in a chain, its first command that is not quiet) |
 | Running an unlabelled command or tool | `Working…`; a file edit says `Editing files…` |
