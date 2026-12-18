@@ -805,6 +805,100 @@ test('actual inline runner qualification rejects wrong native identity, ambient 
   }
 });
 
+test('Rust formatting checks out the exact root without persisted credentials before fetching Codex', () => {
+  const checkout = step('rust-fmt', 'Checkout repository');
+  assert.match(checkout, /uses: actions\/checkout@d23441a48e516b6c34aea4fa41551a30e30af803/u);
+  for (const input of ['ref: ${{ github.sha }}', 'persist-credentials: false', 'fetch-depth: 1', 'submodules: false']) {
+    assert.ok(checkout.includes('          ' + input + '\n'), input);
+  }
+  const fetch = step('rust-fmt', 'Fetch pinned Codex for rustfmt');
+  assert.match(fetch, /run: bash scripts\/checkout-rustfmt-codex\.sh\n/u);
+  const text = job('rust-fmt');
+  assert.ok(text.indexOf(checkout) < text.indexOf(fetch) && text.indexOf(fetch) < text.indexOf('Check formatting'));
+  assert.doesNotMatch(text, /continue-on-error|secrets\.|submodules: recursive/u);
+  assert.match(step('rust-fmt', 'Check formatting'), /for manifest in packages\/\*\/Cargo\.toml; do/u);
+});
+
+test('rustfmt fetch retries a stalled transfer in a fresh directory and never follows the branch tip', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rustfmt-pin-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = {
+    PATH: dir + path.delimiter + process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1',
+    GIT_ALLOW_PROTOCOL: 'file', GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'test@example.invalid',
+    GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'test@example.invalid',
+  };
+  const git = (...args) => {
+    const p = spawnSync('git', args, { cwd: dir, env, encoding: 'utf8' });
+    assert.equal(p.status, 0, p.stderr);
+    return p.stdout.trim();
+  };
+  git('init', '-q');
+  git('init', '-q', 'upstream');
+  fs.mkdirSync(path.join(dir, 'upstream/codex-rs/core'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'upstream/codex-rs/core/Cargo.toml'), '[package]\n');
+  git('-C', 'upstream', 'add', '.');
+  git('-C', 'upstream', 'commit', '-qm', 'pinned');
+  let pin = git('-C', 'upstream', 'rev-parse', 'HEAD');
+  git('-C', 'upstream', 'commit', '-qm', 'new tip', '--allow-empty');
+  git('update-index', '--add', '--cacheinfo', '160000', pin, 'codex');
+  git('commit', '-qm', 'gitlink');
+
+  // Use real shallow Git transfers, but only to a local repository. A killed
+  // fetch leaves a lock behind, so reusing its destination must fail.
+  fs.writeFileSync(path.join(dir, 'timeout'), `#!/bin/bash
+set -eu
+echo attempt >> "$HOME/attempts"
+[[ "$1 $2 $3 $4" == "--kill-after=5s 60s git -C" ]]
+[[ "\${*:6}" == "fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/instafy-dev/codex $PIN" ]]
+[[ "$GIT_TERMINAL_PROMPT" == 0 && "$GIT_CONFIG_GLOBAL" == /dev/null ]]
+if [[ $MODE == offline || ( $MODE == retry && ! -e "$HOME/failed" ) ]]; then
+  touch "$HOME/failed" "$5/.git/shallow.lock"
+  exit 124
+fi
+ref=$PIN
+if [[ $MODE == wrong ]]; then ref=HEAD; fi
+exec git -C "$5" fetch --no-tags --depth=1 "file://$HOME/upstream" "$ref"
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'sleep'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
+  const run = (mode, count) => {
+    fs.writeFileSync(path.join(dir, 'attempts'), '');
+    const p = spawnSync('bash', [path.join(root, 'scripts/checkout-rustfmt-codex.sh')], {
+      cwd: dir, env: { ...env, PIN: pin, MODE: mode }, encoding: 'utf8', timeout: 10000,
+    });
+    assert.ifError(p.error);
+    assert.equal(p.signal, null);
+    assert.equal(fs.readFileSync(path.join(dir, 'attempts'), 'utf8'), 'attempt\n'.repeat(count), p.stderr);
+    return p;
+  };
+  fs.mkdirSync(path.join(dir, 'codex'));
+  const success = run('retry', 2);
+  assert.equal(success.status, 0, success.stderr);
+  assert.equal(git('-C', 'codex', 'rev-parse', 'HEAD'), pin);
+  assert.equal(git('-C', 'codex', 'rev-parse', '--is-shallow-repository'), 'true');
+  assert.ok(fs.existsSync(path.join(dir, 'codex/codex-rs/core/Cargo.toml')));
+  assert.notEqual(run('existing', 0).status, 0);
+  fs.rmSync(path.join(dir, 'codex'), { recursive: true });
+  assert.equal(run('offline', 2).status, 124);
+  assert.notEqual(run('wrong', 1).status, 0);
+  fs.symlinkSync('upstream', path.join(dir, 'codex'), 'dir');
+  assert.notEqual(run('symlink', 0).status, 0);
+  fs.unlinkSync(path.join(dir, 'codex'));
+
+  git('-C', 'upstream', 'rm', '-q', 'codex-rs/core/Cargo.toml');
+  git('-C', 'upstream', 'commit', '-qm', 'no core manifest');
+  pin = git('-C', 'upstream', 'rev-parse', 'HEAD');
+  git('update-index', '--add', '--cacheinfo', '160000', pin, 'codex');
+  git('commit', '-qm', 'incomplete checkout');
+  assert.notEqual(run('missing', 1).status, 0);
+  assert.ok(!fs.existsSync(path.join(dir, 'codex')));
+  git('update-index', '--force-remove', 'codex');
+  fs.writeFileSync(path.join(dir, 'codex'), 'ordinary file');
+  git('add', 'codex');
+  git('commit', '-qm', 'replace gitlink');
+  fs.unlinkSync(path.join(dir, 'codex'));
+  assert.notEqual(run('invalid', 0).status, 0);
+});
+
 test('the split does not change other workflow gates, triggers, privileges or Rust formatting', () => {
   const keys = source.match(/^  [\w-]+:$/gmu).map(line => line.trim().slice(0, -1));
   assert.deepEqual(keys.filter(key => key.startsWith('rust')).sort(), [...jobs.map(item => item.key), 'rust-fmt'].sort());

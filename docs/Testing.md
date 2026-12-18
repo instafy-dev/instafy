@@ -674,6 +674,17 @@ coverage and aggregate regressions; these are not live workload qualification.
 
 ### Bounded Rust CI
 
+`Rust formatting` checks every `packages/*/Cargo.toml` with
+`cargo fmt --all --manifest-path "$manifest" --check`. Initialize the pinned
+Codex source locally with `git submodule update --init codex` first. Cargo can
+otherwise pass while omitting Codex path dependencies.
+
+In CI this job reads the `codex` gitlink from the exact checkout and fetches
+only that revision from the public Codex repository. Each fetch has 60 seconds
+plus a five-second termination grace period. A failed transfer gets one retry
+in a fresh directory. A missing gitlink, a different revision or a missing
+Codex core manifest stops the job before formatting.
+
 `Rust packages` and `Rust tests` retain their existing check names as strict
 five-minute aggregates. The first requires all five compile-check children;
 the second requires all six test children. Each child is independent, uses

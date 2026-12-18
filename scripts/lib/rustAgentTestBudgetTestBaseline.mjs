@@ -19,8 +19,32 @@ const checkedFetch = `          scripts/fetch-rusty-v8.sh "$(rustc -vV | sed -n 
           export RUSTY_V8_SRC_BINDING_PATH="$RUNNER_TEMP/rusty-v8/src_binding.rs"
 `;
 
+// Restore only the two reviewed edits inside rust-fmt for the historical
+// whole-workflow hashes. check-rust-ci exercises the real checkout script.
+function withoutRustFmtCheckout(source) {
+  const marker = "\n  rust-fmt:\n";
+  const parts = source.split(marker);
+  assert.equal(parts.length, 2, "exactly one formatting job must remain");
+  const job = parts[1].split(/\n  [\w-]+:\n/u)[0];
+  const tools = "'rustup', 'timeout'";
+  const checkout = `          ref: \${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+
+      - name: Fetch pinned Codex for rustfmt
+        run: bash scripts/checkout-rustfmt-codex.sh
+`;
+  assert.equal(job.split(tools).length, 2, "one timeout preflight");
+  assert.equal(job.split(checkout).length, 2, "one exact rustfmt checkout");
+  return source.replace(marker + job, () => marker + job
+    .replace(tools, "'rustup'")
+    .replace(checkout, "          fetch-depth: 1\n          submodules: recursive\n"));
+}
+
 export function withoutRustAgentTestChanges(file, source) {
   if (file !== "build.yml") return source;
+  source = withoutRustFmtCheckout(source);
   const marker = "\n  rust-test-agent:\n";
   const parts = source.split(marker);
   assert.equal(parts.length, 2, "exactly one runtime agent Rust test job must remain");

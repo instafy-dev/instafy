@@ -1556,7 +1556,7 @@ jobs:
           assert.equal(process.env.RUNNER_ARCH, 'ARM64');
           assert.equal(process.env.INSTAFY_CI_JOB_ISOLATION, 'ephemeral');
           assert.ok(!process.env.INSTAFY_ENV_DIR);
-          for (const tool of ['bash', 'git', 'curl', 'tar', 'sha256sum', 'unzip', 'rustup']) {
+          for (const tool of ['bash', 'git', 'curl', 'tar', 'sha256sum', 'unzip', 'rustup', 'timeout']) {
             execFileSync('/bin/bash', ['-c', 'command -v "$1" >/dev/null', 'expanded-ci-preflight', tool], { timeout: 1000, stdio: 'ignore' });
           }
           NODE
@@ -1564,8 +1564,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
           fetch-depth: 1
-          submodules: recursive
+          submodules: false
+
+      - name: Fetch pinned Codex for rustfmt
+        run: bash scripts/checkout-rustfmt-codex.sh
 
       - name: Set up stable Rust
         run: |
