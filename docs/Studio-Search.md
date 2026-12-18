@@ -137,8 +137,9 @@ so a checkpoint does not bypass authorization.
 When you scroll up while the assistant is writing, **Reply in progress ↓**
 appears above the composer. A saved reply or a teammate's message shows
 **New messages ↓** in the same place. Neither moves the text you are reading.
-In an expanded draft the action appears beside **Draft**. Select it to collapse
-the editor, keep your draft and jump to the latest message.
+Replies that arrive out of order still count. In an expanded draft the action
+appears beside **Draft** even if the chat underneath is already at the bottom.
+Select it to collapse the editor, keep your draft and jump to the latest message.
 
 Studio waits until it restores your reading position before showing the action.
 It clears when you catch up, including when you return from Browser already at

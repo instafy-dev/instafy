@@ -127,6 +127,32 @@ describe("new arrivals above the composer", () => {
     expect(action()).toBeNull();
   });
 
+  it("notices an out-of-order reply once even when a newer self message arrived first", async () => {
+    const own = message(3, { authorId: "viewer-a" });
+    const reply = message(2, { role: "assistant", timestamp: own.timestamp - 100 });
+    await update({ arrivalMessages: [message(1), own] });
+    expect(action()).toBeNull();
+    await update({ arrivalMessages: [message(1), reply, own] });
+    expect(action()?.textContent).toBe("New messages");
+    await act(async () => action()!.click());
+    await update({ arrivalMessages: [message(1), reply, own] });
+    expect(action()).toBeNull();
+  });
+
+  it("offers streaming and saved arrivals behind a full-screen draft even while following", async () => {
+    const overlay = document.createElement("div");
+    overlay.dataset.expanded = "true";
+    metrics.scrollTop = 800;
+    options.shouldAutoScrollRef.current = true;
+    await update({ composerOverlayRef: { current: overlay }, hasReplyDraft: true });
+    expect(action()?.textContent).toBe("Reply in progress");
+    await update({ arrivalMessages: [message(1), message(2)], hasReplyDraft: false });
+    expect(action()?.textContent).toBe("New messages");
+    delete overlay.dataset.expanded;
+    await render();
+    expect(action()).toBeNull();
+  });
+
   it("accepts a distinct authoritative newest-page arrival at the same timestamp", async () => {
     await update({ arrivalMessages: [message(1), message(2, { timestamp: 1000 })] });
     expect(action()).not.toBeNull();

@@ -2370,6 +2370,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     hasResolvedHistory: hasResolvedRecentHistory,
     arrivalMessages: latestArrivalMessages,
     hasReplyDraft: replyDrafts.messages.length > 0,
+    composerOverlayRef,
     messageTargetActive,
     scrollContainerRef,
     shouldAutoScrollRef,

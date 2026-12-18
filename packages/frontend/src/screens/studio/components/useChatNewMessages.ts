@@ -18,8 +18,13 @@ interface NewMessagesOptions {
   messageTargetActive: boolean;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   shouldAutoScrollRef: MutableRefObject<boolean>;
+  composerOverlayRef?: RefObject<HTMLDivElement | null>;
   isReadingReady: () => boolean;
   onJumpToLatest: () => void;
+}
+
+function draftCoversChat(options: NewMessagesOptions) {
+  return options.composerOverlayRef?.current?.dataset.expanded === "true";
 }
 
 /**
@@ -27,7 +32,7 @@ interface NewMessagesOptions {
  * window, and scrolled to the bottom.
  */
 function readerAtNewest(node: HTMLDivElement, options: NewMessagesOptions): boolean {
-  if (options.messageTargetActive || !options.hasResolvedHistory || !options.isReadingReady() || node.clientHeight <= 0
+  if (draftCoversChat(options) || options.messageTargetActive || !options.hasResolvedHistory || !options.isReadingReady() || node.clientHeight <= 0
     || node.ownerDocument.visibilityState === "hidden" || node.closest('[hidden], [inert], [aria-hidden="true"]')
     || (window.history.state?.key ?? "default") !== options.routeKey) return false;
   return node.scrollHeight - node.clientHeight - node.scrollTop <= LIVE_BOTTOM_THRESHOLD_PX;
@@ -41,23 +46,24 @@ export function useChatNewMessages(options: NewMessagesOptions) {
   const scope = visitKey && currentUserId ? JSON.stringify([currentUserId, visitKey]) : null;
   const latest = useRef(options);
   latest.current = options;
-  const baseline = useRef<{ scope: string | null; initialized: boolean; newest: number; seenContent: Map<string, boolean> }>({
-    scope: null, initialized: false, newest: -Infinity, seenContent: new Map(),
+  const baseline = useRef<{ scope: string | null; initialized: boolean; initialNewest: number; seenContent: Map<string, boolean> }>({
+    scope: null, initialized: false, initialNewest: -Infinity, seenContent: new Map(),
   });
   const [pendingScope, setPendingScope] = useState<string | null>(null);
 
   useLayoutEffect(() => {
     if (baseline.current.scope !== scope) {
-      baseline.current = { scope, initialized: false, newest: -Infinity, seenContent: new Map() };
+      baseline.current = { scope, initialized: false, initialNewest: -Infinity, seenContent: new Map() };
       setPendingScope(null);
     }
     if (!scope || !hasResolvedHistory) return;
     const known = baseline.current;
     const persisted = arrivalMessages.filter(message => isUUID(message.id) && Number.isFinite(message.timestamp));
-    const newest = persisted.reduce((value, message) => Math.max(value, message.timestamp), known.newest);
     if (!known.initialized) {
       known.initialized = true;
-      known.newest = newest;
+      // Keep the cutoff at the initial history read. Later events can arrive
+      // out of order, including a reply just behind the viewer’s own message.
+      known.initialNewest = persisted.reduce((value, message) => Math.max(value, message.timestamp), -Infinity);
       known.seenContent = new Map(persisted.map(message => [message.id, Boolean(message.content.trim() || message.files?.length)]));
       return;
     }
@@ -72,14 +78,13 @@ export function useChatNewMessages(options: NewMessagesOptions) {
       }
       known.seenContent.set(message.id, true);
       // Persisted streaming rows can be blank in the initial baseline. Their
-      // first content is new even if a later message already set the watermark.
-      if (hadContent === false || message.timestamp >= known.newest) arrived = true;
+      // first content is new even when it predates the cutoff.
+      if (hadContent === false || message.timestamp >= known.initialNewest) arrived = true;
     }
-    known.newest = newest;
     const node = scrollContainerRef.current;
     // An arrival the reader already sees at the bottom is no news.
     if (arrived && enabled && node && readerAtNewest(node, latest.current)) return;
-    if (arrived && (messageTargetActive || !shouldAutoScrollRef.current)) setPendingScope(scope);
+    if (arrived && (messageTargetActive || draftCoversChat(latest.current) || !shouldAutoScrollRef.current)) setPendingScope(scope);
   }, [arrivalMessages, currentUserId, enabled, hasResolvedHistory, messageTargetActive, scope, scrollContainerRef, shouldAutoScrollRef]);
 
   // The visible live reader at the newest message has seen every arrival. It
@@ -101,7 +106,7 @@ export function useChatNewMessages(options: NewMessagesOptions) {
     if (current.visitKey !== visitKey || current.currentUserId !== currentUserId) return;
     const atNewest = readerAtNewest(node, current);
     if (atNewest) setPendingScope(null);
-    if (liveDraft) setDraftBelow(!atNewest && !current.shouldAutoScrollRef.current);
+    if (liveDraft) setDraftBelow(!atNewest && (draftCoversChat(current) || !current.shouldAutoScrollRef.current));
   }, [currentUserId, liveDraft, scope, scrollContainerRef, visitKey]);
   useLayoutEffect(() => {
     const node = scrollContainerRef.current;
@@ -110,6 +115,8 @@ export function useChatNewMessages(options: NewMessagesOptions) {
     node.addEventListener("scroll", settle, { passive: true });
     const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => settle());
     resize?.observe(node);
+    const overlay = latest.current.composerOverlayRef?.current;
+    if (overlay) resize?.observe(overlay);
     for (const child of Array.from(node.children)) resize?.observe(child);
     // A streaming reply changes the transcript many times a second: one look per frame.
     let frame: number | null = null;
