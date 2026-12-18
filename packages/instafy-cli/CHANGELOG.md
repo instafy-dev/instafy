@@ -1,5 +1,11 @@
 # @instafy/cli
 
+## 0.5.22
+
+### Patch Changes
+
+- 6f71c2b: Let the research lead answer directly, divide work with a helper or choose a nested plan. Show the selected approach in `research --json` and resume studies from the previous preview.
+
 ## 0.5.21
 
 ### Patch Changes
