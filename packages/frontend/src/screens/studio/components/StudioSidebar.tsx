@@ -1286,7 +1286,9 @@ export function StudioSidebar({
         className={[
           widthClass,
           "group relative flex h-full min-h-0 shrink-0 flex-col pb-4 text-slate-600",
-          "transition-[width] duration-200 ease-in-out dark:text-slate-300",
+          // The header, labels and icon alignment switch together. Animating
+          // width alone briefly centers the icons in the expanded rail.
+          "dark:text-slate-300",
           mobileOverlay
             ? "overflow-hidden"
             : titleBarFree
