@@ -316,8 +316,10 @@ again** in its pane), Studio calls `POST /projects/:id/previews/:pid/wake`, then
   whether a press can start it, a stopped card reads just "Stopped". A card that cannot be pressed draws no chevron. A self-hosted machine that is offline fails with `409 runtime_offline`
   ("The computer this space runs on is offline.").
 - The runtime agent polls `POST /agent/preview-restarts/claim` with its agent token. A claim reconnects the same
-  preview tunnel on the machine's current lease and hands the agent the recorded command and the tunnel client
-  credentials. The agent starts the command as argv in its directory under the workspace (symlinks resolved, never
+  preview tunnel on the machine's current lease and hands the agent the recorded command, tunnel credentials,
+  viewer domain and Studio origin. The agent validates the domain and origin and records them for this preview
+  and port just as the CLI does on open. That lets a private site recognize its viewers even when a new worker
+  has no previous CLI state. The agent starts the command as argv in its directory under the workspace (symlinks resolved, never
   outside), with the same stripped environment as other helper processes, waits up to 60 s for the port, starts the
   tunnel client and records it in the CLI's state file under the CLI's lock, then reports
   `POST /agent/preview-restarts/:wake_id/result`. The controller probes the site through the tunnel before it calls the
