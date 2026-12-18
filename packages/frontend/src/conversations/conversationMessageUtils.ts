@@ -327,6 +327,16 @@ function mergeMessageMetadata(
     ...(incoming ?? {}),
   };
 
+  // History and live events can arrive in either order. The runtime can
+  // acknowledge a command even after the controller rejected it at turn end.
+  const prior = existing?.sendIntent;
+  const next = incoming?.sendIntent;
+  if (isRecord(prior) && isRecord(next) && prior.mode === "steer" && next.mode === "steer" &&
+      typeof prior.commandId === "string" && prior.commandId === next.commandId &&
+      (prior.state === "applied" || (prior.state === "rejected" && next.state !== "applied"))) {
+    merged.sendIntent = prior;
+  }
+
   for (const key of ["agent", "localCapability", "robotLearning", "cameraRequest"]) {
     const existingNested = isRecord(existing?.[key]) ? (existing?.[key] as Record<string, unknown>) : null;
     const incomingNested = isRecord(incoming?.[key]) ? (incoming?.[key] as Record<string, unknown>) : null;

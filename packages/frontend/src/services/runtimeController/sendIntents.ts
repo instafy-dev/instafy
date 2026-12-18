@@ -5,6 +5,7 @@ import {
   runtimeControllerEnabled,
   safeJson,
 } from "./core";
+import { createControllerRequestBudget } from "./readBudget";
 
 export type ConversationSendIntentMode = "queue" | "steer";
 
@@ -92,7 +93,7 @@ export function createConversationSendIntentAttemptKey(params: {
   });
 }
 
-export async function sendConversationIntent(params: {
+type SendIntentParams = {
   conversationId: string;
   clientSendId: string;
   mode: ConversationSendIntentMode;
@@ -100,12 +101,24 @@ export async function sendConversationIntent(params: {
   expectedActiveJobId?: string | null;
   targetAgentHandles?: string[];
   accessToken?: string | null;
-}): Promise<ConversationSendIntentResult | null> {
+};
+
+export async function sendConversationIntent(params: SendIntentParams): Promise<ConversationSendIntentResult | null> {
   if (!runtimeControllerEnabled) {
     return null;
   }
 
+  const budget = createControllerRequestBudget(30_000, "Message action timed out.");
+  try {
+    return await budget.wait(() => postSendIntent(params, budget.signal));
+  } finally {
+    budget.dispose();
+  }
+}
+
+async function postSendIntent(params: SendIntentParams, signal: AbortSignal) {
   const requestContext = await resolveControllerRequestContext(params.accessToken ?? null);
+  signal.throwIfAborted();
   if (!requestContext.accessToken) {
     console.warn("[runtime-controller] No access token available; skipping send intent.");
     return null;
@@ -115,6 +128,7 @@ export async function sendConversationIntent(params: {
     `${requestContext.baseUrl}/conversations/${encodeURIComponent(params.conversationId)}/send-intents`,
     {
       method: "POST",
+      signal,
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${requestContext.accessToken}`,
@@ -140,7 +154,11 @@ export async function sendConversationIntent(params: {
   }
 
   const result = normalizeConversationSendIntentResult(await response.json());
-  if (!result) {
+  const states = params.mode === "queue"
+    ? ["queued", "dispatched", "recorded", "failed", "canceled"]
+    : ["pending", "delivering", "applied", "rejected"];
+  if (!result || result.clientSendId !== params.clientSendId || !states.includes(result.state) ||
+      result.requestedMode !== params.mode || result.appliedMode !== params.mode) {
     throw new Error("Controller returned an invalid send intent response.");
   }
   return result;

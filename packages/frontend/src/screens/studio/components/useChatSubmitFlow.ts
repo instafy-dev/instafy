@@ -404,7 +404,10 @@ export function useChatSubmitFlow({
   targetsWaitForBusyAgents: (targetAgentHandles: string[]) => boolean;
 }) {
   const submitMessageInFlightRef = useRef(false);
-  const [pendingSubmission, setPendingSubmission] = useState<{ sendingIn?: string | null } | null>(null);
+  const [pendingSubmission, setPendingSubmission] = useState<{
+    sendingIn?: string | null;
+    intent?: "queue" | "steer";
+  } | null>(null);
   const submitMessageOnce = useCallback<SubmitMessageFn>(async (override, options) => {
     if (invitePrompt) {
       return false;
@@ -748,6 +751,7 @@ export function useChatSubmitFlow({
         showStatus(error instanceof Error ? error.message : String(error), "error", 4500);
         return false;
       }
+      setPendingSubmission({ sendingIn: activeConversationId, intent: effectiveIntent });
       const accepted = await submitSendIntent({
         mode: effectiveIntent,
         request,
@@ -1159,7 +1163,8 @@ export function useChatSubmitFlow({
   return {
     handleCancelActiveTerminalCommand,
     submissionPending: pendingSubmission !== null,
-    sendingMessage: pendingSubmission?.sendingIn === activeConversationId,
+    sendingMessage: pendingSubmission?.sendingIn === activeConversationId && !pendingSubmission.intent,
+    sendingIntent: pendingSubmission?.sendingIn === activeConversationId ? pendingSubmission.intent : undefined,
     submitMessage,
   };
 }
