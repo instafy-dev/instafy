@@ -41,7 +41,9 @@ for (const theme of ["light", "dark"]) {
       await toggle.evaluate(element => element.setAttribute("data-focus-sentinel", "retained"));
       await toggle.click();
       await expect(toggle).toHaveAccessibleName("Expand sidebar");
-      await expect(navigation).toHaveCSS("width", "64px");
+      // Read immediately. Waiting for the final width hides a frame where the
+      // icons have already re-centered inside the still-expanded rail.
+      expect(await navigation.evaluate(element => element.clientWidth)).toBe(64);
       await expect(toggle).toHaveAttribute("data-focus-sentinel", "retained");
       await expect(toggle).toBeFocused();
       const collapsedCenter = await center(toggle.locator("svg"));
@@ -56,7 +58,7 @@ for (const theme of ["light", "dark"]) {
       await newChat.click();
       await toggle.click();
       await expect(toggle).toHaveAccessibleName("Collapse sidebar");
-      await expect(navigation).toHaveCSS("width", `${navBox.width}px`);
+      expect(await navigation.evaluate(element => element.clientWidth)).toBe(navBox.width);
       const restoredCenter = await center(toggle.locator("svg"));
       expect(restoredCenter.x).toBeCloseTo(toggleCenter.x, 0);
       expect(restoredCenter.y).toBeCloseTo(toggleCenter.y, 0);

@@ -330,11 +330,11 @@ same Lexical editor, undo history and attachments remain mounted. Open composer
 menus and dialogs handle Back before draft expansion. This changes the pane layout,
 not the keyboard or the message-send behavior.
 
-The mobile sidebar paints to every screen edge, with safe-area padding around its controls.
-While this drawer is open, iOS temporarily overlays its status bar on the WebView; closing the
-drawer restores its previous status-bar overlay mode (normally non-overlay). Android and the
-static startup policy are unchanged. Verify opening, closing, rotating, and returning from a
-native screen on an iPhone, including the top status area and bottom home-indicator area.
+The mobile sidebar fills the available web view and keeps its controls inside
+the safe area. On iOS the status bar keeps its normal inset and theme color so
+the chat stays in place when the drawer opens or closes. On iPhone, toggle
+navigation in both orientations and after returning from a native screen.
+Check for movement under the drawer and around the home indicator.
 
 The drawer's controls follow the visual viewport independently of its full-screen
 background. Focused sidebar searches are centered within their own scroll area,
