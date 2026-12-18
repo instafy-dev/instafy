@@ -832,10 +832,10 @@ export function useChatScrollController({
   const showHistoryLoadButton =
     hasMoreHistory && (!historyWindowUnderfilled || historyAutoFillExhausted);
 
-  const isHistoryReadingReady = useCallback(() => Boolean(scrollSnapshotKey
+  const isHistoryReadingReady = useCallback((purpose: "measure" | "display" = "measure") => Boolean(scrollSnapshotKey
     && activeSnapshotKeyRef.current === scrollSnapshotKey && !pendingMessageTargetRef.current
     && !restoringInitialHistoryRef.current && !autoScrollPendingRef.current && !autoScrollSuspendedRef.current
-    && !awaitingReflow()), [awaitingReflow, scrollSnapshotKey]);
+    && (purpose === "display" || !awaitingReflow())), [awaitingReflow, scrollSnapshotKey]);
 
   return {
     autoScrollSuspendedRef,

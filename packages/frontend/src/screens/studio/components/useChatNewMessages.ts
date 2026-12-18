@@ -19,7 +19,7 @@ interface NewMessagesOptions {
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   shouldAutoScrollRef: MutableRefObject<boolean>;
   composerOverlayRef?: RefObject<HTMLDivElement | null>;
-  isReadingReady: () => boolean;
+  isReadingReady: (purpose?: "measure" | "display") => boolean;
   onJumpToLatest: () => void;
 }
 
@@ -142,18 +142,16 @@ export function useChatNewMessages(options: NewMessagesOptions) {
   useLayoutEffect(() => {
     if (pending) settle();
   });
-  // Whether the chat had found its place when it last rendered. It finds it
-  // with no render of its own, so while the pill waits on it the hook looks
-  // each frame (for a few seconds at most) and renders once it has: the pill
-  // then shows, or the render's own look above clears it.
-  const placeFound = options.messageTargetActive || options.isReadingReady();
+  // Initial restoration can finish without a render, so poll briefly for it.
+  // Later width changes suspend bottom measurements, not the visible notice.
+  const placeFound = options.messageTargetActive || options.isReadingReady("display");
   const [, setPlaceLooks] = useState(0);
   useLayoutEffect(() => {
     if (!pending || !enabled || placeFound || typeof window.requestAnimationFrame !== "function") return;
     let frames = 0;
     let frame = window.requestAnimationFrame(function look() {
       const current = latest.current;
-      if (current.messageTargetActive || current.isReadingReady()) {
+      if (current.messageTargetActive || current.isReadingReady("display")) {
         setPlaceLooks((looks) => looks + 1);
         return;
       }
