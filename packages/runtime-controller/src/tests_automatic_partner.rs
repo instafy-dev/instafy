@@ -207,7 +207,7 @@ async fn exercise_split(name: &'static str, partial: bool) -> anyhow::Result<()>
             for (writer, own, other, local) in [(&primary, IMPORT, EXPORT, false), (&partner, EXPORT, IMPORT, true)] {
                 let prompt = writer.payload["prompt_text"].as_str().unwrap();
                 assert_eq!(prompt.contains("Leave test execution to the final verifier"), local);
-                assert_eq!(prompt.contains("Check only your part if possible"), !local);
+                assert_eq!(prompt.contains("Batch independent reads"), !local);
                 assert!(prompt.ends_with(&task));
                 assert!(prompt.find(own).unwrap() < prompt.find(other).unwrap(), "{prompt}");
                 assert!(crate::origins::job_allows_workspace_mutation(&writer.payload));
@@ -219,6 +219,7 @@ async fn exercise_split(name: &'static str, partial: bool) -> anyhow::Result<()>
             let verifier = check.payload["prompt_text"].as_str().unwrap();
             assert!(verifier.contains("requested safe combined tests"));
             assert!(!verifier.contains("Leave test execution"));
+            assert!(!verifier.contains("Batch independent reads"));
             assert_eq!(check.payload["writeIntent"], false);
             assert_eq!(check.payload["executionMode"], "shared_read");
             assert_eq!(check.payload["metadata"]["writeScope"]["mode"], "read_only");
