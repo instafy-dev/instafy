@@ -48,6 +48,7 @@ import { runBind } from "./bind.js";
 import { runMcpServer } from "./mcp.js";
 import { registerPreviewCheckCommand } from "./site-check.js";
 import { registerWebCommand } from "./web-read.js";
+import { research } from "./research.js";
 import { researchSettings } from "./research-settings.js";
 import { registerWebLinkCommand } from "./web-link.js";
 import { registerWebSearchCommand } from "./web-search.js";
@@ -318,6 +319,25 @@ chatCommand
       process.exit(1);
     }
   });
+
+const researchCommand = program.command("research")
+  .description("Analyze a document brief in private chats. Run again to resume or update changed evidence")
+  .argument("<brief>", "JSON file with a question and named source texts")
+  .requiredOption("--lead <handle>", "Your agent with a personal proxy connection")
+  .option("--helper <handle>", "Your agent for independent questions on selected source texts")
+  .option("--study <name>", "Use a different name to start fresh", "default")
+  .option("--json", "Include run IDs and reused findings");
+addSpaceOption(researchCommand, "Space UUID");
+addServerUrlOptions(researchCommand);
+addAccessTokenOptions(researchCommand, "Instafy access token");
+researchCommand.action(async (brief, opts) => {
+  try {
+    await research(brief, { ...opts, project: resolveSpaceIdOption(opts), controllerUrl: opts.serverUrl });
+  } catch (error) {
+    console.error(kleur.red(String(error)));
+    process.exitCode = 1;
+  }
+});
 
 function registerSpaceCommand(command: Command) {
   command.description("Create/link and manage Instafy spaces");

@@ -67,6 +67,7 @@ pub(crate) use chat_attachments::TurnAttachments;
 mod conversation_context;
 mod git_sync;
 mod known_safe_command;
+pub(crate) mod research;
 pub mod routing_check;
 mod routing_evidence;
 mod routing_recovery;
@@ -8635,6 +8636,8 @@ impl JobProcessor {
         active_turn_input: Option<ActiveTurnInputReceiver>,
         saves: Option<&rolling_saves::RollingSaves>,
     ) -> Result<JobExecution> {
+        // A marked step must never reach another engine or an ordinary tool turn.
+        let research_prompt = research::prompt(job)?;
         if self.isolated_workers.enabled
             && is_multi_agent_worker_job(job)
             && metadata_requests_write_scoped_workspace(job.payload.get("metadata"))
@@ -8656,8 +8659,18 @@ impl JobProcessor {
         // above must be cheap even on the standard two-megabyte thread stack. A local-engine
         // turn runs on the person's own Claude Code (docs/Local-Engine-Turns.md 3.1, step 4); an
         // engine this runtime does not know never runs as anything else.
-        let result = match job.engine.as_deref() {
-            None => {
+        let result = match (job.engine.as_deref(), research_prompt) {
+            (None, Some(prompt)) => {
+                Box::pin(research::run(
+                    job,
+                    prompt,
+                    &task_usage,
+                    &turn_files,
+                    cancel_signal.as_ref(),
+                ))
+                .await
+            }
+            (None, None) => {
                 Box::pin(self.run_apply_job_observed(
                     registration,
                     job,
@@ -8673,7 +8686,7 @@ impl JobProcessor {
                 ))
                 .await
             }
-            Some(crate::claude_code::job::ENGINE) => {
+            (Some(crate::claude_code::job::ENGINE), _) => {
                 // Nothing can deliver words into a running `claude -p` (2.8).
                 drop(active_turn_input);
                 Box::pin(self.run_claude_code_turn(
@@ -8686,7 +8699,7 @@ impl JobProcessor {
                 ))
                 .await
             }
-            Some(engine) => Err(anyhow!(
+            (Some(engine), _) => Err(anyhow!(
                 "this runtime does not run turns on the {} engine",
                 crate::claude_code::events::redact_tokens(engine)
             )),

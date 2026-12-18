@@ -29,7 +29,7 @@ use crate::{
     publish_controller_event_with_conversation, runs, ApiError, AppState, EventHub,
 };
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ConversationPromptBody {
     pub(crate) session_id: Option<String>,
@@ -517,6 +517,10 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/conversations/:conversation_id/messages/placed",
             post(post_placed_message),
+        )
+        .route(
+            "/conversations/:conversation_id/messages/research",
+            post(post_research_message),
         )
         .route(
             "/conversations/:conversation_id/interrupt",
@@ -1340,6 +1344,7 @@ pub(crate) fn sanitize_client_recorded_message_metadata(
     // A later save must come from an observed git/sync, never chat input.
     if let Some(map) = metadata.as_object_mut() {
         map.remove("chatSaveRetry");
+        map.remove("researchAgentId");
     }
     if trusted_service_role {
         return metadata;
@@ -2985,7 +2990,19 @@ async fn post_placed_message(
             "Send one message without a queue, plan or saved runtime preference.",
         ));
     }
-    send_conversation_message(state, headers, id, message, Some(placement)).await
+    send_conversation_message(state, headers, id, message, Some(placement), None).await
+}
+
+// Keep generated work separate from ordinary user sends. Older controllers
+// must fail closed instead of ignoring the recipient or scope requirement.
+async fn post_research_message(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<crate::dispatch::research::Message>,
+) -> Result<(HeaderMap, Json<DispatchPromptResponse>), (StatusCode, Json<ApiError>)> {
+    let (message, agent) = body.into_prompt()?;
+    send_conversation_message(state, headers, id, message, None, Some(agent)).await
 }
 
 pub(crate) async fn post_conversation_message(
@@ -2994,7 +3011,7 @@ pub(crate) async fn post_conversation_message(
     AxumPath(conversation_id_raw): AxumPath<String>,
     Json(body): Json<ConversationPromptBody>,
 ) -> Result<(HeaderMap, Json<DispatchPromptResponse>), (StatusCode, Json<ApiError>)> {
-    send_conversation_message(state, headers, conversation_id_raw, body, None).await
+    send_conversation_message(state, headers, conversation_id_raw, body, None, None).await
 }
 
 async fn send_conversation_message(
@@ -3003,6 +3020,7 @@ async fn send_conversation_message(
     conversation_id_raw: String,
     mut body: ConversationPromptBody,
     placement: Option<Placement>,
+    research_agent_id: Option<Uuid>,
 ) -> Result<(HeaderMap, Json<DispatchPromptResponse>), (StatusCode, Json<ApiError>)> {
     let received = std::time::Instant::now();
     let has_auth = headers.contains_key(axum::http::header::AUTHORIZATION);
@@ -3012,6 +3030,10 @@ async fn send_conversation_message(
         "post_conversation_message received"
     );
     let context = authenticate_request(&state.config, &headers).await?;
+    if research_agent_id.is_some() {
+        // Check the actual caller before any job can act as its subject.
+        crate::auth::require_user_session(&context)?;
+    }
     let authenticated = std::time::Instant::now();
 
     let conversation_id = Uuid::from_str(conversation_id_raw.trim())
@@ -3104,12 +3126,15 @@ async fn send_conversation_message(
 
     request.conversation_is_new = false;
     request.placement = placement;
+    request.research_agent_id = research_agent_id;
     request.expected_lane_idle = expected_lane_idle;
     request.delegating_job = active_job.as_ref().map(ActiveJobAuthorization::lease);
     // From the caller's own credential, never `access_context`: a job token
     // acts as its subject there, but is no person typing.
-    request.trigger =
-        crate::job_trigger::JobTrigger::of_send(&state.config, &context, &request.metadata);
+    if research_agent_id.is_none() {
+        request.trigger =
+            crate::job_trigger::JobTrigger::of_send(&state.config, &context, &request.metadata);
+    }
 
     if let Some(conversation_id) = request.conversation_id {
         inject_conversation_metadata(&mut request.metadata, &conversation_id);
@@ -4512,6 +4537,9 @@ pub(crate) async fn upsert_conversation_runtime_preference(
 
 fn build_conversation_message_metadata(request: &DispatchPromptNormalized) -> JsonValue {
     let mut map = JsonMap::new();
+    if let Some(id) = request.research_agent_id {
+        map.insert("researchAgentId".to_string(), json!(id));
+    }
     if request.placement.is_some() {
         // A regular Studio resend cannot reconstruct job-relative placement.
         // This only informs the UI. The lease uses the job's own requirement.

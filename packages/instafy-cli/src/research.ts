@@ -1,0 +1,213 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import { requestControllerApiJson } from "./api.js";
+import { resolveControllerUrl } from "./config.js";
+import { researchReply } from "./chat.js";
+import { isUuid } from "./conversations.js";
+import { resolveSpaceId } from "./space-id.js";
+import { resolveRuntimeControllerCredential } from "./runtime-controller-binding.js";
+import { expandBranch, parsePlan, planPrompt, readBrief, taskPrompt, withVerification, type Task } from "./research-plan.js";
+
+type Options = {
+  lead: string; helper?: string; project?: string; study: string;
+  accessToken?: string; controllerUrl?: string; json?: boolean;
+};
+type Profile = { id: string; handle: string; provider: string; credentialId?: string; updatedAt?: string };
+type Capacity = { idleRuntimes: number; readyRuntimes: number; teamWorkerSlotsAvailable: number };
+type Settings = { maxAgentsPerPlan: number; maxConcurrentAgents: number };
+type Receipt = { conversationId: string; runId: string; reused: boolean };
+type Work = { id: string; promptText: string; helper: boolean; revisions: string[] };
+
+const digest = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+
+function uuid(value: unknown): string {
+  if (typeof value !== "string" || !isUuid(value)) throw new Error("Missing or invalid research ID.");
+  return value;
+}
+
+// Only opaque IDs under a per-study hash live on disk. A stopped coordinator can
+// reattach to controller jobs without persisting credentials, prompts or replies.
+function journal(directory: string) {
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  function read(key: string) {
+    try { return uuid(fs.readFileSync(path.join(directory, key), "utf8")); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return undefined;
+    }
+  }
+  async function once(key: string, create: () => Promise<string>) {
+    const saved = read(key);
+    if (saved) return saved;
+    const value = uuid(await create());
+    // Concurrent resumptions must converge on one chat before either sends.
+    const temp = path.join(directory, randomUUID());
+    fs.writeFileSync(temp, value, { mode: 0o600, flag: "wx" });
+    try { fs.linkSync(temp, path.join(directory, key)); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    } finally { fs.unlinkSync(temp); }
+    return uuid(read(key));
+  }
+  return { read, once };
+}
+
+export async function research(file: string, options: Options) {
+  if (resolveRuntimeControllerCredential() || process.env.RUNTIME_ID) {
+    throw new Error("Start research from your signed-in CLI outside an agent job.");
+  }
+  const brief = readBrief(fs.readFileSync(file, "utf8"));
+  const names = Object.keys(brief.sources);
+  const space = resolveSpaceId(options.project, { missing: "Pass --space with your space ID." });
+  const auth = { controllerUrl: resolveControllerUrl(options), accessToken: options.accessToken };
+  const project = `/projects/${space}`;
+  function get<T>(path: string, query?: string[]) {
+    return requestControllerApiJson<T>({ ...auth, method: "GET", path, query });
+  }
+  function post<T>(path: string, jsonBody: unknown) {
+    return requestControllerApiJson<T>({ ...auth, method: "POST", path, jsonBody });
+  }
+  const profiles = await get<Profile[]>("/me/agents", [`projectId=${space}`]);
+  function select(handle: string) {
+    const bare = handle.replace(/^@/, "").toLowerCase();
+    const profile = profiles.find(agent => agent.handle === bare);
+    if (!profile || !/^[a-z0-9][a-z0-9_-]{0,19}$/.test(bare)) throw new Error("Choose one of your saved agents.");
+    uuid(profile.id);
+    return profile;
+  }
+  const lead = select(options.lead);
+  const helper = options.helper ? select(options.helper) : undefined;
+  if (lead.provider === "claude-code" || !lead.credentialId) throw new Error("Choose a lead with a personal proxy connection.");
+  if (helper && helper.provider !== "claude-code" && !helper.credentialId) {
+    throw new Error("Choose a helper with a personal connection.");
+  }
+  if (helper?.id === lead.id) throw new Error("Choose a distinct helper or omit --helper.");
+  const settings = await get<Settings>(project + "/multi-agent-settings");
+  const limit = Math.min(settings.maxAgentsPerPlan, settings.maxConcurrentAgents, 4);
+  if (!Number.isInteger(limit) || limit < 1) throw new Error("Invalid space team limits.");
+  const study = digest("research-v1", auth.controllerUrl, space, options.study,
+    [lead, helper].map(p => p && [p.id, p.updatedAt]), brief.question, names);
+  const state = journal(path.join(os.homedir(), ".instafy", "research", study));
+  async function blank(title: string, parentConversationId?: string) {
+    const chat = await post<{ conversationId: string; initialParticipantUserIds: string[] }>(project + "/conversations/blank", {
+      metadata: { visibility: "private", title }, parentConversationId,
+      threadKind: parentConversationId ? "research" : undefined,
+    });
+    if (chat.initialParticipantUserIds?.length !== 0) throw new Error("Expected a private research chat with no other participants.");
+    return chat.conversationId;
+  }
+  const root = await state.once("root", () => blank("Research"));
+  const receipts = new Map<string, Receipt>();
+  const results = new Map<string, string>();
+  const revisions = new Map<string, string>();
+  async function submit(work: Work, revision: string) {
+    const { id, promptText } = work;
+    if (Buffer.byteLength(promptText) > 96_000) throw new Error("Research handoff is too large. Narrow the question.");
+    const conversationId = id === "root" ? root :
+      await state.once(`chat-${revision}`, () => blank(id === "plan" ? "Research plan" : id, root));
+    const key = `run-${revision}`;
+    const reused = !!state.read(key);
+    const runId = await state.once(key, async () => {
+      const clientMessageId = digest(study, revision, conversationId);
+      const url = `/conversations/${conversationId}/messages`;
+      // Generated text always uses the guarded route. Never retry it as an
+      // ordinary owner message, even against a controller without the route.
+      const recipient = work.helper ? helper! : lead;
+      if (!work.helper || recipient.provider !== "claude-code") {
+        return (await post<{ runId: string }>(url + "/research", {
+          promptText, handle: recipient.handle, agentId: recipient.id, clientMessageId,
+        })).runId;
+      }
+      const handles = [recipient.handle];
+      return (await post<{ runId: string }>(url, {
+        promptText, intent: "feature", metadata: {
+          clientMessageId, execution_mode: "plan_only", writeIntent: false,
+          agentSelection: { active: handles, mentions: [], writeScopes: { [recipient.handle]: "read_only" } },
+        },
+      })).runId;
+    });
+    receipts.set(id, { conversationId, runId, reused });
+    revisions.set(id, revision);
+  }
+
+  // Parent nodes don't occupy a slot while waiting for inputs. The capacity
+  // snapshot limits new sends. The controller owns actual leases and placement.
+  const deadline = Date.now() + 30 * 60_000;
+  async function execute(tasks: Task[], planning = false) {
+    const active = new Map<string, Task>();
+    const tree = new Map(tasks.map(t => [t.id, t]));
+    function depth(task: Task): number {
+      return task.id === "root" ? 0 : 1 + depth(tree.get(task.owner)!);
+    }
+    const pending = new Set(tasks);
+    while (active.size || pending.size) {
+      if (Date.now() > deadline) throw new Error("Research is still pending. Repeat the command to resume.");
+      // Offer work tied to its owner's computer first. A flexible proxy job
+      // can otherwise occupy the only runtime eligible for that helper.
+      const ready = [...pending].filter(task => task.needs.every(id => results.has(id)));
+      if (helper?.provider === "claude-code") ready.sort((a, b) => Number(b.helper) - Number(a.helper));
+      let slots: number | undefined;
+      for (const task of ready) {
+        const findings = Object.fromEntries(task.needs.map(id => [id, results.get(id)!]));
+        const work = {
+          id: task.id, helper: task.helper, revisions: task.needs.map(id => revisions.get(id)!),
+          promptText: planning ? task.task : taskPrompt(brief, task, findings, depth(task)),
+        };
+        const revision = digest(work);
+        if (!state.read(`run-${revision}`)) {
+          if (slots === undefined) {
+            const cap = await get<Capacity>(project + "/agent-capacity");
+            slots = Math.min(cap.idleRuntimes, cap.readyRuntimes - active.size,
+              cap.teamWorkerSlotsAvailable - active.size, limit - active.size);
+            if (!Number.isInteger(slots)) throw new Error("Invalid research capacity.");
+          }
+          if (slots <= 0) continue;
+          slots--;
+        }
+        await submit(work, revision);
+        pending.delete(task);
+        active.set(task.id, task);
+      }
+      const finished = await Promise.all([...active].map(async ([id, task]) => {
+        const { conversationId, runId } = receipts.get(id)!;
+        const text = await researchReply(conversationId, runId, auth);
+        if (text === null) return false;
+        active.delete(id);
+        const children = planning || id === "root" || task.helper ? null : expandBranch(text, task, depth(task));
+        if (children) {
+          if (receipts.size + pending.size + children.length + 1 > 16) {
+            throw new Error("Research would exceed 16 turns. Narrow the question.");
+          }
+          // Preserve the planning receipt. Requeue the owner for synthesis
+          // only once the subprojects have finished, without holding a lease.
+          receipts.set(id + ":plan", receipts.get(id)!);
+          receipts.delete(id);
+          for (const child of children) {
+            tree.set(child.id, child);
+            pending.add(child);
+          }
+          pending.add({ ...task, needs: children.map(child => child.id) });
+        } else {
+          results.set(id, text);
+        }
+        return true;
+      }));
+      if (!finished.some(Boolean)) await sleep(900);
+    }
+  }
+
+  const useHelper = !!helper && settings.maxAgentsPerPlan >= 2;
+  await execute([{ id: "plan", owner: "root", needs: [], helper: false, sources: [],
+    task: planPrompt(brief, useHelper) }], true);
+  const tasks = parsePlan(results.get("plan")!, names, useHelper);
+  await execute(withVerification(tasks, names));
+  const answer = results.get("root")!;
+  if (options.json) {
+    console.log(JSON.stringify({ conversationId: root, answer, runs: Object.fromEntries(receipts) }));
+  } else {
+    console.log(answer.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ""));
+  }
+}

@@ -1872,8 +1872,10 @@ impl RuntimeAgent {
 
         // A local-engine turn runs in either of its lane's modes, `apply` or `plan_only`, which
         // `refuse_unless_runnable` checked above: the turn reads its mode itself and runs Claude
-        // Code in it (docs/Local-Engine-Turns.md 11.12). Every other job runs only to apply.
-        let mode = if local_engine {
+        // Code in it (docs/Local-Engine-Turns.md 11.12). Research keeps plan_only on the wire
+        // so older runtimes refuse it. Only a validated tool-free turn can take this path.
+        let research = matches!(crate::jobs::research::prompt(&job), Ok(Some(_)));
+        let mode = if local_engine || research {
             ExecutionMode::Apply
         } else {
             execution_mode(&job)
@@ -1882,6 +1884,7 @@ impl RuntimeAgent {
             Option<JobInputTask>,
             Option<ActiveTurnInputReceiver>,
         ) = if !local_engine
+            && !research
             && !support_subscription
             // Nothing can deliver words into a running `claude -p` (2.8).
             && !executor
