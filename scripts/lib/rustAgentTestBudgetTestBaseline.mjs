@@ -19,8 +19,37 @@ const checkedFetch = `          scripts/fetch-rusty-v8.sh "$(rustc -vV | sed -n 
           export RUSTY_V8_SRC_BINDING_PATH="$RUNNER_TEMP/rusty-v8/src_binding.rs"
 `;
 
+// Restore only exact, job-scoped checkout and preflight edits for the
+// historical whole-workflow hashes. The live CI tests also exercise the helper.
+function withoutPinnedCheckout(source, key) {
+  const marker = `\n  ${key}:\n`;
+  const parts = source.split(marker);
+  assert.equal(parts.length, 2, `one ${key} job must remain`);
+  const job = parts[1].split(/\n  [\w-]+:\n/u)[0];
+  const rust = key === "rust-fmt";
+  const tool = rust ? "'rustup'" : "'unzip'";
+  const tools = tool + ", 'timeout'";
+  const exactSource = `          persist-credentials: false
+          ref: \${{ github.sha }}
+`;
+  const original = "          submodules: recursive\n" + (rust ? "" : exactSource);
+  const checkout = `          submodules: false
+${exactSource}
+      - name: Fetch pinned Codex${rust ? " for rustfmt" : ""}
+        run: bash scripts/checkout-pinned-codex.sh
+`;
+  assert.equal(job.split(tools).length, 2, `one timeout preflight in ${key}`);
+  assert.equal(job.split(checkout).length, 2, `one exact checkout in ${key}`);
+  return source.replace(marker + job, () => marker + job
+    .replace(tools, tool)
+    .replace(checkout, () => original));
+}
+
 export function withoutRustAgentTestChanges(file, source) {
   if (file !== "build.yml") return source;
+  for (const key of ["rust-fmt", "javascript-contracts", "javascript-frontend", "javascript-cli", "javascript-desktop"]) {
+    source = withoutPinnedCheckout(source, key);
+  }
   const marker = "\n  rust-test-agent:\n";
   const parts = source.split(marker);
   assert.equal(parts.length, 2, "exactly one runtime agent Rust test job must remain");

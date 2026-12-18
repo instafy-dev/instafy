@@ -206,7 +206,7 @@ test("each expanded job checks actual isolated guest prerequisites before checko
   for (const job of jobs) {
     const expected = ["bash", "git", "curl", "tar", "sha256sum", "unzip"];
     if (job.key === "secret-scan") expected.push("sudo", "install");
-    if (job.key === "rust-fmt") expected.push("rustup");
+    if (job.key === "rust-fmt") expected.push("rustup", "timeout");
     assert.deepEqual(preflight(job), expected);
     for (const tool of expected) assert.throws(() => preflight(job, undefined, tool), /missing required tool/u);
   }

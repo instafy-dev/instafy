@@ -607,9 +607,10 @@ contributions do not require that manual security review.
 
 The required `JavaScript packages` context is a strict aggregate over four
 independent jobs, subject only to the canceled-main exception above. Each child
-has a 30-minute limit, checks out the same exact event commit and recursive
-submodules, and performs its own unfiltered frozen
-monorepo installation on Node20. No existing check is removed:
+has a 30-minute limit, checks out the exact event commit and fetches its
+pinned Codex revision using the [same bounded checkout as Rust formatting](#bounded-rust-ci).
+The contracts job also keeps the event commit’s parents for migration checks.
+Each child performs its own unfiltered frozen monorepo installation on Node20.
 
 | Child | Checks | Runner-label suffix |
 | --- | --- | --- |
@@ -673,6 +674,17 @@ are needed. Run `node --test scripts/check-javascript-ci.test.mjs` for routing,
 coverage and aggregate regressions; these are not live workload qualification.
 
 ### Bounded Rust CI
+
+`Rust formatting` checks every `packages/*/Cargo.toml` with
+`cargo fmt --all --manifest-path "$manifest" --check`. Initialize the pinned
+Codex source locally with `git submodule update --init codex` first. Cargo can
+otherwise pass while omitting Codex path dependencies.
+
+In CI this job reads the `codex` gitlink from the exact checkout and fetches
+only that revision from the public Codex repository. Each fetch has 60 seconds
+plus a five-second termination grace period. A failed transfer gets one retry
+in a fresh directory. A missing gitlink, a different revision or a missing
+Codex core manifest stops the job before formatting.
 
 `Rust packages` and `Rust tests` retain their existing check names as strict
 five-minute aggregates. The first requires all five compile-check children;
@@ -1710,6 +1722,12 @@ Their strict reporter requires the known test inventory and a single passing
 attempt per test: skips, expected failures, retries, filtered subsets, and zero
 tests fail the lane. Failure traces and a machine-readable result are retained
 under `packages/frontend/test-results/browser-ci/<lane>`.
+
+Each Browser UI shard checks out the exact event commit and uses the
+[Rust formatting checkout](#bounded-rust-ci) to fetch the pinned Codex
+revision directly. A failed transfer gets one retry in a fresh directory
+before dependency setup. Self-hosted runners for these two jobs also need
+GNU `timeout`.
 
 CI runs the serial `browser-ui` lane in two parts, one job each:
 `pnpm test:browser:ci browser-ui --shard=1/2` and `--shard=2/2`, which
