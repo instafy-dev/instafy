@@ -4,6 +4,7 @@ import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
 import type { RunRecord } from "../../../types";
 import { isRecord } from "../../../utils/isRecord";
 import { isRunActivelyProgressing } from "../../../conversations/runLiveness";
+import { STARTING_LINE, THINKING_LINE } from "./turnActivity";
 
 const RECOVERABLE_RUNTIME_START_STATUSES = new Set([
   "requested",
@@ -171,7 +172,7 @@ export function resolveTurnRuntimeReady(input: {
  * Whether the space's machine has to start before the chat's turn can run: a
  * start this page asked for, a queued run while no machine is ready, or a turn
  * on its way with no run yet while none is (its send starts one). Only then
- * does the turn read "Starting…"; on a running machine it reads "Thinking…".
+ * does the accepted turn read "Starting workspace…".
  * That the picked machine is not up says nothing of a turn: the pick stays
  * after a start that was refused and after a Stop, and others do its work then.
  */
@@ -272,7 +273,7 @@ export function resolveAgentWaitingActivityCopy(input: {
 
   // The runtime slot wall must out-rank every generic waiting phrase: a
   // message queued behind runtime_limit_reached will not send until a hosted
-  // machine is free, and "Starting…" reads as progress where there is none.
+  // machine is free, and a startup label reads as progress where there is none.
   // It opens as the chat's "Waiting for a machine" card does, in the words the
   // controller stores for it (RUNTIME_LIMIT_WAIT_MESSAGE), so the two read as
   // one wait. The controller keeps retrying the launch; after 30 minutes it
@@ -291,18 +292,12 @@ export function resolveAgentWaitingActivityCopy(input: {
     return { label, ariaLabel: label, isRuntimeBusyNotice: true };
   }
 
-  // Starting the workspace, waiting behind another turn and getting ready
-  // used to be three labels inside a second; the row holds one word from the
-  // send until the turn's first step, picked by what the turn waits on. Only
-  // a machine that has to start first reads "Starting…" (a start that stalls
-  // becomes its own notice, useStalledWorkspaceStart). On a running machine
-  // the turn reads "Thinking…", as the turn's own line does, while it waits
-  // for its lease. A turn that has waited a few seconds behind another
-  // chat's turn says so, as that wait can last minutes.
+  // After acceptance, use the turn's own label while waiting for its first
+  // step. A stalled start gets its own notice (useStalledWorkspaceStart).
   if (input.workspaceStarting) {
     return {
-      label: "Starting…",
-      ariaLabel: `${subject} ${multiple ? "are" : "is"} starting`,
+      label: STARTING_LINE,
+      ariaLabel: `${subject} ${multiple ? "are" : "is"} starting the workspace`,
     };
   }
   if (input.waitingForAnotherChat) {
@@ -312,7 +307,7 @@ export function resolveAgentWaitingActivityCopy(input: {
     };
   }
   return {
-    label: "Thinking…",
+    label: THINKING_LINE,
     ariaLabel: `${subject} ${multiple ? "are" : "is"} thinking`,
   };
 }

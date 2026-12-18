@@ -73,6 +73,22 @@ describe("ChatTypingRows", () => {
     renderAssistantAvatar: () => <span data-testid="assistant-avatar" />,
   };
 
+  it("shows a single send status until the assistant takes over", async () => {
+    const sending = () => container.querySelector('[data-testid="chat-message-sending"]');
+    const typing = () => container.querySelector('[data-testid="assistant-typing-indicator"]');
+    for (const dispatching of [false, true]) {
+      await act(async () => root.render(<ChatTypingRows {...soloStatusProps} sendingMessage isAssistantTyping={dispatching} />));
+      expect(sending()?.textContent).toBe("Sending…");
+      expect(typing()).toBeNull();
+    }
+    await act(async () => root.render(<ChatTypingRows {...soloStatusProps} sendingMessage suppressAssistantStatus />));
+    expect(sending()).toBeNull();
+    expect(typing()).toBeNull();
+    await act(async () => root.render(<ChatTypingRows {...soloStatusProps} />));
+    expect(sending()).toBeNull();
+    expect(typing()?.textContent).toContain("Thinking…");
+  });
+
   it.each([
     { label: "Thinking…", phase: "thinking" as const, wraps: false, motion: "thinking" },
     { label: "Checking the opening hours…", phase: "thinking" as const, wraps: false, motion: "thinking" },

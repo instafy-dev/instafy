@@ -7,9 +7,11 @@ import { getRuntimeSizePreference } from "../runtime/runtimeSizePreference";
 import { runtimeEntryIsReady } from "../runtime/utils/runtimeEntry";
 import { getDefaultRuntimeMetadata } from "../runtime/utils/webdevRuntime";
 import { ControllerApiError } from "../services/runtimeController/core";
+import { createControllerRequestBudget } from "../services/runtimeController/readBudget";
 import { generateUUID, isUUID } from "../utils/uuid";
 import { readPromptAgentReview } from "./agentReview";
-import { mapControllerMessageToChat } from "./conversationMessageUtils";
+import { mapControllerMessageToChat, resolveClientMessageIdFromMetadata } from "./conversationMessageUtils";
+import { STALE_DISPATCHING_SEND_TIMEOUT_MS } from "./runLiveness";
 import { createConversationTaskQueue } from "./conversationTaskQueue";
 import { createConversationRoutingMetadataPatch } from "./conversationRoutingMetadata";
 import { createConversationThreadMetadataPatch } from "./conversationMetadata";
@@ -51,6 +53,30 @@ const {
 const { ensure: ensureRuntime, fetchStatus: fetchRuntimeStatus } = controllerClient.runtimes;
 
 type RuntimeDispatchOverride = SubmitConversationRuntimeOverride | null;
+
+// A response can be lost after the server has committed the run. Make one
+// bounded read using the controller's idempotency rules, never another POST.
+async function findConfirmedRun(
+  conversationId: string,
+  userId: string | null,
+  clientId: string | null,
+  prompt: string,
+): Promise<string | null> {
+  if (!userId || !clientId) return null;
+  const check = createControllerRequestBudget(2_000, "Delivery check timed out.");
+  try {
+    const page = await controllerClient.conversations.listMessages({
+      conversationId, limit: 20, signal: check.signal,
+    }).catch(() => null);
+    if (!page || typeof page === "string") return null;
+    return page.messages.find((row) =>
+      row.role === "user" && row.createdBy === userId && row.content === prompt &&
+      resolveClientMessageIdFromMetadata(row.metadata) === clientId
+    )?.runId ?? null;
+  } finally {
+    check.dispose();
+  }
+}
 
 function resolveControllerConversationIdFromRoute(
   projectId: string,
@@ -367,10 +393,12 @@ export function useConversationControllerDispatch({
           : resolvedRuntime.runtimeDisplayName;
       const runtimeIdleTtlSeconds = CONTROLLER_RUNTIME_IDLE_TTL_SECONDS_DEFAULT;
 
-      // The typing row shows from the press of Send: checking the machine,
-      // starting a stopped one and the send itself can take seconds before
-      // the controller answers with the turn's run, which carries the row
-      // from there (LINK_RUN lands before this mark ends).
+      // Bound the actual send, so a missing acknowledgment also releases
+      // the composer. LINK_RUN lands before the dispatch mark ends.
+      const budget = createControllerRequestBudget(
+        STALE_DISPATCHING_SEND_TIMEOUT_MS,
+        "Couldn’t confirm delivery. Check this chat before sending again.",
+      );
       const dispatchToken = sendShowsTypingWhileDispatching(metadata, intent) ? generateUUID() : null;
       if (dispatchToken) {
         beginConversationDispatch?.(conversation.localId, dispatchToken);
@@ -380,10 +408,11 @@ export function useConversationControllerDispatch({
           let preferredEntry =
             runtimeStatuses.find((entry) => entry.runtimeId === runtimeId) ?? null;
           if (!preferredEntry) {
-            const snapshot = await fetchRuntimeStatus({
+            const snapshot = await budget.wait(() => fetchRuntimeStatus({
               projectId,
+              signal: budget.signal,
               quietOnAbort: true,
-            }).catch(() => null);
+            }).catch(() => null));
             preferredEntry =
               snapshot?.runtimes.find((entry) => entry.runtimeId === runtimeId) ?? null;
           }
@@ -393,8 +422,9 @@ export function useConversationControllerDispatch({
           const canEnsure = isCloudProvider || preferredEntry?.isLocal === false;
 
           if (canEnsure && !runtimeEntryIsReady(preferredEntry)) {
-            await ensureRuntime({
+            await budget.wait(() => ensureRuntime({
               projectId,
+              signal: budget.signal,
               runtimeId,
               provider: preferredEntry?.provider ?? "instafy-cloud",
               displayName: runtimeDisplayName ?? preferredEntry?.displayName ?? undefined,
@@ -404,7 +434,7 @@ export function useConversationControllerDispatch({
                 // The size chosen for the space. A machine that is up keeps its own.
                 sizeId: getRuntimeSizePreference(projectId),
               },
-            }).catch(() => null);
+            }).catch(() => null));
           }
         }
         const resolveIds = (many: unknown, one: unknown) => {
@@ -423,7 +453,7 @@ export function useConversationControllerDispatch({
           runIds?: string[] | null;
         }) => resolveIds(response.runIds, response.runId);
 
-        const controllerId = await ensureControllerConversationId(projectId, conversation);
+        const controllerId = await budget.wait(() => ensureControllerConversationId(projectId, conversation));
         if (!controllerId) {
           throw new Error("Controller unavailable. Try again shortly.");
         }
@@ -434,8 +464,9 @@ export function useConversationControllerDispatch({
             : withDefaultInteractiveWorkspaceExpectations(metadata);
 
         requirements?.assertCurrent?.();
-        const response = await sendControllerConversationMessage({
+        const response = await budget.wait(() => sendControllerConversationMessage({
           conversationId: controllerId,
+          signal: budget.signal,
           projectId,
           promptText: prompt,
           intent,
@@ -445,6 +476,13 @@ export function useConversationControllerDispatch({
           runtimeDisplayName,
           preferRuntime,
           expectedLaneIdle,
+        })).catch(async (error: unknown): ReturnType<typeof sendControllerConversationMessage> => {
+          if (!budget.signal.aborted) throw error;
+          const runId = await findConfirmedRun(
+            controllerId, currentUserId, resolveClientMessageIdFromMetadata(metadata), prompt,
+          );
+          if (!runId) throw error;
+          return { runId, status: "queued" };
         });
         if (!response) {
           throw new Error("Controller unavailable. Try again shortly.");
@@ -488,7 +526,7 @@ export function useConversationControllerDispatch({
           };
         }
         const turnEngineRefusal = readTurnEngineSendRefusal(error);
-        if (metadata?.agentReview && !turnEngineRefusal) {
+        if (metadata?.agentReview && !turnEngineRefusal && !budget.signal.aborted) {
           return { ok: false, errorMessage: "Couldn’t send this request. Check your connection and try again." };
         }
         const message = turnEngineRefusal
@@ -522,6 +560,7 @@ export function useConversationControllerDispatch({
           ? { ok: false, errorMessage: message, turnEngineRefusal }
           : { ok: false, errorMessage: message };
       } finally {
+        budget.dispose();
         if (dispatchToken) {
           endConversationDispatch?.(conversation.localId, dispatchToken);
         }
@@ -531,6 +570,7 @@ export function useConversationControllerDispatch({
       appendMessages,
       beginConversationDispatch,
       conversations,
+      currentUserId,
       endConversationDispatch,
       ensureControllerConversationId,
       linkRunToConversation,

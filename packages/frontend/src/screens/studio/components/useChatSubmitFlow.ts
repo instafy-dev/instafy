@@ -404,7 +404,7 @@ export function useChatSubmitFlow({
   targetsWaitForBusyAgents: (targetAgentHandles: string[]) => boolean;
 }) {
   const submitMessageInFlightRef = useRef(false);
-  const [submissionPending, setSubmissionPending] = useState(false);
+  const [pendingSubmission, setPendingSubmission] = useState<{ sendingIn?: string | null } | null>(null);
   const submitMessageOnce = useCallback<SubmitMessageFn>(async (override, options) => {
     if (invitePrompt) {
       return false;
@@ -414,6 +414,11 @@ export function useChatSubmitFlow({
     const requestedIntent = options?.intent ?? "send";
     const automatic = options?.automatic === true;
     const fromComposer = !override || options?.fromComposer;
+    // Participation and runtime checks can take time before a send reaches
+    // the transcript. A new chat may still have a null local ID here.
+    const showSending = fromComposer && !automatic && requestedIntent === "send" &&
+      !isAssistantTyping && !sendingAttachment && !inputValue.trimStart().startsWith("/");
+    setPendingSubmission(showSending ? { sendingIn: activeConversationId } : {});
     const draft = fromComposer ? reviewDraft : undefined;
     const review = fromComposer ? guardedReview(draft) : readPromptAgentReview(override.metadata);
     // A retry can carry the exact text of an unsent draft with different permissions.
@@ -1103,12 +1108,11 @@ export function useChatSubmitFlow({
       return false;
     }
     submitMessageInFlightRef.current = true;
-    setSubmissionPending(true);
     try {
       return await submitMessageOnce(override, options);
     } finally {
       submitMessageInFlightRef.current = false;
-      setSubmissionPending(false);
+      setPendingSubmission(null);
     }
   }, [submitMessageOnce]);
 
@@ -1151,7 +1155,8 @@ export function useChatSubmitFlow({
 
   return {
     handleCancelActiveTerminalCommand,
-    submissionPending,
+    submissionPending: pendingSubmission !== null,
+    sendingMessage: pendingSubmission?.sendingIn === activeConversationId,
     submitMessage,
   };
 }

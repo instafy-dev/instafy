@@ -381,7 +381,7 @@ export type TurnActivity = {
 };
 
 /** The line before the turn's first step while the space's machine still starts. */
-export const STARTING_LINE = "Starting…";
+export const STARTING_LINE = "Starting workspace…";
 /** The line while the model works with no step running, also before the first step. */
 export const THINKING_LINE = "Thinking…";
 /**
@@ -1555,12 +1555,8 @@ export function summarizeTurnActivity(
   let live: string | null = null;
   let summary: string | null = null;
   if (phase === "starting") {
-    // A turn Instafy tries again by itself starts as any turn does: one
-    // word, never a "Trying again…" of its own. That word is "Starting…"
-    // only while the space's machine starts; a turn on a running machine,
-    // waiting for its lease, reads "Thinking…". One that has waited a few
-    // seconds behind another chat's turn says so (its startingLine,
-    // WAITING_FOR_ANOTHER_CHAT_LINE).
+    // Retries use the same label. A longer wait behind another chat gets
+    // its own startingLine (WAITING_FOR_ANOTHER_CHAT_LINE).
     live = options.startingLine || (options.machineStarting ? STARTING_LINE : THINKING_LINE);
   } else if (phase === "stale") {
     live = "Status unavailable";

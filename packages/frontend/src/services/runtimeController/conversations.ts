@@ -9,7 +9,7 @@ import {
 } from "./core";
 import { logControllerRequestError } from "./logging";
 import { reportControllerProjectNotFound } from "./projectNotFound";
-import { createControllerReadBudget } from "./readBudget";
+import { createControllerReadBudget, createControllerRequestBudget } from "./readBudget";
 
 export interface DispatchControllerPromptParams {
   projectId: string;
@@ -37,6 +37,7 @@ export interface ControllerConversationMessageParams
   extends ControllerConversationParams {
   conversationId: string;
   expectedLaneIdle?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface RecordControllerConversationMessageParams {
@@ -505,30 +506,34 @@ export async function createBlankControllerConversation(
   };
 
   const request = async (): Promise<CreateControllerConversationResponse | null> => {
+    // First-send participation checks can need a chat before dispatch starts.
+    // The shared creation owns its deadline so every waiter can try again.
+    const budget = createControllerRequestBudget(10_000, "Chat creation timed out.");
     try {
-      const response = await fetch(
+      const response = await budget.wait(() => fetch(
         `${requestContext.baseUrl}/projects/${params.projectId}/conversations/blank`,
         {
           method: "POST",
+          signal: budget.signal,
           headers: {
             "content-type": "application/json",
             authorization: `Bearer ${sessionToken}`,
           },
           body: JSON.stringify(body),
         },
-      );
+      ));
 
       if (!response.ok) {
         throw new Error(
-          await readControllerError(
+          await budget.wait(() => readControllerError(
             response,
             "create blank conversation failed",
             requestContext,
-          ),
+          )),
         );
       }
 
-      const data = (await response.json()) as CreateControllerConversationResponse;
+      const data = await budget.wait<CreateControllerConversationResponse>(() => response.json());
       return {
         conversationId: data.conversationId,
         ...(Array.isArray(data.initialParticipantUserIds)
@@ -542,6 +547,8 @@ export async function createBlankControllerConversation(
         message,
       );
       return null;
+    } finally {
+      budget.dispose();
     }
   };
 
@@ -968,6 +975,7 @@ export async function sendControllerConversationMessage(
     `${requestContext.baseUrl}/conversations/${params.conversationId}/messages`,
     {
       method: "POST",
+      signal: params.signal,
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${sessionToken}`,

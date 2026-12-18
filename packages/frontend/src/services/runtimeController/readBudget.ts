@@ -3,13 +3,17 @@ export const CONTROLLER_READ_BUDGET_MS = 10_000;
 
 /** A deadline for an entire controller read, including credentials and bodies. */
 export function createControllerReadBudget(callerSignal?: AbortSignal) {
+  return createControllerRequestBudget(CONTROLLER_READ_BUDGET_MS, "Controller read timed out.", callerSignal);
+}
+
+export function createControllerRequestBudget(timeoutMs: number, message: string, callerSignal?: AbortSignal) {
   callerSignal?.throwIfAborted();
   const controller = new AbortController();
   const forwardAbort = () => controller.abort(callerSignal?.reason);
   callerSignal?.addEventListener("abort", forwardAbort, { once: true });
   const timer = setTimeout(() => {
-    controller.abort(new DOMException("Controller read timed out.", "TimeoutError"));
-  }, CONTROLLER_READ_BUDGET_MS);
+    controller.abort(new DOMException(message, "TimeoutError"));
+  }, timeoutMs);
 
   async function wait<T>(start: () => Promise<T>): Promise<T> {
     controller.signal.throwIfAborted();

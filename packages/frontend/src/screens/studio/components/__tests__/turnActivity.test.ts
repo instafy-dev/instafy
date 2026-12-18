@@ -699,7 +699,7 @@ describe("summarizeTurnActivity", () => {
   it("says Starting only while the space's machine starts, before the model begins", () => {
     const line = (messages: ChatMessage[], phase: TurnActivityPhase, machineStarting: boolean) =>
       summarizeTurnActivity(messages, { jobId: JOB, phase, machineStarting }).live;
-    expect(line([], "starting", true)).toBe("Starting…");
+    expect(line([], "starting", true)).toBe("Starting workspace…");
     expect(line([], "starting", false)).toBe("Thinking…");
     // Once the model began, its machine is up, whatever the page last read.
     expect(line([note("**Planning the Lisbon weekend**", "reasoning")], "running", true)).toBe("Thinking…");
@@ -728,7 +728,7 @@ describe("summarizeTurnActivity", () => {
     expect(summarizeTurnActivity([], { jobId: JOB, phase: "starting", startingLine: null }).live).toBe("Thinking…");
     expect(
       summarizeTurnActivity([], { jobId: JOB, phase: "starting", startingLine: null, machineStarting: true }).live,
-    ).toBe("Starting…");
+    ).toBe("Starting workspace…");
   });
 
   it("shows a runtime status the runtime labelled while it is the newest thing", () => {

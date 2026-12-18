@@ -3549,10 +3549,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     expectedActiveJobId,
   };
 
-  // The typing row shows from the press of Send: while a send that starts the
-  // agent is still on its way to the controller, before any run of it exists,
-  // as while its turn runs. Everything else that waits on a running turn (the
-  // send queue, Stop, the stale-start check) still reads isAssistantTyping.
+  // Dispatch reserves the agent's place while the controller accepts the
+  // message. The send queue, Stop and stale-start checks wait for the run.
   const assistantTurnPending = isAssistantTyping || Boolean(isAssistantDispatching);
   const typingIndicatorFallback = useMemo<{ phase: TypingIndicatorPhase; label: string | null } | null>(() => {
     if (!assistantTurnPending) {
@@ -3805,8 +3803,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     () => ({ workspaceStarting, workspaceStartingSince, runtimeLimitRunIds }),
     [runtimeLimitRunIds, workspaceStarting, workspaceStartingSince],
   );
-  // A hosted launch that has not come up in five minutes turns the
-  // "Starting…" status into a notice with Try again.
+  // After five minutes a stalled workspace start offers Try again.
   const workspaceStartStall = useStalledWorkspaceStart({
     runtimeStatuses,
     runtimeReady,
@@ -3908,8 +3905,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     turnEngineStartingLine: typingTurnEngineStartingLine,
     waitingForAnotherChat,
   });
-  // The row before a turn's first step, which the turn's own line takes over
-  // from: one "Starting…" from the send until then, however long it takes.
+  // A turn's own line takes over from the typing row at its first step.
   const singleTypingStatus = resolveSingleAgentTypingStatus({
     state: typingIndicatorState,
     runStatus: activeConversationRun?.status ?? null,
@@ -5102,7 +5098,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     })();
   }, [currentRuntime?.isLikelyLocal, ensureDesktopRuntime, ensureHostedRuntime]);
 
-  const { submissionPending, submitMessage } = useChatSubmitFlow({
+  const { submissionPending, sendingMessage, submitMessage } = useChatSubmitFlow({
     composerArtifact,
     composerAwareness,
     composerBrowserTransport: composerArtifact?.kind === "browser" ? browserTransport : null,
@@ -5181,6 +5177,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     targetsWaitForBusyAgents,
   });
   submitMessageRef.current = submitMessage;
+  // Dispatch is scoped to the current chat, including a chat that acquired
+  // its first ID during submission. The attachment tray owns upload feedback.
+  const showingSend = (sendingMessage || isAssistantDispatching) && !isAssistantTyping && !activeConversationRun;
+  const sendingFirstMessage = showingSend && !messageTargetActive && messages.length === 0 &&
+    !activeConversationEntry?.hasRemoteMessages;
 
   // The page Take over and Let Octo continue act on: the tab the chat's view
   // shows, else the chat's own tab. Never another chat's page in front, nor
@@ -7044,7 +7045,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             </div>
           ) : null}
           <ChatColumn className="space-y-2.5">
-            {shouldShowGettingStarted && !(gettingStartedCollapsed && gettingStartedMode === "root" && inputValue.includes("@")) ? (
+            {shouldShowGettingStarted && !sendingFirstMessage && !(gettingStartedCollapsed && gettingStartedMode === "root" && inputValue.includes("@")) ? (
               <ChatBubbleRow align="left" avatar={renderAssistantAvatar(null)} collapseAvatarOnNarrow>
                 <ChatGettingStartedCard
                   key={`${activeProjectId ?? "no-project"}:${activeConversationId ?? "no-conversation"}`}
@@ -7082,7 +7083,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                 />
               </ChatBubbleRow>
             ) : null}
-            {(messageTargetActive || !shouldShowGettingStarted) && isInitialHistoryLoading && !initialHistoryError && !remoteConversationHistoryError ? (
+            {(messageTargetActive || !shouldShowGettingStarted) && !sendingFirstMessage && isInitialHistoryLoading && !initialHistoryError && !remoteConversationHistoryError ? (
               <ChatLoadingPill>Loading messages…</ChatLoadingPill>
             ) : null}
             {displayedHistoryError || remoteConversationHistoryError ? (
@@ -7201,6 +7202,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             <ChatTypingRows
               identityLayout={chatTranscriptIdentityLayout}
               peerTypingLabel={peerTypingLabel}
+              sendingMessage={showingSend && !typingStatusIsRuntimeBusyNotice && !typingTurnEngineStartingLine}
               isAssistantTyping={assistantTurnPending}
               isAssistantTypingCoveredByJobThreadPreview={isAssistantTypingCoveredByJobThreadPreview}
               typingAgents={typingAgents}
@@ -7215,7 +7217,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               typingStatusAriaLabel={typingStatusAriaLabel}
               suppressAssistantStatus={
                 showOutOfCreditsNotice || workspaceStartStall.showNotice || stoppedTurnNotice !== null || replyDrafts.draftingRunActive ||
-                chatBrowserApprovalAsking
+                chatBrowserApprovalAsking || (showingSend && imageAttachments.some((attachment) => attachment.sending))
               }
               isThinkingLabelExpanded={isThinkingLabelExpanded}
               onToggleThinkingLabel={() => setIsThinkingLabelExpanded((current) => !current)}

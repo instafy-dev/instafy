@@ -25,7 +25,7 @@ describe("the typing row before a turn's first step", () => {
         expect(
           resolveSingleAgentTypingStatus({ state, runStatus, agentName: "Octo", waiting: machineStarting }),
           JSON.stringify(state),
-        ).toEqual({ label: "Starting…", ariaLabel: "Octo is starting" });
+        ).toEqual({ label: "Starting workspace…", ariaLabel: "Octo is starting the workspace" });
       }
     }
   });
