@@ -72,6 +72,16 @@ describe("new arrivals above the composer", () => {
     expect(onJumpToLatest).not.toHaveBeenCalled();
   });
 
+  it("keeps an unread notice visible when reflow temporarily clamps the reader to the bottom", async () => {
+    await update({ arrivalMessages: [message(1), message(2)] });
+    metrics.scrollTop = 800;
+    await update({ isReadingReady: purpose => purpose === "display" });
+    expect(action()?.textContent).toBe("New messages");
+    metrics.scrollTop = 100;
+    await update({ isReadingReady: () => true });
+    expect(action()?.textContent).toBe("New messages");
+  });
+
   it("offers a jump mid-stream and replaces it with one notice when the reply is saved", async () => {
     metrics.scrollTop = 800;
     await update({ hasReplyDraft: true });

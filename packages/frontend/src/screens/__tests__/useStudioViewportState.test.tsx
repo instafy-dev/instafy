@@ -212,10 +212,19 @@ describe("Studio viewport and software-keyboard state", () => {
     await resize(300, 300); expect(state.keyboardOpen).toBe(true);
   });
 
-  it("keeps desktop viewport updates but never reports keyboard visibility when tracking is disabled", async () => {
-    await render(false); await focus(); await resize(430, 430);
-    expect(state).toEqual({ viewportHeightPx: 430, keyboardOpen: false });
-    await resize(800, 800); await render(); await resize(430, 430);
+  it("lets CSS follow desktop resizes unless the visual viewport is smaller", async () => {
+    await render(false); await focus();
+    expect(state.viewportHeightPx).toBeNull();
+    await resize(430, 430);
+    expect(state).toEqual({ viewportHeightPx: null, keyboardOpen: false });
+    await resize(380, 430);
+    expect(state).toEqual({ viewportHeightPx: 380, keyboardOpen: false });
+    await resize(430, 430);
+    expect(state.viewportHeightPx).toBeNull();
+  });
+
+  it("only reports keyboard visibility when tracking is enabled", async () => {
+    await render(); await focus(); await resize(430, 430);
     expect(state.keyboardOpen).toBe(true);
     await render(false);
     expect(state.keyboardOpen).toBe(false);

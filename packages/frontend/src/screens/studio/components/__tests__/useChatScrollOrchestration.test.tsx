@@ -870,6 +870,7 @@ describe("useChatScrollController", () => {
     node.scrollTop = 500;
     node.dispatchEvent(new Event("scroll"));
     expect(controller!.isHistoryReadingReady()).toBe(false);
+    expect(controller!.isHistoryReadingReady("display")).toBe(true);
     await act(async () => resizeCallback?.([], {} as ResizeObserver));
     expect(node.scrollTop).toBe(300);
     expect(controller!.isHistoryReadingReady()).toBe(true);

@@ -107,7 +107,10 @@ export function useStudioViewportState({ trackKeyboard }: { trackKeyboard: boole
           if (!focused && height + offsetTop >= closedHeight - 1) awaitingRestoration.delete(key);
         }
       }
-      const viewportHeightPx = resolveStudioViewportHeightPx(height);
+      // Let 100dvh follow a desktop resize in the same frame. A pixel override
+      // would leave the composer at the old bottom until React commits.
+      const measured = resolveStudioViewportHeightPx(height);
+      const viewportHeightPx = !trackKeyboard && measured === window.innerHeight ? null : measured;
       setState(previous => previous.viewportHeightPx === viewportHeightPx && previous.keyboardOpen === keyboardOpen
         ? previous : { viewportHeightPx, keyboardOpen });
     };
