@@ -1,17 +1,53 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { Button } from "../../components/Button";
+import { isReviewDocument } from "./documentChangeReview";
 import { Text } from "../../components/Text";
 import { readFileVersion } from "../../screens/studio/components/fileVersionHistory";
 import type { ArtifactChangeReviewProps } from "../frontendFeatureModule";
 import { VersionPair } from "./VersionPair";
 
 export default function DocumentChangeComparison(props: ArtifactChangeReviewProps) {
-  const path = props.group.primaryPath;
-  const separator = /\.csv$/i.test(path) ? "," : /\.tsv$/i.test(path) ? "\t" : null;
   return (
     <VersionPair {...props} read={readFileVersion}>
-      {(before, after) => <Changes before={before.text} after={after.text} separator={separator} />}
+      {(before, after) => <DocumentComparison before={before.text} after={after.text} path={props.group.primaryPath} />}
     </VersionPair>
   );
+}
+
+interface DocumentComparisonProps {
+  before: string;
+  after: string | null;
+  path: string;
+  labels?: readonly [string, string];
+}
+
+export function DocumentComparison({ path, before, after, labels }: DocumentComparisonProps) {
+  const [full, setFull] = useState(false);
+  const separator = /\.csv$/i.test(path) ? "," : /\.tsv$/i.test(path) ? "\t" : null;
+  const [first, second] = labels ?? ["Before", "After"];
+  const canCompare = after !== null && isReviewDocument(path);
+  const fullText = (label: string, value: string, opposite: string | null, later: boolean) => (
+    <section className="min-w-0 space-y-1">
+      {!labels && <h3 className="text-sm font-semibold">{label}</h3>}
+      <pre tabIndex={0} aria-label={label + " text"}
+        className="min-h-32 max-h-[28dvh] overflow-auto overscroll-contain whitespace-pre-wrap rounded-xl border border-slate-200/80 bg-slate-50 p-4 font-mono text-sm leading-6 text-midnight [overflow-wrap:anywhere] sm:min-h-56 sm:max-h-[50dvh] dark:border-[color:var(--color-studio-dark-divider)] dark:bg-[var(--color-studio-dark-active)] dark:text-slate-100">
+        {opposite === null || opposite === value ? value || "Empty file" : highlight(value, opposite, later, true)}
+      </pre>
+    </section>
+  );
+  return <div className="min-w-0 space-y-2">
+    {canCompare && <Button variant="ghost" size="sm" onPress={() => setFull(value => !value)}>
+      {full ? "Show changes" : "Show full text"}
+    </Button>}
+    {!full && canCompare ? (
+      <Changes before={before} after={after} separator={separator} labels={labels} />
+    ) : (
+      <div className={after === null ? "" : "grid gap-4 sm:grid-cols-2"}>
+        {fullText(first, before, after, false)}
+        {after !== null && fullText(second, after, before, true)}
+      </div>
+    )}
+  </div>;
 }
 
 // The reader already limits bytes. Also bound the number of fields and DOM
@@ -110,7 +146,7 @@ function compare(before: string, after: string, separator: string | null) {
   return { changes, table, note };
 }
 
-function highlight(value: string, other = "", after: boolean) {
+function highlight(value: string, other = "", after: boolean, full = false) {
   if (!value) return <Text as="span" variant="bodyCompact" tone="muted">Empty</Text>;
   let start = 0, end = value.length, j = other.length;
   while (start < end && value[start] === other[start]) start++;
@@ -123,18 +159,22 @@ function highlight(value: string, other = "", after: boolean) {
   if (word.test(value[end - 1] ?? "")) while (end < last && word.test(value[end])) end++;
   if (start && /[\uD800-\uDBFF]/.test(value[start - 1])) start--;
   if (end < value.length && /[\uDC00-\uDFFF]/.test(value[end])) end++;
+  const context = full ? value.length : 100;
+  const limit = full ? value.length : 360;
   return <>
-    {start > 100 && "…"}{value.slice(Math.max(0, start - 100), start)}
+    {start > context && "…"}{value.slice(Math.max(0, start - context), start)}
     {end > start && <mark className={after
       ? "rounded-sm bg-emerald-100 text-emerald-950 dark:bg-emerald-400/25 dark:text-emerald-100"
       : "rounded-sm bg-rose-100 text-rose-950 dark:bg-rose-400/25 dark:text-rose-100"}>
-      {value.slice(start, Math.min(end, start + 360))}{end - start > 360 && "…"}
+      {value.slice(start, Math.min(end, start + limit))}{end - start > limit && "…"}
     </mark>}
-    {value.slice(end, end + 100)}{value.length - end > 100 && "…"}
+    {value.slice(end, end + context)}{value.length - end > context && "…"}
   </>;
 }
 
-function Changes({ before, after, separator }: { before: string; after: string; separator: string | null }) {
+function Changes({ before, after, separator, labels }: {
+  before: string; after: string; separator: string | null; labels?: readonly [string, string];
+}) {
   const { changes, table, note } = useMemo(() => compare(before, after, separator), [before, after, separator]);
   if (!changes.length) return <Text variant="bodyCompact" tone="muted">
     {before === after ? "No changes." : table ? "Only table formatting changed." : "Only line endings changed."}
@@ -150,12 +190,12 @@ function Changes({ before, after, separator }: { before: string; after: string; 
           <li key={index} className="grid min-w-0 gap-2 p-3 [overflow-wrap:anywhere] sm:grid-cols-2 sm:gap-x-5 sm:p-4">
             {column && <Text variant="captionStrong" tone="primary" className="sm:col-span-2">{column}</Text>}
             {before !== undefined && <div className="min-w-0 space-y-1">
-              <Text variant="caption" tone="muted">{after === undefined ? "Removed" : "Before"}{oldRow && ` · ${unit} ${oldRow}`}</Text>
-              <Text variant="bodyCompact" tone="primary" className="whitespace-pre-wrap">{highlight(before, after, false)}</Text>
+              <Text variant="caption" tone="muted">{labels?.[0] ?? (after === undefined ? "Removed" : "Before")}{oldRow && ` · ${unit} ${oldRow}`}</Text>
+              <Text as="pre" variant="bodyCompact" tone="primary" className="whitespace-pre-wrap font-sans">{highlight(before, after, false)}</Text>
             </div>}
             {after !== undefined && <div className="min-w-0 space-y-1 sm:col-start-2">
-              <Text variant="caption" tone="muted">{before === undefined ? "Added" : "After"}{newRow && ` · ${unit} ${newRow}`}</Text>
-              <Text variant="bodyCompact" tone="primary" className="whitespace-pre-wrap">{highlight(after, before, true)}</Text>
+              <Text variant="caption" tone="muted">{labels?.[1] ?? (before === undefined ? "Added" : "After")}{newRow && ` · ${unit} ${newRow}`}</Text>
+              <Text as="pre" variant="bodyCompact" tone="primary" className="whitespace-pre-wrap font-sans">{highlight(after, before, true)}</Text>
             </div>}
           </li>
         ))}

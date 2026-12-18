@@ -31,6 +31,8 @@ owner's session. Dispatch checks again when the message is sent. The receipt sho
   assignment as a separate draft. The unsent part uses the same
   tab, account, space and chat as the composer draft. Nothing sends it automatically.
 
+To [follow one artifact](Artifact-Context.md#follow-one-artifact-in-chat), open its tab and choose its name beside **All messages**. The filter keeps requests and replies together. Switching back brings you to your previous reading position.
+
 ## Asking for feedback
 
 The row under a reply leads with the saved artifact when Studio recognizes one.

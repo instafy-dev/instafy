@@ -114,8 +114,10 @@ See [Point to a model part](Artifact-Context.md#point-to-a-model-part).
 Open a saved GLB in chat or Files and choose **History**. In a versioned space
 Studio compares the previous and latest saves of that path. Choose any two saves
 to see their width, height and depth in millimetres. The two cameras start at
-the same scale. Drag or zoom either side independently and use **Reset view** to
-return it to the common frame. These previews leave the live editor alone.
+the same scale. As in **Compare versions** in chat, dragging or zooming either
+model moves both. Turn off **Link views** to inspect them independently. Turn
+it back on to match the last view you moved. **Reset view** returns to the
+common frame. These previews leave the live editor alone.
 
 In a conversation, choose **Use in chat** and ask “Keep the earlier shape and
 make a red copy.” The composer shows the selected revision. The current model

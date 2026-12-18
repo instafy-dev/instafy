@@ -1,16 +1,15 @@
-import { lazy } from "react";
+import { lazy, useMemo } from "react";
 import { Text } from "../../components/Text";
 import type { FileHistoryScope } from "../../screens/studio/components/fileVersionHistory";
 import type { FileVersionMap, MapFeature } from "../../screens/studio/components/mapVersionHistory";
-import { isMapConfigPath } from "../../workspace/artifactPath";
-import { configFor } from "./mapChangeReview";
+import { isMapConfigPath, mapConfigFor } from "../../screens/studio/components/mapVersionPaths";
 import type { ArtifactChangeReviewProps } from "../frontendFeatureModule";
 import { VersionPair } from "./VersionPair";
 
 const MapVersionPreview = lazy(() => import("../../screens/studio/components/MapVersionPreview"));
 
 async function readMapVersion(scope: FileHistoryScope, revision: string, signal: AbortSignal) {
-  const path = configFor(scope.path);
+  const path = mapConfigFor(scope.path);
   if (!path) throw new Error("This file is outside the saved map.");
   const history = await import("../../screens/studio/components/mapVersionHistory");
   return history.readMapVersion({ ...scope, path }, revision, signal);
@@ -78,33 +77,48 @@ export default function MapChangeComparison(props: ArtifactChangeReviewProps) {
         }
         const shown = new Set([...before.files, ...after.files].map(file => file.path));
         const otherFiles = props.group.paths.some(path => !shown.has(path));
-        const { added, removed, changed, earlier, later } = compareFeatures(before, after);
-        return (
-          <div className="space-y-3">
-            <div className="flex flex-wrap gap-x-3 gap-y-1">
-              <Text variant="caption" tone="muted">Visible features</Text>
-              <Text variant="captionStrong" tone="success">+ {added} added</Text>
-              <Text variant="captionStrong" tone="danger">− {removed} removed</Text>
-              <Text variant="captionStrong" tone="accent">Δ {changed} changed</Text>
-              {JSON.stringify(before.notes) !== JSON.stringify(after.notes) &&
-                <Text variant="captionStrong" tone="accent">Map notes changed</Text>}
-            </div>
-            {otherFiles && <Text variant="bodyCompact" tone="muted">
-              Some changed files aren’t used by either map. See technical changes for the full list.
-            </Text>}
-            <div className="grid gap-4 sm:grid-cols-2">
-              <section aria-label="Before" className="min-w-0 space-y-1">
-                <h3 className="text-sm font-semibold">Before</h3>
-                <MapVersionPreview label="Before" version={earlier} opposite={later} />
-              </section>
-              <section aria-label="After" className="min-w-0 space-y-1">
-                <h3 className="text-sm font-semibold">After</h3>
-                <MapVersionPreview label="After" version={later} opposite={earlier} />
-              </section>
-            </div>
-          </div>
-        );
+        return <MapComparison before={before} after={after} otherFiles={otherFiles} />;
       }}
     </VersionPair>
+  );
+}
+
+interface MapComparisonProps {
+  before: FileVersionMap;
+  after: FileVersionMap | null;
+  labels?: readonly [string, string];
+  otherFiles?: boolean;
+}
+
+export function MapComparison({ before, after, labels, otherFiles }: MapComparisonProps) {
+  // Mark copies for display only. Restore continues to use the verified data.
+  const compared = useMemo(() => after && compareFeatures(before, after), [before, after]);
+  const [first, second] = labels ?? ["Before", "After"];
+  if (!compared || !after) return <MapVersionPreview label={first} version={before} opposite={null} />;
+  const { added, removed, changed, earlier, later } = compared;
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap gap-x-3 gap-y-1">
+        <Text variant="caption" tone="muted">Visible features</Text>
+        <Text variant="captionStrong" tone="success">+ {added} added</Text>
+        <Text variant="captionStrong" tone="danger">− {removed} removed</Text>
+        <Text variant="captionStrong" tone="accent">Δ {changed} changed</Text>
+        {JSON.stringify(before.notes) !== JSON.stringify(after.notes) &&
+          <Text variant="captionStrong" tone="accent">Map notes changed</Text>}
+      </div>
+      {otherFiles && <Text variant="bodyCompact" tone="muted">
+        Some changed files aren’t used by either map. See technical changes for the full list.
+      </Text>}
+      <div className="grid gap-4 sm:grid-cols-2">
+        <section aria-label={first} className="min-w-0 space-y-1">
+          {!labels && <h3 className="text-sm font-semibold">{first}</h3>}
+          <MapVersionPreview label={first} version={earlier} opposite={later} />
+        </section>
+        <section aria-label={second} className="min-w-0 space-y-1">
+          {!labels && <h3 className="text-sm font-semibold">{second}</h3>}
+          <MapVersionPreview label={second} version={later} opposite={earlier} />
+        </section>
+      </div>
+    </div>
   );
 }

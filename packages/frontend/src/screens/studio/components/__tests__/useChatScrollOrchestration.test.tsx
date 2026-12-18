@@ -12,7 +12,7 @@ import {
   useChatScrollController,
 } from "../useChatScrollOrchestration";
 import { ChatScrollSnapshotBoundary } from "../ChatScrollSnapshotBoundary";
-import { chatScrollSnapshotKey, resolveChatScrollHistoryVisit, type ChatScrollHistoryVisit } from "../chatScrollHistory";
+import { artifactScrollVisit, chatScrollSnapshotKey, resolveChatScrollHistoryVisit, type ChatScrollHistoryVisit } from "../chatScrollHistory";
 
 function visit(conversationId: string, key = "test-visit", userId = "test-user", projectId = "test-project"): ChatScrollHistoryVisit {
   return { key, userId, projectId, conversationId };
@@ -128,6 +128,7 @@ type AnchorRow = { id: string; top: number; height: number };
 function AnchorHarness({
   conversationId,
   rows,
+  historyMessages,
   scrollHeight,
   loading = false,
   historyVisit = visit(conversationId),
@@ -141,6 +142,7 @@ function AnchorHarness({
 }: {
   conversationId: string;
   rows: AnchorRow[];
+  historyMessages?: ChatMessage[];
   scrollHeight: number;
   loading?: boolean;
   historyVisit?: ChatScrollHistoryVisit | null;
@@ -152,7 +154,8 @@ function AnchorHarness({
   loadOlderMessages?: () => void;
   onController?: (controller: ReturnType<typeof useChatScrollController>) => void;
 }) {
-  const messages = rows.map(({ id }) => createMessage(id));
+  const displayedMessages = rows.map(({ id }) => createMessage(id));
+  const messages = historyMessages ?? displayedMessages;
   const controller = useChatScrollController({
     activeConversationId: conversationId,
     historyVisit,
@@ -177,7 +180,7 @@ function AnchorHarness({
   }, [mobileAnchor, setAutoScrollSuspended, shouldAutoScrollRef, scrollToBottom]);
   useChatAutoScrollSync({
     ...controller,
-    displayedMessages: messages,
+    displayedMessages,
     aiOnboardingOpen: false,
     composerAutoHidden: false,
     composerOverlayHeight: 0,
@@ -699,6 +702,51 @@ describe("useChatScrollController", () => {
     expect(scroller.scrollTop).toBe(430);
     await act(async () => root.render(<AnchorHarness conversationId="anchor-switch-b" scrollHeight={1200} rows={rows} />));
     expect(scroller.scrollTop).toBe(70);
+  });
+
+  it("restores the full chat and each artifact's reading position across a filtered history prepend", async () => {
+    const conversationId = "artifact-anchors";
+    const fullVisit = visit(conversationId);
+    const model = "file:pedestal.glb";
+    const map = "preview:harbor";
+    const loadOlderMessages = vi.fn();
+    let controller: ReturnType<typeof useChatScrollController>;
+    let history = ["intro", "model1", "map1", "model2", "map2"].map(createMessage);
+    const render = async (artifact: string | null, loading = false) => {
+      const visible = history.filter(({ id }) => !artifact || id.startsWith(artifact === model ? "model" : "map"));
+      const rows = visible.map(({ id }, index) => ({ id, top: 300 * index, height: 300 }));
+      await act(async () => root.render(<AnchorHarness conversationId={conversationId}
+        historyVisit={artifactScrollVisit(fullVisit, artifact)} historyMessages={history}
+        rows={rows} scrollHeight={rows.length * 300} hasMoreHistory isHistoryLoading={loading}
+        loadOlderMessages={loadOlderMessages} onController={value => { controller = value; }} />));
+    };
+
+    await render(null);
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    // Same visit and raw history, no scroll event. The outgoing view must
+    // capture the reader before the filter replaces its rendered rows.
+    node.scrollTop = 327;
+    await render(model);
+    expect(node.scrollTop).toBe(400);
+    node.scrollTop = 81;
+    await render(map);
+    expect(node.scrollTop).toBe(400);
+    node.scrollTop = 155;
+    await render(null);
+    expect(node.scrollTop).toBe(327);
+    await render(model);
+    expect(node.scrollTop).toBe(81);
+
+    await act(async () => controller.requestOlderMessages());
+    await render(model, true);
+    history = [createMessage("map0"), createMessage("model0"), ...history];
+    await render(model);
+    expect(loadOlderMessages).toHaveBeenCalledTimes(1);
+    expect(node.scrollTop).toBe(381);
+    await render(map);
+    expect(node.scrollTop).toBe(455);
+    await render(null);
+    expect(node.scrollTop).toBe(927);
   });
 
   it("restores each A → B → A history visit independently on Back and Forward", async () => {

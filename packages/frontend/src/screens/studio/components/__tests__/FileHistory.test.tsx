@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
+import { act, Suspense, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodeFile } from "../../../../types";
+import { modelChangeReview } from "../../../../features/artifactReviews/modelChangeReview";
 import { FileHistory, type UseFileVersion } from "../FileHistory";
 
 const api = vi.hoisted(() => ({
   list: vi.fn(), read: vi.fn(), model: vi.fn(), reload: vi.fn(), restore: vi.fn(), status: vi.fn(),
-  map: vi.fn(), save: vi.fn(), snapshot: vi.fn(),
+  map: vi.fn(), save: vi.fn(), snapshot: vi.fn(), camera: vi.fn(),
 }));
 vi.mock("../fileVersionHistory", () => ({
   listFileVersions: api.list, readFileVersion: api.read, OBJECT_ID: /^[a-f0-9]{40}$/,
@@ -17,13 +18,14 @@ vi.mock("../../../../sdk/instafy", () => ({ controllerClient: { workspace: { sav
 vi.mock("../mapVersionHistory", () => ({ readMapVersion: api.map }));
 vi.mock("../modelVersionHistory", () => ({ readModelVersion: api.model, readSavedModelSnapshot: api.snapshot }));
 vi.mock("../../../../ar/ModelVersionPreview", () => ({
-  default: ({ label, onReady, framingRadius }: {
-    label: string; onReady: (radius: number) => void; framingRadius: number;
-  }) => (
-    <button data-radius={framingRadius} onClick={() => onReady(label === "Selected version" ? 1 : 2)}>
+  default: ({ label, onReady, framingRadius, cameraLink }: {
+    label: string; onReady: (radius: number) => void; framingRadius: number; cameraLink: unknown;
+  }) => {
+    api.camera(label, cameraLink);
+    return <button data-radius={framingRadius} onClick={() => onReady(label === "Selected version" ? 1 : 2)}>
       {label} ready
-    </button>
-  ),
+    </button>;
+  },
 }));
 vi.mock("../../../../status/useStatus", () => ({ useStatus: () => ({ showStatus: api.status }) }));
 vi.mock("../../../../components/aria/StudioModal", () => ({
@@ -64,6 +66,8 @@ describe("File history", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
@@ -91,10 +95,16 @@ describe("File history", () => {
   const action = () => container.querySelector<HTMLButtonElement>('[data-testid="file-version-restore"]');
   const useInChat = () => container.querySelector<HTMLButtonElement>('[data-testid="file-version-use-in-chat"]');
   const previews = () => Array.from(container.querySelectorAll("pre"), element => element.textContent);
+  async function settlePreview() {
+    // The comparison and its canvas or map are separately lazy.
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await act(async () => { await vi.dynamicImportSettled(); });
+  }
   async function click(label: string) {
     const button = Array.from(container.querySelectorAll("button")).find(item => item.textContent === label);
     expect(button).toBeDefined();
     await act(async () => button!.click());
+    if (label === "History" || label === "Map history") await settlePreview();
   }
   async function choose(label: string, commit: string) {
     const select = container.querySelector<HTMLSelectElement>('select[aria-label="' + label + '"]')!;
@@ -119,6 +129,105 @@ describe("File history", () => {
     expect(api.restore).not.toHaveBeenCalled();
   });
 
+  it("highlights individual CSV cells and can show both complete saved files without new reads", async () => {
+    const csv = (fee: number) => 'Name,Fee\n"Lisbon, PT",' + fee + '\nPorto,6';
+    api.read.mockImplementation(async (_, rev) => ({ ...content(rev), text: csv(rev === previous ? 12 : 18) }));
+    await render({ ...file, path: "walk.csv" });
+    await click("History");
+    expect(container.querySelectorAll('ol[aria-label="Cell changes"] li')).toHaveLength(1);
+    expect(container.textContent).toContain("Column 2 · Fee");
+    expect(container.textContent).toContain("Selected version · Row 2");
+    expect(container.textContent).toContain("Compare with · Row 2");
+    expect([...container.querySelectorAll("mark")].map(node => node.textContent)).toEqual(["12", "18"]);
+    await click("Show full text");
+    expect(previews()).toEqual([csv(12), csv(18)]);
+    await click("Show changes");
+    expect(api.read).toHaveBeenCalledTimes(2);
+    expect(api.restore).not.toHaveBeenCalled();
+  });
+
+  it("links views and downloads the exact verified history version and copy without reading either again", async () => {
+    api.list.mockResolvedValue({ versions: [version(original)], nextSkip: null });
+    const downloads: string[] = [];
+    const blobs: Blob[] = [];
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL(blob: Blob) {
+        blobs.push(blob);
+        return "blob:local";
+      }
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push(this.download);
+    });
+    await renderCopies(["archive/copy.glb"]);
+    await click("History");
+    const cameras = new Map(api.camera.mock.calls.map(([label, link]) => [label, link]));
+    expect(cameras.get("Selected version")).toBeDefined();
+    expect(cameras.get("Compare with")).toBe(cameras.get("Selected version"));
+    const toggle = container.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    for (const label of ["Download selected model", "Download comparison model"]) {
+      await act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+    }
+    expect(downloads).toEqual(["marker.glb", "copy.glb"]);
+    const bytes = await Promise.all(blobs.map(blob => new Promise<number>(resolve => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer)[0]);
+      reader.readAsArrayBuffer(blob);
+    })));
+    expect(bytes).toEqual([1, 9]);
+    expect(api.model).toHaveBeenCalledOnce();
+    expect(api.snapshot).toHaveBeenCalledOnce();
+    expect(api.restore).not.toHaveBeenCalled();
+  });
+
+  it("uses the same linked comparison from a chat turn with its own commit range and labels", async () => {
+    const path = "copy.glb";
+    const group = { label: path, primaryPath: path, paths: [path] };
+    const Review = modelChangeReview.Comparison;
+    await act(async () => root.render(<Suspense fallback={null}>
+      <Review projectId="space" originId="origin" beforePath="draft.glb" group={group} base={original} head={newest} />
+    </Suspense>));
+    await settlePreview();
+    expect(api.model.mock.calls.map(([scope, rev]) => [scope.path, rev])).toEqual([["draft.glb", original], [path, newest]]);
+    expect(container.querySelector('[aria-label="Download before model"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="Download after model"]')).not.toBeNull();
+    expect(container.querySelector("button[aria-pressed]")?.getAttribute("aria-pressed")).toBe("true");
+    const cameras = new Map(api.camera.mock.calls.map(([label, link]) => [label, link]));
+    expect(cameras.get("Before · draft.glb")).toBeDefined();
+    expect(cameras.get("After · copy.glb")).toBe(cameras.get("Before · draft.glb"));
+    expect(api.list).not.toHaveBeenCalled();
+    expect(api.snapshot).not.toHaveBeenCalled();
+  });
+
+  it("keeps a single saved model downloadable without a second camera", async () => {
+    api.list.mockResolvedValue({ versions: [version(original)], nextSkip: null });
+    await renderModel();
+    await click("History");
+    expect(container.querySelectorAll("[data-radius]")).toHaveLength(1);
+    expect(container.querySelector('[aria-label="Download selected model"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("Link views");
+    expect(action()?.disabled).toBe(true);
+    await click("Selected version ready");
+    expect(action()?.disabled).toBe(false);
+  });
+
+  it("waits for the newly selected model even when both previous canvases were ready", async () => {
+    await renderModel();
+    await click("History");
+    await click("Selected version ready");
+    await click("Compare with ready");
+    expect(action()?.disabled).toBe(false);
+    await choose("Selected version", original);
+    expect(action()?.disabled).toBe(true);
+    await click("Compare with ready");
+    expect(action()?.disabled).toBe(true);
+    await click("Selected version ready");
+    expect(action()?.disabled).toBe(false);
+  });
+
   it("waits for the saved model to render and references it independently of live adjustments", async () => {
     const useVersion = vi.fn();
     await act(async () => root.render(
@@ -127,7 +236,6 @@ describe("File history", () => {
         restore={api.restore} reload={api.reload} onUseVersion={useVersion} />,
     ));
     await click("History");
-    await act(async () => { await vi.dynamicImportSettled(); });
     await choose("Selected version", original);
     await click("Compare with ready");
     expect(useInChat()?.disabled).toBe(true);
@@ -144,7 +252,6 @@ describe("File history", () => {
     const useVersion = vi.fn();
     await renderCopies(["old/marker.glb", "notes.md", "thing.usdz", "../bad.glb", "draft.glb"], ["draft.glb"], useVersion);
     await click("History");
-    await act(async () => { await vi.dynamicImportSettled(); });
     expect(api.snapshot).toHaveBeenCalledExactlyOnceWith(
       { projectId: "space", originId: "origin", path: "old/marker.glb" }, expect.any(AbortSignal),
     );
@@ -216,7 +323,6 @@ describe("File history", () => {
     api.snapshot.mockRejectedValueOnce(new Error("private download details"));
     await renderCopies(["copy.glb"]);
     await click("History");
-    await act(async () => { await vi.dynamicImportSettled(); });
     expect(container.textContent).toContain("Selected version ready");
     expect(container.textContent).not.toContain("private download details");
     expect(container.textContent).toContain("Couldn’t verify this saved model");
@@ -239,7 +345,7 @@ describe("File history", () => {
         file={{ path }} saving={false} atomic={false} buffers={[]} onRestored={api.reload} onUseVersion={useVersion} />,
     ));
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Map history"]')!.click());
-    await act(async () => { await vi.dynamicImportSettled(); });
+    await settlePreview();
     expect(useInChat()?.disabled).toBe(true);
     await choose("Selected version", original);
     await click("Use in chat");
@@ -254,7 +360,8 @@ describe("File history", () => {
     const config = JSON.stringify({ layers: [{ data: "data/stops.json" }] });
     const blobOid = "a".repeat(40);
     api.map.mockImplementation(async (_, rev) => ({
-      rev, blobOid, title: "Walk " + rev[0], features: [], notes: [], warnings: [], attribution: [],
+      rev, blobOid, title: "Walk " + rev[0], notes: [], warnings: [], attribution: [],
+      features: [{ layer, id: "stop", name: "Market", kind: "point", paths: [[[Number(rev[0]), 40]]] }],
       files: [{ path, rev, blobOid, text: config }, { path: layer, rev, blobOid: rev, text: rev }],
     }));
     api.save.mockResolvedValue({ ok: true, originId: "origin", saved: [layer], via: "apply", committed: true,
@@ -267,10 +374,10 @@ describe("File history", () => {
     }
     await renderMap(false);
     await click("Map history");
-    // The preview is a separate chunk and may still be loading after the
-    // data request settles, particularly during a cold full-suite run.
-    await act(async () => { await vi.dynamicImportSettled(); });
     expect(api.list.mock.calls[0][0]).toEqual({ projectId: "space", originId: "origin", path, kind: "map" });
+    expect(container.textContent).toContain("1 changed");
+    expect(container.querySelector('[aria-label="Selected version map details"]')?.textContent).toContain("Δ Market");
+    expect(container.querySelector('[aria-label="Compare with map details"]')?.textContent).toContain("Δ Market");
     expect(action()).toBeNull();
     await renderMap(true, [{ ...file, path: layer, modified: "draft" }]);
     expect(action()?.disabled).toBe(true);
@@ -287,6 +394,7 @@ describe("File history", () => {
       files: [{ path: layer, content: previous, encoding: "utf8" }],
     }));
     expect(api.reload).toHaveBeenCalledOnce();
+    expect(api.reload.mock.calls[0][1].features[0].name).toBe("Market");
     expect(container.querySelector('[role="dialog"]')).toBeNull();
   });
 

@@ -74,7 +74,7 @@ function shouldHideMultiAgentWorkerMessage(message: ChatMessage): boolean {
   return true;
 }
 
-function isWorkerInputQuestion(message: ChatMessage): boolean {
+export function isWorkerInputQuestion(message: ChatMessage): boolean {
   const requestId = extractMessageDetails(message.metadata)?.userInputRequestId;
   return message.role === "assistant" && getMessageType(message) === "action_request"
     && typeof requestId === "string" && isUUID(requestId);

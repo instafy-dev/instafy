@@ -1,5 +1,6 @@
 import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Clock, Map as MapIcon } from "iconoir-react";
+import { useModelComparisonState } from "../../../features/artifactReviews/modelChangeReview";
 import { FileHistoryOpenContext } from "./fileHistoryOpen";
 import { SavedModelActions, savedModelPaths, type ModelTabs } from "./SavedModelActions";
 import { Button, IconButton } from "../../../components/Button";
@@ -22,8 +23,13 @@ import {
   listFileVersions, readFileVersion, type FileHistoryScope, type FileVersion, type FileVersionText,
 } from "./fileVersionHistory";
 
-const ModelVersionPreview = lazy(() => import("../../../ar/ModelVersionPreview"));
-const MapVersionPreview = lazy(() => import("./MapVersionPreview"));
+const ModelComparison = lazy(() => import("../../../features/artifactReviews/ModelChangeComparison")
+  .then(module => ({ default: module.ModelComparison })));
+const MapComparison = lazy(() => import("../../../features/artifactReviews/MapChangeComparison")
+  .then(module => ({ default: module.MapComparison })));
+const DocumentComparison = lazy(() => import("../../../features/artifactReviews/DocumentChangeComparison")
+  .then(module => ({ default: module.DocumentComparison })));
+const historyLabels = ["Selected version", "Compare with"] as const;
 
 export type UseFileVersion = (path: string, version: ArtifactVersion) => void;
 
@@ -155,64 +161,36 @@ function versionLabel(version: FileVersion) {
 
 // A copy is a separate file. Keep its saved bytes pinned while the user
 // changes the left-hand revision. Never offer it as a restore or chat target.
-function ComparedModel({ projectId, originId, path, framingRadius, onReady }: FileHistoryScope & {
-  framingRadius: number;
-  onReady: (radius: number | null) => void;
-}) {
-  const [file, setFile] = useState<FileVersionModel | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
+function useComparedModel(projectId: string, originId: string, conversationId: string | undefined, path: string | null) {
+  const [attempt, retry] = useState(0);
+  const request = useMemo(() => path ? { scope: { projectId, originId, path }, conversationId, attempt } : null,
+    [projectId, originId, conversationId, path, attempt]);
+  const [result, setResult] = useState<{ request: typeof request; file: FileVersionModel | null }>();
   useEffect(() => {
+    if (!request) {
+      setResult(undefined);
+      return;
+    }
     const controller = new AbortController();
     const { signal } = controller;
-    void readSavedModelSnapshot({ projectId, originId, path }, signal).then(result => {
-      if (!signal.aborted) setFile(result);
+    void readSavedModelSnapshot(request.scope, signal).then(file => {
+      if (!signal.aborted) setResult({ request, file });
     }, () => {
-      if (!signal.aborted) setFailed(true);
+      if (!signal.aborted) setResult({ request, file: null });
     });
     return () => controller.abort();
-  }, [projectId, originId, path, attempt]);
-  if (failed) return (
-    <InlineNotice role="alert" tone="danger" actions={<Button variant="ghost" size="sm" onPress={() => {
-      setFailed(false);
-      setAttempt(n => n + 1);
-    }}>Try again</Button>}>
+  }, [request]);
+  if (!request) return null;
+  if (result?.request !== request) return { file: null, placeholder: <LoadingStatus>Opening model…</LoadingStatus> };
+  if (result.file) return { file: result.file };
+  return {
+    file: null,
+    placeholder: <InlineNotice role="alert" tone="danger" actions={
+      <Button variant="ghost" size="sm" onPress={() => retry(n => n + 1)}>Try again</Button>
+    }>
       Couldn’t verify this saved model. Check that the file is still available.
-    </InlineNotice>
-  );
-  if (!file) return <LoadingStatus>Opening model…</LoadingStatus>;
-  return (
-    <Suspense fallback={<LoadingStatus>Opening model…</LoadingStatus>}>
-      <ModelVersionPreview bytes={file.bytes} label="Compare with" framingRadius={framingRadius} onReady={onReady} />
-      <ModelCaption path={path} rev={file.rev} />
-    </Suspense>
-  );
-}
-
-function ModelCaption({ path, rev }: { path: string; rev: string }) {
-  return <Text variant="caption" tone="muted" className="[overflow-wrap:anywhere]">{path} · {rev.slice(0, 8)}</Text>;
-}
-
-// Mark the span between the common leading and trailing lines. Keep long
-// documents as three text nodes, with no quadratic diff or per-line DOM.
-function highlightedText(text: string, other: string | undefined, source: boolean) {
-  if (!text) return <Text tone="muted" variant="bodyCompact">Empty file</Text>;
-  if (other === undefined || text === other) return text;
-  let start = 0;
-  let end = text.length;
-  let j = other.length;
-  while (start < end && text[start] === other[start]) start++;
-  while (end > start && j > start && text[end - 1] === other[j - 1]) {
-    end--;
-    j--;
-  }
-  if (start === end) return text;
-  start = start ? text.lastIndexOf("\n", start - 1) + 1 : 0;
-  const lineEnd = text.indexOf("\n", end - 1);
-  end = lineEnd === -1 ? text.length : lineEnd + 1;
-  return <>{text.slice(0, start)}<mark className={source
-    ? "bg-amber-100 text-inherit dark:bg-amber-500/20"
-    : "bg-emerald-100 text-inherit dark:bg-emerald-500/20"}>{text.slice(start, end)}</mark>{text.slice(end)}</>;
+    </InlineNotice>,
+  };
 }
 
 function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
@@ -256,9 +234,10 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
   if (source && requestedPath && !otherPath) setSelection({ source });
   const other = selection ? selection.other : versions.length > 1 ? versions[0].commit : undefined;
   const { current, failure, retry } = useComparison(scope, props.kind, source, other, versions[0]?.commit);
-  const [sourceRadius, setSourceRadius] = useState<number | null>(null);
-  const [otherRadius, setOtherRadius] = useState<number | null>(null);
-  const framingRadius = Math.max(sourceRadius ?? 0, otherRadius ?? 0);
+  const copy = useComparedModel(projectId, originId, tabs?.conversationId, otherPath);
+  const models = useModelComparisonState();
+  const sourceReady = !!current && models.left?.version === current.source;
+  const otherReady = !!current && models.right?.version === current.other;
   const [pendingRevision, setPendingRevision] = useState<string | null>(null);
   const confirming = pendingRevision !== null && pendingRevision === current?.source.rev;
   const [restoring, setRestoring] = useState(false);
@@ -268,7 +247,7 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
   const mapBase = current?.mapBase;
   const selectedMap = current && "features" in current.source ? current.source : null;
   // A saved reference is independent of the live buffer and the right to write.
-  const canReference = !failure && !restoring && (props.kind === "model" ? !!sourceRadius :
+  const canReference = !failure && !restoring && (props.kind === "model" ? sourceReady :
     map ? selectedMap?.warnings.length === 0 : true);
   const showRestore = !otherPath && !readOnly && (!map || props.atomic);
   const blocked = readOnly ? "This file is read-only." :
@@ -283,7 +262,7 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
     props.kind === "model" && props.changed ? "A new model is available. Close history to update the viewer." :
     documentChanged || snapshot.blobOid !== file.blobOid ? "The open file has changed. Reopen history to compare it again." :
     !snapshot.blobOid ? "Reopen the file to check its saved version before restoring." :
-    props.kind === "model" && (!sourceRadius || (other && !otherRadius)) ?
+    props.kind === "model" && (!sourceReady || (other && !otherReady)) ?
       "Wait for the model previews before restoring." :
     current?.source.blobOid === snapshot.blobOid ? "This version already matches the open file." : null;
 
@@ -325,15 +304,13 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
     }
   }
 
-  function pane(isSource: boolean) {
-    const label = isSource ? "Selected version" : "Compare with";
+  function selector(isSource: boolean) {
+    const label = historyLabels[isSource ? 0 : 1];
     const copy = !isSource && otherPath;
     const version = isSource ? source : copy ? "file:" + copy : other;
     if (!version && (isSource || (!paths.length && versions.length < 2))) return null;
-    const value = isSource ? current?.source : current?.other;
-    const opposite = isSource ? current?.other : current?.source;
     return (
-      <section className="flex min-w-0 flex-col gap-2" aria-label={label}>
+      <div className="flex min-w-0 flex-col gap-2">
         <Text variant="captionStrong" tone="muted">{label}</Text>
         <Select native size="sm" aria-label={label} value={version ?? ""}
           disabled={restoring || (versions.length < 2 && (isSource || !paths.length))}
@@ -366,28 +343,27 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
         {!version && <Text variant="bodyCompact" tone="muted">
           Choose another saved model to compare at the same scale.
         </Text>}
-        {copy ? (
-          <ComparedModel key={JSON.stringify([projectId, originId, tabs?.conversationId, copy])}
-            projectId={projectId} originId={originId} path={copy} framingRadius={framingRadius} onReady={setOtherRadius} />
-        ) : value && ("features" in value ? (
-          <Suspense fallback={<LoadingStatus>Opening map…</LoadingStatus>}>
-            <MapVersionPreview key={version} version={value} label={label}
-              opposite={opposite && "features" in opposite ? opposite : null} />
-          </Suspense>
-        ) : "bytes" in value ? (
-          <Suspense fallback={<LoadingStatus>Opening model…</LoadingStatus>}>
-            <ModelVersionPreview key={version} bytes={value.bytes} label={label} framingRadius={framingRadius}
-              onReady={isSource ? setSourceRadius : setOtherRadius} />
-            {isSource && otherPath && <ModelCaption path={snapshot.path} rev={value.rev} />}
-          </Suspense>
-        ) : (
-          <pre key={version} tabIndex={0} aria-label={label + " text"}
-            className="min-h-32 max-h-[28dvh] flex-1 overflow-auto overscroll-contain whitespace-pre-wrap rounded-xl border border-slate-200/80 bg-slate-50 p-4 font-mono text-sm leading-6 text-midnight [overflow-wrap:anywhere] sm:min-h-56 sm:max-h-[50dvh] dark:border-[color:var(--color-studio-dark-divider)] dark:bg-[var(--color-studio-dark-active)] dark:text-slate-100">
-            {highlightedText(value.text, opposite && "text" in opposite ? opposite.text : undefined, isSource)}
-          </pre>
-        ))}
-      </section>
+      </div>
     );
+  }
+
+  // The dialog already owns the verified versions needed for its actions.
+  // Pass those exact objects to the same renderers chat uses after its reads.
+  function comparison() {
+    const before = current?.source;
+    const after = current?.other;
+    if (props.kind === "model" && (before || copy)) {
+      return <ModelComparison labels={historyLabels} state={models}
+        beforePath={snapshot.path} before={before && "bytes" in before ? before : null}
+        afterPath={otherPath ?? snapshot.path} after={copy?.file ?? (after && "bytes" in after ? after : null)}
+        placeholder={copy?.placeholder} />;
+    }
+    if (!before) return null;
+    if ("features" in before) return <MapComparison labels={historyLabels}
+      before={before} after={after && "features" in after ? after : null} />;
+    if ("text" in before) return <DocumentComparison labels={historyLabels} path={snapshot.path}
+      before={before.text} after={after && "text" in after ? after.text : null} />;
+    return null;
   }
 
   return (
@@ -401,10 +377,13 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
         {source && (
           <div className={props.kind === "model" && (other || paths.length || versions.length > 1)
             ? "grid grid-cols-2 gap-2 sm:gap-4" : other ? "grid gap-4 sm:grid-cols-2" : ""}>
-            {pane(true)}
-            {pane(false)}
+            {selector(true)}
+            {selector(false)}
           </div>
         )}
+        <Suspense fallback={<LoadingStatus>Opening preview…</LoadingStatus>}>
+          {comparison()}
+        </Suspense>
         {failure ? (
           <InlineNotice role="alert" tone="danger" actions={<Button variant="ghost" size="sm" onPress={retry}>Try again</Button>}>
             {failure}
@@ -440,7 +419,7 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
           </Text>
           {(props.onUseVersion || showRestore || (otherPath && !readOnly)) && (
             <div className="ml-auto flex max-w-full flex-wrap justify-end gap-2">
-              {props.kind === "model" && "bytes" in current.source && !confirming && sourceRadius && (
+              {props.kind === "model" && "bytes" in current.source && !confirming && sourceReady && (
                 <SavedModelActions projectId={projectId} originId={originId} path={snapshot.path}
                   editor={props.file} selected={current.source} unavailable={readOnly || saving || restoring}
                   changed={!!props.changed || snapshot.blobOid !== props.file.blobOid} />

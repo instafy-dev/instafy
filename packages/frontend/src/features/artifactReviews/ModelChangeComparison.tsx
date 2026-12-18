@@ -1,5 +1,6 @@
 import type { FileHistoryScope } from "../../screens/studio/components/fileVersionHistory";
-import { lazy, useState } from "react";
+import { lazy, useCallback, type ReactNode } from "react";
+import { useModelComparisonState } from "./modelChangeReview";
 import { Download, Link } from "iconoir-react";
 import { IconButton } from "../../components/Button";
 import { useModelCameraLink } from "../../ar/useModelCameraLink";
@@ -25,32 +26,60 @@ function downloadVersion(path: string, version: FileVersionModel) {
 }
 
 export default function ModelChangeComparison(props: ArtifactChangeReviewProps) {
-  const [linked, setLinked] = useState(true);
+  const state = useModelComparisonState();
+  return <VersionPair {...props} read={readModelVersion}>{(before, after) => (
+    <ModelComparison before={before} after={after} beforePath={props.beforePath}
+      afterPath={props.group.primaryPath} state={state} />
+  )}</VersionPair>;
+}
+
+interface ModelComparisonProps {
+  before: FileVersionModel | null;
+  beforePath: string;
+  after: FileVersionModel | null;
+  afterPath: string;
+  state: ReturnType<typeof useModelComparisonState>;
+  labels?: readonly [string, string];
+  placeholder?: ReactNode;
+}
+
+export function ModelComparison({ before, beforePath, after, afterPath, state, labels, placeholder }: ModelComparisonProps) {
+  const { left, right, setLeft, setRight, linked, setLinked } = state;
   const link = useModelCameraLink(linked);
-  const [left, setLeft] = useState<number | null>(null);
-  const [right, setRight] = useState<number | null>(null);
-  const radius = Math.max(left ?? 0, right ?? 0);
-  function pane(label: string, path: string, model: FileVersionModel, ready: typeof setLeft) {
+  const radius = Math.max(left?.version === before ? left.radius : 0, right?.version === after ? right.radius : 0);
+  const firstReady = useCallback((radius: number | null) => {
+    setLeft(before && radius ? { version: before, radius } : null);
+  }, [before, setLeft]);
+  const secondReady = useCallback((radius: number | null) => {
+    setRight(after && radius ? { version: after, radius } : null);
+  }, [after, setRight]);
+
+  function pane(index: 0 | 1, path: string, model: FileVersionModel, ready: typeof firstReady) {
+    const label = labels?.[index] ?? (index === 0 ? "Before" : "After");
+    const downloadLabel = labels ? (index === 0 ? "Download selected model" : "Download comparison model")
+      : `Download ${label.toLowerCase()} model`;
     return <section aria-label={label} className="min-w-0">
       <div className="mb-1.5 flex min-w-0 flex-wrap items-center gap-x-2">
-        <h3 className="text-sm font-semibold">{label}</h3>
-        <span className="order-last w-full truncate text-xs text-slate-500 sm:order-none sm:w-auto sm:flex-1 dark:text-slate-400"
-          title={path}>{path.split("/").pop()}</span>
-        <IconButton aria-label={`Download ${label.toLowerCase()} model`} variant="ghost" size="xs" tone="muted"
+        {!labels && <h3 className="text-sm font-semibold">{label}</h3>}
+        <span className={"min-w-0 truncate text-xs text-slate-500 dark:text-slate-400 " +
+          (labels ? "flex-1" : "order-last w-full sm:order-none sm:w-auto sm:flex-1")} title={path}>
+          {labels && beforePath !== afterPath ? path + " · " + model.rev.slice(0, 8) : path.split("/").pop()}
+        </span>
+        <IconButton aria-label={downloadLabel} variant="ghost" size="xs" tone="muted"
           className="ml-auto" onPress={() => downloadVersion(path, model)}>
           <Download className="size-4" aria-hidden />
         </IconButton>
       </div>
-      <ModelVersionPreview label={`${label} · ${path}`} bytes={model.bytes} framingRadius={radius}
-        onReady={ready} cameraLink={link} />
+      <ModelVersionPreview key={path + model.rev} label={labels ? label : `${label} · ${path}`} bytes={model.bytes}
+        framingRadius={radius} onReady={ready} cameraLink={link} />
     </section>;
   }
-  return <VersionPair {...props} read={readModelVersion}>{(before, after) => <>
-    <div className="grid grid-cols-2 gap-2 sm:gap-4">
-      {pane("Before", props.beforePath, before, setLeft)}
-      {pane("After", props.group.primaryPath, after, setRight)}
+  return <>
+    <div className={after || placeholder ? "grid grid-cols-2 gap-2 sm:gap-4" : ""}>
+      {before ? pane(0, beforePath, before, firstReady) : <div />}
+      {after ? pane(1, afterPath, after, secondReady) : placeholder}
     </div>
-    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+    {before && after && <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1">
       <button type="button" aria-pressed={linked} onClick={() => setLinked(value => !value)}
         className="inline-flex items-center gap-1.5 rounded-full border border-slate-300 px-3 py-1.5 text-xs font-medium aria-pressed:border-primary-300 aria-pressed:bg-primary-50 aria-pressed:text-primary-800 dark:border-white/15 dark:aria-pressed:border-primary-400/40 dark:aria-pressed:bg-primary-400/10 dark:aria-pressed:text-primary-200">
         <Link className="size-3.5" aria-hidden /> Link views
@@ -59,6 +88,6 @@ export default function ModelChangeComparison(props: ArtifactChangeReviewProps) 
         {before.blobOid === after.blobOid ? "The model files are identical." :
           linked ? "Drag either model to rotate both." : "Rotate and zoom each model separately."}
       </p>
-    </div>
-  </>}</VersionPair>;
+    </div>}
+  </>;
 }

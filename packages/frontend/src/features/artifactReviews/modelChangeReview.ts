@@ -1,4 +1,5 @@
-import { lazy } from "react";
+import { lazy, useState } from "react";
+import type { FileVersionModel } from "../../screens/studio/components/modelVersionHistory";
 import type { FrontendArtifactChangeReviewContribution } from "../frontendFeatureModule";
 
 export const modelChangeReview: FrontendArtifactChangeReviewContribution = {
@@ -15,3 +16,14 @@ export const modelChangeReview: FrontendArtifactChangeReviewContribution = {
   },
   Comparison: lazy(() => import("./ModelChangeComparison")),
 };
+
+// A readiness result belongs to one verified version, never to the slot
+// it used to occupy. History also uses this to guard restore and chat.
+type ReadyModel = { version: FileVersionModel; radius: number };
+
+export function useModelComparisonState() {
+  const [left, setLeft] = useState<ReadyModel | null>(null);
+  const [right, setRight] = useState<ReadyModel | null>(null);
+  const [linked, setLinked] = useState(true);
+  return { left, right, setLeft, setRight, linked, setLinked };
+}

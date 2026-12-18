@@ -79,6 +79,53 @@ describe("verifiedModelRevision", () => {
 describe("readSavedModelSnapshot", () => {
   const { signal } = new AbortController();
 
+  describe("when the checkout needs a history lookup", () => {
+    const history = vi.mocked(controllerClient.workspace.git.fetchHistory);
+    const busy = { supported: true, entries: [], busy: true };
+    beforeEach(async () => {
+      list.mockResolvedValueOnce({ ...await listing(), originMode: "desktop", rev: null });
+      vi.useFakeTimers();
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it("retries a busy checkout without replacing the original live identity", async () => {
+      history.mockResolvedValueOnce(busy).mockResolvedValueOnce({
+        supported: true, entries: [{ commit: rev }],
+      } as Awaited<ReturnType<typeof history>>);
+      const read = readSavedModelSnapshot(scope, signal);
+      await vi.runAllTimersAsync();
+      await expect(read).resolves.toMatchObject({ rev, bytes: model });
+      expect(history).toHaveBeenCalledTimes(2);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(sign).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      { response: busy, count: 3 },
+      { response: { supported: true, entries: [], error: "missing" }, count: 1 },
+    ])(
+      "stops after $count attempts for $response", async ({ response, count }) => {
+        history.mockResolvedValue(response);
+        const result = expect(readSavedModelSnapshot(scope, signal)).rejects.toThrow("verify");
+        await vi.runAllTimersAsync();
+        await result;
+        expect(history).toHaveBeenCalledTimes(count);
+        expect(sign).not.toHaveBeenCalled();
+      },
+    );
+
+    it("does not send another lookup if the comparison closes during the wait", async () => {
+      history.mockResolvedValue(busy);
+      const controller = new AbortController();
+      const result = expect(readSavedModelSnapshot(scope, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(0);
+      controller.abort();
+      await vi.runAllTimersAsync();
+      await result;
+      expect(history).toHaveBeenCalledOnce();
+    });
+  });
+
   it("checks the live and pinned listings, then downloads just the saved GLB", async () => {
     const request = { ...scope, routing: "default" };
     await expect(readSavedModelSnapshot(scope, signal)).resolves.toEqual({
