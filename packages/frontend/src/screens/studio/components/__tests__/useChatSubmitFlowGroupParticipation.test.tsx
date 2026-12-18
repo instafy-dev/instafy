@@ -338,6 +338,40 @@ describe("useChatSubmitFlow group participation ordering", () => {
     expect(options.performSubmit).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { chat: "original", imageFiles: [] },
+    { chat: null, imageFiles: [new File(["photo"], "photo.jpg", { type: "image/jpeg" })] },
+  ])("shows a first send in chat $chat through the runtime check and controller request", async ({ chat, imageFiles }) => {
+    let finishCheck!: () => void;
+    let finishSend!: () => void;
+    const options = createOptions({
+      activeProjectId: "space",
+      imageFiles,
+      isAssistantTyping: false,
+      runtimeReady: true,
+      credentialsReady: true,
+      outOfCredits: false,
+      resolveGroupParticipationBeforeSubmit: async ({ metadata }) => ({ mode: "dispatch", metadata }),
+      fetchRuntimeStatus: () => new Promise(resolve => { finishCheck = () => resolve(null); }),
+      performSubmit: () => new Promise(resolve => { finishSend = () => resolve(true); }),
+    });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    const render = (id: string | null) => act(async () => root.render(
+      <Harness options={{ ...options, activeConversationId: id, activeConversationEntry: id ? options.activeConversationEntry : null }} resultRef={resultRef} />,
+    ));
+    await render(chat);
+    let submit: Promise<boolean> | undefined;
+    await act(async () => { submit = resultRef.current?.submitMessage(); });
+    expect(resultRef.current?.sendingMessage).toBe(true);
+    await render("other");
+    expect(resultRef.current?.sendingMessage).toBe(false);
+    await render(chat);
+    await act(async () => finishCheck());
+    expect(resultRef.current?.sendingMessage).toBe(true);
+    await act(async () => { finishSend(); await submit; });
+    expect(resultRef.current?.sendingMessage).toBe(false);
+  });
+
   it("coalesces repeated sends while ambient participation is resolving", async () => {
     let resolveParticipation:
       | ((value: Awaited<ReturnType<HookOptions["resolveGroupParticipationBeforeSubmit"]>>) => void)
@@ -361,6 +395,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
     });
 
     expect(resultRef.current?.submissionPending).toBe(true);
+    expect(resultRef.current?.sendingMessage).toBe(false); // Another turn is already running.
     expect(resolveGroupParticipationBeforeSubmit).toHaveBeenCalledTimes(1);
 
     await act(async () => {

@@ -6,9 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveEffectiveRuntimeSelection } from "../../runtime/hooks/hostedRuntimePolicySelectors";
 import type { ControllerRuntimeStatusEntry } from "../../sdk/instafy";
 import type { ConversationState } from "../conversationState";
+import { STALE_DISPATCHING_SEND_TIMEOUT_MS } from "../runLiveness";
 
 const ensureRuntimeMock = vi.hoisted(() => vi.fn(async () => null));
 const sendMessageMock = vi.hoisted(() => vi.fn());
+const listMessagesMock = vi.hoisted(() => vi.fn());
 const recordMessageMock = vi.hoisted(() => vi.fn());
 const createBlankMock = vi.hoisted(() => vi.fn());
 const setConversationControllerIdMock = vi.hoisted(() => vi.fn());
@@ -25,6 +27,7 @@ vi.mock("../../sdk/instafy", async () => {
         createBlank: createBlankMock,
         recordMessage: recordMessageMock,
         sendMessage: sendMessageMock,
+        listMessages: listMessagesMock,
       },
       runtimes: {
         ...actual.controllerClient.runtimes,
@@ -536,6 +539,51 @@ describe("useConversationControllerDispatch marks a send on its way", () => {
     expect(order[0]!.split(" ")[2]).not.toBe(order[2]!.split(" ")[2]);
     // The failure still shows in the chat as before.
     expect(appendMessagesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["same", "other message", "other author", "other text"])("checks a stalled send against history (%s)", async (match) => {
+    vi.useFakeTimers();
+    try {
+      sendMessageMock.mockReturnValueOnce(new Promise(() => {}));
+      listMessagesMock.mockResolvedValueOnce({ messages: [{
+        role: "user", runId: "run-1", content: match === "other text" ? "hi" : "hello",
+        createdBy: match === "other author" ? "user-2" : "user-1",
+        metadata: { prompt_metadata: { clientMessageId: match === "other message" ? "another" : "mine" } },
+      }] });
+      const pending = api!.sendPromptToController("conversation-local", "hello", { clientMessageId: "mine" });
+      await vi.advanceTimersByTimeAsync(STALE_DISPATCHING_SEND_TIMEOUT_MS);
+      expect(sendMessageMock).toHaveBeenCalledTimes(1);
+      expect(sendMessageMock.mock.calls[0][0].signal.aborted).toBe(true);
+      expect(order.at(-1)).toBe(order[0]!.replace("begin", "end"));
+      if (match === "same") {
+        expect(await pending).toMatchObject({ ok: true, runIds: ["run-1"] });
+        expect(order[1]).toBe("link run-1 conversation-local");
+        expect(appendMessagesMock).not.toHaveBeenCalled();
+      } else {
+        expect(await pending).toMatchObject({ ok: false, errorMessage: expect.stringContaining("confirm delivery") });
+        expect(appendMessagesMock).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never posts after conversation creation misses the send deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      let finish!: (value: { conversationId: string }) => void;
+      createBlankMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      const pending = api!.sendPromptToController("conversation-local", "hello", null, undefined,
+        { ...buildConversation(), controllerId: null });
+      await vi.advanceTimersByTimeAsync(STALE_DISPATCHING_SEND_TIMEOUT_MS);
+      expect(await pending).toMatchObject({ ok: false });
+      finish({ conversationId: CONTROLLER_CONVERSATION_ID });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sendMessageMock).not.toHaveBeenCalled();
+      expect(order.at(-1)).toBe(order[0]!.replace("begin", "end"));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("never marks a send that may start no agent, and still sends it", async () => {

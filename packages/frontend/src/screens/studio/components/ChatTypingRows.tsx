@@ -55,8 +55,7 @@ function AssistantTypingStatusLine({
   onToggleThinkingLabel: () => void;
 }) {
   const isFinalizing = snapshot.phase === "finalizing";
-  // The same steady label as the turn's own line, which takes over from this
-  // row: a turn opens with one "Starting…", not three labels in a second.
+  // Keep the same steady label as the turn's own line when it takes over.
   // The runtime-busy notice (the one label that wraps) asks the person to
   // act, so it never waits behind the label before it.
   const label = useSteadyActivityLabel(snapshot.label, !hidden, snapshot.wraps);
@@ -115,6 +114,7 @@ function AssistantTypingStatusLine({
 export function ChatTypingRows({
   identityLayout = "participants",
   peerTypingLabel,
+  sendingMessage = false,
   isAssistantTyping,
   isAssistantTypingCoveredByJobThreadPreview,
   typingAgents,
@@ -136,6 +136,7 @@ export function ChatTypingRows({
 }: {
   identityLayout?: "solo" | "participants";
   peerTypingLabel: string | null;
+  sendingMessage?: boolean;
   isAssistantTyping: boolean;
   isAssistantTypingCoveredByJobThreadPreview: boolean;
   typingAgents: AssistantTypingAgent[];
@@ -172,7 +173,8 @@ export function ChatTypingRows({
   // row shows nothing, not even the spacer below, which would be a second
   // face with no words under that row.
   const coveredByNewestRow = isAssistantTyping && isAssistantTypingCoveredByJobThreadPreview;
-  const showAssistantStatus = isAssistantTyping && !coveredByNewestRow && !suppressAssistantStatus;
+  const canShowStatus = !coveredByNewestRow && !suppressAssistantStatus;
+  const showAssistantStatus = canShowStatus && isAssistantTyping && !sendingMessage;
   const usesCanonicalOcto = usesCanonicalOctoAvatar({
     handle: typingAgentHandle,
     avatarSeed: typingAgentAvatarSeed,
@@ -189,7 +191,6 @@ export function ChatTypingRows({
   const assistantStatusSnapshot = useMemo<AssistantTypingStatusSnapshot>(
     () => ({
       phase: typingIndicatorState?.phase ?? null,
-      // The words are the panel's: one "Starting…" until the turn's first step.
       label: typingStatusLabel,
       ariaLabel: typingStatusAriaLabel,
       expanded: isThinkingLabelExpanded,
@@ -347,7 +348,11 @@ export function ChatTypingRows({
           />
         </ChatBubbleRow>
       ) : null}
-      {assistantStatusToRender ? (
+      {canShowStatus && sendingMessage ? (
+        <div role="status" data-testid="chat-message-sending" className="flex min-h-8 items-center px-1 text-xs text-slate-500 dark:text-slate-400">
+          Sending…
+        </div>
+      ) : assistantStatusToRender ? (
         <ChatBubbleRow
           align="left"
           collapseAvatarOnNarrow

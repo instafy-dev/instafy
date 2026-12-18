@@ -51,7 +51,7 @@ function resolvePromptMetadataRecord(
   return metadata;
 }
 
-function resolveClientMessageIdFromMetadata(
+export function resolveClientMessageIdFromMetadata(
   metadata: Record<string, unknown> | null,
 ): string | null {
   const promptMetadata = resolvePromptMetadataRecord(metadata);

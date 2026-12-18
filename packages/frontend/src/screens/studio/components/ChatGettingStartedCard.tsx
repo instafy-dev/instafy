@@ -451,8 +451,8 @@ export function ChatGettingStartedCard({
                   most needs the sentence telling them to type. */}
               <Text
                 as="p"
-                variant="caption"
-                tone="muted"
+                variant="body"
+                tone="primary"
                 className="mt-2.5"
                 data-testid="onboarding-type-hint"
               >

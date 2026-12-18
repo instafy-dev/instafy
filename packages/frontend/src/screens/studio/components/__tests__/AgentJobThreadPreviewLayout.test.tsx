@@ -522,7 +522,7 @@ describe("AgentJobThreadPreviewLayout", () => {
   // Every turn used to open with "Starting…", also on a machine that was
   // already running. The line reads the chat's live start (ChatPanel's
   // workspaceStarting), so it and the typing row before it say the same word.
-  it("says Starting… only while the space's machine starts, and Thinking… once the model began", async () => {
+  it("says Starting workspace… only while the space's machine starts, and Thinking… once the model began", async () => {
     // The turn is on its way (a status of its own, just now) and the model has not begun.
     const onItsWay: ChatMessage = {
       id: "octo-status",
@@ -557,7 +557,7 @@ describe("AgentJobThreadPreviewLayout", () => {
       return container.querySelector('[data-testid="turn-activity-line"]')?.textContent ?? null;
     };
 
-    expect(await render(threadMessage([onItsWay]), true)).toBe("Starting…");
+    expect(await render(threadMessage([onItsWay]), true)).toBe("Starting workspace…");
     await act(async () => {
       root.unmount();
     });

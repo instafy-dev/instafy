@@ -141,19 +141,19 @@ describe("isRuntimeAlertSupersededByStart", () => {
 describe("resolveAgentWaitingActivityCopy", () => {
   // A local test: "Octo is starting its workspace…", "Octo is waiting for its
   // turn…" and "Thinking…" inside 1.1 s. A turn opens with one label.
-  it("says Starting… while the workspace starts, queued or not", () => {
+  it("says Starting workspace… while the workspace starts, queued or not", () => {
     for (const state of [
       { workspaceStarting: true, queued: true },
       { workspaceStarting: true, queued: false },
     ]) {
       expect(resolveAgentWaitingActivityCopy({ displayNames: ["Octo"], ...state }), JSON.stringify(state)).toEqual({
-        label: "Starting…",
-        ariaLabel: "Octo is starting",
+        label: "Starting workspace…",
+        ariaLabel: "Octo is starting the workspace",
       });
     }
     expect(
       resolveAgentWaitingActivityCopy({ displayNames: ["Octo", "Reviewer"], workspaceStarting: true, queued: false }),
-    ).toEqual({ label: "Starting…", ariaLabel: "Octo, Reviewer are starting" });
+    ).toEqual({ label: "Starting workspace…", ariaLabel: "Octo, Reviewer are starting the workspace" });
   });
 
   // Every turn used to open with "Starting…", also when the space's machine
@@ -213,7 +213,7 @@ describe("resolveAgentWaitingActivityCopy", () => {
         queued: false,
         turnEngineStartingLine: null,
       }).label,
-    ).toBe("Starting…");
+    ).toBe("Starting workspace…");
   });
 });
 
@@ -268,7 +268,7 @@ describe("a turn queued behind another chat's turn", () => {
     expect(anotherChatWaitStartsAt(null, runs, SENT_AT)).toBeNull();
   });
 
-  it("reads the waiting line, below Starting… and the runtime slot wall", () => {
+  it("reads the waiting line, below Starting workspace… and the runtime slot wall", () => {
     expect(
       resolveAgentWaitingActivityCopy({
         displayNames: ["Octo"],
@@ -296,7 +296,7 @@ describe("a turn queued behind another chat's turn", () => {
         queued: true,
         waitingForAnotherChat: true,
       }).label,
-    ).toBe("Starting…");
+    ).toBe("Starting workspace…");
     expect(
       resolveAgentWaitingActivityCopy({
         displayNames: ["Octo"],
@@ -505,6 +505,6 @@ describe("resolveAgentWaitingActivityCopy runtime slot wall", () => {
       queued: false,
       runtimeLimit: null,
     });
-    expect(copy.label).toBe("Starting…");
+    expect(copy.label).toBe("Starting workspace…");
   });
 });

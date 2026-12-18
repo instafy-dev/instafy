@@ -64,6 +64,21 @@ describe("bounded project conversation discovery", () => {
     vi.restoreAllMocks();
   });
 
+  it("releases all first-send waiters when shared chat creation stalls", async () => {
+    const fetchMock = vi.fn()
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ conversationId: "created" })));
+    vi.stubGlobal("fetch", fetchMock);
+    const params = { projectId: "project-1", metadata: { localId: "stalled-blank" } };
+    const first = createBlankControllerConversation(params);
+    const second = createBlankControllerConversation(params);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await Promise.all([first, second])).toEqual([null, null]);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+    await expect(createBlankControllerConversation(params)).resolves.toEqual({ conversationId: "created" });
+  });
+
   it("requests internal roots separately and preserves the controller-derived purpose", async () => {
     const record = { id: "anchor", internalPurpose: "space_review", metadata: {} };
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify([record])));
