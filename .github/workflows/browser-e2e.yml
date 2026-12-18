@@ -231,7 +231,7 @@ jobs:
           fetch-depth: 1
           submodules: false
       - name: Fetch pinned Codex
-        run: bash scripts/checkout-rustfmt-codex.sh
+        run: bash scripts/checkout-pinned-codex.sh
       - name: Set up pnpm
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
@@ -312,7 +312,7 @@ jobs:
           fetch-depth: 1
           submodules: false
       - name: Fetch pinned Codex
-        run: bash scripts/checkout-rustfmt-codex.sh
+        run: bash scripts/checkout-pinned-codex.sh
       - name: Set up pnpm
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:

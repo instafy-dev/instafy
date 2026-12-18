@@ -297,7 +297,13 @@ test('every bounded child independently checks out and installs the same exact N
     assert.match(text, /^    timeout-minutes: 30$/mu);
     assert.doesNotMatch(text, /^    (?:if|needs|strategy|environment):|continue-on-error|secrets\./mu);
     assert.match(text, /actions\/checkout@d23441a48e516b6c34aea4fa41551a30e30af803/u);
-    assert.match(text, /submodules: recursive/u);
+    const rootCheckout = step(lane.key, 'Checkout repository');
+    const depth = lane.key === 'javascript-contracts' ? 2 : 1;
+    assert.ok(rootCheckout.includes('          fetch-depth: ' + depth + '\n          submodules: false\n'));
+    const fetch = step(lane.key, 'Fetch pinned Codex');
+    assert.equal(fetch, '      - name: Fetch pinned Codex\n        run: bash scripts/checkout-pinned-codex.sh\n');
+    assert.ok(text.indexOf(rootCheckout) < text.indexOf(fetch) && text.indexOf(fetch) < text.indexOf('Set up pnpm'));
+    assert.doesNotMatch(text, /submodules: recursive|git submodule/u);
     assert.match(text, /persist-credentials: false/u);
     assert.match(text, /ref: \$\{\{ github\.sha \}\}/u);
     assert.match(text, /pnpm\/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1/u);
@@ -374,6 +380,7 @@ test('the complete pre-split command inventory and working directories are uncha
   // Reviewed inventory from build.yml at db5e0c1. Hash normalized run text plus
   // working-directory, not just command substrings that could hide new skips.
   const original = {
+    'Fetch pinned Codex': '275a8a516ab3c7a7943ec09e6f9114ae592a66a60fc9282b66ba166b7d63fb32',
     'Install dependencies': 'e77ccc60f79964794528b62d01c6c28548ed751c0da9fb1ed7f94c1ed7e8ce17',
     // Reviewed addition: --base-from-github-event, which also fails a pull request or merge group whose
     // added migrations do not sort after its base's newest.
@@ -439,7 +446,7 @@ test('the complete pre-split command inventory and working directories are uncha
     assert.equal(createHash('sha256').update(JSON.stringify({ run, workingDirectory })).digest('hex'), original[name], name);
     found.push(name);
   }
-  assert.deepEqual(found.sort(), [...Object.keys(original), ...Array(3).fill('Install dependencies')].sort());
+  assert.deepEqual(found.sort(), [...Object.keys(original), ...Array(3).fill('Install dependencies'), ...Array(3).fill('Fetch pinned Codex')].sort());
 });
 
 test('the full frontend, CLI, provider artifact and Desktop commands are preserved without filtering', () => {
@@ -506,6 +513,8 @@ test('inline guest qualification rejects wrong identity and a non-ARM Linux Dock
       return calls;
     };
     assert.doesNotThrow(() => evaluate());
+    const timeouts = evaluate().filter(([, args]) => args.at(-1) === 'timeout');
+    assert.equal(timeouts.length, item.key === 'javascript' ? 0 : 1, item.key);
     for (const override of [{ platform: 'darwin' }, { arch: 'x64' }, { getuid: () => 0 }, { versions: { node: '20.20.2' } }, { env: {} },
       { env: { RUNNER_OS: 'Linux', RUNNER_ARCH: 'ARM64', INSTAFY_CI_JOB_ISOLATION: 'ephemeral', INSTAFY_ENV_DIR: '/inert' } }]) assert.throws(() => evaluate(override));
     if (item.key === 'javascript-contracts') {

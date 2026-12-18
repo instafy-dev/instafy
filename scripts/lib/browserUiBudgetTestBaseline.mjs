@@ -28,7 +28,7 @@ const partCheckout = `          ref: \${{ github.sha }}
           fetch-depth: 1
           submodules: false
       - name: Fetch pinned Codex
-        run: bash scripts/checkout-rustfmt-codex.sh
+        run: bash scripts/checkout-pinned-codex.sh
 `;
 const aggregateTools = "for (const tool of ['bash', 'git'])";
 const aggregateSteps = [

@@ -812,7 +812,7 @@ test('Rust formatting checks out the exact root without persisted credentials be
     assert.ok(checkout.includes('          ' + input + '\n'), input);
   }
   const fetch = step('rust-fmt', 'Fetch pinned Codex for rustfmt');
-  assert.match(fetch, /run: bash scripts\/checkout-rustfmt-codex\.sh\n/u);
+  assert.match(fetch, /run: bash scripts\/checkout-pinned-codex\.sh\n/u);
   const text = job('rust-fmt');
   assert.ok(text.indexOf(checkout) < text.indexOf(fetch) && text.indexOf(fetch) < text.indexOf('Check formatting'));
   assert.doesNotMatch(text, /continue-on-error|secrets\.|submodules: recursive/u);
@@ -866,7 +866,7 @@ exec git -C "$5" fetch --no-tags --depth=1 "file://$HOME/upstream" "$ref"
   fs.writeFileSync(path.join(dir, 'sleep'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
   const run = (mode, count) => {
     fs.writeFileSync(path.join(dir, 'attempts'), '');
-    const p = spawnSync('bash', [path.join(root, 'scripts/checkout-rustfmt-codex.sh')], {
+    const p = spawnSync('bash', [path.join(root, 'scripts/checkout-pinned-codex.sh')], {
       cwd: dir, env: { ...env, PIN: pin, MODE: mode }, encoding: 'utf8', timeout: 10000,
     });
     assert.ifError(p.error);

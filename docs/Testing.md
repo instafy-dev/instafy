@@ -607,9 +607,10 @@ contributions do not require that manual security review.
 
 The required `JavaScript packages` context is a strict aggregate over four
 independent jobs, subject only to the canceled-main exception above. Each child
-has a 30-minute limit, checks out the same exact event commit and recursive
-submodules, and performs its own unfiltered frozen
-monorepo installation on Node20. No existing check is removed:
+has a 30-minute limit, checks out the exact event commit and fetches its
+pinned Codex revision using the [same bounded checkout as Rust formatting](#bounded-rust-ci).
+The contracts job also keeps the event commit’s parents for migration checks.
+Each child performs its own unfiltered frozen monorepo installation on Node20.
 
 | Child | Checks | Runner-label suffix |
 | --- | --- | --- |

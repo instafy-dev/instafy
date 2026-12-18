@@ -131,7 +131,7 @@ test("browser qualification fails before checkout for wrong isolation, platform,
 });
 
 test("only the two Browser UI shards fetch the pinned Codex commit before setup", () => {
-  const helper = "scripts/checkout-rustfmt-codex.sh";
+  const helper = "scripts/checkout-pinned-codex.sh";
   assert.ok(fs.statSync(path.join(root, helper)).isFile());
   assert.equal(read(".github/workflows/browser-e2e.yml").split(helper).length - 1, partKeys.length);
   for (const key of partKeys) {
@@ -305,7 +305,7 @@ test("historical workflow proofs reverse only the reviewed Browser UI split and 
   const bothParts = (from, to) => inFirst(from, to).replace(second, () => second.replace(from, () => to));
   for (const changed of [
     inFirst("ref: ${{ github.sha }}", "ref: main"),
-    inSecond("run: bash scripts/checkout-rustfmt-codex.sh", "run: true"),
+    inSecond("run: bash scripts/checkout-pinned-codex.sh", "run: true"),
     bothParts("          fetch-depth: 1\n", ""),
     bothParts("persist-credentials: false", "persist-credentials: true"),
     bothParts("submodules: false", "submodules: recursive"),
