@@ -1,5 +1,6 @@
 import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
-import { CubeScan } from "iconoir-react";
+import { CubeScan, Download, EditPencil, Refresh } from "iconoir-react";
+import { ModelViewButton } from "./ModelViewButton";
 import { Button } from "../components/Button";
 import { Input } from "../components/Input";
 import { Select } from "../components/Select";
@@ -52,14 +53,15 @@ export interface ARWorkspaceProps {
 function partInstruction(prompt: PartFocus["prompt"], edit: Edit, groupedScan: boolean, failed: boolean) {
   if (prompt === "checking") return "Checking this part against the saved model…";
   const adjusted = edit.percent !== initialEdit.percent || edit.yaw !== initialEdit.yaw;
-  if (adjusted && edit.note) return "Reset the view and clear your new note to select a part.";
-  if (adjusted) return "Reset the view to select a part.";
+  if (adjusted && edit.note) return "Open Adjust model, reset size and rotation and clear your new note to select a part.";
+  if (adjusted) return "Open Adjust model and reset size and rotation to select a part.";
   if (edit.note) return "Clear your new note to select a part.";
   if (failed) return "Choose a part again for chat.";
   return groupedScan ? "Tap a surface again for chat." : "Tap a part again for chat.";
 }
 
-function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPick, updateStatus, calibration: Calibration, correction }: {
+function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPick, updateStatus, calibration: Calibration, correction,
+  onPreview, onDownload, savedModel, copyAction }: {
   scene: ModelScene;
   edit: Edit;
   onEdit: (value: Edit) => void;
@@ -68,6 +70,10 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
   partFocus?: PartFocus;
   onPick?: (part: PartPick) => void;
   updateStatus: ReactNode;
+  onPreview?: () => void;
+  onDownload: () => void;
+  savedModel: boolean;
+  copyAction: ReactNode;
   calibration?: PreviewTools["calibration"];
   correction?: ReactNode;
 }) {
@@ -84,6 +90,9 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
   const required = partFocus?.required;
   const prompt = partFocus?.prompt ?? (required && !selectedPart ? "reselect" : undefined);
   const hintId = useId();
+  const adjustmentsId = useId();
+  const [adjusting, setAdjusting] = useState(false);
+  const adjusted = edit.percent !== initialEdit.percent || edit.yaw !== initialEdit.yaw;
   const pick = useRef({ scene, onPick, prompt });
   useLayoutEffect(() => {
     pick.current = { scene, onPick: busy ? undefined : onPick, prompt };
@@ -120,49 +129,73 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
   }, [percent, yaw, scene, calibrate]);
 
   return <>
-    <div className="relative overflow-hidden rounded-xl bg-slate-100">
-      <canvas className="block h-[min(42dvh,26rem)] min-h-44 w-full touch-none cursor-grab active:cursor-grabbing"
-        aria-label="3D model" ref={canvas} />
-      {failed ? <p className="absolute inset-4 text-slate-700" role="alert">3D preview requires WebGL 2.</p> :
-        <span className="pointer-events-none absolute bottom-3 left-3 rounded-lg bg-white/90 px-2 py-1 text-xs tabular-nums text-slate-700">
+    <div className={`relative overflow-hidden bg-slate-100 ${savedModel ? "min-h-64 flex-1" : "h-[min(42dvh,26rem)] min-h-64 rounded-xl"}`}>
+      <canvas className="absolute inset-0 block h-full w-full touch-none cursor-grab active:cursor-grabbing"
+        aria-label="3D model" aria-describedby={hintId} ref={canvas} />
+      {failed ? <p className="absolute inset-x-4 top-1/2 mr-14 text-slate-700" role="alert">3D preview requires WebGL 2.</p> :
+        <span className="pointer-events-none absolute bottom-3 left-3 max-w-[calc(100%-5rem)] rounded-full bg-white/90 px-3 py-1.5 text-xs tabular-nums text-slate-700 shadow-sm">
           {dimensions} mm
         </span>}
+      {pickable && <div className="absolute left-3 top-3 max-w-[calc(100%-5rem)]">
+        <Select native size="sm" radius="full" fullWidth={false}
+          className="max-w-full" selectClassName="truncate shadow-sm" aria-label="Model part" aria-describedby={updateStatus ? undefined : hintId}
+          value={partIndex ?? prompt ?? ""} disabled={busy}
+          onChange={event => {
+            const value = event.target.value;
+            const part = scene.parts.choices.find(item => String(item.nodeIndex) === value);
+            onPick?.(value === "" ? null : part ?? "reselect");
+          }}>
+          {placeholder && <option value={prompt} disabled>{prompt === "checking" ? "Checking part…" : "Select again"}</option>}
+          {(!required || partIndex !== null) && <option value="">{required ? "Clear selection" : "Whole model"}</option>}
+          {scene.parts.choices.map(part => <option key={part.nodeIndex} value={part.nodeIndex}>{part.label}</option>)}
+        </Select>
+      </div>}
+      <div role="group" aria-label="Model tools" className="absolute right-3 top-3 flex flex-col gap-2.5">
+        <ModelViewButton label="Reset view" isDisabled={busy || failed} onPress={() => view.current?.reset()}>
+          <Refresh aria-hidden="true" />
+        </ModelViewButton>
+        <ModelViewButton label="Adjust model" aria-expanded={adjusting} aria-controls={adjustmentsId}
+          variant={adjusting ? "primary" : "outline"} onPress={() => setAdjusting(open => !open)}>
+          <EditPencil aria-hidden="true" />
+          {!adjusting && (adjusted || edit.note) && <span className="absolute right-0.5 top-0.5 size-2.5 rounded-full bg-primary-600 ring-2 ring-white">
+            <span className="sr-only">Model has adjustments</span>
+          </span>}
+        </ModelViewButton>
+        <ModelViewButton label="Download GLB" isDisabled={busy} onPress={onDownload}>
+          <Download aria-hidden="true" />
+        </ModelViewButton>
+        {onPreview && <ModelViewButton label="View in AR" isDisabled={busy} onPress={onPreview}>
+          <CubeScan aria-hidden="true" />
+        </ModelViewButton>}
+      </div>
     </div>
-    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-      {updateStatus || <span id={hintId} role="status" className="min-w-36 flex-1">
-        {pickable && prompt ? partInstruction(prompt, edit, groupedScan, failed)
-          : <>{pickable && !failed && pickHint}Drag to orbit. Pinch or scroll to zoom.</>}
-      </span>}
-      <Button size="sm" variant="ghost" isDisabled={busy} onPress={() => {
-        view.current?.reset();
-        onEdit({ ...initialEdit, note: edit.note });
-      }}>Reset view</Button>
+    <div id={hintId} role="status" className={pickable && prompt && !updateStatus ? "px-3 py-2 text-xs" : "sr-only"}>
+      {pickable && prompt ? partInstruction(prompt, edit, groupedScan, failed)
+        : <>{pickable && !failed && pickHint}Drag to orbit. Pinch or scroll to zoom.</>}
+    </div>
+    {updateStatus && <div className="px-3 py-2 text-xs">{updateStatus}</div>}
+    <div id={adjustmentsId} hidden={!adjusting}>
+      <div className={`mx-auto flex max-w-xl flex-col gap-3 ${savedModel ? "p-4" : ""}`}>
+        {(["percent", "yaw"] as const).map(key => {
+          const scale = key === "percent";
+          return <label className="flex items-center gap-3 tabular-nums" key={key}>
+            <span className="w-16">{scale ? "Scale" : "Rotation"}</span>
+            <input className="min-w-0 flex-1 accent-primary-600" type="range" min={scale ? 10 : -180}
+              max={scale ? 300 : 180} value={edit[key]} disabled={busy} aria-label={scale ? "Scale" : "Rotation"}
+              onChange={event => onEdit({ ...edit, [key]: event.target.valueAsNumber })} />
+            <span className="min-w-12 text-right">{Math.round(edit[key] * 100) / 100}{scale ? "%" : "°"}</span>
+          </label>;
+        })}
+        <Input size="sm" aria-label="Model note" placeholder="Add a note to this copy" value={edit.note}
+          maxLength={240} disabled={busy} onChange={event => onEdit({ ...edit, note: event.target.value })} />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Button size="sm" variant="ghost" isDisabled={busy || !adjusted}
+            onPress={() => onEdit({ ...initialEdit, note: edit.note })}>Reset size and rotation</Button>
+          {savedModel && (copyAction || <span className="text-xs">Download GLB to keep your changes.</span>)}
+        </div>
+      </div>
     </div>
     {correction}
-    {pickable && <div className="flex items-center gap-3">
-      <span className="w-16 shrink-0">Part</span>
-      <Select native size="sm" aria-label="Model part" aria-describedby={updateStatus ? undefined : hintId}
-        value={partIndex ?? prompt ?? ""} disabled={busy}
-        onChange={event => {
-          const value = event.target.value;
-          const part = scene.parts.choices.find(item => String(item.nodeIndex) === value);
-          onPick?.(value === "" ? null : part ?? "reselect");
-        }}>
-        {placeholder && <option value={prompt} disabled>{prompt === "checking" ? "Checking part…" : "Select again"}</option>}
-        {(!required || partIndex !== null) && <option value="">{required ? "Clear selection" : "Whole model"}</option>}
-        {scene.parts.choices.map(part => <option key={part.nodeIndex} value={part.nodeIndex}>{part.label}</option>)}
-      </Select>
-    </div>}
-    {(["percent", "yaw"] as const).map(key => {
-      const scale = key === "percent";
-      return <label className="flex items-center gap-3 tabular-nums" key={key}>
-        <span className="w-16">{scale ? "Scale" : "Rotation"}</span>
-        <input className="min-w-0 flex-1 accent-primary-600" type="range" min={scale ? 10 : -180}
-          max={scale ? 300 : 180} value={edit[key]} disabled={busy} aria-label={scale ? "Scale" : "Rotation"}
-          onChange={event => onEdit({ ...edit, [key]: event.target.valueAsNumber })} />
-        <span className="min-w-12 text-right">{Math.round(edit[key] * 100) / 100}{scale ? "%" : "°"}</span>
-      </label>;
-    })}
     {scan && !groupedScan && <p className="text-xs">This scan has one part. Color changes apply to the whole object.</p>}
     {groupedScan && <p className="text-xs">{pickable
       ? "Surface boundaries are estimates. Check the highlighted area before asking for a change."
@@ -176,8 +209,6 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
       <p className="mb-1 text-xs font-medium">Saved notes · Dimensions in notes may be outdated</p>
       {scene.notes.map((note, i) => <p key={i} className="break-words">{note}</p>)}
     </div>}
-    <Input size="sm" aria-label="Model note" placeholder="Add a note to this copy" value={edit.note}
-      maxLength={240} disabled={busy} onChange={event => onEdit({ ...edit, note: event.target.value })} />
   </>;
 }
 
@@ -332,15 +363,33 @@ export default function ARWorkspace({
     dirty ? <p role="status" className="min-w-[12rem] flex-1 rounded-lg bg-amber-500/10 px-2 py-1">
       {refresh?.blobOid ? <>
         A newer version is available.{saveCopy ? " Save a copy to keep your adjustments." : ""}
-        {" "}Reset the view and clear the note to load it.
+        {" "}Clear your changes in Adjust model to load it.
       </> : "Studio will check for updates after you finish editing."}
     </p> : update.failed ? <div role="alert" className="flex items-center gap-2">
       <span>Couldn’t update the model.{asset && " Your view is unchanged."}</span>
       <Button size="sm" variant="outline" onPress={update.retry}>Try again</Button>
     </div> : <LoadingStatus>Updating model…</LoadingStatus>
   );
+  const savedModel = !!(source && asset?.scene);
+  const preview = canPreview ? () => void run(async () => {
+    if (lifetime.current) await previewAsset(asset, edit, lifetime.current.signal);
+  }, "Could not open AR. Check camera access and use a simpler model up to 12 MiB.") : undefined;
+  const exportCopy = () => {
+    // A synchronous download leaves the verified source and part selection intact.
+    if (!asset) return;
+    try {
+      download(modelCopy(asset, edit));
+      setError("");
+    } catch {
+      setError("Could not export this model.");
+    }
+  };
+  const copyAction = asset && saveCopy && <Button size="sm" variant={canPreview && !asset.scene ? "outline" : "primary"}
+    isDisabled={busy || typeof saved !== "string"} onPress={() => void run(() => save(modelCopy(asset, edit)), saveError)}>
+    {originalOnly ? "Save USDZ copy" : "Save copy"}
+  </Button>;
   return <div className="h-full overflow-y-auto overscroll-contain text-sm text-slate-700 dark:text-slate-200">
-    <div className="mx-auto flex max-w-3xl flex-col gap-3 p-4">
+    <div className={savedModel ? "flex min-h-full flex-col [&>p]:px-3 [&>p]:py-2" : "mx-auto flex max-w-3xl flex-col gap-3 p-4"}>
       {!source && !asset && photos && ScanWorkspace && (
         <Suspense fallback={<LoadingStatus>Loading scanner…</LoadingStatus>}>
           <ScanWorkspace closing={confirmingClose} onHasViews={setHasViews} depthAvailable={depthAvailable}
@@ -409,27 +458,17 @@ export default function ARWorkspace({
       {asset && <>
         {tools?.warning && <p role="alert">{tools.warning}</p>}
         {asset.scene ? <ModelEditor scene={asset.scene} edit={edit} onEdit={next => { setSaved(""); setEdit(next); }}
-          busy={busy} updateStatus={updateStatus} selectedPart={replaced ? null : selectedPart}
+          busy={busy} updateStatus={updateStatus} savedModel={savedModel} copyAction={copyAction}
+          onPreview={preview} onDownload={exportCopy} selectedPart={replaced ? null : selectedPart}
           partFocus={replaced ? { required: !!partFocus?.required, prompt: "reselect" } : partFocus}
           calibration={asset.scene.fromObjectCapture ? tools?.calibration : undefined}
           correction={tools?.correction?.({ disabled: busy || !!confirmingClose, rebuild })}
           onPick={canPick ? part => onPickPart(part, loadedOid) : undefined} /> :
           <p>USDZ model · {(asset.file.bytes.length / 1048576).toFixed(2)} MiB. Preview it in the iOS app.</p>}
-        <div className="flex flex-wrap gap-2">
-          {canPreview && <Button size="sm" isDisabled={busy} onPress={() => void run(async () => {
-            if (lifetime.current) await previewAsset(asset, edit, lifetime.current.signal);
-          }, "Could not open AR. Check camera access and use a simpler model up to 12 MiB.")}>View in AR</Button>}
-          {saveCopy && <Button size="sm" variant={canPreview ? "outline" : "primary"} isDisabled={busy || typeof saved !== "string"}
-            onPress={() => void run(() => save(modelCopy(asset, edit)), saveError)}>{originalOnly ? "Save USDZ copy" : "Save copy"}</Button>}
-          <Button size="sm" variant="outline" isDisabled={busy} onPress={() => {
-            // A synchronous download leaves the verified source and part selection intact.
-            try {
-              download(modelCopy(asset, edit));
-              setError("");
-            } catch {
-              setError("Could not export this model.");
-            }
-          }}>Download {asset.file.format.toUpperCase()}</Button>
+        {!savedModel && <div className="flex flex-wrap gap-2">
+          {!asset.scene && preview && <Button size="sm" isDisabled={busy} onPress={preview}>View in AR</Button>}
+          {copyAction}
+          {!asset.scene && <Button size="sm" variant="outline" isDisabled={busy} onPress={exportCopy}>Download USDZ</Button>}
           {!source && <Button size="sm" variant="ghost" isDisabled={busy} onPress={() => {
             setAsset(undefined);
             setHash(undefined);
@@ -438,10 +477,10 @@ export default function ARWorkspace({
             setSaved("");
             setError("");
           }}>Discard</Button>}
-        </div>
-        <p>{saveCopy ? "Save copy adds a new file to this space." : "Saving to this space is unavailable."}</p>
+        </div>}
+        {!savedModel && <p>{saveCopy ? "Save copy adds a new file to this space." : "Saving to this space is unavailable."}</p>}
       </>}
-      {!status.preview && (!photos || asset) && <p>AR placement requires a supported phone running the Instafy app.</p>}
+      {!asset?.scene && !status.preview && (!photos || asset) && <p>AR placement requires a supported phone running the Instafy app.</p>}
       {busy && <LoadingStatus>Working…</LoadingStatus>}
       {savedPath && <p className="break-all" role="status">Saved {savedPath}</p>}
       {typeof saved !== "string" && <p className="break-all" role="alert">

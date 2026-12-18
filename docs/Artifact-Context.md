@@ -23,7 +23,7 @@ If you have unsaved edits in a versioned space, the editor keeps your draft. Cho
 
 If someone moves or removes an open document in a versioned space, Studio keeps the text in the editor. **Local copy** means the saved path is gone. If Studio could not check the file, it says so separately. You can keep editing and use **Download copy** to keep your text before leaving the space. **Retry** checks the original path again. Saving stays off until Studio can verify the file. If different text comes back while you have edits, Chat offers the usual conflict choices.
 
-If a saved GLB moves or disappears, Studio keeps the model, scale, rotation and note in the open viewer. **Save copy** writes a separate file when you have write access. **Download GLB** keeps a local copy. **Retry** checks the original location again. If a different model returns, save any adjustments you want to keep, then reset the view and clear the note to load it. After recovery, select the part again before asking for a change.
+If a saved GLB moves or disappears, Studio keeps the model, scale, rotation and note in the open viewer. **Save copy** writes a separate file when you have write access. **Download GLB** keeps a local copy. **Retry** checks the original location again. If a different model returns, save any adjustments you want to keep, then open **Adjust model**, reset size and rotation and clear the note to load it. After recovery, select the part again before asking for a change.
 
 While the path is unavailable, Studio leaves the live file out of **Auto**, the picker and other open views sent with a message. An earlier version you deliberately chose in History stays selected. For a restored message that needs the live file, retry in the viewer or choose **Remove file reference** to keep the wording without that file.
 
@@ -51,11 +51,11 @@ Use **+ → Scan from photos** in a writable, versioned chat. [Capture eight vie
 
 ## Point to a model part
 
-Open a saved GLB in a versioned chat. Tap the part in the viewer or choose it in **Part**. On a table, for instance, select the pedestal and ask “Make this blue.” The highlighted mesh and the label beside the filename tell you what is selected. You can switch back to Chat on a phone. **Download GLB** saves a local copy and keeps the selected part in chat. Choose **Whole model** in the viewer or **Use whole model** in the context menu to clear the pick.
+Open a saved GLB in a versioned chat. Tap the part in the viewer or choose it from **Whole model** at the top left. On a table, for instance, select the pedestal and ask “Make this blue.” The highlighted mesh and the label beside the filename tell you what is selected. You can switch back to Chat on a phone. **Download GLB** saves a local copy and keeps the selected part in chat. Choose **Whole model** in the viewer or **Use whole model** in the context menu to clear the pick.
 
 The selection refers to a mesh-bearing node in the original file. A model exported as a single mesh has one selectable part. It cannot distinguish features inside that mesh. Save or reset local adjustments before selecting a part. A changed file, ambiguous hit, unverified revision or restored draft requires a fresh selection. [Editing a part](AR.md#edit-a-part-in-chat) requires an AR skill with part support.
 
-While Studio checks the saved model, the **Part** menu keeps your keyboard position. Wait for the part name above the input before sending. If **Select again** appears, tap the part again or choose **Whole model** explicitly. A tap on empty space during this check or prompt leaves the target unchanged.
+While Studio checks the saved model, the part picker keeps your keyboard position. Wait for the part name above the input before sending. If **Select again** appears, tap the part again or choose **Whole model** explicitly. A tap on empty space during this check or prompt leaves the target unchanged.
 
 If **Auto** shows **Select again** for the original, you can still ask about a separate copy the agent just saved. For example, “Make the whole violet copy you just made 120 mm wide.” The agent must verify the exact save first. If that copy changed or the request is unclear, it asks which save you mean. A request like “make this blue” still needs a fresh tap.
 

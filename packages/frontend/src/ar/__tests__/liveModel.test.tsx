@@ -38,6 +38,8 @@ async function render(update?: ModelRefresh, comparing = false) {
     comparing={comparing} onEditorState={onEditorState} onTransform={onTransform} />));
 }
 async function note(value: string) {
+  const adjust = host.querySelector<HTMLButtonElement>('button[aria-label="Adjust model"]')!;
+  if (adjust.getAttribute("aria-expanded") !== "true") await act(async () => adjust.click());
   const input = host.querySelector<HTMLInputElement>('input[aria-label="Model note"]')!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
@@ -109,7 +111,7 @@ it("downloads a local copy without interrupting the verified chat selection", as
       selectedPartBlobOid="a" onEditorState={onEditorState} />,
   ));
   const menu = host.querySelector<HTMLSelectElement>('select[aria-label="Model part"]')!;
-  const button = [...host.querySelectorAll("button")].find(b => b.textContent === "Download GLB")!;
+  const button = host.querySelector<HTMLButtonElement>('button[aria-label="Download GLB"]')!;
   expect(menu.value).toBe("0");
   const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
   const createUrl = vi.fn(() => "blob:local");
