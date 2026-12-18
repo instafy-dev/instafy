@@ -13,9 +13,7 @@ import { ARTIFACT_ICON, ChatArtifactChevron, fileReferenceClass } from "./ChatAr
 interface ModelReferenceProps {
   format: ModelFormat;
   path: string;
-  label?: string;
-  testId?: string;
-  buttonClassName?: string;
+  changeChip?: { label: string; className: string; testId: string };
   row?: boolean;
   previewProjectId?: string | null;
   onOpen: () => void;
@@ -23,7 +21,7 @@ interface ModelReferenceProps {
 
 // Binary models never use the text chip's hover or long-press file reader.
 export function ChatModelReference({
-  format, path, label = path, testId, buttonClassName, row = false, previewProjectId, onOpen,
+  format, path, changeChip, row = false, previewProjectId, onOpen,
 }: ModelReferenceProps) {
   const [available, setAvailable] = useState(false);
   useEffect(() => {
@@ -35,13 +33,15 @@ export function ChatModelReference({
     return () => { active = false; };
   }, [format, previewProjectId]);
 
+  // Only a reference in running text needs to supply the surrounding line's baseline.
+  const inline = !row && !changeChip;
   return <span className={row ? "flex min-w-0 flex-wrap items-center" : "inline-flex max-w-full flex-wrap items-baseline gap-1 align-baseline"}
     onPointerDown={event => event.stopPropagation()}>
-    <button type="button" className={[fileReferenceClass(row, true), buttonClassName].filter(Boolean).join(" ")} title={path}
+    <button type="button" className={changeChip?.className ?? fileReferenceClass(row, true)} title={path}
       aria-label={format === "glb" ? `Open ${path} in 3D` : `Open ${path}`}
-      data-testid={testId} data-workspace-path={path} onClick={onOpen}>
+      data-testid={changeChip?.testId} data-workspace-path={path} onClick={onOpen}>
       <CubeScan className={row ? ARTIFACT_ICON : "size-3.5 shrink-0"} aria-hidden="true" />
-      <span className={row ? "truncate" : "truncate self-baseline"}>{label}</span>
+      <span className={inline ? "truncate self-baseline" : "truncate"}>{changeChip?.label ?? path}</span>
       {row && <ChatArtifactChevron />}
     </button>
     {previewProjectId && available &&

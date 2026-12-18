@@ -1785,9 +1785,7 @@ export function ChatFileChangeList({
                   key={workspacePath}
                   format={format}
                   path={workspacePath}
-                  label={chipLabel}
-                  testId="chat-file-change-file-chip"
-                  buttonClassName="min-h-7"
+                  changeChip={{ label: chipLabel, className: chipFileClass, testId: "chat-file-change-file-chip" }}
                   onOpen={() => handleNavigate(workspacePath)}
                 />
               );

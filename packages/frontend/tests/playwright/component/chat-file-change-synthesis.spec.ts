@@ -15,7 +15,8 @@ type Scenario = {
   changeType: "created" | "changed";
   diff: string;
   fileContents: string;
-  commitRange?: { base: string; head: string };
+  paths?: string[];
+  commitRange?: { base: string; head: string; source?: "git" };
 };
 
 async function mountFixture(page: Page, scenario: Scenario): Promise<void> {
@@ -44,9 +45,7 @@ async function mountFixture(page: Page, scenario: Scenario): Promise<void> {
   const statusStub = `export function useStatus() { return { showStatus: () => {} }; }`;
   const tabsStub = `export function useWorkspaceTabs() { return { openPanelTab() {}, requestUrlPush() {}, openGitDiffTab() {} }; }`;
 
-  const commitRangeLiteral = scenario.commitRange
-    ? `{ base: ${JSON.stringify(scenario.commitRange.base)}, head: ${JSON.stringify(scenario.commitRange.head)} }`
-    : "null";
+  const versioningStub = `export function useWorkspaceVersioningForProject() { return { mode: "stateless", originId: "origin" }; }`;
 
   const main = `
     import "/src/styles/tailwind.css";
@@ -55,12 +54,12 @@ async function mountFixture(page: Page, scenario: Scenario): Promise<void> {
     import { ChatFileChangeList } from "/src/screens/studio/components/ChatFileChangeList.tsx";
     const React = ReactNS.default ?? ReactNS;
     const { createRoot } = ReactDomClientNS.default ?? ReactDomClientNS;
-    const files = [{
-      path: "hello.txt", workspacePath: "hello.txt", label: "hello.txt",
+    const files = ${JSON.stringify(scenario.paths ?? ["hello.txt"])}.map((path) => ({
+      path, workspacePath: path, label: path,
       changeType: ${JSON.stringify(scenario.changeType)}, lineRanges: [],
-    }];
+    }));
     createRoot(document.getElementById("root")).render(
-      React.createElement(ChatFileChangeList, { files, projectId: "p1", commitRange: ${commitRangeLiteral} }),
+      React.createElement(ChatFileChangeList, { files, projectId: "p1", commitRange: ${JSON.stringify(scenario.commitRange ?? null)} }),
     );
     window.__mounted = true;`;
 
@@ -81,6 +80,9 @@ async function mountFixture(page: Page, scenario: Scenario): Promise<void> {
     route.fulfill({ contentType: "text/html", body: html }),
   );
   await page.route("**/__chat-file-change-fixture__/main.js", (route) => route.fulfill(js(main)));
+  if (scenario.commitRange?.source === "git") {
+    await page.route("**/src/workspace/useActiveWorkspaceVersioning.ts*", (route) => route.fulfill(js(versioningStub)));
+  }
   await page.route("**/src/sdk/instafy/index.ts*", (route) => route.fulfill(js(sdkStub)));
   await page.route("**/src/runtime/useRuntime.tsx*", (route) => route.fulfill(js(runtimeStub)));
   await page.route("**/src/status/useStatus.tsx*", (route) => route.fulfill(js(statusStub)));
@@ -106,6 +108,34 @@ async function openCard(page: Page): Promise<string> {
   await expect(row).toBeVisible();
   return (await row.textContent()) ?? "";
 }
+
+test("saved model filenames stay centered beside their cube in the file list", async ({ page }) => {
+  await mountFixture(page, {
+    paths: ["teal.blend", "teal.glb", "teal.scene.json"],
+    changeType: "created",
+    commitRange: { base: "a".repeat(40), head: "b".repeat(40), source: "git" },
+    diff: "",
+    fileContents: "",
+  });
+  const model = page.getByRole("button", { name: "Open teal.glb in 3D" });
+  await expect(model).toBeVisible();
+  for (const width of [1120, 360]) {
+    await page.setViewportSize({ width, height: 600 });
+    const sizes = await page.getByTestId("chat-file-change-file-chip").evaluateAll((files) =>
+      files.map((file) => file.getBoundingClientRect().height),
+    );
+    expect(sizes).toHaveLength(3);
+    expect(new Set(sizes).size).toBe(1);
+    const offsets = await model.evaluate((button) => {
+      const center = (element: Element) => {
+        const rect = element.getBoundingClientRect();
+        return rect.top + rect.height / 2;
+      };
+      return ["svg", "span"].map((selector) => center(button.querySelector(selector)!) - center(button));
+    });
+    for (const offset of offsets) expect(Math.abs(offset)).toBeLessThan(1);
+  }
+});
 
 test.describe("chat file change synthetic diff", () => {
   test("created file with an empty origin diff synthesizes the added-lines diff", async ({ page }) => {
