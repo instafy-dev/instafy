@@ -2862,15 +2862,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }
     void invokeSubmitMessage();
   };
-  const scheduleComposerPrimaryAction = () => {
-    if (typeof window !== "undefined" && typeof window.setTimeout === "function") {
-      window.setTimeout(() => {
-        void invokeComposerPrimaryAction();
-      }, 0);
-      return;
-    }
-    void invokeComposerPrimaryAction();
-  };
   const {
     handleChatVoiceTap,
     handleSendButtonPress,
@@ -2900,7 +2891,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     latestInputValueRef,
     messages,
     onInputChange,
-    scheduleSubmitMessage: scheduleComposerPrimaryAction,
     sendingAttachment,
     showStatus,
     touchLikeInput,
