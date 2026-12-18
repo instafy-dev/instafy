@@ -4,16 +4,18 @@ import { ModelViewButton } from "./ModelViewButton";
 import { LoadingStatus } from "../components/LoadingStatus";
 import { initialEdit } from "./glb";
 import { disposeModel, loadScene, mountView, type ModelScene } from "./modelScene";
+import type { ModelCameraLink } from "./useModelCameraLink";
 
 interface ModelVersionPreviewProps {
   bytes: Uint8Array<ArrayBuffer>;
   label: string;
   framingRadius: number;
+  cameraLink?: ModelCameraLink;
   onReady: (radius: number | null) => void;
 }
 
-// Each pane owns an independent camera. Orbiting never alters the saved model.
-export default function ModelVersionPreview({ bytes, label, framingRadius, onReady }: ModelVersionPreviewProps) {
+// Each pane owns its camera. Linking views never alters the saved models.
+export default function ModelVersionPreview({ bytes, label, framingRadius, cameraLink, onReady }: ModelVersionPreviewProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const view = useRef<ReturnType<typeof mountView> | null>(null);
   const [dimensions, setDimensions] = useState("");
@@ -56,7 +58,7 @@ export default function ModelVersionPreview({ bytes, label, framingRadius, onRea
         return;
       }
       scene = loaded;
-      view.current = mountView(element, scene);
+      view.current = mountView(element, scene, null, cameraLink);
       view.current.setFramingRadius(frame.current);
       setDimensions(view.current.update(initialEdit));
       onReady(scene.radius);
@@ -66,12 +68,12 @@ export default function ModelVersionPreview({ bytes, label, framingRadius, onRea
       onReady(null);
       release();
     };
-  }, [bytes, onReady]);
+  }, [bytes, cameraLink, onReady]);
 
   return (
     <div className="min-w-0 space-y-1">
       <div className="relative overflow-hidden rounded-xl bg-slate-100">
-        <canvas aria-label={label} aria-description="Drag to orbit. Pinch or scroll to zoom." ref={canvas}
+        <canvas aria-label={label} aria-description="Drag to orbit. Shift-drag or drag with two fingers to pan. Pinch or scroll to zoom." ref={canvas}
           className="block h-[26dvh] min-h-44 w-full touch-none cursor-grab active:cursor-grabbing sm:h-[min(42dvh,26rem)]" />
         {error ? (
           <p className="absolute inset-0 overflow-auto bg-slate-100 p-2 text-sm text-slate-700 sm:p-4" role="alert">{error}</p>

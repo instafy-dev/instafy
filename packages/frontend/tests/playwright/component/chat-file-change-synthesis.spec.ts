@@ -119,6 +119,12 @@ test("saved model filenames stay centered beside their cube in the file list", a
   });
   const model = page.getByRole("button", { name: "Open teal.glb in 3D" });
   await expect(model).toBeVisible();
+  await expect(page.getByTestId("chat-file-change-file-chip")).toHaveCount(1);
+  await expect(page.getByText("Compare versions")).toHaveCount(0);
+  await expect(page.getByText("View changes")).toHaveCount(0);
+  await page.getByRole("button", { name: "More change actions" }).click();
+  await page.getByRole("menuitem", { name: "Show all 3 files" }).click();
+  await expect(page.getByTestId("chat-file-change-file-chip")).toHaveCount(3);
   for (const width of [1120, 360]) {
     await page.setViewportSize({ width, height: 600 });
     const sizes = await page.getByTestId("chat-file-change-file-chip").evaluateAll((files) =>

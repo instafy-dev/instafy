@@ -7,6 +7,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { parseGlb, type Edit } from "./glb";
 import { checkSize, SILHOUETTE_VIEWS } from "./modelFile";
 import { collectParts, mountPartPicker, type PartPick } from "./modelParts";
+import type { ModelCameraLink } from "./useModelCameraLink";
 
 // Only indexed vertices participate in an indexed draw. Unused positions
 // must not affect framing, scale readouts or the floor plane.
@@ -92,7 +93,7 @@ export async function exportUsdz(scene: ModelScene, edit: Edit) {
   return bytes;
 }
 
-/** Pan in model radii, and the orbit vector in multiples of the fitted distance. */
+/** Pan in framing radii, and the orbit vector in multiples of the fitted distance. */
 export type ModelCameraView = {
   target: readonly [number, number, number];
   offset: readonly [number, number, number];
@@ -100,7 +101,10 @@ export type ModelCameraView = {
 
 // Render on input and resize only. Keep the studio grid and camera outside
 // the export hierarchy so they never become part of a saved or placed model.
-export function mountView(canvas: HTMLCanvasElement, { model, radius, parts }: ModelScene, initialCamera?: ModelCameraView | null) {
+export function mountView(
+  canvas: HTMLCanvasElement, { model, radius, parts }: ModelScene,
+  initialCamera?: ModelCameraView | null, cameraLink?: ModelCameraLink,
+) {
   const renderer = new WebGLRenderer({ canvas, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   const scene = new Scene();
@@ -119,14 +123,16 @@ export function mountView(canvas: HTMLCanvasElement, { model, radius, parts }: M
   let sized = false;
   let pendingCamera = initialCamera ?? null;
   const render = () => { if (sized) renderer.render(scene, camera); };
-  controls.addEventListener("change", render);
   let framing = 1;
   let framingRadius = radius;
+  let applyingCamera = false;
   const fittedDistance = () => 3.6 * framing * framingRadius / Math.min(1, camera.aspect);
   const captureCamera = (): ModelCameraView | null => {
     // A hidden tab can receive several revisions before its first layout.
     if (!sized) return pendingCamera;
-    const target = controls.target.clone().divideScalar(radius);
+    // Each model's pivot is centered at the origin. A shared framing radius
+    // makes the same pan move both by the same distance, even at different sizes.
+    const target = controls.target.clone().divideScalar(framingRadius);
     const offset = camera.position.clone().sub(controls.target).divideScalar(fittedDistance());
     return { target: [target.x, target.y, target.z], offset: [offset.x, offset.y, offset.z] };
   };
@@ -136,16 +142,33 @@ export function mountView(canvas: HTMLCanvasElement, { model, radius, parts }: M
       return;
     }
     if (view) {
-      controls.target.fromArray(view.target).multiplyScalar(radius);
+      controls.target.fromArray(view.target).multiplyScalar(framingRadius);
       camera.position.fromArray(view.offset).multiplyScalar(fittedDistance()).add(controls.target);
     } else {
       controls.target.set(0, 0, 0);
       camera.position.set(1, 0.72, 1.6).normalize().multiplyScalar(fittedDistance());
     }
-    controls.update();
+    // OrbitControls can synchronously emit "change" during update. A resize
+    // or a mirrored camera must never report a gesture back to the other pane.
+    applyingCamera = true;
+    try {
+      controls.update();
+    } finally {
+      applyingCamera = false;
+    }
     render();
   };
-  const reset = () => setCamera(null);
+  const pane = { captureCamera, setCamera };
+  const onChange = () => {
+    if (applyingCamera) return;
+    render();
+    cameraLink?.changed(pane);
+  };
+  controls.addEventListener("change", onChange);
+  const reset = () => {
+    setCamera(null);
+    cameraLink?.changed(pane);
+  };
   const resize = () => {
     const { clientWidth: width, clientHeight: height } = canvas;
     if (!width || !height) return;
@@ -164,6 +187,7 @@ export function mountView(canvas: HTMLCanvasElement, { model, radius, parts }: M
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
   resize();
+  const detach = cameraLink?.attach(pane);
   return {
     reset,
     captureCamera,
@@ -183,13 +207,15 @@ export function mountView(canvas: HTMLCanvasElement, { model, radius, parts }: M
     setFramingRadius(value: number) {
       const next = Number.isFinite(value) ? Math.max(value, radius) : radius;
       if (next === framingRadius) return;
+      const previous = captureCamera();
       framingRadius = next;
       grid.scale.setScalar(next / radius);
       camera.near = next / 100;
       camera.far = next * 100;
       camera.updateProjectionMatrix();
+      controls.minDistance = next * 0.1;
       controls.maxDistance = next * 50;
-      reset();
+      setCamera(previous);
     },
     update(edit: Edit, calibrating = false) {
       // When establishing a scan's units, keep the same framing even if
@@ -225,7 +251,8 @@ export function mountView(canvas: HTMLCanvasElement, { model, radius, parts }: M
     },
     dispose() {
       picker?.dispose();
-      controls.removeEventListener("change", render);
+      detach?.();
+      controls.removeEventListener("change", onChange);
       controls.dispose();
       observer.disconnect();
       pivot.remove(model);

@@ -65,6 +65,27 @@ A restored draft about a part still needs a part on that model. **Clear selectio
 
 Tap the label to choose a specific view without losing your draft. Pick **Automatic** to follow the current workspace view again. Opening another file or site also resumes automatic focus. Tap **×** to leave out the active and open views. **Choose context** brings the menu back.
 
+## Review a saved change
+
+**Compare versions** uses the saved revisions of one reply. It does not change
+the active artifact, attach a file to a message, run a site or start a model edit.
+Choose **Open file** to open the current workspace file. Use **History** to
+choose a particular saved version for the next message.
+
+Studio accepts `artifactChangeReviews` from trusted, compiled `FrontendFeatureModule`
+contributions. Each provider has a unique ID, a synchronous `resolve(files)` and
+a React `Comparison`. The first valid match in manifest order wins, followed by
+built-in providers. A group names a primary path and a subset of the changed files.
+A provider can offer a saved download and use `findBeforePath` to identify a new
+copy’s source. Return null if a source is ambiguous. File contents never register
+a plugin.
+
+Comparisons read only authorized project history, with the specific origin, base
+and head of the change. Verify the returned revision and content identity, and
+cancel obsolete reads. Keep viewer code lazy. Studio owns the surrounding dialog,
+the full file list and Undo. Ordinary sites keep file review because a live site
+or a recent thumbnail cannot establish what an earlier revision looked like.
+
 ## Work from a saved version
 
 Ask “What changed since the previous version?” with a document, map or model open. If you have a particular version in mind, open **History** or **Map history**, compare the two sides and choose **Use in chat** on the selected version. The composer shows the short revision and keeps your draft. The open viewer stays on the current file. Choosing a version neither restores it nor sends a message.

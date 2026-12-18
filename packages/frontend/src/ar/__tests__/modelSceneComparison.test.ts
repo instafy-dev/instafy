@@ -4,6 +4,7 @@ import { Box3, GridHelper, Vector3, type PerspectiveCamera, type Scene } from "t
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { initialEdit } from "../glb";
 import { disposeModel, loadScene, mountView } from "../modelScene";
+import { ModelCameraLink } from "../useModelCameraLink";
 import { triangle } from "./triangle";
 
 // Keep the real scene, orbit controls and projection. Only GPU output is stubbed.
@@ -85,6 +86,86 @@ it("gives a taller and shorter version the same camera distance and grid spacing
       disposeModel(pane.scene.model);
     }
   }
+});
+
+it("links orbit, pan, zoom and reset from either pane without echoing or changing the models", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const updates = vi.spyOn(OrbitControls.prototype, "update");
+  const link = new ModelCameraLink();
+  link.setEnabled(true);
+  const changes = vi.spyOn(link, "changed");
+  async function pane(height: number, x: number) {
+    const scene = await loadScene(triangle({ nodes: [{ mesh: 0, scale: [1, height, 1], translation: [x, 0, 0] }] }));
+    const canvas = document.createElement("canvas");
+    canvas.setPointerCapture = vi.fn();
+    canvas.releasePointerCapture = vi.fn();
+    Object.defineProperties(canvas, { clientWidth: { value: 160 }, clientHeight: { value: 320 } });
+    const view = mountView(canvas, scene, null, link);
+    const controls = updates.mock.contexts.at(-1) as OrbitControls;
+    const dimensions = view.update(initialEdit);
+    return { scene, view, controls, dimensions, canvas };
+  }
+  const left = await pane(1, -3);
+  // The other version can arrive after the user starts orbiting.
+  left.controls.rotateLeft(0.7);
+  const angle = left.controls.getAzimuthalAngle();
+  const right = await pane(4, 17);
+  const aligned = () => {
+    expect(left.controls.object.position.distanceTo(right.controls.object.position)).toBeCloseTo(0, 9);
+    expect(left.controls.target.distanceTo(right.controls.target)).toBeCloseTo(0, 9);
+  };
+  try {
+    left.view.setFramingRadius(right.scene.radius);
+    right.view.setFramingRadius(right.scene.radius);
+    aligned();
+    expect(right.controls.getAzimuthalAngle()).toBeCloseTo(angle, 9);
+    expect(changes).toHaveBeenCalledTimes(1);
+
+    draw.mockClear();
+    const touch = (type: string, pointerId: number, x: number, y: number) => {
+      const event = Object.assign(new MouseEvent(type, { clientX: x, clientY: y }), { pointerType: "touch", pointerId });
+      (type === "pointerdown" ? right.canvas : document).dispatchEvent(event);
+    };
+    touch("pointerdown", 1, 40, 80);
+    touch("pointermove", 1, 50, 90);
+    expect(draw).toHaveBeenCalledTimes(2);
+    expect(changes).toHaveBeenCalledTimes(2);
+    aligned();
+    right.controls.object.updateMatrixWorld();
+    const distance = left.controls.getDistance();
+    touch("pointerdown", 2, 100, 90);
+    touch("pointermove", 2, 140, 90);
+    touch("pointerup", 2, 140, 90);
+    touch("pointerup", 1, 50, 90);
+    expect(left.controls.target.length()).toBeGreaterThan(0);
+    expect(left.controls.getDistance()).toBeLessThan(distance);
+    aligned();
+    left.controls.dollyIn(0.001);
+    expect(left.controls.getDistance()).toBeCloseTo(right.scene.radius * 0.1);
+    aligned();
+    right.view.reset();
+    expect(left.controls.target.length()).toBe(0);
+    expect(left.controls.getDistance()).toBeCloseTo(7.2 * right.scene.radius);
+    aligned();
+
+    link.setEnabled(false);
+    const home = left.controls.object.position.clone();
+    right.controls.rotateLeft(0.4);
+    expect(left.controls.object.position.equals(home)).toBe(true);
+    const latest = right.controls.object.position.clone();
+    link.setEnabled(true);
+    aligned();
+    expect(left.controls.object.position.distanceTo(latest)).toBeCloseTo(0, 9);
+    for (const { view, dimensions } of [left, right]) expect(view.update(initialEdit)).toBe(dimensions);
+  } finally {
+    right.view.dispose();
+    disposeModel(right.scene.model);
+    draw.mockClear();
+    left.view.reset();
+    left.view.dispose();
+    disposeModel(left.scene.model);
+  }
+  expect(draw).toHaveBeenCalledTimes(1);
 });
 
 it("keeps orbit, pan and relative zoom across taller saved bytes, hidden layout and resize until Reset", async () => {

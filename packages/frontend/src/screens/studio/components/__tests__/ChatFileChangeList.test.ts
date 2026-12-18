@@ -97,6 +97,7 @@ vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({
 }));
 
 import { extractFileChangesFromMetadata } from "../../../../conversations/conversationMessageUtils";
+import { registerArtifactChangeReviews } from "../../../../features/artifactChangeReviewRegistry";
 import { ConversationFileContext } from "../../../../workspace/ConversationFileContext";
 import { ChatFileChangeList, REVERT_WAIT_TIMEOUT_MS, resolveUniqueChatFileChanges } from "../ChatFileChangeList";
 import { REQUEST_MESSAGE_UNDO_EVENT, type MessageUndoRequestDetail } from "../messageUndoRequest";
@@ -1105,7 +1106,7 @@ describe("ChatFileChangeList", () => {
       });
     }
 
-    it("opens a saved model in the conversation while View changes keeps the Git review", async () => {
+    it("opens a new saved model without diff reads and keeps its technical review in More", async () => {
       const path = "models/arch.glb";
       const open = vi.fn();
       const review = vi.fn();
@@ -1122,17 +1123,94 @@ describe("ChatFileChangeList", () => {
       await act(async () => { chip.click(); });
       expect(open).toHaveBeenCalledWith({ path, projectId: "p1", returnTarget: "assistant" });
       expect(container.querySelector('[data-testid="chat-file-change-row"]')).toBeNull();
-      expect(fetchWorkspaceGitDiff).toHaveBeenCalled();
+      expect(fetchWorkspaceGitDiff).not.toHaveBeenCalled();
       expect(readWorkspaceFile).not.toHaveBeenCalled();
+      expect(container.querySelector('[data-testid="chat-compare-versions"]')).toBeNull();
+      expect(container.querySelector('[data-testid="chat-file-change-review"]')).toBeNull();
       window.addEventListener("instafy:open-git-review", review, { once: true });
       try {
-        container.querySelector<HTMLButtonElement>('[data-testid="chat-file-change-review"]')!.click();
+        vi.stubGlobal("CSS", { escape: (value: string) => value });
+        await act(async () => { container.querySelector<HTMLButtonElement>('[data-testid="chat-change-more"]')!.click(); });
+        await act(async () => { document.querySelector<HTMLElement>('[data-testid="chat-file-change-review"]')!.click(); });
         expect(review.mock.calls[0]?.[0].detail.review).toMatchObject({
           initialPath: path,
           entries: [{ path, change: { state: "saved", base, head } }],
         });
       } finally {
+        vi.unstubAllGlobals();
         window.removeEventListener("instafy:open-git-review", review);
+      }
+    });
+
+    it("offers a comparison to read-only viewers and dismisses it on access loss", async () => {
+      projectAccessState.canWriteProject = false;
+      const Comparison = vi.fn<(props: unknown) => ReturnType<typeof createElement>>(() => createElement("div", null, "Custom artwork"));
+      const path = "art.svg";
+      const group = { label: "Artwork", primaryPath: path, paths: [path] };
+      registerArtifactChangeReviews([{ id: "art", resolve: () => group, Comparison }]);
+      const props = { files: [fileChange(path)], commitRange: gitRange };
+      try {
+        await renderCard(props);
+        expect(Comparison).not.toHaveBeenCalled();
+        expect(container.querySelector('[data-testid="chat-file-change-revert"]')).toBeNull();
+        await act(async () => { container.querySelector<HTMLButtonElement>('[data-testid="chat-compare-versions"]')!.click(); });
+        expect(Comparison.mock.calls[0]?.[0]).toEqual({
+          group, base, head, projectId: "p1", originId: "gateway-origin", beforePath: path,
+        });
+        expect(document.body.textContent).toContain("Custom artwork");
+        projectAccessState.projectCapabilitiesResolved = false;
+        await renderCard(props);
+        expect(document.body.textContent).not.toContain("Custom artwork");
+        expect(container.querySelector('[data-testid="chat-compare-versions"]')).toBeNull();
+      } finally {
+        registerArtifactChangeReviews([]);
+      }
+    });
+
+    it("does not retarget a saved copy when a previous turn answers late", async () => {
+      const first = Promise.withResolvers<string>();
+      const second = Promise.withResolvers<string>();
+      const find = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      registerArtifactChangeReviews([{
+        id: "art", resolve: files => ({ label: "Art", primaryPath: files[0].path, paths: [files[0].path] }),
+        Comparison: () => null, findBeforePath: find,
+      }]);
+      try {
+        const files = [{ ...fileChange("art.svg"), changeType: "created" }];
+        await renderCard({ files, commitRange: gitRange });
+        await renderCard({ files, commitRange: { ...gitRange, head: "c".repeat(40) } });
+        expect(find.mock.calls[0][0].signal.aborted).toBe(true);
+        await act(async () => { first.resolve("original.svg"); second.resolve("../private.svg"); });
+        expect(container.querySelector('[data-testid="chat-compare-versions"]')).toBeNull();
+      } finally {
+        registerArtifactChangeReviews([]);
+      }
+    });
+
+    it("lists the actual affected files before undoing a compact model change", async () => {
+      const paths = ["teal.glb", "teal.blend", "teal.scene.json"];
+      versionTouches(...paths);
+      await renderCard({ files: paths.map(path => fileChange(path)), commitRange: gitRange });
+      expect(container.querySelectorAll('[data-testid="chat-file-change-file-chip"]')).toHaveLength(1);
+      expect(container.querySelector('[data-testid="chat-compare-versions"]')).not.toBeNull();
+      await openRevertDialog();
+      expect(dialog()?.querySelector("summary")?.textContent).toBe("Undo affects 3 files");
+      expect(Array.from(dialog()!.querySelectorAll("li"), item => item.textContent)).toEqual(paths);
+      expect(revertWorkspaceGitCommit).not.toHaveBeenCalled();
+    });
+
+    it("leaves a whole row on technical review for incomplete or ambiguous model saves", async () => {
+      const files = [fileChange("teal.glb"), fileChange("teal.blend")];
+      for (const props of [
+        { commitRange: { ...gitRange, savedPaths: ["teal.glb"] } },
+        { commitRange: { ...gitRange, head: base } },
+        { commitRange: { ...gitRange, base: "HEAD" } },
+        { files: [...files, fileChange("other.glb")] },
+        { files: [...files, { ...fileChange("other.md"), changeType: "deleted" }] },
+      ]) {
+        await renderCard({ files, commitRange: gitRange, ...props });
+        expect(container.querySelector('[data-testid="chat-compare-versions"]')).toBeNull();
+        expect(container.querySelector('[data-testid="chat-file-change-review"]')).not.toBeNull();
       }
     });
 

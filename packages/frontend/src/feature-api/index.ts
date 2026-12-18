@@ -8,6 +8,11 @@ export {
   createLazyFrontendRouteElement,
 } from "../features/frontendFeatureModule";
 export type {
+  ArtifactChangeFile,
+  ArtifactChangeGroup,
+  ArtifactChangeReviewProps,
+  ArtifactChangeScope,
+  FrontendArtifactChangeReviewContribution,
   FrontendFeatureComposition,
   FrontendFeatureContributions,
   FrontendFeatureModule,

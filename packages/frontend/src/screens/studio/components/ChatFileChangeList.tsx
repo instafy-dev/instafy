@@ -1,6 +1,6 @@
 import { useConversationFileOpener } from "../../../workspace/ConversationFileContext";
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Eye, NavArrowRight, OpenNewWindow, Undo, WarningTriangle } from "iconoir-react";
+import { Eye, NavArrowRight, OpenNewWindow, Page, Undo, WarningTriangle } from "iconoir-react";
 import { modelFormat } from "../../../ar/modelFile";
 import { Button, IconButton } from "../../../components/Button";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
@@ -17,6 +17,7 @@ import { useRuntime } from "../../../runtime/useRuntime";
 import { useOptionalProjectAccess } from "../../../projects/ProjectAccessProvider";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import { isArtifactPath } from "../../../workspace/artifactPath";
+import { useWorkspaceAvailability } from "../../../workspace/WorkspaceAvailabilityProvider";
 import { useWorkspaceVersioningForProject } from "../../../workspace/useActiveWorkspaceVersioning";
 import { getUnifiedDiffRowClass, parseUnifiedDiff, splitUnifiedDiffHeader } from "../../../utils/unifiedDiff";
 import type {
@@ -27,6 +28,8 @@ import type {
   ChatMessageUnsavedReason,
 } from "../types";
 import { truncateMultiline } from "./chatContentHelpers";
+import { ArtifactReviewMenu, CompareVersions } from "./ArtifactReviewActions";
+import { savedArtifactReview } from "./savedArtifactReview";
 import { ChatModelReference } from "./ChatModelReference";
 import {
   REVERT_CHECKING_MESSAGE,
@@ -732,8 +735,27 @@ export function ChatFileChangeList({
   // A single file needs no summary/toggle chip: the file chip carries
   // everything. A site the turn made has one, whatever its size, and so does
   // an undone change ("Undone"), its files one press away.
-  const showSummaryToggle = totalCount > 1 || siteSummary || allUndone;
-  const visibleChipEntries = railExpanded || !showSummaryToggle ? resolvedFiles : [];
+  const { issue, recoveryVersion } = useWorkspaceAvailability();
+  const canReview = issue?.kind !== "access" && (!projectAccess || (projectAccess.projectCapabilitiesResolved &&
+    !projectAccess.projectAccessBlocked && !projectAccess.projectAccessPending &&
+    !projectAccess.projectAccessUnavailable && !projectAccess.projectAccessDeleted));
+  const review = useMemo(() => !canReview || revertedCount || unsavedReason || pageWordsPending ? null
+    : savedArtifactReview(projectId, versioning.originId, revertRange, resolvedFiles),
+  [canReview, pageWordsPending, projectId, resolvedFiles, revertRange, revertedCount, unsavedReason, versioning.originId]);
+  const [details, setDetails] = useState<{ key: string; expanded: boolean } | null>(null);
+  // A history probe may finish after someone has already opened a file.
+  const showingDetails = !!review && (details?.key === review.key ? details.expanded
+    : Object.values(expandedDiffByPath).some(Boolean) || (railToggledByPerson.current && railExpanded));
+  const compactArtifact = review && !showingDetails ? review.scope.group : null;
+  const extraFiles = review ? totalCount - review.scope.group.paths.length : 0;
+  const showSummaryToggle = siteSummary || (!review && (totalCount > 1 || allUndone));
+  const filesExpanded = review ? showingDetails : railExpanded;
+  const toggleReviewDetails = () => {
+    if (review) setDetails({ key: review.key, expanded: !showingDetails });
+  };
+  const visibleChipEntries = compactArtifact && !siteSummary
+    ? resolvedFiles.filter(entry => entry.workspacePath === compactArtifact.primaryPath)
+    : filesExpanded || !showSummaryToggle ? resolvedFiles : [];
   const chipLabels = resolveChipLabels(resolvedFiles);
   // Stats load only from a ready runtime. A space whose machine is not running
   // (it waits until someone writes in the chat) is not loading anything, so
@@ -746,7 +768,7 @@ export function ChatFileChangeList({
     });
 
   useEffect(() => {
-    if (!projectId || !runtimeReady || uniquePaths.length === 0) {
+    if (compactArtifact || !projectId || !runtimeReady || uniquePaths.length === 0) {
       return;
     }
 
@@ -798,7 +820,7 @@ export function ChatFileChangeList({
         // the file's current contents, which is accurate for a create (every line is new).
         const shouldSynthesizeEmptyDiff =
           diffValue.trim().length === 0 &&
-          !modelFormat(path) &&
+          !review && !modelFormat(path) &&
           (isExcludedFromSpaceHistoryPath(path) || changeType === "created");
         if (shouldSynthesizeEmptyDiff) {
           const fileResult = await readWorkspaceFileFromController({
@@ -856,6 +878,8 @@ export function ChatFileChangeList({
     };
   }, [
     changeTypeByPath,
+    compactArtifact,
+    review,
     commitRange?.base,
     commitRange?.head,
     diffRefreshNonce,
@@ -1713,13 +1737,13 @@ export function ChatFileChangeList({
               ref={summaryToggleRef}
               type="button"
               className={summaryToggleClass}
-              onClick={() => {
+              onClick={review ? toggleReviewDetails : () => {
                 railToggledByPerson.current = true;
                 setRailExpanded((value) => !value);
               }}
-              aria-expanded={railExpanded}
+              aria-expanded={filesExpanded}
               aria-controls={`${cardIdBase}-files`}
-              title={railExpanded ? "Hide files" : "Show files"}
+              title={filesExpanded ? "Hide files" : "Show files"}
               data-testid="chat-file-change-toggle-files"
               aria-busy={pageWordsPending || undefined}
             >
@@ -1745,7 +1769,8 @@ export function ChatFileChangeList({
                   )}
                 </>
               ) : (
-                <span className="truncate">{compactSummaryLabel}</span>
+                <span className="truncate">{review && pageOfTheFiles && !chatSite?.pageTitles.has(pageOfTheFiles)
+                  ? review.scope.group.label : compactSummaryLabel}</span>
               )}
               {siteSummary ? null : totals && (pendingCount > 1 || !railExpanded) ? (
                 <LineDelta added={totals.added} removed={totals.removed} />
@@ -1757,7 +1782,7 @@ export function ChatFileChangeList({
               ) : null}
               <NavArrowRight
                 className={`-ml-0.5 h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform dark:text-slate-500 ${
-                  railExpanded ? "rotate-180" : ""
+                  filesExpanded ? "rotate-180" : ""
                 }`}
                 aria-hidden="true"
               />
@@ -1771,8 +1796,7 @@ export function ChatFileChangeList({
             const cardOpen = Boolean(expandedDiffByPath[workspacePath]);
             const isDeleted = file.changeType === "deleted";
             const chipLabel = middleTruncateLabel(chipLabels.get(workspacePath) ?? workspacePath);
-            // A binary patch can't preview a model. Keep View changes for review
-            // and the original disclosure for unsaved and legacy per-file actions.
+            // A saved model always opens directly in its viewer.
             const format = modelFormat(workspacePath);
             if (
               format && projectId && revertRange && !isReverted && !isDeleted && !file.notSaved &&
@@ -1785,10 +1809,18 @@ export function ChatFileChangeList({
                   key={workspacePath}
                   format={format}
                   path={workspacePath}
-                  changeChip={{ label: chipLabel, className: chipFileClass, testId: "chat-file-change-file-chip" }}
+                  changeChip={{ label: compactArtifact ? middleTruncateLabel(compactArtifact.label) : chipLabel, className: chipFileClass, testId: "chat-file-change-file-chip" }}
                   onOpen={() => handleNavigate(workspacePath)}
                 />
               );
+            }
+            if (compactArtifact) {
+              return <button type="button" key={workspacePath} className={chipFileClass}
+                aria-label={`Open ${compactArtifact.label}`} title={workspacePath}
+                data-testid="chat-file-change-file-chip" onClick={() => handleNavigate(workspacePath)}>
+                <Page className="size-3.5 shrink-0" aria-hidden />
+                <span className="min-w-0 max-w-56 truncate">{middleTruncateLabel(compactArtifact.label)}</span>
+              </button>;
             }
             const notSavedReason =
               file.notSaved && !isReverted ? describeFileNotSaved(file.notSaved, unsavedWorkPlacement) : null;
@@ -1882,8 +1914,15 @@ export function ChatFileChangeList({
         ) : null}
 
         {pendingCount > 0 ? (
-          <div className="flex max-w-full flex-wrap items-center gap-1.5">
-            <button
+          <div className={`flex max-w-full flex-wrap items-center gap-1.5 ${review ? "max-sm:gap-0.5 max-sm:[&>button]:px-1" : ""}`}>
+            {extraFiles > 0 && !siteSummary && (
+              <button type="button" className={actionChipClass} onClick={toggleReviewDetails}
+                aria-expanded={showingDetails} aria-controls={`${cardIdBase}-files`}>
+                {showingDetails ? "Hide files" : `+ ${formatFileCount(extraFiles)}`}
+              </button>
+            )}
+            {review ? <CompareVersions key={review.key + recoveryVersion} review={review} className={actionChipClass}
+              technical={handleReview} openCurrent={() => handleNavigate(review.scope.group.primaryPath)} /> : <button
               type="button"
               className={actionChipClass}
               onClick={handleReview}
@@ -1892,7 +1931,7 @@ export function ChatFileChangeList({
             >
               <Eye className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
               <span>View changes</span>
-            </button>
+            </button>}
             {projectWriteEnabled && !saving && savesAreVersions ? (
               // One Undo. Where the change's saved version can be undone, it
               // saves a new version that does; where no save took the change,
@@ -1935,6 +1974,9 @@ export function ChatFileChangeList({
                 </button>
               )
             ) : null}
+            {review && <ArtifactReviewMenu key={review.key} review={review} total={totalCount} expanded={showingDetails}
+              toggle={totalCount > 1 || !modelFormat(review.scope.group.primaryPath) ? toggleReviewDetails : undefined}
+              technical={handleReview} />}
           </div>
         ) : null}
       </div>
@@ -2014,7 +2056,7 @@ export function ChatFileChangeList({
       })}
 
       {resolvedFiles.map(({ file, workspacePath }, index) => {
-        if (!railExpanded || !expandedDiffByPath[workspacePath]) {
+        if (!filesExpanded || !expandedDiffByPath[workspacePath]) {
           return null;
         }
         const meta = resolveChangeMeta(file.changeType);
@@ -2238,6 +2280,14 @@ export function ChatFileChangeList({
             >
               {revertScopeMessage}
             </p>
+            {review && revertScope?.status === "ready" && revertScope.paths.length > 1 && (
+              <details className="mt-3 text-sm text-slate-700 dark:text-slate-300">
+                <summary className="cursor-pointer font-medium">Undo affects {formatFileCount(revertScope.paths.length)}</summary>
+                <ul className="mt-1 max-h-36 overflow-auto pl-4 font-mono text-xs leading-5 [overflow-wrap:anywhere]">
+                  {revertScope.paths.map(path => <li key={path}>{path}</li>)}
+                </ul>
+              </details>
+            )}
             <div className="mt-5 flex flex-wrap justify-end gap-2">
               <Button ref={revertCancelRef} variant="outline" autoFocus onPress={dismissRevertDialog}>
                 {/* Nothing is cancelled once the request is on its way. */}

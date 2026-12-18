@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ModelVersionPreview from "../ModelVersionPreview";
 import { initialEdit } from "../glb";
 import { disposeModel, loadScene, mountView, type ModelScene } from "../modelScene";
+import { useModelCameraLink } from "../useModelCameraLink";
 import { triangle } from "./triangle";
 
 vi.mock("../modelScene", async importOriginal => {
@@ -70,6 +71,31 @@ describe("Model version preview", () => {
     expect(mountView).toHaveBeenCalledTimes(1);
     expect(onReady).toHaveBeenCalledExactlyOnceWith(radius);
     expect(container.textContent).toContain("2000 × 1000 × 0 mm");
+  });
+
+  it("can link and unlink a mounted comparison without reparsing the GLBs or recreating a canvas", async () => {
+    const bytes = triangle();
+    function Comparison({ linked }: { linked: boolean }) {
+      const cameraLink = useModelCameraLink(linked);
+      return <ModelVersionPreview bytes={bytes} label="Earlier model" framingRadius={2}
+        cameraLink={cameraLink} onReady={onReady} />;
+    }
+    await act(async () => root.render(<Comparison linked={false} />));
+    const link = vi.mocked(mountView).mock.calls[0][3]!;
+    const source = { captureCamera: () => null, setCamera: vi.fn() };
+    const target = { captureCamera: () => null, setCamera: vi.fn() };
+    link.attach(source);
+    link.attach(target);
+    link.changed(source);
+    expect(target.setCamera).not.toHaveBeenCalled();
+    await act(async () => root.render(<Comparison linked />));
+    expect(target.setCamera).toHaveBeenCalledOnce();
+    await act(async () => root.render(<Comparison linked={false} />));
+    link.changed(source);
+    expect(target.setCamera).toHaveBeenCalledOnce();
+    expect(loadScene).toHaveBeenCalledOnce();
+    expect(mountView).toHaveBeenCalledOnce();
+    expect(view.dispose).not.toHaveBeenCalled();
   });
 
   it("disposes a superseded parse without mounting it or clearing the newer view", async () => {
