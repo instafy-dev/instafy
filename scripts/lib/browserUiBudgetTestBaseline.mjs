@@ -21,6 +21,15 @@ const cobrowsingResults = "            packages/frontend/test-results/browser-ci
 const render = "      - name: Run browser component rendering proofs\n        run: pnpm test:browser:ci browser-ui\n";
 const renderResults = "            packages/frontend/test-results/browser-ci/browser-ui\n";
 const browserTools = "for (const tool of ['bash', 'git', 'curl', 'tar', 'unzip', 'sudo', 'apt-get', 'xvfb-run', 'Xvfb', 'xauth'])";
+const partTools = browserTools.replace("'xauth'", "'xauth', 'timeout'");
+const originalCheckout = "          persist-credentials: false\n          submodules: recursive\n";
+const partCheckout = `          ref: \${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+      - name: Fetch pinned Codex
+        run: bash scripts/checkout-rustfmt-codex.sh
+`;
 const aggregateTools = "for (const tool of ['bash', 'git'])";
 const aggregateSteps = [
   "      - name: Require both Browser UI parts and co-browsing to succeed",
@@ -56,6 +65,8 @@ export function browserUiPartJob(job, part) {
   // The PR/push route and, before manual routing is removed, the manual route.
   assert.ok(count(text, '-public-browser-ui",') >= 1);
   text = text.replaceAll('-public-browser-ui",', `-public-browser-ui-${part}",`);
+  text = replaceExactly(text, browserTools, partTools);
+  text = replaceExactly(text, originalCheckout, partCheckout);
   text = replaceExactly(text, "        run: pnpm test:browser:ci browser-ui\n",
     `        run: pnpm test:browser:ci browser-ui --shard=${part}/${BROWSER_UI_PARTS}\n`);
   text = replaceExactly(text, "          name: browser-ui-rendering\n", `          name: browser-ui-rendering-${part}\n`);
@@ -100,6 +111,8 @@ export function withoutBrowserUiParts(file, source) {
   }
   let job = replaceExactly(blocks[1], `    name: Browser UI rendering (1 of ${BROWSER_UI_PARTS})\n`, "    name: Browser UI rendering\n");
   job = job.replaceAll('-public-browser-ui-1",', '-public-browser-ui",');
+  job = replaceExactly(job, partTools, browserTools);
+  job = replaceExactly(job, partCheckout, originalCheckout);
   job = replaceExactly(job, `        run: pnpm test:browser:ci browser-ui --shard=1/${BROWSER_UI_PARTS}\n`, "        run: pnpm test:browser:ci browser-ui\n");
   job = replaceExactly(job, "          name: browser-ui-rendering-1\n", "          name: browser-ui-rendering\n");
   job = replaceExactly(job, render, cobrowsing + render);

@@ -16,7 +16,7 @@ const routedJobs = [
   { key: "personal", label: "public-browser-personal", name: "Personal Browser E2E", minutes: 30, tools: browserTools, conditions: 3 },
   { key: "browser-ui", label: "public-browser-ui", name: "Browser UI rendering", minutes: 5, tools: ["bash", "git"], conditions: 1 },
   ...Array.from({ length: BROWSER_UI_PARTS }, (_, index) => ({ key: `browser-ui-${index + 1}`, label: `public-browser-ui-${index + 1}`,
-    name: `Browser UI rendering (${index + 1} of ${BROWSER_UI_PARTS})`, minutes: 40, tools: browserTools, conditions: 2 })),
+    name: `Browser UI rendering (${index + 1} of ${BROWSER_UI_PARTS})`, minutes: 40, tools: [...browserTools, "timeout"], conditions: 2 })),
 ];
 const partKeys = routedJobs.filter(job => /^browser-ui-\d+$/u.test(job.key)).map(job => job.key);
 const requiredJobs = [...partKeys, "browser-cobrowsing"];
@@ -127,6 +127,22 @@ test("browser qualification fails before checkout for wrong isolation, platform,
     }
     assert.equal((jobSource(job.key).match(/^        if: /gmu) ?? []).length, job.conditions,
       "only qualification, Personal native dependency setup and always-upload may be conditional");
+  }
+});
+
+test("only the two Browser UI shards fetch the pinned Codex commit before setup", () => {
+  const helper = "scripts/checkout-rustfmt-codex.sh";
+  assert.ok(fs.statSync(path.join(root, helper)).isFile());
+  assert.equal(read(".github/workflows/browser-e2e.yml").split(helper).length - 1, partKeys.length);
+  for (const key of partKeys) {
+    const job = jobSource(key);
+    assert.ok(job.includes("      - name: Checkout the tested revision\n"
+      + "        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\n"
+      + "        with:\n          ref: ${{ github.sha }}\n          persist-credentials: false\n"
+      + "          fetch-depth: 1\n          submodules: false\n"
+      + "      - name: Fetch pinned Codex\n"
+      + `        run: bash ${helper}\n      - name: Set up pnpm\n`), key);
+    assert.doesNotMatch(job, /submodules: recursive|git submodule/u);
   }
 });
 
@@ -288,6 +304,12 @@ test("historical workflow proofs reverse only the reviewed Browser UI split and 
   const inAggregate = (from, to) => source.replace(aggregate, () => aggregate.replace(from, () => to));
   const bothParts = (from, to) => inFirst(from, to).replace(second, () => second.replace(from, () => to));
   for (const changed of [
+    inFirst("ref: ${{ github.sha }}", "ref: main"),
+    inSecond("run: bash scripts/checkout-rustfmt-codex.sh", "run: true"),
+    bothParts("          fetch-depth: 1\n", ""),
+    bothParts("persist-credentials: false", "persist-credentials: true"),
+    bothParts("submodules: false", "submodules: recursive"),
+    bothParts("'xauth', 'timeout'", "'xauth'"),
     inFirst("    timeout-minutes: 40", "    timeout-minutes: 30"),
     inFirst("    timeout-minutes: 40", "    timeout-minutes: 41"),
     inFirst("    timeout-minutes: 40\n", ""),

@@ -1722,6 +1722,12 @@ attempt per test: skips, expected failures, retries, filtered subsets, and zero
 tests fail the lane. Failure traces and a machine-readable result are retained
 under `packages/frontend/test-results/browser-ci/<lane>`.
 
+Each Browser UI shard checks out the exact event commit and uses the
+[Rust formatting checkout](#bounded-rust-ci) to fetch the pinned Codex
+revision directly. A failed transfer gets one retry in a fresh directory
+before dependency setup. Self-hosted runners for these two jobs also need
+GNU `timeout`.
+
 CI runs the serial `browser-ui` lane in two parts, one job each:
 `pnpm test:browser:ci browser-ui --shard=1/2` and `--shard=2/2`, which
 Playwright splits by test count. A part's reporter checks only its own cases
