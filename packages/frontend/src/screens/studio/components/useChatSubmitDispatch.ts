@@ -31,6 +31,8 @@ export type ChatSubmitDispatchPayload = {
   automatic?: boolean;
   /** Manual review retries can match an unrelated, unsent composer draft. */
   preserveComposer?: boolean;
+  /** The reader scrolled up while the send was being checked. */
+  preserveReadingPosition?: boolean;
 };
 
 type UseChatSubmitDispatchOptions = {
@@ -162,7 +164,7 @@ export function useChatSubmitDispatch({
       const review = !!payload.metadata?.agentReview;
       const reviewAttempt = touchComposer && review ? ++attempt.current : undefined;
       if (reviewAttempt) setRefusal(undefined);
-      if (touchComposer) {
+      if (touchComposer && !payload.preserveReadingPosition) {
         shouldAutoScrollRef.current = true;
         scrollToBottom();
         if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
@@ -170,11 +172,11 @@ export function useChatSubmitDispatch({
             if (stillFollowing()) scrollToBottom();
           });
         }
-        if (!review && activeConversationId && latestInputValueRef.current.trim() === composerMessage.trim()) {
-          latestInputValueRef.current = "";
-          onInputChange(activeConversationId, "", null);
-          clearInputEditor?.();
-        }
+      }
+      if (touchComposer && !review && activeConversationId && latestInputValueRef.current.trim() === composerMessage.trim()) {
+        latestInputValueRef.current = "";
+        onInputChange(activeConversationId, "", null);
+        clearInputEditor?.();
       }
       setSendingAttachment(true);
       markImageAttachmentsSending?.(carriedImages, true);

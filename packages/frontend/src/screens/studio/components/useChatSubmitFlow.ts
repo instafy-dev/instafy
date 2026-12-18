@@ -539,6 +539,8 @@ export function useChatSubmitFlow({
       return false;
     }
 
+    // A scroll away during any of the async checks wins over the Send gesture.
+    const followingAtSend = shouldAutoScrollRef.current;
     const participationPreflight = await resolveGroupParticipationBeforeSubmit({
       conversationId: activeConversationId,
       displayPrompt: messageToSend,
@@ -818,7 +820,7 @@ export function useChatSubmitFlow({
     }
 
     const pinToBottom = () => {
-      if (automatic) {
+      if (automatic || (followingAtSend && !shouldAutoScrollRef.current)) {
         return;
       }
       shouldAutoScrollRef.current = true;
@@ -1018,6 +1020,7 @@ export function useChatSubmitFlow({
       expectedLaneIdle: !allowWhileBusy && !participationBypassesBusySerialization,
       automatic,
       ...(retry ? { preserveComposer: true } : {}),
+      ...(followingAtSend && !shouldAutoScrollRef.current ? { preserveReadingPosition: true } : {}),
     });
     if (!sent) {
       // An attachment upload failed, or the controller refused it because a
