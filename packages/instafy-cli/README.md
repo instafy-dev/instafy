@@ -109,8 +109,10 @@ instafy research brief.json --lead blair --helper kai --json
 
 A brief contains one question and the text of each source. Names describe what each
 source covers. They are labels, never paths the command opens. For CSV and TSV
-tables, put the column headings on the first line. The planner uses headings and
-prose to decide what depends on what.
+tables, put the column headings on the first line. The lead reads the question
+and all the documents. It can answer in one turn, give a self-contained part
+to a helper while it works on the rest, or divide related work into subprojects.
+Providing a helper leaves the choice with the lead.
 
 ```json
 {
@@ -136,7 +138,10 @@ after a failed run. Changing the question, source names, space or agent profiles
 also start a new study. Each new turn can consume usage on the selected accounts.
 
 The CLI keeps references to private chats and runs under `~/.instafy/research`.
-With `--json`, `runs` includes each run ID and whether the CLI reattached to it.
+With `--json`, `route` reports the lead's choice of `solo`, `delegate` or `recursive`.
+Studies started with the earlier planner resume with `route` set to `legacy`.
+Check `runs` for actual turn IDs and whether the CLI reattached to them. A plan
+can run sequentially when capacity is limited.
 The private chats contain the submitted material and model replies. Restoring an
 earlier brief returns its cached answer in the CLI without posting it again in chat.
 If you shared the root chat with someone, start a new private study for revisions.

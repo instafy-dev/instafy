@@ -326,7 +326,7 @@ const researchCommand = program.command("research")
   .requiredOption("--lead <handle>", "Your agent with a personal proxy connection")
   .option("--helper <handle>", "Your agent for independent questions on selected source texts")
   .option("--study <name>", "Use a different name to start fresh", "default")
-  .option("--json", "Include run IDs and reused findings");
+  .option("--json", "Include the chosen approach, run IDs and reused findings");
 addSpaceOption(researchCommand, "Space UUID");
 addServerUrlOptions(researchCommand);
 addAccessTokenOptions(researchCommand, "Instafy access token");

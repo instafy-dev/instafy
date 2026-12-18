@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { changedSource, prompt, score, sources, updatedSources, updatePrompt } from "./index.mjs";
+import { cases } from "./large.mjs";
+
+const joint = cases.find(c => c.id === "joint-review");
 
 function bid(days, goods, freight, inspected, defects) {
   const defectBps = defects * 10_000 / inspected;
@@ -43,4 +46,110 @@ test("a correct winner alone, wrong types, malformed or conflicting answers cann
   result.Birch.eligible = "true";
   delete result.Cedar.defectBps;
   assert.deepEqual(score(result).failures, ["Birch.eligible", "Cedar.defectBps"]);
+});
+
+test("the larger briefs fit the document limit and make no routing request", () => {
+  for (const { question, sources } of [...cases, joint.updated]) {
+    assert.doesNotMatch(question, /@|https?:|\b(agents?|helpers?|delegat\w*|team|solo|parallel|alone)\b/i);
+    const bytes = Buffer.byteLength(JSON.stringify({ question, sources }));
+    assert.ok(bytes > 12_000 && bytes < 48_000);
+    assert.ok(Object.keys(sources).length <= 32);
+    assert.ok(Object.entries(sources).every(([name, text]) => /^[a-z-]+\.(txt|csv)$/.test(name) && text.trim()));
+  }
+});
+
+test("each named fact is scored independently with strict types", () => {
+  const counts = { "arts-closeout": 40, lookup: 5, "print-launch": 42, "board-packet": 82, "joint-review": 115 };
+  assert.deepEqual(cases.map(c => c.id).sort(), Object.keys(counts).sort());
+  for (const { id, score, solution } of [...cases, joint.updated]) {
+    const total = counts[id];
+    const text = JSON.stringify(solution);
+    assert.deepEqual(score(text), { passed: true, earned: total, total, failures: [] });
+    assert.ok(score("```json\n" + text + "\n```").passed);
+    assert.equal(score(text + text).earned, 0);
+    for (const [group, row] of Object.entries(solution)) {
+      for (const [field, value] of Object.entries(row)) {
+        const wrong = { ...row, [field]: typeof value === "number" ? String(value) : value + "?" };
+        assert.deepEqual(score({ ...solution, [group]: wrong }), {
+          passed: false, earned: total - 1, total, failures: [group + "." + field],
+        });
+      }
+    }
+  }
+});
+
+test("one signature changes the awards, the workshop supplier and the fallback decision", () => {
+  const revised = joint.updated;
+  assert.equal(joint.question, revised.question);
+  assert.deepEqual(revised.sources, {
+    ...joint.sources,
+    "radio.csv": joint.sources["radio.csv"].replace(/^(R06,.*,)draft$/m, "$1signed"),
+  });
+  assert.notEqual(joint.sources["radio.csv"], revised.sources["radio.csv"]);
+  const stale = revised.score(joint.solution);
+  assert.equal(stale.earned, 72);
+  for (const field of ["radio.action", "portfolio.transfer", "broadcast.active", "decision.chosen",
+    "fallback.action", "outreach.first", "outreach.second"]) {
+    assert.ok(stale.failures.includes(field), field);
+  }
+  for (const { solution } of [joint, revised]) {
+    const { portfolio, outreach, decision } = solution;
+    assert.equal(portfolio.surplus, portfolio.credits - portfolio.debits - portfolio.due - 200);
+    assert.equal(outreach.cash, 420 + portfolio.surplus - portfolio.transfer);
+    assert.equal(decision.funds, 4620 + portfolio.transfer);
+  }
+});
+
+test("both outreach slates beat the other affordable combinations under the signed tie breakers", () => {
+  for (const { solution, sources } of [joint, joint.updated]) {
+    const { outreach } = solution;
+    const entries = sources["applications.csv"].trim().split("\n").slice(1).map(row => row.split(","))
+      .filter(([, host, , , , , status]) => status === "accepted" && solution[host].action !== "HOLD")
+      .map(([id, host, district, cost, hours, visitors]) => ({ id, host, district, cost: +cost, hours: +hours, visitors: +visitors }));
+    assert.equal(entries.length, outreach.eligible);
+    const choices = entries.map(e => [e]);
+    for (const a of entries) for (const b of entries) {
+      if (a.id < b.id && a.host !== b.host && a.district !== b.district) choices.push([a, b]);
+    }
+    const [best] = choices.map(group => {
+      const sum = key => group.reduce((n, item) => n + item[key], 0);
+      return { ids: group.map(e => e.id), spend: sum("cost"), usedHours: sum("hours"), visitors: sum("visitors") };
+    }).filter(row => row.spend <= outreach.cash && row.usedHours <= outreach.hours)
+      .sort((a, b) => b.visitors - a.visitors || a.spend - b.spend || a.usedHours - b.usedHours);
+    const { first, second, spend, usedHours, visitors } = outreach;
+    assert.deepEqual(best, { ids: [first, second], spend, usedHours, visitors });
+  }
+});
+
+test("the steering register preserves every document and answer from both agenda items", () => {
+  const board = cases.find(c => c.id === "board-packet");
+  for (const id of ["arts-closeout", "print-launch"]) {
+    const item = cases.find(c => c.id === id);
+    for (const text of Object.values(item.sources)) {
+      assert.ok(Object.values(board.sources).some(doc => doc.includes(text)));
+    }
+    assert.ok(item.score(board.solution).passed);
+    assert.equal(board.score(item.solution).earned, item.score(item.solution).total);
+  }
+});
+
+test("the narrow lookup uses the same packet and the corrected archive count", () => {
+  const arts = cases.find(c => c.id === "arts-closeout");
+  const lookup = cases.find(c => c.id === "lookup");
+  assert.deepEqual(lookup.sources, arts.sources);
+  const { A10 } = lookup.solution;
+  assert.match(arts.sources[A10.source], /A10 has 23/);
+  assert.equal(A10.rider, arts.solution.archive.rider);
+  assert.equal(A10.units, Math.floor((174 - A10.duplicates - 6) / 20));
+});
+
+test("the cheapest print offer misses opening and the timely one fits the grant", () => {
+  const { packing, stock, common, Sunrise, Quay, decision } = cases.find(c => c.id === "print-launch").solution;
+  assert.equal(stock.sheets, packing.kits * 6 + packing.batches * 10);
+  assert.equal(packing.kg, packing.cartons * 9 + 3 * 18);
+  assert.equal(Sunrise.spend, common.total + Sunrise.materials + 188);
+  assert.ok(Quay.spend < Sunrise.spend && Quay.slack < 0 && Sunrise.slack >= 0);
+  assert.equal(decision.chosen, "Sunrise");
+  assert.equal(decision.balance, decision.funds - Sunrise.spend);
+  assert.ok(decision.balance >= 0);
 });

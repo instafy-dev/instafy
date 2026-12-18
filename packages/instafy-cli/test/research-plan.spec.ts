@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { expandBranch, parsePlan, planPrompt, readBrief, taskPrompt, withVerification, type Task } from "../src/research-plan.js";
+import {
+  decisionPrompt, expandBranch, legacyPlanPrompt, parseDecision, parsePlan,
+  readBrief, subdivision, taskPrompt, withVerification, type Task,
+} from "../src/research-plan.js";
 
 const sources = { rules: "Apply all limits", bids: "A", inspection: "Pass" };
 const names = Object.keys(sources);
@@ -42,6 +45,13 @@ describe("research evidence graph", () => {
     const pieces = [{ ...child, owner: "root" }, { ...other, sources: ["rules"] }];
     const split = (subprojects: Task[], depth = 1) => expandBranch(JSON.stringify({ subprojects }), node, depth);
     expect(split(pieces)?.map(t => [t.id, t.owner])).toEqual([["cost.price", "cost"], ["cost.audit", "cost"]]);
+    const data = JSON.stringify({ subprojects: pieces });
+    expect(subdivision(data, node, 1)).toBeNull();
+    expect(subdivision('{"subprojects":3}', node, 1)).toBeNull();
+    expect(subdivision("SUBDIVIDE\n" + data, node, 1)).toEqual(split(pieces, 1));
+    expect(subdivision("SUBDIVIDE\n" + data, node, 4)).toBeNull();
+    expect(subdivision("SUBDIVIDE\n" + data, { ...node, needs: ["x"] }, 1)).toBeNull();
+    expect(() => subdivision("SUBDIVIDE\n{}", node, 1)).toThrow();
     expect(() => split(pieces, 4)).toThrow();
     expect(() => split([pieces[0], other])).toThrow();
     expect(() => split([pieces[0], node])).toThrow();
@@ -51,7 +61,7 @@ describe("research evidence graph", () => {
 
   it("keeps the plan independent of table rows and the helper independent of model text", () => {
     const brief = readBrief(JSON.stringify({ question: "Compare", sources }));
-    const input = planPrompt({ ...brief, sources: { ...sources, "rows.csv": "id,cost\na,42" } }, true);
+    const input = legacyPlanPrompt({ ...brief, sources: { ...sources, "rows.csv": "id,cost\na,42" } }, true);
     expect(input).toContain("Apply all limits");
     expect(input).toContain("id,cost");
     expect(input).not.toContain("a,42");
@@ -59,5 +69,47 @@ describe("research evidence graph", () => {
     expect(text).toContain('"bids":"A"');
     expect(text).not.toMatch(/rogue|generated|inspection|Apply all limits/);
     expect(() => parsePlan(JSON.stringify({ nodes: [{ ...node, helper: true }] }), names, false)).toThrow();
+  });
+});
+
+describe("first research turn", () => {
+  it("preserves arbitrary solo output without treating an answer as instructions", () => {
+    const answer = JSON.stringify({ nodes: [child], subprojects: [node], helper: [1] });
+    expect(parseDecision("SOLO\r\n" + answer, names, true)).toEqual({ route: "solo", answer });
+    expect(parseDecision("SOLO\nfirst\nsecond", names, false)).toEqual({ route: "solo", answer: "first\nsecond" });
+  });
+
+  it("shows all records and the usable limits, and omits delegation without a helper", () => {
+    const brief = readBrief(JSON.stringify({ question: "Compare", sources: { ...sources, "rows.csv": "id,cost\na,42" } }));
+    const prompt = decisionPrompt(brief, false, 1);
+    expect(prompt).not.toContain("DELEGATE");
+    expect(prompt).toContain("Up to 1");
+    expect(JSON.parse(prompt.split("\n").at(-1)!).documents).toContainEqual({
+      number: 3, name: "rows.csv", text: "id,cost\na,42",
+    });
+  });
+
+  it("uses only document and step references from a reusable assignment", () => {
+    const step = parseDecision('RECURSIVE\n[{"docs":[1],"helper":true},{"docs":[2],"needs":[1],"task":"old numbers"},{"docs":[3],"needs":[1]}]', names, true);
+    if (step.route === "solo") throw new Error("expected a team");
+    expect(step.tasks.map(t => [t.sources, t.needs, t.owner])).toEqual([
+      [["rules"], [], "part2"], [["bids"], ["part1"], "root"], [["inspection"], ["part1"], "root"],
+    ]);
+    expect(JSON.stringify(step.tasks)).not.toContain("old numbers");
+  });
+
+  it.each([
+    "SOLO\n ", "DELEGATE", "OTHER\n{}", "RECURSIVE\nnull", "RECURSIVE\ninvalid",
+    'DELEGATE\n{"helper":[1],"lead":[]}', 'DELEGATE\n{"helper":[1,1],"lead":[2]}',
+    'DELEGATE\n{"helper":["1"],"lead":[2]}', 'DELEGATE\n{"helper":[0],"lead":[2]}',
+    'RECURSIVE\n[{"docs":[1]},{"docs":[2]}]', 'RECURSIVE\n[{"docs":[1],"needs":[2]},{"docs":[2]}]',
+    'RECURSIVE\n[{"docs":[1]},{"docs":[2],"needs":[1],"helper":true}]',
+  ])("rejects malformed or out-of-scope work %#", (text) => {
+    expect(() => parseDecision(text, names, true)).toThrow(/Invalid research plan/);
+  });
+
+  it("cannot add an unavailable helper to either route", () => {
+    expect(() => parseDecision('DELEGATE\n{"helper":[1],"lead":[2]}', names, false)).toThrow();
+    expect(() => parseDecision('RECURSIVE\n[{"docs":[1],"helper":true},{"docs":[2],"needs":[1]}]', names, false)).toThrow();
   });
 });

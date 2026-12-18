@@ -9,7 +9,10 @@ import { researchReply } from "./chat.js";
 import { isUuid } from "./conversations.js";
 import { resolveSpaceId } from "./space-id.js";
 import { resolveRuntimeControllerCredential } from "./runtime-controller-binding.js";
-import { expandBranch, parsePlan, planPrompt, readBrief, taskPrompt, withVerification, type Task } from "./research-plan.js";
+import {
+  decisionPrompt, expandBranch, legacyPlanPrompt, parseDecision, parsePlan, readBrief, subdivision,
+  taskPrompt, withVerification, type Decision, type Task, type TeamRoute,
+} from "./research-plan.js";
 
 type Options = {
   lead: string; helper?: string; project?: string; study: string;
@@ -136,7 +139,7 @@ export async function research(file: string, options: Options) {
   // Parent nodes don't occupy a slot while waiting for inputs. The capacity
   // snapshot limits new sends. The controller owns actual leases and placement.
   const deadline = Date.now() + 30 * 60_000;
-  async function execute(tasks: Task[], planning = false) {
+  async function execute(tasks: Task[], phase: "lead" | TeamRoute) {
     const active = new Map<string, Task>();
     const tree = new Map(tasks.map(t => [t.id, t]));
     function depth(task: Task): number {
@@ -150,11 +153,12 @@ export async function research(file: string, options: Options) {
       const ready = [...pending].filter(task => task.needs.every(id => results.has(id)));
       if (helper?.provider === "claude-code") ready.sort((a, b) => Number(b.helper) - Number(a.helper));
       let slots: number | undefined;
+      let cold = false;
       for (const task of ready) {
         const findings = Object.fromEntries(task.needs.map(id => [id, results.get(id)!]));
         const work = {
           id: task.id, helper: task.helper, revisions: task.needs.map(id => revisions.get(id)!),
-          promptText: planning ? task.task : taskPrompt(brief, task, findings, depth(task)),
+          promptText: phase === "lead" ? task.task : taskPrompt(brief, task, findings, depth(task), phase),
         };
         const revision = digest(work);
         if (!state.read(`run-${revision}`)) {
@@ -162,12 +166,14 @@ export async function research(file: string, options: Options) {
             const cap = await get<Capacity>(project + "/agent-capacity");
             // With a cold space, dispatching one proxy job lets the controller
             // start the runtime. Never create extra work for busy machines.
-            const cold = cap.readyRuntimes === 0 && !active.size;
+            cold = cap.readyRuntimes === 0 && !active.size;
             const available = cold ? 1 : Math.min(cap.idleRuntimes, cap.readyRuntimes - active.size);
             slots = Math.min(available, cap.teamWorkerSlotsAvailable - active.size, limit - active.size);
             if (!Number.isInteger(slots)) throw new Error("Invalid research capacity.");
           }
-          if (slots <= 0) continue;
+          // A local helper needs the owner's computer and cannot start
+          // a proxy runtime. Leave the cold slot for eligible work.
+          if (slots <= 0 || (cold && task.helper && helper?.provider === "claude-code")) continue;
           slots--;
         }
         await submit(work, revision);
@@ -179,7 +185,9 @@ export async function research(file: string, options: Options) {
         const text = await researchReply(conversationId, runId, auth);
         if (text === null) return false;
         active.delete(id);
-        const children = planning || id === "root" || task.helper ? null : expandBranch(text, task, depth(task));
+        const children = phase === "recursive" ? subdivision(text, task, depth(task))
+          : phase === "legacy" && id !== "root" && !task.helper ? expandBranch(text, task, depth(task))
+          : null;
         if (children) {
           if (receipts.size + pending.size + children.length + 1 > 16) {
             throw new Error("Research would exceed 16 turns. Narrow the question.");
@@ -203,13 +211,47 @@ export async function research(file: string, options: Options) {
   }
 
   const useHelper = !!helper && settings.maxAgentsPerPlan >= 2;
-  await execute([{ id: "plan", owner: "root", needs: [], helper: false, sources: [],
-    task: planPrompt(brief, useHelper) }], true);
-  const tasks = parsePlan(results.get("plan")!, names, useHelper);
-  await execute(withVerification(tasks, names));
-  const answer = results.get("root")!;
+  const schema = legacyPlanPrompt(brief, useHelper);
+  const leadRevision = (id: string, promptText: string) => digest({ id, helper: false, revisions: [], promptText });
+  const first = (id: string, task: string): Task => ({ id, owner: "root", needs: [], helper: false, sources: [], task });
+  async function decide(): Promise<Decision> {
+    // Older versions always sent a separate planner. Finish those studies on
+    // their original graph, including pending and interrupted turns.
+    const previous = leadRevision("plan", schema);
+    if (state.read("run-" + previous) || state.read("chat-" + previous)) {
+      await execute([first("plan", schema)], "lead");
+      return { route: "legacy", tasks: parsePlan(results.get("plan")!, names, useHelper) };
+    }
+    const prompt = decisionPrompt(brief, useHelper, limit);
+    const layout = "layout-" + digest(schema, limit);
+    const cached = !state.read("run-" + leadRevision("root", prompt)) && state.read(layout);
+    if (cached) {
+      // Only a validated, index-only work assignment may be reused across
+      // table corrections. Never use a previous answer as a new decision.
+      const reply = await researchReply(root, cached, auth);
+      if (!reply) throw new Error("The saved research plan is not ready.");
+      const decision = parseDecision(reply, names, useHelper);
+      if (decision.route === "solo") throw new Error("Expected a saved work assignment.");
+      receipts.set("plan", { conversationId: root, runId: cached, reused: true });
+      return decision;
+    }
+    await execute([first("root", prompt)], "lead");
+    const decision = parseDecision(results.get("root")!, names, useHelper);
+    if (decision.route !== "solo") {
+      const plan = receipts.get("root")!;
+      await state.once(layout, async () => plan.runId);
+      receipts.set("plan", plan);
+      receipts.delete("root");
+      results.delete("root");
+    }
+    return decision;
+  }
+  const decision = await decide();
+  const { route } = decision;
+  if (decision.route !== "solo") await execute(withVerification(decision.tasks, names), decision.route);
+  const answer = decision.route === "solo" ? decision.answer : results.get("root")!;
   if (options.json) {
-    console.log(JSON.stringify({ conversationId: root, answer, runs: Object.fromEntries(receipts) }));
+    console.log(JSON.stringify({ conversationId: root, answer, route, runs: Object.fromEntries(receipts) }));
   } else {
     console.log(answer.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ""));
   }
