@@ -35,7 +35,8 @@ import {
 } from "./threadPreviewHelpers";
 import { resolveThreadPreviewSafeInsetPx } from "./threadPreviewGeometry";
 import { resolveSpineToneFromStatus } from "./ThreadSpine";
-import { readTurnStepsRecord, summarizeTurnActivity, type TurnActivityPhase } from "./turnActivity";
+import { readTurnStepsRecord, summarizeTurnActivity, THINKING_LINE, type TurnActivityPhase } from "./turnActivity";
+import { skillSetupProgress } from "./skillSetupProgress";
 import { ChatRuntimeActivityContext } from "./chatRuntimeActivityContext";
 import { useTurnBrowserApproval } from "./turnBrowserApproval";
 import { isAutomaticRetryPending, readEarlierAttempts, readPendingRetry } from "./automaticRetryFold";
@@ -803,6 +804,11 @@ export function useAgentJobThreadPreviewState({
       handingOver: handBackPending && !startsAgain,
     };
     const loaded = summarizeTurnActivity(threadMessages, options);
+    // Keep the setup visible between steps once the turn takes over from the typing row.
+    if (loaded.live === THINKING_LINE) {
+      const setupLabel = skillSetupProgress(runMessages);
+      if (setupLabel) return { ...loaded, live: setupLabel };
+    }
     if (!recordedSteps || (activityPhase !== "completed" && activityPhase !== "cancelled")) {
       return loaded;
     }
@@ -818,6 +824,7 @@ export function useAgentJobThreadPreviewState({
     handBackPending,
     jobId,
     recordedSteps,
+    runMessages,
     startingLine,
     startsAgain,
     threadMessages,

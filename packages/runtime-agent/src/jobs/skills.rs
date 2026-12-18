@@ -601,7 +601,8 @@ fn build_import_detail(imported: &[ImportedSkill], source: &str) -> String {
 }
 
 /// The one sentence the customer reads, plus one `skills/import` artifact per
-/// skill. `starting` is true when a setup conversation follows immediately.
+/// skill. A `--start` report streams before we know whether an AI can run
+/// setup, so only report the import and let Studio show live progress.
 ///
 /// Nothing here names a repository, a relative path, a file count or a source
 /// flavor: this is the first message of someone's first setup, and none of it
@@ -610,18 +611,15 @@ fn build_import_detail(imported: &[ImportedSkill], source: &str) -> String {
 fn build_import_report(
     imported: &[ImportedSkill],
     source: &str,
-    starting: bool,
+    setup_requested: bool,
 ) -> (JobMessage, Vec<JsonValue>) {
     let mut ordered: Vec<&ImportedSkill> = imported.iter().collect();
     ordered.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
-    let subject = match ordered.as_slice() {
-        [only] => format!("{} is ready.", skill_display_name(&only.name)),
-        many => format!("{} tools are ready.", many.len()),
-    };
-    let content = if starting {
-        format!("{subject} Setting it up now.")
-    } else {
-        subject
+    let content = match (ordered.as_slice(), setup_requested) {
+        ([only], true) => format!("Added {}.", skill_display_name(&only.name)),
+        (many, true) => format!("Added {} tools.", many.len()),
+        ([only], false) => format!("{} is ready.", skill_display_name(&only.name)),
+        (many, false) => format!("{} tools are ready.", many.len()),
     };
     let detail = build_import_detail(imported, source);
 
@@ -656,16 +654,20 @@ fn build_import_report(
         })
         .collect::<Vec<JsonValue>>();
 
+    let mut metadata = json!({
+        "kind": "skills/import",
+        "source": source,
+        "detail": detail,
+        "skills": skills_metadata,
+    });
+    if setup_requested {
+        metadata["setupRequested"] = json!(true);
+    }
     (
         JobMessage {
             content,
             message_type: None,
-            metadata: Some(json!({
-                "kind": "skills/import",
-                "source": source,
-                "detail": detail,
-                "skills": skills_metadata,
-            })),
+            metadata: Some(metadata),
         },
         artifacts,
     )
@@ -3355,17 +3357,18 @@ mod tests {
             build_import_report(&one, "https://github.com/acme/skills-pack", false);
         // Said to the customer: one sentence, no repo, no path, no file count.
         assert_eq!(message.content, "Books is ready.");
+        let metadata = message.metadata.expect("metadata");
+        assert!(metadata.get("setupRequested").is_none());
         let (starting, _) = build_import_report(&one, "https://github.com/acme/skills-pack", true);
-        assert_eq!(starting.content, "Books is ready. Setting it up now.");
+        assert_eq!(starting.content, "Added Books.");
+        let metadata = starting.metadata.expect("metadata");
+        assert_eq!(metadata["setupRequested"], true);
         // Kept for the operator, in the metadata and the job summary.
         assert_eq!(
-            starting.metadata.as_ref().expect("metadata")["detail"],
+            metadata["detail"],
             "Imported 1 skill from https://github.com/acme/skills-pack:\n- `.agents/skills/books/SKILL.md` (7 files)"
         );
-        assert_eq!(
-            starting.metadata.as_ref().expect("metadata")["source"],
-            "https://github.com/acme/skills-pack"
-        );
+        assert_eq!(metadata["source"], "https://github.com/acme/skills-pack");
         assert_eq!(
             build_import_detail(&one, "https://github.com/acme/skills-pack"),
             "Imported 1 skill from https://github.com/acme/skills-pack:\n- `.agents/skills/books/SKILL.md` (7 files)"
@@ -3382,6 +3385,9 @@ mod tests {
         let (message, artifacts) =
             build_import_report(&two, "https://github.com/acme/skills-pack", false);
         assert_eq!(message.content, "2 tools are ready.");
+        let (starting, _) = build_import_report(&two, "https://github.com/acme/skills-pack", true);
+        assert_eq!(starting.content, "Added 2 tools.");
+        assert_eq!(starting.metadata.expect("metadata")["setupRequested"], true);
         assert_eq!(
             build_import_detail(&two, "https://github.com/acme/skills-pack"),
             "Imported 2 skills from https://github.com/acme/skills-pack:\n- `.agents/skills/books/SKILL.md` (7 files)\n- `.agents/skills/ledger/SKILL.md` (4 files)"
@@ -3403,7 +3409,7 @@ mod tests {
         let (message, _) = build_import_report(std::slice::from_ref(&flagged), "./pack", true);
         // A compatibility report is an operator's document; the customer's
         // sentence is unchanged by it.
-        assert_eq!(message.content, "Solo is ready. Setting it up now.");
+        assert_eq!(message.content, "Added Solo.");
         assert_eq!(
             build_import_detail(std::slice::from_ref(&flagged), "./pack"),
             "Imported 1 skill from ./pack:\n- `.agents/skills/solo/SKILL.md` (1 file)\n\nCompatibility report for `solo`:\n- Source flavor: claude\n- Rewrote: 1 path\n- Warning: careful"
@@ -3806,13 +3812,12 @@ mod tests {
                 );
                 let report = report.expect("report");
                 assert_eq!(report.message_type, None);
+                let metadata = report.metadata.expect("metadata");
+                assert_eq!(metadata["kind"], "skills/import");
+                assert_eq!(report.content, "Added Solo skill.");
+                assert_eq!(metadata["setupRequested"], true);
                 assert_eq!(
-                    report.metadata.as_ref().expect("metadata")["kind"],
-                    "skills/import"
-                );
-                assert_eq!(report.content, "Solo skill is ready. Setting it up now.");
-                assert_eq!(
-                    report.metadata.as_ref().expect("metadata")["detail"],
+                    metadata["detail"],
                     "Imported 1 skill from incoming/solo-skill:\n- `.agents/skills/solo-skill/SKILL.md` (1 file)"
                 );
                 assert_eq!(artifacts.len(), 1);
@@ -3981,15 +3986,15 @@ mod tests {
     #[test]
     fn build_no_ai_kickoff_execution_lists_start_commands() {
         let (report, artifacts) =
-            build_import_report(&[imported("a", 1), imported("b", 2)], "./pack", false);
+            build_import_report(&[imported("a", 1), imported("b", 2)], "./pack", true);
         let execution = build_no_ai_kickoff_execution(
-            Some(report.clone()),
+            Some(report),
             artifacts,
             &["a".to_string(), "b".to_string()],
         );
         assert_eq!(execution.provider, "skills");
         assert_eq!(execution.messages.len(), 1);
-        assert_eq!(execution.messages[0].content, report.content);
+        assert_eq!(execution.messages[0].content, "Added 2 tools.");
         assert!(!execution.messages_streamed);
         assert_eq!(execution.artifacts.len(), 2);
         assert_eq!(

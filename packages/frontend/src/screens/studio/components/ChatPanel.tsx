@@ -509,6 +509,7 @@ import { sharedBrowserLateAttachInputs, useSharedBrowserAutoAttach } from "./use
 import { hostedBrowserPagesActive, type HostedBrowserViewKind } from "./hostedBrowserViewState";
 import { pickedMachineWithoutBrowser } from "./sharedBrowserHostAttach";
 import { isSkillSetupConversation } from "./skillSetupConversation";
+import { skillSetupProgress } from "./skillSetupProgress";
 import { routedBrowserFollowUp, sharedBrowserAgentPageIds, sharedBrowserConversationRunIds } from "./browserHandoffRouting";
 import { BROWSER_AGENT_DEFAULT_NAME } from "./browserAgentTabs";
 
@@ -2312,7 +2313,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       target: { kind: "preview" as const, previewId: selectedPreview.previewId },
     } : undefined, [selectedFile, surfaces.files, selectedPreview]);
   const messageFilter = useArtifactMessageFilter(
-    !jobThread && !messageTargetActive && !skillSetupConversation && !openPause && !sharedBrowserApprovalPending
+    !jobThread && !messageTargetActive && !openPause && !sharedBrowserApprovalPending
       ? surfaceScope : null, filterChoice,
   );
   const filterId = messageFilter.active?.id ?? null;
@@ -3470,16 +3471,18 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     : null;
   // Follow the resource the person chose, including when they return to Chat
   // on a phone. An idle split browser keeps its existing opt-in behavior.
+  // A setup may keep a private browser walkthrough open. Keep it out of
+  // the picker and awareness without disabling workspace tabs for the chat.
   const artifacts = useMemo(() => conversationArtifacts(
     surfaces,
-    browserSessionOpen && !sentPageStaged ? { label: browserActivePageTitle || "Browser", active: browserComposerShown } : null,
+    browserSessionOpen && !skillSetupConversation && !sentPageStaged ? { label: browserActivePageTitle || "Browser", active: browserComposerShown } : null,
     fileDetails?.scope === surfaceScope ? fileDetails.details : null,
     mapFeature && selectedPreview ? { previewId: selectedPreview.previewId, details: mapFeature } : undefined,
     modelPart,
     unavailableFiles,
-  ), [surfaces, unavailableFiles, browserSessionOpen, sentPageStaged, browserActivePageTitle, browserComposerShown, fileDetails, surfaceScope, mapFeature, selectedPreview, modelPart]);
+  ), [surfaces, unavailableFiles, browserSessionOpen, skillSetupConversation, sentPageStaged, browserActivePageTitle, browserComposerShown, fileDetails, surfaceScope, mapFeature, selectedPreview, modelPart]);
   const canUseChatArtifact = Boolean(surfaceScope && !normalizedJobThread &&
-    !skillSetupConversation && !pendingBrowserLaunchMode && !projectWriteDisabled &&
+    !pendingBrowserLaunchMode && !projectWriteDisabled &&
     !editingQueuedItem && !restoredMessageStash && !workerQuestionReply.active && !guardedReview(activeConversation?.reviewDraft) &&
     !inputValue.trimStart().startsWith("/"));
   const showArtifactPicker = canUseChatArtifact && (artifacts.choices.length > 0 || !!artifacts.selected);
@@ -3914,12 +3917,17 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     turnEngineStartingLine: typingTurnEngineStartingLine,
     waitingForAnotherChat,
   });
+  const setupLabel = useMemo(
+    () => assistantTurnPending && !hasMultipleTypingAgents ? skillSetupProgress(recentMessages) : null,
+    [assistantTurnPending, hasMultipleTypingAgents, recentMessages],
+  );
   // A turn's own line takes over from the typing row at its first step.
   const singleTypingStatus = resolveSingleAgentTypingStatus({
     state: typingIndicatorState,
     runStatus: activeConversationRun?.status ?? null,
     agentName: typingAgentDisplayName,
     waiting: waitingActivityCopy,
+    setupLabel,
   });
   const typingStatusLabel = hasMultipleTypingAgents
     ? (workspaceStarting ? waitingActivityCopy.label : multiTypingStatus.label)
@@ -6678,7 +6686,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const { notice: layoutNotice, ready: layoutReady } = useConversationLayoutSync({
     owner: conversationSurfaces, scope: surfaceScope, userId: currentUserId,
     projectId: activeProjectId ?? null, conversationId: activeConversationControllerId,
-    enabled: Boolean(conversationWorkspace && !jobThread && !messageTargetActive && !skillSetupConversation &&
+    enabled: Boolean(conversationWorkspace && !jobThread && !messageTargetActive &&
       activeProjectId && conversationsProjectKey === activeProjectId && projectInitialized &&
       !projectAccessPending && !projectAccessBlocked && !projectAccessUnavailable && projectCapabilitiesResolved &&
       remoteConversationHistoryResolved && !remoteConversationHistoryError && !isInitialHistoryLoading &&

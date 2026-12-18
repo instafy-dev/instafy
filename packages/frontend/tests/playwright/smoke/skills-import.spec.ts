@@ -289,12 +289,13 @@ test.describe("Skills command", () => {
       .toContain("/skills import playwright/skill-import-fixture --start");
     expect(await userBubbles.count()).toBe(userBubbleCountBefore + 1);
 
-    // Stop at the import card; the model's kickoff reply is not awaited.
+    // The receipt confirms import while setup is still running. A plain import
+    // above has a different result because there is no kickoff to wait for.
     const importCard = assistantBubbles.nth(baselineAssistantCount);
     await expect(importCard).toBeVisible({ timeout: 180_000 });
     await expect
       .poll(async () => (await importCard.innerText().catch(() => "")).trim(), { timeout: 180_000 })
-      .toMatch(/ is ready\./i);
+      .toMatch(/Added Playwright imported skill\./i);
 
     await expect
       .poll(

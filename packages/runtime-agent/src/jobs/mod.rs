@@ -40561,6 +40561,20 @@ pub(crate) mod tests {
         }
         job.payload["metadata"] = metadata;
         assert!(!artifact_context::applies(&job, "/skills"));
+
+        job.payload["skill_setup_openers"] = json!([
+            {"content": SKILL_SETUP_TEST_OPENER, "replyProvider": "codex-embedded"}
+        ]);
+        assert!(conversation_began_with_skill_setup(&job));
+        job.payload["prompt_text"] = json!(" /skills start example");
+        assert!(!artifact_context::applies(
+            &job,
+            "Expanded setup instructions"
+        ));
+        assert!(!route(&job).prompt.contains("places.md"));
+        job.payload["prompt_text"] = json!(request);
+        assert!(artifact_context::applies(&job, request));
+        assert!(route(&job).prompt.contains("map-123456"));
         job.grants.push(crate::provider_mcp::tests::leased_grant());
         assert!(!artifact_context::applies(&job, request));
         assert!(!route(&job).prompt.contains("places.md"));

@@ -104,10 +104,10 @@ it("keeps a pick through an unrelated save and restores only the camera when the
   expect(onPick).toHaveBeenCalledExactlyOnceWith(part, "b");
 });
 
-it("downloads a local copy without interrupting the verified chat selection", async () => {
+it.each(["plinth.glb", "plinth-teal.glb"])("downloads %s by its saved name without interrupting the verified chat selection", async name => {
   const part = { nodeIndex: 0, label: "Part 1" };
   await act(async () => root.render(
-    <ARWorkspace source={{ format: "glb", url: "a" }} onPickPart={vi.fn()} selectedPart={part}
+    <ARWorkspace source={{ format: "glb", url: "a", path: `models/${name}` }} onPickPart={vi.fn()} selectedPart={part}
       selectedPartBlobOid="a" onEditorState={onEditorState} />,
   ));
   const menu = host.querySelector<HTMLSelectElement>('select[aria-label="Model part"]')!;
@@ -125,6 +125,7 @@ it("downloads a local copy without interrupting the verified chat selection", as
     act(() => button.click());
     await act(async () => {});
     expect(click).toHaveBeenCalledOnce();
+    expect(click.mock.contexts[0]).toMatchObject({ download: name });
     // Even a transient null or busy notification discards the parent's pick.
     expect(onEditorState).not.toHaveBeenCalled();
     expect(menu.value).toBe("0");

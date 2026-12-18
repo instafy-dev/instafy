@@ -2700,7 +2700,7 @@ export function FilesPanel({
                 onPickPart={!modelUnavailable && partPath && partOrigin ? pickPart : undefined}
                 onTransform={modelPath && onArtifactDetails ? reportTransform : undefined}
                 onUseSavedCopy={modelPath && openConversationFile && onArtifactDetails ? handleUseSavedCopy : undefined}
-                source={{ format, url: viewerState.rawUrl }} saveCopy={arSave(getParentPath(path) ?? "")} />
+                source={{ format, path, url: viewerState.rawUrl }} saveCopy={arSave(getParentPath(path) ?? "")} />
             </Suspense>
           );
         }

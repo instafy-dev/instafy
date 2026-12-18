@@ -15,6 +15,7 @@ import {
   resolveAssistantStatusHeadline,
 } from "./assistantStatusHeuristics";
 import { getMessageType } from "./chatMessageMetadata";
+import { THINKING_LINE } from "./turnActivity";
 import { isAutomaticRetryPending } from "./automaticRetryFold";
 import { browserRequestFromMessage, browserRequestKey } from "./browserRequest";
 import { routedBrowserWaitingKeys } from "./routedBrowserFold";
@@ -51,8 +52,8 @@ export function resolveMultiAgentTypingStatus(
  * line takes over at its first step: one word however long that takes,
  * "Thinking…", or "Starting…" while the space's machine has to start first.
  * The model reasoning or drafting, or the runtime retrying its request, is the
- * turn still on that word. Only a run held for an approval (its own words) and
- * a long context rewrite say something else. `waiting` is the waiting copy
+ * turn still on that word. A setup names its work, unless the turn needs
+ * approval, a context rewrite or a workspace. `waiting` is the waiting copy
  * (`resolveAgentWaitingActivityCopy`): that word, or the runtime-busy notice.
  */
 export function resolveSingleAgentTypingStatus(input: {
@@ -60,6 +61,7 @@ export function resolveSingleAgentTypingStatus(input: {
   runStatus: RunRecord["status"] | null;
   agentName: string;
   waiting: { label: string; ariaLabel: string };
+  setupLabel?: string | null;
 }): { label: string; ariaLabel: string } {
   const { state, waiting } = input;
   if (input.runStatus === "awaiting_approval" && state?.label) {
@@ -67,6 +69,9 @@ export function resolveSingleAgentTypingStatus(input: {
   }
   if (state?.phase === "compacting") {
     return { label: COMPACTION_STATUS_LABEL, ariaLabel: `${input.agentName} is reorganizing context` };
+  }
+  if (input.setupLabel && waiting.label === THINKING_LINE) {
+    return { label: input.setupLabel, ariaLabel: `${input.agentName} status: ${input.setupLabel}` };
   }
   return { label: waiting.label, ariaLabel: waiting.ariaLabel };
 }

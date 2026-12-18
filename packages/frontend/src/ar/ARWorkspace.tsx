@@ -7,7 +7,7 @@ import { Select } from "../components/Select";
 import { gitBlobOid } from "../utils/gitBlobOid";
 import { LoadingStatus } from "../components/LoadingStatus";
 import { initialEdit, type Edit } from "./glb";
-import { checkSize, modelFormat, readModel, type ModelFile, type ModelFormat } from "./modelFile";
+import { checkSize, modelDownloadName, modelFormat, readModel, type ModelFile, type ModelFormat } from "./modelFile";
 import type { ModelPart, PartFocus, PartPick } from "./modelParts";
 import { disposeModel, mountView, type ModelCameraView, type ModelScene } from "./modelScene";
 import { useModelRefresh, type ModelRefresh } from "./useModelRefresh";
@@ -33,7 +33,7 @@ export interface ARWorkspaceProps {
   onExitPhotoScan?: () => void;
   /** Stop the scan camera while the dialog confirms whether to discard edits. */
   confirmingClose?: boolean;
-  source?: { format: ModelFormat; url: string };
+  source?: { format: ModelFormat; url: string; path?: string };
   refresh?: ModelRefresh;
   comparing?: boolean;
   selectedPart?: ModelPart | null;
@@ -212,12 +212,12 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
   </>;
 }
 
-function download(file: ModelFile) {
+function download(file: ModelFile, path?: string) {
   const url = URL.createObjectURL(new Blob([file.bytes], {
     type: file.format === "glb" ? "model/gltf-binary" : "model/vnd.usdz+zip",
   }));
   const link = document.createElement("a");
-  link.download = `model.${file.format}`;
+  link.download = modelDownloadName(file.format, path);
   link.href = url;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
@@ -378,7 +378,7 @@ export default function ARWorkspace({
     // A synchronous download leaves the verified source and part selection intact.
     if (!asset) return;
     try {
-      download(modelCopy(asset, edit));
+      download(modelCopy(asset, edit), source?.path);
       setError("");
     } catch {
       setError("Could not export this model.");
