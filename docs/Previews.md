@@ -459,6 +459,21 @@ creates any tunnel, public or private, and reports tunnel events to it:
 - The broker reaches the controller on `host.docker.internal`, which `docker-compose.yml` maps to the host for Linux
   Docker.
 
+### Check a local preview
+
+Both `pnpm stack:up` and `pnpm live:up` use the launcher's broker configuration. The latter builds the broker image
+first. The broker advertises `127.0.0.1` by default so the CLI on the host can reach it. In a Docker worker the CLI
+uses `host.docker.internal` for that address. An explicit `INGRESS_HOST` takes precedence.
+
+If opening a site returns `previews_unavailable`, run `pnpm stack:check` in the checkout running the controller.
+For a broker started by that checkout, it checks Postgres, the broker, rathole, the routing sidecar and Traefik.
+When private previews are enabled it also checks the broker's authenticated capabilities and domain.
+An external or explicitly skipped broker is outside that check.
+
+Run `node scripts/run-e2e-dev.mjs broker:start` in the same checkout to recover a missing service with the existing
+hook secret. Allow a few seconds for the controller to refresh its cached result, then retry opening the private
+preview. The local stack's ingress services restart with Docker unless explicitly stopped.
+
 The browser test `packages/frontend/tests/playwright/projects/project-preview-ready.spec.ts` runs on this stack. It
 skips itself when the broker does not report private previews, so it skips in CI. Set
 `INSTAFY_E2E_REQUIRE_PREVIEWS=1` to make it fail there instead, so a local run cannot pass by skipping.
