@@ -2356,13 +2356,20 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     });
   }, [scrollContainerRef, selectSurface]);
 
-  const { hasNewMessages, jumpToLatest: jumpToNewMessages } = useChatNewMessages({
+  // A transport gap is not evidence that the controller stopped a healthy turn.
+  const activeReplyRunIds = useMemo(() => new Set(Object.values(runs ?? {})
+    .filter((run) => run.conversationId === activeConversationEntry?.controllerId &&
+      ["queued", "in_progress", "awaiting_approval"].includes(run.status))
+    .map((run) => run.id)), [runs, activeConversationEntry?.controllerId]);
+  const replyDrafts = useReplyDraftMessages(activeConversationEntry?.controllerId ?? null, messages, activeReplyRunIds);
+  const { hasNewMessages, replyInProgress, jumpToLatest: jumpToNewMessages } = useChatNewMessages({
     visitKey: scrollSnapshotKey,
     routeKey: location.key,
     currentUserId,
     enabled: Boolean(chatScrollHistoryVisit) && chatVisible && !jobThread,
     hasResolvedHistory: hasResolvedRecentHistory,
     arrivalMessages: latestArrivalMessages,
+    hasReplyDraft: replyDrafts.messages.length > 0,
     messageTargetActive,
     scrollContainerRef,
     shouldAutoScrollRef,
@@ -3397,12 +3404,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     [activeConversationRuns, messages],
   );
   const activeConversationRun = activeConversationRuns[0] ?? null;
-  // A transport gap is not evidence that the controller stopped a healthy turn.
-  const activeReplyRunIds = useMemo(() => new Set(Object.values(runs ?? {})
-    .filter((run) => run.conversationId === activeConversationEntry?.controllerId &&
-      ["queued", "in_progress", "awaiting_approval"].includes(run.status))
-    .map((run) => run.id)), [runs, activeConversationEntry?.controllerId]);
-  const replyDrafts = useReplyDraftMessages(activeConversationEntry?.controllerId ?? null, messages, activeReplyRunIds);
   // Each draft grows in its turn's row, where its reply lands: one Octo row.
   const transcriptMessages = useMemo(
     () => placeReplyDrafts(displayedMessages, replyDrafts.messages),
@@ -7589,11 +7590,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           onSelect={selectChatView} onSplitChange={split => updateSurfaces(surfaceScope, state => ({ ...state, split }))}
         /> : null}
         overlayWidth={splitSurfaces ? `calc((1 - var(--conversation-resource-ratio, ${surfaces.ratio})) * 100%)` : undefined}
-        aboveComposer={chatVisible && (hasNewMessages || (messageTargetActive && chatScrollHistoryVisit)) ? (
+        aboveComposer={chatVisible && (hasNewMessages || replyInProgress || (messageTargetActive && chatScrollHistoryVisit)) ? collapseDraft => (
           <ChatNewMessagesButton
             hasNewMessages={hasNewMessages}
+            replyInProgress={replyInProgress}
             readingRegionRef={scrollContainerRef}
-            onPress={messageTargetActive ? returnToLatestMessages : jumpToNewMessages}
+            onPress={() => {
+              collapseDraft();
+              if (messageTargetActive) returnToLatestMessages();
+              else jumpToNewMessages();
+            }}
           />
         ) : null}
         mutationDisabled={projectWriteDisabled}
