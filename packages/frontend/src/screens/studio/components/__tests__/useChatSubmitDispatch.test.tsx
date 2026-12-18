@@ -324,7 +324,7 @@ describe("useChatSubmitDispatch", () => {
     const resultRef: MutableRefObject<HookResult | null> = { current: null };
     await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
     await expect(resultRef.current!.performSubmit({
-      message: "First question", editorState: null, imageFiles: [],
+      message: "First question", editorState: null, imageFiles: [], recoverDraft: true,
     })).resolves.toBe(false);
     expect(latestInputValueRef.current).toBe("Next question");
     expect(options.onInputChange).toHaveBeenCalledExactlyOnceWith("chat", "", null);

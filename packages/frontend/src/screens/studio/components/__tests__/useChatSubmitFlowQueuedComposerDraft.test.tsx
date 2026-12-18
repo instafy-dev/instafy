@@ -439,6 +439,18 @@ describe("useChatSubmitFlow and the images in the tray", () => {
     },
   );
 
+  it("only requests text recovery for the composer, never for a local queue drain", async () => {
+    const options = createOptions({ isAssistantTyping: false });
+    const resultRef = await mount(options);
+    await act(async () => {
+      await resultRef.current!.submitMessage();
+      await resultRef.current!.submitMessage({ message: "continue", editorState: null }, { allowWhileBusy: true });
+    });
+    const [typed, queued] = vi.mocked(options.performSubmit).mock.calls;
+    expect(typed[0].recoverDraft).toBe(true);
+    expect(queued[0].recoverDraft).toBeFalsy();
+  });
+
   it("does not start the machine for a programmatic send because of the tray's image", async () => {
     // A message for people only needs no machine. The image in the tray is
     // not this send's, so it does not make it need one either.
@@ -564,6 +576,7 @@ describe("useChatSubmitFlow and the images in the tray", () => {
     });
 
     expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0].imageFiles).toEqual([IMAGE]);
+    expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0].recoverDraft).toBeFalsy();
   });
 
   it("holds a restored stash with an image back while Octo is replying, draft and image kept", async () => {

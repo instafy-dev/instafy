@@ -1022,12 +1022,15 @@ export function conversationsReducer(
               index === existingIndex ? mergedRemote ?? action.message : message,
             );
           } else {
+            const remoteClientId = resolveAppendClientMessageId(action.message);
             const filtered = conversation.messages.filter(
               (message) =>
                 !(
                   message.role === action.message.role &&
                   message.content === action.message.content &&
-                  !isUuid(message.id)
+                  !isUuid(message.id) &&
+                  (message.role !== "user" || !resolveAppendClientMessageId(message) ||
+                    resolveAppendClientMessageId(message) === remoteClientId)
                 ),
             );
             const newPlanSignature = computePlanSignature(action.message);

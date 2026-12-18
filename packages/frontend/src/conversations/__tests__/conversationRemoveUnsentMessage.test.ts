@@ -66,6 +66,19 @@ describe("REMOVE_UNSENT_MESSAGE", () => {
     expect(result.conversations[1]).toBe(state.conversations[1]);
   });
 
+  it("still recovers the draft when a teammate sends the same text", () => {
+    const teammate = message({ id: "00000000-0000-4000-8000-000000000001", authorId: "other", metadata: { clientMessageId: "other" } });
+    const state = conversationsReducer(stateWith([UNSENT]), {
+      type: "APPLY_REMOTE_MESSAGE", conversationId: "chat", message: teammate, currentUserId: "user-1",
+    });
+    const result = conversationsReducer(state, {
+      type: "REMOVE_UNSENT_MESSAGE", id: "chat", clientMessageId: "client-2",
+      recover: { draft: UNSENT.content, draftEditorState: null },
+    });
+    expect(result.conversations[0].draft).toBe(UNSENT.content);
+    expect(result.conversations[0].messages.map(row => row.id)).toEqual([teammate.id]);
+  });
+
   it("keeps a late controller echo with the same client ID", () => {
     const state = stateWith([{ ...UNSENT, id: "00000000-0000-4000-8000-000000000001" }]);
     expect(conversationsReducer(state, {

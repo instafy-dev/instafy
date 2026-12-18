@@ -23,6 +23,7 @@ export type ChatSubmitDispatchPayload = {
   imageFiles: File[];
   metadata?: Record<string, unknown> | null;
   runtimeOverride?: SubmitConversationOptions["runtimeOverride"];
+  recoverDraft?: boolean;
   expectedLaneIdle?: boolean;
   /**
    * Sent by the app on the person's behalf (an automatic retry): the composer,
@@ -177,7 +178,7 @@ export function useChatSubmitDispatch({
         try {
           let failed = false;
           await onSubmit(activeConversationId, composerMessage, {
-            onDispatchFailed: touchComposer && !review ? () => { failed = true; } : undefined,
+            onDispatchFailed: payload.recoverDraft && touchComposer && !review ? () => { failed = true; } : undefined,
             dispatchInput: payload.message !== composerMessage ? payload.message : null,
             imageFiles: payload.imageFiles,
             onAttachmentsStored:

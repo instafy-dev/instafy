@@ -20,7 +20,6 @@ export function watchConversationDelivery(
 ) {
   if (!userId || !clientId) return null;
   let confirmed: string | null = null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   let checkedReply = false;
   let checking: Promise<string | null> | undefined;
 
@@ -50,22 +49,18 @@ export function watchConversationDelivery(
 
   const observe = (row: Message) => {
     if (!inChat(row) || !row.runId) return;
-    if (matches(row)) confirmed = row.runId;
-    else if (row.role !== "assistant" || checkedReply) return;
-    if (timer !== undefined) return;
-    // Prefer the normal response, which can include additional runs and jobs.
-    timer = setTimeout(async () => {
-      timer = undefined;
-      checkedReply = true;
-      if (await check() && observers.has(observe)) stopWaiting();
-    }, 400);
+    if (matches(row)) {
+      // The controller can publish the prompt while it is still starting
+      // jobs. Keep waiting for the full receipt until a matching reply.
+      confirmed = row.runId;
+      return;
+    }
+    if (row.role !== "assistant" || !row.content.trim() || (!confirmed && checkedReply)) return;
+    checkedReply = true;
+    void check().then(runId => {
+      if (runId === row.runId && observers.has(observe)) stopWaiting();
+    });
   };
   observers.add(observe);
-  return {
-    check,
-    dispose() {
-      observers.delete(observe);
-      clearTimeout(timer);
-    },
-  };
+  return { check, dispose: () => observers.delete(observe) };
 }

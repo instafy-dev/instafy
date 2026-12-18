@@ -562,7 +562,13 @@ describe("useConversationControllerDispatch marks a send on its way", () => {
       observeConversationDelivery({ ...echo, runId: null });
       await vi.advanceTimersByTimeAsync(1_000);
       expect(order).toHaveLength(1);
-      observeConversationDelivery(source === "echo" ? echo : { ...echo, role: "assistant", content: "Hi" });
+      if (source === "echo") {
+        observeConversationDelivery(echo);
+        observeConversationDelivery({ ...echo, role: "assistant", runId: "other-run", content: "Unrelated" });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(sendMessageMock.mock.calls[0][0].signal.aborted).toBe(false);
+      }
+      observeConversationDelivery({ ...echo, role: "assistant", content: "Hi" });
       await vi.advanceTimersByTimeAsync(1_000);
       expect(order[1]).toBe("link run-1 conversation-local");
       expect(await pending).toMatchObject({ ok: true, runIds: ["run-1"] });
