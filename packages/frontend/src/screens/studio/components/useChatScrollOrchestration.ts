@@ -38,7 +38,7 @@ function readTranscriptTopInset(node: HTMLDivElement): number {
   return Number.isFinite(inset) ? Math.max(0, inset) : 0;
 }
 
-type MessageScrollAnchor = { messageId: string; offset: number };
+type MessageScrollAnchor = { messageId: string; offset: number; readFraction?: number };
 
 function readVisibleMessageAnchor(node: HTMLDivElement): MessageScrollAnchor | null {
   const rows = node.querySelectorAll<HTMLElement>(CHAT_SCROLL_MESSAGE_SELECTOR);
@@ -58,7 +58,11 @@ function readVisibleMessageAnchor(node: HTMLDivElement): MessageScrollAnchor | n
   const rect = row.getBoundingClientRect();
   const messageId = row.dataset.chatScrollMessageId;
   return messageId && rect.top < viewport.bottom
-    ? { messageId, offset: rect.top - viewport.top }
+    ? {
+        messageId,
+        offset: rect.top - viewport.top,
+        readFraction: rect.height > 0 ? Math.max(0, readableTop - rect.top) / rect.height : 0,
+      }
     : null;
 }
 
@@ -123,8 +127,7 @@ type UseChatAutoScrollSyncOptions = {
 
 type ConversationScrollSnapshot = {
   scrollTop: number;
-  scrollHeight: number;
-  clientHeight: number;
+  clientWidth: number;
   wasAtBottom: boolean;
   anchor: MessageScrollAnchor | null;
   revealedMessageId: string | null;
@@ -211,6 +214,10 @@ export function useChatScrollController({
     if (!snapshotKey || !node || node.clientHeight <= 0 || restoringInitialHistoryRef.current || pendingMessageTargetRef.current || autoScrollSuspendedRef.current || autoScrollPendingRef.current) {
       return;
     }
+    // Text reflow can clamp scrollTop and fire scroll before ResizeObserver.
+    // Keep the last readable row until the new width has been anchored.
+    const previous = conversationScrollSnapshots.get(snapshotKey);
+    if (previous?.anchor && previous.clientWidth !== node.clientWidth && typeof ResizeObserver !== "undefined") return;
     const distanceFromBottom = node.scrollHeight - (node.scrollTop + node.clientHeight);
     // Not scrolled up from our own pin while following: the transcript grew
     // below the reader, who never left the bottom. Saving that as a reading
@@ -221,8 +228,7 @@ export function useChatScrollController({
     conversationScrollSnapshots.delete(snapshotKey);
     conversationScrollSnapshots.set(snapshotKey, {
       scrollTop: node.scrollTop,
-      scrollHeight: node.scrollHeight,
-      clientHeight: node.clientHeight,
+      clientWidth: node.clientWidth,
       wasAtBottom: followsBottom,
       anchor: followsBottom ? null : readVisibleMessageAnchor(node),
       revealedMessageId: activeMessageTargetRef.current,
@@ -284,7 +290,7 @@ export function useChatScrollController({
     return underfilled;
   }, []);
 
-  const applyHistoryScrollAnchor = useCallback(() => {
+  const applyHistoryScrollAnchor = useCallback((widthChanged = false) => {
     const node = scrollContainerRef.current;
     const anchor = historyScrollAnchorRef.current;
     if (!node || !anchor.active) {
@@ -296,13 +302,18 @@ export function useChatScrollController({
       return false;
     }
 
-    const anchorRow = anchor.messageAnchor ? findMessageAnchorRow(node, anchor.messageAnchor) : null;
-    if (anchor.messageAnchor && !anchorRow) {
+    const row = anchor.messageAnchor ? findMessageAnchorRow(node, anchor.messageAnchor)?.getBoundingClientRect() : null;
+    if (anchor.messageAnchor && !row) {
       clearHistoryScrollAnchor();
       return false;
     }
-    const delta = anchorRow && anchor.messageAnchor
-      ? anchorRow.getBoundingClientRect().top - node.getBoundingClientRect().top - anchor.messageAnchor.offset
+    // Halfway through a long reply, the old pixel offset can exceed the
+    // entire rewrapped row. Keep the same fraction visible on rotation.
+    if (widthChanged && row && anchor.messageAnchor?.readFraction) {
+      anchor.messageAnchor.offset = readTranscriptTopInset(node) - row.height * anchor.messageAnchor.readFraction;
+    }
+    const delta = row && anchor.messageAnchor
+      ? row.top - node.getBoundingClientRect().top - anchor.messageAnchor.offset
       : anchor.baseScrollTop + Math.max(0, node.scrollHeight - anchor.baseScrollHeight) - node.scrollTop;
     if (Math.abs(delta) >= 0.5) node.scrollTop += delta;
     anchor.appliedScrollTop = node.scrollTop;
@@ -632,8 +643,8 @@ export function useChatScrollController({
     const syncBottomState = () => {
       frameId = null;
       const node = scrollContainerRef.current;
-      if (!node || !activeSnapshotKeyRef.current) return;
-      if (restoringInitialHistoryRef.current && node.clientHeight > 0) {
+      if (!node || !activeSnapshotKeyRef.current || node.clientHeight <= 0) return;
+      if (restoringInitialHistoryRef.current) {
         setLayoutRevision((revision) => revision + 1);
         return;
       }
@@ -673,6 +684,18 @@ export function useChatScrollController({
     };
 
     const observer = new ResizeObserver(() => {
+      // Correct width changes before paint, including a rotation that clamped
+      // the browser to the bottom. Height-only changes still settle together.
+      const node = scrollContainerRef.current;
+      const key = activeSnapshotKeyRef.current;
+      const snapshot = key ? conversationScrollSnapshots.get(key) : null;
+      if (node && node.clientHeight > 0 && snapshot?.anchor && snapshot.clientWidth !== node.clientWidth
+          && !autoScrollSuspendedRef.current && !autoScrollPendingRef.current) {
+        snapshot.clientWidth = node.clientWidth;
+        shouldAutoScrollRef.current = false;
+        startHistoryScrollAnchor(node, snapshot.anchor);
+        applyHistoryScrollAnchor(true);
+      }
       scheduleSync();
     });
     observer.observe(scrollContentNode);
@@ -685,7 +708,7 @@ export function useChatScrollController({
         window.cancelAnimationFrame(frameId);
       }
     };
-  }, [applyHistoryScrollAnchor, measureHistoryWindowUnderfill, scrollContentNode, scrollToBottom]);
+  }, [applyHistoryScrollAnchor, measureHistoryWindowUnderfill, scrollContentNode, scrollToBottom, startHistoryScrollAnchor]);
 
   useLayoutEffect(() => {
     if (!historyPaginationRef.current.pending || isHistoryLoading) {

@@ -130,6 +130,22 @@ describe("useChatComposerLayoutState: a reflow is not the reader scrolling", () 
     expect(scroller!.scrollTop).toBe(2229 - 848);
   });
 
+  it("honors the first wheel after a sidebar resize that produced no scroll event", async () => {
+    vi.useFakeTimers();
+    try {
+      await act(async () => root.render(<Harness />));
+      await scrollEvent(730);
+      box.width += 208;
+      window.dispatchEvent(new Event("resize"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      await scrollEvent(220);
+      expect(scroller!.scrollTop).toBe(220);
+      expect(autoScrollRef!.current).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("still lets the reader scroll up, and does not pull a reader back down on a reflow", async () => {
     await act(async () => root.render(<Harness />));
     await scrollEvent(1578 - 848);

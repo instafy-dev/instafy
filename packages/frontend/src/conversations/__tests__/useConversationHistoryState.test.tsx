@@ -487,6 +487,39 @@ describe("useConversationHistoryState", () => {
     expect(latestHistoryState.messages).toHaveLength(151);
   });
 
+  it("keeps the previous transcript until a disjoint refresh reads one more cursor", async () => {
+    const bridge = deferredPage();
+    mocks.listMessages
+      .mockResolvedValueOnce(historyRange("a", 100, 51))
+      .mockResolvedValueOnce(historyRange("a", 50, 1))
+      .mockResolvedValueOnce(historyRange("a", 150, 101))
+      .mockReturnValueOnce(bridge.promise);
+    await select("a");
+    await act(async () => { await latestHistoryState.loadOlderMessages(); });
+    await advance(10_001);
+    expect(mocks.listMessages.mock.calls[3][0].cursor).toBe("a-101");
+    expect(latestHistoryState.messages.at(-1)?.id).toBe("a-100");
+
+    bridge.resolve(historyRange("a", 100, 51));
+    await advance(2);
+    expect(latestHistoryState.messages).toHaveLength(150);
+    expect(latestHistoryState.messages[0].id).toBe("a-1");
+    expect(latestHistoryState.latestArrivalMessages).toHaveLength(50);
+    expect(mocks.listMessages).toHaveBeenCalledTimes(4);
+  });
+
+  it("discards the entire refresh if the extra cursor denies access", async () => {
+    mocks.listMessages
+      .mockResolvedValueOnce(historyRange("a", 50, 1))
+      .mockResolvedValueOnce(historyRange("a", 100, 51))
+      .mockResolvedValueOnce("access_denied");
+    await select("a");
+    await advance(10_001);
+    expect(latestHistoryState.messages).toEqual([]);
+    expect(latestHistoryState.latestArrivalMessages).toEqual([]);
+    expect(mocks.replaceMessages).toHaveBeenCalledWith("local-a", []);
+  });
+
   it("coalesces reconnect refreshes from multiple observers into one pending read", async () => {
     const refresh = deferredPage();
     mocks.listMessages
