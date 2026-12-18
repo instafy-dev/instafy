@@ -6,6 +6,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { describe, expect, it } from "vitest";
+import { researchReply } from "../src/chat.js";
 
 type CapturedRequest = {
   method: string;
@@ -64,6 +65,56 @@ async function readAll(stream: NodeJS.ReadableStream) {
   }
   return Buffer.concat(chunks).toString("utf8");
 }
+
+describe("saved research replies", () => {
+  it.each(["older page", "wrong conversation", "cancelled", "repeated cursor"])(
+    "checks the original run and follows message cursors safely (%s)", async scenario => {
+      const conversationId = randomUUID();
+      const runId = randomUUID();
+      const cursor = randomUUID();
+      const run = {
+        id: runId, status: scenario === "cancelled" ? "cancelled" : "completed",
+        conversation_id: scenario === "wrong conversation" ? randomUUID() : conversationId,
+      };
+      const answer = {
+        id: randomUUID(), runId, role: "assistant", content: "Original decision",
+        metadata: { source: "agent", outcome: "succeeded" },
+      };
+      let pages = 0;
+      const server = startMockController(req => {
+        if (req.url === `/conversations/${conversationId}/runs?limit=100`) return { status: 200, body: [] };
+        if (req.url === `/runs?runId=${runId}`) return { status: 200, body: [run] };
+        const path = `/conversations/${conversationId}/messages?limit=200`;
+        if (req.url === path || req.url === path + "&cursor=" + cursor) {
+          pages++;
+          if (pages === 2 && scenario === "older page") return { status: 200, body: { messages: [answer] } };
+          if (pages <= 2) return { status: 200, body: {
+            hasMore: true, nextCursor: cursor, messages: [
+              { ...answer, runId: randomUUID(), content: "Different run" },
+              { ...answer, id: cursor, metadata: { source: "controller" }, content: "Runtime alert" },
+            ],
+          } };
+        }
+        return { status: 404, body: {} };
+      });
+      await once(server, "listening");
+      try {
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("Missing test server address");
+        const result = researchReply(conversationId, runId, {
+          controllerUrl: `http://127.0.0.1:${address.port}`, accessToken: "test-token",
+        });
+        if (scenario === "older page") await expect(result).resolves.toBe(answer.content);
+        if (scenario === "wrong conversation") await expect(result).rejects.toThrow("Cannot find research run");
+        if (scenario === "cancelled") await expect(result).rejects.toThrow("did not succeed");
+        if (scenario === "repeated cursor") await expect(result).rejects.toThrow("Invalid research message cursor");
+        expect(pages).toBe(scenario === "older page" || scenario === "repeated cursor" ? 2 : 0);
+      } finally {
+        server.close();
+      }
+    },
+  );
+});
 
 describe("chat command", () => {
   it("creates a conversation, waits for the assistant, and prints the reply", async () => {

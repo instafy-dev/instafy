@@ -139,18 +139,28 @@ original message could repeat saved work, so the controller rejects that retry.
 
 The [CLI research preview](../packages/instafy-cli/README.md#research-a-set-of-documents)
 coordinates a study from the owner's computer. A private root chat holds the answers.
-Linked private threads hold planning and individual findings. This command works on
-supplied texts. It does not run as a background service, change ordinary chat defaults
-or turn on browsing.
+Linked private threads hold individual findings. This command works on supplied
+texts. Keep the CLI running to schedule further work. Normal chat defaults and
+browsing settings stay unchanged.
 
-The planner sees the question, prose and first lines of CSV and TSV tables. It may
-choose direct work or return an ownership tree with additional dependencies between
-branches. Every owner receives its children's results. A separate dependency can share
-one child's finding with a different branch. The CLI checks references, document names,
-ownership depth and circular waits before submitting work. A branch can split its own
-documents further, with a smaller scope and no additional accounts. A single top-level
-coordinator with children also performs the final verification. The final turn sees
-the complete current brief, so it can catch omissions in the proposed graph.
+The lead receives the complete brief in its first turn. It can answer immediately
+or make assignments using numbered references to the documents. It sees the
+space's concurrency limit and whether a helper is available. The choice depends
+on the work, with no programmed threshold for file count or subject matter.
+
+| Choice | What runs |
+| --- | --- |
+| `solo` | One verified answer from the lead. The CLI treats the answer as data, even if it is JSON describing a plan. |
+| `delegate` | One assignment for the helper and one for the lead, followed by verification against the full brief. |
+| `recursive` | Steps may use prior results. The first consumer owns a finding and later consumers share it. A branch can subdivide its own inputs further. |
+| `legacy` | An existing study from the earlier preview continues using its original planner receipt. |
+
+The CLI validates the entire assignment before contacting a helper. New steps can
+only depend on earlier steps. A branch asking to subdivide must use a separate
+control line and smaller document subsets. It cannot add accounts. A single
+top-level coordinator with children also performs final verification. The
+requested route describes the decision. Use actual jobs to measure how much
+work ran in parallel.
 
 A study admits up to ten initial tasks, four levels and sixteen turns including planning,
 subdivision and verification. The CLI samples idle runtimes and available team slots,
@@ -171,10 +181,13 @@ its independent request uses ordinary plan mode with the original question and s
 source texts. No generated question, finding or delegated job token is passed to it.
 
 Repeat the command with the same question and source names after editing a table row.
-The planner can be reused when the table headers and prose are unchanged. Each task
-is keyed by its prompt and input revisions. A changed input therefore refreshes all
-downstream consumers even if a finding's wording stays the same. Edits to prose or
-headings also refresh the plan. Invalid plans and failed runs stop dependent work.
+Solo answers are keyed by the complete input. For team work the CLI can reuse
+the document assignments while the table headings and prose are unchanged.
+Only document and step references and helper choices from a new plan are used
+across revisions. Step prompts always use current documents and input revisions.
+A changed input therefore refreshes all downstream consumers even if a finding's
+wording stays the same. Edits to prose or headings also refresh the decision.
+Invalid plans and failed runs stop dependent work.
 The CLI stops waiting after 30 minutes. Rerunning from the same home directory recovers
 the recorded run IDs. This does not cancel submitted jobs.
 
@@ -198,6 +211,31 @@ the recorded run IDs. This does not cancel submitted jobs.
 4. Report total leased seconds, usage by provider, absent counters and answer quality
    alongside elapsed time. Cache reads and different sign-in plans make raw token counts
    unsuitable for price comparisons. Record startup, retries and load on the test machine.
+
+### Comparing adaptive research with solo work
+
+The `cases` export in `scripts/fixtures/research-project/large.mjs` includes
+`question`, `sources`, `score(answer)` and a private grading key for each case.
+Run the fixture tests above. Send only `question` and `sources` to participants.
+Keep the module, solutions, grader and future revisions out of the study space.
+
+1. Give each saved agent the same brief in a fresh private chat. Use one read-only
+   turn, external tools off and a request to check its answer. Use the same
+   proxy route as the lead and the same owner-local plan mode as the helper.
+2. Run the research CLI with both handles and a fresh `--study`. Let the lead choose.
+   Measure from submission through the last completed run, including the first
+   decision and verification. Also record CLI completion time, individual leases,
+   mixed-account overlap on distinct runtimes, provider usage and cached input.
+3. Compare the lookup and the five-program closeout on exactly the same sources.
+   The workshop launch adds different evidence. The board packet combines the two
+   workloads, so these are related examples. Score the linked funding review
+   before and after the single ledger correction in `updated.sources`. Preserve
+   the study for that correction and use `updated.score` on the second answer.
+4. Check format compliance separately from factual accuracy. If explanatory prose
+   surrounds a single fenced JSON result, record that failure and optionally score
+   the extracted result as well. Compare with the fastest accurate solo answer
+   on each task. Report any changed assignments and reruns. A route label alone
+   cannot show a speedup or a quality improvement.
 
 ## Live research and tool requirements
 

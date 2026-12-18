@@ -42,10 +42,13 @@ type ConversationMessage = {
 
 type ConversationMessagesPage = {
   messages?: ConversationMessage[];
+  nextCursor?: string | null;
+  hasMore?: boolean;
 };
 
 type RunSnapshot = {
   id: string;
+  conversation_id?: string | null;
   status: string;
 };
 
@@ -320,17 +323,25 @@ async function pollRunStatus(
     : null;
 }
 
-async function fetchConversationMessages(
+function fetchConversationPage(
   conversationId: string,
   options: ChatCommonOptions,
-): Promise<ConversationMessage[]> {
-  const page = await requestControllerApiJson<ConversationMessagesPage>({
+  cursor?: string,
+) {
+  return requestControllerApiJson<ConversationMessagesPage>({
     method: "GET",
     path: `/conversations/${encodeURIComponent(conversationId)}/messages`,
     controllerUrl: options.controllerUrl,
     accessToken: options.accessToken,
-    query: ["limit=200"],
+    query: cursor ? ["limit=200", `cursor=${cursor}`] : ["limit=200"],
   });
+}
+
+async function fetchConversationMessages(
+  conversationId: string,
+  options: ChatCommonOptions,
+): Promise<ConversationMessage[]> {
+  const page = await fetchConversationPage(conversationId, options);
   return Array.isArray(page?.messages) ? page.messages : [];
 }
 
@@ -363,7 +374,17 @@ function findLatestAssistantReply(
 // A finding must come from a successful run. Streaming replies, including a
 // partial answer just before cancellation, cannot unblock dependent tasks.
 export async function researchReply(conversationId: string, runId: string, options: ChatCommonOptions) {
-  const run = await pollRunStatus(conversationId, runId, options);
+  let run = await pollRunStatus(conversationId, runId, options);
+  if (!run) {
+    // A saved decision can predate the conversation's bounded list of runs.
+    const runs = await requestControllerApiJson<RunSnapshot[]>({
+      method: "GET", path: "/runs", query: [`runId=${runId}`],
+      controllerUrl: options.controllerUrl, accessToken: options.accessToken,
+    });
+    run = Array.isArray(runs)
+      ? runs.find(r => r?.id === runId && r.conversation_id === conversationId) ?? null
+      : null;
+  }
   if (!run) throw new Error(`Cannot find research run ${runId}.`);
   if (run.status !== "success" && !isSuccessfulTerminalStatus(run.status)) {
     if (isTerminalStatus(run.status) || run.status === "expired") {
@@ -371,14 +392,24 @@ export async function researchReply(conversationId: string, runId: string, optio
     }
     return null;
   }
-  const messages = await fetchConversationMessages(conversationId, options);
   // Pages arrive newest first. Even a controller alert about runtime
   // placement can share this run ID and the assistant role.
-  const reply = messages.find(message =>
-    message.metadata?.source === "agent" && message.metadata?.outcome === "succeeded" &&
-    !message.metadata?.kind && isAssistantReplyCandidate(message, runId));
-  if (!reply) throw new Error(`Research run ${runId} has no final answer.`);
-  return reply.content;
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await fetchConversationPage(conversationId, options, cursor);
+    const messages = Array.isArray(page?.messages) ? page.messages : [];
+    const reply = messages.find(message =>
+      message.metadata?.source === "agent" && message.metadata?.outcome === "succeeded" &&
+      !message.metadata?.kind && isAssistantReplyCandidate(message, runId));
+    if (reply) return reply.content;
+    if (!page?.hasMore) throw new Error(`Research run ${runId} has no final answer.`);
+    cursor = page.nextCursor;
+    if (typeof cursor !== "string" || !isUuid(cursor) || seen.has(cursor)) {
+      throw new Error("Invalid research message cursor.");
+    }
+    seen.add(cursor);
+  }
 }
 
 async function waitForAssistantReply(
