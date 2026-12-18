@@ -137,7 +137,9 @@ export function useConversationHistoryState({
 
       // A full page arrived between polls. Read one more cursor before swapping
       // the transcript so the reader's row can survive the refresh.
-      const older = await fetchPage(latest.nextCursor, signal);
+      const older = await fetchPage(latest.nextCursor, signal).catch(() => null);
+      signal.throwIfAborted();
+      if (!older) return latest; // Still show a successful refresh if the extra page failed.
       return older.accessDenied || older.notFound ? older : { ...latest, older };
     },
     enabled: enabled && Boolean(controllerMessagesQuery.data?.pages.length),

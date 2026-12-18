@@ -508,6 +508,19 @@ describe("useConversationHistoryState", () => {
     expect(mocks.listMessages).toHaveBeenCalledTimes(4);
   });
 
+  it("publishes the new messages even when the extra cursor times out", async () => {
+    mocks.listMessages
+      .mockResolvedValueOnce(historyRange("a", 50, 1))
+      .mockResolvedValueOnce(historyRange("a", 100, 51))
+      .mockRejectedValueOnce(new Error("timeout"));
+    await select("a");
+    await advance(10_001);
+    await advance(1);
+    expect(latestHistoryState.messages.at(-1)?.id).toBe("a-100");
+    expect(latestHistoryState.latestArrivalMessages.at(-1)?.id).toBe("a-100");
+    expect(latestHistoryState.hasMoreHistory).toBe(true);
+  });
+
   it("discards the entire refresh if the extra cursor denies access", async () => {
     mocks.listMessages
       .mockResolvedValueOnce(historyRange("a", 50, 1))

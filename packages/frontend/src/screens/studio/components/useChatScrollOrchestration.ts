@@ -208,16 +208,22 @@ export function useChatScrollController({
     messageAnchor: null,
   });
 
+  // The browser can clamp the reader to the bottom before ResizeObserver
+  // runs. That transient position must not overwrite the row or clear a notice.
+  const awaitingReflow = useCallback(() => {
+    const key = activeSnapshotKeyRef.current;
+    const snapshot = key ? conversationScrollSnapshots.get(key) : null;
+    return snapshot?.anchor && typeof ResizeObserver !== "undefined" &&
+      snapshot.clientWidth !== scrollContainerRef.current?.clientWidth;
+  }, []);
+
   const saveCurrentConversationScrollSnapshot = useCallback(() => {
     const snapshotKey = activeSnapshotKeyRef.current;
     const node = scrollContainerRef.current;
     if (!snapshotKey || !node || node.clientHeight <= 0 || restoringInitialHistoryRef.current || pendingMessageTargetRef.current || autoScrollSuspendedRef.current || autoScrollPendingRef.current) {
       return;
     }
-    // Text reflow can clamp scrollTop and fire scroll before ResizeObserver.
-    // Keep the last readable row until the new width has been anchored.
-    const previous = conversationScrollSnapshots.get(snapshotKey);
-    if (previous?.anchor && previous.clientWidth !== node.clientWidth && typeof ResizeObserver !== "undefined") return;
+    if (awaitingReflow()) return;
     const distanceFromBottom = node.scrollHeight - (node.scrollTop + node.clientHeight);
     // Not scrolled up from our own pin while following: the transcript grew
     // below the reader, who never left the bottom. Saving that as a reading
@@ -237,7 +243,7 @@ export function useChatScrollController({
       const oldest = conversationScrollSnapshots.keys().next().value;
       if (oldest) conversationScrollSnapshots.delete(oldest);
     }
-  }, []);
+  }, [awaitingReflow]);
 
   const cancelScrollAnimation = useCallback(() => {
     if (scrollAnimationFrameRef.current !== null && typeof window !== "undefined") {
@@ -542,7 +548,12 @@ export function useChatScrollController({
       : snapshot.anchor ? 0 : snapshot.scrollTop;
     node.scrollTop = Math.max(0, Math.min(target, maxScrollTop));
     lastScrollHeightRef.current = node.scrollHeight;
-    if (anchorRow && snapshot.anchor) startHistoryScrollAnchor(node, snapshot.anchor);
+    // A previous visit may have used a different width without this scroller resizing.
+    if (anchorRow && snapshot.anchor) {
+      startHistoryScrollAnchor(node, snapshot.anchor);
+      if (snapshot.clientWidth !== node.clientWidth) applyHistoryScrollAnchor(true);
+    }
+    snapshot.clientWidth = node.clientWidth;
     saveCurrentConversationScrollSnapshot();
   }, [scrollSnapshotKey, historyVisit?.messageId, applyHistoryScrollAnchor, cancelScrollAnimation, clearHistoryScrollAnchor, isInitialHistoryLoading, layoutRevision, measureHistoryWindowUnderfill, messages, saveCurrentConversationScrollSnapshot, scrollToBottom, startHistoryScrollAnchor]);
 
@@ -823,7 +834,8 @@ export function useChatScrollController({
 
   const isHistoryReadingReady = useCallback(() => Boolean(scrollSnapshotKey
     && activeSnapshotKeyRef.current === scrollSnapshotKey && !pendingMessageTargetRef.current
-    && !restoringInitialHistoryRef.current && !autoScrollPendingRef.current && !autoScrollSuspendedRef.current), [scrollSnapshotKey]);
+    && !restoringInitialHistoryRef.current && !autoScrollPendingRef.current && !autoScrollSuspendedRef.current
+    && !awaitingReflow()), [awaitingReflow, scrollSnapshotKey]);
 
   return {
     autoScrollSuspendedRef,

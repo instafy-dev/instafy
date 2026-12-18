@@ -805,7 +805,10 @@ describe("useChatScrollController", () => {
 
   it("restores the same row when a width change clamps scrollTop before resize delivery", async () => {
     const rows = [{ id: "older", top: 0, height: 500 }, { id: "reading", top: 500, height: 500 }, { id: "later", top: 1000, height: 300 }];
-    await act(async () => root.render(<AnchorHarness conversationId="rotate" scrollHeight={1300} rows={rows} />));
+    let controller: ReturnType<typeof useChatScrollController>;
+    const chat = <AnchorHarness conversationId="rotate" scrollHeight={1300} rows={rows}
+      onController={c => { controller = c; }} />;
+    await act(async () => root.render(chat));
     const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
     Object.defineProperty(node, "clientWidth", { configurable: true, value: 402 });
     node.scrollTop = 750;
@@ -818,8 +821,15 @@ describe("useChatScrollController", () => {
     });
     node.scrollTop = 500;
     node.dispatchEvent(new Event("scroll"));
+    expect(controller!.isHistoryReadingReady()).toBe(false);
     await act(async () => resizeCallback?.([], {} as ResizeObserver));
     expect(node.scrollTop).toBe(300);
+    expect(controller!.isHistoryReadingReady()).toBe(true);
+
+    // Revisit at another width without a resize notification.
+    await act(async () => root.render(null));
+    await act(async () => root.render(chat));
+    expect(controller!.isHistoryReadingReady()).toBe(true);
   });
 
   it("waits for a visible layout before restoring an exact visit", async () => {
