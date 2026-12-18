@@ -87,7 +87,7 @@ type ChatComposerSurfaceProps = {
   scrollbarInset?: number;
   composerOverlayRef: RefObject<HTMLDivElement | null>;
   composerAutoHidden: boolean;
-  aboveComposer?: ReactNode;
+  aboveComposer?: ReactNode | ((collapseDraft: () => void) => ReactNode);
   /** Explicit reply recipient, inside the usual composer. */
   replyContext?: ReactNode;
   /**
@@ -388,6 +388,7 @@ export function ChatComposerSurface({
     return () => cancelAnimationFrame(frame);
   }, [composerOverlayRef, draftExpanded]);
   const composerHidden = composerAutoHidden && !draftExpanded && !viewNavigation;
+  const latestAction = typeof aboveComposer === "function" ? aboveComposer(() => setDraftExpanded(false)) : aboveComposer;
   // A read-only composer swallows keystrokes at the Lexical layer; flash the
   // visible notice instead so a blocked attempt never feels like dead input.
   const [blockedInputFlash, setBlockedInputFlash] = useState(false);
@@ -1185,8 +1186,8 @@ export function ChatComposerSurface({
           } : {}),
         }}
       >
-        {aboveComposer ? <div className="pointer-events-none absolute inset-x-0 bottom-full flex justify-center pb-2">
-          {aboveComposer}
+        {latestAction && !draftExpanded ? <div className="pointer-events-none absolute inset-x-0 bottom-full flex justify-center pb-2">
+          {latestAction}
         </div> : null}
         <div className={draftExpanded ? "h-full min-h-0" : undefined} style={{ paddingInlineEnd: Math.max(0, scrollbarInset) }}>
         <form
@@ -1544,6 +1545,7 @@ export function ChatComposerSurface({
               {draftExpanded ? (
                 <div className="flex shrink-0 items-center justify-between gap-2 px-2 pb-1">
                   <Text as="span" variant="bodyStrong">Draft</Text>
+                  {latestAction}
                   <IconButton type="button" variant="ghost" aria-label="Collapse draft"
                     title="Collapse draft" preventFocusOnPress onPress={() => setDraftExpanded(false)}>
                     <Collapse className="h-4 w-4" aria-hidden="true" />

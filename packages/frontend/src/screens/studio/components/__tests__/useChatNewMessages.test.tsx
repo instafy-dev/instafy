@@ -30,7 +30,9 @@ describe("new arrivals above the composer", () => {
         scrollHeight: { configurable: true, get: () => metrics.scrollHeight },
         clientHeight: { configurable: true, get: () => metrics.clientHeight },
       });
-    }} />{result.hasNewMessages ? <ChatNewMessagesButton onPress={result.jumpToLatest} /> : null}</>;
+    }} />{result.hasNewMessages || result.replyInProgress ? (
+      <ChatNewMessagesButton {...result} onPress={result.jumpToLatest} />
+    ) : null}</>;
   }
   const render = async () => { await act(async () => root.render(<Harness />)); };
   const scroll = async () => { await act(async () => options.scrollContainerRef.current!.dispatchEvent(new Event("scroll"))); };
@@ -68,6 +70,37 @@ describe("new arrivals above the composer", () => {
     expect(action()?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
     expect(metrics.scrollTop).toBe(100);
     expect(onJumpToLatest).not.toHaveBeenCalled();
+  });
+
+  it("offers a jump mid-stream and replaces it with one notice when the reply is saved", async () => {
+    metrics.scrollTop = 800;
+    await update({ hasReplyDraft: true });
+    expect(action()).toBeNull();
+    metrics.scrollTop = 100;
+    await scroll();
+    expect(action()?.textContent).toBe("Reply in progress");
+    expect(action()?.getAttribute("aria-label")).toBe("Reply in progress, jump to latest");
+    expect(result.hasNewMessages).toBe(false);
+    expect(metrics.scrollTop).toBe(100);
+    await update({ arrivalMessages: [message(1), message(2, { role: "assistant" })] });
+    expect(result.replyInProgress).toBe(false);
+    expect(action()?.textContent).toBe("New messages");
+    await update({ hasReplyDraft: false });
+    expect(action()?.textContent).toBe("New messages");
+  });
+
+  it("clears the temporary action on a jump or a discarded draft without creating unread messages", async () => {
+    onJumpToLatest.mockImplementation(() => { metrics.scrollTop = 800; });
+    await update({ hasReplyDraft: true });
+    await act(async () => action()!.click());
+    await scroll();
+    expect(onJumpToLatest).toHaveBeenCalledOnce();
+    expect(action()).toBeNull();
+    metrics.scrollTop = 100;
+    await scroll();
+    expect(action()).not.toBeNull();
+    await update({ hasReplyDraft: false });
+    expect(action()).toBeNull();
   });
 
   it("waits for initial authorization/history even when local or SSE messages already exist", async () => {

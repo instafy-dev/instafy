@@ -88,6 +88,35 @@ describe("useChatSubmitDispatch", () => {
       }),
     );
   });
+  it.each(["scrolled up", "changed chats", "still following"])("respects the reader after sending if they %s", async change => {
+    let finish!: () => void;
+    let frame!: FrameRequestCallback;
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(callback => { frame = callback; return 1; });
+    const options: HookOptions = {
+      activeConversationId: "chat", removeSentImageAttachments: vi.fn(),
+      focusInput: vi.fn(), isChatInputFocused: () => true,
+      latestInputValueRef: { current: "Hi" }, mentionableAgentHandles: [],
+      onInputChange: vi.fn(), onSubmit: () => new Promise(resolve => { finish = resolve; }),
+      scrollToBottom: vi.fn(), setSendingAttachment: vi.fn(), shouldAutoScrollRef: { current: false },
+    };
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    const sent = resultRef.current!.performSubmit({ message: "Hi", editorState: null, imageFiles: [] });
+    raf.mockRestore();
+    expect(options.shouldAutoScrollRef.current).toBe(true);
+    expect(options.scrollToBottom).toHaveBeenCalledOnce();
+    if (change === "scrolled up") options.shouldAutoScrollRef.current = false;
+    if (change === "changed chats") {
+      await act(async () => root.render(<Harness options={{ ...options, activeConversationId: "next" }} resultRef={resultRef} />));
+    }
+    frame(0);
+    finish();
+    await expect(sent).resolves.toBe(true);
+    expect(options.shouldAutoScrollRef.current).toBe(change !== "scrolled up");
+    expect(options.scrollToBottom).toHaveBeenCalledTimes(change === "still following" ? 3 : 1);
+    expect(options.focusInput).toHaveBeenCalledTimes(change === "still following" ? 1 : 0);
+  });
+
   it("leaves the composer, staged images, focus and scroll alone for an automatic send", async () => {
     // A failed run's automatic retry fires while the person may be writing the
     // next message (with a screenshot attached) or reading further up.

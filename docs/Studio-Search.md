@@ -134,16 +134,20 @@ search to return to. These checkpoints live only in the current Studio session a
 cleared on reload or account change. Results are fetched again when returning,
 so a checkpoint does not bypass authorization.
 
-When another participant adds a message while you are reading above the live
-bottom, **New messages ↓** appears above the composer without moving the
-transcript. It returns to live messages and clears once you catch up, including
-when the chat comes back from its Browser view already at the bottom, or the
-newest message arrives in a chat that fits on screen and never scrolls; it waits
-until the chat has found its place before it shows, and it never shows for a
-message you already see there. Historical
-search views use the same action and retain **Results**; the duplicate **Latest**
-action is hidden while it is shown. Loading existing history or sending your own
-message does not count as a new incoming message for this indicator.
+When you scroll up while the assistant is writing, **Reply in progress ↓**
+appears above the composer. A saved reply or a teammate's message shows
+**New messages ↓** in the same place. Neither moves the text you are reading.
+In an expanded draft the action appears beside **Draft**. Select it to collapse
+the editor, keep your draft and jump to the latest message.
+
+Studio waits until it restores your reading position before showing the action.
+It clears when you catch up, including when you return from Browser already at
+the bottom or the entire chat fits on screen. Loading older history and sending
+your own message do not trigger the indicator. If you scroll up or switch chats
+while sending, the confirmation leaves your focus and reading position alone.
+
+Historical search views retain **Results** and use the same action for new
+messages. The duplicate **Latest** action stays hidden while it is shown.
 
 The conversation's presence controls stay fixed while message content fades
 beneath them. Exact-message reveals land below that fade, with room around the

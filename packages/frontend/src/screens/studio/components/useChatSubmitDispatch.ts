@@ -114,7 +114,7 @@ export function useChatSubmitDispatch({
 
   const clearComposerIfUnchanged = useCallback(
     (conversationId: string, expectedDraft: string) => {
-      if (activeConversationId !== conversationId) {
+      if (activeConversationIdRef.current !== conversationId) {
         return;
       }
       const current = latestInputValueRef.current ?? "";
@@ -125,7 +125,7 @@ export function useChatSubmitDispatch({
       onInputChange(conversationId, "", null);
       clearInputEditor?.();
     },
-    [activeConversationId, clearInputEditor, latestInputValueRef, onInputChange],
+    [clearInputEditor, latestInputValueRef, onInputChange],
   );
 
   const clearComposerAfterQueue = useCallback(
@@ -153,6 +153,9 @@ export function useChatSubmitDispatch({
       // while an automatic send goes out, so it changes none of that.
       const touchComposer = !payload.automatic && !payload.preserveComposer;
       const shouldRefocus = touchComposer && isChatInputFocused();
+      // Only the send itself starts following. The reader can scroll up or
+      // switch chats before the next frame or the server's acknowledgement.
+      const stillFollowing = () => activeConversationIdRef.current === activeConversationId && shouldAutoScrollRef.current;
       const composerMessage = payload.composerMessage ?? payload.message;
       const carriedImages = touchComposer ? payload.imageFiles : [];
       // Keep both the draft and its routing requirement until acceptance.
@@ -164,8 +167,7 @@ export function useChatSubmitDispatch({
         scrollToBottom();
         if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
           window.requestAnimationFrame(() => {
-            shouldAutoScrollRef.current = true;
-            scrollToBottom();
+            if (stillFollowing()) scrollToBottom();
           });
         }
         if (!review && activeConversationId && latestInputValueRef.current.trim() === composerMessage.trim()) {
@@ -210,11 +212,10 @@ export function useChatSubmitDispatch({
         if (touchComposer) {
           if (review && activeConversationId) clearComposerIfUnchanged(activeConversationId, composerMessage);
           removeSentImageAttachments(carriedImages);
-          if (shouldRefocus && !Capacitor.isNativePlatform()) {
-            focusInput({ force: true });
+          if (stillFollowing()) {
+            if (shouldRefocus && !Capacitor.isNativePlatform()) focusInput({ force: true });
+            scrollToBottom();
           }
-          shouldAutoScrollRef.current = true;
-          scrollToBottom();
         }
         return true;
       } finally {

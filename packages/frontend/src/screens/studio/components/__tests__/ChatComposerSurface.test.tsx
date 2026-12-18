@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatComposerSurface } from "../ChatComposerSurface";
+import { ChatNewMessagesButton } from "../ChatNewMessagesButton";
 import type { ChatRunStopController } from "../useChatRunStop";
 import { ConversationSurfaceTabs } from "../../../../workspace/ConversationSurfaceLayout";
 import { CHAT_COMPOSER_COLUMN_CLASS_NAME } from "../ChatColumn";
@@ -582,6 +583,25 @@ describe("ChatComposerSurface", () => {
     expect(input?.getAttribute("data-expanded")).toBe("false");
     expect(container.querySelector('[data-testid="chat-input"]')).toBe(input);
     expect(container.querySelector('[data-testid="chat-image-upload-preview"]')).toBe(preview);
+  });
+
+  it("keeps a jump to the latest reply inside the expanded draft and collapses without submitting", async () => {
+    const jump = vi.fn();
+    const onSubmit = vi.fn();
+    const base = createProps({ onSubmit, aboveComposer: collapseDraft => (
+      <ChatNewMessagesButton onPress={() => { collapseDraft(); jump(); }} />
+    ) });
+    await act(async () => root.render(<ChatComposerSurface {...base}
+      chatInputProps={{ ...base.chatInputProps, value: "Keep my draft" }} />));
+    const input = container.querySelector('[data-testid="chat-input"]');
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Expand draft"]')!.click());
+    const action = container.querySelector<HTMLButtonElement>('[data-testid="chat-new-messages"]')!;
+    expect(action.closest("form")).not.toBeNull();
+    await act(async () => action.click());
+    expect(jump).toHaveBeenCalledOnce();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="chat-input"]')).toBe(input);
+    expect(input?.getAttribute("data-expanded")).toBe("false");
   });
 
   it("keeps expansion scoped to the current draft", async () => {

@@ -14,6 +14,7 @@ interface NewMessagesOptions {
   enabled: boolean;
   hasResolvedHistory: boolean;
   arrivalMessages: readonly ChatMessage[];
+  hasReplyDraft?: boolean;
   messageTargetActive: boolean;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   shouldAutoScrollRef: MutableRefObject<boolean>;
@@ -88,14 +89,20 @@ export function useChatNewMessages(options: NewMessagesOptions) {
   // finished rendering). A chat that fits on screen never scrolls, and a reply
   // grows the content, not the scroller, so only a scroll or a resize of the
   // scroller left the pill over the newest turn of a chat at the bottom.
-  const pending = Boolean(scope && pendingScope === scope);
+  // Live drafts grow in place before a saved message exists. Watch the
+  // reading position throughout the stream, including a mid-reply scroll.
+  const liveDraft = options.hasReplyDraft && !messageTargetActive;
+  const [draftBelow, setDraftBelow] = useState(false);
+  const pending = Boolean(scope && (pendingScope === scope || liveDraft));
   const settle = useCallback(() => {
     const node = scrollContainerRef.current;
     const current = latest.current;
     if (!node || !scope || !current.enabled) return;
     if (current.visitKey !== visitKey || current.currentUserId !== currentUserId) return;
-    if (readerAtNewest(node, current)) setPendingScope(null);
-  }, [currentUserId, scope, scrollContainerRef, visitKey]);
+    const atNewest = readerAtNewest(node, current);
+    if (atNewest) setPendingScope(null);
+    if (liveDraft) setDraftBelow(!atNewest && !current.shouldAutoScrollRef.current);
+  }, [currentUserId, liveDraft, scope, scrollContainerRef, visitKey]);
   useLayoutEffect(() => {
     const node = scrollContainerRef.current;
     if (!node || !scope || !enabled || !pending) return;
@@ -159,10 +166,11 @@ export function useChatNewMessages(options: NewMessagesOptions) {
     setPendingScope(null);
   }, [currentUserId, visitKey]);
 
+  // A saved arrival takes precedence over any in-progress reply.
+  const show = pending && enabled && hasResolvedHistory && placeFound;
   return {
-    // Never while the chat is still finding its place: whether the arrival is
-    // out of view is known only once it has.
-    hasNewMessages: pending && enabled && hasResolvedHistory && placeFound,
+    hasNewMessages: show && pendingScope === scope,
+    replyInProgress: show && pendingScope !== scope && draftBelow,
     jumpToLatest,
   };
 }
