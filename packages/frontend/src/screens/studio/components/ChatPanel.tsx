@@ -342,7 +342,7 @@ import { useMessageContext } from "../../../conversations/useMessageContext";
 import { useStudioNavigation } from "../../../navigation/useStudioNavigation";
 import { revealCanonicalMessageTarget } from "./messageContextPresentation";
 import { ChatScrollSnapshotBoundary } from "./ChatScrollSnapshotBoundary";
-import { resolveChatScrollHistoryVisit } from "./chatScrollHistory";
+import { artifactScrollVisit, chatScrollSnapshotKey, resolveChatScrollHistoryVisit } from "./chatScrollHistory";
 import {
   buildMessageSelectionReplyContext,
   formatSelectionReplyComposerText,
@@ -432,8 +432,10 @@ import { ConversationMessageContext, openConversationMessageReference, type Conv
 import { useConversationMessageMetadata } from "../../../conversations/ConversationMessageMetadata";
 import { ConversationPreviewContext, type ConversationPreviewOpener } from "../../../workspace/ConversationPreviewContext";
 import { browserViewTabDetails } from "../../../workspace/browserViewTab";
+import { ArtifactMessageFilter, useArtifactMessageFilter } from "./ArtifactMessageFilter";
+import { filterArtifactConversation } from "./artifactConversation";
 import { ComposerArtifactPicker } from "./ComposerArtifactPicker";
-import { artifactVersionLabel, conversationArtifacts, workspaceArtifactMetadata } from "./composerArtifact";
+import { artifactVersionLabel, conversationArtifacts, fileChoice, workspaceArtifactMetadata } from "./composerArtifact";
 import { mapChatStatus, useMapFeatureFocus } from "./useMapFeatureFocus";
 import { draftModelScope, useModelPartFocus } from "./useModelPartFocus";
 import type { FileArtifactDetails } from "./FilesPanel";
@@ -2301,9 +2303,22 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const openImageLightbox = useCallback((src: string, alt: string) => {
     setImageLightbox({ src, alt });
   }, []);
+  // History can be read even when the editor is offline or the composer
+  // has no target. Only a change of open resource should move the filter.
+  const filterChoice = useMemo(() => selectedFile
+    ? fileChoice(selectedFile.path, conversationFileLabel(selectedFile, surfaces.files))
+    : selectedPreview ? {
+      id: selectedPreview.id, label: previewDisplayTitle(selectedPreview),
+      target: { kind: "preview" as const, previewId: selectedPreview.previewId },
+    } : undefined, [selectedFile, surfaces.files, selectedPreview]);
+  const messageFilter = useArtifactMessageFilter(
+    !jobThread && !messageTargetActive && !skillSetupConversation && !openPause && !sharedBrowserApprovalPending
+      ? surfaceScope : null, filterChoice,
+  );
+  const filterId = messageFilter.active?.id ?? null;
   const chatScrollMutationIdentity = JSON.stringify([
     location.key, currentUserId, activeProjectId, conversationsProjectKey,
-    activeConversationId, jobThread?.jobId ?? null, browserSubtab,
+    activeConversationId, jobThread?.jobId ?? null, browserSubtab, filterId,
   ]);
   const {
     autoScrollSuspendedRef,
@@ -2324,7 +2339,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     showHistoryLoadButton,
   } = useChatScrollController({
     activeConversationId,
-    historyVisit: chatScrollHistoryVisit,
+    historyVisit: artifactScrollVisit(chatScrollHistoryVisit, filterId),
     hasMoreHistory,
     isHistoryLoading,
     isInitialHistoryLoading,
@@ -2363,15 +2378,17 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     .map((run) => run.id)), [runs, activeConversationEntry?.controllerId]);
   const replyDrafts = useReplyDraftMessages(activeConversationEntry?.controllerId ?? null, messages, activeReplyRunIds);
   const { hasNewMessages, replyInProgress, jumpToLatest: jumpToNewMessages } = useChatNewMessages({
-    visitKey: scrollSnapshotKey,
+    visitKey: chatScrollSnapshotKey(chatScrollHistoryVisit),
     routeKey: location.key,
     currentUserId,
-    enabled: Boolean(chatScrollHistoryVisit) && chatVisible && !jobThread,
+    // Keep tracking arrivals for All messages. A jump within a filtered
+    // transcript could miss the new message entirely.
+    enabled: Boolean(chatScrollHistoryVisit) && chatVisible && !jobThread && !filterId,
     hasResolvedHistory: hasResolvedRecentHistory,
     arrivalMessages: latestArrivalMessages,
     hasReplyDraft: replyDrafts.messages.length > 0,
     composerOverlayRef,
-    messageTargetActive,
+    messageTargetActive: messageTargetActive || Boolean(filterId),
     scrollContainerRef,
     shouldAutoScrollRef,
     isReadingReady: isHistoryReadingReady,
@@ -2392,9 +2409,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // A reply that lands while this chat is open, in Chat or in its Browser
     // view, is read: Home and the badges never flag the chat the person is in.
     arrivals: hasResolvedRecentHistory && !jobThread ? latestArrivalMessages : null,
-    open: (chatVisible || browserVisible) && !jobThread,
+    // While filtering, only visible rows can acknowledge a notification.
+    open: (chatVisible || browserVisible) && !jobThread && !filterId,
   });
-  useConversationOnScreen(activeConversationControllerId, { chatVisible, browserVisible, jobThread: Boolean(jobThread) });
+  useConversationOnScreen(filterId ? null : activeConversationControllerId, { chatVisible, browserVisible, jobThread: Boolean(jobThread) });
 
   const activeConversation = useMemo(
     () => conversations.find((conversation) => conversation.localId === activeConversationId) ?? null,
@@ -4361,6 +4379,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     focusComposer: focusInput,
   });
 
+  // Only the rendered rows are filtered. Grouping, safety checks, replies,
+  // full transcript copy and the metadata sent with a turn use the whole chat.
+  const filterTarget = messageFilter.active?.target;
+  const visibleTranscriptMessages = useMemo(() => filterTarget
+    ? filterArtifactConversation(transcriptMessages, filterTarget, choiceQuestionHost.states) : transcriptMessages,
+  [transcriptMessages, filterTarget, choiceQuestionHost.states]);
+
   const inputRequiresAi = useMemo(() => {
     return resolveChatInputRequiresAi({
       activeConversationMessages: messages,
@@ -6181,7 +6206,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     composerOverlayHeight,
     composerScrollPaddingBottom: chatScrollPaddingBottom,
     credentialGateStateForBubble: presentedCredentialGateStateForBubble,
-    displayedMessages: transcriptMessages,
+    displayedMessages: visibleTranscriptMessages,
     isAssistantTyping,
     lastScrollHeightRef,
     notificationsNudgeAnchorTimestamp,
@@ -6985,6 +7010,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           active={chatVisible}
         />
       ) : null}
+      <ArtifactMessageFilter {...messageFilter} />
       <ChatScrollSnapshotBoundary identity={chatScrollMutationIdentity} messages={messages} capture={recordScrollPosition}>
       <ChatTranscriptViewport
         ariaLabel={conversationLabel}
@@ -7108,6 +7134,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                 </div>
               </div>
             ) : null}
+            {messageFilter.active && !visibleTranscriptMessages.length && !isInitialHistoryLoading &&
+              !displayedHistoryError && !remoteConversationHistoryError && (
+              <p role="status" className="px-3 py-4 text-center text-sm text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400">
+                {isHistoryLoading ? "Looking for related messages…" :
+                  hasMoreHistory ? "No related messages in the loaded history." :
+                    `No messages linked to ${messageFilter.active.label} yet.`}
+              </p>
+            )}
             {(() => {
               const rows: JSX.Element[] = [];
               const timedSyntheticRows = buildTimedSyntheticChatRows({
@@ -7132,7 +7166,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                   targetedMessageId={messageTargetActive ? requestedMessageId : null}
                   highlightedMessageId={highlightedMessageId}
                   key="conversation-message-rows"
-                  messages={transcriptMessages}
+                  messages={visibleTranscriptMessages}
                   allConversationMessages={collapsedConversationMessages}
                   historyReady={messageTargetActive || Boolean(jobThread) || chatHistoryIn({
                     newestPage: hasResolvedRecentHistory,

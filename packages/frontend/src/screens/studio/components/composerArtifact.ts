@@ -38,7 +38,7 @@ export type ArtifactChoice = {
 export { isArtifactPath };
 export const artifactVersionLabel = (version: ArtifactVersion) => `Version ${version.revision.slice(0, 8)}`;
 
-function fileChoice(path: string, label: string, details?: FileArtifactDetails | null): ArtifactChoice {
+export function fileChoice(path: string, label: string, details?: FileArtifactDetails | null): ArtifactChoice {
   const model = Boolean(modelFormat(path));
   const target: WorkspaceArtifact = { kind: model ? "model" : "file", path };
   const id = `file:${path}`;

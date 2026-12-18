@@ -1,6 +1,18 @@
 import { isRecord } from "../../../utils/isRecord";
 
-export { isMapConfigPath } from "../../../workspace/artifactPath";
+import { isMapConfigPath } from "../../../workspace/artifactPath";
+
+export { isMapConfigPath };
+
+// A possible association for discovery. A comparison or restore must still
+// check that the pinned map actually references the data file.
+export function mapConfigFor(path: string) {
+  if (isMapConfigPath(path)) return path;
+  const root = path.split("/", 2).join("/") + "/";
+  const relative = path.slice(root.length);
+  const config = root + "map.config.json";
+  return isMapConfigPath(config) && localLayerPath(relative) === relative ? config : null;
+}
 
 export function localLayerPath(data: string): string | null {
   const relative = data.replace(/^\.\//, "");

@@ -9,6 +9,13 @@ export type ChatScrollHistoryVisit = {
   messageId?: string | null;
 };
 
+/** A filtered transcript has different rows and therefore its own reading position.
+ * Deep links and job threads always use their original history window. */
+export function artifactScrollVisit(visit: ChatScrollHistoryVisit | null, artifactId: string | null): ChatScrollHistoryVisit | null {
+  if (!visit || !artifactId || visit.messageId || visit.jobId) return visit;
+  return { ...visit, key: JSON.stringify([visit.key, "artifact", artifactId]) };
+}
+
 export function chatScrollSnapshotKey(visit: ChatScrollHistoryVisit | null): string | null {
   if (!visit) return null;
   return JSON.stringify([visit.userId, visit.projectId, visit.conversationId, visit.jobId ?? null, visit.messageId ?? null, visit.key]);

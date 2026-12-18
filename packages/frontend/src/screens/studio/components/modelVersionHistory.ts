@@ -104,10 +104,19 @@ async function savedModelEntry(scope: FileHistoryScope, signal: AbortSignal, ren
   if (rendered !== undefined && identity.blobOid !== rendered) throw new Error(READ_ERROR);
   let revision = rev;
   if (!revision) {
-    const history = await controllerClient.workspace.git.fetchHistory({ ...pinnedOrigin(scope), skip: 0, limit: 1 });
-    signal.throwIfAborted();
-    if (!history?.supported || history.busy || history.error) throw new Error(READ_ERROR);
-    revision = history.entries[0]?.commit;
+    // Another version read can briefly hold the checkout lock. Retry only
+    // a busy history lookup, keeping the originally observed file identity.
+    const request = { ...pinnedOrigin(scope), skip: 0, limit: 1 };
+    for (const delay of [0, 150, 300]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      signal.throwIfAborted();
+      const history = await controllerClient.workspace.git.fetchHistory(request);
+      signal.throwIfAborted();
+      if (!history?.supported || history.error) throw new Error(READ_ERROR);
+      if (history.busy) continue;
+      revision = history.entries[0]?.commit;
+      break;
+    }
   }
   if (!revision || !OBJECT_ID.test(revision)) throw new Error(READ_ERROR);
   const saved = await modelEntry(scope, revision);

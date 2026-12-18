@@ -15,6 +15,14 @@ Open a map and a document of addresses in the same conversation. Return to the m
 - **Other open views** help resolve references such as “the document” or “the other model.” The agent receives up to ten additional references from the same conversation, prioritizing recently visited views.
 - **Unopened items** can be found on demand in this space. The agent can search for files, list previews or inspect saved copies and available project history. If the target is missing, changed or still ambiguous, the agent should ask before editing.
 
+## Follow one artifact in chat
+
+With a file, model or site preview open, choose its name beside **All messages** above the conversation. Switch tabs to follow a different artifact. Choose **All messages** to return to your place in the full chat. On a phone, open the artifact and switch back to Chat first.
+
+The filter changes which messages you see. You keep one conversation, draft and set of permissions. It leaves the agent's context and **Auto** settings alone. Open questions can still appear so you can answer them. A new visit starts with all messages.
+
+Studio looks for linked requests and replies in the loaded history, including saved file changes, reads and preview cards. Use **Load older messages** to look further back. A filename in prose or an extra open tab alone doesn't count. If a model was in focus when another model was created, the turn can appear under both. A map configuration can include edits to local data layers in its folder. These are clues for finding a conversation. Comparing saved versions still requires verified files. Browser control and direct links to messages keep their usual views.
+
 ## When someone else saves a document
 
 If you have unsaved edits in a versioned space, the editor keeps your draft. Choose **Review in chat** to see your options. In split view they already appear in Chat. **Dismiss** keeps your draft. **Reload latest** replaces it with the saved version. **Merge for me** sends the original text and your draft to the assistant, including edits you made after the warning. Opening the review alone sends nothing.
@@ -71,6 +79,8 @@ Tap the label to choose a specific view without losing your draft. Pick **Automa
 the active artifact, attach a file to a message, run a site or start a model edit.
 Choose **Open file** to open the current workspace file. Use **History** to
 choose a particular saved version for the next message.
+
+Chat and History use the same built-in comparison views. Drag linked models together, inspect the added, removed and changed features on a map, or switch between highlighted edits and full text in a document. CSV and TSV files show cell changes. History supplies its own verified revisions to these views, so changing a selector never changes the saved pair shown on a chat turn. **Use in chat** and restore apply to the selected version.
 
 Studio accepts `artifactChangeReviews` from trusted, compiled `FrontendFeatureModule`
 contributions. Each provider has a unique ID, a synchronous `resolve(files)` and
