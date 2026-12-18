@@ -126,7 +126,22 @@ export function useConversationHistoryState({
 
   const latestMessagesQuery = useQuery({
     queryKey: latestQueryKey,
-    queryFn: ({ signal }) => fetchPage(null, signal),
+    queryFn: async ({ signal }) => {
+      const latest = await fetchPage(null, signal);
+      const cached = queryClient.getQueryData<ConversationHistoryData>(queryKey)?.pages[0]?.messages;
+      const oldest = latest.messages.at(-1)?.id;
+      if (!latest.hasMore || !latest.nextCursor || !oldest || !cached?.length ||
+          cached.some((message) => message.id === oldest)) {
+        return latest;
+      }
+
+      // A full page arrived between polls. Read one more cursor before swapping
+      // the transcript so the reader's row can survive the refresh.
+      const older = await fetchPage(latest.nextCursor, signal).catch(() => null);
+      signal.throwIfAborted();
+      if (!older) return latest; // Still show a successful refresh if the extra page failed.
+      return older.accessDenied || older.notFound ? older : { ...latest, older };
+    },
     enabled: enabled && Boolean(controllerMessagesQuery.data?.pages.length),
     staleTime: ACTIVE_CONVERSATION_HISTORY_REFETCH_INTERVAL_MS,
     gcTime: CONVERSATION_HISTORY_GC_TIME_MS,

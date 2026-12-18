@@ -14,14 +14,21 @@ export type ConversationHistoryPage = {
 
 export type ConversationHistoryData = InfiniteData<ConversationHistoryPage, string | null>;
 
-/** Retain a contiguous range of server history while refreshing only its newest page. */
+/** Retain a contiguous range of server history during a newest-page refresh. */
 export function reconcileConversationHistory(
   cached: ConversationHistoryData | undefined,
-  latest: ConversationHistoryPage,
+  latest: ConversationHistoryPage & { older?: ConversationHistoryPage },
 ): ConversationHistoryData {
   const first = cached?.pages[0];
   if (first && first.readVersion >= latest.readVersion) {
     return cached;
+  }
+  if (latest.older) {
+    // These pages share an authoritative cursor. Only the second may extend
+    // into the cache and only if its own oldest message overlaps.
+    const { older, ...head } = latest;
+    const tail = reconcileConversationHistory(cached, older);
+    return { pages: [head, ...tail.pages], pageParams: [null, head.nextCursor, ...tail.pageParams.slice(1)] };
   }
   const replacement = { pages: [latest], pageParams: [null] };
   if (!cached || latest.accessDenied || latest.notFound || !latest.hasMore || !latest.messages.length) {

@@ -135,12 +135,8 @@ export function useChatComposerLayoutState({
     return `${Math.ceil(composerOverlayHeight + browserSurfaceGapPx)}px`;
   }, [browserSurfaceGapPx, composerOverlayHeight]);
 
-  // The transcript's size at the last scroll event. When the size changed in
-  // between, the scroll event came from a reflow, not from the reader: a pane
-  // opening beside chat narrows the column, every message grows taller and the
-  // browser's scroll anchoring keeps an older row in place. Treating that as
-  // "the reader scrolled up" dropped bottom-following, so the newest reply sat
-  // under the composer and a "New messages" pill appeared over the transcript.
+  // A pane that narrows the chat can produce a scroll before the next
+  // measurement. The reader following the bottom should stay there.
   const lastScrollViewportSizeRef = useRef<{ width: number; height: number } | null>(null);
   useLayoutEffect(() => {
     const node = scrollContainerRef.current;
@@ -151,7 +147,7 @@ export function useChatComposerLayoutState({
 
   const handleScroll = useCallback(() => {
     const node = scrollContainerRef.current;
-    if (!node || autoScrollPendingRef.current) {
+    if (!node || node.clientHeight <= 0 || autoScrollPendingRef.current) {
       return;
     }
     const viewportSize = { width: node.clientWidth, height: node.clientHeight };
@@ -430,6 +426,9 @@ export function useChatComposerLayoutState({
     let frameId: number | null = null;
     const syncOverlap = () => {
       frameId = null;
+      // A pane can finish resizing without scrolling. The next wheel event
+      // belongs to the reader, even if the previous scroll was at another size.
+      lastScrollViewportSizeRef.current = { width: scrollContainer.clientWidth, height: scrollContainer.clientHeight };
       const visualViewport = window.visualViewport;
       const frameRect = frame.getBoundingClientRect();
       const overlapPx = Math.min(

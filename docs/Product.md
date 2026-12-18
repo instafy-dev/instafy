@@ -409,9 +409,10 @@ pages while being read; leaving it applies the inactive budget. This is a payloa
 cap on total browser memory, and histories are not persisted to disk by this cache.
 
 Rapid revisits reuse cached data immediately. While visible, the selected chat refreshes its
-newest page every 10 seconds; older pages are fetched on demand. If the newest response no longer
-overlaps cached history, pagination restarts from that response so intervening messages cannot
-be skipped. Superseded reads are canceled, each read has a 10-second deadline, and sign-out,
+newest page every 10 seconds. When a full page of messages has arrived, Studio reads one more
+page before updating the transcript to keep the reader’s place. If there is still a gap, earlier
+history loads on demand from the new cursor so intervening messages cannot be skipped.
+Superseded reads are canceled, each read has a 10-second deadline, and sign-out,
 account changes or explicit access denial release the affected protected history.
 
 Long transcripts reuse measured row heights and defer offscreen plain-message bodies near the
@@ -421,10 +422,11 @@ Draft edits do not retokenize unchanged message content. Browser Find, text sele
 keyboard/screen-reader action to read all loaded messages expand the full loaded transcript;
 browsers without searchable hidden-content support keep the full renderer.
 
-Reading position follows the first visible message and its offset, including after older cached
-pages are trimmed. If that message is no longer loaded, the view starts at the oldest available
-message, where earlier history can be requested. Conversations left at the bottom keep following
-new messages.
+Reading position follows the first visible message and its offset, including after closing Search,
+resizing the sidebar or trimming cached pages. When text wraps at a new width, Studio keeps
+the same relative position within a long reply. If the message is no longer loaded, the view
+starts at the oldest available message, where earlier history can be requested. Conversations
+left at the bottom keep following new messages until the reader scrolls up.
 
 ## Conversation views
 

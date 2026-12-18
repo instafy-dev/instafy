@@ -784,6 +784,54 @@ describe("useChatScrollController", () => {
     }
   });
 
+  it("ignores a zero-height resize while Search covers the chat", async () => {
+    let controller: ReturnType<typeof useChatScrollController>;
+    await act(async () => root.render(<AnchorHarness conversationId="covered" scrollHeight={900}
+      rows={[{ id: "reading", top: 0, height: 900 }]} onController={c => { controller = c; }} />));
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    controller!.shouldAutoScrollRef.current = false;
+    node.scrollTop = 320;
+    node.dispatchEvent(new Event("scroll"));
+    for (const [clientHeight, scrollHeight] of [[0, 0], [200, 900]]) {
+      Object.defineProperties(node, {
+        clientHeight: { configurable: true, value: clientHeight },
+        scrollHeight: { configurable: true, value: scrollHeight },
+      });
+      await act(async () => resizeCallback?.([], {} as ResizeObserver));
+    }
+    expect(node.scrollTop).toBe(320);
+    expect(controller!.shouldAutoScrollRef.current).toBe(false);
+  });
+
+  it("restores the same row when a width change clamps scrollTop before resize delivery", async () => {
+    const rows = [{ id: "older", top: 0, height: 500 }, { id: "reading", top: 500, height: 500 }, { id: "later", top: 1000, height: 300 }];
+    let controller: ReturnType<typeof useChatScrollController>;
+    const chat = <AnchorHarness conversationId="rotate" scrollHeight={1300} rows={rows}
+      onController={c => { controller = c; }} />;
+    await act(async () => root.render(chat));
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    Object.defineProperty(node, "clientWidth", { configurable: true, value: 402 });
+    node.scrollTop = 750;
+    node.dispatchEvent(new Event("scroll"));
+    rows[0].height = rows[1].top = rows[1].height = 200;
+    rows[2].top = 400;
+    Object.defineProperties(node, {
+      clientWidth: { configurable: true, value: 874 },
+      scrollHeight: { configurable: true, value: 700 },
+    });
+    node.scrollTop = 500;
+    node.dispatchEvent(new Event("scroll"));
+    expect(controller!.isHistoryReadingReady()).toBe(false);
+    await act(async () => resizeCallback?.([], {} as ResizeObserver));
+    expect(node.scrollTop).toBe(300);
+    expect(controller!.isHistoryReadingReady()).toBe(true);
+
+    // Revisit at another width without a resize notification.
+    await act(async () => root.render(null));
+    await act(async () => root.render(chat));
+    expect(controller!.isHistoryReadingReady()).toBe(true);
+  });
+
   it("waits for a visible layout before restoring an exact visit", async () => {
     const conversationId = "history-hidden";
     const rows = [{ id: "hidden-first", top: 0, height: 400 }, { id: "hidden-last", top: 400, height: 800 }];
