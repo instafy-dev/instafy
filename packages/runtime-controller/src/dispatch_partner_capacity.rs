@@ -15,6 +15,20 @@ pub(super) struct Pair {
     pub peer_origin: Uuid,
 }
 
+// Maximum other jobs allowed alongside two writers, or None if disabled.
+// Check this before spending a planning call and again during placement.
+// The initial read reserves no capacity and may go stale while planning.
+pub(super) async fn other_job_limit_for_pair(
+    tx: &Transaction<'_>,
+    project: Uuid,
+) -> Result<Option<i64>, (StatusCode, Json<ApiError>)> {
+    let settings = crate::multi_agent_settings::load(tx, &project).await?;
+    if settings.max_agents_per_plan < 2 || settings.max_concurrent_agents < 2 {
+        return Ok(None);
+    }
+    Ok(Some(i64::from(settings.max_concurrent_agents - 2)))
+}
+
 pub(super) async fn available(
     tx: &Transaction<'_>,
     project: Uuid,
@@ -36,10 +50,9 @@ pub(super) async fn available(
         return Ok(None);
     }
 
-    let settings = crate::multi_agent_settings::load(tx, &project).await?;
-    if settings.max_agents_per_plan < 2 || settings.max_concurrent_agents < 2 {
+    let Some(other_job_limit) = other_job_limit_for_pair(tx, project).await? else {
         return Ok(None);
-    }
+    };
 
     // The local-engine job stays unpinned. Use the lease's own predicate
     // with the resolved owner and exact login. If the primary could take it,
@@ -90,7 +103,7 @@ pub(super) async fn available(
                 &owner,
                 &primary_runtime,
                 &partner_login,
-                &i64::from(settings.max_concurrent_agents - 2),
+                &other_job_limit,
             ],
         )
         .await

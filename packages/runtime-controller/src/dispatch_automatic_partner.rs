@@ -244,7 +244,7 @@ pub(super) async fn plan(
     let project = req.project_id;
     // End the lookup transaction and return the connection before the proxy
     // calls back to resolve the credential. Never hold the conversation lock.
-    let (credential, partner_login, partner_connection) = {
+    let ((credential, partner_login, partner_connection), can_split) = {
         let mut connection = state
             .pool
             .get()
@@ -272,19 +272,35 @@ pub(super) async fn plan(
         {
             return Ok(None);
         }
-        ids
+        (
+            ids,
+            super::partner_capacity::other_job_limit_for_pair(&tx, project)
+                .await?
+                .is_some(),
+        )
     };
-    let start = Instant::now();
-    let parts =
-        credentials::choose_parallel_parts(state, project, invite.owner, credential, &invite.text)
-            .await;
+    // Preserve the primary identity check in admit even when we skip the model.
+    let (parts, planning_ms) = if can_split {
+        let start = Instant::now();
+        let parts = credentials::choose_parallel_parts(
+            state,
+            project,
+            invite.owner,
+            credential,
+            &invite.text,
+        )
+        .await;
+        (parts, start.elapsed().as_millis() as u64)
+    } else {
+        (None, 0)
+    };
     Ok(Some(Candidate {
         invite,
         credential,
         partner_login,
         partner_connection,
         parts,
-        planning_ms: start.elapsed().as_millis() as u64,
+        planning_ms,
     }))
 }
 
