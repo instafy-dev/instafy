@@ -111,6 +111,14 @@ The controller already knows the route for this check, so the runtime can skip t
 routing model call. The verifier still needs fresh command evidence. It starts with
 the requested safe tests and inspects the changes in the current workspace.
 
+After a split, writers using a proxy connection are asked to read independent
+files together and review their changes against the relevant tests. They run
+focused checks to resolve uncertainty or debug failures and keep any separate
+checks required by the user or project. The final verifier runs the requested
+safe tests on the combined changes, or chooses a focused check when none were
+specified. A failure at that point needs follow-up because the verifier cannot
+edit the files.
+
 A Claude Code helper can edit files even when a test command needs approval.
 [Its local session](Local-Engine-Turns.md#33-the-exact-command) cannot display an
 approval prompt. The helper is asked to use file tools and read the relevant tests,

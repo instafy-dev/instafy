@@ -312,7 +312,10 @@ fn assignment(text: &str, own: &str, other: &str, claude_code: bool) -> String {
          Leave test execution to the final verifier unless the user specifically asks you to run a separate check. \
          Permission prompts cannot be answered here. Respect denials, avoid retries and say what you could not check."
     } else {
-        "Check only your part if possible."
+        "Batch independent reads of project instructions, interfaces, your files and relevant tests in the same round where possible. \
+         Review your changes against the tests. Run a focused test yourself to resolve uncertainty or debug a failure, \
+         and perform any separate checks required by the user or project. \
+         Otherwise leave routine test execution to the combined check."
     };
     format!(
         "Two agents are working independently from the same project. Only implement this part of the request: {own}\n\
@@ -497,14 +500,23 @@ mod tests {
     }
 
     #[test]
-    fn only_the_local_helper_leaves_routine_test_execution_to_the_verifier() {
+    fn writers_share_the_combined_check_and_keep_separate_check_requirements() {
         let task = "Implement both parts. Run a separate check for the importer.";
         for local in [true, false] {
             let prompt = assignment(task, "importer", "exporter", local);
             let (instructions, original) = prompt.split_once("\n\nOriginal request:\n").unwrap();
             assert_eq!(original, task);
             assert!(instructions.contains("any checks spanning both parts"));
-            assert_eq!(instructions.contains("Check only your part"), !local);
+            assert_eq!(instructions.contains("Batch independent reads"), !local);
+            assert_eq!(instructions.contains("focused test"), !local);
+            assert_eq!(
+                instructions.contains("leave routine test execution to the combined check"),
+                !local
+            );
+            assert_eq!(
+                instructions.contains("separate checks required by the user or project"),
+                !local
+            );
             assert_eq!(instructions.contains("Avoid Bash for these steps"), local);
             assert_eq!(instructions.contains("run a separate check"), local);
             assert_eq!(instructions.contains("Respect denials"), local);
