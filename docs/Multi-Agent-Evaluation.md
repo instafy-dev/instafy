@@ -90,9 +90,11 @@ use their first-choice sign-ins with persistent mode off. Use an
 ordinary writable message without attachments, browser access, device grants or a
 review request.
 
-The primary connection can make one tool-free decision using the message alone. It can
-pick two distinct phrases from the request for independent coding work. Unclear answers
-and timeouts leave the work with the primary. The controller rechecks both profiles and
+If the space limits either agents per plan or concurrent agents to one, the primary
+works alone without a planning call. Otherwise, the primary connection can make one
+tool-free decision using the message alone. It can pick two distinct phrases from
+the request for independent coding work. Unclear answers and timeouts leave the
+work with the primary. The controller rechecks both profiles and
 capacity before splitting. The space must allow at least two agents per plan and have
 two free slots after queued and leased jobs. Both runtimes must be idle, self-hosted,
 private to the same owner in the space and reporting recent heartbeats. Each needs
@@ -533,7 +535,9 @@ The controller currently includes this as `leaseMetrics` in `/agent/lease` respo
    other. Record any other delegation, including native helpers.
 2. Time from pressing Send through the final result, including verification. Record
    `parallelDecision.split` and `parallelDecision.planningMs` when present. Planning
-   happens before jobs exist. Measure the wait for each lease, each writer's duration,
+   happens before jobs exist. A single-agent space limit skips the call and records
+   zero planning time. Time the entire send to include eligibility checks too.
+   Measure the wait for each lease, each writer's duration,
    the gap from the last writer finishing to the check starting, and the check itself.
 3. Use distinct runtime IDs and overlapping tool activity to establish concurrent work.
    For parallel edits, also capture interleaved file changes attributable to both writers

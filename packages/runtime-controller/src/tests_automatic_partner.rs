@@ -142,6 +142,36 @@ async fn exercise_split(name: &'static str, partial: bool) -> anyhow::Result<()>
             }
 
             let body = request(&lane, lane.owner_claude, &task);
+            // The same eligible request should need no model call under either
+            // single-agent limit. Restoring capacity must allow it immediately.
+            for (plan, concurrent) in [(1_i32, 2_i32), (2, 1)] {
+                sql(
+                    lane.pool(),
+                    "insert into project_multi_agent_settings
+                       (project_id, max_agents_per_plan, max_concurrent_agents) values ($1, $2, $3)",
+                    &[&s.project_id, &plan, &concurrent],
+                )
+                .await?;
+                let chat = lane.chat().await?;
+                let id = lane.admitted(chat, &body).await?;
+                assert_eq!(lane.jobs_in(chat).await?, vec![id]);
+                let job = lane.job(id).await?;
+                assert_eq!(job.credential_id, Some(lane.owner_credential));
+                assert_eq!(job.payload["prompt_text"], body["promptText"]);
+                assert_eq!(job.payload["metadata"]["agent"]["id"], json!(s.owner_agent));
+                assert_eq!(
+                    job.payload["metadata"]["parallelDecision"],
+                    json!({"split": false, "planningMs": 0})
+                );
+                assert!(received.try_recv().is_err(), "single-agent limit must skip classification");
+                lane.end_job(id).await?;
+                sql(
+                    lane.pool(),
+                    "delete from project_multi_agent_settings where project_id = $1",
+                    &[&s.project_id],
+                )
+                .await?;
+            }
             let (status, reply) = lane.send(&lane.owner(), s.log, &body).await?;
             assert_eq!(status, StatusCode::OK, "{reply}");
             let (claims, input) = received.try_recv().expect("one classifier request");
