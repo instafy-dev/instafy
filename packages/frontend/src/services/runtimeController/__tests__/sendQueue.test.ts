@@ -90,7 +90,7 @@ describe("sendQueue controller client", () => {
       ok: true,
       json: vi
         .fn()
-        .mockResolvedValue([buildEntryPayload(), buildEntryPayload({ id: "", status: "failed" })]),
+        .mockResolvedValue([buildEntryPayload({ clientSendId: "send-1" }), buildEntryPayload({ id: "", status: "failed" })]),
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -98,6 +98,7 @@ describe("sendQueue controller client", () => {
 
     expect(entries).toEqual([
       {
+        clientSendId: "send-1",
         id: ENTRY_ID,
         conversationId: CONVERSATION_ID,
         status: "queued",
@@ -122,6 +123,7 @@ describe("sendQueue controller client", () => {
     await expect(listSendQueue({ conversationId: CONVERSATION_ID })).resolves.toBeNull();
     await expect(
       enqueueSendQueueEntry({
+        clientSendId: "send-1",
         conversationId: CONVERSATION_ID,
         message: { promptText: "hello" },
         targetAgentHandles: [],
@@ -152,6 +154,7 @@ describe("sendQueue controller client", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const entry = await enqueueSendQueueEntry({
+      clientSendId: "send-1",
       conversationId: CONVERSATION_ID,
       message: { promptText: "Follow up on the codec lane", intent: "feature" },
       targetAgentHandles: ["octo"],
@@ -162,6 +165,7 @@ describe("sendQueue controller client", () => {
     expect(url).toBe(`http://controller.test/conversations/${CONVERSATION_ID}/send-queue`);
     expect(init.method).toBe("POST");
     expect(JSON.parse(String(init.body))).toEqual({
+      clientSendId: "send-1",
       message: { promptText: "Follow up on the codec lane", intent: "feature" },
       targetAgentHandles: ["octo"],
     });
@@ -177,6 +181,7 @@ describe("sendQueue controller client", () => {
 
     await expect(
       enqueueSendQueueEntry({
+        clientSendId: "send-1",
         conversationId: CONVERSATION_ID,
         message: { promptText: "hello" },
         targetAgentHandles: [],

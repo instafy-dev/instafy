@@ -17,6 +17,7 @@ export interface ConversationSendQueueEventDetail {
 export type ControllerSendQueueEntryStatus = "queued" | "failed";
 
 export interface ControllerSendQueueEntry {
+  clientSendId?: string;
   id: string;
   conversationId: string;
   status: ControllerSendQueueEntryStatus;
@@ -74,6 +75,7 @@ function normalizeSendQueueEntry(value: unknown): ControllerSendQueueEntry | nul
   return {
     id,
     conversationId,
+    ...(typeof record.clientSendId === "string" ? { clientSendId: record.clientSendId } : {}),
     status: record.status === "failed" ? "failed" : "queued",
     queuePosition:
       typeof record.queuePosition === "number" &&
@@ -220,6 +222,7 @@ export async function listSendQueue(params: {
 }
 
 export async function enqueueSendQueueEntry(params: {
+  clientSendId: string;
   conversationId: string;
   message: Record<string, unknown>;
   targetAgentHandles: string[];
@@ -239,6 +242,7 @@ export async function enqueueSendQueueEntry(params: {
   }
 
   const body = {
+    clientSendId: params.clientSendId,
     message: safeJson(params.message) ?? {},
     targetAgentHandles: params.targetAgentHandles,
   };
