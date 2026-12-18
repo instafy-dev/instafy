@@ -13,7 +13,8 @@ pin=${BASH_REMATCH[1]}
 # Leave an existing checkout or symlink alone. A fresh clone can have an
 # empty directory at the gitlink even without submodule initialization.
 if [[ -e codex || -L codex ]]; then rmdir codex; fi
-scratch=$(mktemp -d .rustfmt-codex.XXXXXXXX)
+# Keep partial Git repositories out of the public source inventory.
+scratch=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rustfmt-codex.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 
 # Fetch the one public commit directly. Never use a PR's .gitmodules URL,

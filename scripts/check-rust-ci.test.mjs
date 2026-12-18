@@ -822,7 +822,10 @@ test('Rust formatting checks out the exact root without persisted credentials be
 test('rustfmt fetch retries a stalled transfer in a fresh directory and never follows the branch tip', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rustfmt-pin-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const runnerTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner temp-'));
+  t.after(() => fs.rmSync(runnerTemp, { recursive: true, force: true }));
   const env = {
+    RUNNER_TEMP: runnerTemp,
     PATH: dir + path.delimiter + process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1',
     GIT_ALLOW_PROTOCOL: 'file', GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'test@example.invalid',
     GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'test@example.invalid',
@@ -848,9 +851,10 @@ test('rustfmt fetch retries a stalled transfer in a fresh directory and never fo
   fs.writeFileSync(path.join(dir, 'timeout'), `#!/bin/bash
 set -eu
 echo attempt >> "$HOME/attempts"
-[[ "$1 $2 $3 $4" == "--kill-after=5s 60s git -C" ]]
-[[ "\${*:6}" == "fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/instafy-dev/codex $PIN" ]]
-[[ "$GIT_TERMINAL_PROMPT" == 0 && "$GIT_CONFIG_GLOBAL" == /dev/null ]]
+[[ "$5" == "$RUNNER_TEMP"/rustfmt-codex.*/? ]] || exit 9
+[[ "$1 $2 $3 $4" == "--kill-after=5s 60s git -C" ]] || exit 9
+[[ "\${*:6}" == "fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/instafy-dev/codex $PIN" ]] || exit 9
+[[ "$GIT_TERMINAL_PROMPT" == 0 && "$GIT_CONFIG_GLOBAL" == /dev/null ]] || exit 9
 if [[ $MODE == offline || ( $MODE == retry && ! -e "$HOME/failed" ) ]]; then
   touch "$HOME/failed" "$5/.git/shallow.lock"
   exit 124
@@ -867,6 +871,7 @@ exec git -C "$5" fetch --no-tags --depth=1 "file://$HOME/upstream" "$ref"
     });
     assert.ifError(p.error);
     assert.equal(p.signal, null);
+    assert.deepEqual(fs.readdirSync(runnerTemp), []);
     assert.equal(fs.readFileSync(path.join(dir, 'attempts'), 'utf8'), 'attempt\n'.repeat(count), p.stderr);
     return p;
   };
