@@ -325,6 +325,28 @@ describe("useChatSubmitDispatch", () => {
     });
   });
 
+  it("restores a failed first send without losing the next draft", async () => {
+    const latestInputValueRef = { current: "First question" };
+    const options: HookOptions = {
+      activeConversationId: "chat", latestInputValueRef, onInputChange: vi.fn(),
+      removeSentImageAttachments: vi.fn(), focusInput: vi.fn(), isChatInputFocused: () => false,
+      mentionableAgentHandles: [], scrollToBottom: vi.fn(), setSendingAttachment: vi.fn(),
+      shouldAutoScrollRef: { current: false },
+      onSubmit: async (_, __, submission) => {
+        expect(latestInputValueRef.current).toBe("");
+        latestInputValueRef.current = "Next question";
+        submission?.onDispatchFailed?.();
+      },
+    };
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    await expect(resultRef.current!.performSubmit({
+      message: "First question", editorState: null, imageFiles: [], recoverDraft: true,
+    })).resolves.toBe(false);
+    expect(latestInputValueRef.current).toBe("Next question");
+    expect(options.onInputChange).toHaveBeenCalledExactlyOnceWith("chat", "", null);
+  });
+
   it("keeps a review draft intact on a refused backup and clears it only on acceptance", async () => {
     const message = "@sky review the changes";
     const image = new File(["preview"], "screen.png");

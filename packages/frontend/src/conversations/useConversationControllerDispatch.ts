@@ -11,6 +11,7 @@ import { createControllerRequestBudget } from "../services/runtimeController/rea
 import { generateUUID, isUUID } from "../utils/uuid";
 import { readPromptAgentReview } from "./agentReview";
 import { mapControllerMessageToChat, resolveClientMessageIdFromMetadata } from "./conversationMessageUtils";
+import { watchConversationDelivery } from "./conversationSendConfirmation";
 import { STALE_DISPATCHING_SEND_TIMEOUT_MS } from "./runLiveness";
 import { createConversationTaskQueue } from "./conversationTaskQueue";
 import { createConversationRoutingMetadataPatch } from "./conversationRoutingMetadata";
@@ -53,30 +54,6 @@ const {
 const { ensure: ensureRuntime, fetchStatus: fetchRuntimeStatus } = controllerClient.runtimes;
 
 type RuntimeDispatchOverride = SubmitConversationRuntimeOverride | null;
-
-// A response can be lost after the server has committed the run. Make one
-// bounded read using the controller's idempotency rules, never another POST.
-async function findConfirmedRun(
-  conversationId: string,
-  userId: string | null,
-  clientId: string | null,
-  prompt: string,
-): Promise<string | null> {
-  if (!userId || !clientId) return null;
-  const check = createControllerRequestBudget(2_000, "Delivery check timed out.");
-  try {
-    const page = await controllerClient.conversations.listMessages({
-      conversationId, limit: 20, signal: check.signal,
-    }).catch(() => null);
-    if (!page || typeof page === "string") return null;
-    return page.messages.find((row) =>
-      row.role === "user" && row.createdBy === userId && row.content === prompt &&
-      resolveClientMessageIdFromMetadata(row.metadata) === clientId
-    )?.runId ?? null;
-  } finally {
-    check.dispose();
-  }
-}
 
 function resolveControllerConversationIdFromRoute(
   projectId: string,
@@ -395,9 +372,10 @@ export function useConversationControllerDispatch({
 
       // Bound the actual send, so a missing acknowledgment also releases
       // the composer. LINK_RUN lands before the dispatch mark ends.
+      const delivered = new AbortController();
+      const unconfirmed = "Couldn’t confirm delivery. Check this chat before sending again.";
       const budget = createControllerRequestBudget(
-        STALE_DISPATCHING_SEND_TIMEOUT_MS,
-        "Couldn’t confirm delivery. Check this chat before sending again.",
+        STALE_DISPATCHING_SEND_TIMEOUT_MS, unconfirmed, delivered.signal,
       );
       const dispatchToken = sendShowsTypingWhileDispatching(metadata, intent) ? generateUUID() : null;
       if (dispatchToken) {
@@ -464,6 +442,10 @@ export function useConversationControllerDispatch({
             : withDefaultInteractiveWorkspaceExpectations(metadata);
 
         requirements?.assertCurrent?.();
+        const delivery = watchConversationDelivery(
+          projectId, controllerId, currentUserId, resolveClientMessageIdFromMetadata(metadata), prompt,
+          () => delivered.abort(),
+        );
         const response = await budget.wait(() => sendControllerConversationMessage({
           conversationId: controllerId,
           signal: budget.signal,
@@ -477,13 +459,11 @@ export function useConversationControllerDispatch({
           preferRuntime,
           expectedLaneIdle,
         })).catch(async (error: unknown): ReturnType<typeof sendControllerConversationMessage> => {
-          if (!budget.signal.aborted) throw error;
-          const runId = await findConfirmedRun(
-            controllerId, currentUserId, resolveClientMessageIdFromMetadata(metadata), prompt,
-          );
-          if (!runId) throw error;
-          return { runId, status: "queued" };
-        });
+          if (!delivery || (error instanceof ControllerApiError && error.status < 500)) throw error;
+          const runId = await delivery.check();
+          if (runId) return { runId, status: "queued" };
+          throw requirements?.requireRun ? error : new Error(unconfirmed);
+        }).finally(() => delivery?.dispose());
         if (!response) {
           throw new Error("Controller unavailable. Try again shortly.");
         }

@@ -35,6 +35,7 @@ import {
   type ConversationState,
   type ConversationsState,
   type CreateConversationOptions,
+  type RecoveredDraft,
 } from "./conversationState";
 import { normalizeCustomAgentHandle } from "../assistants/localBuiltInAssistantCatalog";
 import {
@@ -104,8 +105,8 @@ interface ConversationsContextValue {
   removeConversationAgentHandle: (conversationId: string, handle: string) => void;
   appendMessages: (conversationId: string, messages: ChatMessage[]) => void;
   replaceMessages: (conversationId: string, messages: ChatMessage[]) => void;
-  /** Takes the person's own message the controller refused to take, which it never recorded, out of the chat. */
-  removeUnsentMessage: (conversationId: string, clientMessageId: string) => void;
+  /** Drop a local optimistic message and optionally recover its draft. */
+  removeUnsentMessage: (conversationId: string, clientMessageId: string, recover?: RecoveredDraft) => void;
   updateMessage: (
     conversationId: string,
     messageId: string,
@@ -425,8 +426,8 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
     dispatch({ type: "REPLACE", id: conversationId, messages });
   }, []);
 
-  const removeUnsentMessage = useCallback((conversationId: string, clientMessageId: string) => {
-    dispatch({ type: "REMOVE_UNSENT_MESSAGE", id: conversationId, clientMessageId });
+  const removeUnsentMessage = useCallback((conversationId: string, clientMessageId: string, recover?: RecoveredDraft) => {
+    dispatch({ type: "REMOVE_UNSENT_MESSAGE", id: conversationId, clientMessageId, recover });
   }, []);
 
   const updateMessage = useCallback(

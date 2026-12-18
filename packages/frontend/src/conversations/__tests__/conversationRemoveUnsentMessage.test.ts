@@ -53,6 +53,39 @@ describe("REMOVE_UNSENT_MESSAGE", () => {
     expect(next.conversations[1]?.messages.map((entry) => entry.id)).toEqual(["local-2"]);
   });
 
+  it("restores the draft to its own chat without changing a newer message", () => {
+    const state = stateWith([UNSENT]);
+    const recover = { draft: UNSENT.content, draftEditorState: "editor" };
+    const action = { type: "REMOVE_UNSENT_MESSAGE", id: "chat", clientMessageId: "client-2", recover } as const;
+    expect(conversationsReducer(state, action).conversations[0]).toMatchObject({ ...recover, messages: [] });
+    state.activeId = "other";
+    const newer = { draft: "New question", draftEditorState: "newer" };
+    Object.assign(state.conversations[0], newer);
+    const result = conversationsReducer(state, action);
+    expect(result.conversations[0]).toMatchObject({ ...newer, nextDraft: UNSENT.content, messages: [] });
+    expect(result.conversations[1]).toBe(state.conversations[1]);
+  });
+
+  it("still recovers the draft when a teammate sends the same text", () => {
+    const teammate = message({ id: "00000000-0000-4000-8000-000000000001", authorId: "other", metadata: { clientMessageId: "other" } });
+    const state = conversationsReducer(stateWith([UNSENT]), {
+      type: "APPLY_REMOTE_MESSAGE", conversationId: "chat", message: teammate, currentUserId: "user-1",
+    });
+    const result = conversationsReducer(state, {
+      type: "REMOVE_UNSENT_MESSAGE", id: "chat", clientMessageId: "client-2",
+      recover: { draft: UNSENT.content, draftEditorState: null },
+    });
+    expect(result.conversations[0].draft).toBe(UNSENT.content);
+    expect(result.conversations[0].messages.map(row => row.id)).toEqual([teammate.id]);
+  });
+
+  it("keeps a late controller echo with the same client ID", () => {
+    const state = stateWith([{ ...UNSENT, id: "00000000-0000-4000-8000-000000000001" }]);
+    expect(conversationsReducer(state, {
+      type: "REMOVE_UNSENT_MESSAGE", id: "chat", clientMessageId: "client-2",
+    })).toBe(state);
+  });
+
   it("never takes out an assistant message, and changes nothing when no message matches", () => {
     const reply = message({ id: "reply-1", role: "assistant", metadata: { clientMessageId: "client-2" } });
     const state = stateWith([reply]);

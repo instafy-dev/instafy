@@ -1015,6 +1015,9 @@ export function useChatSubmitFlow({
       choice.primaryHandle === partnerPrimary(messageToSend, agentSelection)
       ? choice.request : undefined;
     const sent = await performSubmit({
+      // A local queue drain manages its own copy. A stored attachment
+      // belongs to its transcript row and cannot become a plain text draft.
+      ...(fromComposer && !carriedImages.length ? { recoverDraft: true } : {}),
       message: dispatchedMessage,
       composerMessage: messageToSend,
       editorState,

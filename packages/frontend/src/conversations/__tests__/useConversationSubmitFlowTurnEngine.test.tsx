@@ -252,7 +252,22 @@ describe("useConversationSubmitFlow and a turn engine's refusal", () => {
     expect(removeUnsentMessageMock).toHaveBeenCalledOnce();
   });
 
-  it("leaves a send that failed any other way in the chat", async () => {
+  it("returns an unconfirmed send to its composer and removes the optimistic row", async () => {
+    sendPromptToControllerMock.mockResolvedValue({ ok: false, errorMessage: "Controller unavailable." });
+    const onDispatchFailed = vi.fn();
+    await act(async () => {
+      await flow!.handleSubmit("conversation-local", "Fix the failing login test", {
+        metadata: PERSON_METADATA, onDispatchFailed,
+      });
+    });
+    expect(onDispatchFailed).toHaveBeenCalledOnce();
+    expect(removeUnsentMessageMock).toHaveBeenCalledExactlyOnceWith(
+      "conversation-local", sendPromptToControllerMock.mock.calls[0][2].clientMessageId,
+      { draft: "Fix the failing login test", draftEditorState: null },
+    );
+  });
+
+  it("leaves a failed send in the chat where there is no composer to recover it", async () => {
     sendPromptToControllerMock.mockResolvedValue({ ok: false, errorMessage: "Controller unavailable. Try again shortly." });
     await act(async () => {
       await flow!.handleSubmit("conversation-local", "@reviewer fix the failing login test", {
