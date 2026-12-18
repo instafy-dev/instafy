@@ -54,9 +54,12 @@ import {
   controllerHoldsHookSecret,
   controllerReuseDecision,
   ownsControllerListener,
+  localBrokerProblem,
   missingBrokerHooks,
+  tunnelBrokerMode,
   tunnelBrokerComposeCalls,
   tunnelBrokerStartPlan,
+  waitForLocalBroker,
 } from "./lib/localTunnelBroker.mjs";
 import { isRecordedService, stopOwnedService } from "./lib/devStackProcesses.mjs";
 
@@ -1925,11 +1928,7 @@ async function startTunnelBrokerIngressIfNeeded() {
     run(call.command, call.args, call.options);
   }
 
-  const ok = await waitForPort(tunnelBrokerPort, {
-    attempts: 240,
-    delayMs: 250,
-    host: "127.0.0.1",
-  });
+  const ok = await waitForLocalBroker(tunnelBrokerBaseUrlDefault);
   if (!ok) {
     throw new Error(
       `Tunnel-broker failed to start on 127.0.0.1:${tunnelBrokerPort}. Check logs with: docker compose -f ${tunnelBrokerComposeFile} -f ${tunnelBrokerComposeOverride} --profile ingress logs`
@@ -1952,24 +1951,31 @@ async function startTunnelBrokerIngressIfNeeded() {
   return { running: true, started: true, controllerEnv: plan.controller };
 }
 
-/**
- * Warn when this checkout's running broker lacks its controller hooks (see missingBrokerHooks).
- * Returns whether it has them; true when no broker container of this checkout runs.
- */
-function reportTunnelBrokerHooks() {
-  const ids = tryCapture("docker", [
-    "compose", "-f", tunnelBrokerComposeFile, "-f", tunnelBrokerComposeOverride, "ps", "-q", "broker",
+// A previous stack:up can leave its marker and Postgres behind while
+// none of the ingress services are running. Never start them from a check.
+async function reportTunnelBroker({ justStarted = false } = {}) {
+  if (!justStarted && tunnelBrokerMode() !== "start") return true;
+  const ps = (...args) => tryCapture("docker", [
+    "compose", "-f", tunnelBrokerComposeFile, "-f", tunnelBrokerComposeOverride,
+    "--profile", "ingress", "ps", "--status", "running", ...args,
   ], { cwd: tunnelBrokerDir });
-  const id = (ids.stdout ?? "").trim().split("\n")[0];
-  if (!id) return true;
+  const warn = problem => {
+    console.warn(`[runtime-dev] ${problem}. Run 'node scripts/run-e2e-dev.mjs broker:start' in the checkout running the controller.`);
+    return false;
+  };
+  const expected = justStarted || fileExists(tunnelBrokerFlag);
+  if (expected) {
+    const services = ps("--services");
+    if (services.code !== 0) return warn("Could not inspect local tunnel services");
+    const problem = await localBrokerProblem({ running: services.stdout, baseUrl: tunnelBrokerBaseUrlDefault });
+    if (problem) return warn(problem);
+  }
+  const id = ps("-q", "broker").stdout.trim().split("\n")[0];
+  if (!id) return expected ? warn("The local tunnel broker is not running") : true;
   const inspected = tryCapture("docker", ["inspect", id, "--format", "{{range .Config.Env}}{{println .}}{{end}}"]);
-  const missing = missingBrokerHooks(inspected.stdout ?? "");
-  if (missing.length === 0) return true;
-  console.warn(
-    `[runtime-dev] The tunnel broker runs without ${missing.join(", ")}: it creates tunnels the controller never ` +
-      "approved and never reports them. Recreate it with: node scripts/run-e2e-dev.mjs broker:start"
-  );
-  return false;
+  const missing = missingBrokerHooks(inspected.stdout);
+  if (missing.length) return warn(`The tunnel broker runs without ${missing.join(", ")}. It cannot enforce and report the controller's tunnel grants`);
+  return true;
 }
 
 async function stopTunnelBrokerIngressIfWeStarted() {
@@ -4236,7 +4242,7 @@ async function status() {
   console.log("");
   await controllerStatus();
   await proxyStatus();
-  reportTunnelBrokerHooks();
+  await reportTunnelBroker();
   reportRuntimeBuildStatus();
 }
 
@@ -4256,7 +4262,7 @@ async function check() {
     console.warn(`[runtime-dev] Controller not reachable on ${controllerBaseUrl}`);
     ok = false;
   }
-  if (!reportTunnelBrokerHooks()) {
+  if (!await reportTunnelBroker()) {
     ok = false;
   }
 
@@ -4386,7 +4392,7 @@ async function main(argv = []) {
       const started = await startTunnelBrokerIngressIfNeeded();
       if (!started.started) {
         console.log("[runtime-dev] No broker started: RUNTIME_SKIP_TUNNEL_BROKER=1 or TUNNEL_BROKER_BASE_URL points elsewhere.");
-      } else if (!reportTunnelBrokerHooks()) {
+      } else if (!await reportTunnelBroker({ justStarted: true })) {
         process.exitCode = 1;
       }
       break;

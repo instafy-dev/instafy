@@ -128,6 +128,12 @@ function split(values) {
   return { broker, controller };
 }
 
+// Inspect status without creating a secret or starting any services.
+export function tunnelBrokerMode(env = process.env) {
+  if (configured(env, "RUNTIME_SKIP_TUNNEL_BROKER") === "1") return "skip";
+  return configured(env, "TUNNEL_BROKER_BASE_URL") ? "external" : "start";
+}
+
 /**
  * What the launcher does about the tunnel broker, and the settings it passes on.
  *
@@ -142,12 +148,8 @@ function split(values) {
  * `resolveHookSecret` is called only when a secret is needed and none is given.
  */
 export function tunnelBrokerStartPlan({ env = process.env, controllerPort, ingressPort, resolveHookSecret }) {
-  if (configured(env, "RUNTIME_SKIP_TUNNEL_BROKER") === "1") {
-    return { action: "skip", broker: {}, controller: {}, warnings: [] };
-  }
-  if (configured(env, "TUNNEL_BROKER_BASE_URL")) {
-    return { action: "external", broker: {}, controller: {}, warnings: [] };
-  }
+  const action = tunnelBrokerMode(env);
+  if (action !== "start") return { action, broker: {}, controller: {}, warnings: [] };
   if (configured(env, "RUNTIME_SKIP_CONTROLLER") === "1" && !configuredHookSecret(env)) {
     return {
       action: "start",
@@ -181,6 +183,53 @@ export function missingBrokerHooks(containerEnv) {
   return ["ACL_HOOK_URL", "ACL_HOOK_TOKEN", "EVENT_HOOK_URL", "EVENT_HOOK_TOKEN"].filter((key) => !values.get(key));
 }
 
+const brokerServices = ["postgres", "broker", "rathole", "traefik"];
+
+// Docker can accept TCP connections while Postgres is still initializing.
+// Wait for the broker itself to finish migrations and serve HTTP.
+export async function waitForLocalBroker(baseUrl, { fetchImpl = fetch, timeoutMs = 60_000, delayMs = 250 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetchImpl(baseUrl + "/healthz", {
+        redirect: "error",
+        signal: AbortSignal.timeout(Math.max(1, Math.min(3000, deadline - Date.now()))),
+      });
+      if (response.ok && await response.json() === "ok") return true;
+    } catch {
+      // The published port can reset connections until the broker is ready.
+    }
+    await new Promise(resolve => setTimeout(resolve, delayMs));
+  }
+  return false;
+}
+
+// The broker can answer requests even when its private viewer has no route.
+// Check the whole local ingress, including the sidecar that installs routes.
+export async function localBrokerProblem({ running, baseUrl, env = process.env, fetchImpl = fetch }) {
+  const services = new Set(running.trim().split(/\s+/));
+  const missing = [...brokerServices, "rathole-sidecar"].filter(name => !services.has(name));
+  if (missing.length) return "Stopped or missing tunnel services: " + missing.join(", ");
+  if (!localPreviewsEnabled(env)) return null;
+  try {
+    const response = await fetchImpl(baseUrl + "/capabilities", {
+      headers: { authorization: `Bearer ${configured(env, "TUNNEL_BROKER_TOKEN") || "dev-token"}` },
+      redirect: "error",
+      signal: AbortSignal.timeout(3000),
+    });
+    if (response.ok) {
+      const capabilities = await response.json();
+      const domain = configured(env, "PREVIEW_DOMAIN") || LOCAL_PREVIEW_DOMAIN;
+      const normalize = value => String(value ?? "").trim().toLowerCase().replace(/\.$/, "");
+      return capabilities?.privatePreviews === true && normalize(capabilities.previewDomain) === normalize(domain)
+        ? null : "The broker does not serve private previews on the configured domain";
+    }
+  } catch {
+    // Never print the broker environment, response body or bearer.
+  }
+  return "Could not check the local broker's private preview capabilities";
+}
+
 /**
  * The two `docker compose` calls that start the broker's stack: the broker
  * with its postgres, rathole and Traefik, then the ingress sidecar. Both get
@@ -188,14 +237,16 @@ export function missingBrokerHooks(containerEnv) {
  * other children of the launcher never see the hook secret.
  */
 export function tunnelBrokerComposeCalls({ plan, env = process.env, composeFiles, cwd }) {
-  const composeEnv = { ...env, ...plan.broker };
+  // The standalone fixture advertises ingress.rt.test. A local CLI needs
+  // loopback, which it translates to the Docker host inside a worker.
+  const composeEnv = { ...env, ...plan.broker, INGRESS_HOST: configured(env, "INGRESS_HOST") || "127.0.0.1" };
   const files = composeFiles.flatMap((file) => ["-f", file]);
   const up = (...services) => ({
     command: "docker",
     args: ["compose", ...files, "--profile", "ingress", "up", "-d", ...services],
     options: { cwd, env: composeEnv },
   });
-  return [up("postgres", "broker", "rathole", "traefik"), up("rathole-sidecar")];
+  return [up(...brokerServices), up("rathole-sidecar")];
 }
 
 /**

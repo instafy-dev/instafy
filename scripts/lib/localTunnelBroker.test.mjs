@@ -1,19 +1,24 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   controllerHoldsHookSecret,
   controllerReuseDecision,
   isLoopbackPreviewHost,
   localBrokerHookEnv,
+  localBrokerProblem,
   localPreviewEnv,
   localPreviewsEnabled,
   missingBrokerHooks,
   ownsControllerListener,
   tunnelBrokerComposeCalls,
   tunnelBrokerStartPlan,
+  waitForLocalBroker,
 } from "./localTunnelBroker.mjs";
 
 const controllerPort = 8788;
@@ -224,6 +229,7 @@ test("only the broker's two compose calls get the plan, and the launcher's env i
     assert.deepEqual(call.args.slice(0, 7), ["compose", "-f", "base.yml", "-f", "stack.yml", "--profile", "ingress"]);
     assert.equal(call.options.cwd, "/broker");
     assert.equal(call.options.env.PATH, "/usr/bin");
+    assert.equal(call.options.env.INGRESS_HOST, "127.0.0.1");
     assert.equal(call.options.env.ACL_HOOK_TOKEN, "s3cret");
     assert.equal(call.options.env.PREVIEW_DOMAIN, "preview.localhost");
     // Controller-only settings stay out of the broker's environment.
@@ -306,8 +312,70 @@ test("the dev launcher uses these rules and never force-kills from its reuse ste
 
   const broker = body("startTunnelBrokerIngressIfNeeded");
   assert.match(broker, /tunnelBrokerComposeCalls\(/);
+  assert.match(broker, /waitForLocalBroker\(/);
   assert.match(broker, /controllerEnv: plan\.controller/);
   assert.doesNotMatch(broker, /process\.env\[|Object\.assign\(process\.env/);
+});
+
+test("the launcher respects an explicitly advertised tunnel address", () => {
+  const env = { INGRESS_HOST: "my-ingress.test" };
+  const plan = tunnelBrokerStartPlan({ env, controllerPort, resolveHookSecret: secret });
+  for (const call of tunnelBrokerComposeCalls({ plan, env, composeFiles: ["stack.yml"] })) {
+    assert.equal(call.options.env.INGRESS_HOST, "my-ingress.test");
+  }
+});
+
+test("broker startup waits past a published TCP port for the broker's own health response", async () => {
+  const baseUrl = "http://127.0.0.1:8082";
+  const urls = [];
+  const fetchImpl = async url => {
+    urls.push(url);
+    if (urls.length === 1) throw new Error("connection reset");
+    if (urls.length === 2) return Response.json("ok", { status: 503 });
+    if (urls.length === 3) return Response.json("starting");
+    return Response.json("ok");
+  };
+  assert.equal(await waitForLocalBroker(baseUrl, { fetchImpl, delayMs: 0 }), true);
+  assert.deepEqual(urls, Array(4).fill(baseUrl + "/healthz"));
+  assert.equal(await waitForLocalBroker(baseUrl, { fetchImpl, timeoutMs: 0 }), false);
+});
+
+test("a surviving database or a partial ingress cannot pass the local stack check", async () => {
+  const services = ["postgres", "broker", "rathole", "rathole-sidecar", "traefik"];
+  const check = running => localBrokerProblem({ env: {}, running, fetchImpl: neverAsked });
+  assert.match(await check("postgres\n"), /broker, rathole, traefik, rathole-sidecar/);
+  for (const down of services) {
+    const running = services.filter(name => name !== down).join("\n");
+    assert.ok((await check(running)).endsWith(": " + down));
+  }
+  const override = fs.readFileSync(new URL("../../packages/tunnel-broker/docker-compose.stack.yml", import.meta.url), "utf8");
+  for (const service of services.slice(1)) {
+    assert.ok(override.includes(`  ${service}:\n    restart: unless-stopped`));
+  }
+});
+
+test("check requires the authenticated broker to support private previews on the right domain", async () => {
+  const baseUrl = "http://127.0.0.1:8082";
+  const running = "broker\npostgres\ntraefik\nrathole-sidecar\nrathole\n";
+  const check = (fetchImpl, env = {}) => localBrokerProblem({ env, running, baseUrl, fetchImpl });
+  const healthy = { privatePreviews: true, previewDomain: "preview.localhost" };
+  const calls = [];
+  assert.equal(await check(async (url, opts) => {
+    calls.push([url, opts.headers.authorization, opts.redirect]);
+    return Response.json(healthy);
+  }, { TUNNEL_BROKER_TOKEN: secret() }), null);
+  assert.deepEqual(calls, [[baseUrl + "/capabilities", "Bearer " + secret(), "error"]]);
+  assert.equal(await check(neverAsked, { PREVIEW_DOMAIN: "" }), null);
+  for (const attempt of [
+    () => Response.json({ ...healthy, previewDomain: "elsewhere.test" }),
+    () => Response.json({ ...healthy, privatePreviews: false }),
+    () => new Response(secret(), { status: 401 }),
+    () => new Response("not JSON"),
+    () => { throw new Error(secret()); },
+  ]) {
+    const problem = await check(attempt);
+    assert.ok(problem && !problem.includes(secret()));
+  }
 });
 
 test("a running broker without its controller hooks is found from its environment, naming no value", () => {
@@ -318,4 +386,40 @@ test("a running broker without its controller hooks is found from its environmen
   assert.deepEqual(missingBrokerHooks(started), [], "what `up` and `broker:start` give the broker has every hook");
   assert.deepEqual(missingBrokerHooks(""), ["ACL_HOOK_URL", "ACL_HOOK_TOKEN", "EVENT_HOOK_URL", "EVENT_HOOK_TOKEN"]);
   assert.ok(missingBrokerHooks(recreatedByHand).every((name) => !name.includes("s3cret")));
+});
+
+test("live:up builds only the managed broker and leaves preview setup and teardown to the stack", (t) => {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-live-env-"));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  for (const command of ["docker", "pnpm"]) {
+    fs.writeFileSync(
+      path.join(bin, command),
+      `#!/bin/sh
+echo "${command} $*"
+if [ "${command}" = pnpm ]; then
+  echo "broker url=$TUNNEL_BROKER_BASE_URL skip=$RUNTIME_SKIP_TUNNEL_BROKER refresh=$RATHOLE_CONFIG_REFRESH_SECONDS"
+fi\n`,
+      { mode: 0o755 },
+    );
+  }
+  const script = fileURLToPath(new URL("../live-env.mjs", import.meta.url));
+  const calls = (command, env = {}) => {
+    const result = spawnSync(process.execPath, [script, command], {
+      cwd: bin,
+      env: { PATH: bin, HOME: bin, ...env },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.split("\n").filter((line) => /^(docker|pnpm|broker) /.test(line));
+  };
+  // Even a localhost URL here would make stack:up skip its controller hooks.
+  const build = "docker compose -f packages/tunnel-broker/docker-compose.yml build broker";
+  assert.deepEqual(calls("up"), [build, "pnpm stack:up", "broker url= skip= refresh=1"]);
+  assert.deepEqual(calls("up", { RATHOLE_CONFIG_REFRESH_SECONDS: "4" }), [build, "pnpm stack:up", "broker url= skip= refresh=4"]);
+  assert.deepEqual(calls("up", { RUNTIME_SKIP_TUNNEL_BROKER: "1" }), ["pnpm stack:up", "broker url= skip=1 refresh="]);
+  assert.deepEqual(calls("up", { TUNNEL_BROKER_BASE_URL: "https://broker.test" }), [
+    "pnpm stack:up", "broker url=https://broker.test skip= refresh=",
+  ]);
+  assert.deepEqual(calls("down"), ["pnpm stack:down", "broker url= skip= refresh="]);
+  assert.deepEqual(calls("down", { LIVE_KEEP_UP: "1" }), []);
 });

@@ -1,6 +1,12 @@
 services:
+  # Recover the dev ingress alongside its database after a Docker restart.
+  # Explicitly stopped services stay stopped.
+  broker:
+    restart: unless-stopped
+
   # Override bind-mount configs with named volumes so running the stack doesn't dirty the repo.
   rathole:
+    restart: unless-stopped
     volumes:
       - tunnel-broker-rathole-config:/etc/rathole
       - ./config/rathole:/templates/rathole:ro
@@ -11,11 +17,13 @@ services:
         exec rathole /etc/rathole/server.toml
 
   rathole-sidecar:
+    restart: unless-stopped
     volumes:
       - tunnel-broker-rathole-config:/etc/rathole
       - tunnel-broker-traefik-config:/etc/traefik
 
   traefik:
+    restart: unless-stopped
     volumes:
       - tunnel-broker-traefik-config:/etc/traefik
       - ./config/traefik/traefik.yml:/templates/traefik.yml:ro

@@ -12,6 +12,7 @@
 
 import { spawnSync } from "node:child_process";
 import { requireLocalDatabase } from "./lib/localSupabaseEnv.mjs";
+import { tunnelBrokerMode } from "./lib/localTunnelBroker.mjs";
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { stdio: "inherit", ...options });
@@ -25,15 +26,6 @@ function isTruthy(value) {
   return value && value.trim() && value.trim() !== "0" && value.trim().toLowerCase() !== "false";
 }
 
-function applyDefaults(env) {
-  const next = { ...env };
-  next.INGRESS_HOST = next.INGRESS_HOST || "127.0.0.1";
-  next.RATHOLE_CONFIG_REFRESH_SECONDS = next.RATHOLE_CONFIG_REFRESH_SECONDS || "1";
-  next.TUNNEL_BROKER_BASE_URL = next.TUNNEL_BROKER_BASE_URL || "http://127.0.0.1:8082";
-  next.TUNNEL_BROKER_TOKEN = next.TUNNEL_BROKER_TOKEN || "dev-token";
-  return next;
-}
-
 function usage() {
   console.log("Usage: pnpm live:up | pnpm live:down");
   console.log("");
@@ -45,15 +37,18 @@ function usage() {
 
 async function main() {
   const [command = "help"] = process.argv.slice(2);
-  const env = applyDefaults(process.env);
+  const env = { ...process.env };
 
   switch (command) {
     case "up": {
-      // Before the broker starts: `stack:up` refuses the same address, but a refusal there
-      // leaves the broker running.
       requireLocalDatabase();
-      console.log("[live-env] Starting tunnel broker ingress...");
-      run("pnpm", ["-C", "packages/tunnel-broker", "ingress:up:build"], { env });
+      if (tunnelBrokerMode(env) === "start") {
+        // Build the shared image here. Only stack:up starts the broker and
+        // controller together with matching private preview settings.
+        env.RATHOLE_CONFIG_REFRESH_SECONDS ||= "1";
+        console.log("[live-env] Building the tunnel broker...");
+        run("docker", ["compose", "-f", "packages/tunnel-broker/docker-compose.yml", "build", "broker"], { env });
+      }
 
       console.log("[live-env] Starting local stack (Supabase + controller + proxy + providers)...");
       run("pnpm", ["stack:up"], { env });
@@ -69,12 +64,6 @@ async function main() {
       if (keepUp) {
         console.log("[live-env] LIVE_KEEP_UP=1 set; skipping teardown.");
         return;
-      }
-      console.log("[live-env] Stopping tunnel broker ingress...");
-      try {
-        run("pnpm", ["-C", "packages/tunnel-broker", "ingress:down"], { env });
-      } catch (_error) {
-        // best-effort
       }
       console.log("[live-env] Stopping local stack...");
       try {

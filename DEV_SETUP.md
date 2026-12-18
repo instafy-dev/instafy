@@ -192,7 +192,12 @@ is not part of the public distribution.
 
 Instafy uses a self-hosted tunnel broker (rathole + DNS/Traefik ingress) for tunneled desktop/origin endpoints.
 
-To enable tunnel issuance locally:
+For local development, `pnpm stack:up` starts the broker and ingress with the controller hooks required for
+[private previews](docs/Previews.md#local-stack). Leave `TUNNEL_BROKER_BASE_URL` unset for this setup.
+Use `pnpm stack:check` to check the services. Run `node scripts/run-e2e-dev.mjs broker:start` in the
+controller's checkout to repair just the local broker and ingress.
+
+For an independently managed tunnel broker, configure its hooks and preview domain separately.
 
 1. Start the local broker ingress stack:
    ```bash
@@ -450,7 +455,7 @@ Org credits live behind the runtime controller’s `/credits` API. The Studio UI
 #### Stripe E2E (optional, recommended before launch)
 This verifies the full flow our app relies on: checkout session creation → webhook confirmation → org credits update.
 
-1. Start the local stack: `pnpm stack:up` (or `pnpm live:up` if you also want tunnel broker ingress available).
+1. Start the local stack with `pnpm stack:up`. Use `pnpm live:up` to rebuild the local broker image first.
 2. Enable and run the Stripe Playwright test:
    `PLAYWRIGHT_STRIPE_E2E=1 pnpm --filter @instafy/frontend exec playwright test tests/playwright/payments`
 3. In your own CI, configure the required Stripe test values through its protected secret store; do not commit or script-upload a live `.env.stripe`.
