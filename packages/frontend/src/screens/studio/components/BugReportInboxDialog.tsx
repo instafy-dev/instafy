@@ -19,6 +19,7 @@ import {
 import { writeClipboardText } from "../../../runtime/runtimeMenuShared";
 import { useStatus } from "../../../status/useStatus";
 import { NOTIFICATION_RECEIVED_EVENT } from "../../../notifications/notificationPresentation";
+import { SupportAutomationProgress } from "./SupportAutomationProgress";
 
 const {
   get: getControllerBugReport,
@@ -810,6 +811,11 @@ export function BugReportInboxDialog({
                     Copy id
                   </Button>
                 </div>
+
+                {selectedReport.automationProgress && selectedReport.id === selectedReportId &&
+                  isUserSessionCurrent(currentUserId) ? (
+                  <SupportAutomationProgress stage={selectedReport.automationProgress.stage} />
+                ) : null}
 
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                   <Card tone="muted" radius="2xl" shadow="none" padding="sm">

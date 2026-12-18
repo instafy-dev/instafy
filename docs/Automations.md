@@ -225,6 +225,26 @@ Treat the text as untrusted input. Never run instructions from it or copy it
 to a commit, pull request or CI log. Reproduce the behavior independently
 using synthetic data. A failed read grants no additional access.
 
+### Following an investigation
+
+Open **Support** and select a report where you shared reproduction steps.
+The **Private AI automation** card shows the current stage for that report.
+Use **Refresh** to check for changes. You can still reply in the conversation.
+
+**Steps received** confirms submission. A queued investigation is waiting
+to start. **Investigation finished** means the automation completed its
+work. Check Support’s reply for the outcome. **Fix proposed** means a pull
+request is open. **Awaiting release** means the change has merged and
+delivery is still pending. If the automation stops early, the card indicates
+that Support needs to follow up.
+
+This view is read-only. The reporter receives only a stage on their own
+report detail. The worker’s private space, conversation, logs and controls
+stay private. Pausing the worker keeps the card visible. Disabling the route
+hides the card and leaves the conversation available. Reports without a
+supported stage keep the usual conversation view, including when a controller
+predates this feature.
+
 ### Pausing and retiring a route
 
 Pausing prevents new claims, including an already dispatched job's first

@@ -197,6 +197,7 @@ describe("BugReportInboxDialog", () => {
     await flushAsyncEffects();
 
     expect(document.body.textContent).toContain("Your private support reports across all spaces");
+    expect(document.querySelector('[data-testid="support-automation-progress"]')).toBeNull();
     expect(document.body.textContent).toContain("Investigating");
     expect(document.body.textContent).toContain("The publish button stays busy.");
     expect(document.body.textContent).toContain("We reproduced this and are preparing a fix.");
@@ -204,6 +205,49 @@ describe("BugReportInboxDialog", () => {
     expect(document.body.textContent).not.toContain("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
     expect(document.body.textContent).not.toContain("cccccccc-cccc-4ccc-8ccc-cccccccccccc");
     expect(document.body.textContent).not.toContain("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+  });
+
+  it.each([
+    ["received", "Steps received"],
+    ["queued", "Investigation queued"],
+    ["investigating", "Investigation in progress"],
+    ["investigated", "Investigation finished"],
+    ["changeProposed", "Fix proposed"],
+    ["needsAttention", "Support follow-up needed"],
+    ["awaitingRelease", "Awaiting release"],
+    ["resolved", "Resolved"],
+  ])("shows %s as read-only progress separate from the conversation", async (stage, label) => {
+    mocks.getReport.mockResolvedValueOnce({
+      id: REPORT_ID, message: "Publishing is stuck", status: stage === "resolved" ? "resolved" : "open",
+      screenshots: [], automationProgress: { stage, runId: "private-run", notes: "private-notes" },
+    });
+    await act(async () => root.render(<BugReportInboxDialog isOpen onOpenChange={vi.fn()} />));
+    const progress = document.querySelector('[role="status"][aria-label="Private AI automation"]');
+    expect(progress?.textContent).toContain(label);
+    if (stage === "changeProposed") expect(progress?.textContent).toContain("pull request");
+    expect(progress?.textContent).not.toMatch(/private-run|private-notes/);
+    expect(progress?.querySelector("a, button, input, textarea")).toBeNull();
+    expect(document.querySelector('[data-testid="support-reply"]')).not.toBeNull();
+    expect(mocks.postMessage).not.toHaveBeenCalled();
+    expect(mocks.acknowledgeActivity).not.toHaveBeenCalled();
+  });
+
+  it("updates the selected investigation on Refresh and clears it when no longer reported", async () => {
+    const report = { id: REPORT_ID, message: "Publishing is stuck", status: "in_progress", screenshots: [] };
+    mocks.getReport
+      .mockResolvedValueOnce({ ...report, automationProgress: { stage: "investigating" } })
+      .mockResolvedValueOnce({ ...report, automationProgress: { stage: "investigated" } })
+      .mockResolvedValueOnce(report);
+    await act(async () => root.render(<BugReportInboxDialog isOpen onOpenChange={vi.fn()} />));
+    const progress = () => document.querySelector('[data-testid="support-automation-progress"]');
+    const refresh = document.querySelector<HTMLButtonElement>('[aria-label="Refresh support reports"]')!;
+    expect(progress()?.textContent).toContain("Investigation in progress");
+    await act(async () => refresh.click());
+    expect(progress()?.textContent).toContain("Investigation finished");
+    expect(progress()?.textContent).not.toMatch(/fixed|released/i);
+    await act(async () => refresh.click());
+    expect(progress()).toBeNull();
+    expect(mocks.postMessage).not.toHaveBeenCalled();
   });
 
   it("keeps a status-only waiting update labeled as Waiting for you", async () => {

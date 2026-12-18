@@ -1216,6 +1216,83 @@ async fn support_route_refuses_manual_runs_sharing_and_new_participants() -> any
 const SHARED_STEPS: &str = "Open the draft.\nDismiss it, then repeat.";
 
 #[tokio::test]
+async fn reporter_progress_is_scoped_to_shared_steps_and_current_activity() -> anyhow::Result<()> {
+    with_fixture("support-progress", async |case| {
+        let detail = async |id: Uuid, token: &str| {
+            automation_json_request(&case.app, "GET", &format!("/support/reports/{id}"), token, Value::Null).await
+        };
+        let progress = async |id: Uuid, stage: Option<&str>| -> anyhow::Result<()> {
+            let (status, body) = detail(id, &case.reporter_token).await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body.get("automationProgress"), stage.map(|stage| json!({"stage": stage})).as_ref());
+            for private in ["assignee","labels","githubIssueUrl","routeId","jobId","runId","automationReproduction"] {
+                assert!(body.get(private).is_none());
+            }
+            Ok(())
+        };
+
+        // A route alone is not consent to share reproduction steps.
+        case.set_status("paused").await?;
+        let ordinary = case.report().await?;
+        progress(ordinary, None).await?;
+        case.elapse_report_cooldown(ordinary).await?;
+        let (created, response) = automation_json_request(
+            &case.app, "POST", "/support/reports", &case.reporter_token,
+            json!({"expectedUserId":case.reporter_id,"clientRequestId":Uuid::new_v4(),
+                   "message":"Test progress","automationReproduction":SHARED_STEPS}),
+        ).await?;
+        assert_eq!(created, StatusCode::CREATED, "{response}");
+        let report: Uuid = serde_json::from_value(response["id"].clone())?;
+        progress(report, Some("received")).await?;
+        assert_eq!(detail(report, &case.owner_token).await?.0, StatusCode::NOT_FOUND);
+        assert_eq!(detail(report, &case.operator_token).await?.0, StatusCode::NOT_FOUND);
+        assert_eq!(case.jobs().await?, 0);
+
+        // Only the opted-in submission will be dispatched in this fixture.
+        sql(&case.pool, "update support_automation_events set superseded=true where report_id=$1", &[&ordinary]).await?;
+        case.prepare_dispatch().await?;
+        case.set_status("active").await?;
+        case.tick().await?;
+        progress(report, Some("queued")).await?;
+        let job: Uuid=sql_one(&case.pool,"select job_id from support_automation_events where report_id=$1",&[&report]).await?;
+        let labels = async |stage: &str| {
+            sql(&case.pool, "update bug_reports b set
+                    assignee=case when $2::text='autofix:pending-release' then null else 'autofix' end,
+                    labels=jsonb_build_array('PRIVATE','autofix:head:'||repeat('a',40)) ||
+                      case when $2='autofix:pending-release' then jsonb_build_array('autofix:pr',$2)
+                           else jsonb_build_array('autofix:worker:'||e.id::text,$2) end,
+                    github_issue_url='https://example.invalid/internal'
+                  from support_automation_events e where b.id=$1 and e.report_id=b.id and e.kind='submitted'",
+                &[&report,&stage]).await
+        };
+        labels("autofix:pending-release").await?;
+        progress(report, Some("queued")).await?;
+        sql(&case.pool, "update agent_jobs set status='leased', lease_expires_at=now()+interval '10 minutes' where id=$1",&[&job]).await?;
+        sql(&case.pool, "update support_automation_events set claim_action='investigate',claimed_at=now(),claimed_version=now() where job_id=$1",&[&job]).await?;
+        progress(report, Some("investigating")).await?;
+        sql(&case.pool, "update agent_jobs set status='failed', outcome='failed', error_message='private failure' where id=$1",&[&job]).await?;
+        progress(report, Some("needsAttention")).await?;
+        labels("autofix:claimed").await?;
+        sql(&case.pool, "update agent_jobs set status='completed', outcome='succeeded', completed_at=now(), error_message=null where id=$1",&[&job]).await?;
+        progress(report, Some("investigated")).await?;
+        labels("autofix:pr").await?;
+        progress(report, Some("changeProposed")).await?;
+        sql(&case.pool, "update bug_reports set github_issue_url=null where id=$1", &[&report]).await?;
+        progress(report, Some("investigated")).await?;
+        labels("autofix:pending-release").await?;
+        progress(report, Some("awaitingRelease")).await?;
+        sql(&case.pool, "update bug_reports set status='resolved',resolved_at=now() where id=$1",&[&report]).await?;
+        progress(report, Some("resolved")).await?;
+
+        assert_eq!(case.follow_up(report, Uuid::new_v4()).await?.0, StatusCode::CREATED);
+        progress(report, Some("received")).await?;
+        sql(&case.pool, "update support_automation_routes set enabled=false where id=$1",&[&case.route_id]).await?;
+        progress(report, None).await?;
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
 async fn reproduction_sharing_requires_the_exact_enrollment_and_consent() -> anyhow::Result<()> {
     with_fixture("support-reproduction", async |case| {
         let path = format!(
