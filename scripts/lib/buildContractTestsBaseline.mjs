@@ -21,6 +21,7 @@ export const ADDED_BUILD_CONTRACT_TESTS = [
   "scripts/agent-choice-cases.test.mjs",
   "scripts/agent-choice-eval.test.mjs",
   "scripts/agent-team-eval.test.mjs",
+  "scripts/fixtures/research-project/index.test.mjs",
   "scripts/generate-octo-hatchlings.test.mjs",
   "scripts/fake-rate-limit-upstream.test.mjs",
   "scripts/octo-turn-release.test.mjs",
@@ -81,7 +82,12 @@ export const ADDED_BUILD_CONTRACT_TESTS = [
 
 export const addedBuildContractTestLine = (file) => `            ${file} \\\n`;
 
-export function withoutAddedBuildContractTests(source) {
+export function withoutAddedBuildContractTests(source, { keepCli = false } = {}) {
+  // The CLI inventory checks the expanded command. Whole-workflow baselines
+  // predate these two suites and must still match every other byte.
+  const cli = "test/chat.e2e.spec.ts test/research.e2e.spec.ts test/research-plan.spec.ts test/conversation.e2e.spec.ts";
+  assert.equal(source.split(cli).length, 2, "research suites must run once with CLI chat");
+  if (!keepCli) source = source.replace(cli, "test/chat.e2e.spec.ts test/conversation.e2e.spec.ts");
   for (const file of ADDED_BUILD_CONTRACT_TESTS) {
     const line = addedBuildContractTestLine(file);
     assert.equal(source.split(line).length, 2, `${file} must run exactly once in build.yml`);

@@ -42,6 +42,8 @@ mod agent_review;
 mod automatic_partner;
 #[path = "dispatch_partner_capacity.rs"]
 mod partner_capacity;
+#[path = "dispatch_research.rs"]
+pub(crate) mod research;
 
 pub(crate) const DEFAULT_PROMPT_INTENT: &str = "feature";
 const DEFAULT_PROMPT_PRIORITY: i32 = 100;
@@ -318,6 +320,9 @@ pub(crate) struct DispatchPromptNormalized {
     /// One send, authorized by the placed-message route. Never inherited
     /// through conversation preferences, prompt metadata or a team plan.
     pub(crate) placement: Option<runtime::agent_capacity::Placement>,
+    /// Only the dedicated research route can bind AI-derived work to a
+    /// particular non-local recipient. Never read this from metadata.
+    pub(crate) research_agent_id: Option<Uuid>,
     /// Trusted internal opt-in set only by the automation scheduler. This is
     /// deliberately absent from the public dispatch request shape.
     pub(crate) allow_silent_automation_decline: bool,
@@ -1672,6 +1677,8 @@ pub(crate) async fn process_dispatch_prompt_timed(
 ) -> Result<DispatchPromptResponse, (StatusCode, Json<ApiError>)> {
     let started = Instant::now();
     let candidate = Box::pin(automatic_partner::plan(state, context, &mut request)).await?;
+    // Only the guarded research route stamps a job with its recipient.
+    ensure_object(&mut request.metadata).remove("researchAgentId");
     crate::conversation_goals::strip_job_claims(&mut request.metadata);
     if request.goal_wakeup.is_none()
         && crate::conversation_goals::is_legacy_automatic_continuation(&request.metadata)
@@ -1865,6 +1872,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
     let conversation =
         conversations::ensure_conversation_record(&transaction, &project, &mut request, context)
             .await?;
+    if request.research_agent_id.is_some() {
+        research::check_conversation(&transaction, context, &conversation).await?;
+    }
 
     if request.allow_internal_review {
         conversations::require_internal_review_anchor(&transaction, &conversation.id).await?;
@@ -1954,6 +1964,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     "user",
                     &request.prompt_text,
                 )?;
+                if let Some(agent) = request.research_agent_id {
+                    research::check_replay(&existing, agent, &request.metadata)?;
+                }
                 if request.placement.is_some() {
                     // The existing message may have been sent without this
                     // requirement. Never report that run as a new placement.
@@ -2008,7 +2021,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
     )
     .await?
     {
-        if request.placement.is_some() {
+        if request.placement.is_some() || request.research_agent_id.is_some() {
             return Err(crate::forbidden("This message cannot start an agent turn."));
         }
         let user_message = if existing_recorded_message.is_some()
@@ -2532,8 +2545,12 @@ pub(crate) async fn process_dispatch_prompt_timed(
         );
     }
 
-    let default_credential_id =
-        credentials::load_default_credential_id(&transaction, context.user_id).await?;
+    let default_credential_id = if request.research_agent_id.is_some() {
+        // A missing connection must not silently select the user's default.
+        None
+    } else {
+        credentials::load_default_credential_id(&transaction, context.user_id).await?
+    };
     if subscription.is_some() && default_credential_id != subscription {
         return Err(crate::forbidden("Private Support subscription unavailable"));
     }
@@ -2679,6 +2696,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
         &login_uses,
     )
     .await?;
+    if let Some(agent) = request.research_agent_id {
+        research::check_target(agent, &agent_targets)?;
+    }
     agent_review::check(
         &transaction,
         context.user_id,
@@ -3847,6 +3867,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
     // Never start extra work from a scheduled, delegated or browser turn.
     // The opt-in belongs to an agent, not to the sender's prompt metadata.
     let persistent_chat = plain_turn
+        && request.research_agent_id.is_none()
         && context.user_id.is_some()
         && !context.is_service_role
         && context.scoped_claims.is_none()
@@ -3875,6 +3896,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
             &message_handles,
         );
         inject_agent_target_metadata(&mut agent_request.metadata, target);
+        if let Some(id) = request.research_agent_id {
+            agent_request.metadata["researchAgentId"] = json!(id);
+        }
         // Only this target's own copy says whether its job runs on its
         // person's own Claude Code.
         agent_request.claude_code_lane =
@@ -4932,6 +4956,7 @@ pub(crate) fn normalize_dispatch_request(
         goal_parent_job_id: None,
         delegating_job: None,
         placement: None,
+        research_agent_id: None,
         allow_silent_automation_decline: false,
         allow_internal_review: false,
         trigger: None,

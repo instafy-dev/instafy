@@ -360,6 +360,27 @@ function findLatestAssistantReply(
   return null;
 }
 
+// A finding must come from a successful run. Streaming replies, including a
+// partial answer just before cancellation, cannot unblock dependent tasks.
+export async function researchReply(conversationId: string, runId: string, options: ChatCommonOptions) {
+  const run = await pollRunStatus(conversationId, runId, options);
+  if (!run) throw new Error(`Cannot find research run ${runId}.`);
+  if (run.status !== "success" && !isSuccessfulTerminalStatus(run.status)) {
+    if (isTerminalStatus(run.status) || run.status === "expired") {
+      throw new Error(`Research run ${runId} did not succeed. Inspect the run before starting a new study.`);
+    }
+    return null;
+  }
+  const messages = await fetchConversationMessages(conversationId, options);
+  // Pages arrive newest first. Even a controller alert about runtime
+  // placement can share this run ID and the assistant role.
+  const reply = messages.find(message =>
+    message.metadata?.source === "agent" && message.metadata?.outcome === "succeeded" &&
+    !message.metadata?.kind && isAssistantReplyCandidate(message, runId));
+  if (!reply) throw new Error(`Research run ${runId} has no final answer.`);
+  return reply.content;
+}
+
 async function waitForAssistantReply(
   conversationId: string,
   runId: string | null,

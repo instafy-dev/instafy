@@ -358,6 +358,7 @@ jobs:
             scripts/agent-choice-cases.test.mjs \
             scripts/agent-choice-eval.test.mjs \
             scripts/agent-team-eval.test.mjs \
+            scripts/fixtures/research-project/index.test.mjs \
             scripts/generate-octo-hatchlings.test.mjs \
             scripts/fake-rate-limit-upstream.test.mjs \
             scripts/octo-turn-release.test.mjs \
@@ -652,7 +653,7 @@ jobs:
         run: pnpm --filter @instafy/cli exec vitest run test/credentials.e2e.spec.ts test/secrets-cli.e2e.spec.ts test/team.e2e.spec.ts test/space-invite.e2e.spec.ts test/runtime-token.e2e.spec.ts test/git-credential-helper.e2e.spec.ts test/login-callback.e2e.spec.ts
 
       - name: Test CLI chat, conversation and support commands
-        run: pnpm --filter @instafy/cli exec vitest run test/chat.e2e.spec.ts test/conversation.e2e.spec.ts test/conversation-grep.e2e.spec.ts test/history.e2e.spec.ts test/support.e2e.spec.ts
+        run: pnpm --filter @instafy/cli exec vitest run test/chat.e2e.spec.ts test/research.e2e.spec.ts test/research-plan.spec.ts test/conversation.e2e.spec.ts test/conversation-grep.e2e.spec.ts test/history.e2e.spec.ts test/support.e2e.spec.ts
 
       - name: Test CLI agent commands and diagnostics
         run: pnpm --filter @instafy/cli exec vitest run test/agents.e2e.spec.ts test/agent-grade.spec.ts test/diagnostics.e2e.spec.ts test/cli-ux.e2e.spec.ts

@@ -97,6 +97,50 @@ message cursor flags to read the next page without skipping reports that share a
 
 Run `instafy --help` for the public command list and options.
 
+## Research a set of documents
+
+From your signed-in terminal, give a trusted document brief to one of your saved agents.
+The lead needs a personal proxy connection. This preview requires a controller with the
+research message route. It creates private chats in the selected space.
+
+```sh
+instafy research brief.json --lead blair --helper kai --json
+```
+
+A brief contains one question and the text of each source. Names describe what each
+source covers. They are labels, never paths the command opens. For CSV and TSV
+tables, put the column headings on the first line. The planner uses headings and
+prose to decide what depends on what.
+
+```json
+{
+  "question": "Can we deliver by Friday and stay within the $500 budget?",
+  "sources": {
+    "quote": "The order costs $420 and is ready Thursday.",
+    "delivery": "Next-day service is $95. Two-day delivery is $55."
+  }
+}
+```
+
+Omit `--helper` to use only your lead. With a helper, you authorize independent
+analysis of any selected subset of your documents and the original question.
+A helper using Claude Code receives that request in plan mode, under your own login.
+The lead verifies the answer against the current documents. Review mode limits
+project writes. Use sources you trust because agent tools can still be available.
+
+Keep the command running while it coordinates. If it stops, already submitted turns
+can still finish. Repeat it on the same computer to resume. To correct evidence, replace
+the text under its original name and run again. The command reuses unaffected results
+and verifies the revised answer. Use `--study second-look` to start fresh, including
+after a failed run. Changing the question, source names, space or agent profiles can
+also start a new study. Each new turn can consume usage on the selected accounts.
+
+The CLI keeps references to private chats and runs under `~/.instafy/research`.
+With `--json`, `runs` includes each run ID and whether the CLI reattached to it.
+The private chats contain the submitted material and model replies. Restoring an
+earlier brief returns its cached answer in the CLI without posting it again in chat.
+If you shared the root chat with someone, start a new private study for revisions.
+
 ## Search conversation context
 
 After `instafy login`, local agents and terminal users can recover earlier chat evidence without

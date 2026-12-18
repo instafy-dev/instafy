@@ -135,6 +135,70 @@ warning about anything unconfirmed. Verify the actual test output and saved tree
 If a turn fails, send a new message to check or finish what remains. Retrying the
 original message could repeat saved work, so the controller rejects that retry.
 
+## Revising document research
+
+The [CLI research preview](../packages/instafy-cli/README.md#research-a-set-of-documents)
+coordinates a study from the owner's computer. A private root chat holds the answers.
+Linked private threads hold planning and individual findings. This command works on
+supplied texts. It does not run as a background service, change ordinary chat defaults
+or turn on browsing.
+
+The planner sees the question, prose and first lines of CSV and TSV tables. It may
+choose direct work or return an ownership tree with additional dependencies between
+branches. Every owner receives its children's results. A separate dependency can share
+one child's finding with a different branch. The CLI checks references, document names,
+ownership depth and circular waits before submitting work. A branch can split its own
+documents further, with a smaller scope and no additional accounts. A single top-level
+coordinator with children also performs the final verification. The final turn sees
+the complete current brief, so it can catch omissions in the proposed graph.
+
+A study admits up to ten initial tasks, four levels and sixteen turns including planning,
+subdivision and verification. The CLI samples idle runtimes and available team slots,
+honors the space's concurrency settings and starts up to four turns at once. These
+readings reserve no resources. Leases remain controller decisions. An idle parent
+holds no runtime. Jobs that require the owner's computer are submitted first when
+possible. Other clients can still compete for those resources.
+
+Generated questions and shared findings use
+`POST /conversations/:id/messages/research`. The controller requires a personal user
+session, a private chat created by that user and the selected agent's available primary
+proxy connection. Every step runs with read-only scope. The updated runtime sends its
+assigned text through the scoped proxy without tools, persisted model history or
+workspace context. Update runtimes before enabling the controller route. A runtime
+without research support rejects the proxy job's plan-only mode. There is no fallback
+to ordinary sends for generated material. When the owner selects a Claude Code helper,
+its independent request uses ordinary plan mode with the original question and selected
+source texts. No generated question, finding or delegated job token is passed to it.
+
+Repeat the command with the same question and source names after editing a table row.
+The planner can be reused when the table headers and prose are unchanged. Each task
+is keyed by its prompt and input revisions. A changed input therefore refreshes all
+downstream consumers even if a finding's wording stays the same. Edits to prose or
+headings also refresh the plan. Invalid plans and failed runs stop dependent work.
+The CLI stops waiting after 30 minutes. Rerunning from the same home directory recovers
+the recorded run IDs. This does not cancel submitted jobs.
+
+### Comparing the research paths
+
+1. Run `node --test scripts/fixtures/research-project/index.test.mjs`. The fixture exports
+   `prompt`, `sources`, `updatePrompt`, `updatedSources` and `score`. Give the agents only
+   the current question and documents. Keep the answer key and future revision outside
+   the project.
+2. In fresh private chats compare both agents individually and a read-only message to
+   both with a final verification turn. For the CLI arm write a JSON brief with
+   `question` set to `prompt` and `sources` set to the current documents. Run
+   `instafy research brief.json --lead blair --helper kai --json` with your own handles.
+   Include planning and verification in elapsed time.
+3. Repeat the CLI command unchanged and verify zero new jobs. Replace the source map
+   with `updatedSources` and run again. In the baseline chats give `updatePrompt` and
+   the updated documents. Check `score(answer, { updated: true })` and compare the actual
+   run IDs, source assignments and timing of overlapping leases on distinct runtimes.
+   Check the cost and delivery inputs even when the final answer is right. The final
+   verifier can compensate for an incomplete plan.
+4. Report total leased seconds, usage by provider, absent counters and answer quality
+   alongside elapsed time. Cache reads and different sign-in plans make raw token counts
+   unsuitable for price comparisons. Record startup, retries and load on the test machine.
+
 ## Live research and tool requirements
 
 Plan agents may set `requiresTools: true` for live reads, commands or tests. This is a

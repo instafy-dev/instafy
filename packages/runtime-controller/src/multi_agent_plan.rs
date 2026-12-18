@@ -346,6 +346,11 @@ fn ensure_parent_job_allows_multi_agent_plan(
     if engine.is_some() {
         return Err(crate::claude_code_lane::plans_nothing());
     }
+    if job_payload.pointer("/metadata/researchAgentId").is_some() {
+        return Err(bad_request(
+            "The research coordinator assigns work. Return findings without starting another team.",
+        ));
+    }
     let browser_bound = job_payload
         .get("metadata")
         .and_then(JsonValue::as_object)
@@ -3680,6 +3685,16 @@ mod tests {
             None,
         )
         .expect("generic jobs retain multi-agent planning");
+    }
+
+    #[test]
+    fn a_research_step_cannot_start_a_second_team() {
+        let error = ensure_parent_job_allows_multi_agent_plan(
+            &json!({ "metadata": { "researchAgentId": Uuid::new_v4() } }),
+            None,
+        )
+        .expect_err("the research coordinator owns the plan");
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
     }
 
     /// A local-engine turn, read from its job's column, authors no plan,

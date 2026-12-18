@@ -377,6 +377,11 @@ pub(crate) async fn authorize_active_job(
             ensure_project_read_access(transaction, &project, &subject_context, None).await?;
         }
         ActiveJobProjectAccess::Write => {
+            if payload.pointer("/metadata/researchAgentId").is_some() {
+                return Err(crate::forbidden(
+                    "Research steps can only read the project.",
+                ));
+            }
             if payload.pointer("/metadata/parallelCheck") == Some(&JsonValue::Bool(true)) {
                 return Err(crate::forbidden(
                     "The final check can only read the project.",
