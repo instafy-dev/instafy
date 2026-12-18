@@ -306,6 +306,23 @@ describe("useChatSubmitFlow queued composer draft", () => {
     expect(options.performSubmit).not.toHaveBeenCalled();
   });
 
+  it.each(["queue", "steer"] as const)("shows a pending %s and unlocks without clearing an unconfirmed draft", async (intent) => {
+    let settle!: (accepted: boolean) => void;
+    const options = createOptions({ submitSendIntent: () => new Promise(resolve => { settle = resolve; }) });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    let submit: Promise<boolean> | undefined;
+    await act(async () => { submit = resultRef.current?.submitMessage(undefined, { intent }); });
+    expect(resultRef.current?.sendingIntent).toBe(intent);
+    expect(resultRef.current?.submissionPending).toBe(true);
+    await expect(resultRef.current?.submitMessage()).resolves.toBe(false);
+    await act(async () => { settle(false); await submit; });
+    expect(resultRef.current?.submissionPending).toBe(false);
+    expect(resultRef.current?.sendingIntent).toBeUndefined();
+    expect(options.clearComposerAfterQueue).not.toHaveBeenCalled();
+    expect(options.clearComposerIfUnchanged).not.toHaveBeenCalled();
+  });
+
   it.each(["queue", "steer"] as const)("preserves editor identity in explicit %s requests", async (intent) => {
     const composer = queuedMentionComposer();
     const options = createOptions({ inputValue: composer.message, inputEditorState: composer.editorState });

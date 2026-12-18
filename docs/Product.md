@@ -947,7 +947,9 @@ The composer exposes three one-shot actions instead of a persistent delivery mod
 
 - **Steer** adds the message to the matching agent's active turn. While that turn is active,
   `Enter` and the primary send control steer it. A turn that is using a browser can be steered
-  only by the person who started it; teammates queue their message instead.
+  only by the person who started it. Teammates can queue a message instead. Studio marks the
+  message as pending until the agent accepts it. If the turn rejects it, use **Copy message**
+  to reuse the text. Studio never resends it automatically.
 - **Queue** saves the message for the matching agent's next turn. Use `Cmd+Enter` on macOS or
   `Ctrl+Enter` elsewhere. If there is no matching active turn, the controller may dispatch it
   immediately rather than leave an idle queue entry behind.
@@ -957,6 +959,9 @@ The composer exposes three one-shot actions instead of a persistent delivery mod
   and **Stash draft** appear once there is a draft they can take, never as disabled rows, and the
   menu carries no keyboard tip (the send button's label says what `Enter` does). Stashes never auto-send, remain private to their author, and are capped per
   author and conversation at 50 drafts and 5 MiB of serialized draft data.
+
+If Queue or Steer receives no confirmation within 30 seconds, Studio unlocks the composer
+and keeps the draft. Check the chat and queue before sending again.
 
 `Shift+Enter` always inserts a newline. When no matching agent is active, ordinary `Enter` sends a
 new turn. A queued message's edit action is named **Edit**, reserving **Steer** for genuine active-

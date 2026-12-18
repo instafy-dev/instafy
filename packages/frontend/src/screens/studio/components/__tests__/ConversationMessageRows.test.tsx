@@ -4,6 +4,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationState } from "../../../../conversations/conversationState";
+import { mergeAndSortMessages } from "../../../../conversations/conversationMessageUtils";
+import * as runtimeMenu from "../../../../runtime/runtimeMenuShared";
 import type { ChatMessage } from "../../types";
 import { ConversationMessageRows } from "../ConversationMessageRows";
 import { RunFailureRetryProvider } from "../RunFailureNotice";
@@ -185,6 +187,32 @@ describe("ConversationMessageRows", () => {
       );
     });
   }
+
+  it("shows a rejected Steer until applied, even when older events arrive last", async () => {
+    const steer = (state: string) => createMessage({
+      role: "user", authorId: "user-1", content: "Try a smaller font.",
+      metadata: { sendIntent: { mode: "steer", commandId: "command-1", state } },
+    });
+    const status = () => container.querySelector('[data-testid="chat-bubble-user"] [role="status"]');
+    await renderSpeakerBoundaryMessages([steer("pending")]);
+    expect(status()?.textContent).toContain("Waiting");
+    const rejected = mergeAndSortMessages([steer("rejected"), steer("pending")]);
+    await renderSpeakerBoundaryMessages(rejected);
+    expect(status()?.textContent).toContain("didn’t reach");
+    expect(container.textContent).toContain("Copy message");
+    const copy = vi.spyOn(runtimeMenu, "writeClipboardText").mockResolvedValue(undefined);
+    try {
+      await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="chat-bubble-user"] button')!.click());
+      expect(copy).toHaveBeenCalledExactlyOnceWith("Try a smaller font.");
+    } finally {
+      copy.mockRestore();
+    }
+    await renderSpeakerBoundaryMessages(mergeAndSortMessages([...rejected, steer("applied"), ...rejected]));
+    expect(status()).toBeNull();
+    expect(container.textContent).not.toContain("Copy message");
+    await renderSpeakerBoundaryMessages([{ ...steer("rejected"), authorId: "another" }]);
+    expect(status()).toBeNull();
+  });
 
   it("folds a linked duplicate only for the sender and leaves the instructions visible", async () => {
     const reply = createMessage({

@@ -1628,7 +1628,7 @@ function locateRunFailureMessage(
  * controller stores it with that run's id, so it names the run without
  * having started it.
  */
-function readSteerSendIntent(message: Pick<ChatMessage, "metadata">): Record<string, unknown> | null {
+export function readSteerSendIntent(message: Pick<ChatMessage, "metadata">): Record<string, unknown> | null {
   const metadata = isRecord(message.metadata) ? message.metadata : null;
   const sendIntent = metadata && isRecord(metadata["sendIntent"]) ? metadata["sendIntent"] : null;
   return normalizedStringField(sendIntent, "mode") === "steer" ? sendIntent : null;

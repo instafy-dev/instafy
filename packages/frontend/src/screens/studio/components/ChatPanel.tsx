@@ -5049,23 +5049,24 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         if (sendIntentAttemptRef.current?.key === attemptKey) {
           sendIntentAttemptRef.current = null;
         }
-        if (mode === "queue") {
-          void refreshServerSendQueue();
-          showStatus("Message queued.", "success", 2500);
-        } else {
-          showStatus("Steer added to the current reply.", "success", 3000);
+        if (mode === "queue") void refreshServerSendQueue();
+        // A retry can return the original command's terminal state with HTTP 200.
+        if (["rejected", "failed", "canceled"].includes(result.state)) {
+          showStatus(mode === "steer" ? "This message didn’t reach the reply." : "This queued message wasn’t sent.", "warning", 5500);
+          return false;
         }
+        if (result.state === "queued") showStatus("Message queued.", "success", 2500, { presentation: "confirmation" });
         return true;
       } catch (error) {
-        if (error instanceof ControllerApiError) {
+        if (error instanceof ControllerApiError && error.status < 500 && error.status !== 408) {
           if (sendIntentAttemptRef.current?.key === attemptKey) {
             sendIntentAttemptRef.current = null;
           }
           showStatus(describeSendIntentError(error.code, error.message), "warning", 5500);
           return false;
         }
-        const message = error instanceof Error ? error.message : "Unable to apply this message action.";
-        showStatus(message, "error", 5000);
+        // The controller may have saved it. An unchanged retry keeps its clientSendId.
+        showStatus("Couldn’t confirm delivery. Check the chat and queue before sending again.", "warning", 7000);
         return false;
       }
     },
@@ -5098,7 +5099,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     })();
   }, [currentRuntime?.isLikelyLocal, ensureDesktopRuntime, ensureHostedRuntime]);
 
-  const { submissionPending, sendingMessage, submitMessage } = useChatSubmitFlow({
+  const { submissionPending, sendingMessage, sendingIntent, submitMessage } = useChatSubmitFlow({
     composerArtifact,
     composerAwareness,
     composerBrowserTransport: composerArtifact?.kind === "browser" ? browserTransport : null,
@@ -7531,6 +7532,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         scrollbarInset={chatVisible ? chatScrollbarWidth : 0}
         composerRunStopController={runStop}
         replyContext={<>
+          {sendingIntent && (
+            <div role="status" className="px-2 text-xs text-slate-600 dark:text-slate-300">
+              {sendingIntent === "queue" ? "Queuing message…" : "Sending to the current reply…"}
+            </div>
+          )}
           <WorkerQuestionReplyStrip reply={workerQuestionReply} />
           <AgentRoutePreview
             key={composerDraftKey}

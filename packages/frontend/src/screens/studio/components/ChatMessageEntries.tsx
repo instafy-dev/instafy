@@ -22,7 +22,9 @@ import { Text } from "../../../components/Text";
 import { getSkillImportMessageLabel } from "../../../conversations/conversationAutoTitle";
 import { useConversations } from "../../../conversations/ConversationsProvider";
 import { downloadChatAttachment, isChatAttachmentStoragePath } from "../../../lib/chatAttachments";
+import { writeClipboardText } from "../../../runtime/runtimeMenuShared";
 import { controllerClient } from "../../../sdk/instafy";
+import { useStatus } from "../../../status/useStatus";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import type { ChatMessage } from "../types";
 import { MessageArtifactReference } from "./MessageArtifactReference";
@@ -44,7 +46,7 @@ import { ChatTextAttachment } from "./ChatTextAttachment";
 import { ConversationThreadPreviewEntry } from "./ConversationThreadPreviewEntry";
 import { MultiAgentPlanEntry } from "./MultiAgentPlanEntry";
 import { TimelineEntry } from "./ChatTimelineEntry";
-import { promptMetadataRecords, resolveRunFailurePresentation } from "../../../conversations/runFailurePresentation";
+import { promptMetadataRecords, readSteerSendIntent, resolveRunFailurePresentation } from "../../../conversations/runFailurePresentation";
 import { extractRunIdFromMetadata } from "./chatAssistantIdentity";
 import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
 import { shouldRenderLocalCapabilityStatusAsTimeline } from "./chatMessagePresentation";
@@ -522,6 +524,25 @@ export function UserMessageBubble({
   );
 }
 
+function SteerStatus({ state, content }: { state: unknown; content: string }) {
+  const { showStatus } = useStatus();
+  if (state !== "pending" && state !== "delivering" && state !== "rejected") return null;
+  const rejected = state === "rejected";
+  return (
+    <div className="mt-1 flex select-none flex-wrap items-center gap-x-2 text-xs">
+      <span role="status" className={rejected ? "text-amber-800 dark:text-amber-300" : "text-slate-600 dark:text-slate-300"}>
+        {rejected ? "This message didn’t reach the reply." : "Waiting for the agent to accept this message…"}
+      </span>
+      {rejected && (
+        <Button type="button" preset="inline" variant="ghost" onPress={() => void writeClipboardText(content).then(
+          () => showStatus("Copied message.", "success", 2000, { presentation: "confirmation" }),
+          () => showStatus("Couldn’t copy the message. Select the text to copy it.", "warning", 4500),
+        )}>Copy message</Button>
+      )}
+    </div>
+  );
+}
+
 function PersonMessageBubble({
   message,
   repeatedQuote,
@@ -538,6 +559,7 @@ function PersonMessageBubble({
   const hasText = message.content.trim().length > 0;
   const skillImportLabel = useMemo(() => getSkillImportMessageLabel(message.content), [message.content]);
   const isOwnMessage = align === "right";
+  const steer = isOwnMessage ? readSteerSendIntent(message) : null;
   const fileChanges = Array.isArray(message.files) ? message.files : [];
   const hasFileChanges = fileChanges.length > 0;
 
@@ -594,6 +616,7 @@ function PersonMessageBubble({
           mentionableAgentHandles={mentionableAgentHandles}
         />
       ) : null}
+      {steer && <SteerStatus state={steer.state} content={message.content} />}
       {hasFileChanges ? (
         <div className="mt-2">
           <ChatFileChangeList files={fileChanges} projectId={projectId} commitRange={message.commitRange ?? null} unsavedReason={message.unsavedReason ?? null} messageId={message.id} messageTimestamp={message.timestamp} />

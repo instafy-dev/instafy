@@ -42,7 +42,29 @@ describe("send intents controller client", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it.each(["auth", "post", "body"])("bounds an intent stalled at %s without replaying it", async (step) => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const stalled = new Promise(resolve => { release = () => resolve("token"); });
+    if (step === "auth") resolveControllerAccessTokenMock.mockReturnValue(stalled);
+    const fetchMock = vi.fn().mockResolvedValue(step === "post" ? stalled : { ok: true, json: () => stalled });
+    vi.stubGlobal("fetch", fetchMock);
+    const timedOut = expect(sendConversationIntent({
+      conversationId: CONVERSATION_ID,
+      clientSendId: "client-stalled",
+      mode: step === "body" ? "queue" : "steer",
+      request: { promptText: "continue" },
+    })).rejects.toMatchObject({ name: "TimeoutError" });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await timedOut;
+    release();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(step === "auth" ? 0 : 1);
+    if (step !== "auth") expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
   });
 
   it("keeps an attempt key stable for ambiguous retries and changes it with the payload", () => {
@@ -146,10 +168,14 @@ describe("send intents controller client", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("rejects malformed successful responses", async () => {
+  it.each([
+    { ok: true },
+    { clientSendId: "earlier", requestedMode: "steer", appliedMode: "steer", state: "applied" },
+    { clientSendId: "client-4", requestedMode: "steer", appliedMode: "steer", state: "unknown" },
+  ])("rejects malformed or mismatched successful responses %j", async (body) => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
       ok: true,
-      json: vi.fn().mockResolvedValue({ ok: true }),
+      json: vi.fn().mockResolvedValue(body),
     }));
 
     await expect(
