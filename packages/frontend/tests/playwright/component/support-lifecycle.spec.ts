@@ -26,6 +26,7 @@ class SupportControllerFixture {
   acknowledgements: string[] = [];
   requests: string[] = [];
   automationAvailable = false;
+  automationProgress?: ControllerBugReportDetail["automationProgress"];
   olderReportCount = 0;
   private clock = Date.parse("2026-09-05T12:00:00Z");
   private timelineGate: Promise<void> | null = null;
@@ -127,7 +128,7 @@ class SupportControllerFixture {
         });
       }
       if (pathname === `/support/reports/${REPORT_ID}` && method === "GET") {
-        return json(this.report);
+        return json(this.report && { ...this.report, automationProgress: this.automationProgress });
       }
       if (pathname === `/support/reports/${REPORT_ID}/messages` && method === "GET") {
         await this.timelineGate;
@@ -368,6 +369,7 @@ for (const viewport of [
 
     if (controller.automationAvailable) {
       expect(controller.submissions[0].automationReproduction).toBe(STEPS);
+      controller.automationProgress = { stage: "received" };
     } else {
       expect(controller.submissions[0]).not.toHaveProperty("automationReproduction");
     }
@@ -385,6 +387,25 @@ for (const viewport of [
     await expect(page.getByTestId("support-report-detail-status")).toHaveText("Received");
     await expect(page.getByTestId("support-message-timeline")).toContainText(DESCRIPTION);
     await expect(page.getByTestId("support-message-timeline")).not.toContainText(STEPS);
+    const progress = page.getByRole("status", { name: "Private AI automation" });
+    if (controller.automationAvailable) {
+      await expect(progress).toContainText("Steps received");
+      controller.automationProgress = { stage: "investigating" };
+      await page.getByRole("button", { name: "Refresh support reports" }).click();
+      await expect(progress).toContainText("Investigation in progress");
+      await expect(progress).not.toContainText(STEPS);
+      await progress.scrollIntoViewIfNeeded();
+      await expect(progress).toBeInViewport();
+      await capture(page, testInfo, "automation-progress");
+      controller.automationProgress = { stage: "changeProposed" };
+      await page.getByRole("button", { name: "Refresh support reports" }).click();
+      await expect(progress).toContainText("Fix proposed");
+      await expect(progress).toContainText("pull request");
+      await expect(progress.locator("a, button")).toHaveCount(0);
+      controller.automationProgress = undefined;
+    } else {
+      await expect(progress).toHaveCount(0);
+    }
     const detailPane = await page.getByTestId("support-reply").evaluate((element) => {
       for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
         if (getComputedStyle(ancestor).overflowY === "auto") {

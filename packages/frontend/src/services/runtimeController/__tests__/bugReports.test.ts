@@ -250,6 +250,36 @@ describe("customer support report client", () => {
     expect("dataBase64" in detail.screenshots[0]).toBe(false);
   });
 
+  it("keeps only the public automation stage on the reporter's detail", async () => {
+    const report = {
+      id: REPORT_ID,
+      message: "Broken button",
+      status: "in_progress",
+      automationProgress: { stage: "changeProposed", jobId: "private-job", url: "https://private.example" },
+    };
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ reports: [report] }))
+      .mockResolvedValueOnce(jsonResponse(report)));
+
+    const [summary] = await listControllerBugReports();
+    expect(summary).not.toHaveProperty("automationProgress");
+    const detail = await getControllerBugReport(REPORT_ID);
+    expect(detail.automationProgress).toStrictEqual({ stage: "changeProposed" });
+    expect(JSON.stringify(detail)).not.toContain("private");
+  });
+
+  it.each([undefined, null, "queued", { stage: "unknown" }, { stage: ["queued"] }])(
+    "keeps reports readable without displaying unsupported progress %j",
+    async (automationProgress) => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(jsonResponse({
+        id: REPORT_ID, message: "Broken button", automationProgress,
+      })));
+      const detail = await getControllerBugReport(REPORT_ID);
+      expect(detail.message).toBe("Broken button");
+      expect(detail.automationProgress).toBeUndefined();
+    },
+  );
+
   it("acknowledges an observed support cursor", async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(
       jsonResponse({

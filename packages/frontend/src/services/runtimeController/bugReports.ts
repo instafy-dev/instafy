@@ -60,6 +60,12 @@ export interface ControllerBugReportAttachment {
   byteSize: number;
 }
 
+const automationStages = [
+  "received", "queued", "investigating", "investigated", "changeProposed", "needsAttention",
+  "awaitingRelease", "resolved",
+] as const;
+export type ControllerSupportAutomationStage = typeof automationStages[number];
+
 export interface ControllerBugReportDetail {
   id: string;
   createdAt: string | null;
@@ -68,6 +74,7 @@ export interface ControllerBugReportDetail {
   message: string;
   details: string | null;
   status: string;
+  automationProgress?: { stage: ControllerSupportAutomationStage };
   projectId: string | null;
   screenshots: ControllerBugReportAttachment[];
   customerLastMessageAt: string | null;
@@ -171,6 +178,11 @@ function parseBugReportDetail(
   if (!value || typeof value.id !== "string" || typeof value.message !== "string") {
     return null;
   }
+  // Only the known stage belongs in the customer snapshot. Never retain the raw object.
+  const progress = value.automationProgress;
+  const stage = progress && typeof progress === "object" && "stage" in progress
+    ? automationStages.find((name) => name === progress.stage)
+    : undefined;
   return {
     id: value.id,
     createdAt: parseNullableString(value.createdAt),
@@ -179,6 +191,7 @@ function parseBugReportDetail(
     message: value.message,
     details: parseNullableString(value.details),
     status: typeof value.status === "string" ? value.status : "open",
+    ...(stage ? { automationProgress: { stage } } : {}),
     projectId: parseNullableString(value.projectId),
     screenshots: Array.isArray(value.screenshots)
       ? value.screenshots

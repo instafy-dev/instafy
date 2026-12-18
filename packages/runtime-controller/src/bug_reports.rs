@@ -338,7 +338,15 @@ struct CustomerBugReportAttachment {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct CustomerAutomationProgress {
+    stage: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct CustomerBugReportDetailResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    automation_progress: Option<CustomerAutomationProgress>,
     id: String,
     created_at: String,
     activity_at: String,
@@ -2605,6 +2613,9 @@ async fn get_bug_report(
             || require_bug_report_operator_access(&state, &headers)
                 .await
                 .is_ok());
+    // Read progress in the same snapshot as the reporter's detail. Require
+    // consent on the original submission and match the latest customer activity
+    // so old claims and PR markers cannot indicate progress on a reopened case.
     let row = if !can_view_all {
         let viewer = context
             .user_id
@@ -2617,7 +2628,45 @@ async fn get_bug_report(
                         (select e.id from notification_events e join notification_recipients nr on nr.event_id=e.id
                           where e.event_name='support.resolved' and e.resource_id=br.id
                             and e.producer_key='support.resolved:'||br.id::text||':'||br.notification_resolution_sequence::text
-                            and nr.user_id=$2) as resolution_notification_id
+                            and nr.user_id=$2) as resolution_notification_id,
+                        (select case
+                            when br.status='resolved' then 'resolved'
+                            when e.job_id is null then 'received'
+                            when j.status='queued' then 'queued'
+                            when j.status='leased' and j.lease_expires_at>statement_timestamp()
+                                then 'investigating'
+                            when j.status='completed' and j.completed_at is not null
+                                 and j.outcome='succeeded' and j.error_message is null
+                                 and e.claimed_at is not null then
+                              case
+                                when e.kind='submitted' and e.claim_action='investigate'
+                                     and br.labels ? 'autofix:pr'
+                                     and exists (select from jsonb_array_elements_text(br.labels) marker
+                                                  where marker ~ '^autofix:head:[0-9a-f]{40}$')
+                                     and nullif(btrim(br.github_issue_url),'') is not null then
+                                  case
+                                    when br.assignee is null and br.labels ? 'autofix:pending-release'
+                                        then 'awaitingRelease'
+                                    when br.assignee='autofix' and br.labels ? ('autofix:worker:'||e.id::text)
+                                         and not (br.labels ? 'autofix:pending-release') then 'changeProposed'
+                                    else 'investigated'
+                                  end
+                                else 'investigated'
+                              end
+                            else 'needsAttention'
+                          end
+                         from support_automation_events e
+                         join support_automation_routes r on r.id=e.route_id and r.enabled
+                              and r.reporter_id=br.user_id and r.project_id is distinct from br.project_id
+                              and (r.all_source_projects or r.source_project_id is not distinct from br.project_id)
+                         join support_automation_events submission on submission.route_id=r.id
+                              and submission.report_id=br.id and submission.kind='submitted'
+                         join support_automation_reproductions consent on consent.submission_id=submission.id
+                         left join agent_jobs j on j.id=e.job_id and j.run_id=e.run_id
+                              and j.project_id=r.project_id and j.conversation_id=r.conversation_id
+                         where e.report_id=br.id and e.activity_at=br.customer_last_message_at
+                              and not e.superseded
+                         order by e.activity_at desc, e.id desc limit 1) as automation_stage
                    from bug_reports br
                   where id = $1 and user_id = $2",
                 &[&bug_report_id, &viewer],
@@ -2682,6 +2731,9 @@ async fn get_bug_report(
         );
         return Ok(Json(BugReportDetailResponseView::Customer(
             CustomerBugReportDetailResponse {
+                automation_progress: row
+                    .get::<_, Option<String>>("automation_stage")
+                    .map(|stage| CustomerAutomationProgress { stage }),
                 resolution_notification_id: row
                     .get::<_, Option<Uuid>>("resolution_notification_id")
                     .map(|id| id.to_string()),
