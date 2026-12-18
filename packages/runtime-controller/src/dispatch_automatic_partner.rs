@@ -288,12 +288,21 @@ pub(super) async fn plan(
     }))
 }
 
-fn assignment(text: &str, own: &str, other: &str) -> String {
+fn assignment(text: &str, own: &str, other: &str, claude_code: bool) -> String {
+    // This helper has a separate verifier. Local permission prompts cannot
+    // be answered inside a turn, even when the file edits are permitted.
+    let check = if claude_code {
+        "Inspect files with Read, Glob and Grep. Use Edit or Write for changes. Avoid Bash for these steps. Review your part by reading the relevant tests. \
+         Leave test execution to the final verifier unless the user specifically asks you to run a separate check. \
+         Permission prompts cannot be answered here. Respect denials, avoid retries and say what you could not check."
+    } else {
+        "Check only your part if possible."
+    };
     format!(
         "Two agents are working independently from the same project. Only implement this part of the request: {own}\n\
          The other agent owns this part: {other}\n\
          Use the existing interfaces. Change only your own files. If the parts require changing the same file, stop and say what is needed. \
-         Do not delegate or wait for the other agent. Check only your part if possible. \
+         Do not delegate or wait for the other agent. {check} \
          Leave the full test suite and any checks spanning both parts to the final verifier, who will run them on the combined changes. \
          Keep your handoff to a sentence about your part and any blocker.\n\nOriginal request:\n{text}"
     )
@@ -373,7 +382,7 @@ impl Candidate {
         {
             return Ok(None);
         }
-        let partner_prompt = assignment(&invite.text, &second, &first);
+        let partner_prompt = assignment(&invite.text, &second, &first, helper.claude_code);
         if helper.claude_code
             && crate::claude_code_lane::check_target(
                 &state.config,
@@ -412,7 +421,7 @@ impl Candidate {
         verifier.runtime_id = Some(primary_runtime);
         segments.insert(
             primary.handle.clone(),
-            assignment(&invite.text, &first, &second),
+            assignment(&invite.text, &first, &second, primary.claude_code),
         );
         segments.insert(helper.handle.clone(), partner_prompt);
         req.metadata["parallelDecision"] = json!({"split":true,"planningMs":planning_ms,
@@ -469,6 +478,21 @@ mod tests {
             received_at: None,
         });
         (ctx, req)
+    }
+
+    #[test]
+    fn only_the_local_helper_leaves_routine_test_execution_to_the_verifier() {
+        let task = "Implement both parts. Run a separate check for the importer.";
+        for local in [true, false] {
+            let prompt = assignment(task, "importer", "exporter", local);
+            let (instructions, original) = prompt.split_once("\n\nOriginal request:\n").unwrap();
+            assert_eq!(original, task);
+            assert!(instructions.contains("any checks spanning both parts"));
+            assert_eq!(instructions.contains("Check only your part"), !local);
+            assert_eq!(instructions.contains("Avoid Bash for these steps"), local);
+            assert_eq!(instructions.contains("run a separate check"), local);
+            assert_eq!(instructions.contains("Respect denials"), local);
+        }
     }
 
     #[test]
