@@ -427,6 +427,49 @@ export interface FrontendModelActionContribution {
   Receiver?: ComponentType<SavedModelLinkProps>;
 }
 
+/** A changed workspace path. Matching a turn requires no file reads. */
+export interface ArtifactChangeFile {
+  path: string;
+  changeType: "created" | "changed" | "deleted" | "unknown";
+  mimeType?: string;
+}
+
+/** One recognizable artifact. Its primary path must be among its changed paths. */
+export interface ArtifactChangeGroup {
+  label: string;
+  primaryPath: string;
+  paths: readonly string[];
+}
+
+/** The exact saved revisions of the turn, scoped to its workspace. */
+export interface ArtifactChangeScope {
+  projectId: string;
+  originId: string;
+  base: string;
+  head: string;
+}
+
+export interface ArtifactChangeReviewProps extends ArtifactChangeScope {
+  group: ArtifactChangeGroup;
+  /** Compare this path at base with group.primaryPath at head. */
+  beforePath: string;
+}
+
+/** A trusted build-time comparison. Studio owns review controls and undo. */
+export interface FrontendArtifactChangeReviewContribution {
+  id: string;
+  resolve(files: readonly ArtifactChangeFile[]): ArtifactChangeGroup | null;
+  /** For a new copy, optionally locate its source in the base revision. */
+  findBeforePath?(request: ArtifactChangeScope & {
+    group: ArtifactChangeGroup;
+    signal: AbortSignal;
+  }): Promise<string | null>;
+  /** Download the verified primary artifact at head on explicit request. */
+  download?(request: ArtifactChangeScope & { group: ArtifactChangeGroup; signal: AbortSignal }): Promise<void>;
+  /** Read through authorized workspace readers at the supplied revisions only. */
+  Comparison: ComponentType<ArtifactChangeReviewProps>;
+}
+
 /** One trusted build-time scanner owns capture from a fresh draft through retakes. */
 export interface FrontendPhotoScannerContribution {
   Workspace: ComponentType<import("../ar/photoScan/ScanWorkspace").ScanWorkspaceProps>;
@@ -448,6 +491,7 @@ export interface FrontendFeatureContributions {
   visionClassifierRegistrations?: readonly VisionClassifierRegistration[];
   turnEngines?: readonly FrontendTurnEngineContribution[];
   modelActions?: readonly FrontendModelActionContribution[];
+  artifactChangeReviews?: readonly FrontendArtifactChangeReviewContribution[];
   photoScanners?: readonly FrontendPhotoScannerContribution[];
 }
 
@@ -469,6 +513,7 @@ export interface FrontendFeatureComposition {
   visionClassifierRegistrations: readonly VisionClassifierRegistration[];
   turnEngines: readonly FrontendTurnEngineContribution[];
   modelActions: readonly FrontendModelActionContribution[];
+  artifactChangeReviews: readonly FrontendArtifactChangeReviewContribution[];
   photoScanner: FrontendPhotoScannerContribution | undefined;
 }
 
@@ -576,6 +621,7 @@ export function createFrontendFeatureComposition(
     "turnEngines",
   );
   const modelActions = collectInstafyFeatureModuleContributions(validatedModules, "modelActions");
+  const artifactChangeReviews = collectInstafyFeatureModuleContributions(validatedModules, "artifactChangeReviews");
   const photoScanners = collectInstafyFeatureModuleContributions(validatedModules, "photoScanners");
   if (photoScanners.length > 1) throw new Error("Choose at most one photo scanner in the frontend manifest.");
 
@@ -626,6 +672,7 @@ export function createFrontendFeatureComposition(
   assertUniqueContributionIds("turn engine", turnEngines, (engine) => engine.id);
   assertTurnEngineSignInKeys(turnEngines);
   assertUniqueContributionIds("model action", modelActions, (action) => action.id);
+  assertUniqueContributionIds("artifact change review", artifactChangeReviews, (review) => review.id);
 
   const seenPaths = new Set<string>();
   for (const route of routes) {
@@ -661,6 +708,7 @@ export function createFrontendFeatureComposition(
     visionClassifierRegistrations,
     turnEngines,
     modelActions,
+    artifactChangeReviews,
     photoScanner: photoScanners[0],
   });
 }

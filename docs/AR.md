@@ -24,7 +24,11 @@ The phone handles permission prompts. Chat cannot confirm placement, see the cam
 
 ## Edit and save a model
 
-When a reply saves a model in a versioned space, tap the filename with the cube to open the current file in the conversation. The model becomes the automatic context for your next message. Use **View changes** to review the saved changes or **History** in the viewer to inspect an earlier version. Opening the file does not start AR.
+When a reply saves a model in a versioned space, tap the filename with the cube to open the current file in the conversation. The model becomes the automatic context for your next message. Opening the file does not start AR.
+
+**Compare versions** opens the two GLBs saved before and after that reply. Drag either side to orbit both, pan or zoom at the same scale, or turn off **Link views** for independent inspection. Reset returns the linked views to their starting position. Each side has its own download button. **Open file** opens the latest workspace file, which may have changed since that reply.
+
+For a new Blender copy, Studio checks the scene records and the saved files for an unambiguous source in the preceding revision. It never picks a source by the name of an open tab. A new model without a verified source has no comparison. Use **More change actions** to download the saved model, reveal the files in the turn or open technical changes. **Undo** still applies to the turn. **History** in the viewer lets you choose earlier versions yourself.
 
 Ask for a table 80 cm wide, 45 cm high and 50 cm deep. The skill creates a metric GLB and can inspect, move, rotate, resize or annotate models. Keep the JSON recipe to revise individual parts. The sample recipe builds a 400-triangle table with those dimensions.
 

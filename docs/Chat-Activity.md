@@ -33,10 +33,17 @@ owner's session. Dispatch checks again when the message is sent. The receipt sho
 
 ## Asking for feedback
 
-The row under the reply shows which files changed. A document or 3D model keeps its
-filename even in a chat with a map. Changes confined to one page under `sites/<name>/`
-use its preview title when known, or “a page” otherwise. A change that spans pages or
-includes separate files shows a file count. Expand the row to review individual files.
+The row under a reply leads with the saved artifact when Studio recognizes one.
+**Compare versions** shows the two versions for that turn. A new file needs a
+known source for comparison. Models have linked views, maps show changes to saved
+features, and documents highlight edited lines or cells. **More change actions**
+reveals related files and **View technical changes**. **Undo** still covers the
+whole change, including the files behind the menu.
+
+A document or 3D model keeps its filename even in a chat with a map. Changes confined
+to one page under `sites/<name>/` use its preview title when known. Other files,
+unsaved work and deletions keep the file review. Expand the row to inspect individual
+files. [How plugin comparisons work](Artifact-Context.md#review-a-saved-change).
 
 1. After a save, choose an agent by the empty composer. **Add agent** opens the
    usual agent editor. You can use the same account or another one. If you have
@@ -97,8 +104,8 @@ source button opens the original message when available. These shortcuts affect
 only the display. They never shorten what you send.
 
 Open an inline chat link to see that conversation. On a narrow chat, a count such as
-**+2** reveals the remaining links in a group. Use **View changes** next to edited files
-to inspect a diff without starting a review.
+**+2** reveals the remaining links in a group. Use **View changes** next to code, or **More change actions → View technical changes**
+on a saved artifact, to inspect a diff without starting a review.
 
 ## During and after a turn
 
