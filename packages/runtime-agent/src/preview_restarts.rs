@@ -73,6 +73,10 @@ pub struct PreviewRestart {
     #[serde(default = "default_path")]
     pub path: String,
     pub serve: PreviewServe,
+    // Older controllers leave these out. A fresh worker has no CLI state
+    // from the original open, so the claim is its only source of these pins.
+    pub viewer_host_suffix: Option<String>,
+    pub studio_origin: Option<String>,
     #[serde(default)]
     pub credentials: Option<JsonValue>,
 }
@@ -784,6 +788,32 @@ fn entry_i64(entry: &JsonValue, key: &str) -> Option<i64> {
     entry.get(key).and_then(JsonValue::as_i64)
 }
 
+// Match the CLI's parseViewerHostSuffix and parseStudioOrigin on open.
+// These are configuration from the controller, never a viewer's request.
+#[cfg(unix)]
+fn viewer_host_suffix(value: &str) -> Option<String> {
+    static HOST: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::[0-9]{1,5})?$").unwrap()
+    });
+    let suffix = value.trim().to_ascii_lowercase();
+    (suffix.len() <= 253 && HOST.is_match(&suffix)).then_some(suffix)
+}
+
+#[cfg(unix)]
+fn studio_origin(value: &str) -> Option<String> {
+    if value.len() > 300 {
+        return None;
+    }
+    let url = reqwest::Url::parse(value.trim()).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then(|| url.origin().ascii_serialization())
+}
+
 /// Start (or keep) the preview's tunnel client and record it the way the CLI
 /// does in `~/.instafy/cli-preview-state.json`, under the CLI's state lock.
 /// The entry records the site too: the one this restart started, else the
@@ -896,21 +926,30 @@ fn start_tunnel_client(
         "binary": binary,
     });
     if let Some(record) = entry.as_object_mut() {
-        // What `instafy preview open` recorded for this same preview stays: how
-        // `--start` starts the site, the domain and Studio origin its viewers
-        // come from (a site served in preview mode answers only those), the
-        // site's folder and when it was last pictured for the card (a turn
-        // that changes the site after that checks it again, for a new
-        // picture), and whether its card takes a picture at all.
+        // An older controller can only reuse the original pins for this
+        // same preview and port. Never mix them into a newly supplied pair.
+        let previous = current.filter(|entry| {
+            restart.viewer_host_suffix.is_none()
+                && restart.studio_origin.is_none()
+                && entry_i64(entry, "localPort") == Some(i64::from(restart.port))
+        });
+        let suffix = restart
+            .viewer_host_suffix
+            .as_deref()
+            .or_else(|| previous.and_then(|entry| entry_str(entry, "hostSuffix")));
+        let origin = restart
+            .studio_origin
+            .as_deref()
+            .or_else(|| previous.and_then(|entry| entry_str(entry, "studioOrigin")));
+        if let Some(value) = suffix.and_then(viewer_host_suffix) {
+            record.insert("hostSuffix".into(), json!(value));
+        }
+        if let Some(value) = origin.and_then(studio_origin) {
+            record.insert("studioOrigin".into(), json!(value));
+        }
+        // Keep the command, folder and thumbnail settings from the original open.
         let earlier = |key: &str| current.and_then(|entry| entry.get(key)).cloned();
-        for key in [
-            "start",
-            "hostSuffix",
-            "studioOrigin",
-            "siteDir",
-            "pictureAt",
-            "noThumbnail",
-        ] {
+        for key in ["start", "siteDir", "pictureAt", "noThumbnail"] {
             if let Some(value) = earlier(key) {
                 record.insert(key.to_string(), value);
             }
@@ -1114,6 +1153,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_plain_preview_domain_and_bare_studio_origin_are_recorded() {
+        for suffix in [
+            "",
+            "*.test",
+            ".test",
+            "https://preview.test",
+            "x/y",
+            "x:1:2",
+            "x@evil.test",
+            "test..invalid",
+        ] {
+            assert_eq!(viewer_host_suffix(suffix), None);
+        }
+        for origin in [
+            "",
+            "file:///tmp",
+            "https://u@studio.test",
+            "https://studio.test/app",
+            "https://studio.test/?data",
+            "https://studio.test/#data",
+        ] {
+            assert_eq!(studio_origin(origin), None);
+        }
+        assert_eq!(
+            studio_origin("http://localhost:3000/").as_deref(),
+            Some("http://localhost:3000")
+        );
+    }
+
     #[tokio::test]
     async fn a_restart_runs_argv_in_its_directory_with_a_stripped_environment_then_the_tunnel()
     -> Result<()> {
@@ -1130,18 +1199,17 @@ mod tests {
         // SAFETY: test-only; no other test reads this variable.
         unsafe { std::env::set_var("CONTROLLER_ACCESS_TOKEN", "must-not-leak") };
         let environment = sandbox.environment();
-        let restart = PreviewRestart {
-            wake_id: Uuid::new_v4(),
-            preview_id: "4f1c2b8e-0000-4000-8000-000000000001".to_string(),
-            title: "Site preview".to_string(),
-            port,
-            path: "/".to_string(),
-            serve: PreviewServe {
-                argv: vec![serve.display().to_string(), port.to_string()],
-                cwd: "./site".to_string(),
-            },
-            credentials: Some(credentials("p1")),
-        };
+        // A newly started machine has no CLI state from the original open.
+        let restart: PreviewRestart = serde_json::from_value(json!({
+            "wakeId": Uuid::new_v4(),
+            "previewId": "4f1c2b8e-0000-4000-8000-000000000001",
+            "title": "Site preview",
+            "port": port,
+            "viewerHostSuffix": "Preview.Test:8083",
+            "studioOrigin": "https://Studio.Test/",
+            "serve": {"argv": [serve, port.to_string()], "cwd": "./site"},
+            "credentials": credentials("p1"),
+        }))?;
         let outcome = run_preview_restart(&environment, &restart).await;
         for _ in 0..30 {
             if sandbox.bin.join("rathole.args").exists() {
@@ -1172,7 +1240,8 @@ mod tests {
         let entry = &state["previews"][0];
         assert_eq!(entry["previewId"], json!(restart.preview_id));
         assert_eq!(entry["localPort"], json!(port));
-        assert!(entry.get("hostSuffix").is_none());
+        assert_eq!(entry["hostSuffix"], "preview.test:8083");
+        assert_eq!(entry["studioOrigin"], "https://studio.test");
         // The folder the site runs from, for a turn that changes it later.
         assert_eq!(entry["siteDir"], json!("./site"));
         assert!(entry.get("pictureAt").is_none());
@@ -1229,6 +1298,8 @@ mod tests {
                 argv: vec![never.display().to_string()],
                 cwd: ".".to_string(),
             },
+            viewer_host_suffix: None,
+            studio_origin: None,
             credentials: Some(credentials("already")),
         };
         // `open --start` started this site earlier and recorded it.
@@ -1350,6 +1421,8 @@ mod tests {
                         .to_vec(),
                     cwd: folder.to_string(),
                 },
+                viewer_host_suffix: None,
+                studio_origin: None,
                 credentials: Some(credentials(id)),
             };
             outcomes.push(run_preview_restart(&sandbox.environment(), &restart).await);
@@ -1384,6 +1457,8 @@ mod tests {
                 argv: vec!["sh".to_string(), "-c".to_string(), "exit 7".to_string()],
                 cwd: ".".to_string(),
             },
+            viewer_host_suffix: None,
+            studio_origin: None,
             credentials: Some(credentials("exits")),
         };
         let error = run_preview_restart(&sandbox.environment(), &restart)
@@ -1558,6 +1633,8 @@ mod tests {
                 argv: vec!["true".to_string()],
                 cwd: ".".to_string(),
             },
+            viewer_host_suffix: None,
+            studio_origin: None,
             credentials: Some(credentials("reused")),
         };
         let outcome = run_preview_restart(&sandbox.environment(), &restart).await;
@@ -1596,6 +1673,8 @@ mod tests {
                 argv: vec!["true".to_string()],
                 cwd: ".".to_string(),
             },
+            viewer_host_suffix: None,
+            studio_origin: None,
             credentials: Some(credentials(id)),
         };
         // A live `instafy preview` command holds it: the restart gives up and writes nothing.

@@ -30,7 +30,8 @@ use uuid::Uuid;
 use super::{
     ensure_preview_runtime_access, ensure_previews_available, load_preview_grant,
     preview_tunnel_overrides, probe_preview, probe_preview_until_listening,
-    revoke_preview_sessions_for_tunnel, ApiResult, PreviewGrant, PreviewPath, PreviewServe,
+    revoke_preview_sessions_for_tunnel, ApiResult, PreviewGrant, PreviewOrigin, PreviewPath,
+    PreviewServe,
 };
 use crate::agent::{
     ensure_runtime_can_heartbeat, extract_agent_token, verify_agent_token_with_scopes,
@@ -636,6 +637,10 @@ pub(super) struct PreviewRestartItem {
     port: u16,
     path: String,
     serve: PreviewServe,
+    /// A replacement worker may have no CLI state. Supply the same public
+    /// host suffix and framing origin as a new preview, never a viewer URL.
+    viewer_host_suffix: String,
+    studio_origin: String,
     /// The tunnel client credentials for this lease (server, token, service).
     credentials: Option<JsonValue>,
 }
@@ -724,6 +729,7 @@ fn wake_grant_metadata(grant: &PreviewGrant, tunnel_key: &str, wake_id: &Uuid) -
 /// Reconnect one claimed preview's tunnel on the runtime's current lease.
 async fn prepare_restart(
     state: &AppState,
+    origin: &PreviewOrigin,
     project_id: &Uuid,
     runtime_id: &Uuid,
     lease_id: Option<Uuid>,
@@ -781,6 +787,8 @@ async fn prepare_restart(
         port: grant.port(),
         path: grant.path(),
         serve,
+        viewer_host_suffix: origin.host_suffix(),
+        studio_origin: state.config.public_app_url.clone(),
         credentials: reopened.credentials,
     })
 }
@@ -794,9 +802,9 @@ pub(super) async fn post_agent_preview_restarts_claim(
 ) -> ApiResult<Json<PreviewRestartClaimResponse>> {
     // Without previews configured there is nothing to restart; the agent
     // reads 404 as "not offered here" and asks far less often.
-    if super::sessions::PreviewOrigin::from_settings(&state.config.previews).is_none() {
+    let Some(origin) = PreviewOrigin::from_settings(&state.config.previews) else {
         return Err(not_found("preview restarts are not offered on this server"));
-    }
+    };
     let RestartAgent {
         project_id,
         runtime_id,
@@ -840,6 +848,7 @@ pub(super) async fn post_agent_preview_restarts_claim(
         let tunnel_id: String = row.get("tunnel_id");
         match prepare_restart(
             &state,
+            &origin,
             &project_id,
             &runtime_id,
             lease_id,
