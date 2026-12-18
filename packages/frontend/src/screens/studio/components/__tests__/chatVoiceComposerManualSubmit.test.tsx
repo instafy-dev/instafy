@@ -133,7 +133,7 @@ describe("a dictated turn into an empty composer", () => {
   let onInputChange: ReturnType<typeof vi.fn>;
   let latestInputValueRef: { current: string };
 
-  function Harness({ manualSubmitOnly }: { manualSubmitOnly: boolean }) {
+  function Harness({ manualSubmitOnly, touchLikeInput = false }: { manualSubmitOnly: boolean; touchLikeInput?: boolean }) {
     controller = useChatVoiceComposerController({
       activeConversationId: "conversation-1",
       activeProjectId: "project-1",
@@ -146,10 +146,9 @@ describe("a dictated turn into an empty composer", () => {
       latestInputValueRef,
       messages: [],
       onInputChange: onInputChange as never,
-      scheduleSubmitMessage: () => {},
       sendingAttachment: false,
       showStatus: () => {},
-      touchLikeInput: false,
+      touchLikeInput,
     });
     return null;
   }
@@ -210,6 +209,15 @@ describe("a dictated turn into an empty composer", () => {
     await render(whenHeard);
     await settle();
   }
+
+  it.each([false, true])("starts a Send press before the next key on desktop and defers on touch (touch = %s)", async touchLikeInput => {
+    latestInputValueRef.current = "First question";
+    await act(async () => root.render(<Harness manualSubmitOnly={false} touchLikeInput={touchLikeInput} />));
+    controller!.handleSendButtonPress();
+    expect(invokeSubmitMessage).toHaveBeenCalledTimes(touchLikeInput ? 0 : 1);
+    await settle();
+    expect(invokeSubmitMessage).toHaveBeenCalledOnce();
+  });
 
   it("goes out by itself as usual when nothing holds it for the composer", async () => {
     await dictate(false);

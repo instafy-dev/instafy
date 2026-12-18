@@ -4,6 +4,7 @@ import { act, type MutableRefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedPromptAgentSelection } from "../../../../conversations/assistantMentions";
+import { clearManualStop, markManualStop } from "../../../../runtime/idlePauseRegistry";
 import { useChatSubmitFlow } from "../useChatSubmitFlow";
 
 type HookOptions = Parameters<typeof useChatSubmitFlow>[0];
@@ -363,6 +364,8 @@ describe("useChatSubmitFlow group participation ordering", () => {
     let submit: Promise<boolean> | undefined;
     await act(async () => { submit = resultRef.current?.submitMessage(); });
     expect(resultRef.current?.sendingMessage).toBe(true);
+    // The text send releases the composer at dispatch. Images still need a ready machine.
+    expect(Boolean(finishSend)).toBe(imageFiles.length === 0);
     await render("other");
     expect(resultRef.current?.sendingMessage).toBe(false);
     await render(chat);
@@ -370,6 +373,35 @@ describe("useChatSubmitFlow group participation ordering", () => {
     expect(resultRef.current?.sendingMessage).toBe(true);
     await act(async () => { finishSend(); await submit; });
     expect(resultRef.current?.sendingMessage).toBe(false);
+  });
+
+  it.each(["active", "stopped", "switched", "unmounted"])("handles a late offline result after a text send (%s)", async state => {
+    let reportOffline!: () => void;
+    const options = createOptions({
+      activeProjectId: "space", isAssistantTyping: false, runtimeReady: true,
+      credentialsReady: true, outOfCredits: false,
+      resolveGroupParticipationBeforeSubmit: async ({ metadata }) => ({ mode: "dispatch", metadata }),
+      fetchRuntimeStatus: () => new Promise(resolve => {
+        reportOffline = () => resolve({ preferredRuntimeId: null, runtimes: [] });
+      }),
+    });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    await act(async () => { await resultRef.current!.submitMessage(); });
+    expect(options.performSubmit).toHaveBeenCalledOnce();
+    expect(options.requestRuntimeRecovery).not.toHaveBeenCalled();
+    if (state === "switched") {
+      await act(async () => root.render(<Harness options={{ ...options, activeProjectId: "other" }} resultRef={resultRef} />));
+    }
+    if (state === "unmounted") await act(async () => root.render(null));
+    if (state === "stopped") markManualStop("space");
+    try {
+      await act(async () => reportOffline());
+      expect(options.requestRuntimeRecovery).toHaveBeenCalledTimes(state === "active" ? 1 : 0);
+      expect(options.performSubmit).toHaveBeenCalledOnce();
+    } finally {
+      clearManualStop("space");
+    }
   });
 
   it("carries a scroll away during the runtime check through to dispatch", async () => {

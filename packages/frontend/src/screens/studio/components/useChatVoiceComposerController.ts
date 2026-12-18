@@ -57,7 +57,6 @@ type UseChatVoiceComposerControllerOptions = {
   latestInputValueRef: MutableRefObject<string>;
   messages: ChatMessage[];
   onInputChange: OnInputChange;
-  scheduleSubmitMessage: () => void;
   sendingAttachment: boolean;
   showStatus: ShowStatus;
   touchLikeInput: boolean;
@@ -75,7 +74,6 @@ export function useChatVoiceComposerController({
   latestInputValueRef,
   messages,
   onInputChange,
-  scheduleSubmitMessage,
   sendingAttachment,
   showStatus,
   touchLikeInput,
@@ -762,8 +760,13 @@ export function useChatVoiceComposerController({
     ) {
       return;
     }
-    scheduleSubmitMessage();
-  }, [scheduleSubmitMessage, voiceHoldActive, voiceInputListening, voiceInputStarting, voiceInputTranscribing]);
+    // On desktop, start the send before the next keystroke can land on the button.
+    if (touchLikeInput) {
+      window.setTimeout(() => void invokeSubmitMessage(), 0);
+    } else {
+      void invokeSubmitMessage();
+    }
+  }, [invokeSubmitMessage, touchLikeInput, voiceHoldActive, voiceInputListening, voiceInputStarting, voiceInputTranscribing]);
 
   const {
     recordingIndicatorLabel,
