@@ -185,6 +185,25 @@ export function missingBrokerHooks(containerEnv) {
 
 const brokerServices = ["postgres", "broker", "rathole", "traefik"];
 
+// Docker can accept TCP connections while Postgres is still initializing.
+// Wait for the broker itself to finish migrations and serve HTTP.
+export async function waitForLocalBroker(baseUrl, { fetchImpl = fetch, timeoutMs = 60_000, delayMs = 250 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetchImpl(baseUrl + "/healthz", {
+        redirect: "error",
+        signal: AbortSignal.timeout(Math.max(1, Math.min(3000, deadline - Date.now()))),
+      });
+      if (response.ok && await response.json() === "ok") return true;
+    } catch {
+      // The published port can reset connections until the broker is ready.
+    }
+    await new Promise(resolve => setTimeout(resolve, delayMs));
+  }
+  return false;
+}
+
 // The broker can answer requests even when its private viewer has no route.
 // Check the whole local ingress, including the sidecar that installs routes.
 export async function localBrokerProblem({ running, baseUrl, env = process.env, fetchImpl = fetch }) {

@@ -18,6 +18,7 @@ import {
   ownsControllerListener,
   tunnelBrokerComposeCalls,
   tunnelBrokerStartPlan,
+  waitForLocalBroker,
 } from "./localTunnelBroker.mjs";
 
 const controllerPort = 8788;
@@ -311,6 +312,7 @@ test("the dev launcher uses these rules and never force-kills from its reuse ste
 
   const broker = body("startTunnelBrokerIngressIfNeeded");
   assert.match(broker, /tunnelBrokerComposeCalls\(/);
+  assert.match(broker, /waitForLocalBroker\(/);
   assert.match(broker, /controllerEnv: plan\.controller/);
   assert.doesNotMatch(broker, /process\.env\[|Object\.assign\(process\.env/);
 });
@@ -321,6 +323,21 @@ test("the launcher respects an explicitly advertised tunnel address", () => {
   for (const call of tunnelBrokerComposeCalls({ plan, env, composeFiles: ["stack.yml"] })) {
     assert.equal(call.options.env.INGRESS_HOST, "my-ingress.test");
   }
+});
+
+test("broker startup waits past a published TCP port for the broker's own health response", async () => {
+  const baseUrl = "http://127.0.0.1:8082";
+  const urls = [];
+  const fetchImpl = async url => {
+    urls.push(url);
+    if (urls.length === 1) throw new Error("connection reset");
+    if (urls.length === 2) return Response.json("ok", { status: 503 });
+    if (urls.length === 3) return Response.json("starting");
+    return Response.json("ok");
+  };
+  assert.equal(await waitForLocalBroker(baseUrl, { fetchImpl, delayMs: 0 }), true);
+  assert.deepEqual(urls, Array(4).fill(baseUrl + "/healthz"));
+  assert.equal(await waitForLocalBroker(baseUrl, { fetchImpl, timeoutMs: 0 }), false);
 });
 
 test("a surviving database or a partial ingress cannot pass the local stack check", async () => {

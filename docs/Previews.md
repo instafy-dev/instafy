@@ -462,7 +462,8 @@ creates any tunnel, public or private, and reports tunnel events to it:
 ### Check a local preview
 
 Both `pnpm stack:up` and `pnpm live:up` use the launcher's broker configuration. The latter builds the broker image
-first. The broker advertises `127.0.0.1` by default so the CLI on the host can reach it. In a Docker worker the CLI
+first. The launcher waits for the broker to answer its health check before continuing.
+The broker advertises `127.0.0.1` by default so the CLI on the host can reach it. In a Docker worker the CLI
 uses `host.docker.internal` for that address. An explicit `INGRESS_HOST` takes precedence.
 
 If opening a site returns `previews_unavailable`, run `pnpm stack:check` in the checkout running the controller.

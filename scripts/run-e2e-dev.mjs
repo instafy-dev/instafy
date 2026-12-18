@@ -59,6 +59,7 @@ import {
   tunnelBrokerMode,
   tunnelBrokerComposeCalls,
   tunnelBrokerStartPlan,
+  waitForLocalBroker,
 } from "./lib/localTunnelBroker.mjs";
 import { isRecordedService, stopOwnedService } from "./lib/devStackProcesses.mjs";
 
@@ -1927,11 +1928,7 @@ async function startTunnelBrokerIngressIfNeeded() {
     run(call.command, call.args, call.options);
   }
 
-  const ok = await waitForPort(tunnelBrokerPort, {
-    attempts: 240,
-    delayMs: 250,
-    host: "127.0.0.1",
-  });
+  const ok = await waitForLocalBroker(tunnelBrokerBaseUrlDefault);
   if (!ok) {
     throw new Error(
       `Tunnel-broker failed to start on 127.0.0.1:${tunnelBrokerPort}. Check logs with: docker compose -f ${tunnelBrokerComposeFile} -f ${tunnelBrokerComposeOverride} --profile ingress logs`
