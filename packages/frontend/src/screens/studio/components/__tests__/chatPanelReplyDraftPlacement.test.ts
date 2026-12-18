@@ -23,7 +23,13 @@ describe("ChatPanel's transcript while a reply is written", () => {
     const transcript = chatPanel.slice(start, chatPanel.indexOf("]);", start));
     expect(transcript).toContain("placeReplyDrafts(displayedMessages, replyDrafts.messages)");
     expect(chatPanel).not.toMatch(/\[\.\.\.displayedMessages, \.\.\.replyDrafts\.messages\]/);
-    expect(chatPanel).toMatch(/<ConversationMessageRows[\s\S]*?messages=\{transcriptMessages\}/);
-    expect(chatPanel).toContain("displayedMessages: transcriptMessages,");
+    // Filtering must run after draft placement. Both the rows and scroll
+    // measurements consume the same list, including in the unfiltered view.
+    const filterStart = chatPanel.indexOf("const visibleTranscriptMessages = useMemo(");
+    expect(filterStart).toBeGreaterThan(start);
+    const filter = chatPanel.slice(filterStart, chatPanel.indexOf("]);", filterStart));
+    expect(filter).toMatch(/filterArtifactConversation\(transcriptMessages, [^)]+\) : transcriptMessages/);
+    expect(chatPanel).toMatch(/<ConversationMessageRows[\s\S]*?messages=\{visibleTranscriptMessages\}/);
+    expect(chatPanel).toContain("displayedMessages: visibleTranscriptMessages,");
   });
 });
