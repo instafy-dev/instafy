@@ -109,6 +109,14 @@ The controller already knows the route for this check, so the runtime can skip t
 routing model call. The verifier still needs fresh command evidence. It starts with
 the requested safe tests and inspects the changes in the current workspace.
 
+A Claude Code helper can edit files even when a test command needs approval.
+[Its local session](Local-Engine-Turns.md#33-the-exact-command) cannot display an
+approval prompt. The helper is asked to use file tools and read the relevant tests,
+leaving execution to the final verifier unless the person requested a separate
+check from the helper. A skipped or denied command is never evidence of a passing
+test. Check the verifier’s actual results. Direct messages to Claude Code and the
+owner’s permissions stay unchanged.
+
 When each writer reports one complete Git save and the two revision ranges connect,
 the verifier gets the starting and ending revisions for a focused comparison. A save
 receipt alone cannot establish that the current workspace contains both changes.
