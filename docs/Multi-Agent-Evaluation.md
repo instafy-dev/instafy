@@ -279,6 +279,22 @@ detection requires the controller to expose the search and commentary events.
 The helper gets the full question and a verbatim phrase from it. A completed
 pair goes through the same review as `--helper`.
 
+For a placement test, start two idle, private runtimes belonging to the same
+person. Make the helper login available on just one and leave both agent
+profiles and the space unpinned. Record which runtime leased the first job,
+when the lead requested a check, the time from the helper's creation to its
+lease and the actual overlap. Keep runs with zero overlap in the sample.
+Compare the contents of the reports as well as the final answer. Independent
+confirmation may be useful even when it adds no new evidence.
+
+The CLI can send `researchPartner` with the lead and helper profile IDs on
+the initial read-only discovery message. The controller resolves the primary
+login, checks ownership and capacity, and can use a spare private machine for
+that one turn. The hint sets no preference, reserves no helper slot and
+authorizes no additional work. The helper still goes through ordinary dispatch
+and login checks. A busy peer, a saved machine choice or a controller without
+the hint can result in serial work.
+
 The [web preview](../packages/instafy-cli/README.md#research-a-public-web-question)
 uses ordinary owner messages for discovery. The CLI supplies the original question
 and fixed role instructions. It never gives one researcher's output to another

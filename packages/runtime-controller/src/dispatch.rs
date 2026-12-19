@@ -323,6 +323,8 @@ pub(crate) struct DispatchPromptNormalized {
     /// Only the dedicated research route can bind AI-derived work to a
     /// particular non-local recipient. Never read this from metadata.
     pub(crate) research_agent_id: Option<Uuid>,
+    /// Optional lead placement only. Does not authorize a second turn.
+    pub(crate) research_partner: Option<research::Partner>,
     /// Trusted internal opt-in set only by the automation scheduler. This is
     /// deliberately absent from the public dispatch request shape.
     pub(crate) allow_silent_automation_decline: bool,
@@ -2856,6 +2858,36 @@ pub(crate) async fn process_dispatch_prompt_timed(
     let mut runtime_updated_at = request.runtime_updated_at;
     let mut runtime_display_name = request.runtime_display_name.clone();
 
+    // Keep an eligible computer free without reserving it or changing a
+    // preference. This is an ordinary target, recoverable if the peer stops.
+    let research_runtime = match request.research_partner.take() {
+        Some(pair)
+            if plain_turn
+                && runtime_id.is_none()
+                && project_runtime_preference
+                    .as_ref()
+                    .is_none_or(|p| !p.chosen_by_a_person()) =>
+        {
+            research::lead_runtime(
+                state,
+                &transaction,
+                context,
+                &conversation,
+                &request,
+                &agent_targets,
+                pair,
+                project_runtime_preference
+                    .as_ref()
+                    .and_then(|p| p.runtime_id),
+            )
+            .await?
+        }
+        _ => None,
+    };
+    if let Some(record) = &research_runtime {
+        runtime_id = Some(record.id);
+    }
+
     let allow_runtime_spread = metadata_allows_runtime_spread(&request.metadata);
     if runtime_id.is_none() && !allow_runtime_spread && !all_claude_code {
         if let Some(entry) = project_runtime_preference.as_ref() {
@@ -3264,8 +3296,8 @@ pub(crate) async fn process_dispatch_prompt_timed(
         // Its jobs wait for their person's own computer: no runtime of the
         // space is ensured, started or launched for them.
         None
-    } else if let Some(record) = strict_runtime_record {
-        // Exact targets were already validated under this
+    } else if let Some(record) = strict_runtime_record.or(research_runtime) {
+        // These targets were already validated under this
         // transaction. Re-ensuring them with the
         // project's default provider can both mutate the record and
         // misclassify a valid self-hosted Personal runtime as an unavailable
@@ -4957,6 +4989,7 @@ pub(crate) fn normalize_dispatch_request(
         delegating_job: None,
         placement: None,
         research_agent_id: None,
+        research_partner: None,
         allow_silent_automation_decline: false,
         allow_internal_review: false,
         trigger: None,

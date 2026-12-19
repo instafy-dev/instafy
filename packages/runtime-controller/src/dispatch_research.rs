@@ -14,6 +14,95 @@ use uuid::Uuid;
 
 type Error = (StatusCode, Json<ApiError>);
 
+// On an ordinary owner-authored discovery turn, these identities can only
+// influence placement. They never add a recipient or authorize another job.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Partner {
+    lead_id: Uuid,
+    helper_id: Uuid,
+}
+
+pub(super) async fn lead_runtime(
+    state: &crate::AppState,
+    tx: &tokio_postgres::Transaction<'_>,
+    context: &RequestContext,
+    chat: &ConversationRecord,
+    req: &super::DispatchPromptNormalized,
+    targets: &[AgentTarget],
+    partner: Partner,
+    automatic: Option<Uuid>,
+) -> Result<Option<crate::runtime::RuntimeRecord>, Error> {
+    let [lead] = targets else { return Ok(None) };
+    let owner = require_user_session(context)?;
+    if chat.visibility != "private"
+        || chat.created_by != Some(owner)
+        || chat.thread_kind.is_some()
+        || req.workspace_mode != WORKSPACE_MODE_SHARED_READ
+        || req.metadata["writeIntent"] != false
+        || req.metadata["agentSelection"]["writeScopes"][&lead.handle] != "read_only"
+        || req.prefer_runtime
+        || req.runtime_type.is_some()
+        || !req.grant_ids.is_empty()
+        || req.goal_parent_job_id.is_some()
+        || req.goal_wakeup.is_some()
+        || crate::system_turns::carries_attachments(&req.metadata)
+        || crate::system_turns::carries_prompt_segments(&req.metadata)
+        || crate::multi_agent_plan::text_references_runtime_local_source(&req.prompt_text)
+        || partner.lead_id == partner.helper_id
+        || check_target(partner.lead_id, targets).is_err()
+        || lead.persistent_credential.is_some()
+        || lead.runtime_id.is_some()
+        || !state.config.claude_code_lane.allow(owner)
+    {
+        return Ok(None);
+    }
+
+    use crate::sign_in_room::{load_agent_ais, FirstAi};
+    let Some(helper) = load_agent_ais(tx, &partner.helper_id, &owner).await? else {
+        return Ok(None);
+    };
+    let FirstAi::ClaudeCode(Some(login)) = helper.first else {
+        return Ok(None);
+    };
+    if helper.first.sign_in() != helper.next_with_room() {
+        return Ok(None);
+    }
+    let Some(limit) = super::partner_capacity::other_job_limit_for_pair(tx, req.project_id).await?
+    else {
+        return Ok(None);
+    };
+    // Even an unavailable saved pin belongs to its owner. Also account for
+    // queued jobs before preferring either machine.
+    let row = tx
+        .query_one(
+            "select not exists (
+            select 1 from user_agent_project_settings
+             where project_id=$1 and user_id=$2 and agent_id=$3 and runtime_id is not null
+         ) and (select count(*) from agent_jobs where project_id=$1
+                 and status in ('queued','leased')) <= $4
+           and not exists (select 1 from conversation_participants
+                 where conversation_id=$5 and user_id <> $2)
+           and not exists (select 1 from conversation_messages where conversation_id=$5)
+           and not exists (select 1 from agent_jobs where conversation_id=$5)",
+            &[&req.project_id, &owner, &partner.lead_id, &limit, &chat.id],
+        )
+        .await
+        .map_err(|e| crate::internal_error(format!("check research placement: {e}")))?;
+    if !row.get::<_, bool>(0) {
+        return Ok(None);
+    }
+    crate::runtime::agent_capacity::spare_login_machine(
+        state,
+        tx,
+        req.project_id,
+        owner,
+        login,
+        automatic,
+    )
+    .await
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Message {
@@ -135,8 +224,231 @@ pub(super) fn check_replay(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{ClaudeCodeLaneUsers, DeviceGrantUsers};
     use crate::tests::{sql, sql_one};
-    use crate::tests_provider_space::{with_space, SERVICE_ROLE};
+    use crate::tests_provider_space::{with_space, Harness, SERVICE_ROLE};
+
+    async fn research_pair(h: &mut Harness) -> anyhow::Result<Value> {
+        let s = &h.space;
+        h.state.config.claude_code_lane =
+            ClaudeCodeLaneUsers(DeviceGrantUsers::Only(vec![s.owner]));
+        h.app = axum::Router::new()
+            .merge(crate::conversations::router())
+            .merge(crate::agent::router())
+            .with_state(h.state.clone());
+        let login = Uuid::new_v4();
+        let partner = Uuid::new_v4();
+        sql(
+            &h.pool,
+            "insert into claude_code_logins (id, user_id, label) values ($1, $2, 'Personal')",
+            &[&login, &s.owner],
+        )
+        .await?;
+        sql(
+            &h.pool,
+            "insert into user_agents (id, user_id, provider, handle, display_name, description,
+                                      avatar_seed, claude_code_login_id)
+             values ($1, $2, 'claude-code', 'checker', 'Checker', 'Checks sources', 'checker', $3)",
+            &[&partner, &s.owner, &login],
+        )
+        .await?;
+        let ready = json!({"claudeCode": {
+            "version": 2, "ready": true, "logins": {(login.to_string()): {"ready": true}}
+        }});
+        sql(
+            &h.pool,
+            "update runtimes set capabilities = capabilities ||
+                jsonb_build_object('_instafyRuntimeTokenGeneration', gen_random_uuid()) ||
+                case when id = $2 then $3::jsonb else '{}'::jsonb end
+             where project_id = $1",
+            &[&s.project_id, &s.runtime, &ready],
+        )
+        .await?;
+        Ok(json!({
+            "promptText": "Check the opening hours against the public archive.",
+            "intent": "feature",
+            "researchPartner": {"leadId": s.owner_agent, "helperId": partner},
+            "metadata": {
+                "execution_mode": "apply", "workspaceMode": "shared_read", "writeIntent": false,
+                "agentSelection": {
+                    "active": ["helper"], "mentions": [], "writeScopes": {"helper": "read_only"}
+                }
+            }
+        }))
+    }
+
+    async fn discover(h: &Harness, mut request: Value) -> anyhow::Result<Option<Uuid>> {
+        let s = &h.space;
+        let chat = Uuid::new_v4();
+        // Each case starts with both computers free and a fresh private chat.
+        sql(
+            &h.pool,
+            "update agent_jobs set status = 'completed', completed_at = now()
+             where project_id = $1 and status = 'queued'",
+            &[&s.project_id],
+        )
+        .await?;
+        sql(
+            &h.pool,
+            "insert into conversations (id, project_id, created_by, metadata, visibility)
+             values ($1, $2, $3, '{}'::jsonb, 'private')",
+            &[&chat, &s.project_id, &s.owner],
+        )
+        .await?;
+        request["metadata"]["clientMessageId"] = json!(Uuid::new_v4());
+        let (status, sent) = h
+            .call(
+                "POST",
+                format!("/conversations/{chat}/messages"),
+                Some(&h.token(s.owner)),
+                Some(request),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{sent}");
+        // The hint must neither start a helper nor turn discovery into a
+        // tool-free review. A normal target can be cleared on runtime loss.
+        let row = h
+            .pool
+            .get()
+            .await?
+            .query_one(
+                "select j.target_runtime_id, j.payload, j.id, j.engine,
+                        c.metadata ? 'runtimePreference' as saved
+                 from agent_jobs j join conversations c on c.id = j.conversation_id
+                 where c.id = $1",
+                &[&chat],
+            )
+            .await?;
+        assert_eq!(json!(row.get::<_, Uuid>("id")), sent["jobId"]);
+        assert!(row.get::<_, Option<String>>("engine").is_none());
+        assert!(!row.get::<_, bool>("saved"));
+        let payload: Value = row.get("payload");
+        assert!(payload.get("required_runtime_id").is_none());
+        assert!(payload.get("required_placement").is_none());
+        assert_eq!(payload["executionMode"], "shared_read");
+        let meta = &payload["metadata"];
+        assert_eq!(meta["agent"]["id"], json!(s.owner_agent));
+        assert_eq!(meta["agent"]["writeScope"]["mode"], "read_only");
+        assert_eq!(meta["writeIntent"], false);
+        assert!(meta.get("researchAgentId").is_none());
+        assert!(meta.get("researchPartner").is_none());
+        Ok(row.get("target_runtime_id"))
+    }
+
+    #[tokio::test]
+    async fn research_partner_spares_the_login_machine_for_an_optional_check() -> anyhow::Result<()>
+    {
+        with_space("research-peer", false, |mut h| async move {
+            let request = research_pair(&mut h).await?;
+            let s = &h.space;
+            assert_eq!(discover(&h, request).await?, Some(s.other_machine));
+            assert!(h.lease(s.runtime).await?.is_null());
+            let leased = h.lease(s.other_machine).await?;
+            assert_eq!(
+                leased["payload"]["metadata"]["agent"]["id"],
+                json!(s.owner_agent)
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn research_partner_respects_explicit_placement_and_ignored_hints() -> anyhow::Result<()>
+    {
+        with_space("research-pins", false, |mut h| async move {
+            let request = research_pair(&mut h).await?;
+            let s = &h.space;
+            for id in [s.member_agent, Uuid::new_v4()] {
+                let mut missing = request.clone();
+                missing["researchPartner"]["helperId"] = json!(id);
+                assert_eq!(discover(&h, missing).await?, None);
+            }
+            let mut explicit = request.clone();
+            explicit["runtimeId"] = json!(s.runtime);
+            explicit["preferRuntime"] = json!(false);
+            assert_eq!(discover(&h, explicit).await?, Some(s.runtime));
+            let preferences = &h.state.runtime_preferences;
+            for source in [
+                crate::state::RUNTIME_PREFERENCE_AUTO,
+                crate::state::RUNTIME_PREFERENCE_WORKSPACE,
+            ] {
+                preferences
+                    .set_private(
+                        s.project_id,
+                        s.owner,
+                        Some(s.runtime),
+                        Some(source.into()),
+                        None,
+                    )
+                    .await;
+                assert_eq!(discover(&h, request.clone()).await?, Some(s.other_machine));
+                assert_eq!(
+                    preferences
+                        .get_private(&s.project_id, &s.owner)
+                        .await
+                        .unwrap()
+                        .runtime_id,
+                    Some(s.runtime)
+                );
+            }
+            preferences
+                .set_private(
+                    s.project_id,
+                    s.owner,
+                    Some(s.runtime),
+                    Some("user".into()),
+                    None,
+                )
+                .await;
+            assert_eq!(discover(&h, request.clone()).await?, Some(s.runtime));
+            preferences.clear_private(&s.project_id, &s.owner).await;
+            sql(
+                &h.pool,
+                "insert into user_agent_project_settings (project_id, user_id, agent_id, runtime_id)
+                 values ($1, $2, $3, $4)",
+                &[&s.project_id, &s.owner, &s.owner_agent, &s.runtime],
+            )
+            .await?;
+            assert_eq!(discover(&h, request).await?, Some(s.runtime));
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn research_partner_needs_a_unique_ready_login_and_an_idle_peer() -> anyhow::Result<()> {
+        with_space("research-idle", false, |mut h| async move {
+            let request = research_pair(&mut h).await?;
+            let s = &h.space;
+            let mut plain = request.clone();
+            plain.as_object_mut().unwrap().remove("researchPartner");
+            assert_eq!(discover(&h, plain).await?, None);
+            let mut wrong = request.clone();
+            wrong["researchPartner"]["leadId"] = json!(s.member_agent);
+            assert_eq!(discover(&h, wrong).await?, None);
+
+            sql(&h.pool, "update claude_code_logins set limit_resets_at=now()+interval '1 hour' where user_id=$1", &[&s.owner]).await?;
+            assert_eq!(discover(&h, request.clone()).await?, None);
+            sql(&h.pool, "update claude_code_logins set limit_resets_at=null where user_id=$1", &[&s.owner]).await?;
+
+            let mut second = h.pool.get().await?;
+            let lock = second.transaction().await?;
+            lock.query_one("select id from runtimes where id=$1 for update", &[&s.other_machine]).await?;
+            assert_eq!(discover(&h, request.clone()).await?, None);
+            lock.rollback().await?;
+            drop(second);
+
+            sql(&h.pool, "update runtimes set last_seen_at=now()-interval '2 minutes' where id=$1", &[&s.other_machine]).await?;
+            assert_eq!(discover(&h, request.clone()).await?, None);
+            sql(&h.pool, "update runtimes set last_seen_at=now() where id=$1", &[&s.other_machine]).await?;
+            assert_eq!(discover(&h, request.clone()).await?, Some(s.other_machine));
+            sql(&h.pool, "update runtimes r set capabilities=peer.capabilities from runtimes peer
+                          where r.id=$1 and peer.id=$2", &[&s.other_machine, &s.runtime]).await?;
+            assert_eq!(discover(&h, request).await?, None);
+            Ok(())
+        }).await
+    }
 
     fn body(agent: Uuid) -> Value {
         json!({

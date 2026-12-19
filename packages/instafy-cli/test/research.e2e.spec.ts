@@ -527,13 +527,33 @@ it("checks a gap after the lead finishes and shares only the original question a
 });
 
 it("overlaps a requested check with active research and never duplicates it on completion", async () => {
-  const { runAdaptive, pendingCounts, sends, helperChecks } = await setup("webEarly", requestedCheck);
+  const { runAdaptive, pendingCounts, sends, helperChecks, lead, helper } = await setup("webEarly", requestedCheck);
   const result = await runAdaptive();
   expect(result).toMatchObject({ route: "delegate", answer: webReplies.verify });
   expect(Math.max(...pendingCounts)).toBe(2);
   expect(sends.map(s => s.step)).toEqual(["builder", "reviewer", "verify"]);
   expect(helperChecks).toEqual([1]);
   expectIndependentWebTurn(sends[1].step, sends[1].body, "public archive");
+  expect(sends[0].body).toMatchObject({ researchPartner: { leadId: lead.id, helperId: helper.id } });
+  for (const send of sends.slice(1)) expect(send.body).not.toHaveProperty("researchPartner");
+  for (const send of sends) {
+    expect(send.body).not.toHaveProperty("runtimeId");
+    expect(send.body).not.toHaveProperty("preferRuntime");
+    expect(JSON.stringify(send.body)).not.toContain(helper.claudeCodeLoginId);
+  }
+});
+
+it.each(["webNoTeam", "webSerial", "webAbsent"] as const)("omits the placement hint with no parallel helper (%s)", async scenario => {
+  const { runAdaptive, sends } = await setup(scenario);
+  expect((await runAdaptive()).route).toBe("solo");
+  expect(sends[0].body).not.toHaveProperty("researchPartner");
+});
+
+it("keeps solo and fixed-pair requests independent of optional placement", async () => {
+  const { runWeb, sends, lead, helper } = await setup("web");
+  await runWeb();
+  await runWeb(lead.handle, helper.handle);
+  for (const send of sends) expect(send.body).not.toHaveProperty("researchPartner");
 });
 
 it("recognizes a commentary request that arrived just before completion", async () => {

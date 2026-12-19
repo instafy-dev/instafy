@@ -111,9 +111,10 @@ To let the lead decide when a second opinion would help, name an optional helper
 instafy research "Does DuckDB full-text search update after inserts in 1.5 and 2.0?" --web --lead blair --helper-if-needed kai
 ```
 
-The lead starts immediately. If it finds a gap or conflicting evidence, it can
-ask the helper to check a phrase from your question. The helper can start while
-the lead is searching, or after the lead finishes. If the helper is unavailable
+The lead starts immediately and usually handles lookups and comparisons alone.
+If a gap or disagreement could change the answer and the lead has other evidence
+to gather, it can ask the helper to check a phrase from your question. The helper
+can start while the lead is searching, or after the lead finishes. If the helper is unavailable
 or its run fails, the CLI shows the lead's answer with a warning. A completed check adds a review
 that combines the findings. In JSON, `route` is `solo` or `delegate`, and
 `warning` explains a skipped or failed request. The command stops if it cannot
@@ -127,6 +128,12 @@ a quick answer. Choose at most one helper option and replace the handles with yo
 Either a personal proxy agent or Claude Code can work alone. Both helper options
 need a personal proxy lead and a controller that supports research review.
 Keep the computer running Claude Code online.
+
+If only one of your idle computers can run the optional helper's Claude Code
+login, Instafy tries to start the lead on another idle computer of yours.
+Your agent and space machine choices take priority. The helper's computer
+stays available for other work until the helper actually starts. Older
+controllers use their usual placement.
 
 Use public questions only. Both agents get the entire question. Search terms may
 reach external services. Discovery runs in ordinary private chats with read-only
