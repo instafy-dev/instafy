@@ -173,7 +173,20 @@ including unavailable credentials, keep their original HTTP errors.
 | `proxyUnavailable` | The proxy safety check or connection failed. |
 | `authorizationFailed` | The inference request was denied. |
 | `rateLimited` | The inference request hit a limit. |
+| `requestRejected` | The request was rejected. |
+| `quotaUnavailable` | The request was refused for payment or quota reasons. |
+| `endpointOrModelUnavailable` | The endpoint or model could not be found. |
+| `requestTimeout` | The proxy or provider reported a timeout. |
+| `credentialRenewalFailed` | The proxy could not renew the connection. Check the owner's ChatGPT sign-in. |
+| `dependencyFailed` | A required service or configuration failed. |
+| `transportFailed` | The proxy could not complete its connection to the provider. |
+| `providerFailed` | The provider reported a request or stream failure. |
+| `invalidProviderResponse` | The provider response was malformed or too large. |
+| `gatewayFailed` | The gateway failed without a recognized cause. |
+| `serviceUnavailable` | The service reported it was unavailable. |
+| `serviceFailed` | The service reported another server error. |
 | `requestFailed` | The request failed for another reason. |
+| `responseFailed` | The request reached a successful HTTP response, but the response reported failure. |
 | `invalidResponse` | The response was unreadable or incomplete. |
 | `modelMismatch` | The response did not confirm the requested model. |
 | `effortMismatch` | The response did not confirm the requested reasoning effort. |
@@ -181,6 +194,9 @@ including unavailable credentials, keep their original HTTP errors.
 | `connectionChanged` | The selected connection was no longer eligible after the check. |
 
 These reasons omit provider messages, response content and identifiers.
+The controller uses only recognized codes from a small proxy error response
+to distinguish failures that share a status. A missing or unreadable code
+leaves the broader reason. Keep intake paused until the same connection passes.
 
 The worker requests `gpt-6.3-astra` with Codex's **Ultra** preset. The
 Astra catalog resolves this preset to `xhigh` for inference. If the required

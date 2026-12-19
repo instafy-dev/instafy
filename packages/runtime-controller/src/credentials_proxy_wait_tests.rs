@@ -52,22 +52,19 @@ fn support_probe_details_are_opt_in_and_never_include_upstream_data() {
             headers.insert(name, value.parse().unwrap());
         }
         assert_eq!(
-            support_probe_reply(&headers, failure()),
+            support_probe_reply(support_probe_details(&headers), failure()),
             json!({"ok":false})
         );
     }
     headers.insert(name, "1".parse().unwrap());
-    assert_eq!(support_probe_reply(&headers, Ok(())), json!({"ok":true}));
+    let details = support_probe_details(&headers);
+    assert_eq!(support_probe_reply(details, Ok(())), json!({"ok":true}));
     for (failure, reason) in [
         (SupportProbeFailure::ProxyUnavailable, "proxyUnavailable"),
         (SupportProbeFailure::ConnectionChanged, "connectionChanged"),
-        (support_request_failure(401), "authorizationFailed"),
-        (support_request_failure(403), "authorizationFailed"),
-        (support_request_failure(429), "rateLimited"),
-        (support_request_failure(502), "requestFailed"),
     ] {
         assert_eq!(
-            support_probe_reply(&headers, Err(failure)),
+            support_probe_reply(details, Err(failure)),
             json!({"ok":false,"reason":reason})
         );
     }
@@ -78,7 +75,7 @@ fn support_probe_details_are_opt_in_and_never_include_upstream_data() {
     });
     assert!(check_support_answer(&completed).is_ok());
     for (field, value, reason) in [
-        ("/status", json!("failed"), "requestFailed"),
+        ("/status", json!("failed"), "responseFailed"),
         ("/status", json!("incomplete"), "invalidResponse"),
         ("/model", json!("private provider model"), "modelMismatch"),
         ("/reasoning", JsonValue::Null, "effortMismatch"),
@@ -97,15 +94,89 @@ fn support_probe_details_are_opt_in_and_never_include_upstream_data() {
         let mut answer = completed.clone();
         *answer.pointer_mut(field).unwrap() = value;
         assert_eq!(
-            support_probe_reply(&headers, check_support_answer(&answer)),
+            support_probe_reply(details, check_support_answer(&answer)),
             json!({"ok":false,"reason":reason})
         );
     }
+    let mut error = completed;
+    error["error"] = json!({"code":"upstream_credential_refresh_failed","message":"private reply"});
+    assert_eq!(
+        support_probe_reply(details, check_support_answer(&error)),
+        json!({"ok":false,"reason":"responseFailed"})
+    );
     headers.append(name, "1".parse().unwrap());
     assert_eq!(
-        support_probe_reply(&headers, failure()),
+        support_probe_reply(support_probe_details(&headers), failure()),
         json!({"ok":false})
     );
+}
+
+#[test]
+fn support_errors_require_an_exact_status_and_allowlisted_code() {
+    let check = |status, body: &[u8], reason| {
+        assert_eq!(
+            support_probe_reply(true, Err(support_request_failure(status, body))),
+            json!({"ok":false,"reason":reason})
+        );
+        assert_eq!(
+            support_probe_reply(false, Err(support_request_failure(status, body))),
+            json!({"ok":false})
+        );
+    };
+    for (status, code, reason) in [
+        (308, "upstream_transport_error", "requestFailed"),
+        (400, "upstream_http_error", "requestRejected"),
+        (401, "unknown", "authorizationFailed"),
+        (402, "upstream_insufficient_quota", "quotaUnavailable"),
+        (403, "unknown", "authorizationFailed"),
+        (404, "upstream_http_error", "endpointOrModelUnavailable"),
+        (408, "unknown", "requestTimeout"),
+        (
+            424,
+            "upstream_credential_refresh_failed",
+            "credentialRenewalFailed",
+        ),
+        (424, "upstream_configuration_error", "dependencyFailed"),
+        (424, "upstream_transport_error", "dependencyFailed"),
+        (429, "unknown", "rateLimited"),
+        (499, "upstream_transport_error", "requestRejected"),
+        (500, "upstream_transport_error", "serviceFailed"),
+        (502, "upstream_transport_error", "transportFailed"),
+        (502, "upstream_stream_error", "providerFailed"),
+        (502, "upstream_http_error", "providerFailed"),
+        (502, "upstream_invalid_response", "invalidProviderResponse"),
+        (
+            502,
+            "upstream_response_too_large",
+            "invalidProviderResponse",
+        ),
+        (502, "upstream_credential_refresh_failed", "gatewayFailed"),
+        (503, "upstream_http_error", "serviceUnavailable"),
+        (504, "upstream_timeout", "requestTimeout"),
+        (599, "upstream_transport_error", "serviceFailed"),
+        (600, "upstream_transport_error", "requestFailed"),
+        (0, "upstream_credential_refresh_failed", "requestFailed"),
+    ] {
+        let body = json!({"error":{
+            "code":code,"message":"private provider detail","type":"upstream_error","retryable":false
+        }})
+        .to_string();
+        check(status, body.as_bytes(), reason);
+    }
+    for bad in [
+        "invalid JSON",
+        r#"{"code":"upstream_transport_error"}"#,
+        r#"{"error":{"code":true}}"#,
+        r#"[{"code":"upstream_transport_error"}]"#,
+        r#"{"error":["upstream_transport_error"]}"#,
+        r#"{"error":{"message":"upstream_transport_error"}}"#,
+        r#"{"error":{"code":"upstream_transport_error "}}"#,
+        r#"{"error":{"code":"private","code":"upstream_transport_error"}}"#,
+        r#"{"error":{"code":"private"},"error":{"code":"upstream_transport_error"}}"#,
+    ] {
+        check(502, bad.as_bytes(), "gatewayFailed");
+        check(424, bad.as_bytes(), "dependencyFailed");
+    }
 }
 
 #[tokio::test]
@@ -294,6 +365,19 @@ async fn support_subscription_probe_is_private_and_never_uses_another_login() ->
         );
         let (detail_claims, detail_body) = received.try_recv()?;
         anyhow::ensure!(detail_claims["credential_id"] == json!(login) && detail_body == body);
+        for (status, code, padding, reason) in [
+            (StatusCode::FAILED_DEPENDENCY, "upstream_credential_refresh_failed", 0, "credentialRenewalFailed"),
+            (StatusCode::BAD_GATEWAY, "upstream_transport_error", 0, "transportFailed"),
+            (StatusCode::BAD_GATEWAY, "upstream_transport_error", 4096, "gatewayFailed"),
+        ] {
+            *answer.lock().unwrap() = (status, json!({"error":{"code":code,"message":"x".repeat(padding)}}));
+            anyhow::ensure!(call_router(&detailed, Some(&mine), "POST", uri(login), None).await?
+                == (StatusCode::OK, json!({"ok":false,"reason":reason})));
+            received.try_recv()?;
+            anyhow::ensure!(probe().await? == (StatusCode::OK, json!({"ok":false})));
+            received.try_recv()?;
+            anyhow::ensure!(received.try_recv().is_err(), "unexpected retry");
+        }
         for auth in [None, Some(other.as_str()), Some("Bearer service-role-token")] {
             let (status, error) = call_router(&app, auth, "POST", uri(login), None).await?;
             anyhow::ensure!(status.is_client_error());
