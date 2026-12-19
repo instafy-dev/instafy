@@ -2334,6 +2334,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     lastScrollHeightRef,
     pinnedScrollTopRef,
     recordScrollPosition,
+    resumedAboveLatest,
+    anchorSnapshotKey,
     scrollSnapshotKey,
     requestOlderMessages,
     scrollContainerRef,
@@ -7173,7 +7175,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               rows.push(
                 <ConversationMessageRows
                   identityLayout={chatTranscriptIdentityLayout}
-                  scrollSnapshotKey={scrollSnapshotKey}
+                  scrollSnapshotKey={anchorSnapshotKey}
                   targetedMessageId={messageTargetActive ? requestedMessageId : null}
                   highlightedMessageId={highlightedMessageId}
                   key="conversation-message-rows"
@@ -7640,7 +7642,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           onSelect={selectChatView} onSplitChange={split => updateSurfaces(surfaceScope, state => ({ ...state, split }))}
         /> : null}
         overlayWidth={splitSurfaces ? `calc((1 - var(--conversation-resource-ratio, ${surfaces.ratio})) * 100%)` : undefined}
-        aboveComposer={chatVisible && (hasNewMessages || replyInProgress || (messageTargetActive && chatScrollHistoryVisit)) ? collapseDraft => (
+        aboveComposer={chatVisible && (hasNewMessages || replyInProgress || resumedAboveLatest || (messageTargetActive && chatScrollHistoryVisit)) ? collapseDraft => (
           <ChatNewMessagesButton
             hasNewMessages={hasNewMessages}
             replyInProgress={replyInProgress}

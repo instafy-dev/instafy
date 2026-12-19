@@ -94,6 +94,9 @@
 }
 
 @media (pointer: coarse) {
+  /* Reserve the same width before the saved reply gains its actions, so
+     lines above the reader do not rewrap as streaming ends. */
+  .chat-message-shell.chat-reply-draft,
   .chat-message-shell:has(.chat-message-actions-trigger) {
     /* The target grows with text size. Reserve its overhang within the row,
        retaining the existing 92% reading width wherever it leaves enough room. */

@@ -9,6 +9,15 @@ const input = {
 };
 
 describe("chat history visit identity", () => {
+  it("resumes the chat behind the mobile history drawer unless targeting a message", () => {
+    const search = input.location.search + "&workspaceTab=history";
+    const visit = (suffix: string) => resolveChatScrollHistoryVisit({ ...input,
+      location: { key: "history", search: search + suffix },
+    });
+    expect(visit("")?.resume).toBe(true);
+    expect(visit("&messageId=old-message")?.resume).toBe(false);
+  });
+
   it("keeps the exact message in the matched visit and isolates it from the latest transcript", () => {
     const target = resolveChatScrollHistoryVisit({ ...input, location: { ...input.location, search: `${input.location.search}&messageId=old-message` } });
     expect(target?.messageId).toBe("old-message");
