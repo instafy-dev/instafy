@@ -57,9 +57,8 @@ export function historyHint(scope: string, rows: unknown, now = Date.now()): str
   if (caught) {
     return "In " + caught + " of " + n + " comparable verified decisions here, a second reader caught a material error that the final answer fixed. Consider a separate check when a similar risk exists. A past catch is not proof of a problem here.";
   }
-  if (fresh.every(row => row.outcome === "neutral" && row.pairMs > row.soloMs)) {
-    return "On " + n + " comparable verified decisions here, the lead was correct and a second pass added time without a verified new finding. Prefer handling a similar case yourself unless a specific uncertainty could change the decision.";
-  }
+  // A run of correct answers says little about rare misses. Leave the
+  // original decision prompt intact even if every solo answer was faster.
 }
 
 export function readResearchHint(scope: string, episode: string): string | undefined {

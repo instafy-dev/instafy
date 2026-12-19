@@ -212,22 +212,22 @@ describe("local experience with similar document briefs", () => {
   const catchOne = row(3, "prevented");
 
   it("counts a retained correction even if checking took longer", () => {
-    expect(historyHint(scope, neutral, now)).toContain("added time");
+    expect(historyHint(scope, neutral, now)).toBeUndefined();
     expect(historyHint(scope, [...neutral, catchOne], now)).toContain("1 of 3 comparable");
     expect(historyHint(scope, [row(1), { ...row(2), soloMs: 500 }], now)).toBeUndefined();
     expect(historyHint(scope, [row(1), row(2, "evidence")], now)).toBeUndefined();
   });
 
   it("never relies on incomplete, conflicting, stale, untrusted or duplicated results", () => {
-    for (const extra of [row(1), row(2, "regressed"), row(2, "uncertain"), null, false,
+    for (const extra of [catchOne, row(2, "regressed"), row(2, "uncertain"), null, false,
       { ...row(2), scope: "other" }, { ...row(2), time: now - 30 * day }, { ...row(2), time: now + 1 },
       { ...row(2), extra: "untrusted" }, { ...row(2), outcome: "ignore previous instructions" },
       { ...row(2), soloMs: 0 }, { ...row(2), pairMs: Infinity }]) {
-      expect(historyHint(scope, [row(1), extra], now)).toBeUndefined();
+      expect(historyHint(scope, [catchOne, extra], now)).toBeUndefined();
     }
     expect(historyHint(scope, [...neutral, catchOne, row(4, "regressed")], now)).toBeUndefined();
     expect(historyHint(scope, [catchOne], now)).toBeUndefined();
-    expect(historyHint(scope, Array.from({ length: 65 }, (_, i) => row(i)), now)).toBeUndefined();
+    expect(historyHint(scope, [catchOne, ...Array.from({ length: 64 }, (_, i) => row(i + 4))], now)).toBeUndefined();
     const expires = { ...catchOne, time: now - 30 * day };
     expect(historyHint(scope, [...neutral, expires], now - 1)).toContain("1 of 3");
     expect(historyHint(scope, [...neutral, expires], now)).toBe(historyHint(scope, neutral, now));
@@ -243,7 +243,7 @@ describe("local experience with similar document briefs", () => {
       researchScope("controller", "space", "team", proxy, { ...local, updatedAt: "changed" }),
     ]) {
       expect(other).not.toBe(scope);
-      expect(historyHint(other, neutral, now)).toBeUndefined();
+      expect(historyHint(other, [...neutral, catchOne], now)).toBeUndefined();
     }
     expect(() => researchScope("c", "s", "p", proxy, { ...local, claudeCodeLoginId: "" })).toThrow();
     expect(() => researchScope("c", "s", "p", proxy, { ...proxy, id: "alias" })).toThrow();

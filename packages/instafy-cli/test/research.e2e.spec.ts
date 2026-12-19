@@ -295,6 +295,9 @@ it("keeps local experience scoped to the lead's first document choice", { timeou
   expect((await ask()).learning.advised).toBe(false);
   expect(sends).toHaveLength(after);
   add("3".repeat(64), "neutral");
+  expect((await ask()).learning.advised).toBe(false);
+  expect(sends).toHaveLength(after);
+  add("4".repeat(64), "prevented");
   expect((await run(5, "--helper", "--learn", "elsewhere")).learning.advised).toBe(false);
   expect(await run()).not.toHaveProperty("learning");
   helper.claudeCodeLoginId = randomUUID();

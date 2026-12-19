@@ -214,8 +214,9 @@ A failed receipt check stops reuse after delivery.
 
 The [evaluation guide](../../docs/Multi-Agent-Evaluation.md#learning-from-verified-outcomes)
 explains how a trusted person or grader records and withdraws results. Running
-the command alone never records a win. With enough evidence and available
-capacity the lead gets a short reminder before choosing how to work. It can
+the command alone never records a win. With enough evidence of a material
+correction and capacity for both agents, the lead gets a short reminder.
+Faster solo answers alone never trigger advice. The lead can
 still decide either way. Check `learning.advised` for whether the prompt
 included that reminder and `runs` for who actually worked.
 

@@ -299,10 +299,9 @@ The current brief cannot advise itself. The other results must include at
 least two verified briefs less than 30 days old. A regression, uncertainty
 or invalid observation suppresses advice. A fully correct review that retains
 a helper correction missed by the lead and its self-check can motivate
-another check even when it took longer. If both solos, the lead draft and
-the review always passed and each review took longer than the fastest
-qualifying solo, the reminder favors working alone. Other cases get no
-reminder. Only the lead's first prompt can include the fixed summary.
+another check even when it took longer. Even a series of faster, correct
+solo answers leaves the original prompt unchanged. It can take many cases
+to observe a rare miss. Only the lead's first prompt can include the fixed summary.
 Test whether it actually changes decisions on unseen work. Small related
 samples cannot establish the rate of rare catches.
 
