@@ -126,7 +126,7 @@ export function mountView(
   let framing = 1;
   let framingRadius = radius;
   let applyingCamera = false;
-  const fittedDistance = () => 3.6 * framing * framingRadius / Math.min(1, camera.aspect);
+  const fittedDistance = (aspect = camera.aspect) => 3.6 * framing * framingRadius / Math.min(1, aspect);
   const captureCamera = (): ModelCameraView | null => {
     // A hidden tab can receive several revisions before its first layout.
     if (!sized) return pendingCamera;
@@ -171,7 +171,9 @@ export function mountView(
   };
   const resize = () => {
     const { clientWidth: width, clientHeight: height } = canvas;
-    if (!width || !height) return;
+    // A collapsing pane can briefly measure only a few pixels wide. Fitting it
+    // would clamp the orbit and save that clamp as a user zoom on the next resize.
+    if (!width || !height || fittedDistance(width / height) > controls.maxDistance) return;
     renderer.setSize(width, height, false);
     if (sized && camera.aspect === width / height) {
       render();

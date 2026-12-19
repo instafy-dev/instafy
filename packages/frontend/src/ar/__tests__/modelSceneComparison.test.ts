@@ -221,6 +221,9 @@ it("keeps orbit, pan and relative zoom across taller saved bytes, hidden layout 
     expect(distanceFrom(2 * ratio)).toBeCloseTo(0, 9);
     width = 0;
     resize();
+    // A collapsed panel can still have a nonzero layout during a transition.
+    width = 1;
+    resize();
     width = 480;
     resize();
     expect(next.target.distanceTo(expectedTarget)).toBeCloseTo(0, 9);
