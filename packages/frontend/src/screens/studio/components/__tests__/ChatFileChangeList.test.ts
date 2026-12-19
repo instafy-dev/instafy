@@ -1167,6 +1167,50 @@ describe("ChatFileChangeList", () => {
       }
     });
 
+    it("checks a visible saved copy and opens both versions without expanding its files", async () => {
+      const paths = ["tide-v2.glb", "tide-v2.blend", "tide-v2.scene.json", "tide-v2-change.json"];
+      const group = { label: paths[0], primaryPath: paths[0], paths };
+      const files = paths.map(path => ({ ...fileChange(path), changeType: "created" }));
+      let finish!: (path: string) => void;
+      const find = vi.fn(() => new Promise<string>(resolve => { finish = resolve; }));
+      const Comparison = vi.fn<(props: unknown) => null>(() => null);
+      registerArtifactChangeReviews([{ id: "copy", resolve: () => group, Comparison, findBeforePath: find }]);
+      const compare = () => container.querySelector<HTMLButtonElement>('[data-testid="chat-compare-versions"]');
+      // Only the change card is in view. A positioned marker inside an
+      // action can be clipped while the actual saved artifact is visible.
+      let intersect!: () => void;
+      vi.stubGlobal("IntersectionObserver", class {
+        constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+        observe(node: HTMLElement) {
+          intersect = () => this.callback([{ isIntersecting: node.dataset.testid === "chat-file-change-summary" }]);
+        }
+        disconnect() {}
+      });
+      try {
+        await renderCard({ files, commitRange: gitRange });
+        expect(find).not.toHaveBeenCalled();
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        await act(async () => { intersect(); });
+        expect(find).toHaveBeenCalledTimes(1);
+        expect(container.textContent).not.toContain("Checking versions");
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+        expect(container.textContent).toContain("Checking versions…");
+        expect(compare()).toBeNull();
+        await act(async () => { finish("tide.glb"); });
+        vi.useRealTimers();
+        expect(container.textContent).not.toContain("Checking versions");
+        expect(container.querySelectorAll('[data-testid="chat-file-change-file-chip"]')).toHaveLength(1);
+        expect(fetchWorkspaceGitDiff).not.toHaveBeenCalled();
+        expect(Comparison).not.toHaveBeenCalled();
+        await act(async () => { compare()!.click(); });
+        expect(Comparison.mock.calls[0]?.[0]).toMatchObject({ group, base, head, beforePath: "tide.glb" });
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+        registerArtifactChangeReviews([]);
+      }
+    });
+
     it("does not retarget a saved copy when a previous turn answers late", async () => {
       let answerFirst!: (path: string) => void;
       const find = vi.fn()

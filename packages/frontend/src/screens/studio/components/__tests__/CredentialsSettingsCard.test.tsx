@@ -9,6 +9,12 @@ import { StudioDraftNavigationGuard } from "../../../../navigation/StudioDraftNa
 import { CredentialsSettingsCard } from "../CredentialsSettingsCard";
 import { AiPanel } from "../AiPanel";
 import { clearPendingAgentProfileTarget, setPendingAgentProfileTarget, setPendingNewAgentProfile } from "../agentProfileDeepLink";
+import { preferredReviewers } from "../reviewerPreference";
+
+vi.mock("../../../../projects/ProjectStateProvider", async importOriginal => ({
+  ...await importOriginal<typeof import("../../../../projects/ProjectStateProvider")>(),
+  useOptionalActiveProjectId: () => "space",
+}));
 import type { AgentProfileModal } from "../AgentProfileModal";
 
 const mocks = vi.hoisted(() => ({
@@ -65,6 +71,7 @@ vi.mock("../../../../sdk/instafy", () => ({
   controllerBaseUrl: "http://127.0.0.1:8789",
   runtimeControllerEnabled: true,
   controllerClient: {
+    runtimes: { fetchStatus: async () => null },
     agents: {
       create: mocks.createAgent,
       list: mocks.listAgents,
@@ -198,6 +205,7 @@ describe("CredentialsSettingsCard", () => {
   });
 
   afterEach(async () => {
+    sessionStorage.clear();
     await act(async () => {
       root.unmount();
     });
@@ -528,6 +536,7 @@ describe("CredentialsSettingsCard", () => {
     expect(mocks.createAgent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       credentialId: null, provider: "openai", model: null, handle: "reviewer", displayName: "Reviewer",
     }));
+    expect(preferredReviewers("user-1", "space", new Map([[inheritedAgent.id, inheritedAgent]]))).toEqual([]);
     expect(mocks.agentProfileProps?.isOpen).toBe(false);
   });
 
@@ -605,6 +614,7 @@ describe("CredentialsSettingsCard", () => {
     mocks.createAgent.mockResolvedValue({ success: true, agent: inheritedAgent });
     await act(async () => mocks.agentProfileProps!.onHandleChange("@reviewer"));
     await saveProfile();
+    expect(preferredReviewers("user-1", "space", new Map([[inheritedAgent.id, inheritedAgent]]))).toEqual(["helper"]);
     expect(mocks.agentProfileProps?.isOpen).toBe(false);
     expect(mocks.openConversationTab).not.toHaveBeenCalled();
   });

@@ -383,6 +383,7 @@ import {
 } from "./chatHumanIdentity";
 import { ChatComposerSurface } from "./ChatComposerSurface";
 import { AgentRoutePreview, savedChangeAction } from "./AgentRoutePreview";
+import { preferredReviewers } from "./reviewerPreference";
 import { useComposerAgentOptions } from "./useComposerAgentOptions";
 import { useAutomaticPartner, type PartnerPicker } from "./useAutomaticPartner";
 import { useViewerSignIns } from "../../../conversations/aiSignIns";
@@ -4542,7 +4543,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const selectedHandoff = useMemo(() => selectedMessage && activeConversation?.threadKind !== "agent"
     ? selectedReplyHandoff(selectedMessage, recentMessages, availableAgentById, currentUserId) : null,
   [selectedMessage, recentMessages, availableAgentById, currentUserId, activeConversation?.threadKind]);
-  const selectedReview = selectedHandoff ? savedChangeAction(routes, selectedHandoff) : null;
+  const selectedReview = selectedHandoff ? savedChangeAction(
+    routes, selectedHandoff, preferredReviewers(currentUserId, activeProjectId, availableAgentById),
+  ) : null;
+  const reviewTarget = handoff?.revision && !handoff.partial && handoff.id === sourceId
+    ? availableAgentById.get(activeConversation?.reviewDraft?.targetAgentId ?? "") : undefined;
   // Re-read the controller's owner-only hint after a failure or a reset. No
   // polling or per-keystroke requests, and no account data in a sent message.
   const latestFailureId = recentMessages.findLast((message) => getMessageType(message) === "error")?.id;
@@ -5140,6 +5145,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     composerAwareness,
     composerBrowserTransport: composerArtifact?.kind === "browser" ? browserTransport : null,
     reviewDraft: activeConversation?.reviewDraft,
+    reviewerHandle: reviewTarget?.handle !== handoff?.handle ? reviewTarget?.handle : undefined,
     supportsReview,
     activeConversationEntry,
     activeConversationId,
