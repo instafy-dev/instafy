@@ -586,6 +586,23 @@ describe("useChatScrollController", () => {
     expect(restored.scrollTop).toBe(480);
   });
 
+  it("keeps the reader inside a long reply as its draft becomes a saved message", async () => {
+    const conversationId = "finishing-reply";
+    const render = (id: string) => act(async () => root.render(
+      <AnchorHarness conversationId={conversationId} scrollHeight={1800} rows={[
+        { id: "question", top: 0, height: 150 }, { id, top: 150, height: 1650 },
+      ]} />,
+    ));
+    await render("reply-draft:job");
+    const scroller = container.querySelector('[data-testid="anchor-scroll"]') as HTMLDivElement;
+    scroller.scrollTop = 381;
+    scroller.dispatchEvent(new Event("scroll"));
+    expect(savedAnchor(conversationId)).toBe("reply-draft:job");
+    await render("answer");
+    expect(scroller.scrollTop).toBe(381);
+    expect(savedAnchor(conversationId)).toBe("answer");
+  });
+
   it("starts at the oldest retained row when the saved anchor was evicted", async () => {
     const conversationId = "anchor-evicted-history";
     await act(async () => root.render(<AnchorHarness conversationId={conversationId} scrollHeight={1200} rows={[

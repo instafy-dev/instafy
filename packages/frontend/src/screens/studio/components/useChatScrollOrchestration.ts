@@ -6,6 +6,7 @@ import {
   useState,
   type MutableRefObject,
 } from "react";
+import { REPLY_DRAFT_ID_PREFIX } from "../../../conversations/replyDrafts";
 import type { ChatMessage } from "../types";
 import type { AiCredentialsGateState } from "./AiCredentialsStatusBubble";
 import { chatScrollSnapshotKey, chatTranscriptPrefix, type ChatScrollHistoryVisit } from "./chatScrollHistory";
@@ -553,10 +554,9 @@ export function useChatScrollController({
     const anchorRow = snapshot.anchor ? findMessageAnchorRow(node, snapshot.anchor) : null;
     const target = anchorRow && snapshot.anchor
       ? node.scrollTop + anchorRow.getBoundingClientRect().top - node.getBoundingClientRect().top - snapshot.anchor.offset
-      // An evicted anchor belongs to older history. Start at the oldest loaded
-      // row so the reader can continue paging back, rather than jumping to an
-      // unrelated message at the former absolute offset.
-      : snapshot.anchor ? 0 : snapshot.scrollTop;
+      // Saving the streamed answer replaces its temporary row in place.
+      // Keep that offset. Only an evicted history row starts at the top.
+      : snapshot.anchor && !snapshot.anchor.messageId.startsWith(REPLY_DRAFT_ID_PREFIX) ? 0 : snapshot.scrollTop;
     node.scrollTop = Math.max(0, Math.min(target, maxScrollTop));
     lastScrollHeightRef.current = node.scrollHeight;
     // A previous visit may have used a different width without this scroller resizing.
