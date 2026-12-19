@@ -951,9 +951,10 @@ The composer exposes three one-shot actions instead of a persistent delivery mod
 
 - **Steer** adds the message to the matching agent's active turn. While that turn is active,
   `Enter` and the primary send control steer it. If the agent is starting up, the controller
-  waits up to ten seconds for that turn to accept input. You can start typing the next
-  message right away. If the turn stays unavailable, Studio restores the correction in the
-  editor or keeps it as a separate draft if you already started another message.
+  waits up to ten seconds for that turn to accept input. You can send another text
+  correction to the same turn right away. Studio delivers the corrections in order.
+  If a correction is unconfirmed, Studio keeps it and any waiting corrections as drafts
+  in the original chat, preserving any new text in the editor.
   A turn that is using a browser can be steered
   only by the person who started it. Teammates can queue a message instead. Studio marks the
   message as pending until the agent accepts it. If the turn rejects it, use **Copy message**
