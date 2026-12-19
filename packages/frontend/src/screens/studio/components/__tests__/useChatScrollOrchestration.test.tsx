@@ -796,10 +796,14 @@ describe("useChatScrollController", () => {
     await render("reopened", 200, true);
     await render("reopened", 200);
     expect(scroller().scrollTop).toBe(630);
+    expect(scroller().style.getPropertyValue("overflow-anchor")).toBe("none");
     scroller().scrollTop = 1200;
+    await act(async () => resizeCallback?.([], {} as ResizeObserver));
+    expect(scroller().style.getPropertyValue("overflow-anchor")).toBe("");
     await act(async () => root.render(null));
     await render("following", 300);
     expect(scroller().scrollTop).toBe(1300);
+    expect(scroller().style.getPropertyValue("overflow-anchor")).toBe("");
   });
 
   it.each(["route-first", "transcript-first"])("does not assign stale transcript geometry during %s hydration", async (order) => {

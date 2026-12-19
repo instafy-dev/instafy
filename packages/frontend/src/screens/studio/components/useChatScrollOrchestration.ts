@@ -200,14 +200,14 @@ export function useChatScrollController({
   const restoredSnapshotKeyRef = useRef<string | null>(null);
   const restoringInitialHistoryRef = useRef(false);
   const historyScrollAnchorRef = useRef<{
-    active: boolean;
+    node: HTMLDivElement | null;
     baseScrollTop: number;
     baseScrollHeight: number;
     appliedScrollTop: number;
     timeoutId: number | null;
     messageAnchor: MessageScrollAnchor | null;
   }>({
-    active: false,
+    node: null,
     baseScrollTop: 0,
     baseScrollHeight: 0,
     appliedScrollTop: 0,
@@ -284,8 +284,9 @@ export function useChatScrollController({
     if (anchor.timeoutId !== null && typeof window !== "undefined") {
       window.clearTimeout(anchor.timeoutId);
     }
+    if (anchor.messageAnchor) anchor.node?.style.removeProperty("overflow-anchor");
     historyScrollAnchorRef.current = {
-      active: false,
+      node: null,
       baseScrollTop: 0,
       baseScrollHeight: 0,
       appliedScrollTop: 0,
@@ -306,7 +307,7 @@ export function useChatScrollController({
   const applyHistoryScrollAnchor = useCallback((widthChanged = false) => {
     const node = scrollContainerRef.current;
     const anchor = historyScrollAnchorRef.current;
-    if (!node || !anchor.active) {
+    if (!node || node !== anchor.node) {
       return false;
     }
 
@@ -338,8 +339,11 @@ export function useChatScrollController({
 
   const startHistoryScrollAnchor = useCallback((node: HTMLDivElement, messageAnchor: MessageScrollAnchor | null = null) => {
     clearHistoryScrollAnchor();
+    // While we hold the message offset, Chromium can independently anchor a
+    // line inside the reply and shift the reader as Markdown finishes layout.
+    if (messageAnchor) node.style.setProperty("overflow-anchor", "none");
     historyScrollAnchorRef.current = {
-      active: true,
+      node,
       baseScrollTop: node.scrollTop,
       baseScrollHeight: node.scrollHeight,
       appliedScrollTop: node.scrollTop,
@@ -519,7 +523,7 @@ export function useChatScrollController({
       // reanchor a reader; normal new-message bottom-following stays with the
       // existing scroll synchronizer.
       if (historyPaginationRef.current.pending) return;
-      if (historyScrollAnchorRef.current.active) {
+      if (historyScrollAnchorRef.current.node) {
         if (!historyScrollAnchorRef.current.messageAnchor) {
           applyHistoryScrollAnchor();
           return;
