@@ -1,4 +1,5 @@
-import { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { MessageSelectionReplyContext } from "./messageSelectionReply";
 import type { SentPageAttachmentInfo } from "./sentPageAttachment";
 
 export type PendingChatImageAttachment = {
@@ -19,9 +20,10 @@ export function revokeAttachmentPreview(previewUrl: string) {
 
 const EMPTY_ATTACHMENTS: PendingChatImageAttachment[] = [];
 
-/** Files remain in session memory, scoped to an account and each chat's draft key. */
+/** Files and quoted sources remain in session memory, scoped to an account and each chat's draft key. */
 class ChatAttachmentDraftStore {
   private drafts = new Map<string, PendingChatImageAttachment[]>();
+  private replies = new Map<string, MessageSelectionReplyContext>();
   private listeners = new Set<() => void>();
   private released = false;
   subscribe = (listener: () => void) => {
@@ -44,9 +46,16 @@ class ChatAttachmentDraftStore {
     else this.drafts.delete(key);
     this.listeners.forEach(listener => listener());
   };
+  getReply(key: string) { return this.replies.get(key) ?? null; }
+  setReply(key: string, context: MessageSelectionReplyContext | null) {
+    if (this.released) return;
+    if (context) this.replies.set(key, context);
+    else this.replies.delete(key);
+  }
   retain = () => { this.released = false; };
   release = () => {
     this.released = true;
+    this.replies.clear();
     for (const attachments of this.drafts.values()) {
       for (const item of attachments) revokeAttachmentPreview(item.previewUrl);
     }
@@ -71,10 +80,16 @@ export function ChatAttachmentDraftsProvider({ children }: { children: ReactNode
   return <Context.Provider value={store}>{children}</Context.Provider>;
 }
 
-export function useChatAttachmentDrafts() {
+export function useChatAttachmentDrafts(draftKey: string) {
   const shared = useContext(Context);
   const local = useOwnedAttachmentDrafts();
   const store = shared ?? local;
   const drafts = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  return { drafts, store };
+  // Keep the ref bound to the originating draft even if a send finishes
+  // after a panel change. The composer text drives rendering as before.
+  const pendingReplyContextRef = useMemo(() => ({
+    get current() { return store.getReply(draftKey); },
+    set current(context) { store.setReply(draftKey, context); },
+  }), [store, draftKey]);
+  return { drafts, store, pendingReplyContextRef };
 }

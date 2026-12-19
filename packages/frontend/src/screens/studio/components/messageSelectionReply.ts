@@ -131,10 +131,8 @@ export function shouldAttachPendingReplyContext(
     return false;
   }
   const trimmed = message.trimStart();
-  if (!trimmed.startsWith(">")) {
-    return false;
-  }
-  return message.includes(context.selectedText.slice(0, Math.min(context.selectedText.length, 96)));
+  const quote = formatSelectionReplyComposerText({ context }).trimEnd();
+  return trimmed === quote || trimmed.startsWith(quote + "\n");
 }
 
 export function shouldStageSelectionReplyDraft(action: MessageSelectionReplyAction): boolean {
