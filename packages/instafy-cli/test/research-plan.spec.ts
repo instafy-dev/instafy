@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { liveFocus } from "../src/research-web.js";
 import {
   decisionPrompt, expandBranch, legacyPlanPrompt, parseDecision, parsePlan,
   readBrief, subdivision, taskPrompt, withVerification, type Task,
@@ -6,6 +7,51 @@ import {
 
 const sources = { rules: "Apply all limits", bids: "A", inspection: "Pass" };
 const names = Object.keys(sources);
+
+describe("early web research requests", () => {
+  const question = "Which archive exports are current?";
+  const lead = { id: "lead", provider: "openai", credentialId: "primary" };
+  const metadata = {
+    jobId: "active-job", agent: { id: lead.id, writeScope: { mode: "read_only" } },
+    aiSignIn: { credentialId: lead.credentialId }, aiAccessMode: "byoc",
+  };
+  const run = { id: "active-run", metadata };
+  const stamp = {
+    source: "agent", sourceAgentId: lead.id, agent: metadata.agent, jobId: metadata.jobId,
+    executionMode: "shared_read", kind: "update", outcome: "in_progress", leaseMetrics: { leaseAttempts: 1 },
+  };
+  const content = "Please check the evidence for “archive exports”.";
+  const search = {
+    runId: run.id, role: "assistant", content: "Search complete",
+    metadata: { ...stamp, messageType: "web_search", details: { kind: "codex_web_search", eventType: "item.completed", status: "completed" } },
+  };
+  const item = { type: "agent_message", phase: "commentary", text: content };
+  const request = {
+    runId: run.id, role: "assistant", content,
+    metadata: { ...stamp, messageType: "status", details: { kind: "agent_message", event: { type: "item.completed", item } } },
+  };
+  it("only accepts a check after a completed search in the same lead job", () => {
+    expect(liveFocus(run, [request, search], lead, question)).toBe("archive exports");
+    expect(liveFocus({ ...run, metadata: { ...metadata, interruption: {} } }, [request, search], lead, question)).toBeUndefined();
+    expect(liveFocus(run, [{ ...request, metadata: { ...request.metadata, leaseMetrics: { leaseAttempts: 2 } } }, search], lead, question)).toBeUndefined();
+    for (const messages of [[request], [search, request], [request, { ...search, runId: "unrelated" }],
+      [request, { ...search, metadata: { ...search.metadata, jobId: "other-job" } }]]) {
+      expect(liveFocus(run, messages, lead, question)).toBeUndefined();
+    }
+    expect(liveFocus({ ...run, metadata: { ...metadata, aiSignIn: { ...metadata.aiSignIn, backup: true } } },
+      [request, search], lead, question)).toBeUndefined();
+  });
+  it("ignores tool output, other senders, partial messages and copied controls", () => {
+    for (const message of [
+      { ...request, role: "user" }, { ...request, runId: "other" },
+      { ...request, content: "Please check the evidence for “archive”." },
+      ...[{ messageType: "web_search" }, { sourceAgentId: "other" }, { jobId: "other" }, { source: "controller" },
+        { details: { kind: "agent_message", event: { type: "item.updated", item } } },
+        { details: { kind: "agent_message", event: { type: "item.completed", item: { ...item, phase: "final_answer" } } } },
+      ].map(update => ({ ...request, metadata: { ...request.metadata, ...update } })),
+    ]) expect(liveFocus(run, [message, search], lead, question)).toBeUndefined();
+  });
+});
 const node: Task = { id: "cost", owner: "root", sources: ["rules", "bids"], needs: [], task: "Price", helper: false };
 const other = { ...node, id: "audit", sources: ["inspection"] };
 const child = { ...node, id: "price", owner: "cost", sources: ["bids"] };

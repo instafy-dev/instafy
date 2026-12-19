@@ -50,6 +50,7 @@ type RunSnapshot = {
   id: string;
   conversation_id?: string | null;
   status: string;
+  metadata?: Record<string, unknown> | null;
 };
 
 function resolveProjectId(rawProject: string | undefined): string {
@@ -327,13 +328,14 @@ function fetchConversationPage(
   conversationId: string,
   options: ChatCommonOptions,
   cursor?: string,
+  limit = 200,
 ) {
   return requestControllerApiJson<ConversationMessagesPage>({
     method: "GET",
     path: `/conversations/${encodeURIComponent(conversationId)}/messages`,
     controllerUrl: options.controllerUrl,
     accessToken: options.accessToken,
-    query: cursor ? ["limit=200", `cursor=${cursor}`] : ["limit=200"],
+    query: cursor ? [`limit=${limit}`, `cursor=${cursor}`] : [`limit=${limit}`],
   });
 }
 
@@ -371,11 +373,14 @@ function findLatestAssistantReply(
   return null;
 }
 
+export class ResearchRunFailed extends Error {}
+
 // A finding must come from a successful run. Streaming replies, including a
 // partial answer just before cancellation, cannot unblock dependent tasks.
 export async function researchReply(
   conversationId: string, runId: string, options: ChatCommonOptions,
   validate?: (metadata: Record<string, unknown>) => void,
+  observer?: { due: boolean; observe: (run: RunSnapshot, messages: ConversationMessage[]) => void },
 ) {
   let run = await pollRunStatus(conversationId, runId, options);
   if (!run) {
@@ -391,7 +396,11 @@ export async function researchReply(
   if (!run) throw new Error(`Cannot find research run ${runId}.`);
   if (run.status !== "success" && !isSuccessfulTerminalStatus(run.status)) {
     if (isTerminalStatus(run.status) || run.status === "expired") {
-      throw new Error(`Research run ${runId} did not succeed. Inspect the run before starting a new study.`);
+      throw new ResearchRunFailed(`Research run ${runId} did not succeed. Inspect the run before starting a new study.`);
+    }
+    if (observer?.due && run.status === "in_progress" && run.conversation_id === conversationId) {
+      const page = await fetchConversationPage(conversationId, options, undefined, 24);
+      if (Array.isArray(page?.messages)) observer.observe(run, page.messages);
     }
     return null;
   }
@@ -407,6 +416,8 @@ export async function researchReply(
       !message.metadata?.kind && isAssistantReplyCandidate(message, runId));
     if (reply) {
       validate?.(reply.metadata!);
+      // The last update may arrive between our previous poll and completion.
+      if (observer && run.conversation_id === conversationId) observer.observe(run, messages);
       return reply.content;
     }
     if (!page?.hasMore) throw new Error(`Research run ${runId} has no final answer.`);
