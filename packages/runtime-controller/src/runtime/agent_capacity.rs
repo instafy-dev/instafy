@@ -266,6 +266,80 @@ async fn machines(
     Ok(available)
 }
 
+// A flexible read-only lead can use a spare computer without taking the
+// only one that could accept a later local-engine check. This does not
+// promise a second slot or bypass admission when that check actually runs.
+pub(crate) async fn spare_login_machine(
+    state: &AppState,
+    tx: &Transaction<'_>,
+    project: Uuid,
+    owner: Uuid,
+    login: Uuid,
+    automatic: Option<Uuid>,
+) -> Result<Option<RuntimeRecord>, Error> {
+    let placed = tx
+        .query_one(
+            "select pg_try_advisory_xact_lock(hashtextextended($1, 0))",
+            &[&format!("agent-placement:{project}")],
+        )
+        .await
+        .map_err(|e| internal_error(format!("check research placement lock: {e}")))?;
+    if !placed.get::<_, bool>(0) {
+        return Ok(None);
+    }
+    let idle_private = |m: &Machine| {
+        m.idle
+            && m.record.active_lease_id.is_none()
+            && runtime_is_private_self_hosted(state, &m.record.provider, &m.record.capabilities)
+            && matches!(
+                super::runtime_generation_from_capabilities(&m.record.capabilities),
+                Ok(Some(_))
+            )
+    };
+    let eligible = |m: &Machine| {
+        crate::claude_code_lane::runtime_takes_lane_turns(state, &m.record, owner, login)
+    };
+    let candidates = machines(state, tx, project, owner, None, false, None).await?;
+    let mut local = candidates.iter().filter(|m| idle_private(m) && eligible(m));
+    let Some(computer) = local.next() else {
+        return Ok(None);
+    };
+    // Only steer away from an automatic default if it is this very
+    // computer. Never move a hosted default to a private pool.
+    if local.next().is_some() || automatic.is_some_and(|id| id != computer.record.id) {
+        return Ok(None);
+    }
+    let Some(peer) = candidates.iter().find(|m| idle_private(m) && !eligible(m)) else {
+        return Ok(None);
+    };
+    // Lock just this pair against stop or re-registration, skipping a busy
+    // lock. A queued ordinary job can also have a target without a strict pin.
+    let mut lead = None;
+    for (id, for_helper) in [(computer.record.id, true), (peer.record.id, false)] {
+        let Some(m) = machines(state, tx, project, owner, None, false, Some(id))
+            .await?
+            .pop()
+        else {
+            return Ok(None);
+        };
+        if !idle_private(&m) || eligible(&m) != for_helper {
+            return Ok(None);
+        }
+        if !for_helper {
+            lead = Some(m.record);
+        }
+    }
+    let queued = tx
+        .query_opt(
+            "select 1 from agent_jobs where project_id=$1 and status='queued'
+          and (target_runtime_id in ($2,$3) or target_runtime_id is null) limit 1",
+            &[&project, &computer.record.id, &peer.record.id],
+        )
+        .await
+        .map_err(|e| internal_error(format!("check queued research work: {e}")))?;
+    Ok(if queued.is_none() { lead } else { None })
+}
+
 /// Older clients can send an automatic retry without recognizing the
 /// placement flag on the original message. A relative target cannot be
 /// reconstructed by an ordinary resend once the original job has ended.

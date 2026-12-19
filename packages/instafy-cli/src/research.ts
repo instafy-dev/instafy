@@ -147,6 +147,9 @@ export async function research(file: string, options: Options) {
       }
       const handles = [recipient.handle];
       return (await post<{ runId: string }>(url, {
+        // A hint for this send only. Older controllers can ignore it.
+        researchPartner: adaptive && discovery && !work.helper && limit > 1 && helper?.provider === "claude-code"
+          ? { leadId: lead.id, helperId: helper.id } : undefined,
         promptText: discovery ? discoveryPrompt(brief.question,
           work.helper ? "helper" : adaptive ? "adaptive" : helper ? "lead" : "solo",
           work.helper ? focus : undefined) : promptText,
