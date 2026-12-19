@@ -234,6 +234,11 @@ export function useChatScrollController({
     }
     if (awaitingReflow()) return;
     const distanceFromBottom = node.scrollHeight - (node.scrollTop + node.clientHeight);
+    // A terminal event can remove the draft one render before the saved
+    // message arrives. The browser clamps the shorter transcript to its end.
+    const prior = conversationScrollSnapshots.get(snapshotKey);
+    if (distanceFromBottom <= 1 && prior?.anchor?.messageId.startsWith(REPLY_DRAFT_ID_PREFIX) &&
+        prior.scrollTop > node.scrollTop && !findMessageAnchorRow(node, prior.anchor)) return;
     // Not scrolled up from our own pin while following: the transcript grew
     // below the reader, who never left the bottom. Saving that as a reading
     // position made the next render restore it and stop following.
