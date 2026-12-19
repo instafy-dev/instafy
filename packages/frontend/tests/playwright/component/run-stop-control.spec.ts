@@ -19,7 +19,7 @@ async function closeAgentOptions(page: Page) {
   await expect(agentOptions(page)).toHaveCount(0);
 }
 
-async function openFixture(page: Page, scenario = "thinking") {
+async function openFixture(page: Page, scenario = "thinking", withArtifact = false) {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("response", response => { if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`); });
@@ -28,7 +28,8 @@ async function openFixture(page: Page, scenario = "thinking") {
   }
   if (["review", "self-review", "feedback", "ordinary", "solo"].includes(scenario)) {
     const feedback = scenario === "feedback";
-    await page.goto(`${FIXTURE}?navigation=compact&review${feedback ? "&feedback" : scenario === "solo" ? "&solo" : ""}`);
+    const mode = feedback ? "&feedback" : scenario === "solo" ? "&solo" : "";
+    await page.goto(`${FIXTURE}?navigation=compact&review${mode}${withArtifact ? "&artifact" : ""}`);
     await expect(page.getByTestId("chat-input")).toBeVisible();
     if (scenario === "ordinary" || scenario === "solo") return errors;
     const picker = page.getByLabel(feedback ? "Choose who follows up" : "Choose agent");
@@ -103,6 +104,55 @@ test("an ordinary @tag opens options from the keyboard without sending or changi
 for (const mobile of [false, true]) {
   test.describe(mobile ? "Mobile helper" : "Desktop helper", () => {
     test.use({ hasTouch: mobile, isMobile: mobile, viewport: mobile ? { width: 320, height: 640 } : { width: 1200, height: 800 } });
+    test("review actions stay separate from the current model", async ({ page }) => {
+      const errors = await openFixture(page, "solo", true);
+      const model = page.getByTestId("composer-artifact");
+      const add = page.getByRole("button", { name: "Add agent" });
+      const ask = page.getByRole("button", { name: "Ask for feedback…" });
+      await expect(page.getByTestId("chat-composer-joined-toolbar")).toHaveCount(0);
+      await expect(model.getByRole("button")).toHaveAccessibleName(/Automatic .*stand.glb/);
+      await expect(model.getByText("stand.glb")).toBeVisible({ visible: !mobile });
+      await expect(model).not.toContainText("Auto");
+      for (const action of [add, ask]) {
+        await expect(action).toBeInViewport({ ratio: 1 });
+        const button = (await action.boundingBox())!;
+        const composer = (await page.getByTestId("chat-composer-surface").boundingBox())!;
+        expect(Math.round(button.height)).toBeGreaterThanOrEqual(mobile ? 44 : 24);
+        expect(Math.round(composer.y - button.y - button.height)).toBeGreaterThanOrEqual(mobile ? 8 : 12);
+        if (mobile) await action.tap(); else await action.click();
+      }
+      await expect(page.getByTestId("chat-input")).toContainText("@reader1");
+      await expect(page.getByTestId("agent-route-preview")).toHaveCount(0);
+      await expect(model).toContainText("stand.glb");
+      expect(errors).toEqual([]);
+    });
+
+    test("the context menu can pause, pin and resume without taking a row for automatic context", async ({ page }) => {
+      const errors = await openFixture(page, "solo", true);
+      const input = page.getByTestId("chat-input");
+      const toolbar = page.getByTestId("chat-composer-joined-toolbar");
+      const trigger = page.getByRole("button", { name: /^(Change context|Choose context)/ });
+      await input.fill("Change this");
+      const choose = async (name: RegExp) => {
+        if (mobile) await trigger.tap(); else await trigger.click();
+        const item = page.getByRole("menuitem", { name });
+        await expect(item).toBeInViewport({ ratio: 1 });
+        if (mobile) await item.tap(); else await item.click();
+        await expect(page.getByRole("menu")).toBeHidden();
+        await expect(input).toHaveText("Change this");
+        await expect(trigger).toBeInViewport({ ratio: 1 });
+      };
+      await choose(/Remove context/);
+      await expect(trigger).toHaveAccessibleName("Choose context");
+      await expect(toolbar).toHaveCount(0);
+      await choose(/^stand\.glb/);
+      await expect(toolbar).toContainText("stand.glb");
+      await choose(/Automatic/);
+      await expect(trigger).toHaveAccessibleName(/Automatic .*stand.glb/);
+      await expect(toolbar).toHaveCount(0);
+      expect(errors).toEqual([]);
+    });
+
     test("one message can ask for help without changing the draft or the next message", async ({ page }) => {
       const errors = await openFixture(page, "ordinary");
       const input = page.getByTestId("chat-input");
