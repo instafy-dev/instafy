@@ -38,7 +38,7 @@ const checkRequest = "Please check the evidence for “public archive”.";
 const requestedCheck = `${checkRequest}\n${webReplies.builder}`;
 type Scenario = "legacy" | "default" | "solo" | "delegate" | "badPlan" | "cold" | "oneSlot" | "rejectResearch" | "missingHelper" | "extraParticipant" | "interrupt"
   | "web" | "webSerial" | "webNoTeam" | "webReject" | "webBackup" | "webWrongAgent" | "webOffline" | "webDefault" | "webMissing" | "webUnavailable" | "webOtherLogin" | "webAbsent"
-  | "webEarly" | "webBusy" | "webLate" | "webFailed" | "webReassigned" | "webSwitched";
+  | "webEarly" | "webBusy" | "webLate" | "webFailed" | "webReassigned" | "webSwitched" | "changed";
 async function setup(scenario: Scenario = "default", leadAnswer = webReplies.builder) {
   const oneSlot = scenario === "oneSlot";
   const web = scenario.startsWith("web");
@@ -46,7 +46,7 @@ async function setup(scenario: Scenario = "default", leadAnswer = webReplies.bui
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-research-"));
   const projectId = randomUUID();
   const lead = { id: randomUUID(), handle: "builder", provider: "openai", credentialId: randomUUID(), backupAis: [] };
-  const helper = { id: randomUUID(), handle: "reviewer", provider: "claude-code", credentialId: null, claudeCodeLoginId: randomUUID(), backupAis: [] };
+  const helper = { id: randomUUID(), handle: "reviewer", provider: "claude-code", credentialId: null, claudeCodeLoginId: randomUUID(), backupAis: [], supportsAgentReview: true };
   const chats = new Set<string>();
   const parents = new Map<string, string | undefined>();
   const runs = new Map<string, { runId: string; content: string }[]>();
@@ -58,7 +58,7 @@ async function setup(scenario: Scenario = "default", leadAnswer = webReplies.bui
   const helperChecks: number[] = [];
   const sends: { step: string; conversationId: string; runId: string; body: { promptText: string; clientMessageId?: string } }[] = [];
   function webStamp(id: string) {
-    const local = sends.find(send => send.runId === id)?.step === "reviewer";
+    const local = ["reviewer", "delay"].includes(sends.find(send => send.runId === id)?.step ?? "");
     const sourceAgentId = (local ? helper : lead).id;
     return {
       sourceAgentId: scenario === "webWrongAgent" ? randomUUID() : sourceAgentId,
@@ -79,7 +79,7 @@ async function setup(scenario: Scenario = "default", leadAnswer = webReplies.bui
     const [, , conversationId, route, kind] = url.pathname.split("/");
     if (req.method === "GET") {
       if (req.url === `/me/agents?projectId=${projectId}`) {
-        if (scenario === "webReassigned" && sends.length) return reply([lead, { ...helper, id: randomUUID() }]);
+        if ((scenario === "webReassigned" || scenario === "changed") && sends.length) return reply([lead, { ...helper, id: randomUUID() }]);
         if (scenario === "missingHelper" || scenario === "webAbsent") return reply([lead]);
         if (scenario === "webDefault" || scenario === "webMissing") return reply([lead, { ...helper, claudeCodeLoginId: null }]);
         if (scenario === "webUnavailable") return reply([lead, { ...helper, routeHint: { text: { backup: { credentialId: randomUUID() } } } }]);
@@ -146,7 +146,7 @@ async function setup(scenario: Scenario = "default", leadAnswer = webReplies.bui
           ] });
         }
         return reply({ messages: history.flatMap(run => [
-          { ...run, id: randomUUID(), conversationId, role: "assistant", metadata: { source: "agent", outcome: "succeeded", ...web && webStamp(run.runId) } },
+          { ...run, id: randomUUID(), conversationId, role: "assistant", metadata: { source: "agent", outcome: "succeeded", ...webStamp(run.runId) } },
           { ...run, content: "Using your computer", id: randomUUID(), role: "assistant", metadata: { source: "controller", kind: "runtime_alert" } },
         ]) });
       }
@@ -224,15 +224,77 @@ async function setup(scenario: Scenario = "default", leadAnswer = webReplies.bui
     ], { cwd: home, timeout: 5000, env: { HOME: home } });
     return JSON.parse(stdout);
   };
-  const run = async (days = 5, helperFlag = "--helper") => {
+  const run = async (days = 5, helperFlag = "--helper", ...extra: string[]) => {
     fs.writeFileSync(path.join(home, "brief.json"), JSON.stringify({ question, sources: sources(days) }));
-    return invoke("brief.json", "--lead", lead.handle, helperFlag, helper.handle);
+    return invoke("brief.json", "--lead", lead.handle, helperFlag, helper.handle, ...extra);
   };
   const runWeb = (who = lead.handle, partner?: string, text = webQuestion, ...extra: string[]) =>
     invoke(text, "--web", "--lead", who, ...(partner ? ["--helper", partner] : []), ...extra);
   const runAdaptive = () => runWeb(lead.handle, undefined, webQuestion, "--helper-if-needed", helper.handle);
-  return { run, runWeb, runAdaptive, lead, helper, sends, chats, parents, pendingCounts, helperChecks };
+  return { run, runWeb, runAdaptive, lead, helper, sends, chats, parents, pendingCounts, helperChecks, home };
 }
+
+it("keeps local experience scoped to the lead's first document choice", { timeout: 25_000 }, async () => {
+  const { run, home, sends, helper } = await setup("delegate");
+  const ask = () => run(5, "--helper", "--learn", "orders");
+  const first = await ask();
+  const { scope, episode } = first.learning;
+  expect(first.learning.advised).toBe(false);
+  expect(scope).toMatch(/^[a-f0-9]{64}$/);
+  const dir = path.join(home, ".instafy", "research", "observations", scope);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const add = (id: string, outcome: string) => {
+    const file = path.join(dir, id + ".json");
+    fs.writeFileSync(file, JSON.stringify({
+      scope, episode: id, time: Date.now(), outcome, soloMs: 200, pairMs: 500,
+    }), { mode: 0o600 });
+    return file;
+  };
+  const prior = add("1".repeat(64), "prevented");
+  add(episode, "neutral");
+  const count = sends.length;
+  expect((await ask()).learning.advised).toBe(false);
+  expect(sends).toHaveLength(count);
+  add("2".repeat(64), "neutral");
+  const next = await ask();
+  expect(next.learning).toEqual({ scope, episode, advised: true });
+  const fresh = sends.slice(count);
+  expect(fresh[0].step).toBe("plan");
+  expect(fresh[0].body.promptText).toContain("1 of 2 comparable verified decisions");
+  expect(fresh.find(send => send.step === "delay")?.body).toMatchObject({
+    metadata: { agentReview: { mode: "feedback", targetAgentId: helper.id }, execution_mode: "plan_only", writeIntent: false },
+  });
+  for (const { body } of fresh.slice(1)) expect(body.promptText).not.toContain("comparable verified");
+  for (const { body } of fresh) {
+    expect(body.promptText).not.toContain(scope);
+    expect(body.promptText).not.toContain(episode);
+  }
+  const after = sends.length;
+  expect((await ask()).learning.advised).toBe(true);
+  expect(sends).toHaveLength(after);
+  const alias = path.join(home, "other");
+  fs.linkSync(prior, alias);
+  expect((await ask()).learning.advised).toBe(false);
+  fs.unlinkSync(alias);
+  fs.chmodSync(dir, 0o755);
+  expect((await ask()).learning.advised).toBe(false);
+  fs.chmodSync(dir, 0o700);
+  expect((await ask()).learning.advised).toBe(true);
+  fs.unlinkSync(prior);
+  expect((await ask()).learning.advised).toBe(false);
+  expect(sends).toHaveLength(after);
+  add("3".repeat(64), "neutral");
+  expect((await run(5, "--helper", "--learn", "elsewhere")).learning.advised).toBe(false);
+  expect(await run()).not.toHaveProperty("learning");
+  helper.claudeCodeLoginId = randomUUID();
+  expect((await ask()).learning).toMatchObject({ scope: expect.not.stringMatching(scope), advised: false });
+});
+
+it("stops a learned study if the intended helper changes before handoff", async () => {
+  const { run, sends } = await setup("changed");
+  await expect(run(5, "--helper", "--learn", "orders")).rejects.toThrow(/agents or the local observations changed/);
+  expect(sends).toHaveLength(1);
+});
 
 it("shares one child finding and refreshes only consumers after a correction", { timeout: 20_000 }, async () => {
   const { run, sends, lead, chats, pendingCounts } = await setup();

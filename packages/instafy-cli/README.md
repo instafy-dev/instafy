@@ -195,6 +195,35 @@ The private chats contain the submitted material and model replies. Restoring an
 earlier brief returns its cached answer in the CLI without posting it again in chat.
 If you shared the root chat with someone, start a new private study for revisions.
 
+### Learn from similar document studies
+
+If you repeat a particular check, you can give the lead a short summary of
+verified outcomes on this computer. Choose a series name for comparable work.
+
+```sh
+instafy research brief.json --lead blair --helper kai --learn invoices --json
+```
+
+This preview needs two saved agents with available, explicitly selected primary
+accounts and no backup routes. The series belongs to this space, controller and
+ordered pair of personal profiles and accounts. Use a private local home directory.
+The CLI checks the profiles before sending and checks each completed turn's
+account and read-only access. Keep the logins and profiles stable until the
+study ends. A change while a job is queued can still affect which login runs it.
+A failed receipt check stops reuse after delivery.
+
+The [evaluation guide](../../docs/Multi-Agent-Evaluation.md#learning-from-verified-outcomes)
+explains how a trusted person or grader records and withdraws results. Running
+the command alone never records a win. With enough evidence and available
+capacity the lead gets a short reminder before choosing how to work. It can
+still decide either way. Check `learning.advised` for whether the prompt
+included that reminder and `runs` for who actually worked.
+
+Omit `--learn` to stop using this history. A change in the series or reminder
+can start a separate study and consume usage. Reverting can reopen an earlier
+study. Use a fresh `--study` for an independent attempt. Ordinary chat, `/learn`
+and web research do not use these records.
+
 ## Search conversation context
 
 After `instafy login`, local agents and terminal users can recover earlier chat evidence without
