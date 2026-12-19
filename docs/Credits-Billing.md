@@ -594,9 +594,9 @@ card (1 credit, "Turns Instafy starts by itself" below), so stopping its browser
 credits in all. A turn Instafy started by itself follows its own rule below:
 stopped, it costs nothing unless it had already done what that rule charges for.
 
-**Continue** under a stopped turn sends no words of its own. When the stopped turn was the build
-after a browser turn that had finished, it sends that build's hand-back again, a hand-back too
-("Turns Instafy starts by itself" below). Otherwise it sends the stopped request again in the
+**Continue** and **Retry** under a stopped turn send no extra words. When Stop interrupted the build
+after a browser turn that had finished, **Continue** sends that build's hand-back again, a hand-back too
+("Turns Instafy starts by itself" below). Otherwise **Retry** sends the stopped request again in the
 person's name, which runs as any message they send does: it holds its reserve, uses a daily prompt
 slot, and costs what its turns use.
 

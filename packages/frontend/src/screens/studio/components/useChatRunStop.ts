@@ -206,7 +206,7 @@ export function useChatRunStop(options: ChatRunStopOptions) {
       const records = latest.current.runRecords;
       if (records) {
         for (const run of runsCanceledByStop(result, records.runs)) {
-          endReplyDraftRun(run.id);
+          endReplyDraftRun(run.id, run.status);
           records.upsertRun(run);
         }
       }

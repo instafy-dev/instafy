@@ -39,6 +39,7 @@ export type TeamFlowLineDescriptor = {
 export type ChatLineTokenChunk =
   | { type: "text"; value: string }
   | { type: "strong"; value: string }
+  | { type: "emphasis"; value: string }
   | { type: "inline-code"; value: string }
   | { type: "assistant-mention"; value: BuiltInAssistantMentionToken }
   | { type: "agent-mention"; value: string }
@@ -57,6 +58,7 @@ export type MessageListItem = {
 
 export type MessageContentBlock =
   | { kind: "paragraph"; line: string }
+  | { kind: "heading"; level: number; line: string }
   | { kind: "list"; ordered: boolean; start?: number; items: MessageListItem[] }
   | { kind: "quote"; lines: string[] }
   | MessageTableBlock
@@ -332,22 +334,27 @@ function inlineCodeSpanLooksMalformed(value: string): boolean {
   return wordCount >= 10 && /[.!?]\s+\S/.test(trimmed);
 }
 
-function findStrongEmphasisAt(text: string, index: number): { value: string; end: number } | null {
-  if (text[index] !== "*" || text[index + 1] !== "*") {
-    return null;
+function findEmphasisAt(text: string, index: number, endsDraft: boolean) {
+  if (text[index] !== "*" || text[index - 1] === "*" || text[index - 1] === "\\") return null;
+  const marker = text[index + 1] === "*" ? "**" : "*";
+  const start = index + marker.length;
+  const close = text.indexOf(marker, start);
+  const partial = close < 0;
+  if (partial && !endsDraft) return null;
+  // Do not guess emphasis in globs, powers or multiplication.
+  if (partial || marker === "*") {
+    if (index && !/[\s([{"'“‘]/.test(text[index - 1])) return null;
+    if (/[./*]/.test(text[start] ?? "")) return null;
+    if (!partial && (!isChatTokenBoundaryChar(text[close + 1]) || text[close + 1] === "*")) return null;
   }
-  const contentStart = index + 2;
-  const contentEnd = text.indexOf("**", contentStart);
-  if (contentEnd < 0) {
-    return null;
-  }
-  const value = text.slice(contentStart, contentEnd);
-  if (!value.trim() || /^\s/.test(value) || /\s$/.test(value)) {
-    return null;
-  }
+  // Draft snapshots can split either end of **a title** between the two
+  // stars. Only the unfinished line can borrow a closing marker.
+  const value = partial ? text.slice(start).replace(/\*$/, "") : text.slice(start, close);
+  if (/^\s/.test(value)) return null;
+  if (partial ? /[\n*]/.test(value) : !value || /\s$/.test(value)) return null;
   return {
-    value,
-    end: contentEnd + 2,
+    token: { type: marker === "**" ? "strong" : "emphasis", value } as const,
+    end: partial ? text.length : close + marker.length,
   };
 }
 
@@ -428,6 +435,7 @@ function findConversationReferenceAt(
 export function tokenizeChatLine(
   text: string,
   agentMentionHandles?: ReadonlySet<string> | null,
+  endsDraft = false,
 ): ChatLineTokenChunk[] {
   if (!text) {
     return [];
@@ -462,13 +470,13 @@ export function tokenizeChatLine(
       continue;
     }
 
-    const strongMatch = findStrongEmphasisAt(text, index);
-    if (strongMatch) {
+    const emphasis = findEmphasisAt(text, index, endsDraft);
+    if (emphasis) {
       if (index > cursor) {
         tokens.push({ type: "text", value: text.slice(cursor, index) });
       }
-      tokens.push({ type: "strong", value: strongMatch.value });
-      index = strongMatch.end;
+      if (emphasis.token.value) tokens.push(emphasis.token);
+      index = emphasis.end;
       cursor = index;
       continue;
     }
@@ -804,6 +812,16 @@ export function parseMessageContentBlocks(content: string, ownMessage = false): 
       flushQuote();
       flushParagraph();
       flushTable();
+      continue;
+    }
+
+    const heading = !ownMessage && line.match(/^ {0,3}(#{1,6})[ \t]+(.+)$/);
+    if (heading) {
+      flushList();
+      flushQuote();
+      flushParagraph();
+      flushTable();
+      blocks.push({ kind: "heading", level: heading[1].length, line: heading[2].replace(/\s+#+$/, "") });
       continue;
     }
 

@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { requestControllerApiJson } from "./api.js";
 import { resolveControllerUrl } from "./config.js";
+import { readResearchHint, researchScope } from "./research-history.js";
 import {
   checkWebReceipt, discoveryPrompt, liveFocus, prepareWebAccounts, requestedFocus, webQuestion, webReviewPrompt,
 } from "./research-web.js";
@@ -19,7 +20,7 @@ import {
 
 type Options = {
   lead: string; helper?: string; helperIfNeeded?: string; project?: string; study?: string; web?: boolean;
-  accessToken?: string; controllerUrl?: string; json?: boolean;
+  accessToken?: string; controllerUrl?: string; json?: boolean; learn?: string;
 };
 type Profile = { id: string; handle: string; provider: string; credentialId?: string; claudeCodeLoginId?: string; updatedAt?: string };
 type Capacity = { idleRuntimes: number; readyRuntimes: number; teamWorkerSlotsAvailable: number };
@@ -34,12 +35,17 @@ function uuid(value: unknown): string {
   return value;
 }
 
-// Only opaque IDs under a per-study hash live on disk. A stopped coordinator can
-// reattach to controller jobs without persisting credentials, prompts or replies.
+// Only opaque IDs and the initial advice flag live in this journal. A stopped
+// coordinator can reattach without persisting credentials, prompts or replies.
 function journal(directory: string) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  function checked(key: string, value: unknown) {
+    if (key !== "advice") return uuid(value);
+    if (value !== "on" && value !== "off") throw new Error("Missing or invalid research advice flag.");
+    return value;
+  }
   function read(key: string) {
-    try { return uuid(fs.readFileSync(path.join(directory, key), "utf8")); }
+    try { return checked(key, fs.readFileSync(path.join(directory, key), "utf8")); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return undefined;
@@ -48,7 +54,7 @@ function journal(directory: string) {
   async function once(key: string, create: () => Promise<string>) {
     const saved = read(key);
     if (saved) return saved;
-    const value = uuid(await create());
+    const value = checked(key, await create());
     // Concurrent resumptions must converge on one chat before either sends.
     const temp = path.join(directory, randomUUID());
     fs.writeFileSync(temp, value, { mode: 0o600, flag: "wx" });
@@ -56,7 +62,7 @@ function journal(directory: string) {
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     } finally { fs.unlinkSync(temp); }
-    return uuid(read(key));
+    return checked(key, read(key));
   }
   return { read, once };
 }
@@ -66,6 +72,9 @@ export async function research(file: string, options: Options) {
     throw new Error("Start research from your signed-in CLI outside an agent job.");
   }
   const web = !!options.web;
+  if (options.learn !== undefined && (web || !options.helper || options.helperIfNeeded !== undefined)) {
+    throw new Error("Use --learn with a document brief and --helper.");
+  }
   const adaptive = options.helperIfNeeded !== undefined;
   if (adaptive && (!web || options.helper !== undefined)) {
     throw new Error("Use --helper-if-needed with --web and omit --helper.");
@@ -108,12 +117,25 @@ export async function research(file: string, options: Options) {
   if (web) await prepareWebAccounts(helper && !adaptive ? [lead, helper] : [lead], project, get);
   let focus: string | undefined;
   let warning: string | undefined;
+  const scope = options.learn === undefined ? undefined :
+    researchScope(auth.controllerUrl, space, options.learn, lead, helper!);
+  const episode = scope && digest(scope, brief);
+  const hint = scope && limit > 1 ? readResearchHint(scope, episode!) : undefined;
   const study = web ? randomUUID() : digest("research-v1", auth.controllerUrl, space, options.study ?? "default",
-    [lead, helper].map(p => p && [p.id, p.updatedAt]), brief.question, names);
+    [lead, helper].map(p => p && [p.id, p.updatedAt]), brief.question, names,
+    ...(scope ? [scope, hint] : []));
   const state = web ? {
     read: (_key: string) => undefined,
     once: async (_key: string, create: () => Promise<string>) => uuid(await create()),
   } : journal(path.join(os.homedir(), ".instafy", "research", study));
+  // An in-flight job itself reduces idle capacity. A retry must reuse the
+  // original prompt and message ID even if the free slot count has changed.
+  const advice = hint && await state.once("advice", async () => {
+    const cap = await get<Capacity>(project + "/agent-capacity");
+    const counts = [cap.idleRuntimes, cap.readyRuntimes, cap.teamWorkerSlotsAvailable];
+    return counts.every(n => Number.isInteger(n) && n >= 2) ? "on" : "off";
+  });
+  const experience = advice === "on" ? hint : undefined;
   async function blank(title: string, parentConversationId?: string) {
     const chat = await post<{ conversationId: string; initialParticipantUserIds: string[] }>(project + "/conversations/blank", {
       metadata: { visibility: "private", title }, parentConversationId,
@@ -134,6 +156,18 @@ export async function research(file: string, options: Options) {
     const key = `run-${revision}`;
     const reused = !!state.read(key);
     const runId = await state.once(key, async () => {
+      if (scope) {
+        const roster = await get<Profile[]>("/me/agents", [`projectId=${space}`]);
+        const a = roster.find(p => p.handle === lead.handle);
+        const b = roster.find(p => p.handle === helper!.handle);
+        if (!a || !b || researchScope(auth.controllerUrl, space, options.learn!, a, b) !== scope ||
+            (limit > 1 && readResearchHint(scope, episode!) !== hint)) {
+          throw new Error("The agents or the local observations changed. Review the study before continuing.");
+        }
+        if (work.helper || (experience && id === "root" && !work.revisions.length)) {
+          await prepareWebAccounts([b], project, get);
+        }
+      }
       const clientMessageId = digest(study, revision, conversationId);
       const url = `/conversations/${conversationId}/messages`;
       // Generated text always uses the guarded route. Never retry it as an
@@ -154,6 +188,7 @@ export async function research(file: string, options: Options) {
           work.helper ? "helper" : adaptive ? "adaptive" : helper ? "lead" : "solo",
           work.helper ? focus : undefined) : promptText,
         intent: "feature", metadata: {
+          agentReview: scope && work.helper ? { mode: "feedback", targetAgentId: recipient.id } : undefined,
           clientMessageId, execution_mode: local ? "plan_only" : "apply", writeIntent: false,
           workspaceMode: local ? undefined : "shared_read",
           agentSelection: { active: handles, mentions: [], writeScopes: { [recipient.handle]: "read_only" } },
@@ -253,7 +288,7 @@ export async function research(file: string, options: Options) {
         const watching = adaptive && phase === "discovery" && !task.helper;
         let early: string | undefined;
         const text = await researchReply(conversationId, runId, auth,
-          web ? metadata => checkWebReceipt(metadata, task.helper ? helper! : lead) : undefined,
+          web || scope ? metadata => checkWebReceipt(metadata, task.helper ? helper! : lead) : undefined,
           watching && !focus ? {
             due: Date.now() >= nextObservation,
             observe(run, messages) {
@@ -314,13 +349,14 @@ export async function research(file: string, options: Options) {
       await execute([first("plan", schema)], "lead");
       return { route: "legacy", tasks: parsePlan(results.get("plan")!, names, useHelper) };
     }
-    const prompt = decisionPrompt(brief, useHelper, limit);
+    const prompt = decisionPrompt(brief, useHelper, limit, experience);
     const layout = "layout-" + digest(schema, limit);
     const cached = !state.read("run-" + leadRevision("root", prompt)) && state.read(layout);
     if (cached) {
       // Only a validated, index-only work assignment may be reused across
       // table corrections. Never use a previous answer as a new decision.
-      const reply = await researchReply(root, cached, auth);
+      const reply = await researchReply(root, cached, auth,
+        scope ? metadata => checkWebReceipt(metadata, lead) : undefined);
       if (!reply) throw new Error("The saved research plan is not ready.");
       const decision = parseDecision(reply, names, useHelper);
       if (decision.route === "solo") throw new Error("Expected a saved work assignment.");
@@ -340,7 +376,8 @@ export async function research(file: string, options: Options) {
   }
   function print(answer: string, route: "solo" | TeamRoute) {
     if (options.json) {
-      console.log(JSON.stringify({ conversationId: root, answer, route, runs: Object.fromEntries(receipts), warning }));
+      const learning = scope ? { scope, episode, advised: !!experience } : undefined;
+      console.log(JSON.stringify({ conversationId: root, answer, route, runs: Object.fromEntries(receipts), warning, learning }));
     } else {
       if (warning) console.error(warning);
       console.log(answer.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ""));

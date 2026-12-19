@@ -47,17 +47,17 @@ to one page under `sites/<name>/` use its preview title when known. Other files,
 unsaved work and deletions keep the file review. Expand the row to inspect individual
 files. [How plugin comparisons work](Artifact-Context.md#review-a-saved-change).
 
-1. After a save, choose an agent by the empty composer. **Add agent** opens the
-   usual agent editor. You can use the same account or another one. If you have
-   only one agent, **Ask @handle…** lets you ask that agent about its own work.
-2. **Ask for feedback…** starts an editable message. Try “Does this invitation
+1. To create an agent, open **+ → Add agent** beside the message field. You can
+   use the same account or another one. Type `@` to choose an existing agent.
+2. Open the saved reply’s **Message actions** menu and choose **Ask @handle for feedback…**.
+   If you have only one agent, you can ask it about its own work.
+   This starts an editable message. Try “Does this invitation
    make it clear where to meet?” or “How could I make this map easier to read?”
    Nothing runs until you send. The agent has its usual chat permissions.
-3. For an earlier version, open the reply menu and choose **Ask @handle for feedback…**
-   or **Ask @handle…**. The draft identifies the saved versions to compare. For
+3. For an earlier version, open that reply’s menu. The draft identifies the saved versions to compare. For
    older saves with only the final version, it names up to twelve files or asks about
    all the changed files. Resolve partial saves in the file card first.
-4. Select the **@tag** in your draft to change or add an agent, include the original
+4. Select the **@tag** in your draft to change the recipient, include the original
    reply, check the account or set either option below. Both options start off and
    apply only to this message. The tag shows a dot when an option is on.
    - **Read only** asks the controller for a read-only workspace and prevents Instafy
@@ -67,8 +67,8 @@ files. [How plugin comparisons work](Artifact-Context.md#review-a-saved-change).
      that made the original change, including any backup. Another account with
      the same provider does not qualify. If the check fails, the draft stays open.
      This option works independently of **Read only**.
-5. After another agent comments, **Draft with feedback** quotes the reply for the
-   original agent. This is also a regular editable message. You can ask for an opinion,
+5. After another agent comments, open that reply’s menu. **Draft with feedback…** quotes the reply
+   for the original agent. Long replies offer **Draft with excerpt…**. You can ask for an opinion,
    request a fix or change the recipient. If the agent saved another edit, you can ask
    for feedback on that version.
 
@@ -146,7 +146,7 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
 | A turn asked for Instafy's browser (`request_browser`) | the card, with its button, the site it is for and the reason, only while it needs the person. While Studio opens it by itself, `Opening Instafy's browser…` in its place, with no box. Once the browser opened for it, by Studio or by the person's press, the card leaves the chat, also after a reload: the continuation's one line ("Octo opened Instafy's browser for …", or "Opened Instafy's browser for …" after a press) and the browser turn's own line are the record. A card a newer card followed leaves too |
 | Done, no step but notes, a plan or a thread in Details | a neutral count, so Details opens: `Wrote 2 notes`, `Made a plan, wrote a note`, `Started a thread` (`detailsOnlySummary`; never the notes' own words; reasoning titles alone give no line, and a status the runtime wrote itself, such as a retry, is no note) |
 | Done, nothing of its own after a retry | `Took two tries` (`Took three tries`, …), so Details opens on the first try |
-| Stopped by the person | `Stopped · looked up 9 places`, or `Stopped`, in one row: who stopped it follows the line only when it was someone else (`Sam stopped this`), and the chat's newest stopped turn offers Continue there, as a failed turn's row offers Try again. The controller's notice of the Stop has no row of its own, unless its turn has none (a turn stopped before it showed anything): then that row reads `Stopped` (`synthesizeAgentJobThreadMessages`, `ChatRunStopNotice.tsx`). A turn learns of a Stop within about a second (its next heartbeat), and a step it sent before then has run: an edit it made is kept, and its line names it once, `Stopped · read a page, edited a file`, with the files under it (View changes, Undo; Not saved when the turn never saved them) and a new picture on the card of a site it changed ([A stopped turn's changes](#a-stopped-turns-changes)) |
+| Stopped by the person | `Stopped · looked up 9 places`, or `Stopped`, in one row: who stopped it follows the line only when it was someone else (`Sam stopped this`), and the chat's newest stopped turn offers Retry (Continue for a browser hand-back). [Partial replies](Architecture.md#progressive-conversation-replies) remain readable under the line while cached. The controller's notice of the Stop has no row of its own, unless its turn has none (a turn stopped before it showed anything): then that row reads `Stopped` (`synthesizeAgentJobThreadMessages`, `ChatRunStopNotice.tsx`). A turn learns of a Stop within about a second (its next heartbeat), and a step it sent before then has run: an edit it made is kept, and its line names it once, `Stopped · read a page, edited a file`, with the files under it (View changes, Undo; Not saved when the turn never saved them) and a new picture on the card of a site it changed ([A stopped turn's changes](#a-stopped-turns-changes)) |
 | No news for 45 seconds while not in flight | `Status unavailable` |
 
 - While the turn runs, the line changes only to a label that has lasted: each one it shows stays at
@@ -417,11 +417,13 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   read follows it; a command keeps its own row,
   since its output is behind it. It shows the newest 60 rows, with "Show earlier steps" above
   them; pressing that moves focus to the first row it reveals.
+- Replies render Markdown headings, bold text and italics as the words arrive. If a
+  closing asterisk never arrives, the saved reply shows the unmatched marker literally.
 - Cards (secrets, connections, action and preview cards, team plans) stay in the turn's default
   view, under the reply: what the turn says comes first, then what it made or asks for, also for a
   card the turn posted before it was done with its site. While the reply is written, its draft
   grows in the reply's place, above the cards, in the turn's own row. The last few words
-  shimmer through pauses until the draft gives way to the saved reply. Reduced motion
+  fade in one after another and shimmer through pauses until the saved reply arrives. Reduced motion
   keeps the text still. When the runtime asks for
   the answer again (a retry), the answer shown stays until the retry's first words replace it
   there; it is not taken away first. Only an answer the runtime found untrue goes as its retry

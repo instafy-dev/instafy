@@ -244,7 +244,7 @@ export function useChatRunStopContinuation(options: Options) {
   const current = useRef(options);
   current.current = options;
   const submitted = useRef(new Set<string>());
-  const canContinue = useCallback((message: ChatMessage) => {
+  const continueLabel = useCallback((message: ChatMessage) => {
     const state = current.current;
     const notice = readChatRunStopNotice(message);
     const key = `${state.conversationId}:${message.id}`;
@@ -259,22 +259,25 @@ export function useChatRunStopContinuation(options: Options) {
       && !submitted.current.has(key)
       && !state.messages.some((entry) => readContinuedStop(entry) === message.id && !unsentContinueOf(entry, message))
       && !state.queuedSends.some((entry) => readContinuedStop({ role: "user", metadata: entry.metadata ?? null }) === message.id))) {
-      return false;
+      return null;
     }
     const carried = stoppedRequestOf(state.messages, message, { handBackSendable: Boolean(state.resendHandBack) });
     // It carries on a request in that person's name, so only for them.
-    if (!carried || carried.by !== state.viewerUserId) return false;
+    if (!carried || carried.by !== state.viewerUserId) return null;
     // The person undid what a turn of the stopped request changed (any of
     // them: Continue carries the whole request on): carrying it on would put
     // back what they took back.
-    return !state.messages.some((entry) => {
+    if (state.messages.some((entry) => {
       const undone = readChangeUndone(entry)?.runId;
       if (!undone) return false;
       if (carried.marks.has(`run:${undone}`)) return true;
       const prompt = promptOfRun(state.messages, undone);
       return prompt !== null && [...requestTrail(state.messages, prompt).marks].some((mark) => carried.marks.has(mark));
-    });
+    })) return null;
+    return carried.handBack ? "Continue" : "Retry";
   }, []);
+  const canContinue = useCallback((message: ChatMessage) => continueLabel(message) !== null, [continueLabel]);
+
   const onContinue = useCallback(async (message: ChatMessage) => {
     if (!canContinue(message)) return false;
     const state = current.current;
@@ -314,6 +317,7 @@ export function useChatRunStopContinuation(options: Options) {
     viewerUserId: options.viewerUserId,
     humanLabelByUserId: options.humanLabelByUserId,
     canContinue,
+    continueLabel,
     onContinue,
   };
 }

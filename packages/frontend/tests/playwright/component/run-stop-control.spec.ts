@@ -19,31 +19,45 @@ async function closeAgentOptions(page: Page) {
   await expect(agentOptions(page)).toHaveCount(0);
 }
 
-async function openFixture(page: Page, scenario = "thinking") {
+async function addAgent(page: Page, mobile: boolean) {
+  const trigger = page.getByRole("button", { name: "Open composer actions" });
+  if (mobile) await trigger.tap(); else await trigger.click();
+  const menu = page.getByTestId("composer-action-menu");
+  const add = menu.getByRole("button", { name: "Add agent" });
+  await expect(add).toBeInViewport({ ratio: 1 });
+  if (mobile) {
+    expect((await add.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await add.tap();
+  } else await add.click();
+  await expect(menu).toBeHidden();
+}
+
+async function draftFromMessage(page: Page, name: string) {
+  await page.getByRole("button", { name: "Message actions" }).click();
+  const menu = page.getByRole("dialog", { name: "Message actions" });
+  const action = menu.getByRole("button", { name, exact: true });
+  await expect(action).toBeInViewport({ ratio: 1 });
+  await action.click();
+  await expect(menu).toBeHidden();
+  await expect(page.getByTestId("sent-messages")).toHaveText("[]");
+}
+
+async function openFixture(page: Page, scenario = "thinking", withArtifact = false) {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("response", response => { if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`); });
   for (const [path, body] of Object.entries(RUN_STOP_FIXTURE_STUBS)) {
     await page.route(`**${path}*`, route => route.fulfill({ contentType: "application/javascript", body }));
   }
-  if (["review", "self-review", "feedback", "ordinary", "solo"].includes(scenario)) {
+  if (["review", "feedback", "ordinary", "solo"].includes(scenario)) {
     const feedback = scenario === "feedback";
-    await page.goto(`${FIXTURE}?navigation=compact&review${feedback ? "&feedback" : scenario === "solo" ? "&solo" : ""}`);
+    const mode = feedback ? "&feedback" : scenario === "solo" ? "&solo" : "";
+    await page.goto(`${FIXTURE}?navigation=compact&review${mode}${withArtifact ? "&artifact" : ""}`);
     await expect(page.getByTestId("chat-input")).toBeVisible();
+    await expect(page.getByTestId("agent-route-preview")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^(Add agent|Ask .*…|Draft with feedback)/ })).toHaveCount(0);
     if (scenario === "ordinary" || scenario === "solo") return errors;
-    const picker = page.getByLabel(feedback ? "Choose who follows up" : "Choose agent");
-    await expect(picker).toHaveValue(feedback ? "alpha" : "engineering-reviewer");
-    if (scenario === "self-review") await picker.selectOption("alpha");
-    const action = page.getByRole("button", { name: feedback ? "Draft with feedback" : "Ask for feedback…" });
-    if (feedback) {
-      // Other agents' long handles shouldn't push the action below @alpha.
-      await expect.poll(async () => {
-        const select = (await picker.boundingBox())!;
-        const button = (await action.boundingBox())!;
-        return Math.abs(select.y + select.height / 2 - button.y - button.height / 2);
-      }).toBeLessThan(2);
-    }
-    await action.click();
+    await draftFromMessage(page, feedback ? "Draft with feedback…" : "Ask @engineering-reviewer for feedback…");
     await expect(agentTag(page)).toHaveAttribute("aria-haspopup", "dialog");
     await expect(agentTag(page)).toHaveAttribute("aria-expanded", "false");
     await expect(page.getByTestId("agent-route-preview")).toHaveCount(0);
@@ -103,6 +117,49 @@ test("an ordinary @tag opens options from the keyboard without sending or changi
 for (const mobile of [false, true]) {
   test.describe(mobile ? "Mobile helper" : "Desktop helper", () => {
     test.use({ hasTouch: mobile, isMobile: mobile, viewport: mobile ? { width: 320, height: 640 } : { width: 1200, height: 800 } });
+    test("adds an agent from + and asks for feedback from the message with the current model open", async ({ page }) => {
+      const errors = await openFixture(page, "solo", true);
+      const model = page.getByTestId("composer-artifact");
+      await expect(page.getByTestId("chat-composer-joined-toolbar")).toHaveCount(0);
+      await expect(model.getByRole("button")).toHaveAccessibleName(/Automatic .*stand.glb/);
+      await expect(model.getByText("stand.glb")).toBeVisible({ visible: !mobile });
+      await expect(model).not.toContainText("Auto");
+      await addAgent(page, mobile);
+      await expect(page.getByTestId("chat-input")).toHaveText("");
+      await expect(page.getByTestId("agent-route-preview")).toHaveCount(0);
+      await draftFromMessage(page, "Ask @reader1 for feedback…");
+      await expect(page.getByTestId("chat-input")).toHaveText(REVIEW_PROMPT.replace("@engineering-reviewer", "@reader1"));
+      await expect(page.getByTestId("agent-route-preview")).toHaveCount(0);
+      await expect(model).toContainText("stand.glb");
+      expect(errors).toEqual([]);
+    });
+
+    test("the context menu can pause, pin and resume without taking a row for automatic context", async ({ page }) => {
+      const errors = await openFixture(page, "solo", true);
+      const input = page.getByTestId("chat-input");
+      const toolbar = page.getByTestId("chat-composer-joined-toolbar");
+      const trigger = page.getByRole("button", { name: /^(Change context|Choose context)/ });
+      await input.fill("Change this");
+      const choose = async (name: RegExp) => {
+        if (mobile) await trigger.tap(); else await trigger.click();
+        const item = page.getByRole("menuitem", { name });
+        await expect(item).toBeInViewport({ ratio: 1 });
+        if (mobile) await item.tap(); else await item.click();
+        await expect(page.getByRole("menu")).toBeHidden();
+        await expect(input).toHaveText("Change this");
+        await expect(trigger).toBeInViewport({ ratio: 1 });
+      };
+      await choose(/Remove context/);
+      await expect(trigger).toHaveAccessibleName("Choose context");
+      await expect(toolbar).toHaveCount(0);
+      await choose(/^stand\.glb/);
+      await expect(toolbar).toContainText("stand.glb");
+      await choose(/Automatic/);
+      await expect(trigger).toHaveAccessibleName(/Automatic .*stand.glb/);
+      await expect(toolbar).toHaveCount(0);
+      expect(errors).toEqual([]);
+    });
+
     test("one message can ask for help without changing the draft or the next message", async ({ page }) => {
       const errors = await openFixture(page, "ordinary");
       const input = page.getByTestId("chat-input");
@@ -164,15 +221,8 @@ test.describe("compact review composer", () => {
     await page.setViewportSize({ width: 320, height: 640 });
     const errors = await openFixture(page, "solo");
     const input = page.getByTestId("chat-input");
-    const action = page.getByRole("button", { name: "Ask for feedback…" });
-    await expect(action).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Ask @alpha…" })).toBeVisible();
-    // The fixture returns an additional handle in place of opening account settings.
-    await page.getByRole("button", { name: "Add agent" }).tap();
-    await expect(input).toHaveText("");
-    await expect(page.getByLabel("Choose agent")).toHaveValue("reader1");
-    await action.tap();
-    const draft = REVIEW_PROMPT.replace("@engineering-reviewer", "@reader1");
+    await draftFromMessage(page, "Ask @alpha for feedback…");
+    const draft = REVIEW_PROMPT.replace("@engineering-reviewer", "@alpha");
     await expect(input).toHaveText(draft);
     const edited = draft + " Check the links.";
     await input.fill(edited);
@@ -181,22 +231,27 @@ test.describe("compact review composer", () => {
     const readOnly = dialog.getByRole("checkbox", { name: "Read only" });
     await expect(readOnly).not.toBeChecked();
     await readOnly.check();
-    const picker = dialog.getByLabel("Change recipient");
-    await picker.selectOption({ label: "Add agent…" });
-    await expect(dialog).toHaveCount(0);
+    await closeAgentOptions(page);
+    // The fixture returns an additional handle in place of opening account settings.
+    await addAgent(page, true);
     await expect(input).toHaveText(edited);
     await agentTag(page).tap();
     await expect(readOnly).toBeChecked();
-    await picker.selectOption("reader2");
-    await expect(input).toHaveText(edited.replace("@reader1", "@reader2"));
-    await expect(agentTag(page)).toHaveAccessibleName("Options for @reader2, Read only");
+    const picker = dialog.getByLabel("Change recipient");
+    await expect(picker.getByRole("option", { name: "Add agent…" })).toHaveCount(0);
+    await picker.selectOption("reader1");
+    await expect(dialog).toHaveCount(0);
+    await expect(input).toHaveText(edited.replace("@alpha", "@reader1"));
+    await expect(agentTag(page)).toHaveAccessibleName("Options for @reader1, Read only");
     await expect(page.getByTestId("sent-messages")).toHaveText("[]");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     expect(errors).toEqual([]);
   });
 
   test("the author can review its own change and be reselected after an edit", async ({ page }) => {
-    const errors = await openFixture(page, "self-review");
+    const errors = await openFixture(page, "review");
+    await agentTag(page).tap();
+    await agentOptions(page).getByLabel("Change recipient").selectOption("alpha");
     const draft = REVIEW_PROMPT.replace("@engineering-reviewer", "@alpha");
     const input = page.getByTestId("chat-input");
     await expect(input).toHaveText(draft);
@@ -447,12 +502,17 @@ test("drafts keep their text and Send action while Stop remains a separate compo
   await expect(page.getByTestId("composer-draft")).toHaveText(draft);
   await expect(page.getByTestId("chat-send-button")).toBeEnabled();
   await expect(page.getByTestId("chat-run-stop-button")).toHaveCount(1);
+  await editor.press("End");
+  await editor.evaluate(node => node.addEventListener("blur", () => node.setAttribute("data-blurred", "yes")));
   await page.getByTestId("chat-run-stop-button").click();
   await expect(page.getByTestId("simulation-finished")).toBeVisible();
-  await expect(editor).toHaveText(draft);
+  await expect(editor).not.toHaveAttribute("data-blurred", "yes");
+  await expect(editor).toBeFocused();
+  await page.keyboard.type(" please");
+  await expect(editor).toHaveText(draft + " please");
   await expect(page.getByTestId("sent-messages")).toHaveText("[]");
   await page.getByTestId("chat-send-button").click();
-  await expect(page.getByTestId("sent-messages")).toHaveText(JSON.stringify([draft]));
+  await expect(page.getByTestId("sent-messages")).toHaveText(JSON.stringify([draft + " please"]));
   await expect(editor).toHaveText("");
   expect(errors).toEqual([]);
 });
@@ -606,6 +666,33 @@ test("an unacknowledged request times out with explicit retry", async ({ page })
 
 test.describe("true touch Stop target", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  test("tapping Send keeps the keyboard open without blurring the editor", async ({ page }) => {
+    await openFixture(page, "rail");
+    const editor = page.getByTestId("chat-input");
+    await editor.fill("First question");
+    await editor.evaluate(node => node.addEventListener("blur", () => node.setAttribute("data-blurred", "yes")));
+    await page.getByTestId("chat-send-button").tap();
+    await expect(page.getByTestId("sent-messages")).toHaveText(JSON.stringify(["First question"]));
+    await expect(editor).not.toHaveAttribute("data-blurred", "yes");
+    await expect(editor).toBeFocused();
+  });
+
+  test("a slow WebView click sends once and keeps focus in the editor", async ({ page }) => {
+    await openFixture(page, "rail");
+    const editor = page.getByTestId("chat-input");
+    await editor.fill("Another question");
+    const send = page.getByTestId("chat-send-button");
+    const touch = { pointerId: 7, pointerType: "touch", isPrimary: true, button: 0, width: 8, height: 8 };
+    await page.clock.install();
+    await send.dispatchEvent("pointerdown", touch);
+    await send.dispatchEvent("pointerup", touch);
+    await page.clock.fastForward(150);
+    await expect(page.getByTestId("sent-messages")).toHaveText("[]");
+    await send.dispatchEvent("click", { ...touch, detail: 1 });
+    await expect(page.getByTestId("sent-messages")).toHaveText(JSON.stringify(["Another question"]));
+    await expect(editor).toBeFocused();
+  });
+
   test("remains reachable for empty and drafted composers, two agents and both themes", async ({ page }) => {
     const errors = await openFixture(page, "rail");
     for (const theme of ["Dark", "Light"]) {

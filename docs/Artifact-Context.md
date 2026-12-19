@@ -1,6 +1,8 @@
 # Talk about what’s open
 
-Open a map and a document of addresses in the same conversation. Return to the map and ask “Add the addresses from the document here.” **Auto** follows the current view when you go back to Chat. No selection is required. The number beside the label counts other views included with your message.
+Open a map and a document of addresses in the same conversation. Return to the map and ask “Add the addresses from the document here.” Instafy follows the current view when you go back to Chat. You can start typing right away.
+
+The context button beside the message field shows an icon for the current view. Wider composers also show its name. Open the menu to see which view **Automatic** follows and how many others are included. When you select a part, a place, lines of text or a specific version, the selection stays visible above the input.
 
 ## What Instafy can use
 
@@ -19,7 +21,7 @@ Open a map and a document of addresses in the same conversation. Return to the m
 
 With a file, model or site preview open, choose its name beside **All messages** above the conversation. Switch tabs to follow a different artifact. Choose **All messages** to return to your place in the full chat. On a phone, open the artifact and switch back to Chat first.
 
-The filter changes which messages you see. You keep one conversation, draft and set of permissions. It leaves the agent's context and **Auto** settings alone. Open questions can still appear so you can answer them. A new visit starts with all messages.
+The filter changes which messages you see. You keep one conversation, draft and set of permissions. It leaves the agent's context and **Automatic** settings alone. Open questions can still appear so you can answer them. A new visit starts with all messages.
 
 Studio looks for linked requests and replies in the loaded history, including saved file changes, reads and preview cards. Use **Load older messages** to look further back. A filename in prose or an extra open tab alone doesn't count. If a model was in focus when another model was created, the turn can appear under both. A map configuration can include edits to local data layers in its folder. These are clues for finding a conversation. Comparing saved versions still requires verified files. Browser control and direct links to messages keep their usual views.
 
@@ -33,11 +35,11 @@ If someone moves or removes an open document in a versioned space, Studio keeps 
 
 If a saved GLB moves or disappears, Studio keeps the model, camera view and note in the open viewer. **Save copy** writes a separate file when you have write access. **Download GLB** keeps a local copy. **Retry** checks the original location again. If a different model returns while you have a local note, open **More model options**, save a copy to keep your note and choose **Clear note** to load the new version. After recovery, select the part again before asking for a change.
 
-While the path is unavailable, Studio leaves the live file out of **Auto**, the picker and other open views sent with a message. An earlier version you deliberately chose in History stays selected. For a restored message that needs the live file, retry in the viewer or choose **Remove file reference** to keep the wording without that file.
+While the path is unavailable, Studio leaves the live file out of **Automatic**, the picker and other open views sent with a message. An earlier version you deliberately chose in History stays selected. For a restored message that needs the live file, retry in the viewer or choose **Remove file reference** to keep the wording without that file.
 
 ## Point to a place
 
-Open a map with **Auto** on. Tap a saved marker or its row in Places. Check that the place appears next to the map title above the input, then ask “Rename this to Lighthouse.” On a phone you can switch to Chat to type. To return to the whole map, open the context menu and choose the map again. Pausing, changing the active resource or choosing a historical version releases the pick.
+Open a map with **Automatic** on. Tap a saved marker or its row in Places. Check that the place appears next to the map title above the input, then ask “Rename this to Lighthouse.” On a phone you can switch to Chat to type. To return to the whole map, open the context menu and choose the map again. Pausing, changing the active resource or choosing a historical version releases the pick.
 
 A map needs a current engine that supports `map-selection` and a versioned workspace. The map sends its layer ID, stable GeoJSON `properties.id` and the Git blob IDs of the configuration and displayed data. Studio obtains the folder from the authorized preview and checks both files at one saved revision. It resolves the display name locally. Only a deliberate selection in the active private viewer counts. Location, follow mode and programmatic selections cannot supply a new target.
 
@@ -65,13 +67,15 @@ The selection refers to a mesh-bearing node in the original file. A model export
 
 While Studio checks the saved model, the part picker keeps your keyboard position. Wait for the part name above the input before sending. If **Select again** appears, tap the part again or choose **Whole model** explicitly. A tap on empty space during this check or prompt leaves the target unchanged.
 
-If **Auto** shows **Select again** for the original, you can still ask about a separate copy the agent just saved. For example, “Make the whole violet copy you just made 120 mm wide.” The agent must verify the exact save first. If that copy changed or the request is unclear, it asks which save you mean. A request like “make this blue” still needs a fresh tap.
+If **Automatic** shows **Select again** for the original, you can still ask about a separate copy the agent just saved. For example, “Make the whole violet copy you just made 120 mm wide.” The agent must verify the exact save first. If that copy changed or the request is unclear, it asks which save you mean. A request like “make this blue” still needs a fresh tap.
 
 A restored draft about a part still needs a part on that model. **Clear selection** returns the draft to **Select again**. It keeps your text and never switches the request to the entire model.
 
 ## Override or pause
 
-Tap the label to choose a specific view without losing your draft. Pick **Automatic** to follow the current workspace view again. Opening another file or site also resumes automatic focus. Tap **×** to leave out the active and open views. **Choose context** brings the menu back.
+Open the context menu and choose a view to keep it visible above your draft. Pick **Automatic** to follow the current workspace view again. Opening another file or site also resumes automatic focus.
+
+To leave out all open views, choose **Remove context** in the menu or tap **×** beside a visible selection. The closed eye opens **Choose context** so you can resume without losing your draft.
 
 ## Review a saved change
 
@@ -110,9 +114,9 @@ An explicit saved version includes the commit and blob IDs for the document, GLB
 
 Reopen a saved chat in the same browser and Instafy can restore up to 30 files (including 3D models) and 10 previews, along with the selected view. Each tab keeps its own layout. A new window can recover a recent layout for the same account, space and conversation. If Browser was selected, the new window opens Chat.
 
-**Auto** follows the restored file or preview. Pausing context stays in effect. Closing the active item leaves the next view without a primary reference, even after reload. The layout never restores a manual override, browser control or visit order. A file or site link on a sent message reopens the current resource.
+**Automatic** follows the restored file or preview. Pausing context stays in effect. Closing the active item leaves the next view without a primary reference, even after reload. The layout never restores a manual override, browser control or visit order. A file or site link on a sent message reopens the current resource.
 
-When a map or site reports a new page title, **Auto**, the picker and the viewer can show it beside the saved preview name. The live title clears on reload. A live map selection stays out of the saved layout and the private camera record.
+When a map or site reports a new page title, the picker and the viewer can show it beside the saved preview name. The live title clears on reload. A live map selection stays out of the saved layout and the private camera record.
 
 ## How references travel
 
@@ -165,4 +169,4 @@ pnpm --filter @instafy/frontend exec playwright test --project=component compose
 python3 scripts/test-durable-notifications.py --controller-test conversation_layout
 ```
 
-The browser tests mount production components with local fixtures. On a deployed build, open a map and a document and try the example above without touching the picker. Compare two GLBs, close one and ask for it by name. Check that the agent asks before changing an ambiguous target. Switch to a second chat and verify that its views stay separate. Reopen the first chat in a fresh window and check its open tabs, selected view and **Auto** label.
+The browser tests mount production components with local fixtures. On a deployed build, open a map and a document and try the example above without touching the picker. Compare two GLBs, close one and ask for it by name. Check that the agent asks before changing an ambiguous target. Switch to a second chat and verify that its views stay separate. Reopen the first chat in a fresh window and check its open tabs, selected view and **Automatic** menu entry.

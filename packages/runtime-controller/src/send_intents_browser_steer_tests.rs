@@ -258,6 +258,54 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn early_steer_waits_for_the_first_input_poll() -> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    f.run(async {
+        let job = f.active_job(Some(f.owner), json!({})).await?;
+        let db = f.state.pool.get().await?;
+        db.execute(
+            "update agent_jobs set lease_attempts = 1, active_input_ready_turn_id = null,
+                    active_input_ready_expires_at = null, active_input_ready_runtime_id = null
+              where id = $1",
+            &[&job],
+        )
+        .await?;
+        let steer = f.steer(&f.owner_token, job);
+        tokio::pin!(steer);
+        tokio::select! {
+            result = &mut steer => panic!("steer returned before first poll: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
+        assert_eq!(f.job_input_count(job).await?, 0);
+        db.execute(
+            "update agent_jobs set active_input_ready_turn_id = 'turn-1',
+                    active_input_ready_expires_at = now() + interval '1 minute',
+                    active_input_ready_runtime_id = leased_by_runtime_id
+              where id = $1",
+            &[&job],
+        )
+        .await?;
+        let (status, body) = steer.await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["jobId"], json!(job));
+        assert_eq!(f.job_input_count(job).await?, 1);
+
+        // A ready replacement lease must also fail the startup check.
+        db.execute(
+            "update agent_jobs set lease_attempts = 2 where id = $1",
+            &[&job],
+        )
+        .await?;
+        assert!(matches!(
+            wait_for_first_turn_input(&f.state, f.conversation, job).await,
+            Ok(false)
+        ));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn only_the_prompt_author_can_steer_an_active_browser_turn() -> anyhow::Result<()> {
     let f = Fixture::new().await?;
     f.run(async {

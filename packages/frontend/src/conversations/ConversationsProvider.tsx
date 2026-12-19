@@ -105,6 +105,7 @@ interface ConversationsContextValue {
   removeConversationAgentHandle: (conversationId: string, handle: string) => void;
   appendMessages: (conversationId: string, messages: ChatMessage[]) => void;
   replaceMessages: (conversationId: string, messages: ChatMessage[]) => void;
+  recoverDraft: (conversationId: string, recover: RecoveredDraft) => void;
   /** Drop a local optimistic message and optionally recover its draft. */
   removeUnsentMessage: (conversationId: string, clientMessageId: string, recover?: RecoveredDraft) => void;
   updateMessage: (
@@ -426,6 +427,10 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
     dispatch({ type: "REPLACE", id: conversationId, messages });
   }, []);
 
+  const recoverDraft = useCallback((id: string, recover: RecoveredDraft) => {
+    dispatch({ type: "RECOVER_DRAFT", id, recover });
+  }, []);
+
   const removeUnsentMessage = useCallback((conversationId: string, clientMessageId: string, recover?: RecoveredDraft) => {
     dispatch({ type: "REMOVE_UNSENT_MESSAGE", id: conversationId, clientMessageId, recover });
   }, []);
@@ -560,6 +565,7 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
       removeConversationAgentHandle,
       appendMessages,
       replaceMessages,
+      recoverDraft,
       removeUnsentMessage,
       updateMessage,
       setConversationControllerId,
@@ -593,6 +599,7 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
       removeConversationAgentHandle,
       appendMessages,
       replaceMessages,
+      recoverDraft,
       removeUnsentMessage,
       updateMessage,
       setConversationControllerId,

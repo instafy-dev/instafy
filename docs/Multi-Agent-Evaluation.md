@@ -237,6 +237,74 @@ Keep the module, solutions, grader and future revisions out of the study space.
    on each task. Report any changed assignments and reruns. A route label alone
    cannot show a speedup or a quality improvement.
 
+### Learning from verified outcomes
+
+Use the [document preview](../packages/instafy-cli/README.md#learn-from-similar-document-studies)
+for a recurring decision with checkable answers. Choose a series with similar
+stakes and inputs. Keep its grading key outside agent workspaces. Decide in
+advance which actions count as consequential errors, and include matched cases
+where accepting the original decision is correct. Save unseen cases for a
+separate comparison with and without the reminder.
+
+For each practice brief, capture the `learning` object from the command's JSON.
+Use the same accounts and material for six independently graded outputs.
+
+| Key in `runs` | Output |
+| --- | --- |
+| `codex`, `claude` | Each solo attempt, one per account |
+| `lead`, `helper` | Fresh, independent drafts made in parallel |
+| `self` | The lead's recheck using only its own draft and the brief |
+| `review` | The lead's reconciliation using both drafts and the brief |
+
+Use a stable ID for each decision and each supporting fact. Cover the same
+set once in every grade. Put correct judgments in `supported`, explicit wrong
+decisions in `wrong`, and all other gaps, including incorrect supporting
+facts, in `missing`. Grade delivery separately. An example of one grade is
+
+```json
+{"supported":["invoice-1.amount"],"wrong":["invoice-1.pay"],"missing":[],"format":true,"wallMs":13200}
+```
+
+Measure elapsed milliseconds through delivery including waits, planning and
+verification. For `review`, include the parallel draft interval once. Include
+the lead draft in `self`. Keep lease overlap and usage separately.
+[compare(runs)](../scripts/fixtures/research-project/comparison.mjs) reports
+the fastest solo, the fastest fully correct solo with valid delivery (or
+`null`), and the gains and losses against each output. A retained helper
+finding can overlap with the self-check. This comparison cannot prove causality.
+
+From the repository root, run the recorder in the owner's private local
+environment outside any agent job. The input file contains only `learning`,
+`verified` set to true by the trusted grader, `time` in Unix milliseconds at
+verification and `runs` with the six grades. The owner is responsible for
+checking the source of the grades and their match to the brief. The recorder
+checks the shape and computes the comparison. It cannot authenticate a grader.
+Keep this directory and the recorder out of model-controlled environments.
+
+```sh
+node scripts/fixtures/research-project/record.mjs add < verified.json
+jq '{learning}' verified.json | node scripts/fixtures/research-project/record.mjs forget
+```
+
+The second command withdraws that observation. Keep its receipt for this
+purpose. Neither command changes existing chats or study receipts. The
+recorder stores scope and brief digests, the time, the outcome and two
+durations under `~/.instafy/research/observations`. Each scope holds up to
+64 distinct briefs, including expired ones. Withdraw old entries to make room.
+After an interrupted write, check for an active recorder before removing a
+leftover scope lock. Use an owner-only observations directory on a system
+with Unix ownership and file permissions.
+
+The current brief cannot advise itself. The other results must include at
+least two verified briefs less than 30 days old. A regression, uncertainty
+or invalid observation suppresses advice. A fully correct review that retains
+a helper correction missed by the lead and its self-check can motivate
+another check even when it took longer. Even a series of faster, correct
+solo answers leaves the original prompt unchanged. It can take many cases
+to observe a rare miss. Only the lead's first prompt can include the fixed summary.
+Test whether it actually changes decisions on unseen work. Small related
+samples cannot establish the rate of rare catches.
+
 ### Comparing open-ended web research
 
 Use [web.mjs](../scripts/fixtures/research-project/web.mjs) outside the space

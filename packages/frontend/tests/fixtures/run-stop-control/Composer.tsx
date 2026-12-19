@@ -19,7 +19,7 @@ const baselineActionAppearance = {
 const reviewImageBytes = Uint8Array.from(atob(reviewImageUrl.split(",")[1]), character => character.charCodeAt(0));
 
 /** The real composer and Lexical editor; only submission and peripheral panes are inert. */
-export function Composer({ controller, draftState, replyContext, readOnly, recording, viewNavigation, queueReview, utilityReview, attachmentCount, attachmentSending = false, fullPage = false, newTab = false, stashMessages, composerActions, scrollbarInset, accessNotice, accessChecking, chatInputOverrides }: { controller: ChatRunStopController; draftState?: [string, (value: string) => void]; replyContext?: (draft: string, change: (text: string) => void) => ReactNode; readOnly: boolean; recording: boolean; viewNavigation?: ReactNode; queueReview?: { count: number; initialDraft?: string; withStash?: boolean }; utilityReview?: { goalStatus: "active" | "paused" | "blocked" }; attachmentCount?: number; attachmentSending?: boolean; fullPage?: boolean; newTab?: boolean; stashMessages?: string[]; composerActions?: Partial<Parameters<typeof ChatComposerSurface>[0]["composerActionMenuProps"]>; scrollbarInset?: number; accessNotice?: string; accessChecking?: boolean; chatInputOverrides?: Partial<Parameters<typeof ChatComposerSurface>[0]["chatInputProps"]> }) {
+export function Composer({ controller, draftState, replyContext, readOnly, recording, viewNavigation, artifactPicker, queueReview, utilityReview, attachmentCount, attachmentSending = false, fullPage = false, newTab = false, stashMessages, composerActions, scrollbarInset, accessNotice, accessChecking, chatInputOverrides }: { controller: ChatRunStopController; draftState?: [string, (value: string) => void]; replyContext?: (draft: string, change: (text: string) => void) => ReactNode; readOnly: boolean; recording: boolean; viewNavigation?: ReactNode; artifactPicker?: Parameters<typeof ChatComposerSurface>[0]["artifactPicker"]; queueReview?: { count: number; initialDraft?: string; withStash?: boolean }; utilityReview?: { goalStatus: "active" | "paused" | "blocked" }; attachmentCount?: number; attachmentSending?: boolean; fullPage?: boolean; newTab?: boolean; stashMessages?: string[]; composerActions?: Partial<Parameters<typeof ChatComposerSurface>[0]["composerActionMenuProps"]>; scrollbarInset?: number; accessNotice?: string; accessChecking?: boolean; chatInputOverrides?: Partial<Parameters<typeof ChatComposerSurface>[0]["chatInputProps"]> }) {
   const overlay = useRef<HTMLDivElement>(null);
   const input = useRef<ChatInputHandle>(null);
   const image = useRef<HTMLInputElement>(null);
@@ -75,7 +75,7 @@ export function Composer({ controller, draftState, replyContext, readOnly, recor
       <ChatComposerSurface
         accessNotice={accessNotice} accessChecking={accessChecking}
         composerOverlayRef={overlay} {...{scrollbarInset}} composerAutoHidden={false} compactBrowserViewport={matchMedia("(max-width: 639px)").matches}
-        viewNavigation={viewNavigation} touchLikeInput={Boolean(viewNavigation)}
+        viewNavigation={viewNavigation} artifactPicker={artifactPicker} touchLikeInput={Boolean(viewNavigation)}
         pendingNewTab={newTabPending ? { onCancel: () => setNewTabPending(false) } : null}
         onSubmit={event => { event.preventDefault(); send(); }}
         replyContext={replyContext?.(draft, text => onDraftChange(text, null))}
@@ -90,7 +90,7 @@ export function Composer({ controller, draftState, replyContext, readOnly, recor
           tone: goalStatus === "blocked" ? "blocked" : goalStatus === "paused" ? "paused" : "active", progressRatio: .4,
           stagnation: { level: goalStatus === "blocked" ? "blocked" : "none", reason: "none", summary: null },
         } : null} onPauseGoal={() => setGoalStatus("paused")} onResumeGoal={() => setGoalStatus("active")} onClearGoal={() => setGoalStatus(null)}
-        onHelpUnblockGoal={() => { setDraft("Help me review the remaining comparison"); setEditorState(null); }} goalDetailsCollapseToken={0} nativeKeyboardOpen={false} onboardingInputLocked={false}
+        onHelpUnblockGoal={() => { setDraft("Help me review the remaining comparison"); setEditorState(null); }} goalDetailsCollapseToken={0} nativeKeyboardOpen={matchMedia("(pointer: coarse)").matches} onboardingInputLocked={false}
         onDragOver={noop} onDrop={noop} chatInputRef={input}
         chatInputProps={{ draftKey: "playground-draft", value: draft, editorState, placeholder: "Message Octo…",
           agentHandles: ["octo", "scribe"], onChange: onDraftChange,

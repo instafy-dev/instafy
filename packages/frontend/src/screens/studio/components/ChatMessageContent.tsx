@@ -1343,6 +1343,7 @@ function GitHubReferenceGlyph({ kind }: { kind: "pull" | "issue" }) {
   );
 }
 
+const headingTags = ["h1", "h2", "h3", "h4", "h5", "h6"] as const;
 const draftWords = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "word" }) : null;
 
 // Walk back at most four words, even in scripts without spaces. Keep long
@@ -1373,6 +1374,7 @@ export type MessageContentProps = {
   isOwnMessage?: boolean;
   isAssistantReply?: boolean;
   isReplyDraft?: boolean;
+  isStoppedReply?: boolean;
   /** The verified, unedited quote of the preceding agent reply, including its byline. */
   repeatedQuote?: string;
   className?: string;
@@ -1406,6 +1408,7 @@ const MessageContentBody = memo(function MessageContentBody({
   isOwnMessage,
   isAssistantReply,
   isReplyDraft,
+  isStoppedReply,
   repeatedQuote,
   className,
   metadata,
@@ -1419,7 +1422,9 @@ const MessageContentBody = memo(function MessageContentBody({
   const upstreamSummary = upstreamGuidance?.summary ?? null;
   const displayContent = upstreamSummary ?? content;
   const contentBlocks = useMemo(() => parseMessageContentBlocks(displayContent, isOwnMessage), [displayContent, isOwnMessage]);
-  const draftEnd = isReplyDraft ? contentBlocks.at(-1) : undefined;
+  // A stopped reply can still end halfway through a Markdown token.
+  // Keep the draft formatting, but animate only while the reply is live.
+  const draftEnd = isReplyDraft || isStoppedReply ? contentBlocks.at(-1) : undefined;
   const firstQuoteBlockIndex = useMemo(
     () => contentBlocks.findIndex((block) => block.kind === "quote"),
     [contentBlocks],
@@ -1636,15 +1641,12 @@ const MessageContentBody = memo(function MessageContentBody({
       if (token.type === "text") {
         return token.value;
       }
-      if (token.type === "strong") {
-        return (
-          <strong
-            key={`${keyPrefix}-strong-${tokenIndex}`}
-            className="font-semibold text-slate-900 dark:text-slate-50"
-          >
-            {renderInlineTokens(token.value, `${keyPrefix}-strong-${tokenIndex}`, { inQuote, endsDraft })}
-          </strong>
-        );
+      if (token.type === "strong" || token.type === "emphasis") {
+        const key = `${keyPrefix}-${token.type}-${tokenIndex}`;
+        const children = renderInlineTokens(token.value, key, { inQuote, endsDraft });
+        return token.type === "strong"
+          ? <strong key={key} className="font-semibold text-slate-900 dark:text-slate-50">{children}</strong>
+          : <em key={key}>{children}</em>;
       }
       if (token.type === "inline-code") {
         const block = inlineCodeNeedsBlock(token.value);
@@ -1779,11 +1781,11 @@ const MessageContentBody = memo(function MessageContentBody({
   // punctuation, kept as a sibling outside the copyable code text.
   const renderInlineTokens = (
     line: string, keyPrefix: string,
-    { inQuote = false, endsDraft = false, tokens = tokenizeChatLine(line, agentMentionHandles) } = {},
+    { inQuote = false, endsDraft = false, tokens = tokenizeChatLine(line, agentMentionHandles, endsDraft) } = {},
   ): ReactNode[] => {
     const nodes: ReactNode[] = [];
     // A period after a bold word or a code span is its own text token.
-    const tail = endsDraft ? tokens.findLast(token => token.type !== "text" || !/^[\s\p{P}]+$/u.test(token.value)) : null;
+    const tail = isReplyDraft && endsDraft ? tokens.findLast(token => token.type !== "text" || !/^[\s\p{P}]+$/u.test(token.value)) : null;
     for (let tokenIndex = 0; tokenIndex < tokens.length; tokenIndex += 1) {
       const token = tokens[tokenIndex];
       if (!token) {
@@ -2016,7 +2018,7 @@ const MessageContentBody = memo(function MessageContentBody({
                 .filter(Boolean)
                 .join(" ")}
             >
-              <code>{block === draftEnd ? <DraftTail text={block.lines.join("\n")} /> : block.lines.join("\n")}</code>
+              <code>{isReplyDraft && block === draftEnd ? <DraftTail text={block.lines.join("\n")} /> : block.lines.join("\n")}</code>
             </pre>
           );
         }
@@ -2102,8 +2104,8 @@ const MessageContentBody = memo(function MessageContentBody({
 
         // A list of links delivered by the assistant can span soft breaks.
         // Keep ordinary prose, quotes, lists and punctuated references inline.
-        const tokens = tokenizeChatLine(block.line, agentMentionHandles);
-        if (isAssistantReply && !isOwnMessage) {
+        const tokens = tokenizeChatLine(block.line, agentMentionHandles, block === draftEnd);
+        if (block.kind === "paragraph" && isAssistantReply && !isOwnMessage) {
           const files = tokens.filter(token => token.type === "workspace-file");
           if (files.length && tokens.every(token => token.type === "workspace-file" ||
             (token.type === "text" && !token.value.trim()))) {
@@ -2120,11 +2122,12 @@ const MessageContentBody = memo(function MessageContentBody({
             );
           }
         }
+        const heading = block.kind === "heading" ? headingTags[block.level - 1] : null;
         return (
           <Text
-            as="p"
+            as={heading ?? "p"}
             key={`paragraph-${blockIndex}`}
-            variant="body"
+            variant={heading ? "subtitleStrong" : "body"}
             tone="inherit"
             className={[
               blockIndex > 0 ? "mt-4" : "",

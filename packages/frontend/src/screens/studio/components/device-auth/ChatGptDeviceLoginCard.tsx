@@ -3,11 +3,12 @@ import { Button } from "../../../../components/Button";
 import { LoadingStatus } from "../../../../components/LoadingStatus";
 import { Surface } from "../../../../components/Surface";
 import { Text } from "../../../../components/Text";
+import { writeClipboardText } from "../../../../runtime/runtimeMenuShared";
 import { openExternalUrl } from "../../../../utils/openExternalUrl";
 import type { DeviceAuthSession } from "./useDeviceAuthFlow";
 
 type CopyTarget = "link" | "code";
-type CopyOutcome = { target: CopyTarget; result: "copied" | "selected" };
+type CopyOutcome = { target: CopyTarget; result: "copied" | "selected" | "manual" };
 
 const FALLBACK_LOGIN_HOST = "auth.openai.com";
 
@@ -43,15 +44,25 @@ function formatTimeLeft(expiresAt: string, nowMs: number): string | null {
 
 // Embedded browsers refuse clipboard writes. Selecting the value instead lets
 // a keyboard copy or a long press take it.
-function selectContents(element: HTMLElement | null) {
-  const selection = typeof window === "undefined" ? null : window.getSelection();
-  if (!element || !selection) {
-    return;
+function selectContents(element: HTMLElement): boolean {
+  const selection = window.getSelection();
+  if (!selection || !element.isConnected) {
+    return false;
   }
   const range = document.createRange();
   range.selectNodeContents(element);
   selection.removeAllRanges();
   selection.addRange(range);
+  return selection.toString() === element.textContent;
+}
+
+function copyFeedback({ target, result }: CopyOutcome): string {
+  if (result === "copied") {
+    return target === "code" ? "Device code copied." : "Login link copied.";
+  }
+  return result === "selected"
+    ? `Copy blocked. Press ⌘C or Ctrl+C to copy the selected ${target}, or touch and hold it.`
+    : `Copy blocked. Select the ${target} and copy it manually.`;
 }
 
 export type ChatGptDeviceLoginCardProps = {
@@ -91,21 +102,25 @@ export function ChatGptDeviceLoginCard({
     return () => window.clearInterval(intervalId);
   }, [pending]);
 
+  useEffect(() => {
+    if (copyOutcome?.result !== "copied") return;
+    const timeout = window.setTimeout(() => setCopyOutcome(null), 2500);
+    return () => window.clearTimeout(timeout);
+  }, [copyOutcome]);
+
   const copy = async (target: CopyTarget, value: string) => {
+    const element = target === "link" ? linkRef.current : codeRef.current;
+    if (!element?.parentElement) return;
     try {
-      if (!navigator.clipboard?.writeText) {
-        throw new Error("Clipboard is unavailable");
-      }
-      await navigator.clipboard.writeText(value);
+      await writeClipboardText(value, element.parentElement);
       setCopyOutcome({ target, result: "copied" });
     } catch (_error) {
-      selectContents(target === "link" ? linkRef.current : codeRef.current);
-      setCopyOutcome({ target, result: "selected" });
+      setCopyOutcome({ target, result: selectContents(element) ? "selected" : "manual" });
     }
   };
 
   const copyLabel = (target: CopyTarget) => {
-    if (copyOutcome?.target !== target) {
+    if (copyOutcome?.target !== target || copyOutcome.result === "manual") {
       return "Copy";
     }
     return copyOutcome.result === "copied" ? "Copied" : "Selected";
@@ -199,11 +214,14 @@ export function ChatGptDeviceLoginCard({
           </div>
         </li>
       </ol>
-      <span className="sr-only" aria-live="polite">
-        {copyOutcome?.result === "selected"
-          ? "Copying is blocked here, so the text is selected. Copy it with your keyboard or a long press."
-          : ""}
-      </span>
+      <Text
+        variant="caption"
+        tone="secondary"
+        className={copyOutcome && copyOutcome.result !== "copied" ? "mt-2" : "sr-only"}
+        aria-live="polite"
+      >
+        {copyOutcome ? copyFeedback(copyOutcome) : ""}
+      </Text>
       <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1">
         {pending ? (
           <LoadingStatus size="xs">

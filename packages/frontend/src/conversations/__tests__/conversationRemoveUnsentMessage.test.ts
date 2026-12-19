@@ -66,6 +66,16 @@ describe("REMOVE_UNSENT_MESSAGE", () => {
     expect(result.conversations[1]).toBe(state.conversations[1]);
   });
 
+  it("recovers a refused steer without an optimistic row and preserves a newer draft", () => {
+    const state = stateWith([]);
+    const recover = { draft: "Correction", draftEditorState: "editor" };
+    const action = { type: "RECOVER_DRAFT", id: "chat", recover } as const;
+    expect(conversationsReducer(state, action).conversations[0]).toMatchObject(recover);
+    const newer = { draft: "New question", draftEditorState: "newer" };
+    Object.assign(state.conversations[0], newer);
+    expect(conversationsReducer(state, action).conversations[0]).toMatchObject({ ...newer, nextDraft: "Correction" });
+  });
+
   it("still recovers the draft when a teammate sends the same text", () => {
     const teammate = message({ id: "00000000-0000-4000-8000-000000000001", authorId: "other", metadata: { clientMessageId: "other" } });
     const state = conversationsReducer(stateWith([UNSENT]), {

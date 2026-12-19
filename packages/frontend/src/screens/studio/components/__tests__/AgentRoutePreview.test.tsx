@@ -3,7 +3,8 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolvePromptAgentSelection } from "../../../../conversations/assistantMentions";
-import { AgentRoutePreview, savedChangeAction, suggestedReviewer } from "../AgentRoutePreview";
+import { reviewRequest } from "../agentHandoffDraft";
+import { AgentRoutePreview, savedChangeAction } from "../AgentRoutePreview";
 import type { AgentRoute } from "../agentRoute";
 import { useAutomaticPartner } from "../useAutomaticPartner";
 
@@ -66,7 +67,6 @@ describe("agent routing before send", () => {
     id: "save", handle: "build", paths: ["totals.js"], revision: "a1b2c3d4",
     partial: false, reply: "", quoted: "", shortened: false, savedLater: false, feedbackTo: null,
   };
-  const onAddAgent = vi.fn();
   function PartnerDraft({ draft, scope = "one", id = "help", disabled = false,
     primaryCredential = "private", helperLogin = "local", writerCredential = "other" }: {
     draft: string; scope?: string; id?: string; disabled?: boolean;
@@ -153,70 +153,49 @@ describe("agent routing before send", () => {
     }
   });
 
-  function showReview(routes: Map<string, AgentRoute>) {
-    const selection = resolvePromptAgentSelection({
-      prompt: "", assistantEnabled: true, extraAgentHandles: [], configuredAgentHandles: routes.keys(),
-    });
-    act(() => root.render(<AgentRoutePreview draft="" routes={routes} selection={selection} handoff={savedEdit}
-      onDraft={onDraft} onManage={onManage} onAddAgent={onAddAgent} canEdit disabled={false} busy={false} />));
-  }
-
-  it("offers a new agent and names the author for a follow-up", () => {
-    showReview(new Map([["build", builder]]));
-    expect(host.textContent).not.toContain("Ask for feedback…");
-    press("Add agent");
-    expect(onAddAgent).toHaveBeenCalledOnce();
+  it("keeps the empty composer clear after a save or feedback, even for a sticky recipient", () => {
+    const routes = new Map([["build", builder], ["review", reviewer]]);
+    for (const handoff of [savedEdit, { ...savedEdit, handle: "review", feedbackTo: "build", revision: null }]) {
+      for (const stickyMentionedAgent of [null, "review"]) {
+        const selection = resolvePromptAgentSelection({
+          prompt: "", assistantEnabled: true, extraAgentHandles: [], configuredAgentHandles: routes.keys(), stickyMentionedAgent,
+        });
+        act(() => root.render(<AgentRoutePreview draft="" routes={routes} selection={selection} handoff={handoff}
+          onDraft={onDraft} onManage={onManage} canEdit disabled={false} busy={false} />));
+        expect(host.childElementCount).toBe(0);
+      }
+    }
     expect(onDraft).not.toHaveBeenCalled();
-    press("Ask @build…");
-    expect(onDraft.mock.calls[0][0]).toBe("@build What would you improve in `totals.js` (version a1b2c3d4)?");
+    render("Continue", undefined, "review");
+    expect(host.querySelector("select")?.value).toBe("review");
   });
 
-  it("still offers Add agent when a selected author becomes the only agent", () => {
-    showReview(new Map([["build", builder], ["review", reviewer]]));
-    const picker = host.querySelector("select")!;
-    picker.value = "build";
-    act(() => { picker.dispatchEvent(new Event("change", { bubbles: true })); });
-    expect(picker.value).toBe("build");
-
-    showReview(new Map([["build", builder]]));
-    expect(host.querySelector("select")).toBeNull();
-    expect(host.textContent).not.toContain("Ask for feedback…");
-    expect(host.textContent).toContain("Ask @build…");
-    press("Add agent");
-    expect(onAddAgent).toHaveBeenCalledOnce();
-    expect(onDraft).not.toHaveBeenCalled();
-  });
-
-  it("names the author explicitly on an older edit and keeps the selected save for a new reviewer", () => {
-    const routes = new Map([["build", builder]]);
-    const author = savedChangeAction(routes, savedEdit);
-    expect(author).toEqual({ handle: "build", label: "Ask @build…" });
-    expect(savedChangeAction(new Map([["build", { ...builder, blocked: true }]]), savedEdit)?.label)
-      .toBe("Ask @build (unavailable)");
-    routes.set("review", reviewer);
-    expect(savedChangeAction(routes, savedEdit)).toEqual({ handle: "review", label: "Ask @review for feedback…" });
-  });
-
-  it("skips blocked or missing connections, accepts a backup and never redirects quoted feedback", () => {
+  it("offers feedback only for complete saves, falling back to the author when no other agent can review", () => {
     const routes = new Map<string, AgentRoute>([
       ["build", builder],
       ["review", { ...reviewer, blocked: true, issue: "limited" }],
       ["offline", { ...builder, handle: "offline", provider: null }],
     ]);
-    showReview(routes);
-    const picker = host.querySelector("select")!;
-    expect(picker.value).toBe("");
-    expect(picker.querySelector('option[value="review"]')?.hasAttribute("disabled")).toBe(true);
-    expect(picker.querySelector('option[value="offline"]')?.hasAttribute("disabled")).toBe(true);
-    expect(suggestedReviewer(routes, savedEdit)).toBeUndefined();
+    expect(savedChangeAction(routes, { ...savedEdit, partial: true })).toBeNull();
+    expect(savedChangeAction(routes, { ...savedEdit, revision: null })).toBeNull();
+    expect(savedChangeAction(routes, savedEdit)).toEqual({ handle: "build", label: "Ask @build for feedback…" });
+    expect(savedChangeAction(new Map([["build", { ...builder, blocked: true }]]), savedEdit)?.label)
+      .toBe("Ask @build (unavailable)");
     routes.set("backup", { ...builder, handle: "backup", backup: true, issue: "limited", blocked: false });
-    expect(suggestedReviewer(routes, { ...savedEdit, feedbackTo: "review" })).toBeUndefined();
-    showReview(routes);
-    expect(picker.value).toBe("backup");
-    picker.value = Array.from(picker.options).find(option => option.text === "Add agent…")!.value;
-    act(() => { picker.dispatchEvent(new Event("change", { bubbles: true })); });
-    expect(onAddAgent).toHaveBeenCalledOnce();
-    expect(onDraft).not.toHaveBeenCalled();
+    expect(savedChangeAction(routes, savedEdit)).toEqual({ handle: "backup", label: "Ask @backup for feedback…" });
+  });
+
+  it("never redirects quoted feedback or an excerpt to an unrelated agent", () => {
+    const routes = new Map([["build", builder], ["review", reviewer]]);
+    const feedback = { ...savedEdit, handle: "review", revision: null, feedbackTo: "build" };
+    expect(savedChangeAction(routes, feedback)).toEqual({ handle: "build", label: "Draft with feedback…" });
+    expect(savedChangeAction(routes, { ...feedback, shortened: true })?.label).toBe("Draft with excerpt…");
+    expect(savedChangeAction(routes, { ...feedback, partial: true })).toBeNull();
+    routes.set("another", { ...builder, handle: "another" });
+    routes.set("build", { ...builder, blocked: true });
+    expect(savedChangeAction(routes, feedback)).toBeNull();
+    routes.delete("build");
+    expect(savedChangeAction(routes, feedback)).toBeNull();
   });
 
   it("chooses a handle, allows a second agent on the same connection and shares no reply until asked", () => {
@@ -233,22 +212,12 @@ describe("agent routing before send", () => {
     const selection = (prompt: string) => resolvePromptAgentSelection({
       prompt, assistantEnabled: true, extraAgentHandles: [], configuredAgentHandles: routes.keys(),
     });
-    act(() => root.render(<AgentRoutePreview {...props} selection={selection("")} draft="" />));
-    const select = host.querySelector("select")!;
-    expect(select.value).toBe("sage");
-    expect(Array.from(select.options, opt => opt.value)).toContain("honey");
-    expect(host.textContent).not.toMatch(/Codex|Claude/);
-    select.value = "sky";
-    act(() => { select.dispatchEvent(new Event("change", { bubbles: true })); });
-    expect(select.value).toBe("sky");
-    select.value = "sage";
-    act(() => { select.dispatchEvent(new Event("change", { bubbles: true })); });
-    press("Ask for feedback…");
-    const [draft, , reviewDraft] = onDraft.mock.calls[0];
-    expect(draft).toContain("@sage What would you improve in `totals.js` (version a1b2c3d4)?");
-    expect(JSON.stringify(onDraft.mock.calls[0])).not.toMatch(/private|Work/);
-    expect(reviewDraft).toEqual({ mode: "request", sourceMessageId: handoff.id });
-    expect(draft).not.toContain("Don’t edit");
+    const recipient = savedChangeAction(routes, handoff)!;
+    expect(recipient.handle).toBe("sage");
+    const draft = reviewRequest(recipient.handle, handoff);
+    const reviewDraft = { mode: "request" as const, sourceMessageId: handoff.id };
+    expect(draft).toBe("@sage What would you improve in `totals.js` (version a1b2c3d4)?");
+    expect(draft).not.toMatch(/private|Work/);
     act(() => root.render(<AgentRoutePreview {...props} selection={selection(draft)} draft={draft} reviewDraft={reviewDraft}
       reviewRefusal="Choose another agent." />));
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("Choose another agent.");
@@ -274,12 +243,9 @@ describe("agent routing before send", () => {
     act(() => check.click());
     expect(onReviewChange).toHaveBeenCalledWith({ ...reviewDraft, requireDifferentAi: true });
     const feedback = { ...handoff, handle: "sky", feedbackTo: "honey", revision: null };
-    act(() => root.render(<AgentRoutePreview {...props} handoff={feedback} selection={selection("")} draft="" />));
-    expect(host.querySelector("select")?.value).toBe("honey");
-    press("Draft with feedback");
-    const [reply, , feedbackDraft] = onDraft.mock.calls.at(-1)!;
+    const reply = reviewRequest(savedChangeAction(routes, feedback)!.handle, feedback);
+    const feedbackDraft = { mode: "request" as const, sourceMessageId: feedback.id };
     expect(reply).toBe("@honey Follow up on this feedback.\n> private reply");
-    expect(feedbackDraft).toEqual({ mode: "request", sourceMessageId: handoff.id });
     act(() => root.render(<AgentRoutePreview {...props} handoff={feedback} selection={selection(reply)}
       draft={reply} reviewDraft={feedbackDraft} />));
     expect(host.childElementCount).toBe(0);

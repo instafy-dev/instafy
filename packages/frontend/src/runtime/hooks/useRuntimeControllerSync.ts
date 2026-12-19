@@ -428,7 +428,7 @@ export function useRuntimeControllerSync({
         projectId,
         quietErrors: true,
         onRun: (run) => {
-          if (["success", "failed", "canceled", "merged"].includes(run.status)) endReplyDraftRun(run.id);
+          if (["success", "failed", "canceled", "merged"].includes(run.status)) endReplyDraftRun(run.id, run.status);
           rememberInternalConversation(run.conversationId, run.metadata);
           logRunEvent("controller:onRun", run);
           receivedRunEventRef.current = true;
@@ -440,7 +440,7 @@ export function useRuntimeControllerSync({
           upsertRun(run);
         },
         onRunPatch: (patch) => {
-          if (patch.status && ["success", "failed", "canceled", "merged"].includes(patch.status)) endReplyDraftRun(patch.id);
+          if (patch.status && ["success", "failed", "canceled", "merged"].includes(patch.status)) endReplyDraftRun(patch.id, patch.status);
           rememberInternalConversation(patch.conversationId, patch.metadata);
           receivedRunEventRef.current = true;
           runEventSequence += 1;

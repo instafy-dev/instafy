@@ -93,17 +93,19 @@ is not a physical executor shutdown acknowledgment; failures and timeouts remain
 retry for the same jobs. Separately queued messages are preserved and remain eligible for normal
 delivery; Stop does not pause the chat's queue. It suppresses the selected plan's follow-up when
 all remaining workers were stopped. A muted persisted notice identifies who asked
-the agent to stop. **Continue**, when the chat is idle and writable, the stopped turn is still its
-latest (nobody wrote after it, also after a reload; in a chat opened at a searched message, once its
-newest messages are shown) and its request is the viewer's own, carries that request on in nobody's
-words: when the browser turn of a message had finished and the Stop came before or during its build,
-the build starts again from what that turn found (the same hand-back, which the controller checks as
-any, up to half an hour after that browser turn ended), with no routing step and no browser turn;
-otherwise the stopped request runs again under its own words, when they are words the viewer wrote
-(not a site's Ask Octo or an answer to Octo's question). Once the viewer undid a change of any turn
-of that request, it offers no Continue. The chat shows no bubble for it, History names the save by
-the request, the composer's draft stays as it was, and a Continue the controller refuses leaves the
-button.
+the agent to stop. You can still read the partial reply while the page holds it in the
+[draft cache](Architecture.md#progressive-conversation-replies).
+
+**Retry** sends the original request again. If a browser turn finished and Stop interrupted
+the build that follows it, **Continue** can restart that build using the same browser findings
+for up to half an hour, without repeating the routing or browser turn. Neither action changes the
+composer's draft or adds a duplicate question to the chat. History names the save by the original
+request. If the controller refuses the action, the button remains available.
+
+Only the original sender can retry a request they wrote. The chat must be idle and writable,
+with the stopped turn still the latest and in view. Opening a search result with newer messages
+hidden, undoing a change of that request, or sending a new message removes the option. A site's
+Ask Octo or an answer to Octo's question cannot be resent as the person's own words.
 
 For local interaction review without credentials or real cancellations, run:
 `pnpm --filter @instafy/frontend exec vite --config tests/fixtures/run-stop-control/vite.config.ts --host 127.0.0.1 --port 5208`
@@ -948,7 +950,11 @@ an existing draft. Clients without voice input retain the Send control.
 The composer exposes three one-shot actions instead of a persistent delivery mode:
 
 - **Steer** adds the message to the matching agent's active turn. While that turn is active,
-  `Enter` and the primary send control steer it. A turn that is using a browser can be steered
+  `Enter` and the primary send control steer it. If the agent is starting up, the controller
+  waits up to ten seconds for that turn to accept input. You can start typing the next
+  message right away. If the turn stays unavailable, Studio restores the correction in the
+  editor or keeps it as a separate draft if you already started another message.
+  A turn that is using a browser can be steered
   only by the person who started it. Teammates can queue a message instead. Studio marks the
   message as pending until the agent accepts it. If the turn rejects it, use **Copy message**
   to reuse the text. Studio never resends it automatically.
