@@ -587,7 +587,31 @@ pub(crate) async fn apply_steer_send_intent(
     // The run shows up before the runtime's first input poll. Wait only for
     // this job's first lease, holding neither the transaction nor a connection.
     // Once ready, repeat the access, idempotency and turn checks under lock.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let ready = tokio::time::timeout(
+        Duration::from_secs(10),
+        wait_for_first_turn_input(state, conversation_id, job_id),
+    )
+    .await
+    .map_err(|_| {
+        send_intent_error(
+            StatusCode::CONFLICT,
+            "This reply isn't ready for input yet. Try again or queue your message.",
+            "active_turn_input_not_ready",
+            None,
+        )
+    })??;
+    if ready {
+        attempt(Some(1)).await
+    } else {
+        result
+    }
+}
+
+async fn wait_for_first_turn_input(
+    state: &AppState,
+    conversation_id: Uuid,
+    job_id: Uuid,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
     loop {
         let job = state
             .pool
@@ -606,17 +630,9 @@ pub(crate) async fn apply_steer_send_intent(
             )
             .await
             .map_err(|error| internal_error(format!("failed to check steer readiness: {error}")))?;
-        let Some(job) = job else { return result };
+        let Some(job) = job else { return Ok(false) };
         if job.get::<_, Option<bool>>("ready") == Some(true) {
-            return attempt(Some(1)).await;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(send_intent_error(
-                StatusCode::CONFLICT,
-                "This reply isn't ready for input yet. Try again or queue your message.",
-                "active_turn_input_not_ready",
-                None,
-            ));
+            return Ok(true);
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
