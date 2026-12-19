@@ -218,9 +218,9 @@ describe("useReplyDraftMessages", () => {
   });
 
   it("shows a stopped preview only for its own human Stop, in either event order", async () => {
-    const stop = (job = "job-1", requested = true) => message({ id: "stop", metadata: {
-      source: "controller", kind: "run_cancellation", runId: "run-1",
-      details: { stopRequested: requested, runIds: ["run-1"], jobIds: [job] },
+    const stop = (job = "job-1", requested = true, runId = "run-1") => message({ id: "stop", metadata: {
+      source: "controller", kind: "run_cancellation", runId,
+      details: { stopRequested: requested, runIds: [runId], jobIds: [job] },
     } });
     const show = async (...messages: ChatMessage[]) => {
       await act(async () => root.render(<Transcript messages={messages} activeRunIds={activeRuns} />));
@@ -232,6 +232,7 @@ describe("useReplyDraftMessages", () => {
     expect(first.stoppedReplies?.get("stop")?.[0]?.text).toBe("First idea");
     await act(async () => endReplyDraftRun("run-1", "canceled"));
     expect((await show(stop("job-2"))).stoppedReplies).toBeUndefined();
+    expect((await show(stop("job-1", true, "run-2"))).stoppedReplies).toBeUndefined();
     expect((await show(stop("job-1", false))).stoppedReplies).toBeUndefined();
     expect((await show(stop(), reply)).stoppedReplies).toBeUndefined();
     expect((await show(stop())).stoppedReplies?.get("stop")?.[0]?.text).toBe("First idea");
