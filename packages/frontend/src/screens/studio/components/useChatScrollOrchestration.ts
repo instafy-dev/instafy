@@ -225,6 +225,7 @@ export function useChatScrollController({
       snapshot.clientWidth !== scrollContainerRef.current?.clientWidth;
   }, []);
 
+  const [resumedAboveLatest, setResumedAboveLatest] = useState(false);
   const saveCurrentConversationScrollSnapshot = useCallback(() => {
     const snapshotKey = activeSnapshotKeyRef.current;
     const node = scrollContainerRef.current;
@@ -239,6 +240,7 @@ export function useChatScrollController({
     const stillPinned = shouldAutoScrollRef.current && hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current);
     const followsBottom = !activeMessageTargetRef.current
       && (distanceFromBottom <= AUTO_SCROLL_BOTTOM_THRESHOLD_PX || stillPinned);
+    if (followsBottom) setResumedAboveLatest(false);
     conversationScrollSnapshots.delete(snapshotKey);
     conversationScrollSnapshots.set(snapshotKey, {
       scrollTop: node.scrollTop,
@@ -447,6 +449,7 @@ export function useChatScrollController({
     activeMessageTargetRef.current = historyVisit?.messageId ?? null;
     restoredSnapshotKeyRef.current = scrollSnapshotKey;
     if (conversationChanged) {
+      setResumedAboveLatest(false);
       const requestedMessageId = activeMessageTargetRef.current;
       const saved = scrollSnapshotKey ? conversationScrollSnapshots.get(scrollSnapshotKey) : null;
       // A placeholder's bottom position must never count as having revealed
@@ -558,12 +561,19 @@ export function useChatScrollController({
       // Keep that offset. Only an evicted history row starts at the top.
       : snapshot.anchor && !snapshot.anchor.messageId.startsWith(REPLY_DRAFT_ID_PREFIX) ? 0 : snapshot.scrollTop;
     node.scrollTop = Math.max(0, Math.min(target, maxScrollTop));
+    // A resumed chat has no new arrival in this visit, but the latest
+    // message can be many screens away. Offer the neutral return action.
+    if (anchorSnapshotKey !== scrollSnapshotKey && maxScrollTop - node.scrollTop > AUTO_SCROLL_BOTTOM_THRESHOLD_PX) {
+      setResumedAboveLatest(true);
+    }
     lastScrollHeightRef.current = node.scrollHeight;
     // A previous visit may have used a different width without this scroller resizing.
     if (anchorRow && snapshot.anchor) {
       // Reflow updates the offset. Keep the source visit unchanged.
       startHistoryScrollAnchor(node, { ...snapshot.anchor });
       if (snapshot.clientWidth !== node.clientWidth) applyHistoryScrollAnchor(true);
+    } else if (snapshot.anchor?.messageId.startsWith(REPLY_DRAFT_ID_PREFIX)) {
+      startHistoryScrollAnchor(node, readVisibleMessageAnchor(node));
     }
     if (anchorSnapshotKey === scrollSnapshotKey) snapshot.clientWidth = node.clientWidth;
     saveCurrentConversationScrollSnapshot();
@@ -861,6 +871,7 @@ export function useChatScrollController({
     lastScrollHeightRef,
     pinnedScrollTopRef,
     recordScrollPosition: saveCurrentConversationScrollSnapshot,
+    resumedAboveLatest,
     anchorSnapshotKey,
     scrollSnapshotKey,
     requestOlderMessages,
