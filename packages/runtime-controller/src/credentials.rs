@@ -2013,11 +2013,12 @@ async fn test_my_support_subscription(
 
     // The proxy calls back to lease this exact credential. Release the pool
     // slot first, then check for revocation or a changed default before OK.
-    let mut result = probe_support_subscription(&state, id).await;
+    let details = support_probe_details(&headers);
+    let mut result = probe_support_subscription(&state, id, details).await;
     if result.is_ok() && !can_probe_support_subscription(&state, user, id).await? {
         result = Err(SupportProbeFailure::ConnectionChanged);
     }
-    Ok(Json(support_probe_reply(&headers, result)))
+    Ok(Json(support_probe_reply(details, result)))
 }
 
 async fn can_probe_support_subscription(
@@ -2122,7 +2123,20 @@ enum SupportProbeFailure {
     ProxyUnavailable,
     AuthorizationFailed,
     RateLimited,
+    RequestRejected,
+    QuotaUnavailable,
+    EndpointOrModelUnavailable,
+    RequestTimeout,
+    CredentialRenewalFailed,
+    DependencyFailed,
+    TransportFailed,
+    ProviderFailed,
+    InvalidProviderResponse,
+    GatewayFailed,
+    ServiceUnavailable,
+    ServiceFailed,
     RequestFailed,
+    ResponseFailed,
     InvalidResponse,
     ModelMismatch,
     EffortMismatch,
@@ -2130,12 +2144,15 @@ enum SupportProbeFailure {
     ConnectionChanged,
 }
 
-fn support_probe_reply(headers: &HeaderMap, result: Result<(), SupportProbeFailure>) -> JsonValue {
-    let details = headers
+fn support_probe_details(headers: &HeaderMap) -> bool {
+    headers
         .get_all("x-instafy-support-probe-details")
         .iter()
         .map(|value| value.as_bytes())
-        .eq([b"1".as_slice()]);
+        .eq([b"1".as_slice()])
+}
+
+fn support_probe_reply(details: bool, result: Result<(), SupportProbeFailure>) -> JsonValue {
     match result {
         Ok(()) => json!({"ok":true}),
         Err(reason) if details => json!({"ok":false,"reason":reason}),
@@ -2143,17 +2160,56 @@ fn support_probe_reply(headers: &HeaderMap, result: Result<(), SupportProbeFailu
     }
 }
 
-fn support_request_failure(status: u16) -> SupportProbeFailure {
+fn support_request_failure(status: u16, body: &[u8]) -> SupportProbeFailure {
+    // Only the proxy's fixed upstream_error.rs codes refine a status.
+    // Require objects (not positional arrays) and reject duplicate fields.
+    #[derive(Deserialize)]
+    struct Envelope {
+        error: ProxyError,
+        #[serde(flatten)]
+        _other: serde::de::IgnoredAny,
+    }
+    #[derive(Deserialize)]
+    struct ProxyError {
+        code: String,
+        #[serde(flatten)]
+        _other: serde::de::IgnoredAny,
+    }
+    let code = || {
+        serde_json::from_slice::<Envelope>(body)
+            .ok()
+            .map(|e| e.error.code)
+    };
     match status {
         401 | 403 => SupportProbeFailure::AuthorizationFailed,
+        402 => SupportProbeFailure::QuotaUnavailable,
+        404 => SupportProbeFailure::EndpointOrModelUnavailable,
+        408 | 504 => SupportProbeFailure::RequestTimeout,
+        424 if code().as_deref() == Some("upstream_credential_refresh_failed") => {
+            SupportProbeFailure::CredentialRenewalFailed
+        }
+        424 => SupportProbeFailure::DependencyFailed,
         429 => SupportProbeFailure::RateLimited,
+        400..=499 => SupportProbeFailure::RequestRejected,
+        502 => match code().as_deref() {
+            Some("upstream_transport_error") => SupportProbeFailure::TransportFailed,
+            Some("upstream_http_error" | "upstream_stream_error") => {
+                SupportProbeFailure::ProviderFailed
+            }
+            Some("upstream_invalid_response" | "upstream_response_too_large") => {
+                SupportProbeFailure::InvalidProviderResponse
+            }
+            _ => SupportProbeFailure::GatewayFailed,
+        },
+        503 => SupportProbeFailure::ServiceUnavailable,
+        500..=599 => SupportProbeFailure::ServiceFailed,
         _ => SupportProbeFailure::RequestFailed,
     }
 }
 
 fn check_support_answer(answer: &JsonValue) -> Result<(), SupportProbeFailure> {
     if answer["status"] == "failed" || !answer["error"].is_null() {
-        return Err(SupportProbeFailure::RequestFailed);
+        return Err(SupportProbeFailure::ResponseFailed);
     }
     if answer["status"] != "completed" || !answer["incomplete_details"].is_null() {
         return Err(SupportProbeFailure::InvalidResponse);
@@ -2170,17 +2226,35 @@ fn check_support_answer(answer: &JsonValue) -> Result<(), SupportProbeFailure> {
     Ok(())
 }
 
-async fn probe_support_subscription(state: &AppState, id: Uuid) -> Result<(), SupportProbeFailure> {
+async fn probe_support_subscription(
+    state: &AppState,
+    id: Uuid,
+    details: bool,
+) -> Result<(), SupportProbeFailure> {
     require_personal_proxy(state)
         .await
         .ok_or(SupportProbeFailure::ProxyUnavailable)?;
-    let result = credential_probe_request(state, id, Probe::Support)
+    let mut result = credential_probe_request(state, id, Probe::Support)
         .ok_or(SupportProbeFailure::ProxyUnavailable)?
         .send()
         .await
         .map_err(|_| SupportProbeFailure::ProxyUnavailable)?;
     if !result.status().is_success() {
-        return Err(support_request_failure(result.status().as_u16()));
+        let status = result.status().as_u16();
+        let mut body = Vec::new();
+        if details && matches!(status, 424 | 502) {
+            // Never classify a truncated body, even if its prefix parses.
+            loop {
+                match result.chunk().await {
+                    Ok(Some(chunk)) if body.len() + chunk.len() <= 4096 => {
+                        body.extend_from_slice(&chunk)
+                    }
+                    Ok(None) => break,
+                    _ => return Err(support_request_failure(status, &[])),
+                }
+            }
+        }
+        return Err(support_request_failure(status, &body));
     }
     let answer = result
         .json()
