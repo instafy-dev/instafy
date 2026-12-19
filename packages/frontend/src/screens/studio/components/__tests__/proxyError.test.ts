@@ -216,6 +216,58 @@ describe("proxyError", () => {
     }
   });
 
+  describe("a Persistent run the proxy stopped itself", () => {
+    // openai-proxy-server/src/persistent.rs, as Codex stores it: the message
+    // alone, or the JSON envelope with its code.
+    const LIMIT = "This Persistent job reached its limit of 50 model requests. Start a new message to continue.";
+    const UNCHECKED = "The controller could not confirm the Persistent job's request allowance.";
+
+    it.each([
+      [
+        "403 Forbidden",
+        403,
+        "persistent_request_limit",
+        LIMIT,
+        "This Persistent run reached its limit, so it stopped. Send a new message to continue.",
+      ],
+      [
+        "424 Failed Dependency",
+        424,
+        "persistent_controller_unavailable",
+        UNCHECKED,
+        "Instafy couldn't check this Persistent run's limit, so it stopped. Try again in a moment.",
+      ],
+    ] as const)("says what happened after a %s, without Manage AI", (statusText, status, code, message, summary) => {
+      for (const diagnostic of [
+        plainProxyError(statusText, message),
+        safeProxyError(status, code, message, "invalid_request_error"),
+      ]) {
+        expect(resolveProxyUpstreamErrorGuidance(diagnostic), diagnostic).toEqual({
+          summary,
+          detail: null,
+          actionLabel: null,
+          actionKind: null,
+        });
+        expect(isExpiredCredentialProxyError(diagnostic), diagnostic).toBe(false);
+      }
+    });
+
+    it("needs the proxy's own status, and its type and code when it brings them", () => {
+      for (const diagnostic of [
+        plainProxyError("502 Bad Gateway", LIMIT),
+        plainProxyError("403 Forbidden", UNCHECKED),
+        safeProxyError(403, "persistent_request_limit", LIMIT, "other_error"),
+        safeProxyError(424, "persistent_request_limit", LIMIT, "invalid_request_error"),
+        safeProxyError(403, "upstream_access_denied", LIMIT),
+      ]) {
+        expect(resolveProxyUpstreamErrorGuidance(diagnostic), diagnostic).toMatchObject({
+          summary: "Your AI connection couldn't answer this message.",
+          actionKind: "open_ai_settings",
+        });
+      }
+    });
+  });
+
   it("detects expired credential proxy responses", () => {
     expect(isExpiredCredentialProxyError(TOKEN_EXPIRED_ERROR)).toBe(true);
     expect(formatProxyUpstreamErrorSummary(TOKEN_EXPIRED_ERROR)).toBe(SIGN_IN);

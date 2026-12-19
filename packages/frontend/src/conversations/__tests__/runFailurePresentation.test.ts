@@ -395,6 +395,46 @@ describe("the AI not answering", () => {
     }
   });
 
+  // The proxy's own refusals of a Persistent run's next model send
+  // (openai-proxy-server/src/persistent.rs), as Codex stores them: the
+  // envelope's message alone, or its JSON with the code.
+  const persistentRefusal = (status: string, code: string, message: string) => [
+    `unexpected status ${status}: ${message}, url: http://proxy:8789/v1/responses`,
+    `unexpected status ${status}: ${JSON.stringify({
+      error: { message, type: "invalid_request_error", code },
+    })}, url: http://proxy:8789/v1/responses`,
+  ];
+
+  it.each([
+    [
+      "at its limit",
+      persistentRefusal(
+        "403 Forbidden",
+        "persistent_request_limit",
+        "This Persistent job reached its limit of 50 model requests. Start a new message to continue.",
+      ),
+      "This Persistent run reached its limit, so it stopped. Send a new message to continue.",
+    ],
+    [
+      "whose limit Instafy couldn't check",
+      persistentRefusal(
+        "424 Failed Dependency",
+        "persistent_controller_unavailable",
+        "The controller could not confirm the Persistent job's request allowance.",
+      ),
+      "Instafy couldn't check this Persistent run's limit, so it stopped. Try again in a moment.",
+    ],
+  ])("says plainly why a Persistent run %s stopped, with no Manage AI and no resend on its own", (_, contents, friendlyText) => {
+    for (const content of contents) {
+      const presentation = resolveRunFailurePresentation({
+        metadata: { ...FAILED, aiAccessMode: "byoc" },
+        content,
+      });
+      expect(presentation, content).toMatchObject({ kind: "ai_unavailable", friendlyText, manageAi: false });
+      expect(resolveRunFailureAutoRetryDelayMs({ presentation: presentation! }), content).toBeNull();
+    }
+  });
+
   it("reads the raw diagnostic, never resends on its own, and leaves a spent usage window its own copy", () => {
     const presentation = resolveRunFailurePresentation({
       metadata: { ...FAILED, errorMessage: REFRESH_424 },
@@ -446,6 +486,11 @@ describe("plain words in every failure sentence", () => {
     PROXY("429 Too Many Requests", "The upstream provider rate limit was reached."),
     PROXY("502 Bad Gateway", "The upstream request failed."),
     PROXY("504 Gateway Timeout", "The upstream request timed out."),
+    PROXY(
+      "403 Forbidden",
+      "This Persistent job reached its limit of 50 model requests. Start a new message to continue.",
+    ),
+    PROXY("424 Failed Dependency", "The controller could not confirm the Persistent job's request allowance."),
   ];
   const JARGON = /upstream|provider|credential|switch|runtime|codex|workspace|request/i;
 

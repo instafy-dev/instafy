@@ -322,12 +322,13 @@ async fn signing_in_again_to_the_same_account_replaces_the_sign_in_in_place() ->
             live_connections(&app, &bearer).await?,
             vec![(stale.to_string(), Some("ChatGPT".to_string()), true)]
         );
-        // Another agent on it, and a deleted one, which stays where it is.
+        // Another agent on it, with Persistent on, and a deleted one, which
+        // stays where it is.
         sql(
             &pool,
-            "insert into user_agents (id, user_id, credential_id, provider, handle, display_name, avatar_seed, deleted_at)
-             values (gen_random_uuid(), $1, $2, 'openai', 'reviewer', 'Reviewer', 'hatchling:1', null),
-                    (gen_random_uuid(), $1, $2, 'openai', 'gone', 'Gone', 'hatchling:2', now())",
+            "insert into user_agents (id, user_id, credential_id, provider, model, reasoning_effort, handle, display_name, avatar_seed, deleted_at)
+             values (gen_random_uuid(), $1, $2, 'openai', 'gpt-6.3-astra', 'persistent', 'reviewer', 'Reviewer', 'hatchling:1', null),
+                    (gen_random_uuid(), $1, $2, 'openai', null, null, 'gone', 'Gone', 'hatchling:2', now())",
             &[&owner, &stale],
         )
         .await?;
@@ -364,6 +365,17 @@ async fn signing_in_again_to_the_same_account_replaces_the_sign_in_in_place() ->
         );
         // Its agents are the old one's; none was made for it.
         assert_eq!(agents_on(&pool, &fresh).await?, vec!["chatgpt", "reviewer"]);
+        // With their settings: the same ChatGPT account keeps Persistent on.
+        assert_eq!(
+            sql_one::<Option<String>>(
+                &pool,
+                "select reasoning_effort from user_agents where credential_id = $1 and handle = 'reviewer'",
+                &[&fresh],
+            )
+            .await?
+            .as_deref(),
+            Some("persistent")
+        );
         assert_eq!(
             sql_one::<i64>(
                 &pool,

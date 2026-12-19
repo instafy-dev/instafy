@@ -116,6 +116,11 @@ async fn each_model_send_consumes_a_grant_including_retry_and_renewal() -> Resul
         post_through_proxy(addr, &token, "/v1/responses", luna_lite_request()).await?;
     assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
     assert!(text.contains("persistent_request_limit"), "{text}");
+    // Studio's proxyError.ts recognizes this sentence when only the message is kept.
+    assert!(
+        text.contains("This Persistent job reached its limit of"),
+        "{text}"
+    );
     assert!(text.contains("50 model requests"), "{text}");
     assert!(text.contains("Start a new message"), "{text}");
     let sent = upstream_bodies_since(&upstream, 0);
@@ -168,6 +173,11 @@ async fn chatgpt_login_forwards_disabled_and_fails_closed_on_uncertain_allowance
             post_through_proxy(addr, &token, "/v1/responses", request.clone()).await?;
         assert_eq!(status, StatusCode::FAILED_DEPENDENCY, "{text}");
         assert!(text.contains("persistent_controller_unavailable"), "{text}");
+        // Studio's proxyError.ts recognizes this sentence when only the message is kept.
+        assert!(
+            text.contains("could not confirm the Persistent job's request allowance"),
+            "{text}"
+        );
         assert!(!text.contains("private controller details"));
     }
     for code in ["persistent_job_ended", "persistent_request_refused"] {
