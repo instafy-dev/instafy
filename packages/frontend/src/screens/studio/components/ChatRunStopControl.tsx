@@ -63,7 +63,7 @@ export function ChatRunStopControl({ controller, className, iconClassName = "h-[
           </StudioPopover>
         </MenuTrigger>
       ) : (
-        <IconButton {...buttonProps} onPress={() => retrying ? controller.retry() : controller.requestStop()}>{content}</IconButton>
+        <IconButton {...buttonProps} preventFocusOnPress onPress={() => retrying ? controller.retry() : controller.requestStop()}>{content}</IconButton>
       )}
       <StudioDialogModal
         isOpen={Boolean(controller.confirmationTargets)}
