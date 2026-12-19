@@ -321,11 +321,12 @@ chatCommand
   });
 
 const researchCommand = program.command("research")
-  .description("Analyze a document brief in private chats. Run again to resume or update changed evidence")
-  .argument("<brief>", "JSON file with a question and named source texts")
-  .requiredOption("--lead <handle>", "Your agent with a personal proxy connection")
-  .option("--helper <handle>", "Your agent for independent questions on selected source texts")
-  .option("--study <name>", "Use a different name to start fresh", "default")
+  .description("Research a document brief or a public web question in private chats")
+  .argument("<input>", "JSON brief file, or a quoted question with --web")
+  .option("--web", "Start fresh and allow your selected agents to search and open public pages")
+  .requiredOption("--lead <handle>", "Your personal agent (a proxy connection for documents or team review)")
+  .option("--helper <handle>", "A second personal agent for independent research")
+  .option("--study <name>", "Use a different name to start a fresh document study")
   .option("--json", "Include the chosen approach, run IDs and reused findings");
 addSpaceOption(researchCommand, "Space UUID");
 addServerUrlOptions(researchCommand);

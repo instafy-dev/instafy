@@ -237,6 +237,49 @@ Keep the module, solutions, grader and future revisions out of the study space.
    on each task. Report any changed assignments and reruns. A route label alone
    cannot show a speedup or a quality improvement.
 
+### Comparing open-ended web research
+
+Use [web.mjs](../scripts/fixtures/research-project/web.mjs) outside the space
+under test. Send only `questions[id]`. The agent must find the sources. The
+reference links are examples for the evaluator. Other supporting sources count.
+
+1. Choose two of your own agents with web tools in a disposable space. Use
+   a proxy lead for the pair. Check identity, login readiness and two idle runtimes.
+   Use the same accounts, model settings and question for all three commands.
+
+   ```sh
+   instafy research "$question" --web --lead blair --json
+   instafy research "$question" --web --lead kai --json
+   instafy research "$question" --web --lead blair --helper kai --json
+   ```
+
+2. Time each command through the final answer. Include startup, planning, search,
+   reading, waits and review. Rotate order between questions. Keep failed attempts
+   visible. Match `runs` to successful jobs, the selected personal accounts and
+   actual runtime leases. For two runtimes, measure overlap from the later lease
+   to the earlier completion, bounded below by zero. Check web activity within
+   each job. Two leases alone do not prove both agents found evidence.
+3. Grade the final answers against `checkpoints[id]`. Record misses and any
+   materially wrong advice separately. Check cited pages against the actual claims.
+   Distinguish search excerpts, observed reads, self-reported reads and inaccessible
+   pages. A source URL or a completed tool call alone cannot establish support.
+4. Compare the pair with the fastest solo answer meeting the same quality bar.
+   If neither qualifies, report that gap. Record the review duration, total
+   reported input and output tokens including cached input, and any missing
+   coverage. Account for provider-specific reporting of internal tools before
+   comparing costs. Repeat before generalizing.
+
+The [web preview](../packages/instafy-cli/README.md#research-a-public-web-question)
+uses ordinary owner messages for discovery. The CLI supplies the original question
+and fixed role instructions. It never gives one researcher's output to another
+tool-enabled turn. The two searches are independent top-level jobs. They have
+separate task budgets and use the normal permissions of each engine. Space
+concurrency limits can serialize them. The CLI checks the controller's final
+agent, primary sign-in and read-only stamps before accepting a result. This check
+happens after execution. Configured backup attempts may still consume usage.
+Only the private, tool-free research route receives the reports for final review.
+Document studies and normal chat routing are unchanged.
+
 ## Live research and tool requirements
 
 Plan agents may set `requiresTools: true` for live reads, commands or tests. This is a

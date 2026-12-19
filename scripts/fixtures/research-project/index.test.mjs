@@ -2,8 +2,25 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { changedSource, prompt, score, sources, updatedSources, updatePrompt } from "./index.mjs";
 import { cases } from "./large.mjs";
+import { questions, checkpoints, references } from "./web.mjs";
 
 const joint = cases.find(c => c.id === "joint-review");
+
+test("manual web questions keep the 12 grading checks and source links separate", () => {
+  const ids = ["feeds", "index", "worlds"];
+  for (const section of [questions, checkpoints, references]) {
+    assert.deepEqual(Object.keys(section).sort(), ids);
+  }
+  for (const id of ids) {
+    assert.ok(questions[id].trim());
+    assert.doesNotMatch(questions[id], /@|https?:|\b(agents?|helpers?|delegat\w*|parallel|rubric|\d+ points?|score)\b/i);
+    assert.equal(checkpoints[id].length, 12);
+    assert.equal(new Set(checkpoints[id]).size, 12);
+    assert.ok(checkpoints[id].every(check => check.trim() && !questions[id].includes(check)));
+    assert.ok(new Set(references[id]).size >= 3);
+    assert.ok(references[id].every(link => new URL(link).protocol === "https:"));
+  }
+});
 
 function bid(days, goods, freight, inspected, defects) {
   const defectBps = defects * 10_000 / inspected;

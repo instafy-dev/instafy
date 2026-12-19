@@ -97,6 +97,33 @@ message cursor flags to read the next page without skipping reports that share a
 
 Run `instafy --help` for the public command list and options.
 
+## Research a public web question
+
+From your signed-in terminal, ask one saved agent to look up evidence and cite its sources.
+
+```sh
+instafy research "How do Mars, Titan and Europa differ as evidence of liquid beyond Earth?" --web --lead blair
+```
+
+Add `--helper kai` for two independent searches followed by a separate review.
+For a comparison, the agents divide the subjects in order. For an open question,
+one looks for the main evidence and the other investigates exceptions and competing
+explanations. The helper adds usage and the review takes time. Use one agent for
+a quick answer. Replace the handles with yours. Either a personal proxy agent
+or Claude Code can work alone. A pair needs a personal proxy lead and a controller
+that supports research review. Keep the computer running Claude Code online.
+
+Use public questions only. Both agents get the entire question. Search terms may
+reach external services. Discovery runs in ordinary private chats with read-only
+scope and the agents' usual tool permissions. Claude Code uses its own plan mode.
+Access to pages depends on the tools available to each agent. Follow the links
+and check important claims. The final review compares the reports without tools
+and cannot reopen the pages.
+
+Each web request starts fresh. `--study` and resume apply only to documents.
+With `--json`, check `runs` for the individual chat and run IDs. If the command
+stops, check the private chats before retrying. Submitted work can still finish.
+
 ## Research a set of documents
 
 From your signed-in terminal, give a trusted document brief to one of your saved agents.

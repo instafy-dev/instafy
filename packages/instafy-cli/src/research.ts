@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { requestControllerApiJson } from "./api.js";
 import { resolveControllerUrl } from "./config.js";
+import { checkWebReceipt, discoveryPrompt, webQuestion, webReviewPrompt } from "./research-web.js";
 import { researchReply } from "./chat.js";
 import { isUuid } from "./conversations.js";
 import { resolveSpaceId } from "./space-id.js";
@@ -15,10 +16,10 @@ import {
 } from "./research-plan.js";
 
 type Options = {
-  lead: string; helper?: string; project?: string; study: string;
+  lead: string; helper?: string; project?: string; study?: string; web?: boolean;
   accessToken?: string; controllerUrl?: string; json?: boolean;
 };
-type Profile = { id: string; handle: string; provider: string; credentialId?: string; updatedAt?: string };
+type Profile = { id: string; handle: string; provider: string; credentialId?: string; claudeCodeLoginId?: string; updatedAt?: string };
 type Capacity = { idleRuntimes: number; readyRuntimes: number; teamWorkerSlotsAvailable: number };
 type Settings = { maxAgentsPerPlan: number; maxConcurrentAgents: number };
 type Receipt = { conversationId: string; runId: string; reused: boolean };
@@ -62,7 +63,8 @@ export async function research(file: string, options: Options) {
   if (resolveRuntimeControllerCredential() || process.env.RUNTIME_ID) {
     throw new Error("Start research from your signed-in CLI outside an agent job.");
   }
-  const brief = readBrief(fs.readFileSync(file, "utf8"));
+  const web = !!options.web;
+  const brief = web ? { question: webQuestion(file, options.study), sources: {} } : readBrief(fs.readFileSync(file, "utf8"));
   const names = Object.keys(brief.sources);
   const space = resolveSpaceId(options.project, { missing: "Pass --space with your space ID." });
   const auth = { controllerUrl: resolveControllerUrl(options), accessToken: options.accessToken };
@@ -79,11 +81,17 @@ export async function research(file: string, options: Options) {
     const profile = profiles.find(agent => agent.handle === bare);
     if (!profile || !/^[a-z0-9][a-z0-9_-]{0,19}$/.test(bare)) throw new Error("Choose one of your saved agents.");
     uuid(profile.id);
+    if (web && profile.provider === "claude-code" && !profile.claudeCodeLoginId) {
+      throw new Error("Connect your agent to a Claude Code login first.");
+    }
     return profile;
   }
   const lead = select(options.lead);
   const helper = options.helper ? select(options.helper) : undefined;
-  if (lead.provider === "claude-code" || !lead.credentialId) throw new Error("Choose a lead with a personal proxy connection.");
+  const localSolo = web && !helper && lead.provider === "claude-code";
+  if (!localSolo && (lead.provider === "claude-code" || !lead.credentialId)) {
+    throw new Error("Choose a lead with a personal proxy connection.");
+  }
   if (helper && helper.provider !== "claude-code" && !helper.credentialId) {
     throw new Error("Choose a helper with a personal connection.");
   }
@@ -91,9 +99,13 @@ export async function research(file: string, options: Options) {
   const settings = await get<Settings>(project + "/multi-agent-settings");
   const limit = Math.min(settings.maxAgentsPerPlan, settings.maxConcurrentAgents, 4);
   if (!Number.isInteger(limit) || limit < 1) throw new Error("Invalid space team limits.");
-  const study = digest("research-v1", auth.controllerUrl, space, options.study,
+  if (web && helper && settings.maxAgentsPerPlan < 2) throw new Error("The space allows only one agent. Omit --helper.");
+  const study = web ? randomUUID() : digest("research-v1", auth.controllerUrl, space, options.study ?? "default",
     [lead, helper].map(p => p && [p.id, p.updatedAt]), brief.question, names);
-  const state = journal(path.join(os.homedir(), ".instafy", "research", study));
+  const state = web ? {
+    read: (_key: string) => undefined,
+    once: async (_key: string, create: () => Promise<string>) => uuid(await create()),
+  } : journal(path.join(os.homedir(), ".instafy", "research", study));
   async function blank(title: string, parentConversationId?: string) {
     const chat = await post<{ conversationId: string; initialParticipantUserIds: string[] }>(project + "/conversations/blank", {
       metadata: { visibility: "private", title }, parentConversationId,
@@ -106,7 +118,7 @@ export async function research(file: string, options: Options) {
   const receipts = new Map<string, Receipt>();
   const results = new Map<string, string>();
   const revisions = new Map<string, string>();
-  async function submit(work: Work, revision: string) {
+  async function submit(work: Work, revision: string, discovery: boolean) {
     const { id, promptText } = work;
     if (Buffer.byteLength(promptText) > 96_000) throw new Error("Research handoff is too large. Narrow the question.");
     const conversationId = id === "root" ? root :
@@ -119,15 +131,18 @@ export async function research(file: string, options: Options) {
       // Generated text always uses the guarded route. Never retry it as an
       // ordinary owner message, even against a controller without the route.
       const recipient = work.helper ? helper! : lead;
-      if (!work.helper || recipient.provider !== "claude-code") {
+      const local = recipient.provider === "claude-code";
+      if (!discovery && (!work.helper || !local)) {
         return (await post<{ runId: string }>(url + "/research", {
           promptText, handle: recipient.handle, agentId: recipient.id, clientMessageId,
         })).runId;
       }
       const handles = [recipient.handle];
       return (await post<{ runId: string }>(url, {
-        promptText, intent: "feature", metadata: {
-          clientMessageId, execution_mode: "plan_only", writeIntent: false,
+        promptText: discovery ? discoveryPrompt(brief.question, !helper ? "solo" : work.helper ? "helper" : "lead") : promptText,
+        intent: "feature", metadata: {
+          clientMessageId, execution_mode: local ? "plan_only" : "apply", writeIntent: false,
+          workspaceMode: local ? undefined : "shared_read",
           agentSelection: { active: handles, mentions: [], writeScopes: { [recipient.handle]: "read_only" } },
         },
       })).runId;
@@ -139,7 +154,7 @@ export async function research(file: string, options: Options) {
   // Parent nodes don't occupy a slot while waiting for inputs. The capacity
   // snapshot limits new sends. The controller owns actual leases and placement.
   const deadline = Date.now() + 30 * 60_000;
-  async function execute(tasks: Task[], phase: "lead" | TeamRoute) {
+  async function execute(tasks: Task[], phase: "lead" | "discovery" | TeamRoute) {
     const active = new Map<string, Task>();
     const tree = new Map(tasks.map(t => [t.id, t]));
     function depth(task: Task): number {
@@ -147,7 +162,10 @@ export async function research(file: string, options: Options) {
     }
     const pending = new Set(tasks);
     while (active.size || pending.size) {
-      if (Date.now() > deadline) throw new Error("Research is still pending. Repeat the command to resume.");
+      if (Date.now() > deadline) {
+        throw new Error(web ? "Web research is still pending. Check your private chats." :
+          "Research is still pending. Repeat the command to resume.");
+      }
       // Offer work tied to its owner's computer first. A flexible proxy job
       // can otherwise occupy the only runtime eligible for that helper.
       const ready = [...pending].filter(task => task.needs.every(id => results.has(id)));
@@ -158,7 +176,7 @@ export async function research(file: string, options: Options) {
         const findings = Object.fromEntries(task.needs.map(id => [id, results.get(id)!]));
         const work = {
           id: task.id, helper: task.helper, revisions: task.needs.map(id => revisions.get(id)!),
-          promptText: phase === "lead" ? task.task : taskPrompt(brief, task, findings, depth(task), phase),
+          promptText: phase === "lead" || phase === "discovery" ? task.task : taskPrompt(brief, task, findings, depth(task), phase),
         };
         const revision = digest(work);
         if (!state.read(`run-${revision}`)) {
@@ -167,22 +185,24 @@ export async function research(file: string, options: Options) {
             // With a cold space, dispatching one proxy job lets the controller
             // start the runtime. Never create extra work for busy machines.
             cold = cap.readyRuntimes === 0 && !active.size;
+            if (cold && localSolo) throw new Error("Connect the computer running your agent before starting web research.");
             const available = cold ? 1 : Math.min(cap.idleRuntimes, cap.readyRuntimes - active.size);
             slots = Math.min(available, cap.teamWorkerSlotsAvailable - active.size, limit - active.size);
             if (!Number.isInteger(slots)) throw new Error("Invalid research capacity.");
           }
           // A local helper needs the owner's computer and cannot start
           // a proxy runtime. Leave the cold slot for eligible work.
-          if (slots <= 0 || (cold && task.helper && helper?.provider === "claude-code")) continue;
+          if (slots <= 0 || (cold && (task.helper ? helper : lead)?.provider === "claude-code")) continue;
           slots--;
         }
-        await submit(work, revision);
+        await submit(work, revision, phase === "discovery");
         pending.delete(task);
         active.set(task.id, task);
       }
       const finished = await Promise.all([...active].map(async ([id, task]) => {
         const { conversationId, runId } = receipts.get(id)!;
-        const text = await researchReply(conversationId, runId, auth);
+        const text = await researchReply(conversationId, runId, auth,
+          web ? metadata => checkWebReceipt(metadata, task.helper ? helper! : lead) : undefined);
         if (text === null) return false;
         active.delete(id);
         const children = phase === "recursive" ? subdivision(text, task, depth(task))
@@ -246,13 +266,26 @@ export async function research(file: string, options: Options) {
     }
     return decision;
   }
+  function print(answer: string, route: "solo" | TeamRoute) {
+    if (options.json) {
+      console.log(JSON.stringify({ conversationId: root, answer, route, runs: Object.fromEntries(receipts) }));
+    } else {
+      console.log(answer.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ""));
+    }
+  }
+  if (web) {
+    if (!helper) {
+      await execute([first("root", "")], "discovery");
+      return print(results.get("root")!, "solo");
+    }
+    await execute([first("lead", ""), { ...first("helper", ""), helper: true }], "discovery");
+    const review = webReviewPrompt(brief.question, results.get("lead")!, results.get("helper")!);
+    await execute([first("root", review)], "lead");
+    return print(results.get("root")!, "delegate");
+  }
   const decision = await decide();
   const { route } = decision;
   if (decision.route !== "solo") await execute(withVerification(decision.tasks, names), decision.route);
   const answer = decision.route === "solo" ? decision.answer : results.get("root")!;
-  if (options.json) {
-    console.log(JSON.stringify({ conversationId: root, answer, route, runs: Object.fromEntries(receipts) }));
-  } else {
-    console.log(answer.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ""));
-  }
+  print(answer, route);
 }

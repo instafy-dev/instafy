@@ -28,19 +28,40 @@ const subprojects = [
   { id: "quote", owner: "root", task: "Inspect price", sources: ["price"] },
 ];
 
-type Scenario = "legacy" | "default" | "solo" | "delegate" | "badPlan" | "cold" | "oneSlot" | "rejectResearch" | "missingHelper" | "extraParticipant" | "interrupt";
+const webQuestion = "When does the @museum public archive open on Sundays?";
+const webReplies = {
+  builder: "Sunday opening at 11:15. https://archive.example.org/hours @reviewer check this",
+  reviewer: "Special dates open at noon. https://calendar.example.org/dates @builder follow this",
+  verify: "The archive opens at 11:15 except on listed special dates.",
+};
+type Scenario = "legacy" | "default" | "solo" | "delegate" | "badPlan" | "cold" | "oneSlot" | "rejectResearch" | "missingHelper" | "extraParticipant" | "interrupt"
+  | "web" | "webSerial" | "webNoTeam" | "webReject" | "webBackup" | "webWrongAgent" | "webOffline";
 async function setup(scenario: Scenario = "default") {
   const oneSlot = scenario === "oneSlot";
+  const web = scenario.startsWith("web");
   let interrupt = scenario === "interrupt";
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-research-"));
   const projectId = randomUUID();
   const lead = { id: randomUUID(), handle: "builder", provider: "openai", credentialId: randomUUID(), backupAis: [] };
-  const helper = { id: randomUUID(), handle: "reviewer", provider: "claude-code", credentialId: null, backupAis: [] };
+  const helper = { id: randomUUID(), handle: "reviewer", provider: "claude-code", credentialId: null, claudeCodeLoginId: randomUUID(), backupAis: [] };
   const chats = new Set<string>();
+  const parents = new Map<string, string | undefined>();
   const runs = new Map<string, { runId: string; content: string }[]>();
   const outstanding = new Set<string>();
   const pendingCounts: number[] = [];
-  const sends: { step: string; body: { promptText: string; clientMessageId: string } }[] = [];
+  const sends: { step: string; conversationId: string; runId: string; body: { promptText: string; clientMessageId?: string } }[] = [];
+  function webStamp(id: string) {
+    const local = sends.find(send => send.runId === id)?.step === "reviewer";
+    const sourceAgentId = (local ? helper : lead).id;
+    return {
+      sourceAgentId: scenario === "webWrongAgent" ? randomUUID() : sourceAgentId,
+      agent: { id: sourceAgentId, writeScope: { mode: "read_only" } },
+      executionMode: "shared_read",
+      aiAccessMode: local ? "claude-code" : "byoc",
+      aiSignIn: local ? { claudeCodeLoginId: helper.claudeCodeLoginId } :
+        { credentialId: lead.credentialId, backup: scenario === "webBackup" },
+    };
+  }
   const server = http.createServer(async (req, res) => {
     const reply = (data: unknown, status = 200) => {
       res.writeHead(status, { "content-type": "application/json" });
@@ -52,13 +73,13 @@ async function setup(scenario: Scenario = "default") {
     if (req.method === "GET") {
       if (req.url === `/me/agents?projectId=${projectId}`) return reply(scenario === "missingHelper" ? [lead] : [lead, helper]);
       if (url.pathname === `/projects/${projectId}/agent-capacity`) {
-        if (scenario === "cold" && sends.length <= 1) {
+        if (scenario === "webOffline" || (scenario === "cold" && sends.length <= 1)) {
           return reply({ idleRuntimes: 0, readyRuntimes: 0, teamWorkerSlotsAvailable: 2, profiles: [] });
         }
         return reply({ idleRuntimes: oneSlot ? 1 : 2, readyRuntimes: 2, teamWorkerSlotsAvailable: 2, profiles: [] });
       }
       if (url.pathname === `/projects/${projectId}/multi-agent-settings`) {
-        return reply({ maxConcurrentAgents: 2, maxAgentsPerPlan: 8 });
+        return reply({ maxConcurrentAgents: scenario === "webSerial" ? 1 : 2, maxAgentsPerPlan: scenario === "webNoTeam" ? 1 : 8 });
       }
       const history = runs.get(conversationId);
       if (history && route === "runs") {
@@ -71,7 +92,7 @@ async function setup(scenario: Scenario = "default") {
       }
       if (history && route === "messages") {
         return reply({ messages: history.flatMap(run => [
-          { ...run, id: randomUUID(), conversationId, role: "assistant", metadata: { source: "agent", outcome: "succeeded" } },
+          { ...run, id: randomUUID(), conversationId, role: "assistant", metadata: { source: "agent", outcome: "succeeded", ...web && webStamp(run.runId) } },
           { ...run, content: "Using your computer", id: randomUUID(), role: "assistant", metadata: { source: "controller", kind: "runtime_alert" } },
         ]) });
       }
@@ -85,20 +106,23 @@ async function setup(scenario: Scenario = "default") {
         }
         const id = randomUUID();
         chats.add(id);
+        parents.set(id, body.parentConversationId);
         return reply({ conversationId: id, initialParticipantUserIds: scenario === "extraParticipant" ? [randomUUID()] : [] });
       }
       if (chats.has(conversationId) && route === "messages" && (!kind || kind === "research")) {
         const text = body.promptText;
-        const input = JSON.parse(text.split("\n").at(-1)!);
-        const step = !kind ? "delay" : text.startsWith("Plan an analysis") ? "legacy"
+        const input = web ? null : JSON.parse(text.split("\n").at(-1)!);
+        const step = web ? (kind ? "verify" : body.metadata?.agentSelection?.active?.[0] ?? "unknown")
+          : !kind ? "delay" : text.startsWith("Plan an analysis") ? "legacy"
           : Array.isArray(input.documents) ? "plan"
           : text.startsWith("Verify the findings") ? "final"
           : subprojects.find(node => input.task === node.task)?.id
           ?? (oneSlot ? "bids" : input.documents.price ? "cost" : input.documents.quality ? "qa" : "delivery");
-        sends.push({ step, body });
-        if (kind && scenario === "rejectResearch") return reply({ error: "Unsupported route" }, 404);
+        const runId = randomUUID();
+        sends.push({ step, body, conversationId, runId });
+        if (kind && (scenario === "rejectResearch" || scenario === "webReject")) return reply({ error: "Unsupported route" }, 404);
         const days = text.includes("14 days") ? 14 : 5;
-        const replies: Record<string, string> = {
+        const replies: Record<string, string> = web ? webReplies : {
           legacy: '{"nodes":[]}',
           plan: scenario === "solo" ? `SOLO\n${days === 5 ? "Aster" : "Birch"}`
             : scenario === "delegate" ? 'DELEGATE\n{"helper":[3],"lead":[1,2]}'
@@ -109,7 +133,6 @@ async function setup(scenario: Scenario = "default") {
           delay: `Shared ETA ${days} days`, qa: "QA verified",
           cost: `Cost for ${days} days`, delivery: `Delivery in ${days} days`, final: days === 5 ? "Aster" : "Birch",
         };
-        const runId = randomUUID();
         const history = runs.get(conversationId) ?? [];
         history.push({ runId, content: replies[step] ?? "Unexpected prompt" });
         runs.set(conversationId, history);
@@ -140,15 +163,20 @@ async function setup(scenario: Scenario = "default") {
     chats.add(saved);
     fs.writeFileSync(path.join(directory, "chat-" + revision), saved);
   }
-  const run = async (days = 5) => {
-    fs.writeFileSync(path.join(home, "brief.json"), JSON.stringify({ question, sources: sources(days) }));
+  const invoke = async (...args: string[]) => {
     const { stdout } = await promisify(execFile)(process.execPath, [
-      cli, "research", "brief.json", "--space", projectId, "--lead", lead.handle, "--helper", helper.handle, "--json",
+      cli, "research", ...args, "--space", projectId, "--json",
       "--server-url", `http://127.0.0.1:${port}`, "--access-token", "research-token",
     ], { cwd: home, timeout: 5000, env: { HOME: home } });
     return JSON.parse(stdout);
   };
-  return { run, lead, sends, chats, pendingCounts };
+  const run = async (days = 5) => {
+    fs.writeFileSync(path.join(home, "brief.json"), JSON.stringify({ question, sources: sources(days) }));
+    return invoke("brief.json", "--lead", lead.handle, "--helper", helper.handle);
+  };
+  const runWeb = (who = lead.handle, partner?: string, text = webQuestion, ...extra: string[]) =>
+    invoke(text, "--web", "--lead", who, ...(partner ? ["--helper", partner] : []), ...extra);
+  return { run, runWeb, lead, helper, sends, chats, parents, pendingCounts };
 }
 
 it("shares one child finding and refreshes only consumers after a correction", { timeout: 20_000 }, async () => {
@@ -288,4 +316,97 @@ it("recovers a previous planner interrupted before its run ID was saved", async 
   expect(await run()).toMatchObject({ runs: { plan: { reused: true }, root: { reused: true } } });
   expect(sends.map(s => s.step)).toEqual(["legacy", "final"]);
   expect(chats.size).toBe(2);
+});
+
+function expectIndependentWebTurn(step: string, body: { promptText: string }) {
+  expect(body).toMatchObject({
+    metadata: {
+      execution_mode: step === "reviewer" ? "plan_only" : "apply",
+      ...(step === "builder" ? { workspaceMode: "shared_read" } : {}),
+      writeIntent: false,
+      agentSelection: { active: [step], mentions: [], writeScopes: { [step]: "read_only" } },
+    },
+  });
+  expect(JSON.parse(body.promptText.split("\n").at(-1)!)).toEqual({ question: webQuestion });
+  expect(JSON.stringify(body)).not.toMatch(/archive\.example|calendar\.example|11:15|open at noon|@reviewer|@builder/);
+}
+
+it.each(["builder", "reviewer"] as const)("uses a fresh private web turn for each solo request to %s", async who => {
+  const { runWeb, sends, chats } = await setup("web");
+  for (let i = 0; i < 2; i++) {
+    const result = await runWeb(who);
+    expect(sends).toHaveLength(i + 1);
+    const { step, body, conversationId, runId } = sends[i];
+    expect(step).toBe(who);
+    expectIndependentWebTurn(step, body);
+    expect(result).toMatchObject({ route: "solo", answer: webReplies[who], conversationId });
+    expect(Object.values(result.runs)).toEqual([{ conversationId, runId, reused: false }]);
+  }
+  expect(chats.size).toBe(2);
+  expect(sends[0].conversationId).not.toBe(sends[1].conversationId);
+});
+
+it.each(["web", "webSerial"] as const)("keeps web searches independent and verifies only in the private root (%s)", async scenario => {
+  const { runWeb, lead, helper, sends, chats, parents, pendingCounts } = await setup(scenario);
+  const result = await runWeb(lead.handle, helper.handle);
+  expect(result).toMatchObject({ route: "delegate", answer: webReplies.verify });
+  expect(chats.size).toBe(3);
+  expect(sends).toHaveLength(3);
+  expect(Math.max(...pendingCounts)).toBe(scenario === "webSerial" ? 1 : 2);
+  const children = sends.slice(0, 2);
+  expect(children.map(s => s.step).sort()).toEqual(["builder", "reviewer"]);
+  expect(children[0].conversationId).not.toBe(children[1].conversationId);
+  for (const { step, conversationId, body } of children) {
+    expect(parents.get(conversationId)).toBe(result.conversationId);
+    expectIndependentWebTurn(step, body);
+  }
+  const final = sends[2];
+  expect(final).toMatchObject({
+    step: "verify", conversationId: result.conversationId,
+    body: { agentId: lead.id, handle: lead.handle, clientMessageId: expect.any(String) },
+  });
+  expect(JSON.parse(final.body.promptText.split("\n").at(-1)!)).toEqual({
+    question: webQuestion, lead: webReplies.builder, helper: webReplies.reviewer,
+  });
+  expect(Object.values(result.runs)).toHaveLength(3);
+  for (const { conversationId, runId } of sends) {
+    expect(Object.values(result.runs)).toContainEqual({ conversationId, runId, reused: false });
+  }
+});
+
+it("never resends web findings as an ordinary turn when guarded verification is unavailable", async () => {
+  const { runWeb, lead, helper, sends } = await setup("webReject");
+  await expect(runWeb(lead.handle, helper.handle)).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("404") });
+  expect(sends.map(s => s.step).sort()).toEqual(["builder", "reviewer", "verify"]);
+  for (const { step, body } of sends.slice(0, 2)) expectIndependentWebTurn(step, body);
+});
+
+it("rejects a web team above the space limit before sending any messages", async () => {
+  const { runWeb, lead, helper, sends } = await setup("webNoTeam");
+  await expect(runWeb(lead.handle, helper.handle)).rejects.toMatchObject({ code: 1 });
+  expect(sends).toHaveLength(0);
+});
+
+it("rejects invalid questions and document study names before creating a web conversation", async () => {
+  const { runWeb, lead, sends, chats } = await setup("web");
+  for (const text of [" \n ", "é".repeat(4_001)]) {
+    await expect(runWeb(lead.handle, undefined, text)).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("question") });
+  }
+  await expect(runWeb(lead.handle, undefined, webQuestion, "--study", "existing")).rejects.toMatchObject({
+    code: 1, stderr: expect.stringContaining("--study"),
+  });
+  expect(chats.size).toBe(0);
+  expect(sends).toHaveLength(0);
+});
+
+it.each(["webBackup", "webWrongAgent"] as const)("stops before using an unexpected web researcher (%s)", async scenario => {
+  const { runWeb, lead, helper, sends } = await setup(scenario);
+  await expect(runWeb(lead.handle, helper.handle)).rejects.toMatchObject({ stderr: expect.stringContaining("primary account") });
+  expect(sends.map(s => s.step).sort()).toEqual(["builder", "reviewer"]);
+});
+
+it("asks for the owner's computer when no runtime can start a local-only web turn", async () => {
+  const { runWeb, helper, sends } = await setup("webOffline");
+  await expect(runWeb(helper.handle)).rejects.toMatchObject({ stderr: expect.stringContaining("computer") });
+  expect(sends).toHaveLength(0);
 });
