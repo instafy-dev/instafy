@@ -31,6 +31,8 @@ function ScanScale({ heightMm, percent, busy, onScale }: {
       </label>
       <Button size="sm" variant="outline" isDisabled={busy || !valid || matched}
         onPress={() => onScale(scale)}>Apply scale</Button>
+      {percent !== 100 && <Button size="sm" variant="ghost" isDisabled={busy}
+        onPress={() => { setHeight(""); onScale(100); }}>Reset scale</Button>}
     </div>
     {height && (valid ? <p className="mt-2 text-xs" role="status">
       {matched ? "Applied height" : "Proposed height"} {display(scale)} mm at {Math.round(scale * 100) / 100}%.

@@ -257,7 +257,7 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
     props.kind === "document" && isFileBufferDirty(props.file) ?
       "Save your edits before restoring. This comparison shows saved versions only." :
     props.kind === "model" && props.file.dirty ?
-      "Keep your adjustments with Save copy, then reset scale and rotation and clear the note before restoring." :
+      "Use Save copy to keep your note. Then clear the note in More model options before restoring." :
     props.kind === "model" && props.file.busy ? "Wait for the current model operation to finish." :
     props.kind === "model" && props.changed ? "A new model is available. Close history to update the viewer." :
     documentChanged || snapshot.blobOid !== file.blobOid ? "The open file has changed. Reopen history to compare it again." :

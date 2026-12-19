@@ -72,7 +72,7 @@ import {
 } from "./useFilesPanelViewerState";
 import { resolveViewerStateWithoutActiveFile } from "./filesPanelViewerSync";
 import { describeFileViewerFacts } from "./filesViewerFooter";
-import { FileDetailsFooter } from "./FileDetailsFooter";
+import { FileDetailsButton, FileDetailsFooter } from "./FileDetailsFooter";
 import { FileHistory, type UseFileVersion } from "./FileHistory";
 import { ModelLinkReceivers, SavedModelActions, type ModelTabs } from "./SavedModelActions";
 import { MapHistory } from "./MapHistory";
@@ -2660,6 +2660,23 @@ export function FilesPanel({
     );
   }, [activeFile, handleChangeActiveFile, handleEditorDidMount, handleEditorWillMount, markdownView, projectWriteDisabled, resolvedTheme]);
 
+  // The model editor can now show newer bytes than the original directory entry.
+  const viewedModel = historyModelPath ? modelEditor : null;
+  const viewerSize = viewedModel?.byteLength ?? viewerState.entry?.size ?? activeFile?.size ?? null;
+  const viewerModifiedAt = viewedModel && viewedModel.blobOid !== viewerState.entry?.blobOid
+    ? null : viewerState.entry?.modified ?? activeFile?.modifiedAt ?? null;
+  const refreshIssue = viewerState.mode === "text" && activeFile?.path === viewerState.entry?.path
+    ? activeFile?.refreshIssue : undefined;
+  const hasConflict = conflictNotice && conflictNotice.path === textPath &&
+    currentConflictText(conflictNotice, activeProjectId, filesVersioning.originId, activeFile) !== undefined;
+  const viewerModel = viewerState.mode === "unsupported" && viewerState.rawUrl ? modelFormat(viewerState.entry?.path ?? "") : null;
+  // The listing can describe a replacement instead of the visible copy.
+  const viewerFacts = useMemo(() => refreshIssue || hasConflict || modelIssue ? [] : describeFileViewerFacts({
+    size: viewerSize,
+    modified: viewerModifiedAt,
+    mimeType: viewerState.entry?.mimeType,
+  }), [refreshIssue, hasConflict, modelIssue, viewerSize, viewerModifiedAt, viewerState.entry?.mimeType]);
+
   const viewerBody = useMemo(() => {
     switch (viewerState.mode) {
       case "loading":
@@ -2686,8 +2703,7 @@ export function FilesPanel({
         );
       case "unsupported": {
         const path = viewerState.entry?.path ?? "";
-        const format = modelFormat(path);
-        if (format && viewerState.rawUrl) {
+        if (viewerModel && viewerState.rawUrl) {
           return (
             <Suspense fallback={<LoadingStatus>Loading 3D tools…</LoadingStatus>}>
               <ARWorkspace key={JSON.stringify([arScope, path, viewerState.entry?.modified, viewerState.entry?.blobOid])}
@@ -2700,7 +2716,8 @@ export function FilesPanel({
                 onPickPart={!modelUnavailable && partPath && partOrigin ? pickPart : undefined}
                 onTransform={modelPath && onArtifactDetails ? reportTransform : undefined}
                 onUseSavedCopy={modelPath && openConversationFile && onArtifactDetails ? handleUseSavedCopy : undefined}
-                source={{ format, path, url: viewerState.rawUrl }} saveCopy={arSave(getParentPath(path) ?? "")} />
+                fileDetails={<FileDetailsButton facts={viewerFacts} />}
+                source={{ format: viewerModel, path, url: viewerState.rawUrl }} saveCopy={arSave(getParentPath(path) ?? "")} />
             </Suspense>
           );
         }
@@ -2775,18 +2792,8 @@ export function FilesPanel({
     }
   }, [arSave, arScope, embeddedOpenRequest, focusDirectory, handleSelectEntry, historyModelPath, modelPath, normalizedRootPath, onArtifactDetails,
     comparingModel, modelRefresh, modelUnavailable, openConversationFile, partPath, partOrigin, pickPart, selectedPart, partFocus, activePick?.blobOid, renderTextViewer,
-    reportModelProtection, reportTransform, handleUseSavedCopy, viewerState]);
+    reportModelProtection, reportTransform, handleUseSavedCopy, viewerFacts, viewerModel, viewerState]);
 
-  // The model editor can now show newer bytes than the original directory entry.
-  const viewedModel = historyModelPath ? modelEditor : null;
-  const viewerSize = viewedModel?.byteLength ?? viewerState.entry?.size ?? activeFile?.size ?? null;
-  const viewerModifiedAt = viewedModel && viewedModel.blobOid !== viewerState.entry?.blobOid
-    ? null : viewerState.entry?.modified ?? activeFile?.modifiedAt ?? null;
-  const modelStatus = viewedModel?.busy ? "Working…" : viewedModel?.dirty ? "Unsaved adjustments" : modelIssue ? "Local copy" : null;
-  const refreshIssue = viewerState.mode === "text" && activeFile?.path === viewerState.entry?.path
-    ? activeFile?.refreshIssue : undefined;
-  const hasConflict = conflictNotice && conflictNotice.path === textPath &&
-    currentConflictText(conflictNotice, activeProjectId, filesVersioning.originId, activeFile) !== undefined;
   const viewerPanel = useMemo(
     () => (
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
@@ -2833,25 +2840,20 @@ export function FilesPanel({
           </InlineNotice>
         )}
         <div className={`flex-1 min-h-0 overflow-hidden bg-white ${DARK_PANEL_BG_CLASS}`}>{viewerBody}</div>
-        {viewerState.entry && viewerState.entry.kind === "file" ? (
+        {!viewerModel && viewerState.entry?.kind === "file" ? (
           <FileDetailsFooter
             key={viewerState.entry.path}
             status={viewerState.mode === "text" && activeFile && !projectWriteDisabled
               ? versionedSaving || saveMode ? "Saving…" : isFileBufferDirty(activeFile) ? "Unsaved changes" :
                 refreshIssue ? "Local copy" : !versioned && activeFileHasVersionChanges ? "Draft saved · version pending" : "Saved"
-              : modelStatus}
-            // The listing can describe a replacement instead of the visible copy.
-            facts={refreshIssue || hasConflict || modelIssue ? [] : describeFileViewerFacts({
-              size: viewerSize,
-              modified: viewerModifiedAt,
-              mimeType: viewerState.entry.mimeType,
-            })}
+              : null}
+            facts={viewerFacts}
           />
         ) : null}
       </div>
     ),
     [activeFile, activeProjectId, getPendingActiveFileContent, refreshFromWorkspaceCommit, refreshIssue, hasConflict, onReviewConflict, modelIssue,
-      viewerBody, viewerHeader, modelStatus, viewerSize, viewerModifiedAt, viewerState.entry, viewerState.mode, projectWriteDisabled, reportHistory, versionedSaving, saveMode, versioned, activeFileHasVersionChanges]
+      viewerBody, viewerHeader, viewerModel, viewerFacts, viewerState.entry, viewerState.mode, projectWriteDisabled, reportHistory, versionedSaving, saveMode, versioned, activeFileHasVersionChanges]
   );
 
   useEffect(() => {

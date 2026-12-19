@@ -16,13 +16,13 @@
     {
       "name": "instafy-blender",
       "repo": "instafy-dev/ar-skill-pack",
-      "version": "0.2.0",
-      "tag": "v0.2.0",
-      "commit": "4c7509bab9720573d20bbfbb4d0b6526189f8f22",
+      "version": "0.3.0",
+      "tag": "v0.3.0",
+      "commit": "1d9f57bb97e48c9a4e37ea7edaf62fb3023bd8f2",
       "path": "skills/instafy-blender",
-      "url": "https://github.com/instafy-dev/ar-skill-pack/releases/download/v0.2.0/instafy-blender-v0.2.0.tar.gz",
-      "sha256": "4a722b509e96eb8633047065e84370d35e6681011e57ca70dc4d79b607fc568e",
-      "tree_sha256": "831a3660752860bc28f9a7c2ded8727823dc292bbf76eac82d0d3ab037626089",
+      "url": "https://github.com/instafy-dev/ar-skill-pack/releases/download/v0.3.0/instafy-blender-v0.3.0.tar.gz",
+      "sha256": "a0e8ab3379417f4936b200dfdacd0ea79a384890cf79c367d88a91313f2faac1",
+      "tree_sha256": "64e961dbd3918c0e685309dcb9fb132f34fed0fc1247f4017e4f25c6057da2ba",
       "license": "AGPL-3.0-only"
     }
   ]

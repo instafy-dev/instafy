@@ -16,7 +16,10 @@ const MAX_OPEN_BYTES: usize = 4096;
 
 pub(super) const DISCOVERY: &str = "\nFind files via `rg --files`, sites via `instafy preview list --json`, older versions in chat, copies or `instafy git log`.\n";
 
-const GLB: &str = "For a GLB without a selected part, use `.agents/skills/instafy-ar/SKILL.md` if installed. Inspect the saved model first. \
+const GLB: &str = "For a GLB without a selected part, inspect the saved model first. If a sibling .scene.json identifies an editable \
+    scene, check the preview and source blob IDs and use its installed editor skill to revise the saved scene. \
+    Keep the source, preview and record together for each new version. Stop if stale or unsupported. \
+    For standalone previews use `.agents/skills/instafy-ar/SKILL.md` if installed. \
     scalePercent and yaw (degrees) are viewer changes relative to that file. Apply them only once. \
     For shape changes use its matching recipe if available. Save requested edits as a new verified copy \
     and return its relative path in inline backticks.";
@@ -417,6 +420,7 @@ mod tests {
         .unwrap();
         assert!(model.contains("\"scalePercent\":130") && model.contains("\"yaw\":-90"));
         assert!(model.contains("instafy-ar") && model.contains("recipe"));
+        assert!(model.contains("revise the saved scene") && model.contains(".scene.json"));
         assert!(
             show(json!({"kind":"model", "path":"scan.usdz"}))
                 .unwrap()

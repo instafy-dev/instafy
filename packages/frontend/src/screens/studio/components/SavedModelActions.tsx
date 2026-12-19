@@ -26,7 +26,7 @@ export function SavedModelActions({ projectId, originId, path, editor, unavailab
   const blobOid = selected?.blobOid ?? live;
   const blockedReason = unavailable ? "This space is unavailable or read-only." :
     changed ? "The model changed. Reopen the saved version." :
-    editor.dirty ? "Save and open a copy, or clear your changes in Adjust model to use the saved model." :
+    editor.dirty ? "Save and open a copy, or clear your note in More model options to use the saved model." :
     editor.busy ? "Wait for the current model operation to finish." : null;
   const input = useMemo(() =>
     savedModel({ projectId, originId, path }, live, blockedReason, revision, blobOid),
