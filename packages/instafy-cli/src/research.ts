@@ -3,11 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { requestControllerApiJson } from "./api.js";
+import { ControllerApiError, requestControllerApiJson } from "./api.js";
 import { resolveControllerUrl } from "./config.js";
 import { readResearchHint, researchScope } from "./research-history.js";
 import {
-  checkWebReceipt, discoveryPrompt, liveFocus, prepareWebAccounts, requestedFocus, webQuestion, webReviewPrompt,
+  checkWebReceipt, discoveryPrompt, followUpPrompt, liveFocus, prepareWebAccounts, webCheck, webQuestion, webReviewPrompt,
+  type WebCheck,
 } from "./research-web.js";
 import { researchReply, ResearchRunFailed } from "./chat.js";
 import { isUuid } from "./conversations.js";
@@ -20,6 +21,7 @@ import {
 
 type Options = {
   lead: string; helper?: string; helperIfNeeded?: string; project?: string; study?: string; web?: boolean;
+  followUp?: boolean;
   accessToken?: string; controllerUrl?: string; json?: boolean; learn?: string;
 };
 type Profile = { id: string; handle: string; provider: string; credentialId?: string; claudeCodeLoginId?: string; updatedAt?: string };
@@ -72,6 +74,9 @@ export async function research(file: string, options: Options) {
     throw new Error("Start research from your signed-in CLI outside an agent job.");
   }
   const web = !!options.web;
+  if (options.followUp && (!web || options.helper !== undefined)) {
+    throw new Error("Use --follow-up with --web. For an optional helper, use --helper-if-needed.");
+  }
   if (options.learn !== undefined && (web || !options.helper || options.helperIfNeeded !== undefined)) {
     throw new Error("Use --learn with a document brief and --helper.");
   }
@@ -102,7 +107,8 @@ export async function research(file: string, options: Options) {
   }
   const lead = select(options.lead);
   const helper = adaptive ? select(options.helperIfNeeded!, true) : options.helper ? select(options.helper) : undefined;
-  const localSolo = web && !helper && !adaptive && lead.provider === "claude-code";
+  const optionalCheck = adaptive || !!options.followUp;
+  const localSolo = web && !helper && !optionalCheck && lead.provider === "claude-code";
   if (!localSolo && (lead.provider === "claude-code" || !lead.credentialId)) {
     throw new Error("Choose a lead with a personal proxy connection.");
   }
@@ -115,7 +121,7 @@ export async function research(file: string, options: Options) {
   if (!Number.isInteger(limit) || limit < 1) throw new Error("Invalid space team limits.");
   if (web && !adaptive && helper && settings.maxAgentsPerPlan < 2) throw new Error("The space allows only one agent. Omit --helper.");
   if (web) await prepareWebAccounts(helper && !adaptive ? [lead, helper] : [lead], project, get);
-  let focus: string | undefined;
+  let check: WebCheck | undefined;
   let warning: string | undefined;
   const scope = options.learn === undefined ? undefined :
     researchScope(auth.controllerUrl, space, options.learn, lead, helper!);
@@ -145,6 +151,12 @@ export async function research(file: string, options: Options) {
     return chat.conversationId;
   }
   const root = await state.once("root", () => blank("Research"));
+  async function currentAccount(selected: Profile) {
+    const roster = await get<Profile[]>("/me/agents", [`projectId=${space}`]);
+    return roster.find(p => p.handle === selected.handle && p.id === selected.id &&
+      p.provider === selected.provider && p.credentialId === selected.credentialId &&
+      p.claudeCodeLoginId === selected.claudeCodeLoginId);
+  }
   const receipts = new Map<string, Receipt>();
   const results = new Map<string, string>();
   const revisions = new Map<string, string>();
@@ -175,6 +187,11 @@ export async function research(file: string, options: Options) {
       const recipient = work.helper ? helper! : lead;
       const local = recipient.provider === "claude-code";
       if (!discovery && (!work.helper || !local)) {
+        if (web) {
+          const current = await currentAccount(lead);
+          if (!current) throw new Error("The lead's primary account changed before review. Check the private chats.");
+          await prepareWebAccounts([current], project, get);
+        }
         return (await post<{ runId: string }>(url + "/research", {
           promptText, handle: recipient.handle, agentId: recipient.id, clientMessageId,
         })).runId;
@@ -182,11 +199,9 @@ export async function research(file: string, options: Options) {
       const handles = [recipient.handle];
       return (await post<{ runId: string }>(url, {
         // A hint for this send only. Older controllers can ignore it.
-        researchPartner: adaptive && discovery && !work.helper && limit > 1 && helper?.provider === "claude-code"
+        researchPartner: adaptive && discovery && work.id === "root" && limit > 1 && helper?.provider === "claude-code"
           ? { leadId: lead.id, helperId: helper.id } : undefined,
-        promptText: discovery ? discoveryPrompt(brief.question,
-          work.helper ? "helper" : adaptive ? "adaptive" : helper ? "lead" : "solo",
-          work.helper ? focus : undefined) : promptText,
+        promptText: discovery ? webPrompt(work) : promptText,
         intent: "feature", metadata: {
           agentReview: scope && work.helper ? { mode: "feedback", targetAgentId: recipient.id } : undefined,
           clientMessageId, execution_mode: local ? "plan_only" : "apply", writeIntent: false,
@@ -199,6 +214,14 @@ export async function research(file: string, options: Options) {
     revisions.set(id, revision);
   }
 
+  function webPrompt(work: Work) {
+    if (check && (work.helper || work.id === "recheck")) {
+      return discoveryPrompt(brief.question, "helper", check.focus, check.purpose);
+    }
+    if (options.followUp) return followUpPrompt(brief.question, useHelper);
+    return discoveryPrompt(brief.question, work.helper ? "helper" : adaptive ? "adaptive" : helper ? "lead" : "solo");
+  }
+
   // Parent nodes don't occupy a slot while waiting for inputs. The capacity
   // snapshot limits new sends. The controller owns actual leases and placement.
   const deadline = Date.now() + 30 * 60_000;
@@ -209,9 +232,16 @@ export async function research(file: string, options: Options) {
       return task.id === "root" ? 0 : 1 + depth(tree.get(task.owner)!);
     }
     const pending = new Set(tasks);
-    function requestCheck(phrase: string) {
-      if (focus) return;
-      focus = phrase;
+    function isCheck(task: Task) {
+      return optionalCheck && phase === "discovery" && task.id !== "root";
+    }
+    function requestCheck(request: WebCheck) {
+      if (check) return;
+      check = request;
+      if (request.by === "lead") {
+        pending.add(first("recheck", ""));
+        return;
+      }
       if (!helper || settings.maxAgentsPerPlan < 2 || (helper.provider !== "claude-code" && !helper.credentialId)) {
         warning = "The requested second check is unavailable. Showing the lead's answer.";
         return;
@@ -251,7 +281,7 @@ export async function research(file: string, options: Options) {
           // A local helper needs the owner's computer and cannot start
           // a proxy runtime. Leave the cold slot for eligible work.
           if (slots <= 0 || (cold && (task.helper ? helper : lead)?.provider === "claude-code")) {
-            if (adaptive && task.helper && !active.size) {
+            if (isCheck(task) && !active.size) {
               pending.delete(task);
               warning = "No capacity for a second check. Showing the lead's answer.";
             }
@@ -259,44 +289,62 @@ export async function research(file: string, options: Options) {
           }
           slots--;
         }
-        if (adaptive && task.helper && helper) {
+        if (isCheck(task)) {
           // A handle can change owners while the lead is searching or waiting
           // for capacity. Recheck the intended recipient just before the send.
+          const selected = task.helper ? helper! : lead;
           try {
-            const roster = await get<Profile[]>("/me/agents", [`projectId=${space}`]);
-            const current = roster.find(p => p.handle === helper.handle);
-            if (!current || current.id !== helper.id || current.provider !== helper.provider ||
-                current.credentialId !== helper.credentialId || current.claudeCodeLoginId !== helper.claudeCodeLoginId) {
-              warning = "The selected helper changed. Showing the lead's answer.";
+            if (task.helper) {
+              const latest = await get<Settings>(project + "/multi-agent-settings");
+              if (!Number.isInteger(latest.maxAgentsPerPlan) || latest.maxAgentsPerPlan < 2) {
+                warning = "The space no longer allows a second agent. Showing the lead's answer.";
+                pending.delete(task);
+                continue;
+              }
+            }
+            const current = await currentAccount(selected);
+            if (!current) {
+              warning = task.helper ? "The selected helper changed. Showing the lead's answer."
+                : "The lead changed. Showing the original answer.";
               pending.delete(task);
               continue;
             }
             await prepareWebAccounts([current], project, get);
-            helper.claudeCodeLoginId = current.claudeCodeLoginId;
+            selected.claudeCodeLoginId = current.claudeCodeLoginId;
           } catch {
-            warning = "Could not confirm the helper is ready. Showing the lead's answer.";
+            warning = task.helper ? "Could not confirm the helper is ready. Showing the lead's answer."
+              : "Could not confirm the lead is ready. Showing the original answer.";
             pending.delete(task);
             continue;
           }
         }
-        await submit(work, revision, phase === "discovery");
+        try {
+          await submit(work, revision, phase === "discovery");
+        } catch (error) {
+          // A refused optional turn is safe to skip. Ambiguous sends, account
+          // errors and invalid private-chat receipts must still stop the run.
+          if (!isCheck(task) || !(error instanceof ControllerApiError) || ![422, 429].includes(error.status)) throw error;
+          warning = "The controller declined the second check. Showing the lead's answer.";
+          pending.delete(task);
+          continue;
+        }
         pending.delete(task);
         active.set(task.id, task);
       }
       const finished = await Promise.all([...active].map(async ([id, task]) => {
         const { conversationId, runId } = receipts.get(id)!;
-        const watching = adaptive && phase === "discovery" && !task.helper;
-        let early: string | undefined;
+        const watching = optionalCheck && phase === "discovery" && id === "root";
+        let early: WebCheck | undefined;
         const text = await researchReply(conversationId, runId, auth,
           web || scope ? metadata => checkWebReceipt(metadata, task.helper ? helper! : lead) : undefined,
-          watching && !focus ? {
+          watching && adaptive && !check ? {
             due: Date.now() >= nextObservation,
             observe(run, messages) {
               nextObservation = Date.now() + 2500;
-              early = liveFocus(run, messages, lead, brief.question);
+              early = liveFocus(run, messages, lead, brief.question, options.followUp);
             },
           } : undefined).catch(error => {
-            if (!adaptive || !task.helper || !(error instanceof ResearchRunFailed)) throw error;
+            if (!isCheck(task) || !(error instanceof ResearchRunFailed)) throw error;
             active.delete(id);
             warning = "The second check did not finish successfully. Showing the lead's answer.";
             return null;
@@ -306,10 +354,13 @@ export async function research(file: string, options: Options) {
         active.delete(id);
         if (watching) {
           const [line, ...rest] = text.split(/\r?\n/);
-          const phrase = requestedFocus(line, brief.question);
+          const request = webCheck(line, brief.question, options.followUp);
           const report = rest.join("\n").trim();
-          if (phrase && report) requestCheck(phrase);
-          results.set(id, phrase && report ? report : text);
+          if (options.followUp && request && (!report || webCheck(report.split(/\r?\n/, 1)[0], brief.question, true))) {
+            throw new Error("Expected one follow-up request and a provisional answer.");
+          }
+          if (request && report) requestCheck(request);
+          results.set(id, request && report ? report : text);
           return true;
         }
         const children = phase === "recursive" ? subdivision(text, task, depth(task))
@@ -377,24 +428,27 @@ export async function research(file: string, options: Options) {
   function print(answer: string, route: "solo" | TeamRoute) {
     if (options.json) {
       const learning = scope ? { scope, episode, advised: !!experience } : undefined;
-      console.log(JSON.stringify({ conversationId: root, answer, route, runs: Object.fromEntries(receipts), warning, learning }));
+      const followUp = options.followUp ? (check
+        ? { ...check, status: warning ? "unavailable" : "completed" }
+        : { status: "stopped" }) : undefined;
+      console.log(JSON.stringify({ conversationId: root, answer, route, runs: Object.fromEntries(receipts), warning, learning, followUp }));
     } else {
       if (warning) console.error(warning);
       console.log(answer.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ""));
     }
   }
   if (web) {
-    if (adaptive || !helper) {
+    if (optionalCheck || !helper) {
       await execute([first("root", "")], "discovery");
-      if (!results.has("helper")) return print(results.get("root")!, "solo");
+      if (!results.has("helper") && !results.has("recheck")) return print(results.get("root")!, "solo");
       receipts.set("lead", receipts.get("root")!);
       results.set("lead", results.get("root")!);
     } else {
       await execute([first("lead", ""), { ...first("helper", ""), helper: true }], "discovery");
     }
-    const review = webReviewPrompt(brief.question, results.get("lead")!, results.get("helper")!);
+    const review = webReviewPrompt(brief.question, results.get("lead")!, results.get("helper") ?? results.get("recheck")!, check);
     await execute([first("root", review)], "lead");
-    return print(results.get("root")!, "delegate");
+    return print(results.get("root")!, results.has("helper") ? "delegate" : "solo");
   }
   const decision = await decide();
   const { route } = decision;

@@ -36,10 +36,14 @@ const webReplies = {
 };
 const checkRequest = "Please check the evidence for “public archive”.";
 const requestedCheck = `${checkRequest}\n${webReplies.builder}`;
+const recheck = "Recheck “Sundays” for exceptions.";
+const delegate = "Delegate “public archive” for sources.";
 type Scenario = "legacy" | "default" | "solo" | "delegate" | "badPlan" | "cold" | "oneSlot" | "rejectResearch" | "missingHelper" | "extraParticipant" | "interrupt"
   | "web" | "webSerial" | "webNoTeam" | "webReject" | "webBackup" | "webWrongAgent" | "webOffline" | "webDefault" | "webMissing" | "webUnavailable" | "webOtherLogin" | "webAbsent"
-  | "webEarly" | "webBusy" | "webLate" | "webFailed" | "webReassigned" | "webSwitched" | "changed";
-async function setup(scenario: Scenario = "default", leadAnswer = webReplies.builder) {
+  | "webEarly" | "webBusy" | "webLate" | "webFailed" | "webReassigned" | "webSwitched" | "webLeadChanged" | "webSmaller"
+  | "webReviewChanged" | "changed";
+async function setup(scenario: Scenario = "default", leadAnswer = webReplies.builder,
+  { commentary = checkRequest, secondAnswer = leadAnswer, decline = 0 } = {}) {
   const oneSlot = scenario === "oneSlot";
   const capacity = { idle: oneSlot ? 1 : 2, helperOffline: false, wrongStamp: false };
   const web = scenario.startsWith("web");
@@ -80,6 +84,8 @@ async function setup(scenario: Scenario = "default", leadAnswer = webReplies.bui
     const [, , conversationId, route, kind] = url.pathname.split("/");
     if (req.method === "GET") {
       if (req.url === `/me/agents?projectId=${projectId}`) {
+        if (scenario === "webLeadChanged" && sends.length) return reply([{ ...lead, credentialId: randomUUID() }, helper]);
+        if (scenario === "webReviewChanged" && sends.length === 2) return reply([{ ...lead, credentialId: randomUUID() }, helper]);
         if ((scenario === "webReassigned" || scenario === "changed") && sends.length) return reply([lead, { ...helper, id: randomUUID() }]);
         if (scenario === "missingHelper" || scenario === "webAbsent") return reply([lead]);
         if (scenario === "webDefault" || scenario === "webMissing") return reply([lead, { ...helper, claudeCodeLoginId: null }]);
@@ -108,6 +114,7 @@ async function setup(scenario: Scenario = "default", leadAnswer = webReplies.bui
         return reply({ idleRuntimes: capacity.idle, readyRuntimes: 2, teamWorkerSlotsAvailable: 2, profiles: [] });
       }
       if (url.pathname === `/projects/${projectId}/multi-agent-settings`) {
+        if (scenario === "webSmaller" && sends.length) return reply({ maxConcurrentAgents: 2, maxAgentsPerPlan: 1 });
         return reply({ maxConcurrentAgents: scenario === "webSerial" ? 1 : 2, maxAgentsPerPlan: scenario === "webNoTeam" ? 1 : 8 });
       }
       const history = runs.get(conversationId);
@@ -140,8 +147,8 @@ async function setup(scenario: Scenario = "default", leadAnswer = webReplies.bui
             ...(scenario === "webLate" ? [{
               ...history[0], id: randomUUID(), role: "assistant", metadata: { source: "agent", outcome: "succeeded", ...webStamp(runId) },
             }] : []),
-            update("status", checkRequest, { kind: "agent_message", event: {
-              type: "item.completed", item: { type: "agent_message", phase: "commentary", text: checkRequest },
+            update("status", commentary, { kind: "agent_message", event: {
+              type: "item.completed", item: { type: "agent_message", phase: "commentary", text: commentary },
             } }),
             update("web_search", "Search completed", { kind: "codex_web_search", eventType: "item.completed", status: "completed" }),
           ] });
@@ -175,9 +182,10 @@ async function setup(scenario: Scenario = "default", leadAnswer = webReplies.bui
           ?? (oneSlot ? "bids" : input.documents.price ? "cost" : input.documents.quality ? "qa" : "delivery");
         const runId = randomUUID();
         sends.push({ step, body, conversationId, runId });
+        if (decline && sends.length === 2) return reply({ error: "Declined" }, decline);
         if (kind && (scenario === "rejectResearch" || scenario === "webReject")) return reply({ error: "Unsupported route" }, 404);
         const days = text.includes("14 days") ? 14 : 5;
-        const replies: Record<string, string> = web ? { ...webReplies, builder: leadAnswer } : {
+        const replies: Record<string, string> = web ? { ...webReplies, builder: sends.length === 1 ? leadAnswer : secondAnswer } : {
           legacy: '{"nodes":[]}',
           plan: scenario === "solo" ? `SOLO\n${days === 5 ? "Aster" : "Birch"}`
             : scenario === "delegate" ? 'DELEGATE\n{"helper":[3],"lead":[1,2]}'
@@ -232,7 +240,9 @@ async function setup(scenario: Scenario = "default", leadAnswer = webReplies.bui
   const runWeb = (who = lead.handle, partner?: string, text = webQuestion, ...extra: string[]) =>
     invoke(text, "--web", "--lead", who, ...(partner ? ["--helper", partner] : []), ...extra);
   const runAdaptive = () => runWeb(lead.handle, undefined, webQuestion, "--helper-if-needed", helper.handle);
-  return { run, runWeb, runAdaptive, lead, helper, sends, chats, parents, pendingCounts, helperChecks, home, capacity };
+  const runFollowUp = (partner?: string) =>
+    runWeb(lead.handle, undefined, webQuestion, "--follow-up", ...(partner ? ["--helper-if-needed", partner] : []));
+  return { invoke, run, runWeb, runAdaptive, runFollowUp, lead, helper, sends, chats, parents, pendingCounts, helperChecks, home, capacity };
 }
 
 it("keeps local experience scoped to the lead's first document choice", { timeout: 25_000 }, async () => {
@@ -680,4 +690,125 @@ it("rejects optional helpers on documents or alongside --helper before starting 
   await expect(runWeb(lead.handle, helper.handle, webQuestion, "--helper-if-needed", helper.handle)).rejects.toMatchObject({ code: 1 });
   expect(chats.size).toBe(0);
   expect(sends).toHaveLength(0);
+});
+
+it("rejects incompatible --follow-up options before creating a chat", { timeout: 15_000 }, async () => {
+  const { invoke, runWeb, lead, helper, chats, sends } = await setup("web");
+  await expect(invoke("brief.json", "--lead", lead.handle, "--follow-up")).rejects.toMatchObject({
+    code: 1, stderr: expect.stringMatching(/--web|--follow-up/),
+  });
+  await expect(runWeb(helper.handle, undefined, webQuestion, "--follow-up")).rejects.toMatchObject({ code: 1 });
+  await expect(runWeb(lead.handle, helper.handle, webQuestion, "--follow-up")).rejects.toMatchObject({ code: 1 });
+  for (const flag of ["--learn", "--study"]) {
+    await expect(runWeb(lead.handle, undefined, webQuestion, "--follow-up", flag, "existing")).rejects.toMatchObject({ code: 1 });
+  }
+  expect(chats.size).toBe(0);
+  expect(sends).toHaveLength(0);
+});
+
+it("leaves follow-up requests as ordinary answer text without the flag", async () => {
+  const answer = `${delegate}\n${webReplies.builder}`;
+  const { runAdaptive, sends, helperChecks } = await setup("web", answer);
+  const result = await runAdaptive();
+  expect(result).toMatchObject({ route: "solo", answer });
+  expect(result).not.toHaveProperty("followUp");
+  expect(sends.map(s => s.step)).toEqual(["builder"]);
+  expect(helperChecks).toEqual([]);
+});
+
+it.each([recheck, `${recheck}\n${delegate}`])("rejects a request without a provisional answer (%s)", async answer => {
+  const { runFollowUp, sends } = await setup("web", answer);
+  await expect(runFollowUp()).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("answer") });
+  expect(sends.map(s => s.step)).toEqual(["builder"]);
+});
+
+it("stops with the lead's answer when only commentary asks for a self-check", async () => {
+  const { runFollowUp, helper, sends, helperChecks } = await setup("webEarly", webReplies.builder, { commentary: recheck });
+  const result = await runFollowUp(helper.handle);
+  expect(result).toMatchObject({ route: "solo", answer: webReplies.builder });
+  expect(result.followUp).toEqual({ status: "stopped" });
+  expect(result.warning).toBeUndefined();
+  expect(Object.keys(result.runs)).toEqual(["root"]);
+  expect(sends.map(s => s.step)).toEqual(["builder"]);
+  expect(helperChecks).toEqual([]);
+});
+
+it.each([
+  { request: recheck, by: "lead", focus: "Sundays", purpose: "exceptions", step: "builder", key: "recheck", route: "solo" },
+  { request: delegate, by: "helper", focus: "public archive", purpose: "sources", step: "reviewer", key: "helper", route: "delegate" },
+])("runs one isolated follow-up by the $by and reviews both complete reports", async ({ request, by, focus, purpose, step, key, route }) => {
+  const { runFollowUp, lead, helper, sends, parents, helperChecks } = await setup("webSerial", `${request}\n${webReplies.builder}`, {
+    secondAnswer: webReplies.reviewer,
+  });
+  const result = await runFollowUp(by === "helper" ? helper.handle : undefined);
+  expect(result).toMatchObject({ route, answer: webReplies.verify });
+  expect(result.followUp).toEqual({ by, focus, purpose, status: "completed" });
+  expect(result.warning).toBeUndefined();
+  expect(helperChecks).toEqual(by === "helper" ? [1] : []);
+  expect(sends.map(s => s.step)).toEqual(["builder", step, "verify"]);
+  const [first, second, review] = sends;
+  expect(first.conversationId).toBe(result.conversationId);
+  expect(parents.get(second.conversationId)).toBe(result.conversationId);
+  expectIndependentWebTurn(first.step, first.body);
+  expectIndependentWebTurn(second.step, second.body, focus);
+  expect(second.body).not.toHaveProperty("researchPartner");
+  expect(review).toMatchObject({
+    conversationId: result.conversationId, body: { agentId: lead.id, handle: lead.handle },
+  });
+  expect(JSON.parse(review.body.promptText.split("\n").at(-1)!)).toEqual({
+    question: webQuestion, lead: webReplies.builder, helper: webReplies.reviewer,
+  });
+  expect(result.runs).toEqual({
+    lead: { conversationId: first.conversationId, runId: first.runId, reused: false },
+    [key]: { conversationId: second.conversationId, runId: second.runId, reused: false },
+    root: { conversationId: review.conversationId, runId: review.runId, reused: false },
+  });
+});
+
+it("starts a live delegation immediately and ignores a competing final self-check", async () => {
+  const { runFollowUp, helper, sends, pendingCounts } = await setup("webEarly", `${recheck}\n${webReplies.builder}`, { commentary: delegate });
+  const result = await runFollowUp(helper.handle);
+  expect(result.followUp).toEqual({ by: "helper", focus: "public archive", purpose: "sources", status: "completed" });
+  expect(Math.max(...pendingCounts)).toBe(2);
+  expect(sends.map(s => s.step)).toEqual(["builder", "reviewer", "verify"]);
+  expectIndependentWebTurn(sends[1].step, sends[1].body, "public archive");
+});
+
+it.each(["web", "webOffline", "webFailed", "webSmaller"] as const)("keeps the lead's evidence when delegation is unavailable (%s)", async scenario => {
+  const { runFollowUp, helper, sends } = await setup(scenario, `${delegate}\n${webReplies.builder}`, { commentary: delegate });
+  const result = await runFollowUp(scenario === "web" ? undefined : helper.handle);
+  expect(result).toMatchObject({ route: "solo", answer: webReplies.builder, warning: expect.stringMatching(/\S/) });
+  expect(result.followUp).toEqual({ by: "helper", focus: "public archive", purpose: "sources", status: "unavailable" });
+  expect(sends.map(s => s.step)).toEqual(scenario === "webFailed" ? ["builder", "reviewer"] : ["builder"]);
+  if (scenario === "webFailed") expect(result.runs.helper.runId).toBe(sends[1].runId);
+});
+
+it.each([422, 429, 500])("keeps the original answer only for a definite refusal (%s)", async decline => {
+  const { runFollowUp, sends } = await setup("web", `${recheck}\n${webReplies.builder}`, { decline });
+  if (decline === 500) await expect(runFollowUp()).rejects.toMatchObject({ code: 1 });
+  else expect(await runFollowUp()).toMatchObject({
+    answer: webReplies.builder, warning: expect.stringMatching(/declined/), followUp: { status: "unavailable" },
+  });
+  expect(sends.map(s => s.step)).toEqual(["builder", "builder"]);
+});
+
+it.each(["webBusy", "webLeadChanged"] as const)("skips an unavailable self-check without switching to the helper (%s)", async scenario => {
+  const { runFollowUp, helper, sends, helperChecks } = await setup(scenario, `${recheck}\n${webReplies.builder}`);
+  const result = await runFollowUp(helper.handle);
+  expect(result).toMatchObject({ route: "solo", answer: webReplies.builder, warning: expect.stringMatching(/\S/) });
+  expect(result.followUp).toEqual({ by: "lead", focus: "Sundays", purpose: "exceptions", status: "unavailable" });
+  expect(sends.map(s => s.step)).toEqual(["builder"]);
+  expect(helperChecks).toEqual([]);
+});
+
+it("keeps reports out of a newly selected account before review", async () => {
+  const { runFollowUp, sends } = await setup("webReviewChanged", `${recheck}\n${webReplies.builder}`, { secondAnswer: webReplies.reviewer });
+  await expect(runFollowUp()).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("changed before review") });
+  expect(sends.map(s => s.step)).toEqual(["builder", "builder"]);
+});
+
+it("does not resend a self-check as an ordinary message if guarded review fails", async () => {
+  const { runFollowUp, sends } = await setup("webReject", `${recheck}\n${webReplies.builder}`, { secondAnswer: webReplies.reviewer });
+  await expect(runFollowUp()).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("404") });
+  expect(sends.map(s => s.step)).toEqual(["builder", "builder", "verify"]);
 });
