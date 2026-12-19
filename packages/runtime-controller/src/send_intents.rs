@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::str::FromStr;
+use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -575,7 +576,60 @@ pub(crate) async fn apply_steer_send_intent(
 
     let conversation_id = Uuid::from_str(conversation_id_raw.trim())
         .map_err(|_| bad_request("conversationId must be a valid UUID"))?;
-    let expected_active_job_id = require_expected_active_job_id(body.expected_active_job_id)?;
+    let job_id = require_expected_active_job_id(body.expected_active_job_id)?;
+    let attempt = |lease| try_steer(state, &context, conversation_id, job_id, body, lease);
+    let result = attempt(None).await;
+    if !matches!(&result, Err((_, Json(error))) if error.code.as_deref() == Some("active_job_conflict"))
+    {
+        return result;
+    }
+
+    // The run shows up before the runtime's first input poll. Wait only for
+    // this job's first lease, holding neither the transaction nor a connection.
+    // Once ready, repeat the access, idempotency and turn checks under lock.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let job = state
+            .pool
+            .get()
+            .await
+            .map_err(|error| internal_error(format!("failed to get connection: {error}")))?
+            .query_opt(
+                "select active_input_ready_turn_id is not null
+                     and active_input_ready_expires_at > now()
+                     and active_input_ready_runtime_id = leased_by_runtime_id as ready
+                   from agent_jobs
+                  where id = $1 and conversation_id = $2 and engine is null
+                    and ((status = 'queued' and lease_attempts = 0)
+                      or (status = 'leased' and lease_attempts = 1 and lease_expires_at > now()))",
+                &[&job_id, &conversation_id],
+            )
+            .await
+            .map_err(|error| internal_error(format!("failed to check steer readiness: {error}")))?;
+        let Some(job) = job else { return result };
+        if job.get::<_, Option<bool>>("ready") == Some(true) {
+            return attempt(Some(1)).await;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(send_intent_error(
+                StatusCode::CONFLICT,
+                "This reply isn't ready for input yet. Try again or queue your message.",
+                "active_turn_input_not_ready",
+                None,
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+async fn try_steer(
+    state: &AppState,
+    context: &crate::auth::RequestContext,
+    conversation_id: Uuid,
+    expected_active_job_id: Uuid,
+    body: &SendIntentRequest,
+    expected_lease: Option<i32>,
+) -> Result<SendIntentResponse, (StatusCode, Json<ApiError>)> {
     let client_send_id = normalize_client_send_id(&body.client_send_id)?;
     let target_agent_handles = normalize_target_agent_handles(&body.target_agent_handles)?;
     let message_value = body.message_value()?.clone();
@@ -624,9 +678,9 @@ pub(crate) async fn apply_steer_send_intent(
 
     let conversation = load_conversation_record(&transaction, &conversation_id).await?;
     let project = crate::load_project_record(&transaction, &conversation.project_id).await?;
-    ensure_project_write_access(&transaction, &project, &context, conversation.session_id).await?;
-    ensure_project_prompt_access(&transaction, &project, &context, conversation.session_id).await?;
-    ensure_conversation_access(&transaction, &conversation, &context).await?;
+    ensure_project_write_access(&transaction, &project, context, conversation.session_id).await?;
+    ensure_project_prompt_access(&transaction, &project, context, conversation.session_id).await?;
+    ensure_conversation_access(&transaction, &conversation, context).await?;
     // A steer stores a message, adds its sender as a participant and hands
     // the words to the running turn: a write a review's own conversation
     // refuses, as it refuses every other.
@@ -716,6 +770,7 @@ pub(crate) async fn apply_steer_send_intent(
              where jobs.project_id = $1
                and jobs.conversation_id = $2
                and jobs.status = 'leased'
+               and ($3::int is null or jobs.lease_attempts = $3)
                and jobs.lease_expires_at > now()
                and jobs.active_input_ready_runtime_id = jobs.leased_by_runtime_id
                and jobs.active_input_ready_expires_at > now()
@@ -723,7 +778,7 @@ pub(crate) async fn apply_steer_send_intent(
                and runtimes.status in ('ready', 'running', 'draining')
              order by jobs.created_at asc, jobs.id asc
              for update of jobs",
-            &[&conversation.project_id, &conversation_id],
+            &[&conversation.project_id, &conversation_id, &expected_lease],
         )
         .await
         .map_err(|error| internal_error(format!("failed to resolve active agent jobs: {error}")))?;
@@ -839,7 +894,7 @@ pub(crate) async fn apply_steer_send_intent(
         Some(JsonValue::Object(map)) => JsonValue::Object(map),
         _ => json!({}),
     };
-    let trigger = crate::job_trigger::JobTrigger::of_send(&state.config, &context, &metadata);
+    let trigger = crate::job_trigger::JobTrigger::of_send(&state.config, context, &metadata);
     metadata = sanitize_client_recorded_message_metadata(metadata, context.is_service_role);
     let metadata_map = metadata.as_object_mut().unwrap_or_else(|| unreachable!());
     crate::job_trigger::stamp_message(metadata_map, trigger.as_ref());
