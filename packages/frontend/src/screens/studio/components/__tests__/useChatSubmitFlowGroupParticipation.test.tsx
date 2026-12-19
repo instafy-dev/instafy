@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedPromptAgentSelection } from "../../../../conversations/assistantMentions";
 import { clearManualStop, markManualStop } from "../../../../runtime/idlePauseRegistry";
+import { useChatSubmitDispatch } from "../useChatSubmitDispatch";
 import { useChatSubmitFlow } from "../useChatSubmitFlow";
 
 type HookOptions = Parameters<typeof useChatSubmitFlow>[0];
@@ -287,6 +288,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
 
     expect(resolveParticipation).toHaveBeenCalledTimes(1);
     expect(options.showCredentialsGate).toHaveBeenCalledTimes(1);
+    expect(options.clearComposerIfUnchanged).not.toHaveBeenCalled();
     expect(onNeedsAi).toHaveBeenCalledTimes(1);
     expect(options.openPanelTab).not.toHaveBeenCalled();
     expect(options.fetchRuntimeStatus).not.toHaveBeenCalled();
@@ -334,6 +336,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
     expect(resolveParticipation).toHaveBeenCalledTimes(1);
     expect(options.revealAiGatesForCurrentDraft).toHaveBeenCalledTimes(1);
     expect(options.openPanelTab).toHaveBeenCalledWith("credits", { activate: true });
+    expect(options.clearComposerIfUnchanged).not.toHaveBeenCalled();
     expect(options.fetchRuntimeStatus).not.toHaveBeenCalled();
     expect(options.requestRuntimeRecovery).not.toHaveBeenCalled();
     expect(options.performSubmit).not.toHaveBeenCalled();
@@ -419,6 +422,46 @@ describe("useChatSubmitFlow group participation ordering", () => {
     await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
     await act(async () => { await resultRef.current!.submitMessage(); });
     expect(options.performSubmit).toHaveBeenCalledWith(expect.objectContaining({ preserveReadingPosition: true }));
+  });
+
+  it.each(["dispatch", "record_only"] as const)("releases the editor before participation resolves (%s)", async mode => {
+    let finish!: () => void;
+    const options = createOptions({
+      isAssistantTyping: false, credentialsReady: true, outOfCredits: false,
+      resolveGroupParticipationBeforeSubmit: ({ metadata }) => new Promise(resolve => {
+        finish = () => resolve({ mode, metadata });
+      }),
+    });
+    const latestInputValueRef = { current: options.inputValue };
+    const clearInputEditor = vi.fn();
+    const onSubmit = vi.fn(async () => {});
+    let flow!: HookResult;
+    function Composer() {
+      const dispatch = useChatSubmitDispatch({
+        ...options, latestInputValueRef, clearInputEditor, onSubmit, onInputChange: vi.fn(),
+        mentionableAgentHandles: [], removeSentImageAttachments: vi.fn(),
+        setSendingAttachment: vi.fn(), isChatInputFocused: () => true,
+      });
+      flow = useChatSubmitFlow({ ...options, ...dispatch });
+      return null;
+    }
+    await act(async () => root.render(<Composer />));
+    let send!: Promise<boolean>;
+    act(() => { send = flow.submitMessage(); });
+    expect(latestInputValueRef.current).toBe("");
+    expect(options.focusInput).toHaveBeenCalledOnce();
+    expect(onSubmit).not.toHaveBeenCalled();
+    // Even identical text can be a new draft.
+    latestInputValueRef.current = options.inputValue;
+    options.localTypingStateRef.current.isTyping = true;
+    await act(async () => { finish(); await expect(send).resolves.toBe(true); });
+    expect(onSubmit).toHaveBeenCalledWith(options.activeConversationId, options.inputValue, expect.objectContaining({
+      onDispatchFailed: expect.any(Function),
+    }));
+    expect(clearInputEditor).toHaveBeenCalledOnce();
+    expect(options.focusInput).toHaveBeenCalledOnce();
+    expect(latestInputValueRef.current).toBe(options.inputValue);
+    expect(options.localTypingStateRef.current.isTyping).toBe(true);
   });
 
   it("coalesces repeated sends while ambient participation is resolving", async () => {

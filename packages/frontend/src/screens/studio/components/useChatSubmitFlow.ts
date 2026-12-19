@@ -424,9 +424,9 @@ export function useChatSubmitFlow({
     const fromComposer = !override || options?.fromComposer;
     // Participation and runtime checks can take time before a send reaches
     // the transcript. A new chat may still have a null local ID here.
-    const showSending = fromComposer && !automatic && requestedIntent === "send" &&
+    const idleComposerSend = fromComposer && !automatic && requestedIntent === "send" &&
       !isAssistantTyping && !sendingAttachment && !inputValue.trimStart().startsWith("/");
-    setPendingSubmission(showSending ? { sendingIn: activeConversationId } : {});
+    setPendingSubmission(idleComposerSend ? { sendingIn: activeConversationId } : {});
     const draft = fromComposer ? reviewDraft : undefined;
     const review = fromComposer ? guardedReview(draft) : readPromptAgentReview(override.metadata);
     // A retry can carry the exact text of an unsent draft with different permissions.
@@ -549,6 +549,27 @@ export function useChatSubmitFlow({
 
     // A scroll away during any of the async checks wins over the Send gesture.
     const followingAtSend = shouldAutoScrollRef.current;
+    const controllerId = activeConversationEntry?.controllerId ?? null;
+    const stopTyping = () => {
+      pendingTypingBroadcastRef.current = null;
+      if (localTypingStateRef.current.isTyping) {
+        localTypingStateRef.current.isTyping = false;
+        localTypingStateRef.current.lastSentAt = Date.now();
+        broadcastTyping(false, controllerId);
+      }
+    };
+    const hasBrowserTask = !automatic && (personalBrowserActive || sharedBrowserActive ||
+      shouldApplyBrowserPageTarget || shouldApplyNewBrowserLaunch);
+    // Participation can take a round trip, even on a new chat. Give ordinary
+    // text sends a fresh editor now. Keep drafts that may need a gate or prompt.
+    const composerReleased = idleComposerSend && !override && !review && !carriedImages.length &&
+      !hasBrowserTask && !baseSubmitMetadata.mentionedUserIds && !options?.requireAgentTurn &&
+      (!messageRequiresAi || (credentialsReady && !outOfCredits)) && !!activeConversationId;
+    if (composerReleased) {
+      stopTyping();
+      clearComposerIfUnchanged(activeConversationId, messageToSend);
+      focusInput();
+    }
     const participationPreflight = await resolveGroupParticipationBeforeSubmit({
       conversationId: activeConversationId,
       displayPrompt: messageToSend,
@@ -556,12 +577,7 @@ export function useChatSubmitFlow({
       metadata: baseSubmitMetadata,
       agentSelection,
       hasTerminalCommand: Boolean(terminalRequest),
-      hasBrowserTask:
-        !automatic &&
-        (personalBrowserActive ||
-          sharedBrowserActive ||
-          shouldApplyBrowserPageTarget ||
-          shouldApplyNewBrowserLaunch),
+      hasBrowserTask,
       humanPeerContext,
     });
     const participationRecordOnly = participationPreflight.mode === "record_only";
@@ -774,12 +790,7 @@ export function useChatSubmitFlow({
           clearComposerIfUnchanged(activeConversationId, messageToSend);
         }
       }
-      pendingTypingBroadcastRef.current = null;
-      if (localTypingStateRef.current.isTyping) {
-        localTypingStateRef.current.isTyping = false;
-        localTypingStateRef.current.lastSentAt = Date.now();
-        broadcastTyping(false, activeConversationEntry.controllerId);
-      }
+      stopTyping();
       focusInput();
       return true;
     }
@@ -906,12 +917,12 @@ export function useChatSubmitFlow({
       // else (a programmatic send like the conversational-undo request, whose
       // text never came from the composer).
       clearQueuedComposerDraft: () => {
-        if (!automatic && !retry && activeConversationId) {
+        if (!composerReleased && !automatic && !retry && activeConversationId) {
           clearComposerAfterQueue(activeConversationId, messageToSend);
         }
       },
       clearSubmittedComposerDraft: () => {
-        if (!override && activeConversationId) {
+        if (!composerReleased && !override && activeConversationId) {
           clearComposerIfUnchanged(activeConversationId, messageToSend);
         }
       },
@@ -969,16 +980,7 @@ export function useChatSubmitFlow({
     }
 
     const { editorState } = preflight;
-    const controllerId = activeConversationEntry?.controllerId ?? null;
-    // The person may still be typing their next message during an automatic send.
-    if (!automatic && !retry) {
-      pendingTypingBroadcastRef.current = null;
-      if (localTypingStateRef.current.isTyping) {
-        localTypingStateRef.current.isTyping = false;
-        localTypingStateRef.current.lastSentAt = Date.now();
-        broadcastTyping(false, controllerId);
-      }
-    }
+    if (!composerReleased && !automatic && !retry) stopTyping();
 
     const invitePromptRequest = await resolvePrivateConversationInvitePrompt({
       activeConversationId,
@@ -1028,6 +1030,7 @@ export function useChatSubmitFlow({
       // A local queue drain manages its own copy. A stored attachment
       // belongs to its transcript row and cannot become a plain text draft.
       ...(fromComposer && !carriedImages.length ? { recoverDraft: true } : {}),
+      composerReleased,
       message: dispatchedMessage,
       composerMessage: messageToSend,
       editorState,
