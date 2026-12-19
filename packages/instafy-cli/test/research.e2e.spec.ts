@@ -41,6 +41,7 @@ type Scenario = "legacy" | "default" | "solo" | "delegate" | "badPlan" | "cold" 
   | "webEarly" | "webBusy" | "webLate" | "webFailed" | "webReassigned" | "webSwitched" | "changed";
 async function setup(scenario: Scenario = "default", leadAnswer = webReplies.builder) {
   const oneSlot = scenario === "oneSlot";
+  const capacity = { idle: oneSlot ? 1 : 2, helperOffline: false, wrongStamp: false };
   const web = scenario.startsWith("web");
   let interrupt = scenario === "interrupt";
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-research-"));
@@ -61,7 +62,7 @@ async function setup(scenario: Scenario = "default", leadAnswer = webReplies.bui
     const local = ["reviewer", "delay"].includes(sends.find(send => send.runId === id)?.step ?? "");
     const sourceAgentId = (local ? helper : lead).id;
     return {
-      sourceAgentId: scenario === "webWrongAgent" ? randomUUID() : sourceAgentId,
+      sourceAgentId: scenario === "webWrongAgent" || capacity.wrongStamp ? randomUUID() : sourceAgentId,
       agent: { id: sourceAgentId, writeScope: { mode: "read_only" } },
       executionMode: "shared_read",
       aiAccessMode: local ? "claude-code" : "byoc",
@@ -93,7 +94,7 @@ async function setup(scenario: Scenario = "default", leadAnswer = webReplies.bui
         helperChecks.push(sends.length);
         const login = scenario === "webOtherLogin" ? randomUUID() : helper.claudeCodeLoginId;
         return reply({ runtimes: [{
-          status: "ready", health: scenario === "webOffline" ? "offline" : "online",
+          status: "ready", health: scenario === "webOffline" || capacity.helperOffline ? "offline" : "online",
           claudeCode: { ready: true, logins: { [login]: { ready: true } } },
         }] });
       }
@@ -104,7 +105,7 @@ async function setup(scenario: Scenario = "default", leadAnswer = webReplies.bui
         if (scenario === "cold" && sends.length <= 1) {
           return reply({ idleRuntimes: 0, readyRuntimes: 0, teamWorkerSlotsAvailable: 2, profiles: [] });
         }
-        return reply({ idleRuntimes: oneSlot ? 1 : 2, readyRuntimes: 2, teamWorkerSlotsAvailable: 2, profiles: [] });
+        return reply({ idleRuntimes: capacity.idle, readyRuntimes: 2, teamWorkerSlotsAvailable: 2, profiles: [] });
       }
       if (url.pathname === `/projects/${projectId}/multi-agent-settings`) {
         return reply({ maxConcurrentAgents: scenario === "webSerial" ? 1 : 2, maxAgentsPerPlan: scenario === "webNoTeam" ? 1 : 8 });
@@ -231,11 +232,11 @@ async function setup(scenario: Scenario = "default", leadAnswer = webReplies.bui
   const runWeb = (who = lead.handle, partner?: string, text = webQuestion, ...extra: string[]) =>
     invoke(text, "--web", "--lead", who, ...(partner ? ["--helper", partner] : []), ...extra);
   const runAdaptive = () => runWeb(lead.handle, undefined, webQuestion, "--helper-if-needed", helper.handle);
-  return { run, runWeb, runAdaptive, lead, helper, sends, chats, parents, pendingCounts, helperChecks, home };
+  return { run, runWeb, runAdaptive, lead, helper, sends, chats, parents, pendingCounts, helperChecks, home, capacity };
 }
 
 it("keeps local experience scoped to the lead's first document choice", { timeout: 25_000 }, async () => {
-  const { run, home, sends, helper } = await setup("delegate");
+  const { run, home, sends, helper, capacity } = await setup("delegate");
   const ask = () => run(5, "--helper", "--learn", "orders");
   const first = await ask();
   const { scope, episode } = first.learning;
@@ -251,11 +252,16 @@ it("keeps local experience scoped to the lead's first document choice", { timeou
     return file;
   };
   const prior = add("1".repeat(64), "prevented");
-  add(episode, "neutral");
+  const sameBrief = add(episode, "neutral");
   const count = sends.length;
   expect((await ask()).learning.advised).toBe(false);
   expect(sends).toHaveLength(count);
+  fs.unlinkSync(sameBrief);
   add("2".repeat(64), "neutral");
+  capacity.helperOffline = true;
+  await expect(ask()).rejects.toThrow(/Connect the computer/);
+  expect(sends).toHaveLength(count);
+  capacity.helperOffline = false;
   const next = await ask();
   expect(next.learning).toEqual({ scope, episode, advised: true });
   const fresh = sends.slice(count);
@@ -270,7 +276,12 @@ it("keeps local experience scoped to the lead's first document choice", { timeou
     expect(body.promptText).not.toContain(episode);
   }
   const after = sends.length;
-  expect((await ask()).learning.advised).toBe(true);
+  capacity.idle = 1;
+  expect(await ask()).toMatchObject({ conversationId: next.conversationId, learning: { advised: true } });
+  capacity.idle = 2;
+  capacity.wrongStamp = true;
+  await expect(run(14, "--helper", "--learn", "orders")).rejects.toThrow(/confirm the selected agent/);
+  capacity.wrongStamp = false;
   expect(sends).toHaveLength(after);
   const alias = path.join(home, "other");
   fs.linkSync(prior, alias);

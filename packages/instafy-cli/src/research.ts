@@ -35,12 +35,17 @@ function uuid(value: unknown): string {
   return value;
 }
 
-// Only opaque IDs under a per-study hash live on disk. A stopped coordinator can
-// reattach to controller jobs without persisting credentials, prompts or replies.
+// Only opaque IDs and the initial advice flag live in this journal. A stopped
+// coordinator can reattach without persisting credentials, prompts or replies.
 function journal(directory: string) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  function checked(key: string, value: unknown) {
+    if (key !== "advice") return uuid(value);
+    if (value !== "on" && value !== "off") throw new Error("Missing or invalid research advice flag.");
+    return value;
+  }
   function read(key: string) {
-    try { return uuid(fs.readFileSync(path.join(directory, key), "utf8")); }
+    try { return checked(key, fs.readFileSync(path.join(directory, key), "utf8")); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return undefined;
@@ -49,7 +54,7 @@ function journal(directory: string) {
   async function once(key: string, create: () => Promise<string>) {
     const saved = read(key);
     if (saved) return saved;
-    const value = uuid(await create());
+    const value = checked(key, await create());
     // Concurrent resumptions must converge on one chat before either sends.
     const temp = path.join(directory, randomUUID());
     fs.writeFileSync(temp, value, { mode: 0o600, flag: "wx" });
@@ -57,7 +62,7 @@ function journal(directory: string) {
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     } finally { fs.unlinkSync(temp); }
-    return uuid(read(key));
+    return checked(key, read(key));
   }
   return { read, once };
 }
@@ -116,18 +121,21 @@ export async function research(file: string, options: Options) {
     researchScope(auth.controllerUrl, space, options.learn, lead, helper!);
   const episode = scope && digest(scope, brief);
   const hint = scope && limit > 1 ? readResearchHint(scope, episode!) : undefined;
-  async function hasRoom() {
-    const cap = await get<Capacity>(project + "/agent-capacity");
-    return [cap.idleRuntimes, cap.readyRuntimes, cap.teamWorkerSlotsAvailable].every(n => Number.isInteger(n) && n >= 2);
-  }
-  const experience = hint && await hasRoom() ? hint : undefined;
   const study = web ? randomUUID() : digest("research-v1", auth.controllerUrl, space, options.study ?? "default",
     [lead, helper].map(p => p && [p.id, p.updatedAt]), brief.question, names,
-    ...(scope ? [scope, experience] : []));
+    ...(scope ? [scope, hint] : []));
   const state = web ? {
     read: (_key: string) => undefined,
     once: async (_key: string, create: () => Promise<string>) => uuid(await create()),
   } : journal(path.join(os.homedir(), ".instafy", "research", study));
+  // An in-flight job itself reduces idle capacity. A retry must reuse the
+  // original prompt and message ID even if the free slot count has changed.
+  const advice = hint && await state.once("advice", async () => {
+    const cap = await get<Capacity>(project + "/agent-capacity");
+    const counts = [cap.idleRuntimes, cap.readyRuntimes, cap.teamWorkerSlotsAvailable];
+    return counts.every(n => Number.isInteger(n) && n >= 2) ? "on" : "off";
+  });
+  const experience = advice === "on" ? hint : undefined;
   async function blank(title: string, parentConversationId?: string) {
     const chat = await post<{ conversationId: string; initialParticipantUserIds: string[] }>(project + "/conversations/blank", {
       metadata: { visibility: "private", title }, parentConversationId,
@@ -156,7 +164,9 @@ export async function research(file: string, options: Options) {
             (limit > 1 && readResearchHint(scope, episode!) !== hint)) {
           throw new Error("The agents or the local observations changed. Review the study before continuing.");
         }
-        if (work.helper) await prepareWebAccounts([b], project, get);
+        if (work.helper || (experience && id === "root" && !work.revisions.length)) {
+          await prepareWebAccounts([b], project, get);
+        }
       }
       const clientMessageId = digest(study, revision, conversationId);
       const url = `/conversations/${conversationId}/messages`;

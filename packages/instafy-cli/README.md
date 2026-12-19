@@ -221,7 +221,9 @@ included that reminder and `runs` for who actually worked.
 
 Omit `--learn` to stop using this history. A change in the series or reminder
 can start a separate study and consume usage. Reverting can reopen an earlier
-study. Use a fresh `--study` for an independent attempt. Ordinary chat, `/learn`
+study. The first capacity decision stays with that study so a busy machine
+does not cause a second send on resume. Use a fresh `--study` for an independent
+attempt. Ordinary chat, `/learn`
 and web research do not use these records.
 
 ## Search conversation context
