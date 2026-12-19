@@ -6,19 +6,23 @@ import { questions, checkpoints, references } from "./web.mjs";
 
 const joint = cases.find(c => c.id === "joint-review");
 
-test("manual web questions keep the 12 grading checks and source links separate", () => {
-  const ids = ["feeds", "index", "photo", "worlds"];
+test("manual web questions keep grading checks and source links separate", () => {
+  const ids = ["conflict", "feeds", "index", "photo", "simple", "worlds"];
   for (const section of [questions, checkpoints, references]) {
     assert.deepEqual(Object.keys(section).sort(), ids);
   }
   for (const id of ids) {
     assert.ok(questions[id].trim());
     assert.doesNotMatch(questions[id], /@|https?:|\b(agents?|helpers?|delegat\w*|parallel|rubric|\d+ points?|score)\b/i);
-    assert.equal(checkpoints[id].length, 12);
-    assert.equal(new Set(checkpoints[id]).size, 12);
+    assert.equal(checkpoints[id].length, id === "simple" ? 4 : 12);
+    assert.equal(new Set(checkpoints[id]).size, checkpoints[id].length);
     assert.ok(checkpoints[id].every(check => check.trim() && !questions[id].includes(check)));
-    assert.ok(new Set(references[id]).size >= 3);
+    assert.ok(new Set(references[id]).size >= (id === "simple" ? 1 : 3));
     assert.ok(references[id].every(link => new URL(link).protocol === "https:"));
+  }
+  assert.ok(references.simple.some(link => new URL(link).hostname === "www.w3.org"));
+  for (const version of ["1.5", "2.0"]) {
+    assert.ok(references.conflict.includes(`https://duckdb.org/docs/${version}/core_extensions/full_text_search`));
   }
 });
 

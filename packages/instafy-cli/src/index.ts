@@ -326,6 +326,7 @@ const researchCommand = program.command("research")
   .option("--web", "Start fresh and allow your selected agents to search and open public pages")
   .requiredOption("--lead <handle>", "Your personal agent (a proxy connection for documents or team review)")
   .option("--helper <handle>", "A second personal agent for independent research")
+  .option("--helper-if-needed <handle>", "Let the web lead request one independent check of a gap or conflict")
   .option("--study <name>", "Use a different name to start a fresh document study")
   .option("--json", "Include the chosen approach, run IDs and reused findings");
 addSpaceOption(researchCommand, "Space UUID");

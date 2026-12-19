@@ -4,6 +4,8 @@ export const questions = {
   worlds: "Our museum has room for a three-panel exhibit on rivers and oceans beyond Earth. Compare Mars, Titan and Europa. For each, choose one compelling finding, explain what a named mission actually measured versus what is inferred, identify the liquid and when and where it existed, and flag one tempting overstatement. Which panel should we open with, and why? Cite authoritative evidence.",
   index: "We need offline keyword search for a museum catalogue with daily edits, occasional bulk imports and multilingual titles. Should we use SQLite FTS5, DuckDB full-text search or PostgreSQL full-text search? Compare update behavior and language configuration, describe a specific operational trap in each, and recommend a practical deployment and test plan. Cite the official documentation.",
   photo: "We’re rebuilding a photo exhibition for mobile visitors on slow connections. It has a full-width opening photo, ornamental dividers, 40 thumbnails that are the only links to individual exhibits, and a detailed timeline graphic. What should the editor and developer change for accessibility, download size and first paint? Give concrete markup examples and primary documentation links.",
+  conflict: "Our offline archive uses DuckDB full-text search. Our deployment notes say that the index always goes stale after a write, but a colleague says we can use triggers now. Is either claim correct? Reconcile what was true for 1.5 with what the 2.0 documentation promises, flag what is unknown for UPDATE, and give a safe migration and test plan. Cite the official evidence for each version.",
+  simple: "What alt text should we put on the decorative divider between two headings on our exhibition page? Check the W3C guidance and show a small example.",
 };
 
 // Grade the final answer manually. Record one point for each complete, accurate
@@ -67,6 +69,26 @@ export const checkpoints = {
     "Reserves layout space using dimensions or an equivalent technique.",
     "Cites documentation supporting both accessible markup and loading advice.",
   ],
+  conflict: [
+    "Explains that DuckDB 1.5 needs manual index recreation to reflect changes to indexed data.",
+    "Cites the official 1.5 documentation for that limitation.",
+    "Recognizes that a 2.0 FTS index is still static by default.",
+    "Specifies incremental = 1 when creating or recreating a 2.0 index to enable maintenance.",
+    "Identifies both inserts and deletes as covered by the documented triggers.",
+    "Requires a document identifier declared NOT NULL or PRIMARY KEY.",
+    "Treats UPDATE behavior as unresolved by the 2.0 FTS documentation.",
+    "Cites the official 2.0 documentation for the incremental option.",
+    "Plans a reversible migration, such as testing on a copy or preserving a rollback snapshot.",
+    "Checks the target engine and FTS extension together in the offline environment.",
+    "Tests insert and delete visibility with actual search results.",
+    "Tests UPDATE by checking that the old term stops matching and the new term matches, with a rebuild fallback if needed.",
+  ],
+  simple: [
+    "Recommends an explicit empty alt attribute for a purely decorative img.",
+    "Explains that assistive technology should skip the decoration.",
+    "Shows a small working example with an empty alt attribute or CSS decoration.",
+    "Links to relevant W3C guidance.",
+  ],
 };
 
 export const references = {
@@ -93,5 +115,13 @@ export const references = {
     "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/picture",
     "https://web.dev/articles/optimize-lcp",
     "https://web.dev/articles/browser-level-image-lazy-loading",
+  ],
+  conflict: [
+    "https://duckdb.org/docs/1.5/core_extensions/full_text_search",
+    "https://duckdb.org/docs/2.0/core_extensions/full_text_search",
+    "https://duckdb.org/docs/2.0/extensions/advanced_installation_methods",
+  ],
+  simple: [
+    "https://www.w3.org/WAI/tutorials/images/decorative/",
   ],
 };

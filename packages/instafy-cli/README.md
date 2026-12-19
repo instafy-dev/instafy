@@ -105,13 +105,28 @@ From your signed-in terminal, ask one saved agent to look up evidence and cite i
 instafy research "How do Mars, Titan and Europa differ as evidence of liquid beyond Earth?" --web --lead blair
 ```
 
-Add `--helper kai` for two independent searches followed by a separate review.
+To let the lead decide when a second opinion would help, name an optional helper.
+
+```sh
+instafy research "Does DuckDB full-text search update after inserts in 1.5 and 2.0?" --web --lead blair --helper-if-needed kai
+```
+
+The lead starts immediately. If it finds a gap or conflicting evidence, it can
+ask the helper to check a phrase from your question. The helper can start while
+the lead is searching, or after the lead finishes. If the helper is unavailable
+or its run fails, the CLI shows the lead's answer with a warning. A completed check adds a review
+that combines the findings. In JSON, `route` is `solo` or `delegate`, and
+`warning` explains a skipped or failed request. The command stops if it cannot
+confirm which account supplied an answer or if the final review fails.
+
+Use `--helper kai` for two independent searches from the start and a separate review.
 For a comparison, the agents divide the subjects in order. For an open question,
 one looks for the main evidence and the other investigates exceptions and competing
 explanations. The helper adds usage and the review takes time. Use one agent for
-a quick answer. Replace the handles with yours. Either a personal proxy agent
-or Claude Code can work alone. A pair needs a personal proxy lead and a controller
-that supports research review. Keep the computer running Claude Code online.
+a quick answer. Choose at most one helper option and replace the handles with yours.
+Either a personal proxy agent or Claude Code can work alone. Both helper options
+need a personal proxy lead and a controller that supports research review.
+Keep the computer running Claude Code online.
 
 Use public questions only. Both agents get the entire question. Search terms may
 reach external services. Discovery runs in ordinary private chats with read-only

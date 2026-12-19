@@ -245,12 +245,13 @@ reference links are examples for the evaluator. Other supporting sources count.
 
 1. Choose two of your own agents with web tools in a disposable space. Use
    a proxy lead for the pair. Check identity, login readiness and two idle runtimes.
-   Use the same accounts, model settings and question for all three commands.
+   Use the same accounts, model settings and question for all four commands.
 
    ```sh
    instafy research "$question" --web --lead blair --json
    instafy research "$question" --web --lead kai --json
    instafy research "$question" --web --lead blair --helper kai --json
+   instafy research "$question" --web --lead blair --helper-if-needed kai --json
    ```
 
 2. Time each command through the final answer. Include startup, planning, search,
@@ -263,11 +264,20 @@ reference links are examples for the evaluator. Other supporting sources count.
    materially wrong advice separately. Check cited pages against the actual claims.
    Distinguish search excerpts, observed reads, self-reported reads and inaccessible
    pages. A source URL or a completed tool call alone cannot establish support.
-4. Compare the pair with the fastest solo answer meeting the same quality bar.
+4. Compare each helper option with the fastest solo answer meeting the same quality bar.
    If neither qualifies, report that gap. Record the review duration, total
    reported input and output tokens including cached input, and any missing
    coverage. Account for provider-specific reporting of internal tools before
    comparing costs. Repeat before generalizing.
+
+Include a narrow lookup (`simple`) and a version disagreement (`conflict`).
+For the optional helper, record the actual route, any warning, when the check
+started and what evidence changed the answer. Count a skipped check separately
+from a decision to work alone. The lead can request one check after a completed
+web search in a live update, or in the first line of its finished report. Live
+detection requires the controller to expose the search and commentary events.
+The helper gets the full question and a verbatim phrase from it. A completed
+pair goes through the same review as `--helper`.
 
 The [web preview](../packages/instafy-cli/README.md#research-a-public-web-question)
 uses ordinary owner messages for discovery. The CLI supplies the original question

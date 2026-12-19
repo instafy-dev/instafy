@@ -5,8 +5,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { requestControllerApiJson } from "./api.js";
 import { resolveControllerUrl } from "./config.js";
-import { checkWebReceipt, discoveryPrompt, prepareWebAccounts, webQuestion, webReviewPrompt } from "./research-web.js";
-import { researchReply } from "./chat.js";
+import {
+  checkWebReceipt, discoveryPrompt, liveFocus, prepareWebAccounts, requestedFocus, webQuestion, webReviewPrompt,
+} from "./research-web.js";
+import { researchReply, ResearchRunFailed } from "./chat.js";
 import { isUuid } from "./conversations.js";
 import { resolveSpaceId } from "./space-id.js";
 import { resolveRuntimeControllerCredential } from "./runtime-controller-binding.js";
@@ -16,7 +18,7 @@ import {
 } from "./research-plan.js";
 
 type Options = {
-  lead: string; helper?: string; project?: string; study?: string; web?: boolean;
+  lead: string; helper?: string; helperIfNeeded?: string; project?: string; study?: string; web?: boolean;
   accessToken?: string; controllerUrl?: string; json?: boolean;
 };
 type Profile = { id: string; handle: string; provider: string; credentialId?: string; claudeCodeLoginId?: string; updatedAt?: string };
@@ -64,6 +66,10 @@ export async function research(file: string, options: Options) {
     throw new Error("Start research from your signed-in CLI outside an agent job.");
   }
   const web = !!options.web;
+  const adaptive = options.helperIfNeeded !== undefined;
+  if (adaptive && (!web || options.helper !== undefined)) {
+    throw new Error("Use --helper-if-needed with --web and omit --helper.");
+  }
   const brief = web ? { question: webQuestion(file, options.study), sources: {} } : readBrief(fs.readFileSync(file, "utf8"));
   const names = Object.keys(brief.sources);
   const space = resolveSpaceId(options.project, { missing: "Pass --space with your space ID." });
@@ -76,28 +82,32 @@ export async function research(file: string, options: Options) {
     return requestControllerApiJson<T>({ ...auth, method: "POST", path, jsonBody });
   }
   const profiles = await get<Profile[]>("/me/agents", [`projectId=${space}`]);
-  function select(handle: string) {
+  function select(handle: string, optional = false) {
     const bare = handle.replace(/^@/, "").toLowerCase();
     const profile = profiles.find(agent => agent.handle === bare);
-    if (!profile || !/^[a-z0-9][a-z0-9_-]{0,19}$/.test(bare)) throw new Error("Choose one of your saved agents.");
+    if (!/^[a-z0-9][a-z0-9_-]{0,19}$/.test(bare)) throw new Error("Choose one of your saved agents.");
+    if (!profile && optional) return;
+    if (!profile) throw new Error("Choose one of your saved agents.");
     uuid(profile.id);
     return profile;
   }
   const lead = select(options.lead);
-  const helper = options.helper ? select(options.helper) : undefined;
-  const localSolo = web && !helper && lead.provider === "claude-code";
+  const helper = adaptive ? select(options.helperIfNeeded!, true) : options.helper ? select(options.helper) : undefined;
+  const localSolo = web && !helper && !adaptive && lead.provider === "claude-code";
   if (!localSolo && (lead.provider === "claude-code" || !lead.credentialId)) {
     throw new Error("Choose a lead with a personal proxy connection.");
   }
-  if (helper && helper.provider !== "claude-code" && !helper.credentialId) {
+  if (!adaptive && helper && helper.provider !== "claude-code" && !helper.credentialId) {
     throw new Error("Choose a helper with a personal connection.");
   }
   if (helper?.id === lead.id) throw new Error("Choose a distinct helper or omit --helper.");
   const settings = await get<Settings>(project + "/multi-agent-settings");
   const limit = Math.min(settings.maxAgentsPerPlan, settings.maxConcurrentAgents, 4);
   if (!Number.isInteger(limit) || limit < 1) throw new Error("Invalid space team limits.");
-  if (web && helper && settings.maxAgentsPerPlan < 2) throw new Error("The space allows only one agent. Omit --helper.");
-  if (web) await prepareWebAccounts(helper ? [lead, helper] : [lead], project, get);
+  if (web && !adaptive && helper && settings.maxAgentsPerPlan < 2) throw new Error("The space allows only one agent. Omit --helper.");
+  if (web) await prepareWebAccounts(helper && !adaptive ? [lead, helper] : [lead], project, get);
+  let focus: string | undefined;
+  let warning: string | undefined;
   const study = web ? randomUUID() : digest("research-v1", auth.controllerUrl, space, options.study ?? "default",
     [lead, helper].map(p => p && [p.id, p.updatedAt]), brief.question, names);
   const state = web ? {
@@ -137,7 +147,9 @@ export async function research(file: string, options: Options) {
       }
       const handles = [recipient.handle];
       return (await post<{ runId: string }>(url, {
-        promptText: discovery ? discoveryPrompt(brief.question, !helper ? "solo" : work.helper ? "helper" : "lead") : promptText,
+        promptText: discovery ? discoveryPrompt(brief.question,
+          work.helper ? "helper" : adaptive ? "adaptive" : helper ? "lead" : "solo",
+          work.helper ? focus : undefined) : promptText,
         intent: "feature", metadata: {
           clientMessageId, execution_mode: local ? "plan_only" : "apply", writeIntent: false,
           workspaceMode: local ? undefined : "shared_read",
@@ -159,6 +171,16 @@ export async function research(file: string, options: Options) {
       return task.id === "root" ? 0 : 1 + depth(tree.get(task.owner)!);
     }
     const pending = new Set(tasks);
+    function requestCheck(phrase: string) {
+      if (focus) return;
+      focus = phrase;
+      if (!helper || settings.maxAgentsPerPlan < 2 || (helper.provider !== "claude-code" && !helper.credentialId)) {
+        warning = "The requested second check is unavailable. Showing the lead's answer.";
+        return;
+      }
+      pending.add({ ...first("helper", ""), helper: true });
+    }
+    let nextObservation = 0;
     while (active.size || pending.size) {
       if (Date.now() > deadline) {
         throw new Error(web ? `Web research is still pending. Check private chat ${root} and its threads before retrying.` :
@@ -190,8 +212,34 @@ export async function research(file: string, options: Options) {
           }
           // A local helper needs the owner's computer and cannot start
           // a proxy runtime. Leave the cold slot for eligible work.
-          if (slots <= 0 || (cold && (task.helper ? helper : lead)?.provider === "claude-code")) continue;
+          if (slots <= 0 || (cold && (task.helper ? helper : lead)?.provider === "claude-code")) {
+            if (adaptive && task.helper && !active.size) {
+              pending.delete(task);
+              warning = "No capacity for a second check. Showing the lead's answer.";
+            }
+            continue;
+          }
           slots--;
+        }
+        if (adaptive && task.helper && helper) {
+          // A handle can change owners while the lead is searching or waiting
+          // for capacity. Recheck the intended recipient just before the send.
+          try {
+            const roster = await get<Profile[]>("/me/agents", [`projectId=${space}`]);
+            const current = roster.find(p => p.handle === helper.handle);
+            if (!current || current.id !== helper.id || current.provider !== helper.provider ||
+                current.credentialId !== helper.credentialId || current.claudeCodeLoginId !== helper.claudeCodeLoginId) {
+              warning = "The selected helper changed. Showing the lead's answer.";
+              pending.delete(task);
+              continue;
+            }
+            await prepareWebAccounts([current], project, get);
+            helper.claudeCodeLoginId = current.claudeCodeLoginId;
+          } catch {
+            warning = "Could not confirm the helper is ready. Showing the lead's answer.";
+            pending.delete(task);
+            continue;
+          }
         }
         await submit(work, revision, phase === "discovery");
         pending.delete(task);
@@ -199,10 +247,33 @@ export async function research(file: string, options: Options) {
       }
       const finished = await Promise.all([...active].map(async ([id, task]) => {
         const { conversationId, runId } = receipts.get(id)!;
+        const watching = adaptive && phase === "discovery" && !task.helper;
+        let early: string | undefined;
         const text = await researchReply(conversationId, runId, auth,
-          web ? metadata => checkWebReceipt(metadata, task.helper ? helper! : lead) : undefined);
-        if (text === null) return false;
+          web ? metadata => checkWebReceipt(metadata, task.helper ? helper! : lead) : undefined,
+          watching && !focus ? {
+            due: Date.now() >= nextObservation,
+            observe(run, messages) {
+              nextObservation = Date.now() + 2500;
+              early = liveFocus(run, messages, lead, brief.question);
+            },
+          } : undefined).catch(error => {
+            if (!adaptive || !task.helper || !(error instanceof ResearchRunFailed)) throw error;
+            active.delete(id);
+            warning = "The second check did not finish successfully. Showing the lead's answer.";
+            return null;
+          });
+        if (early) requestCheck(early);
+        if (text === null) return !!early || !active.has(id);
         active.delete(id);
+        if (watching) {
+          const [line, ...rest] = text.split(/\r?\n/);
+          const phrase = requestedFocus(line, brief.question);
+          const report = rest.join("\n").trim();
+          if (phrase && report) requestCheck(phrase);
+          results.set(id, phrase && report ? report : text);
+          return true;
+        }
         const children = phase === "recursive" ? subdivision(text, task, depth(task))
           : phase === "legacy" && id !== "root" && !task.helper ? expandBranch(text, task, depth(task))
           : null;
@@ -266,17 +337,21 @@ export async function research(file: string, options: Options) {
   }
   function print(answer: string, route: "solo" | TeamRoute) {
     if (options.json) {
-      console.log(JSON.stringify({ conversationId: root, answer, route, runs: Object.fromEntries(receipts) }));
+      console.log(JSON.stringify({ conversationId: root, answer, route, runs: Object.fromEntries(receipts), warning }));
     } else {
+      if (warning) console.error(warning);
       console.log(answer.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ""));
     }
   }
   if (web) {
-    if (!helper) {
+    if (adaptive || !helper) {
       await execute([first("root", "")], "discovery");
-      return print(results.get("root")!, "solo");
+      if (!results.has("helper")) return print(results.get("root")!, "solo");
+      receipts.set("lead", receipts.get("root")!);
+      results.set("lead", results.get("root")!);
+    } else {
+      await execute([first("lead", ""), { ...first("helper", ""), helper: true }], "discovery");
     }
-    await execute([first("lead", ""), { ...first("helper", ""), helper: true }], "discovery");
     const review = webReviewPrompt(brief.question, results.get("lead")!, results.get("helper")!);
     await execute([first("root", review)], "lead");
     return print(results.get("root")!, "delegate");
