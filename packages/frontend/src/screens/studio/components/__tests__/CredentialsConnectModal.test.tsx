@@ -654,9 +654,11 @@ describe("CredentialsConnectModal", () => {
     expect(document.querySelectorAll('[role="alert"]')).toHaveLength(0);
   });
 
-  it("copies the link and the code, and selects the text when copying is blocked", async () => {
+  it("copies the link and the code, with visible instructions if the browser blocks both methods", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
+    const execCommand = vi.fn(() => false);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true });
     try {
       await act(async () => {
         root.render(
@@ -688,6 +690,12 @@ describe("CredentialsConnectModal", () => {
       expect(writeText).toHaveBeenCalledWith("https://auth.openai.com/codex/device");
       expect(copyLink?.textContent).toBe("Copied");
       expect(copyCode?.textContent).toBe("Copy");
+      await act(async () => copyCode?.click());
+      expect(writeText).toHaveBeenLastCalledWith(pendingDeviceSession().userCode);
+      expect(execCommand).not.toHaveBeenCalled();
+      expect(copyCode?.textContent).toBe("Copied");
+      const feedback = document.querySelector('[data-testid="credentials-codex-device-login"] > [aria-live="polite"]');
+      expect(feedback?.textContent).toBe("Device code copied.");
 
       // An embedded browser refuses the clipboard write: the text is selected
       // for a keyboard copy or a long press, with no error block.
@@ -696,19 +704,83 @@ describe("CredentialsConnectModal", () => {
       expect(copyLink?.textContent).toBe("Selected");
       expect(window.getSelection()?.toString()).toBe("auth.openai.com/codex/device");
       expect(document.querySelectorAll('[role="alert"]')).toHaveLength(0);
-      expect(document.body.textContent).toContain("Copying is blocked here, so the text is selected.");
+      expect(feedback?.classList.contains("sr-only")).toBe(false);
+      expect(feedback?.textContent).toContain("selected link");
 
       writeText.mockRejectedValueOnce(new Error("Clipboard write blocked"));
+      execCommand.mockImplementationOnce(() => { throw new Error("Copy disabled"); });
       await act(async () => copyCode?.click());
+      expect(execCommand).toHaveBeenCalledTimes(2);
+      expect(document.querySelector('[role="dialog"] textarea')).toBeNull();
       expect(copyCode?.textContent).toBe("Selected");
       expect(copyLink?.textContent).toBe("Copy");
       expect(window.getSelection()?.toString()).toBe("ABCD-EFGH");
+      expect(feedback?.textContent).toContain("selected code");
+      expect(feedback?.textContent).toContain("Ctrl+C");
+      expect(feedback?.textContent).toContain("touch and hold");
       for (const testId of ["credentials-codex-device-code", "credentials-codex-device-login-url"]) {
         expect(document.querySelector(`[data-testid="${testId}"]`)?.className).toContain("select-all");
       }
+
+      // Some embedded views also restrict scripted selection.
+      writeText.mockRejectedValueOnce(new Error("Clipboard write blocked"));
+      const getSelection = vi.spyOn(window, "getSelection").mockReturnValue(null);
+      try {
+        await act(async () => copyCode?.click());
+        expect(copyCode?.textContent).toBe("Copy");
+        expect(feedback?.textContent).toContain("Select the code and copy it manually.");
+      } finally {
+        getSelection.mockRestore();
+      }
     } finally {
       Reflect.deleteProperty(navigator, "clipboard");
+      Reflect.deleteProperty(document, "execCommand");
       window.getSelection()?.removeAllRanges();
+    }
+  });
+
+  it("falls back inside the dialog on a denied or unavailable clipboard and restores focus", async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error("Clipboard write blocked"));
+    const copied: string[] = [];
+    const execCommand = vi.fn((command: string) => {
+      const field = document.activeElement;
+      if (command !== "copy" || !(field instanceof HTMLTextAreaElement) || !field.closest('[role="dialog"]')) {
+        return false;
+      }
+      copied.push(field.value.slice(field.selectionStart, field.selectionEnd));
+      return true;
+    });
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true });
+    try {
+      const session = pendingDeviceSession();
+      const props = createProps({
+        canUseDesktopConnect: false,
+        connectModalStep: "codex",
+        deviceAuthProvider: "codex",
+        deviceAuthSession: session,
+      });
+      await act(async () => root.render(<CredentialsConnectModal {...props} />));
+      const copyCode = document.querySelector<HTMLButtonElement>('button[aria-label="Copy device code"]')!;
+      const copyLink = document.querySelector<HTMLButtonElement>('button[aria-label="Copy login link"]')!;
+      await act(async () => {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        copyCode.focus();
+      });
+      await act(async () => copyCode.click());
+      expect(copied).toEqual([session.userCode]);
+      expect(copyCode.textContent).toBe("Copied");
+      expect(document.activeElement).toBe(copyCode);
+      expect(document.querySelector("textarea")).toBeNull();
+
+      Reflect.deleteProperty(navigator, "clipboard");
+      await act(async () => copyLink.click());
+      expect(copied).toEqual([session.userCode, session.verificationUrl]);
+      expect(copyLink.textContent).toBe("Copied");
+      expect(document.querySelector("textarea")).toBeNull();
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+      Reflect.deleteProperty(document, "execCommand");
     }
   });
 
