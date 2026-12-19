@@ -45,6 +45,15 @@ describe("resolveChatTranscriptIdentityLayout", () => {
     expect(resolveChatTranscriptIdentityLayout(input({ rosterAgents: [{ handle: "octo", agentId: null, avatarSeed: "octo" }] }))).toBe("solo");
   });
 
+  it("keeps the same column during a tab refresh only for the exact saved Octo", () => {
+    const pending = input({
+      rosterAgents: [{ ...railOcto, agentId: null }],
+      messages: [message({ metadata: { agent: ownOctoStamp } })],
+    });
+    expect(resolveChatTranscriptIdentityLayout({ ...pending, layoutOctoId: OWN_OCTO_ID })).toBe("solo");
+    expect(resolveChatTranscriptIdentityLayout({ ...pending, layoutOctoId: OTHER_OCTO_ID })).toBe("participants");
+  });
+
   it("uses solo layout when every reply and run carries the id of the rail's Octo", () => {
     const replies = [
       prompt,
