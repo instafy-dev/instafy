@@ -585,6 +585,19 @@ observation and recheck before taking any action. Keep release coordination
 separate from ordinary contributions. A merge request never authorizes an
 agent to publish, change a tag, deploy or adjust repository rules.
 
+For a local preview, use a full checkout with both commits already available.
+From its root, run the following with full 40-character commit IDs.
+
+```bash
+node scripts/merge-readiness.mjs --base "$BASE_COMMIT" --head "$REVIEWED_HEAD"
+```
+
+The JSON result distinguishes `merged` (head is already included), `current`
+(head includes base), `clean` (diverged but mergeable) and `conflict`.
+Missing evidence exits nonzero. The preview uses a temporary object store
+and Git's built-in drivers. It cannot predict custom drivers, queued changes
+or branch rules. GitHub still checks the combined group.
+
 If `gh pr merge` reports a branch-policy block despite passing CI, do not assume
 that the bot lacks its configured exception. The CLI can reject a `BLOCKED`
 merge state before asking GitHub to evaluate the merging account; enabling

@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
 import { MERGE_GROUP_TRIGGER } from "./lib/mergeQueueTestBaseline.mjs";
+import "./merge-readiness.test.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const read = (file) => fs.readFileSync(path.join(root, ".github/workflows", file), "utf8");
