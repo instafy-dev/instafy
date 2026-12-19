@@ -131,7 +131,7 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
 
 | Turn | Line |
 |---|---|
-| While Studio checks and sends a message | `Sending…` appears in the sending chat. For an ordinary text message, the composer is ready for the next draft while Studio checks the workspace. A reply from the matching run can confirm delivery even if the request stalls. If the connection drops or the 30-second deadline expires, it checks recent messages for the same sender, chat, text, client message ID and run. An unconfirmed text message returns to the composer or waits in **Next draft** if you started typing again. Check the chat before sending again. Studio never retries an unconfirmed send automatically. |
+| While Studio checks and sends a message | `Sending…` appears in the sending chat. After you press Enter or click Send on an ordinary text message, you can start the next draft while Studio checks who should reply and whether the workspace is ready. A reply from the matching run can confirm delivery even if the request stalls. If the connection drops or the 30-second deadline expires, it checks recent messages for the same sender, chat, text, client message ID and run. An unconfirmed text message returns to the composer or waits in **Next draft** if you started typing again. Check the chat before sending again. Studio never retries an unconfirmed send automatically. |
 | From acceptance until the first step | `Thinking…` while the turn waits for its lease or the first model step, including internal retries. A stopped workspace shows `Starting workspace…` until the model begins (`resolveWorkspaceStarting`, `resolveTurnRuntimeReady`). After five seconds queued behind another chat, the line says `Waiting for another chat's reply to finish…` without identifying the chat (`anotherChatWaitStartsAt`). A group evaluation stays silent until it speaks. |
 | A skill import with `--start` | `Adding skills…` until the import receipt arrives, then `Setting up Writer…` in place of `Thinking…` while that turn runs. The receipt confirms only the import. Running steps and requests for approval take precedence. The Skills panel shows progress and **Open chat** while setup is underway in the active chat. |
 | Running a labelled step | its running label, for example `Looking up places…` (the newest running step wins; in a chain, its first command that is not quiet) |
@@ -420,7 +420,9 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
 - Cards (secrets, connections, action and preview cards, team plans) stay in the turn's default
   view, under the reply: what the turn says comes first, then what it made or asks for, also for a
   card the turn posted before it was done with its site. While the reply is written, its draft
-  grows in the reply's place, above the cards, in the turn's own row. When the runtime asks for
+  grows in the reply's place, above the cards, in the turn's own row. The last few words
+  shimmer through pauses until the draft gives way to the saved reply. Reduced motion
+  keeps the text still. When the runtime asks for
   the answer again (a retry), the answer shown stays until the retry's first words replace it
   there; it is not taken away first. Only an answer the runtime found untrue goes as its retry
   begins: words written for a browser card it refused, or a list of files that were never

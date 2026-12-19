@@ -249,7 +249,7 @@ function AgentThreadBranchRowEntry({
 }
 
 export type MessageContentProps = Pick<
-  import("./ChatMessageContent").MessageContentProps, "content" | "projectId" | "isAssistantReply"
+  import("./ChatMessageContent").MessageContentProps, "content" | "projectId" | "isAssistantReply" | "isReplyDraft"
 >;
 
 /** A failed try that was tried again, as the retry's Details list it. */
@@ -1089,7 +1089,7 @@ export function AgentJobThreadPreviewLayout({
           <div className={`relative ${showActivityLine ? "pt-1" : "pt-2"} pb-0`} data-testid="chat-reply-draft">
             {renderThreadPreviewNotch()}
             <div className="min-w-0" aria-busy="true">
-              <MessageContent content={replyDraft} projectId={projectId ?? null} />
+              <MessageContent isReplyDraft content={replyDraft} projectId={projectId ?? null} />
             </div>
           </div>
         ) : null}
