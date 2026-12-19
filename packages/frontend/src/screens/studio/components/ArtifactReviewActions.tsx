@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { MenuTrigger } from "react-aria-components";
 import { Download, Eye, MoreHoriz, MultiplePages, ViewColumns2 } from "iconoir-react";
 import { Button, IconButton } from "../../../components/Button";
@@ -16,12 +16,13 @@ import type { SavedArtifactReview } from "./savedArtifactReview";
 
 // Key this control by review.key. A late response can never select a source
 // for another turn. No model bytes are requested until the dialog opens.
-export function CompareVersions({ review, className, technical, openCurrent }: {
-  review: SavedArtifactReview; className: string; technical: () => void; openCurrent: () => void;
+export function CompareVersions({ review, cardRef, className, technical, openCurrent }: {
+  review: SavedArtifactReview; cardRef: RefObject<HTMLElement | null>;
+  className: string; technical: () => void; openCurrent: () => void;
 }) {
   const [{ scope, provider, created }] = useState(review);
-  const marker = useRef<HTMLSpanElement>(null);
   const [beforePath, setBeforePath] = useState(created ? null : scope.group.primaryPath);
+  const [checking, setChecking] = useState(false);
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
@@ -29,27 +30,39 @@ export function CompareVersions({ review, className, technical, openCurrent }: {
     if (!created || !find) return;
     const controller = new AbortController();
     const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const discover = async () => {
+      if (signal.aborted) return;
+      // Quiet for quick checks (including first saves with no parent).
+      timer = setTimeout(() => setChecking(true), 500);
       try {
         const path = await find({ ...scope, signal });
         if (!signal.aborted && path && isArtifactPath(path) && !isExcludedFromSpaceHistoryPath(path)) setBeforePath(path);
       } catch {
         // Missing or unverified ancestry still permits opening the saved output.
+      } finally {
+        clearTimeout(timer);
+        if (!signal.aborted) setChecking(false);
       }
     };
+    // The compact card itself is visible even when a positioned marker
+    // between its actions would be clipped by the transcript viewport.
     const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) {
         observer?.disconnect();
         void discover();
       }
     });
-    if (observer && marker.current) observer.observe(marker.current);
+    if (observer && cardRef.current) observer.observe(cardRef.current);
     else void discover();
-    return () => { observer?.disconnect(); controller.abort(); };
-  }, [created, provider, scope]);
+    return () => { observer?.disconnect(); clearTimeout(timer); controller.abort(); };
+  }, [cardRef, created, provider, scope]);
 
-  if (!beforePath) return provider.findBeforePath
-    ? <span className="absolute size-px pointer-events-none" aria-hidden ref={marker} /> : null;
+  if (!beforePath) return checking ? (
+    <span role="status" className="instafy-status-sweep mx-1 text-xs font-medium sm:mx-4" data-sweep-text="Checking versions…">
+      Checking versions…
+    </span>
+  ) : null;
   const { Comparison } = provider;
   return <>
     <button type="button" className={className} onClick={() => setOpen(true)}

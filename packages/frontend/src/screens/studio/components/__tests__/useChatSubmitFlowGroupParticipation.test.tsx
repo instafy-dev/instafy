@@ -7,6 +7,7 @@ import type { ResolvedPromptAgentSelection } from "../../../../conversations/ass
 import { clearManualStop, markManualStop } from "../../../../runtime/idlePauseRegistry";
 import { useChatSubmitDispatch } from "../useChatSubmitDispatch";
 import { useChatSubmitFlow } from "../useChatSubmitFlow";
+import { preferredReviewers } from "../reviewerPreference";
 
 type HookOptions = Parameters<typeof useChatSubmitFlow>[0];
 type HookResult = ReturnType<typeof useChatSubmitFlow>;
@@ -134,6 +135,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
   });
 
   afterEach(async () => {
+    localStorage.clear();
     await act(async () => root.unmount());
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
@@ -809,6 +811,32 @@ describe("useChatSubmitFlow group participation ordering", () => {
     for (const key of ["execution_mode", "writeIntent", "writeScope", "workspaceMode"]) {
       expect(submitted.metadata).not.toHaveProperty(key);
     }
+  });
+
+  it.each([
+    ["request", "sky", true, ["sky"]],
+    ["review", "sky", true, ["sky"]],
+    ["request", "sky", false, []],
+    ["request", "other", true, []],
+    ["request", undefined, true, []],
+    ["feedback", "sky", true, []],
+  ] as const)("remembers only a sent review for the addressed profile (%s, %s, %s)", async (mode, reviewerHandle, sent, expected) => {
+    const reviewDraft = { mode, sourceMessageId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      targetAgentId: "22222222-bbbb-4ccc-8ddd-eeeeeeeeeeee" };
+    const options = createOptions({
+      activeProjectId: "pier", reviewerHandle, reviewDraft, inputValue: "@sky Check this.",
+      credentialsReady: true, runtimeReady: true, isAssistantTyping: false, outOfCredits: false,
+      resolvePromptAgentTargets: () => ({ ...OCTO_SELECTION, explicitMentionedHandles: ["sky"],
+        mentionedHandles: ["sky"], targetHandles: ["sky"] }),
+      resolveGroupParticipationBeforeSubmit: vi.fn(async ({ metadata }) => ({ mode: "dispatch" as const, metadata })),
+      performSubmit: vi.fn(async () => sent),
+    });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    const remembered = () => preferredReviewers("user-1", "pier", new Map([[reviewDraft.targetAgentId, { handle: "sky" }]]));
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    expect(remembered()).toEqual([]);
+    await act(async () => { expect(await resultRef.current!.submitMessage()).toBe(sent); });
+    expect(remembered()).toEqual(expected);
   });
 
   it.each(["request", "review"] as const)("uses the selected file only for a normal editable draft (%s)", async mode => {

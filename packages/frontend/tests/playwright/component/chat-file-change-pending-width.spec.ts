@@ -12,7 +12,7 @@ import { RUN_STOP_FIXTURE_STUBS } from "../../fixtures/run-stop-control/dataStub
 
 const FIXTURE_PATH = "/__chat-file-change-pending-width__";
 
-async function mountFixture(page: Page, width: number): Promise<void> {
+async function mountFixture(page: Page, width: number, scenario: "site" | "model" = "site"): Promise<void> {
   await page.setViewportSize({ width, height: 600 });
   const deps = await resolveViteReactDependencies(page);
 
@@ -42,10 +42,15 @@ async function mountFixture(page: Page, width: number): Promise<void> {
     const { createRoot } = ReactDomClientNS.default ?? ReactDomClientNS;
     const h = React.createElement;
     // The chat's first change made the page; its card, already in, names it.
-    const site = { firstChangeAt: 1000, pageTitles: new Map([["seville-3-days", window.__title]]) };
-    const files = ["sites/seville-3-days/index.html", "sites/seville-3-days/map.config.json"].map((path) => ({
+    const revision = ${scenario === "model"};
+    const site = revision ? null : { firstChangeAt: 1000, pageTitles: new Map([["seville-3-days", window.__title]]) };
+    const paths = revision
+      ? ["tide-v2-change.json", "tide-v2.blend", "tide-v2.glb", "tide-v2.scene.json"]
+      : ["sites/seville-3-days/index.html", "sites/seville-3-days/map.config.json"];
+    const files = paths.map((path) => ({
       path, workspacePath: path, label: path, changeType: "created", lineRanges: [],
     }));
+    const commitRange = revision ? { base: "a".repeat(40), head: "b".repeat(40), source: "git" } : null;
     const root = createRoot(document.getElementById("root"));
     // Waiting: the chat's history is still coming in, so whether an older
     // change made the page is not known yet.
@@ -53,12 +58,13 @@ async function mountFixture(page: Page, width: number): Promise<void> {
       h(ChatSiteContext.Provider, { value: waiting ? undefined : site },
         h(ChatSiteSoFarContext.Provider, { value: site },
           h(ChatSiteSettledContext.Provider, { value: !waiting },
-            h("div", { style: { maxWidth: "640px", padding: "8px" } },
-              h(ChatFileChangeList, { files, projectId: "p1", messageId: "m1", messageTimestamp: 1000 }))))));
-    window.__draw(true);
+            h("div", { style: { maxWidth: "640px", padding: "8px", marginTop: revision ? "calc(100vh - 24px)" : 0 } },
+              h(ChatFileChangeList, { files, commitRange, projectId: "p1", messageId: "m1", messageTimestamp: 1000 }))))));
+    window.__draw(!revision);
     window.__mounted = true;`;
 
   const html = `<!doctype html><html><head><meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <script type="module">
       import RefreshRuntime from "/@react-refresh";
       RefreshRuntime.injectIntoGlobalHook(window);
@@ -81,14 +87,56 @@ async function mountFixture(page: Page, width: number): Promise<void> {
   await page.route("**/src/runtime/useRuntime.tsx*", (route) => route.fulfill(js(runtimeStub)));
   await page.route("**/src/status/useStatus.tsx*", (route) => route.fulfill(js(statusStub)));
   await page.route("**/src/workspace/WorkspaceTabsProvider.tsx*", (route) => route.fulfill(js(tabsStub)));
+  if (scenario === "model") {
+    await page.route("**/src/workspace/useActiveWorkspaceVersioning.ts*", (route) => route.fulfill(js(
+      'export const useWorkspaceVersioningForProject = () => ({ mode: "stateless", originId: "origin" });',
+    )));
+    await page.route("**/src/projects/ProjectAccessProvider.tsx*", (route) => route.fulfill(js(
+      'export const useOptionalProjectAccess = () => ({ projectCapabilitiesResolved: true, canWriteProject: true });',
+    )));
+    // Hold the plugin's history lookup so the test observes the compact row before and after it resolves.
+    await page.route("**/src/features/blender/resolveBlenderSource.ts*", (route) => route.fulfill(js(
+      'export const resolveBlenderSource = () => new Promise(resolve => { window.__finishLookup = () => resolve("tide.glb"); });',
+    )));
+    await page.route("**/src/features/artifactReviews/ModelChangeComparison.tsx*", (route) => route.fulfill(js(
+      'export default ({ beforePath, group }) => beforePath + " → " + group.primaryPath;',
+    )));
+  }
 
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(FIXTURE_PATH);
   await page.waitForFunction(() => (window as { __mounted?: boolean }).__mounted === true, { timeout: 20_000 });
-  await page.waitForSelector('[data-testid="chat-file-change-toggle-files"][aria-busy="true"]');
+  await page.waitForSelector(scenario === "model"
+    ? '[data-testid="chat-change-more"]'
+    : '[data-testid="chat-file-change-toggle-files"][aria-busy="true"]');
   expect(errors, `no page errors: ${errors.join("; ")}`).toEqual([]);
 }
+
+test("a saved model copy offers comparison without expanding its four files", async ({ page }) => {
+  await mountFixture(page, 390, "model");
+  const row = page.getByTestId("chat-file-change-summary");
+  const compare = row.getByRole("button", { name: "Compare versions" });
+  // The card is just entering the transcript. A 1px marker between the actions would still be off-screen.
+  await expect(row).toBeInViewport();
+  await page.waitForFunction(() => "__finishLookup" in window);
+  await expect(row.getByRole("status")).toHaveText("Checking versions…");
+  await expect(compare).toHaveCount(0);
+  await page.evaluate(() => (window as { __finishLookup?: () => void }).__finishLookup?.());
+  await expect(compare).toBeVisible();
+  await expect(row.getByRole("status")).toHaveCount(0);
+  await expect(row.getByTestId("chat-file-change-file-chip")).toHaveCount(1);
+  await expect(row.getByTestId("chat-file-change-review")).toHaveCount(0);
+  for (const width of [390, 1280, 320]) {
+    await page.setViewportSize({ width, height: 600 });
+    await row.scrollIntoViewIfNeeded();
+    for (const name of ["Open tide-v2.glb in 3D", "Compare versions", "Undo", "More change actions"]) {
+      await expect(row.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
+    }
+  }
+  await compare.click();
+  await expect(page.getByRole("dialog", { name: "Compare versions" })).toContainText("tide.glb → tide-v2.glb");
+});
 
 async function measure(page: Page) {
   return page.evaluate(() => {

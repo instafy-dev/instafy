@@ -79,7 +79,9 @@ To leave out all open views, choose **Remove context** in the menu or tap **×**
 
 ## Review a saved change
 
-**Compare versions** uses the saved revisions of one reply. It does not change
+Choose **Compare versions** next to the saved artifact in chat. You can leave
+the file list closed. For a new copy the button appears once the plugin verifies
+its source. Comparing the saved revisions of one reply does not change
 the active artifact, attach a file to a message, run a site or start a model edit.
 Choose **Open file** to open the current workspace file. Use **History** to
 choose a particular saved version for the next message.
