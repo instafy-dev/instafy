@@ -58,7 +58,9 @@ export function resolveChatScrollHistoryVisit({
       (jobThread && jobThread.conversationId !== conversationId)) return null;
   const messageId = params.get("messageId")?.trim() || null;
   const { state } = location;
-  const resume = !messageId && state !== null && typeof state === "object" &&
-    "instafyResumeChat" in state && state.instafyResumeChat === true;
+  // Opening Chats on a phone creates a route before a chat is selected.
+  // Keep the transcript behind the drawer at its current position too.
+  const resume = !messageId && (params.get("workspaceTab") === "history" ||
+    (state !== null && typeof state === "object" && "instafyResumeChat" in state && state.instafyResumeChat === true));
   return { key: getStudioVisitKey(location), userId, projectId, conversationId, jobId, messageId, resume };
 }
