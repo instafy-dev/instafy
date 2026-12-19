@@ -42,10 +42,77 @@ async fn state_with_routes(
     Ok((build_test_state(pool, config), server))
 }
 
+#[test]
+fn support_probe_details_are_opt_in_and_never_include_upstream_data() {
+    let mut headers = HeaderMap::new();
+    let name = "x-instafy-support-probe-details";
+    let failure = || Err(SupportProbeFailure::ProxyUnavailable);
+    for value in [None, Some("true"), Some("1,1")] {
+        if let Some(value) = value {
+            headers.insert(name, value.parse().unwrap());
+        }
+        assert_eq!(
+            support_probe_reply(&headers, failure()),
+            json!({"ok":false})
+        );
+    }
+    headers.insert(name, "1".parse().unwrap());
+    assert_eq!(support_probe_reply(&headers, Ok(())), json!({"ok":true}));
+    for (failure, reason) in [
+        (SupportProbeFailure::ProxyUnavailable, "proxyUnavailable"),
+        (SupportProbeFailure::ConnectionChanged, "connectionChanged"),
+        (support_request_failure(401), "authorizationFailed"),
+        (support_request_failure(403), "authorizationFailed"),
+        (support_request_failure(429), "rateLimited"),
+        (support_request_failure(502), "requestFailed"),
+    ] {
+        assert_eq!(
+            support_probe_reply(&headers, Err(failure)),
+            json!({"ok":false,"reason":reason})
+        );
+    }
+    let completed = json!({
+        "status":"completed", "model":"gpt-6.3-astra", "reasoning":{"effort":"xhigh"},
+        "output":[{"type":"message","role":"assistant",
+                   "content":[{"type":"output_text","text":"OK"}]}]
+    });
+    assert!(check_support_answer(&completed).is_ok());
+    for (field, value, reason) in [
+        ("/status", json!("failed"), "requestFailed"),
+        ("/status", json!("incomplete"), "invalidResponse"),
+        ("/model", json!("private provider model"), "modelMismatch"),
+        ("/reasoning", JsonValue::Null, "effortMismatch"),
+        ("/reasoning/effort", json!("high"), "effortMismatch"),
+        (
+            "/output/0/content/0/type",
+            json!("refusal"),
+            "responseMismatch",
+        ),
+        (
+            "/output/0/content/0/text",
+            json!("private reply"),
+            "responseMismatch",
+        ),
+    ] {
+        let mut answer = completed.clone();
+        *answer.pointer_mut(field).unwrap() = value;
+        assert_eq!(
+            support_probe_reply(&headers, check_support_answer(&answer)),
+            json!({"ok":false,"reason":reason})
+        );
+    }
+    headers.append(name, "1".parse().unwrap());
+    assert_eq!(
+        support_probe_reply(&headers, failure()),
+        json!({"ok":false})
+    );
+}
+
 #[tokio::test]
 async fn support_subscription_probe_is_private_and_never_uses_another_login() -> anyhow::Result<()>
 {
     use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     let pool = require_origin_test_pool_with_max_size("Support subscription probe", 1).await?;
@@ -59,6 +126,8 @@ async fn support_subscription_probe_is_private_and_never_uses_another_login() ->
     let health = integrated.clone();
     let answer = Arc::new(Mutex::new((StatusCode::OK, JsonValue::Null)));
     let reply = answer.clone();
+    let change_default = Arc::new(AtomicBool::new(false));
+    let during_probe = change_default.clone();
     let (sent, received) = std::sync::mpsc::channel();
     let callback_pool = pool.clone();
     let routes = Router::new()
@@ -70,6 +139,7 @@ async fn support_subscription_probe_is_private_and_never_uses_another_login() ->
             "/v1/responses",
             post(
                 move |headers: HeaderMap, Json(body): Json<JsonValue>| async move {
+                    assert!(!headers.contains_key("x-instafy-support-probe-details"));
                     let mut validation = Validation::new(Algorithm::HS256);
                     validation.set_audience(&["proxy"]);
                     let claims = decode::<JsonValue>(
@@ -85,10 +155,18 @@ async fn support_subscription_probe_is_private_and_never_uses_another_login() ->
                     .claims;
                     sent.send((claims, body)).unwrap();
                     // The real proxy leases the credential from the controller.
-                    let _slot = timeout(Duration::from_secs(5), callback_pool.get())
+                    let slot = timeout(Duration::from_secs(5), callback_pool.get())
                         .await
                         .unwrap()
                         .unwrap();
+                    if during_probe.swap(false, Ordering::SeqCst) {
+                        slot.execute(
+                            "update user_credentials set is_default=false where id=$1",
+                            &[&login],
+                        )
+                        .await
+                        .unwrap();
+                    }
                     let (status, payload) = reply.lock().unwrap().clone();
                     (status, Json(payload))
                 },
@@ -105,6 +183,13 @@ async fn support_subscription_probe_is_private_and_never_uses_another_login() ->
     let app = router().with_state(state);
     let uri = |id| format!("/me/credentials/{id}/test-support-subscription");
     let probe = || call_router(&app, Some(&mine), "POST", uri(login), None);
+    let detailed = app.clone().layer(axum::middleware::map_request(
+        |mut req: axum::extract::Request| async move {
+            req.headers_mut()
+                .insert("x-instafy-support-probe-details", "1".parse().unwrap());
+            req
+        },
+    ));
     ensure_test_user(&pool, &owner).await?;
     let outcome = async {
         sql(
@@ -158,6 +243,11 @@ async fn support_subscription_probe_is_private_and_never_uses_another_login() ->
             *integrated.lock().unwrap() = invalid;
             anyhow::ensure!(probe().await? == (StatusCode::OK, json!({"ok": false})));
         }
+        anyhow::ensure!(
+            call_router(&detailed, Some(&mine), "POST", uri(login), None).await?
+                == (StatusCode::OK, json!({"ok":false,"reason":"proxyUnavailable"}))
+        );
+        anyhow::ensure!(received.try_recv().is_err());
         // A proxy can be configured with a static key yet refuse every
         // platform request. A personal credential claim must still be leased.
         let strict = json!({
@@ -197,17 +287,35 @@ async fn support_subscription_probe_is_private_and_never_uses_another_login() ->
             anyhow::ensure!(received.try_recv().is_err(), "unexpected inference for {pointer}");
         }
         *integrated.lock().unwrap() = active;
+        *answer.lock().unwrap() = (StatusCode::FORBIDDEN, json!({"error":"private detail"}));
+        anyhow::ensure!(
+            call_router(&detailed, Some(&mine), "POST", uri(login), None).await?
+                == (StatusCode::OK, json!({"ok":false,"reason":"authorizationFailed"}))
+        );
+        let (detail_claims, detail_body) = received.try_recv()?;
+        anyhow::ensure!(detail_claims["credential_id"] == json!(login) && detail_body == body);
         for auth in [None, Some(other.as_str()), Some("Bearer service-role-token")] {
-            let (status, _) = call_router(&app, auth, "POST", uri(login), None).await?;
+            let (status, error) = call_router(&app, auth, "POST", uri(login), None).await?;
             anyhow::ensure!(status.is_client_error());
+            anyhow::ensure!(call_router(&detailed, auth, "POST", uri(login), None).await? == (status, error));
         }
         for id in [Uuid::nil(), crate::config::managed_ai_credential_id()] {
             let (status, _) = call_router(&app, Some(&mine), "POST", uri(id), None).await?;
             anyhow::ensure!(status.is_client_error());
         }
         let custom = json!({"input": "arbitrary", "model": "other"});
+        let (status, _) = call_router(&detailed, Some(&mine), "POST", uri(login), Some(custom.clone())).await?;
+        anyhow::ensure!(status == StatusCode::BAD_REQUEST);
         let (status, _) = call_router(&app, Some(&mine), "POST", uri(login), Some(custom)).await?;
         anyhow::ensure!(status == StatusCode::BAD_REQUEST);
+        *answer.lock().unwrap() = (StatusCode::OK, success);
+        change_default.store(true, Ordering::SeqCst);
+        anyhow::ensure!(
+            call_router(&detailed, Some(&mine), "POST", uri(login), None).await?
+                == (StatusCode::OK, json!({"ok":false,"reason":"connectionChanged"}))
+        );
+        received.try_recv()?;
+        sql(&pool, "update user_credentials set is_default=true where id=$1", &[&login]).await?;
         for change in [
             "kind='openai_api_key'",
             "kind='codex_auth_json',is_default=false",
@@ -218,7 +326,9 @@ async fn support_subscription_probe_is_private_and_never_uses_another_login() ->
         ] {
             let update = format!("update user_credentials set {change} where id=$1");
             sql(&pool, &update, &[&login]).await?;
-            anyhow::ensure!(probe().await?.0.is_client_error());
+            let rejected = probe().await?;
+            anyhow::ensure!(rejected.0.is_client_error());
+            anyhow::ensure!(call_router(&detailed, Some(&mine), "POST", uri(login), None).await? == rejected);
         }
         anyhow::ensure!(received.try_recv().is_err(), "unexpected proxy request");
         Ok(())
