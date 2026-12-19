@@ -520,9 +520,15 @@ html.marketing-canvas body {
     animation: reply-sweep 1.52s linear infinite;
   }
 
+  /* Snapshots arrive about 200ms apart. Fade the four keyed words in
+     sequence within that window, without delaying layout or the final reply. */
   .chat-reply-tail > span {
-    animation: reply-arrival 120ms ease-out;
+    animation: reply-arrival 110ms ease-out backwards;
   }
+
+  .chat-reply-tail > span:nth-child(2) { animation-delay: 25ms; }
+  .chat-reply-tail > span:nth-child(3) { animation-delay: 50ms; }
+  .chat-reply-tail > span:nth-child(4) { animation-delay: 75ms; }
 }
 
 @keyframes reply-sweep {
@@ -531,7 +537,7 @@ html.marketing-canvas body {
 }
 
 @keyframes reply-arrival {
-  from { opacity: 0.9; }
+  from { opacity: 0.28; }
 }
 
 @media (prefers-reduced-motion: reduce) and (forced-colors: none) {

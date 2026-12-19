@@ -323,12 +323,16 @@ describe("a turn's reply while the model writes it", () => {
     });
     const tail = container.querySelector(".chat-reply-tail");
     expect(tail?.textContent).toBe("Lello’s official site lists");
+    const lastWord = tail?.lastElementChild;
+    expect(lastWord?.textContent).toBe("lists");
 
     const longer = await show("05:52:21.576", [draft("Livraria Lello’s official site lists its opening hours", "05:52:21.576")]);
     expect(longer).toMatchObject({ octoRows: 1, faces: { desktop: 1, phone: 1 }, draftRows: 1 });
     expect(longer.draftInTurn).toContain("its opening hours");
     expect(container.querySelector(".chat-reply-tail")).toBe(tail);
     expect(tail?.textContent).toBe("lists its opening hours");
+    // Previously visible words must not replay their arrival animation.
+    expect(tail?.firstElementChild).toBe(lastWord);
 
     // The reply lands while the run's record still says it runs: the draft
     // gives way to it in the same render, in the same row.

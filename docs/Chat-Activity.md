@@ -421,7 +421,7 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   view, under the reply: what the turn says comes first, then what it made or asks for, also for a
   card the turn posted before it was done with its site. While the reply is written, its draft
   grows in the reply's place, above the cards, in the turn's own row. The last few words
-  shimmer through pauses until the draft gives way to the saved reply. Reduced motion
+  fade in one after another and shimmer through pauses until the saved reply arrives. Reduced motion
   keeps the text still. When the runtime asks for
   the answer again (a retry), the answer shown stays until the retry's first words replace it
   there; it is not taken away first. Only an answer the runtime found untrue goes as its retry
