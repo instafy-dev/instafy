@@ -132,6 +132,7 @@ function AnchorHarness({
   scrollHeight,
   loading = false,
   historyVisit = visit(conversationId),
+  pendingTab,
   clientHeight = 200,
   mobileAnchor = false,
   scrollPaddingTop = 0,
@@ -146,6 +147,7 @@ function AnchorHarness({
   scrollHeight: number;
   loading?: boolean;
   historyVisit?: ChatScrollHistoryVisit | null;
+  pendingTab?: Omit<ChatScrollHistoryVisit, "key">;
   clientHeight?: number | (() => number);
   mobileAnchor?: boolean;
   scrollPaddingTop?: number;
@@ -159,6 +161,7 @@ function AnchorHarness({
   const controller = useChatScrollController({
     activeConversationId: conversationId,
     historyVisit,
+    pendingTab,
     hasMoreHistory,
     isHistoryLoading,
     isInitialHistoryLoading: loading,
@@ -805,6 +808,32 @@ describe("useChatScrollController", () => {
     expect(scroller().scrollTop).toBe(850);
   });
 
+  it.each([false, true])("positions the selected tab before its URL arrives without saving under the old visit (following = %s)", async (following) => {
+    const conversationId = `first-paint-${following}`;
+    const original = visit(conversationId);
+    const render = async (historyVisit: ChatScrollHistoryVisit | null, extra: number) => {
+      await act(async () => root.render(<AnchorHarness conversationId={conversationId} historyVisit={historyVisit}
+        pendingTab={historyVisit ? undefined : original} scrollHeight={1200 + extra}
+        rows={[{ id: "first", top: 0, height: 400 + extra }, { id: "reply", top: 400 + extra, height: 800 }]} />));
+    };
+    const scroller = () => container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    await render(null, 0);
+    expect(scroller().scrollTop).toBe(1000);
+    await render(original, 0);
+    if (!following) scroller().scrollTop = 430;
+    await act(async () => root.render(null));
+    await render(null, 100);
+    expect(scroller().scrollTop).toBe(following ? 1100 : 530);
+    await render(null, 200);
+    expect(scroller().scrollTop).toBe(following ? 1200 : 630);
+    scroller().scrollTop = 20;
+    scroller().dispatchEvent(new Event("scroll"));
+    await render({ ...original, key: "next", resume: true }, 200);
+    expect(scroller().scrollTop).toBe(following ? 1200 : 630);
+    await render(original, 0);
+    expect(scroller().scrollTop).toBe(following ? 1000 : 430);
+  });
+
   it("resumes a tab by message through loading and follows the newest reply after returning to the bottom", async () => {
     const conversationId = "resume-change";
     const render = async (key: string, extra: number, loading = false) => {
@@ -846,6 +875,9 @@ describe("useChatScrollController", () => {
     scroller.dispatchEvent(new Event("scroll"));
     const width = scroller.clientWidth;
     Object.defineProperty(scroller, "clientWidth", { configurable: true, value: width + 500 });
+    await act(async () => root.render(<AnchorHarness conversationId={conversationId} historyVisit={null}
+      pendingTab={visit(conversationId)} scrollHeight={600} rows={[{ id: "reply", top: 0, height: 600 }]} />));
+    expect(scroller.scrollTop).toBe(150);
     await render("wide", 600);
     expect(scroller.scrollTop).toBe(150);
     Object.defineProperty(scroller, "clientWidth", { configurable: true, value: width });

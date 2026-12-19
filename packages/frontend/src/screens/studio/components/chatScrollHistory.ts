@@ -18,7 +18,7 @@ export function artifactScrollVisit(visit: ChatScrollHistoryVisit | null, artifa
   return { ...visit, artifactId };
 }
 
-export function chatTranscriptPrefix(visit: ChatScrollHistoryVisit): string {
+export function chatTranscriptPrefix(visit: Omit<ChatScrollHistoryVisit, "key">): string {
   return JSON.stringify([visit.userId, visit.projectId, visit.conversationId, visit.jobId ?? null,
     visit.messageId ?? null, visit.artifactId ?? null]) + ":";
 }

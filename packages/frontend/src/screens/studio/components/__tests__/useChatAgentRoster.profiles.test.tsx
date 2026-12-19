@@ -158,6 +158,19 @@ describe("exact bot profile identities", () => {
     }
   });
 
+  it("retains only the viewer's Octo layout ID across a chat remount", async () => {
+    const octo = { ...ownAgent, id: "own-octo", handle: "octo", avatarSeed: "octo" };
+    mocks.list.mockResolvedValueOnce({ success: true, agents: [octo] });
+    await render();
+    await act(async () => root.render(null));
+    mocks.list.mockReturnValue(new Promise(() => {}));
+    await render();
+    expect(roster.layoutOctoId).toBe(octo.id);
+    expect(roster.availableAgents).toEqual([]);
+    await render("other-user");
+    expect(roster.layoutOctoId).toBeNull();
+  });
+
   it("discards old-account roster responses instead of granting edit ownership", async () => {
     await render();
     let resolveOld!: (value: { success: true; agents: typeof ownAgent[] }) => void;

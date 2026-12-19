@@ -144,7 +144,7 @@ describe("transcript padding under the composer", () => {
     expect(reported).toBeUndefined();
 
     await act(async () => root.render(<Harness mountScroller />));
-    await flushFrames();
+    // The first paint must already clear the composer, before any animation frame.
     // 1132 - 1074 = 58px of composer over the scroller, plus 12px of air.
     expect(reported).toBe("70px");
   });

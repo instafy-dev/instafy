@@ -19,6 +19,7 @@ type IdentityLayoutInput = {
   currentUserId: string | null;
   chatClientSessionId: string | null;
   humanPeerContext: ConversationHumanPeerPresence | null | undefined;
+  layoutOctoId?: string | null;
   /** The chat's AIs as its participant rail lists them (resolveConversationRosterAgents). */
   rosterAgents: readonly Pick<ConversationRosterAgent, "handle" | "agentId" | "avatarSeed">[];
   /**
@@ -107,6 +108,7 @@ export function resolveChatTranscriptIdentityLayout({
   chatClientSessionId,
   humanPeerContext,
   rosterAgents,
+  layoutOctoId,
   historyLoaded,
   messages,
   runAgentIdentityByRunId,
@@ -118,6 +120,7 @@ export function resolveChatTranscriptIdentityLayout({
   const defaultHandle = getDefaultAssistantHandle();
   const railOcto = resolveRailOcto(rosterAgents, defaultHandle);
   if (!railOcto) return "participants";
+  railOcto.id ??= layoutOctoId ?? null;
   const isChatOcto = (identity: AssistantAgentIdentity) => isRailOcto(identity, railOcto, defaultHandle);
   if (runMetadata.some(metadata => hasOtherOrUnknownAgent(metadata, isChatOcto))) return "participants";
 

@@ -393,7 +393,7 @@ export function useChatComposerLayoutState({
   // No dependency list on purpose: the nodes are read from refs, which React
   // cannot list, and the guard above the setter keeps it to once per change.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (typeof window === "undefined") {
       return;
     }
@@ -450,7 +450,8 @@ export function useChatComposerLayoutState({
     };
     scheduleOverlapSyncRef.current = scheduleSync;
 
-    scheduleSync();
+    // Include the composer in the very first bottom pin after a tab switch.
+    syncOverlap();
     window.addEventListener("resize", scheduleSync);
     window.visualViewport?.addEventListener("resize", scheduleSync);
     window.visualViewport?.addEventListener("scroll", scheduleSync);
