@@ -176,9 +176,9 @@ export function ComposerActionMenu({
     setOpen(nextOpen);
     if (!nextOpen) {
       setView("main");
-      // Escape restores focus to the + button. After a mouse click the
+      // Escape in a submenu stays on the trigger. From the main menu the
       // next space belongs in the draft, unless focus has moved elsewhere.
-      if (openedByMouse.current) {
+      if (view === "main" && openedByMouse.current) {
         requestAnimationFrame(() => requestAnimationFrame(() => {
           if (trigger.current && document.activeElement === trigger.current) {
             onReturnToDraft?.();
@@ -186,7 +186,7 @@ export function ComposerActionMenu({
         }));
       }
     }
-  }, [onReturnToDraft]);
+  }, [onReturnToDraft, view]);
 
   const closeMenu = useCallback(() => {
     setOpen(false);
