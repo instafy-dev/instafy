@@ -2092,13 +2092,6 @@ pub(crate) async fn process_dispatch_prompt_timed(
         }
     }
 
-    // Reject a learning command that cannot run before a busy lane can
-    // turn the send into a queued message.
-    let agent_handles = extract_agent_selection_handles(&request.metadata);
-    let mut prompt_segments =
-        extract_agent_selection_prompt_segments(&request.metadata, &agent_handles);
-    check_learn_dispatch(&request, &agent_handles, &prompt_segments)?;
-
     // The turns that keep an agent this send names busy, by its handle, when
     // the send expects its agents idle and goes out all the same because
     // another agent it names is idle: that agent's turn waits for them
@@ -2108,6 +2101,12 @@ pub(crate) async fn process_dispatch_prompt_timed(
     // retry of a successfully admitted message naturally finds its own active
     // job and must return that run, never enqueue a duplicate follow-up.
     if request.expected_lane_idle {
+        let requested_handles = extract_agent_selection_handles(&request.metadata);
+        if runtime_contracts::learn_command_args(&request.prompt_text).is_some() {
+            let segments =
+                extract_agent_selection_prompt_segments(&request.metadata, &requested_handles);
+            check_learn_dispatch(&request, &requested_handles, &segments)?;
+        }
         // A teammate's local-engine turn that still waits for their own
         // computer, possibly for days, keeps nobody else's agent busy: its
         // handle names their agent, not this person's
@@ -2235,7 +2234,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
             None
         } else {
             crate::message_turns::waits_for_busy_agents(
-                &agent_handles,
+                &requested_handles,
                 &active_turns,
                 &held_handles,
                 busy_agents,
@@ -2251,7 +2250,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     "dispatch_lane_busy",
                     json!({
                         "conversationId": conversation.id,
-                        "targetAgentHandles": agent_handles,
+                        "targetAgentHandles": requested_handles,
                     }),
                 )),
             ));
@@ -2583,6 +2582,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
     if subscription.is_some() && default_credential_id != subscription {
         return Err(crate::forbidden("Private Support subscription unavailable"));
     }
+    let agent_handles = extract_agent_selection_handles(&request.metadata);
     if request.intent == "multi_agent_plan"
         || request
             .metadata
@@ -2615,6 +2615,8 @@ pub(crate) async fn process_dispatch_prompt_timed(
         && request.intent != "multi_agent_plan"
         && request.metadata.get("multiAgentPlan").is_none()
         && request.metadata.get("multi_agent_plan").is_none();
+    let mut prompt_segments =
+        extract_agent_selection_prompt_segments(&request.metadata, &agent_handles);
     let mut follow_on = crate::message_turns::FollowOns::new();
     if has_explicit_agent_mentions(&request.metadata) {
         let parts = agent_parts(&request.prompt_text, &agent_handles, may_take_turns).map_err(
@@ -2627,6 +2629,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
         prompt_segments.extend(parts.segments);
         follow_on = parts.follow_on;
     }
+    // A verified browser hand-back can change the recipient after the busy
+    // check. Validate the final recipients and the text each one will receive.
+    check_learn_dispatch(&request, &agent_handles, &prompt_segments)?;
     // How each target's turn may use its agent's Claude Code logins
     // (crate::sign_in_room::LoginUse, docs/Local-Engine-Turns.md 11.20): one
     // the lane's gates would refuse this turn on (L1-L3, or a write scope it
