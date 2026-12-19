@@ -561,7 +561,8 @@ export function useChatScrollController({
     lastScrollHeightRef.current = node.scrollHeight;
     // A previous visit may have used a different width without this scroller resizing.
     if (anchorRow && snapshot.anchor) {
-      startHistoryScrollAnchor(node, snapshot.anchor);
+      // Reflow updates the offset. Keep the source visit unchanged.
+      startHistoryScrollAnchor(node, { ...snapshot.anchor });
       if (snapshot.clientWidth !== node.clientWidth) applyHistoryScrollAnchor(true);
     }
     if (anchorSnapshotKey === scrollSnapshotKey) snapshot.clientWidth = node.clientWidth;

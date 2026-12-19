@@ -806,6 +806,26 @@ describe("useChatScrollController", () => {
     expect(scroller().style.getPropertyValue("overflow-anchor")).toBe("");
   });
 
+  it("keeps the original visit's offset when a resumed tab rewraps", async () => {
+    const conversationId = "resume-reflow";
+    const render = async (key: string, height: number) => {
+      await act(async () => root.render(<AnchorHarness conversationId={conversationId}
+        historyVisit={{ ...visit(conversationId, key), resume: true }} scrollHeight={height}
+        rows={[{ id: "reply", top: 0, height }]} />));
+    };
+    await render("original", 1200);
+    const scroller = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    scroller.scrollTop = 300;
+    scroller.dispatchEvent(new Event("scroll"));
+    const width = scroller.clientWidth;
+    Object.defineProperty(scroller, "clientWidth", { configurable: true, value: width + 500 });
+    await render("wide", 600);
+    expect(scroller.scrollTop).toBe(150);
+    Object.defineProperty(scroller, "clientWidth", { configurable: true, value: width });
+    await render("original", 1200);
+    expect(scroller.scrollTop).toBe(300);
+  });
+
   it.each(["route-first", "transcript-first"])("does not assign stale transcript geometry during %s hydration", async (order) => {
     const a = visit(`hydrate-a-${order}`, "entry-a");
     const b = visit(`hydrate-b-${order}`, "entry-b");
