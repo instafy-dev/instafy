@@ -673,6 +673,27 @@ fn parse_agent_prompt_segment_value(value: &JsonValue) -> Option<String> {
     }
 }
 
+/// One agent owns the chat's learning turn. Only its primary run identifies
+/// the command in history, and a per-agent override must never turn a preview
+/// (or ordinary message) into an update to shared memory.
+fn check_learn_dispatch(
+    request: &DispatchPromptNormalized,
+    handles: &[String],
+    segments: &HashMap<String, String>,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    let learning = runtime_contracts::learn_command_args(&request.prompt_text).is_some();
+    if learning && handles.len() != 1 {
+        return Err(bad_request("Choose one agent for /learn."));
+    }
+    if segments.values().any(|text| {
+        text != request.prompt_text.trim()
+            && (learning || runtime_contracts::learn_command_args(text).is_some())
+    }) {
+        return Err(bad_request("Send /learn as its own message."));
+    }
+    Ok(())
+}
+
 fn apply_agent_prompt_segment(
     request: &mut DispatchPromptNormalized,
     prompt_segments: &HashMap<String, String>,
@@ -2071,6 +2092,13 @@ pub(crate) async fn process_dispatch_prompt_timed(
         }
     }
 
+    // Reject a learning command that cannot run before a busy lane can
+    // turn the send into a queued message.
+    let agent_handles = extract_agent_selection_handles(&request.metadata);
+    let mut prompt_segments =
+        extract_agent_selection_prompt_segments(&request.metadata, &agent_handles);
+    check_learn_dispatch(&request, &agent_handles, &prompt_segments)?;
+
     // The turns that keep an agent this send names busy, by its handle, when
     // the send expects its agents idle and goes out all the same because
     // another agent it names is idle: that agent's turn waits for them
@@ -2080,7 +2108,6 @@ pub(crate) async fn process_dispatch_prompt_timed(
     // retry of a successfully admitted message naturally finds its own active
     // job and must return that run, never enqueue a duplicate follow-up.
     if request.expected_lane_idle {
-        let requested_handles = extract_agent_selection_handles(&request.metadata);
         // A teammate's local-engine turn that still waits for their own
         // computer, possibly for days, keeps nobody else's agent busy: its
         // handle names their agent, not this person's
@@ -2208,7 +2235,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
             None
         } else {
             crate::message_turns::waits_for_busy_agents(
-                &requested_handles,
+                &agent_handles,
                 &active_turns,
                 &held_handles,
                 busy_agents,
@@ -2224,7 +2251,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     "dispatch_lane_busy",
                     json!({
                         "conversationId": conversation.id,
-                        "targetAgentHandles": requested_handles,
+                        "targetAgentHandles": agent_handles,
                     }),
                 )),
             ));
@@ -2556,7 +2583,6 @@ pub(crate) async fn process_dispatch_prompt_timed(
     if subscription.is_some() && default_credential_id != subscription {
         return Err(crate::forbidden("Private Support subscription unavailable"));
     }
-    let agent_handles = extract_agent_selection_handles(&request.metadata);
     if request.intent == "multi_agent_plan"
         || request
             .metadata
@@ -2589,8 +2615,6 @@ pub(crate) async fn process_dispatch_prompt_timed(
         && request.intent != "multi_agent_plan"
         && request.metadata.get("multiAgentPlan").is_none()
         && request.metadata.get("multi_agent_plan").is_none();
-    let mut prompt_segments =
-        extract_agent_selection_prompt_segments(&request.metadata, &agent_handles);
     let mut follow_on = crate::message_turns::FollowOns::new();
     if has_explicit_agent_mentions(&request.metadata) {
         let parts = agent_parts(&request.prompt_text, &agent_handles, may_take_turns).map_err(
@@ -9281,6 +9305,45 @@ mod tests {
             bootstrap_project_type(&json!({"project_type": "demo"}), &with_user),
             "customer"
         );
+    }
+
+    #[test]
+    fn learn_runs_on_one_effective_target_with_the_original_command() {
+        let check = |text: &str, selection: JsonValue| {
+            let request = normalize_dispatch_request(
+                serde_json::from_value(json!({
+                    "projectId": Uuid::new_v4(),
+                    "promptText": text,
+                    "metadata": {"agentSelection": selection},
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let handles = extract_agent_selection_handles(&request.metadata);
+            let segments = extract_agent_selection_prompt_segments(&request.metadata, &handles);
+            check_learn_dispatch(&request, &handles, &segments)
+        };
+        let both = json!({"active": ["octo", "sloth"], "mentions": []});
+        for text in [
+            "/learn",
+            "/learn apply 3",
+            "/LEARN:collect 5",
+            "/learn help",
+        ] {
+            let (status, Json(error)) = check(text, both.clone()).unwrap_err();
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(error.message, "Choose one agent for /learn.");
+        }
+        assert!(check("/learning", both.clone()).is_ok());
+        assert!(check("Update the project memory skill.", both).is_ok());
+        assert!(check("/learn", json!({})).is_ok());
+        let one = json!({"active": ["octo", "sloth"], "mentions": ["Sloth", "sloth"]});
+        assert!(check("/learn collect 6", one).is_ok());
+
+        let override_text = json!({"active": ["octo"], "promptSegments": {"octo": "/learn apply"}});
+        assert!(check("/learn collect", override_text.clone()).is_err());
+        assert!(check("Show recent messages", override_text.clone()).is_err());
+        assert!(check("/learn apply", override_text).is_ok());
     }
 
     #[test]

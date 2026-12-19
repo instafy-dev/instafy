@@ -33,6 +33,30 @@ recent history, invokes the learning workflow and then runs the deterministic op
 candidate updates or provide a preview of model edits. Evaluate acquisition in a disposable
 workspace and inspect the resulting files before promoting any memory to a real project.
 
+### Which messages count
+
+Studio sends the command to one agent in the current conversation. Earlier versions opened
+a new thread that lacked the original conversation's history. Existing threads remain
+separate. A learning command leaves the active goal and its pending continuation alone.
+If several agents are selected, choose one before sending.
+
+The controller supplies recent messages from the job's own chat with its normal filters.
+Both modes use the building turn's history rules for stopped requests and browser evidence.
+Earlier scan results and their matching commands are omitted. The preview ends before the
+current command when its row is present, so `/learn collect 1` shows the preceding eligible
+message. The count limits the supplied preview. It cannot fetch missing rows or restrict
+the tools or session context available to a model.
+
+On the built-in runtime path, `/learn`, `/learn apply` and `/learn 10` request a memory
+update. `/learn collect` displays history. Both modes accept an optional message count
+(default 25, clamped to 1–200) and keep the older `/learn:collect 10` spelling.
+An unsupported argument such as `off` or `help` shows usage. It changes no setting.
+Words like `/learning` are ordinary chat. Update the runtime as well as Studio, since
+older runtimes can interpret any text beginning with `/learn` as an update request.
+Apply needs workspace-wide write access. A read-only or path-restricted turn can still
+collect history. The separate [Claude Code path](Local-Engine-Turns.md) declines slash
+commands. For that agent, describe the desired edit in ordinary language.
+
 The runtime asks the existing policy to decide which edits are worthwhile; it does not require
 a new learning after every review. It must not turn an individual language preference into a
 shared project rule by prescribing that edit in the `/learn` wrapper. Semantic learning quality

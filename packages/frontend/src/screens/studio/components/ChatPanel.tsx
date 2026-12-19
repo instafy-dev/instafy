@@ -59,6 +59,7 @@ import {
 } from "../../../conversations/assistantMentions";
 import { parseInviteCommandRequest } from "../../../conversations/inviteCommand";
 import { parseTerminalCommandRequest } from "../../../conversations/terminalCommand";
+import { parseLearnCommand } from "../../../conversations/learnCommand";
 import { resolveGroupParticipationReplyTargets } from "../../../conversations/groupParticipation";
 import { getChatClientSessionId } from "../../../conversations/chatClientIdentity";
 import { generateUUID } from "../../../utils/uuid";
@@ -3554,7 +3555,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // Steering only delivers text to the running job. An attached resource
   // needs a separate turn so its identity travels with the message.
   const composerPrimaryActionMode = workerQuestionReply.active || guardedReview(activeConversation?.reviewDraft) ||
-    composerArtifact?.kind === "browser" || composerAwareness
+    composerArtifact?.kind === "browser" || composerAwareness || parseLearnCommand(inputValue)
     ? "send" : requireExpectedJobForSteer(candidateComposerPrimaryActionMode, expectedActiveJobId);
   composerPrimaryActionRef.current = {
     mode: composerPrimaryActionMode,

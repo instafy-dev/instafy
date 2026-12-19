@@ -38,7 +38,6 @@ import {
 import {
   buildConversationClientMetadata,
   createConversationMessage,
-  isLearnPrompt,
   patchConversationMessageMetadata,
   resolveSubmittedImageFiles,
   uploadConversationAttachments,
@@ -68,6 +67,7 @@ import {
 } from "./sentPromptRegistry";
 import { useConversationAutoTitle } from "./useConversationAutoTitle";
 import { useConversationControllerDispatch } from "./useConversationControllerDispatch";
+import { parseLearnCommand } from "./learnCommand";
 import { ReviewRefused } from "./agentReview";
 import { TurnEngineSendRefusedError } from "./turnEngineSendRefusal";
 import { withUserMentionMetadata } from "./userMentions";
@@ -78,7 +78,6 @@ export type {
 } from "./conversationSubmitTypes";
 
 const {
-  recordMessage: recordControllerConversationMessage,
   resolveParticipation: resolveControllerConversationParticipation,
   updateMetadata: updateControllerConversationMetadata,
 } = controllerClient.conversations;
@@ -212,8 +211,7 @@ export function useConversationSubmitFlow({
       if (
         !projectId ||
         input.hasTerminalCommand ||
-        input.displayPrompt.trimStart().startsWith("/") ||
-        isLearnPrompt(input.displayPrompt)
+        input.displayPrompt.trimStart().startsWith("/")
       ) {
         return unchanged();
       }
@@ -546,31 +544,9 @@ export function useConversationSubmitFlow({
         return;
       }
 
-      let displayConversationId = sourceConversationId;
-      let displayConversationControllerId: string | null = sourceConversation.controllerId ?? null;
-
-      let targetConversationId = sourceConversationId;
-      let targetConversation = sourceConversation;
-
-      if (isLearnPrompt(trimmed)) {
-        const parentConversation = sourceConversation;
-        const parentControllerId = await ensureControllerConversationId(projectId, parentConversation);
-        if (!parentControllerId) {
-          showStatus("Controller unavailable. Try again shortly.", "error", 4000);
-          return;
-        }
-        displayConversationControllerId = parentControllerId;
-        const learnConversation = createConversation({
-          title: "",
-          visibility: parentConversation.visibility,
-          parentConversationId: parentControllerId,
-          threadKind: "thread",
-          select: false,
-        });
-        targetConversationId = learnConversation.localId;
-        targetConversation = learnConversation;
-        displayConversationId = parentConversation.localId;
-      }
+      // Learning needs the history the controller leases for this very chat.
+      // Keep the command out of goal continuation and ambient group decisions.
+      const learnCommand = parseLearnCommand(trimmed);
       // Every turn saves, so prompts no longer carry an auto-save choice;
       // the stored choice from the removed setting is dropped here.
       forgetRetiredGitAutoSyncPreference();
@@ -580,7 +556,7 @@ export function useConversationSubmitFlow({
         client: buildConversationClientMetadata(chatClientSessionId, currentUserId),
         clientMessageId,
       };
-      const goalMetadata = activeGoalPromptMetadata(targetConversation.activeGoal);
+      const goalMetadata = learnCommand ? null : activeGoalPromptMetadata(sourceConversation.activeGoal);
       if (goalMetadata) {
         promptMetadata.goal = goalMetadata;
       }
@@ -629,7 +605,7 @@ export function useConversationSubmitFlow({
         try {
           attachmentConversationId = await ensureControllerConversationId(
             projectId,
-            targetConversation,
+            sourceConversation,
           );
         } catch (error) {
           console.warn("Failed to create the conversation for attachments", error);
@@ -639,15 +615,7 @@ export function useConversationSubmitFlow({
             new ChatAttachmentUploadError("Couldn't start this chat. Try again in a moment."),
           );
         }
-        const conversationWithController = {
-          ...targetConversation,
-          controllerId: attachmentConversationId,
-        };
-        if (sourceConversation.localId === targetConversation.localId) {
-          sourceConversation = conversationWithController;
-          displayConversationControllerId = attachmentConversationId;
-        }
-        targetConversation = conversationWithController;
+        sourceConversation = { ...sourceConversation, controllerId: attachmentConversationId };
 
         let attachments: Awaited<ReturnType<typeof uploadConversationAttachments>>;
         try {
@@ -669,7 +637,7 @@ export function useConversationSubmitFlow({
         };
       }
 
-      const shouldAttemptAutoTitle = shouldAutoTitleConversation(targetConversation, trimmed);
+      const shouldAttemptAutoTitle = shouldAutoTitleConversation(sourceConversation, trimmed);
       const userMessage = createConversationMessage(
         "user",
         trimmed,
@@ -679,14 +647,14 @@ export function useConversationSubmitFlow({
       // Only the page that sent a prompt may resend it automatically after a
       // failed run, and only for a run it started (useRunFailureAutoRetry).
       rememberPromptSentFromThisPage(userMessage);
-      appendMessages(displayConversationId, [userMessage]);
+      appendMessages(sourceConversationId, [userMessage]);
       if (attachmentFiles.length > 0) {
         options?.onAttachmentsStored?.();
       }
       // What the list will hold once this message lands; null for a chat whose
       // history lives on the controller.
       const autoTitleOpeningMessage = shouldAttemptAutoTitle
-        ? getOpeningUserMessage({ ...targetConversation, messages: [...targetConversation.messages, userMessage] })
+        ? getOpeningUserMessage({ ...sourceConversation, messages: [...sourceConversation.messages, userMessage] })
         : null;
 
       const configuredAgentHandles =
@@ -694,11 +662,11 @@ export function useConversationSubmitFlow({
           ?.map((handle) => handle.trim().toLowerCase())
           .filter((handle) => handle.length > 0) ?? [];
       const stickyMentionedAgent =
-        stickyMentionedAgentByConversationRef.current.get(displayConversationId) ?? null;
+        stickyMentionedAgentByConversationRef.current.get(sourceConversationId) ?? null;
       const agentSelection = resolvePromptAgentSelection({
         prompt: trimmed,
-        assistantEnabled: targetConversation.assistantEnabled,
-        extraAgentHandles: targetConversation.extraAgentHandles ?? [],
+        assistantEnabled: sourceConversation.assistantEnabled,
+        extraAgentHandles: sourceConversation.extraAgentHandles ?? [],
         configuredAgentHandles,
         stickyMentionedAgent,
         answersAgentHandle: readChoiceAnswerAgentHandle(submittedMetadata),
@@ -726,11 +694,11 @@ export function useConversationSubmitFlow({
         : agentSelection;
       if (agentSelection.nextStickyMentionedAgent) {
         stickyMentionedAgentByConversationRef.current.set(
-          displayConversationId,
+          sourceConversationId,
           agentSelection.nextStickyMentionedAgent,
         );
       } else {
-        stickyMentionedAgentByConversationRef.current.delete(displayConversationId);
+        stickyMentionedAgentByConversationRef.current.delete(sourceConversationId);
       }
       // A message never starts a thread of an agent's own by its words:
       // skills and the model ask for one with a structured action.
@@ -766,7 +734,7 @@ export function useConversationSubmitFlow({
 
         patchConversationMessageMetadata(
           updateMessage,
-          displayConversationId,
+          sourceConversationId,
           userMessage.id,
           promptMetadata,
         );
@@ -783,7 +751,7 @@ export function useConversationSubmitFlow({
 
         patchConversationMessageMetadata(
           updateMessage,
-          displayConversationId,
+          sourceConversationId,
           userMessage.id,
           promptMetadata,
         );
@@ -798,11 +766,11 @@ export function useConversationSubmitFlow({
       if (shouldRunAssistant) {
         const { replyToOcto, replyToHuman } = resolveGroupParticipationReplyTargets(
           promptMetadata,
-          targetConversation.messages,
+          sourceConversation.messages,
           getDefaultAssistantHandle(),
         );
         const shouldResolveParticipation = shouldResolveAmbientGroupParticipation({
-          assistantEnabled: targetConversation.assistantEnabled,
+          assistantEnabled: sourceConversation.assistantEnabled,
           usesDefaultAssistantOnly: effectiveAgentSelection.usesDefaultAssistantOnly,
           activeHandles: effectiveAgentSelection.activeHandles,
           targetHandles: effectiveAgentSelection.targetHandles,
@@ -814,7 +782,7 @@ export function useConversationSubmitFlow({
           hasBrowserTask: requiredBrowserDispatch,
           hasExplicitAssistantOverride: aiOverride,
           replyToOcto,
-          isAmbientTurn: displayConversationId === targetConversationId,
+          isAmbientTurn: !learnCommand,
         });
 
         if (shouldResolveParticipation) {
@@ -838,12 +806,12 @@ export function useConversationSubmitFlow({
               }
               patchConversationMessageMetadata(
                 updateMessage,
-                displayConversationId,
+                sourceConversationId,
                 userMessage.id,
                 promptMetadata,
               );
               await recordPrompt(
-                displayConversationId,
+                sourceConversationId,
                 trimmed,
                 promptMetadata,
                 "user",
@@ -862,7 +830,7 @@ export function useConversationSubmitFlow({
             try {
               const controllerConversationId = await ensureControllerConversationId(
                 projectId,
-                targetConversation,
+                sourceConversation,
               );
               participationResult = controllerConversationId
                 ? await resolveControllerConversationParticipation({
@@ -888,7 +856,7 @@ export function useConversationSubmitFlow({
               );
               patchConversationMessageMetadata(
                 updateMessage,
-                displayConversationId,
+                sourceConversationId,
                 userMessage.id,
                 promptMetadata,
               );
@@ -902,7 +870,7 @@ export function useConversationSubmitFlow({
               );
               patchConversationMessageMetadata(
                 updateMessage,
-                displayConversationId,
+                sourceConversationId,
                 userMessage.id,
                 promptMetadata,
               );
@@ -911,7 +879,7 @@ export function useConversationSubmitFlow({
                 deferGroupParticipationToController = true;
               } else if (participationResult.decision === "silent") {
                 await recordPrompt(
-                  displayConversationId,
+                  sourceConversationId,
                   trimmed,
                   promptMetadata,
                   "user",
@@ -924,22 +892,22 @@ export function useConversationSubmitFlow({
         }
 
         if (shouldAttemptAutoTitle && !deferGroupParticipationToController) {
-          queueAutoTitleConversation(targetConversationId, trimmed, autoTitleOpeningMessage);
+          queueAutoTitleConversation(sourceConversationId, trimmed, autoTitleOpeningMessage);
         }
       }
 
       const localBuiltInCapabilityHandle =
-        !terminalRequest && !deferGroupParticipationToController && !requiredBrowserDispatch &&
+        !terminalRequest && !learnCommand && !deferGroupParticipationToController && !requiredBrowserDispatch &&
         !isChoiceAnswer(submittedMetadata)
           ? resolveSingleLocalCapabilityHandleForPrompt({
             targetHandles: effectiveAgentSelection.targetHandles,
             prompt: trimmed,
-            conversationMessages: targetConversation.messages,
+            conversationMessages: sourceConversation.messages,
           })
         : null;
       if (localBuiltInCapabilityHandle) {
         const localCapabilityQueueKey =
-          (await ensureControllerConversationId(projectId, targetConversation)) ?? targetConversationId;
+          (await ensureControllerConversationId(projectId, sourceConversation)) ?? sourceConversationId;
         const localCapabilityResult = await localCapabilityFlowQueueRef.current.enqueue(
           localCapabilityQueueKey,
           async () =>
@@ -947,11 +915,11 @@ export function useConversationSubmitFlow({
               handle: localBuiltInCapabilityHandle,
               prompt: trimmed,
               projectId,
-              conversationId: targetConversationId,
-              displayConversationId,
+              conversationId: sourceConversationId,
+              displayConversationId: sourceConversationId,
               promptMetadata,
               userMessageId: userMessage.id,
-              conversationMessages: targetConversation.messages,
+              conversationMessages: sourceConversation.messages,
               appendMessages,
               updateMessage,
               recordMessageToController: (conversationId, content, metadata, role) =>
@@ -960,7 +928,7 @@ export function useConversationSubmitFlow({
                   content,
                   metadata,
                   role,
-                  targetConversation,
+                  sourceConversation,
                 ),
               onCapabilityError: (message) => {
                 showStatus(message, "error", 5000);
@@ -976,33 +944,23 @@ export function useConversationSubmitFlow({
       if (shouldRunAssistant) {
         const runtimeOverride: RuntimeDispatchOverride | undefined = options?.runtimeOverride ?? undefined;
 
-        if (displayConversationId !== targetConversationId && displayConversationControllerId) {
-          await recordControllerConversationMessage({
-            conversationId: displayConversationControllerId,
-            projectId,
-            content: dispatchTrimmed,
-            metadata: promptMetadata,
-            accessToken: null,
-          }).catch(() => null);
-        }
-
         const direct = automaticPartner && options?.expectedLaneIdle && !receipt &&
-          sourceConversationId === targetConversationId && !sourceConversation.threadKind && !sourceConversation.startedByOther &&
+          !learnCommand && !sourceConversation.threadKind && !sourceConversation.startedByOther &&
           !attachmentFiles.length && !goalMetadata && !terminalRequest && !localBuiltInCapabilityHandle &&
           dispatchTrimmed === trimmed && effectiveAgentSelection.explicitMentionedHandles.length === 1 &&
           Object.keys(submittedMetadata).length === 1 && isRecord(submittedMetadata.input) && submittedMetadata.input.kind === "person";
         const dispatched = await dispatch(
-          targetConversationId,
+          sourceConversationId,
           dispatchTrimmed,
           direct ? { ...promptMetadata, automaticPartner } : promptMetadata,
           runtimeOverride,
-          targetConversation,
+          sourceConversation,
           terminalRequest ? "terminal_command" : undefined,
           options?.expectedLaneIdle ?? false,
         );
         if (!dispatched.ok && submittedMetadata.agentReview) {
           const message = dispatched.errorMessage || "Couldn’t send this request. Check your connection and try again.";
-          removeUnsentMessage(displayConversationId, clientMessageId);
+          removeUnsentMessage(sourceConversationId, clientMessageId);
           // A manual retry has no composer of its own to show the refusal in.
           if (submittedMetadata.retryOfMessageId) showStatus(message, "info", 6000);
           throw new ReviewRefused(message);
@@ -1013,18 +971,18 @@ export function useConversationSubmitFlow({
           // (docs/Local-Engine-Turns.md 11.6): the message never went out, so
           // it leaves the chat, where the engine's sentence says why, and the
           // composer gets its words back to change and send again.
-          removeUnsentMessage(displayConversationId, clientMessageId);
+          removeUnsentMessage(sourceConversationId, clientMessageId);
           throw new TurnEngineSendRefusedError(dispatched.turnEngineRefusal);
         }
-        if (!dispatched.ok && options?.onDispatchFailed && displayConversationId === targetConversationId) {
-          removeUnsentMessage(displayConversationId, clientMessageId, {
+        if (!dispatched.ok && options?.onDispatchFailed) {
+          removeUnsentMessage(sourceConversationId, clientMessageId, {
             draft: rawInput, draftEditorState: options.editorState ?? null,
           });
           options.onDispatchFailed();
         }
       } else {
         await recordPrompt(
-          displayConversationId,
+          sourceConversationId,
           trimmed,
           promptMetadata,
           "user",
@@ -1036,7 +994,6 @@ export function useConversationSubmitFlow({
       appendMessages,
       chatClientSessionId,
       conversations,
-      createConversation,
       currentUserId,
       ensureConversation,
       ensureControllerConversationId,

@@ -90,14 +90,6 @@ export function buildConversationClientMetadata(
   };
 }
 
-export function isLearnPrompt(prompt: string): boolean {
-  const lowered = prompt.trim().toLowerCase();
-  if (!lowered) {
-    return false;
-  }
-  return lowered.startsWith("/learn");
-}
-
 /** The longest attachment `fileName` a message records. */
 export const CHAT_UPLOAD_FILE_NAME_MAX_LENGTH = 80;
 

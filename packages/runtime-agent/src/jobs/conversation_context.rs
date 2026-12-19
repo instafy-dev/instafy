@@ -1123,7 +1123,10 @@ impl BrowserRunEntries {
 /// browser turns too ([`stopped_requests`]): a turn whose thread showed it the stopped request
 /// built it. The building lane reads its Stop's line in their place, and the browser lane after
 /// its replay ([`build_prompt_conversation_context`]).
-fn parse_lane_history(value: Option<&JsonValue>, lane: ThreadLane) -> Vec<ConversationTurn> {
+pub(super) fn parse_lane_history(
+    value: Option<&JsonValue>,
+    lane: ThreadLane,
+) -> Vec<ConversationTurn> {
     let Some(JsonValue::Array(entries)) = value else {
         return Vec::new();
     };

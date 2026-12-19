@@ -13,7 +13,7 @@ export const CHAT_SLASH_COMMANDS: ChatSlashCommandOption[] = [
   },
   {
     command: "/learn",
-    description: "Apply recent learnings to project memory.",
+    description: "Use this chat to update space memory.",
     searchTerms: ["memory", "skills", "optimize"],
   },
   {
@@ -41,7 +41,7 @@ export const CHAT_SLASH_COMMANDS: ChatSlashCommandOption[] = [
   },
   {
     command: "/learn collect",
-    description: "Scan recent runs and collect learning candidates only.",
+    description: "Show recent messages from this chat.",
     searchTerms: ["scan", "collect", "memory"],
     hidden: true,
   },

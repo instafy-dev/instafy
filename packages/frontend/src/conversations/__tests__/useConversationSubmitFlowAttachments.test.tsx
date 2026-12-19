@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createInitialConversation, type ConversationState } from "../conversationState";
+import { createConversationGoal } from "../conversationGoals";
 import type { SubmitConversationOptions } from "../conversationSubmitTypes";
 import type { ChatMessage } from "../../screens/studio/types";
 
@@ -149,6 +150,30 @@ describe("chat attachments through the real submit flow", () => {
     // Nothing goes into the workspace any more.
     expect(mocks.applyChanges).not.toHaveBeenCalled();
   });
+
+  it.each(["/learn", "/LEARN:collect 6", "/learn apply: 5", "/learn 3"])(
+    "sends %s once in the chat that owns its history and attachment",
+    async (command) => {
+      const chat = createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID });
+      chat.activeGoal = createConversationGoal("Reconcile all invoices", "user-1");
+      chat.messages = [{ id: "seed", role: "user", content: "Earlier correction", timestamp: 1 } as ChatMessage];
+      await render(chat);
+      await act(async () => {
+        await flow.handleSubmit(chat.localId, command, sendOptions({ imageFiles: [image()] }));
+      });
+
+      expect(mocks.createBlank).not.toHaveBeenCalled();
+      expect(mocks.recordMessage).not.toHaveBeenCalled();
+      expect(mocks.upload.mock.calls[0][0]).toContain(`${PROJECT_ID}/${EXISTING_ID}/`);
+      expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+      const dispatched = mocks.sendMessage.mock.calls[0][0];
+      expect(dispatched.conversationId).toBe(EXISTING_ID);
+      expect(dispatched.metadata).not.toHaveProperty("goal");
+      expect(dispatched.metadata).not.toHaveProperty("automaticPartner");
+      expect(JSON.stringify(dispatched)).not.toContain("Earlier correction");
+      expect(appendedMessages().map((message) => message.content)).toEqual([command]);
+    },
+  );
 
   // Not an attachment case, but this is the real submit flow's harness.
   it("sends no auto-save choice with a prompt and drops the retired stored one", async () => {
