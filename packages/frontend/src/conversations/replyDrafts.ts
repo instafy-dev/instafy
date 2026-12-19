@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ControllerEventPayload } from "../services/runtimeController/runs";
 import type { ChatMessage } from "../screens/studio/types";
+import { getControllerConversationNoticeKind, readChatRunStopNotice } from "../screens/studio/components/controllerConversationNotice";
 import { getMessageType } from "../screens/studio/components/chatMessageMetadata";
 
 /**
@@ -17,6 +18,7 @@ export type ReplyDraft = {
   conversationId: string;
   jobId: string;
   runId: string | null;
+  canceled?: boolean;
   attempt: number;
   segment: number;
   seq: number;
@@ -86,6 +88,7 @@ function notify() {
 export function applyReplyDraft(draft: ReplyDraft): void {
   if (draft.runId && endedRuns.has(draft.runId)) return;
   const current = drafts.get(draft.jobId);
+  if (current?.canceled) return;
   if (current && (draft.attempt < current.attempt || (draft.attempt === current.attempt && draft.seq <= current.seq))) return;
   const startedAt = current && current.attempt === draft.attempt && current.segment === draft.segment ? current.startedAt : draft.startedAt;
   drafts.set(draft.jobId, { ...draft, startedAt });
@@ -109,9 +112,15 @@ export function clearReplyDrafts(): void {
 }
 
 /** Terminal controller state always wins over late or reordered draft delivery. */
-export function endReplyDraftRun(runId: string): void {
+export function endReplyDraftRun(runId: string, status?: string): void {
   endedRuns.add(runId);
-  for (const [jobId, draft] of drafts) if (draft.runId === runId) drafts.delete(jobId);
+  // A cancellation can arrive before its notice. Keep the last preview in
+  // the same bounded, account-scoped store until we know who stopped it.
+  for (const [jobId, draft] of drafts) {
+    if (draft.runId !== runId) continue;
+    if (status === "canceled") drafts.set(jobId, { ...draft, canceled: true });
+    else drafts.delete(jobId);
+  }
   // A bounded set suffices for live transport reordering; durable messages also
   // suppress any draft they replace, including after hydration.
   if (endedRuns.size > 1024) endedRuns.delete(endedRuns.values().next().value!);
@@ -127,6 +136,10 @@ function subscribe(listener: () => void) {
 
 /** The latest draft of each job in a conversation, oldest first. */
 export function conversationReplyDrafts(conversationId: string | null): readonly ReplyDraft[] {
+  return conversationSnapshots(conversationId).filter((draft) => !draft.canceled);
+}
+
+function conversationSnapshots(conversationId: string | null): readonly ReplyDraft[] {
   if (!conversationId) return EMPTY;
   const cached = snapshots.get(conversationId);
   if (cached) return cached;
@@ -257,12 +270,25 @@ export function useReplyDraftMessages(
   conversationControllerId: string | null,
   messages: readonly ChatMessage[],
   activeRunIds: ReadonlySet<string>,
-): { messages: ChatMessage[]; draftingRunActive: boolean } {
+): { messages: ChatMessage[]; draftingRunActive: boolean; stoppedReplies?: ReadonlyMap<string, ReplyDraft[]> } {
   const list = useSyncExternalStore(
     subscribe,
-    () => conversationReplyDrafts(conversationControllerId),
+    () => conversationSnapshots(conversationControllerId),
     () => EMPTY,
   );
+  // Index the notices once per transcript, across all streaming updates.
+  const hasDrafts = list.length > 0;
+  const stopsByJob = useMemo(() => {
+    const stops = new Map<string, { id: string; runIds: string[] }>();
+    if (!hasDrafts) return stops;
+    for (const message of messages) {
+      if (getControllerConversationNoticeKind(message) !== "run_cancellation") continue;
+      const notice = readChatRunStopNotice(message);
+      if (!notice.requested) continue;
+      for (const job of notice.jobIds) stops.set(job, { id: message.id, runIds: notice.runIds });
+    }
+    return stops;
+  }, [hasDrafts, messages]);
   // Bumped when a draft's grace period runs out, so the selection runs again.
   const [expiryTick, setExpiryTick] = useState(0);
   const { view, nextExpiry } = useMemo(() => {
@@ -270,7 +296,18 @@ export function useReplyDraftMessages(
     // a transcript that changes long after a run ended (a jump to older history) must not
     // bring that run's draft back.
     void expiryTick;
-    const visible = selectVisibleReplyDrafts(list, messages, activeRunIds, Date.now());
+    // Only the controller's human Stop may show a partial answer. A takeover,
+    // a later attempt and a persisted reply must never inherit these words.
+    const stoppedReplies = new Map<string, ReplyDraft[]>();
+    const live = list.filter((draft) => {
+      const stop = stopsByJob.get(draft.jobId);
+      if (!stop || !draft.runId || !stop.runIds.includes(draft.runId)) return !draft.canceled;
+      if (draft.text.trim() && !transcriptCoversDraft(messages, draft)) {
+        stoppedReplies.set(stop.id, [...(stoppedReplies.get(stop.id) ?? []), draft]);
+      }
+      return false;
+    });
+    const visible = selectVisibleReplyDrafts(live, messages, activeRunIds, Date.now());
     // A draft shown only for the grace period needs one more look when it runs out.
     let earliest: number | null = null;
     for (const draft of visible) {
@@ -281,12 +318,13 @@ export function useReplyDraftMessages(
     return {
       view: {
         messages: visible.map(replyDraftChatMessage),
-        draftingRunActive: visible.length > 0 || list.some((draft) =>
+        stoppedReplies: stoppedReplies.size ? stoppedReplies : undefined,
+        draftingRunActive: visible.length > 0 || live.some((draft) =>
           draft.text.trim().length > 0 && draft.runId !== null && activeRunIds.has(draft.runId)),
       },
       nextExpiry: earliest,
     };
-  }, [activeRunIds, expiryTick, list, messages]);
+  }, [activeRunIds, expiryTick, list, messages, stopsByJob]);
   useEffect(() => {
     if (nextExpiry === null) return;
     const timeoutId = window.setTimeout(

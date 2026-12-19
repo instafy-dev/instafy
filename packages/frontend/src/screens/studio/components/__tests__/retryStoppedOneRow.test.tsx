@@ -4,6 +4,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mapControllerMessageToChat } from "../../../../conversations/conversationMessageUtils";
+import { applyReplyDraft, clearReplyDrafts, endReplyDraftRun, useReplyDraftMessages } from "../../../../conversations/replyDrafts";
 import type { ControllerConversationMessage } from "../../../../services/runtimeController/conversations";
 import type { RunRecord } from "../../../../types";
 import type { ChatMessage } from "../../types";
@@ -115,7 +116,8 @@ function StopNotices({ options, children }: {
   options: Parameters<typeof useChatRunStopContinuation>[0];
   children: ReactNode;
 }) {
-  return <ChatRunStopNoticeProvider value={useChatRunStopContinuation(options)}>{children}</ChatRunStopNoticeProvider>;
+  const { stoppedReplies } = useReplyDraftMessages(options.conversationId, options.messages, new Set());
+  return <ChatRunStopNoticeProvider value={{ ...useChatRunStopContinuation(options), stoppedReplies }}>{children}</ChatRunStopNoticeProvider>;
 }
 
 describe("a Stop while a failed turn is tried again", () => {
@@ -134,6 +136,7 @@ describe("a Stop while a failed turn is tried again", () => {
     await act(async () => {
       root.unmount();
     });
+    clearReplyDrafts();
     vi.useRealTimers();
     container.remove();
     mocks.runs = {};
@@ -185,6 +188,30 @@ describe("a Stop while a failed turn is tried again", () => {
       continues: container.querySelectorAll('[data-testid="chat-run-stop-continue"]').length,
     };
   }
+
+  it.each([true, false])("keeps the unfinished answer in its own row after Stop (thread %s)", async (thread) => {
+    const partial = "Livraria Lello opens";
+    const chat = thread ? [...SENT_AGAIN, RETRY_USAGE] : [SENT_AGAIN[2]!];
+    const draft = { conversationId: CONVERSATION, jobId: RETRY_JOB, runId: RETRY_RUN, attempt: 1, segment: 0,
+      seq: 1, text: partial, startedAt: Date.parse(at("06:00:11.850")), updatedAt: Date.parse(at("06:00:11.950")) };
+    applyReplyDraft(draft);
+    endReplyDraftRun(RETRY_RUN, "canceled");
+    applyReplyDraft({ ...draft, seq: 2, text: "Late draft" });
+    const run = retryRun("canceled", RETRY_JOB);
+    const stop = stopNotice([RETRY_JOB]);
+    const stopped = await show([...chat, stop], "06:00:12.100", run);
+    expect(stopped.text).toContain(partial);
+    expect(stopped.text).not.toContain("Late draft");
+    expect(container.querySelector(".chat-reply-tail")).toBeNull();
+    expect(container.querySelector('[data-testid="chat-run-stop-continue"]')?.textContent).toBe("Retry");
+    const frozen = container.querySelectorAll('[data-testid="chat-stopped-reply"]');
+    expect(frozen).toHaveLength(1);
+    expect(frozen[0]?.closest('p, [aria-busy="true"]')).toBeNull();
+    expect(stopped.noticeRows + stopped.turns.length).toBe(1);
+
+    await act(async () => clearReplyDrafts());
+    expect(container.textContent).not.toContain(partial);
+  });
 
   it("is one row that says Stopped, with Continue in it", async () => {
     const chat = [...SENT_AGAIN, RETRY_USAGE];

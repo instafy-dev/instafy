@@ -169,7 +169,7 @@ describe("reply drafts", () => {
 describe("useReplyDraftMessages", () => {
   let container: HTMLDivElement;
   let root: Root;
-  let rendered: Array<{ messages: ChatMessage[]; draftingRunActive: boolean }>;
+  let rendered: Array<ReturnType<typeof useReplyDraftMessages>>;
   const activeRuns = new Set(["run-1"]);
 
   function Transcript({ messages, activeRunIds }: { messages: ChatMessage[]; activeRunIds: ReadonlySet<string> }) {
@@ -215,6 +215,26 @@ describe("useReplyDraftMessages", () => {
 
     await act(async () => root.render(<Transcript messages={[user, reply]} activeRunIds={new Set()} />));
     expect(rendered.at(-1)).toEqual({ messages: [], draftingRunActive: false });
+  });
+
+  it("shows a stopped preview only for its own human Stop, in either event order", async () => {
+    const stop = (job = "job-1", requested = true) => message({ id: "stop", metadata: {
+      source: "controller", kind: "run_cancellation", runId: "run-1",
+      details: { stopRequested: requested, runIds: ["run-1"], jobIds: [job] },
+    } });
+    const show = async (...messages: ChatMessage[]) => {
+      await act(async () => root.render(<Transcript messages={messages} activeRunIds={activeRuns} />));
+      return rendered.at(-1)!;
+    };
+    applyReplyDraftEvent(draftEvent({ text: "First idea" }));
+    const first = await show(stop());
+    expect(first.messages).toEqual([]);
+    expect(first.stoppedReplies?.get("stop")?.[0]?.text).toBe("First idea");
+    await act(async () => endReplyDraftRun("run-1", "canceled"));
+    expect((await show(stop("job-2"))).stoppedReplies).toBeUndefined();
+    expect((await show(stop("job-1", false))).stoppedReplies).toBeUndefined();
+    expect((await show(stop(), reply)).stoppedReplies).toBeUndefined();
+    expect((await show(stop())).stoppedReplies?.get("stop")?.[0]?.text).toBe("First idea");
   });
 
   it("keeps expiry current as the transcript changes and newer snapshots arrive", async () => {

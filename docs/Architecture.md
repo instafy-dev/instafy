@@ -152,7 +152,10 @@ The runtime sends provisional reply snapshots to `POST /agent/reply-draft`, whic
 `run.reply_draft` through the existing conversation-authorized `/events` stream. Drafts live only
 in memory; the normal durable reply or error remains authoritative. Reloading does not replay
 old drafts. Each snapshot carries its job lease attempt, retry segment and sequence so clients
-reject stale deliveries. Cancellation and terminal run events clear provisional text immediately.
+reject stale deliveries. Terminal events end streaming. After a person presses Stop, Studio can
+show the last preview as static text under the controller's matching Stop notice. It uses the
+same in-memory cache of up to 128 jobs, pruned on new drafts after ten minutes of inactivity.
+Reloading, changing accounts or switching projects clears the preview. Only the notice persists.
 
 Only the top-level `summary` of a structured reply is exposed. Plain-text report/write turns
 and eligible lead replies can stream natural prose when the provider marks it `final_answer`.

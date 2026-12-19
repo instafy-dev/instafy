@@ -1,13 +1,17 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { Button } from "../../../components/Button";
 import { Text } from "../../../components/Text";
+import type { ReplyDraft } from "../../../conversations/replyDrafts";
 import type { ChatMessage } from "../types";
+import { MessageContent } from "./ChatMessageContent";
 import { readChatRunStopNotice } from "./controllerConversationNotice";
 
 type StopNoticeContextValue = {
+  projectId?: string | null;
+  stoppedReplies?: ReadonlyMap<string, ReplyDraft[]>;
   viewerUserId: string | null;
   humanLabelByUserId: ReadonlyMap<string, string>;
-  canContinue: (message: ChatMessage) => boolean;
+  continueLabel: (message: ChatMessage) => string | null;
   onContinue: (message: ChatMessage) => Promise<boolean>;
 };
 
@@ -34,9 +38,9 @@ export function stoppedByWords(message: ChatMessage, viewerUserId: string | null
 
 /**
  * What a stopped turn's row shows after its line ("Stopped · opened 5 pages on
- * frame.work ›"): who stopped it, when it was someone else, and Continue,
- * which carries the stopped request on (useChatRunStopContinuation) from the
- * chat's newest stopped turn only. Without the provider (thread previews,
+ * frame.work ›"): who stopped it, when it was someone else, and Retry
+ * (Continue for a browser hand-back), offered only from the
+ * chat's newest stopped turn. Without the provider (thread previews,
  * tests) only the name shows. The words are a status, so a screen reader hears
  * the Stop as it lands; in a turn's row (`announce`), whose line is no live
  * region, an own Stop is heard as "Stopped".
@@ -47,23 +51,29 @@ export function ChatRunStopActions({ notice, announce = false }: { notice: ChatM
   const [continued, setContinued] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const stoppedBy = stoppedByWords(notice, context?.viewerUserId ?? null, context?.humanLabelByUserId);
-  const canContinue = !continued && context?.canContinue(notice);
+  const label = !continued && context?.continueLabel(notice);
+  const replies = context?.stoppedReplies?.get(notice.id);
   return (
     <>
       {stoppedBy ? (
         <Text as="span" variant="caption" tone="muted" role="status" data-testid="chat-run-stopped-by">{stoppedBy}</Text>
       ) : announce ? <span className="sr-only" role="status">Stopped</span> : null}
-      {canContinue ? <Button variant="text" tone="muted" size="xs" isPending={pending}
+      {label ? <Button variant="text" tone="muted" size="xs" isPending={pending}
         data-testid="chat-run-stop-continue" onPress={() => {
-          if (pending || !context?.canContinue(notice)) return;
+          if (pending || !context?.continueLabel(notice)) return;
           setPending(true);
           setError(null);
           void context.onContinue(notice).then((sent) => {
             if (sent) setContinued(true);
-            else setError("Could not continue this turn. Try again.");
-          }).catch(() => setError("Could not continue this turn. Try again.")).finally(() => setPending(false));
-        }}>Continue</Button> : null}
+            else setError("Could not restart this turn. Try again.");
+          }).catch(() => setError("Could not restart this turn. Try again.")).finally(() => setPending(false));
+        }}>{label}</Button> : null}
       {error ? <Text as="span" variant="caption" tone="muted" role="alert">{error}</Text> : null}
+      {replies?.map((draft) => (
+        <div key={draft.jobId} className="min-w-0 basis-full text-sm" data-testid="chat-stopped-reply">
+          <MessageContent content={draft.text} projectId={context?.projectId} />
+        </div>
+      ))}
     </>
   );
 }
