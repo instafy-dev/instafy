@@ -417,6 +417,8 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   read follows it; a command keeps its own row,
   since its output is behind it. It shows the newest 60 rows, with "Show earlier steps" above
   them; pressing that moves focus to the first row it reveals.
+- Replies render Markdown headings, bold text and italics as the words arrive. If a
+  closing asterisk never arrives, the saved reply shows the unmatched marker literally.
 - Cards (secrets, connections, action and preview cards, team plans) stay in the turn's default
   view, under the reply: what the turn says comes first, then what it made or asks for, also for a
   card the turn posted before it was done with its site. While the reply is written, its draft
