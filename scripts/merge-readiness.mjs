@@ -82,7 +82,18 @@ export function mergeReadiness(input) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Node resolves the main module's symlinks but preserves the invocation path in argv.
+function isMain() {
+  if (import.meta.main !== undefined) return import.meta.main;
+  if (!process.argv[1]) return false;
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isMain()) {
   try {
     const { values, tokens } = parseArgs({
       options: { base: { type: "string" }, head: { type: "string" }, repo: { type: "string" } },

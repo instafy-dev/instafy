@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -47,6 +47,17 @@ test("reports the exact current or already merged tree, including equal commits"
     assert.equal(result.stderr, "");
     assert.equal(result.stdout, JSON.stringify(expected) + "\n");
   }
+});
+
+test("a symlink invocation still checks the requested commits and fails on invalid arguments", t => {
+  const { repo, start } = repository(t);
+  const link = join(repo, "preview.mjs");
+  symlinkSync(script, link);
+  const run = (...args) => spawnSync(process.execPath, [link, ...args], { cwd: repo, encoding: "utf8" });
+  const result = run("--base", start, "--head", start);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).status, "merged");
+  assert.equal(run("--bogus").status, 1);
 });
 
 test("reconciles independent edits without updating refs, index, working files or the source object store", t => {

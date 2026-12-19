@@ -585,7 +585,8 @@ observation and recheck before taking any action. Keep release coordination
 separate from ordinary contributions. A merge request never authorizes an
 agent to publish, change a tag, deploy or adjust repository rules.
 
-For a local preview, use a full checkout with both commits already available.
+For a local preview, use Git with `merge-tree --write-tree` support and a full
+SHA-1 checkout with both commits and their history already available.
 From its root, run the following with full 40-character commit IDs.
 
 ```bash
