@@ -553,6 +553,38 @@ combined result. Handle real conflicts and failed checks on the affected PR.
 Check the PR's auto-merge request, queue entry and eventual merge separately
 before reporting its status. A new head needs fresh validation.
 
+When several agents share a bot account, give each branch one writer.
+Keep the handoff tied to the repository, PR number, base commit and
+reviewed head. Sharing a login does not transfer ownership of a change.
+Use the PR and the queue entry as the shared record. Check them before
+retrying a request, especially after a timeout.
+
+| Current evidence | Author's next step |
+| --- | --- |
+| Another PR merged while this head was waiting | Leave the head alone. Let GitHub test the combined merge group. |
+| Auto-merge already enabled or queue entry present | Observe that request. Do not refresh, push to, withdraw or resubmit another writer's branch. |
+| Git reports a content conflict | Resolve it on the owning branch after confirming that no queue entry or outstanding request remains. Review both sides, rerun affected tests and hand off the new head. |
+| A combined check failed | Inspect the failing group and identify which change needs repair. Do not retry an unchanged failing head. |
+| PR merged | Record the merge commit. Publication and deployment need their own evidence. |
+
+For a read-only check, set `REVIEWED_PR` to the PR number and run
+
+```bash
+gh pr view "$REVIEWED_PR" --repo instafy-dev/instafy \
+  --json state,baseRefOid,headRefOid,mergeable,mergeStateStatus,autoMergeRequest,mergeCommit
+gh api graphql -F number="$REVIEWED_PR" -f query='
+  query($number: Int!) {
+    repository(owner: "instafy-dev", name: "instafy") {
+      pullRequest(number: $number) { headRefOid mergeQueueEntry { position } }
+    }
+  }'
+```
+
+Compare both head IDs with the reviewed commit. If they differ, discard the
+observation and recheck before taking any action. Keep release coordination
+separate from ordinary contributions. A merge request never authorizes an
+agent to publish, change a tag, deploy or adjust repository rules.
+
 If `gh pr merge` reports a branch-policy block despite passing CI, do not assume
 that the bot lacks its configured exception. The CLI can reject a `BLOCKED`
 merge state before asking GitHub to evaluate the merging account; enabling
