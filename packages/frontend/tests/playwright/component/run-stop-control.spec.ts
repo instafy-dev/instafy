@@ -617,6 +617,22 @@ test.describe("true touch Stop target", () => {
     await expect(editor).toBeFocused();
   });
 
+  test("a slow WebView click sends once and keeps focus in the editor", async ({ page }) => {
+    await openFixture(page, "rail");
+    const editor = page.getByTestId("chat-input");
+    await editor.fill("Another question");
+    const send = page.getByTestId("chat-send-button");
+    const touch = { pointerId: 7, pointerType: "touch", isPrimary: true, button: 0, width: 8, height: 8 };
+    await page.clock.install();
+    await send.dispatchEvent("pointerdown", touch);
+    await send.dispatchEvent("pointerup", touch);
+    await page.clock.fastForward(150);
+    await expect(page.getByTestId("sent-messages")).toHaveText("[]");
+    await send.dispatchEvent("click", { ...touch, detail: 1 });
+    await expect(page.getByTestId("sent-messages")).toHaveText(JSON.stringify(["Another question"]));
+    await expect(editor).toBeFocused();
+  });
+
   test("remains reachable for empty and drafted composers, two agents and both themes", async ({ page }) => {
     const errors = await openFixture(page, "rail");
     for (const theme of ["Dark", "Light"]) {

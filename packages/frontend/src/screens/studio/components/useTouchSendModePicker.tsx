@@ -211,13 +211,14 @@ export function useTouchSendModePicker({
       // and dismissing the Android keyboard. The click still delivers Send.
       if (keyboardOpen) event.preventDefault();
       clearHoldTimer();
-      anchorRectRef.current = domRect(event.currentTarget.getBoundingClientRect());
+      const button = event.currentTarget;
+      anchorRectRef.current = domRect(button.getBoundingClientRect());
       stateRef.current = startTouchSendModePicker(
         IDLE_TOUCH_SEND_MODE_PICKER_STATE,
         event.pointerId,
         { x: event.clientX, y: event.clientY },
       );
-      const ownerWindow = event.currentTarget.ownerDocument.defaultView ?? window;
+      const ownerWindow = button.ownerDocument.defaultView ?? window;
       const pointerId = event.pointerId;
 
       const finish = (nativeEvent: PointerEvent, cancelled: boolean) => {
@@ -233,6 +234,11 @@ export function useTouchSendModePicker({
             );
         if (result.outcome.type === "none") {
           return;
+        }
+        // A slow WebView click can arrive after React Aria's long-press
+        // fallback focuses and clicks Send. Leave ordinary taps to the native click.
+        if (keyboardOpen && result.outcome.type === "tap" && nativeEvent.composedPath().includes(button)) {
+          nativeEvent.stopPropagation();
         }
         reset();
         optionsRef.current.onOutcome(result.outcome);

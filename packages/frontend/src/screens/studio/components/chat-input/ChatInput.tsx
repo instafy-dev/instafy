@@ -7,7 +7,7 @@ import { HistoryPlugin } from "@lexical/react/LexicalHistoryPlugin";
 import { OnChangePlugin } from "@lexical/react/LexicalOnChangePlugin";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
 import type { EditorState, LexicalEditor } from "lexical";
-import { $getRoot, $getSelection, $isRangeSelection, $setSelection } from "lexical";
+import { $getRoot, $getSelection, $isRangeSelection, $setCompositionKey, $setSelection } from "lexical";
 import { RecordingIndicator } from "../RecordingIndicator";
 import { textTones } from "../../../../styles/typography";
 import { AgentMentionNode } from "./AgentMentionNode";
@@ -239,6 +239,8 @@ function ChatInputEditor(
         lastEditorStateRef.current = null;
         // Clearing a background draft must not reclaim focus from the reader.
         editor.update(() => {
+          // Android can leave the sent word composing when the editor stays focused.
+          $setCompositionKey(null);
           $applyChatInputText("");
           if (editor.getRootElement() !== document.activeElement) $setSelection(null);
         });
