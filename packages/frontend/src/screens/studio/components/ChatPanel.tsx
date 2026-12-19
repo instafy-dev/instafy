@@ -1832,9 +1832,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
   const openNewAgent = useCallback(() => {
     keepComposerTabOpen();
-    setPendingNewAgentProfile();
+    setPendingNewAgentProfile(activeConversationId);
     openAiManager();
-  }, [keepComposerTabOpen, openAiManager]);
+  }, [activeConversationId, keepComposerTabOpen, openAiManager]);
 
   const openAgentProfileSettings = useCallback(
     (handle: string, agentId?: string) => {
@@ -1939,10 +1939,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // keyboard focus to the composer after navigating here; without this the
   // popover's focus restore lands on <body> once its trigger unmounts.
   useEffect(() => {
-    const handler = () => focusInput({ force: true });
+    const handler = (event: Event) => {
+      const target = (event as CustomEvent<string | null>).detail;
+      if (target == null || target === activeConversationId) focusInput({ force: true });
+    };
     window.addEventListener("instafy:focus-composer", handler);
     return () => window.removeEventListener("instafy:focus-composer", handler);
-  }, [focusInput]);
+  }, [activeConversationId, focusInput]);
   // Carry the observed ID across the mobile/mention entrypoint; handles alone
   // cannot identify another user's bot. An open card belongs to this account/space.
   const [agentProfileTarget, setAgentProfileTarget] = useState<{
