@@ -71,7 +71,7 @@ export function ChatRunStopActions({ notice, announce = false }: { notice: ChatM
       {error ? <Text as="span" variant="caption" tone="muted" role="alert">{error}</Text> : null}
       {replies?.map((draft) => (
         <div key={draft.jobId} className="min-w-0 basis-full text-sm" data-testid="chat-stopped-reply">
-          <MessageContent content={draft.text} projectId={context?.projectId} />
+          <MessageContent isStoppedReply content={draft.text} projectId={context?.projectId} />
         </div>
       ))}
     </>

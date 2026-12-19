@@ -193,7 +193,7 @@ describe("a Stop while a failed turn is tried again", () => {
     const partial = "Livraria Lello opens";
     const chat = thread ? [...SENT_AGAIN, RETRY_USAGE] : [SENT_AGAIN[2]!];
     const draft = { conversationId: CONVERSATION, jobId: RETRY_JOB, runId: RETRY_RUN, attempt: 1, segment: 0,
-      seq: 1, text: partial, startedAt: Date.parse(at("06:00:11.850")), updatedAt: Date.parse(at("06:00:11.950")) };
+      seq: 1, text: "**" + partial + "**", startedAt: Date.parse(at("06:00:11.850")), updatedAt: Date.parse(at("06:00:11.950")) };
     applyReplyDraft(draft);
     endReplyDraftRun(RETRY_RUN, "canceled");
     applyReplyDraft({ ...draft, seq: 2, text: "Late draft" });
@@ -206,6 +206,7 @@ describe("a Stop while a failed turn is tried again", () => {
     expect(container.querySelector('[data-testid="chat-run-stop-continue"]')?.textContent).toBe("Retry");
     const frozen = container.querySelectorAll('[data-testid="chat-stopped-reply"]');
     expect(frozen).toHaveLength(1);
+    expect(frozen[0]?.querySelector("strong")?.textContent).toBe(partial);
     expect(frozen[0]?.closest('p, [aria-busy="true"]')).toBeNull();
     expect(stopped.noticeRows + stopped.turns.length).toBe(1);
 

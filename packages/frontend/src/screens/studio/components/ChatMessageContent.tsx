@@ -1373,6 +1373,7 @@ export type MessageContentProps = {
   isOwnMessage?: boolean;
   isAssistantReply?: boolean;
   isReplyDraft?: boolean;
+  isStoppedReply?: boolean;
   /** The verified, unedited quote of the preceding agent reply, including its byline. */
   repeatedQuote?: string;
   className?: string;
@@ -1406,6 +1407,7 @@ const MessageContentBody = memo(function MessageContentBody({
   isOwnMessage,
   isAssistantReply,
   isReplyDraft,
+  isStoppedReply,
   repeatedQuote,
   className,
   metadata,
@@ -1419,7 +1421,9 @@ const MessageContentBody = memo(function MessageContentBody({
   const upstreamSummary = upstreamGuidance?.summary ?? null;
   const displayContent = upstreamSummary ?? content;
   const contentBlocks = useMemo(() => parseMessageContentBlocks(displayContent, isOwnMessage), [displayContent, isOwnMessage]);
-  const draftEnd = isReplyDraft ? contentBlocks.at(-1) : undefined;
+  // A stopped reply can still end halfway through a Markdown token.
+  // Keep the draft formatting, but animate only while the reply is live.
+  const draftEnd = isReplyDraft || isStoppedReply ? contentBlocks.at(-1) : undefined;
   const firstQuoteBlockIndex = useMemo(
     () => contentBlocks.findIndex((block) => block.kind === "quote"),
     [contentBlocks],
@@ -1783,7 +1787,7 @@ const MessageContentBody = memo(function MessageContentBody({
   ): ReactNode[] => {
     const nodes: ReactNode[] = [];
     // A period after a bold word or a code span is its own text token.
-    const tail = endsDraft ? tokens.findLast(token => token.type !== "text" || !/^[\s\p{P}]+$/u.test(token.value)) : null;
+    const tail = isReplyDraft && endsDraft ? tokens.findLast(token => token.type !== "text" || !/^[\s\p{P}]+$/u.test(token.value)) : null;
     for (let tokenIndex = 0; tokenIndex < tokens.length; tokenIndex += 1) {
       const token = tokens[tokenIndex];
       if (!token) {
@@ -2016,7 +2020,7 @@ const MessageContentBody = memo(function MessageContentBody({
                 .filter(Boolean)
                 .join(" ")}
             >
-              <code>{block === draftEnd ? <DraftTail text={block.lines.join("\n")} /> : block.lines.join("\n")}</code>
+              <code>{isReplyDraft && block === draftEnd ? <DraftTail text={block.lines.join("\n")} /> : block.lines.join("\n")}</code>
             </pre>
           );
         }
