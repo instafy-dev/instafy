@@ -24,6 +24,8 @@ export type ChatSubmitDispatchPayload = {
   metadata?: Record<string, unknown> | null;
   runtimeOverride?: SubmitConversationOptions["runtimeOverride"];
   recoverDraft?: boolean;
+  /** Preflight already cleared and focused the editor. Even identical text is now a new draft. */
+  composerReleased?: boolean;
   expectedLaneIdle?: boolean;
   /**
    * Sent by the app on the person's behalf (an automatic retry): the composer,
@@ -150,7 +152,7 @@ export function useChatSubmitDispatch({
       // The person may be writing their next message or reading further up
       // while an automatic send goes out, so it changes none of that.
       const touchComposer = !payload.automatic && !payload.preserveComposer;
-      const shouldRefocus = touchComposer && isChatInputFocused();
+      const shouldRefocus = touchComposer && !payload.composerReleased && isChatInputFocused();
       // Only the send itself starts following. The reader can scroll up or
       // switch chats before the next frame or the server's acknowledgement.
       const stillFollowing = () => activeConversationIdRef.current === activeConversationId && shouldAutoScrollRef.current;
@@ -169,10 +171,8 @@ export function useChatSubmitDispatch({
           });
         }
       }
-      if (touchComposer && !review && activeConversationId && latestInputValueRef.current.trim() === composerMessage.trim()) {
-        latestInputValueRef.current = "";
-        onInputChange(activeConversationId, "", null);
-        clearInputEditor?.();
+      if (touchComposer && !payload.composerReleased && !review && activeConversationId) {
+        clearComposerIfUnchanged(activeConversationId, composerMessage);
       }
       setSendingAttachment(true);
       markImageAttachmentsSending?.(carriedImages, true);
@@ -228,13 +228,11 @@ export function useChatSubmitDispatch({
     [
       activeConversationId,
       clearComposerIfUnchanged,
-      clearInputEditor,
       focusInput,
       isChatInputFocused,
       latestInputValueRef,
       markImageAttachmentsSending,
       mentionableAgentHandles,
-      onInputChange,
       onSubmit,
       removeSentImageAttachments,
       restoreUnsentDraft,
