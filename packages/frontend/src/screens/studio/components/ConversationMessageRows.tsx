@@ -511,7 +511,7 @@ export function ConversationMessageRows({
           ) : isReplyDraft ? (
             <NotchedMessageShell align="left" messageId={message.id} testId="chat-reply-draft" showNotch={showNotch} className="pr-2">
               <div className="min-w-0" aria-busy="true">
-                <MessageContent content={message.content} metadata={null} projectId={projectId} mentionableAgentHandles={mentionableAgentHandles} />
+                <MessageContent isReplyDraft content={message.content} metadata={null} projectId={projectId} mentionableAgentHandles={mentionableAgentHandles} />
               </div>
             </NotchedMessageShell>
           ) : message.id === targetedMessageId ? (

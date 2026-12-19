@@ -1343,10 +1343,36 @@ function GitHubReferenceGlyph({ kind }: { kind: "pull" | "issue" }) {
   );
 }
 
+const draftWords = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "word" }) : null;
+
+// Walk back at most four words, even in scripts without spaces. Keep long
+// unbroken tokens still. Stable offsets let just the new words fade in.
+function DraftTail({ text }: { text: string }) {
+  const segments = draftWords?.segment(text);
+  const words: ReactNode[] = [];
+  let start = text.length;
+  for (let cursor = start; cursor > 0 && words.length < 4; ) {
+    const part = segments?.containing(cursor - 1);
+    if (!part || text.length - part.index > 96) break;
+    cursor = part.index;
+    if (!part.isWordLike) continue;
+    words.unshift(<span key={cursor}>{text.slice(cursor, start)}</span>);
+    start = cursor;
+  }
+  if (!words.length) return text;
+  return (
+    <>
+      {text.slice(0, start)}
+      <span className="chat-reply-tail">{words}</span>
+    </>
+  );
+}
+
 export type MessageContentProps = {
   content: string;
   isOwnMessage?: boolean;
   isAssistantReply?: boolean;
+  isReplyDraft?: boolean;
   /** The verified, unedited quote of the preceding agent reply, including its byline. */
   repeatedQuote?: string;
   className?: string;
@@ -1379,6 +1405,7 @@ const MessageContentBody = memo(function MessageContentBody({
   content,
   isOwnMessage,
   isAssistantReply,
+  isReplyDraft,
   repeatedQuote,
   className,
   metadata,
@@ -1392,6 +1419,7 @@ const MessageContentBody = memo(function MessageContentBody({
   const upstreamSummary = upstreamGuidance?.summary ?? null;
   const displayContent = upstreamSummary ?? content;
   const contentBlocks = useMemo(() => parseMessageContentBlocks(displayContent, isOwnMessage), [displayContent, isOwnMessage]);
+  const draftEnd = isReplyDraft ? contentBlocks.at(-1) : undefined;
   const firstQuoteBlockIndex = useMemo(
     () => contentBlocks.findIndex((block) => block.kind === "quote"),
     [contentBlocks],
@@ -1603,8 +1631,7 @@ const MessageContentBody = memo(function MessageContentBody({
     token: ChatLineTokenChunk,
     tokenIndex: number,
     keyPrefix: string,
-    inQuote: boolean,
-    row = false,
+    { inQuote = false, row = false, endsDraft = false } = {},
   ): ReactNode => {
       if (token.type === "text") {
         return token.value;
@@ -1615,7 +1642,7 @@ const MessageContentBody = memo(function MessageContentBody({
             key={`${keyPrefix}-strong-${tokenIndex}`}
             className="font-semibold text-slate-900 dark:text-slate-50"
           >
-            {renderInlineTokens(token.value, `${keyPrefix}-strong-${tokenIndex}`, inQuote)}
+            {renderInlineTokens(token.value, `${keyPrefix}-strong-${tokenIndex}`, { inQuote, endsDraft })}
           </strong>
         );
       }
@@ -1628,7 +1655,7 @@ const MessageContentBody = memo(function MessageContentBody({
             data-code-layout={block ? "block" : "inline"}
             className={block ? "font-mono text-[0.92em] leading-normal" : INLINE_CODE_TOKEN_CLASS}
           >
-            {token.value}
+            {endsDraft ? <DraftTail text={token.value} /> : token.value}
           </code>
         );
       }
@@ -1750,15 +1777,20 @@ const MessageContentBody = memo(function MessageContentBody({
   // followed by punctuation renders with that punctuation. Text code may wrap
   // within the available width; long snippets share their block with trailing
   // punctuation, kept as a sibling outside the copyable code text.
-  const renderInlineTokens = (line: string, keyPrefix: string, inQuote = false, tokens = tokenizeChatLine(line, agentMentionHandles)): ReactNode[] => {
+  const renderInlineTokens = (
+    line: string, keyPrefix: string,
+    { inQuote = false, endsDraft = false, tokens = tokenizeChatLine(line, agentMentionHandles) } = {},
+  ): ReactNode[] => {
     const nodes: ReactNode[] = [];
+    // A period after a bold word or a code span is its own text token.
+    const tail = endsDraft ? tokens.findLast(token => token.type !== "text" || !/^[\s\p{P}]+$/u.test(token.value)) : null;
     for (let tokenIndex = 0; tokenIndex < tokens.length; tokenIndex += 1) {
       const token = tokens[tokenIndex];
       if (!token) {
         continue;
       }
-      const rendered = renderInlineToken(token, tokenIndex, keyPrefix, inQuote);
       const nextToken = tokens[tokenIndex + 1];
+      const rendered = renderInlineToken(token, tokenIndex, keyPrefix, { inQuote, endsDraft: token === tail });
       const gluedPunctuation =
         (token.type === "inline-code" ||
           token.type === "workspace-file" ||
@@ -1805,6 +1837,11 @@ const MessageContentBody = memo(function MessageContentBody({
       }
       tokenIndex += 1;
     }
+    // Chips can consume punctuation and leave the rest as a separate string.
+    const last = tail?.type === "text" && nodes.at(-1);
+    if (typeof last === "string") {
+      nodes[nodes.length - 1] = <DraftTail key="draft-end" text={last} />;
+    }
     return nodes;
   };
 
@@ -1840,7 +1877,7 @@ const MessageContentBody = memo(function MessageContentBody({
           key={itemKey}
           className={`pl-1 ${PROSE_MEASURE_CLASS} whitespace-pre-wrap break-words [overflow-wrap:anywhere]`}
         >
-          {renderInlineTokens(item.text, itemKey)}
+          {renderInlineTokens(item.text, itemKey, { endsDraft: draftEnd?.kind === "list" && item === draftEnd.items.at(-1) })}
           {nestedItems.length > 0
             ? renderListLevel(nestedItems, depth + 1, `${itemKey}-sub`, undefined, "mt-0.5")
             : null}
@@ -1928,7 +1965,7 @@ const MessageContentBody = memo(function MessageContentBody({
                 repeatedQuote={blockIndex === contentBlocks.length - 1 ? repeatedQuote : undefined}
                 selectedQuote={selection?.selectedQuote}
                 sourceButton={renderQuoteSourceBadge(sourceReferenceForQuote)}
-                renderLine={(line, index) => renderInlineTokens(line, "quote-" + blockIndex + "-line-" + index, true)}
+                renderLine={(line, index) => renderInlineTokens(line, "quote-" + blockIndex + "-line-" + index, { inQuote: true })}
               />
             );
           }
@@ -1949,7 +1986,9 @@ const MessageContentBody = memo(function MessageContentBody({
                   key={`quote-${blockIndex}-line-${lineIndex}`}
                   className={lineIndex > 0 ? "mt-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]" : "whitespace-pre-wrap break-words [overflow-wrap:anywhere]"}
                 >
-                  {line ? renderInlineTokens(line, `quote-${blockIndex}-line-${lineIndex}`, true) : "\u00a0"}
+                  {line ? renderInlineTokens(line, `quote-${blockIndex}-line-${lineIndex}`, {
+                    inQuote: true, endsDraft: block === draftEnd && lineIndex === block.lines.length - 1,
+                  }) : "\u00a0"}
                 </p>
               ))}
               </div>
@@ -1977,7 +2016,7 @@ const MessageContentBody = memo(function MessageContentBody({
                 .filter(Boolean)
                 .join(" ")}
             >
-              <code>{block.lines.join("\n")}</code>
+              <code>{block === draftEnd ? <DraftTail text={block.lines.join("\n")} /> : block.lines.join("\n")}</code>
             </pre>
           );
         }
@@ -2039,7 +2078,9 @@ const MessageContentBody = memo(function MessageContentBody({
                           style={{ textAlign: cellAlign(columnIndex) }}
                           className="min-w-[3.5rem] px-2 py-1.5 align-top break-words"
                         >
-                          {cell ? renderInlineTokens(cell, `table-${blockIndex}-row-${rowIndex}-${columnIndex}`) : null}
+                          {cell ? renderInlineTokens(cell, `table-${blockIndex}-row-${rowIndex}-${columnIndex}`, {
+                            endsDraft: block === draftEnd && row === block.rows.at(-1) && columnIndex === row.length - 1,
+                          }) : null}
                         </td>
                       ))}
                     </tr>
@@ -2071,7 +2112,7 @@ const MessageContentBody = memo(function MessageContentBody({
                 {files.map((file, index) => (
                   <li key={`${file.value.path}-${index}`}>
                     <ChatArtifactCard data-testid="chat-artifact-file" pressable>
-                      {renderInlineToken(file, index, `artifact-${blockIndex}`, false, true)}
+                      {renderInlineToken(file, index, `artifact-${blockIndex}`, { row: true })}
                     </ChatArtifactCard>
                   </li>
                 ))}
@@ -2093,7 +2134,7 @@ const MessageContentBody = memo(function MessageContentBody({
               .filter(Boolean)
               .join(" ")}
           >
-            {renderInlineTokens(block.line, `paragraph-${blockIndex}`, false, tokens)}
+            {renderInlineTokens(block.line, `paragraph-${blockIndex}`, { tokens, endsDraft: block === draftEnd })}
           </Text>
         );
       })}

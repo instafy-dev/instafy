@@ -321,10 +321,14 @@ describe("a turn's reply while the model writes it", () => {
       octoRows: 1, faces: { desktop: 1, phone: 1 }, draftInTurn: "Livraria Lello’s official site lists", draftRows: 1, busy: true,
       replyInTurn: false,
     });
+    const tail = container.querySelector(".chat-reply-tail");
+    expect(tail?.textContent).toBe("Lello’s official site lists");
 
     const longer = await show("05:52:21.576", [draft("Livraria Lello’s official site lists its opening hours", "05:52:21.576")]);
     expect(longer).toMatchObject({ octoRows: 1, faces: { desktop: 1, phone: 1 }, draftRows: 1 });
     expect(longer.draftInTurn).toContain("its opening hours");
+    expect(container.querySelector(".chat-reply-tail")).toBe(tail);
+    expect(tail?.textContent).toBe("lists its opening hours");
 
     // The reply lands while the run's record still says it runs: the draft
     // gives way to it in the same render, in the same row.
@@ -332,6 +336,17 @@ describe("a turn's reply while the model writes it", () => {
     expect(landed).toMatchObject({
       octoRows: 1, faces: { desktop: 1, phone: 1 }, draftInTurn: null, draftRows: 0, busy: false, replyInTurn: true,
     });
+    expect(container.querySelector(".chat-reply-tail")).toBeNull();
+  });
+
+  it("only highlights the end of the last formatted item, including without spaces", async () => {
+    const line = "今日は水を毎日替えてください";
+    await show("05:52:21.178", [draft(`- First item\n- **${line}**。`, "05:52:21.178")]);
+    const tails = container.querySelectorAll(".chat-reply-tail");
+    expect(tails).toHaveLength(1);
+    expect(tails[0].closest("strong")?.textContent).toBe(line);
+    expect(tails[0].textContent).toMatch(/ください$/);
+    expect(tails[0].textContent).not.toBe(line);
   });
 
   // A Try again whose retry wrote its reply before any step drew it as a row
