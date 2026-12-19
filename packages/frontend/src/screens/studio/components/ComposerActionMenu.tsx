@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import {
   Bookmark,
+  Brain,
   Cpu,
   CubeScan,
   Expand,
@@ -92,6 +93,7 @@ export function ComposerActionMenu({
   onSelectConnector,
   onBrowseConnectors,
   onConnectAi,
+  onAddAgent,
   installedSkillNames = NO_INSTALLED_SKILLS,
   onInsertCommand,
   onQueueMessage,
@@ -135,6 +137,7 @@ export function ComposerActionMenu({
   // one Your AI opens: a ChatGPT sign-in or an API key, each of which gets an
   // agent of its own.
   onConnectAi?: () => void;
+  onAddAgent?: () => void;
   installedSkillNames?: ReadonlySet<string>;
   onInsertCommand: (command: string) => void;
   onQueueMessage?: () => void;
@@ -415,6 +418,17 @@ export function ComposerActionMenu({
                   onConnectAi();
                 }}
                 testId="composer-action-menu-add-ai"
+              />
+            ) : null}
+            {!mutationDisabled && onAddAgent ? (
+              <ActionRow
+                icon={<Brain className="h-4 w-4" aria-hidden="true" />}
+                title="Add agent"
+                onPress={() => {
+                  closeMenu();
+                  onAddAgent();
+                }}
+                testId="composer-action-menu-add-agent"
               />
             ) : null}
             {!mutationDisabled && showBrowserAction ? (

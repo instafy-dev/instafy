@@ -16,7 +16,9 @@ import type { ChatMessage } from "../../../src/screens/studio/types";
 import { Composer } from "./Composer";
 import { useComposerAgentOptions } from "../../../src/screens/studio/components/useComposerAgentOptions";
 import { useAutomaticPartner } from "../../../src/screens/studio/components/useAutomaticPartner";
-import { AgentRoutePreview } from "../../../src/screens/studio/components/AgentRoutePreview";
+import { AgentRoutePreview, savedChangeAction } from "../../../src/screens/studio/components/AgentRoutePreview";
+import { reviewRequest } from "../../../src/screens/studio/components/agentHandoffDraft";
+import { ChatMessageMenuOverlay } from "../../../src/screens/studio/components/ChatPanelOverlays";
 import type { AgentReview } from "../../../src/conversations/agentReview";
 import { resolvePromptAgentSelection } from "../../../src/conversations/assistantMentions";
 import "../../../src/styles/tailwind.css";
@@ -244,10 +246,13 @@ const feedbackHandoff = {
 };
 const model = { id: "file:stand.glb", label: "stand.glb", target: { kind: "model", path: "stand.glb" } } as const;
 const initialHandles = ["alpha", "engineering-reviewer", "sage"];
+const noop = () => {};
 
 // The chat pane clips at the mobile header. Keep the actual review controls
 // and editor, with an inert refusal and no submission to a controller.
 function ReviewComposer({ followUp }: { followUp: boolean }) {
+  const source = followUp ? feedbackHandoff : handoff;
+  const [messageMenu, setMessageMenu] = useState<Parameters<typeof ChatMessageMenuOverlay>[0]["messageMenu"]>(null);
   const draftState = useState("");
   const [context, choose] = useState<string | null>("auto");
   const [review, setReview] = useState<AgentReview>();
@@ -264,21 +269,28 @@ function ReviewComposer({ followUp }: { followUp: boolean }) {
     agents: agentHandles.map(handle => ({ id: handle, handle, credentialId: handle, reasoningEffort: null })),
   });
   const menu = useComposerAgentOptions("fixture", routes, review, false, partnerPicker?.choice?.request.partnerHandle);
+  const action = savedChangeAction(routes, source);
   const controller = useChatRunStop({ conversationId: null, targets: [], canStop: false, viewerUserId: null });
   return <main className="relative mt-[57px] h-[calc(100dvh-57px)] overflow-hidden">
+    <Button onPress={() => setMessageMenu({
+      kind: "message", messageId: source.id, view: "actions", x: 16, y: 112, maxHeight: 240,
+    })}>Message actions</Button>
+    <ChatMessageMenuOverlay messageMenu={messageMenu} selectedMessageTokenUsage={null} onClose={() => setMessageMenu(null)}
+      onCopySelectedMessage={noop} onCopyConversation={noop} onCopyTokenUsage={noop}
+      onShowActionsView={noop} onShowTokenUsageView={noop} reviewLabel={action?.label}
+      onReviewChange={action && !draftState[0] ? () => {
+        setReview({ sourceMessageId: source.id, mode: "request" });
+        draftState[1](reviewRequest(action.handle, source));
+      } : undefined} />
     <Composer controller={controller} readOnly={false} recording={false} fullPage draftState={draftState}
+      composerActions={{ onAddAgent: () => setAgentHandles(handles => [...handles, `reader${handles.length}`]) }}
       artifactPicker={params.has("artifact") ? {
         scope: "fixture", choices: [model], selected: context ? model : undefined, onChoose: choose,
         awareness: context ? { mode: context === "auto" ? "auto" : "picked", open: [] } : null,
       } : undefined}
       chatInputOverrides={{ agentHandles, agentMentionMenu: menu.trigger }}
       replyContext={(draft, onDraft) => (
-        <AgentRoutePreview menu={menu} draft={draft} handoff={followUp ? feedbackHandoff : handoff} routes={routes}
-          onAddAgent={() => setAgentHandles(handles => [...handles, `reader${handles.length}`])}
-          onDraft={(text, _next, settings) => {
-            if (settings) setReview(settings);
-            onDraft(text);
-          }}
+        <AgentRoutePreview menu={menu} draft={draft} handoff={source} routes={routes} onDraft={onDraft}
           selection={selection} partnerPicker={partnerPicker}
           reviewDraft={review} onReviewChange={setReview} canEdit busy={false} disabled={false} onManage={() => {}}
           reviewRefusal={review?.requireDifferentAi

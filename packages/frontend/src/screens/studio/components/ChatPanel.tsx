@@ -7523,15 +7523,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         onCopyTokenUsage={() => void handleCopyTokenUsage()}
         selectedTextAvailable={Boolean(messageMenu?.selectedText)}
         reviewLabel={selectedReview?.label}
-        onReviewChange={supportsReview && selectedReview && selectedHandoff?.revision && !selectedHandoff.partial && !selectedHandoff.feedbackTo &&
+        onReviewChange={supportsReview && selectedReview && selectedHandoff &&
           !normalizedJobThread && !browserComposerActive && !projectWriteDisabled && !onboardingInputLocked &&
           !workerQuestionReply.active && !editingQueuedItem && !queueEditPending && !restoredMessageStash &&
           !assistantTurnPending && !messageTargetActive && !activeConversation?.nextDraft ? () => {
             if (!activeConversationId || !ensureProjectWriteAccess()) return;
-            if (latestInputValueRef.current.trim() || pendingReplyContextRef.current || imageAttachments.length) {
-              showStatus("Finish or stash your draft before asking for feedback.", "info", 3500);
+            if (latestInputValueRef.current.trim() || activeConversation?.reviewDraft || pendingReplyContextRef.current || imageAttachments.length) {
+              showStatus("Finish or stash your current draft first.", "info", 3500);
               return;
             }
+            if (selectedHandoff.savedLater) showStatus("Saved later, possibly with newer edits.", "info", 3500);
             const value = reviewRequest(selectedReview.handle, selectedHandoff);
             setReviewDraft(activeConversationId, {
               mode: "request", sourceMessageId: selectedHandoff.id,
@@ -7581,8 +7582,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             nextDraft={activeConversation?.nextDraft}
             reviewDraft={activeConversation?.reviewDraft}
             reviewRefusal={reviewRefusal}
-            supportsReview={supportsReview}
-            onAddAgent={openNewAgent}
             onReviewChange={(review) => {
               if (activeConversationId) setReviewDraft(activeConversationId, review);
             }}
@@ -7597,14 +7596,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             onWait={activeConversationControllerId && !messageStashMutating && !imageAttachments.length && inputValue.trim()
               ? () => { void handleStashDraft(); } : undefined}
             onManage={openAgentProfileSettings}
-            onDraft={(value, nextDraft, review) => {
+            onDraft={(value, nextDraft) => {
               if (!activeConversationId || !ensureProjectWriteAccess() || latestInputValueRef.current !== inputValue) return;
-              if (review) {
-                const recipient = value.split(/\s/, 1)[0].slice(1);
-                setReviewDraft(activeConversationId, {
-                  ...review, targetAgentId: availableAgents.find((agent) => agent.handle === recipient)?.id,
-                });
-              }
               if (nextDraft !== activeConversation?.nextDraft) setNextDraft(activeConversationId, nextDraft);
               latestInputValueRef.current = value;
               latestInputEditorStateRef.current = null;
@@ -7775,6 +7768,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           onSelectConnector: handleSelectConnector,
           onBrowseConnectors: openConnectBrowse,
           onConnectAi: user ? openGettingStartedConnectModal : undefined,
+          onAddAgent: user ? openNewAgent : undefined,
           installedSkillNames: installedSkills.names,
           onInsertCommand: handleInsertSlashCommand,
           onQueueMessage: () => {

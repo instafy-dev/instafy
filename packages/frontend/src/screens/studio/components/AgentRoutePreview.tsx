@@ -12,7 +12,7 @@ import { guardedReview, type AgentReview } from "../../../conversations/agentRev
 import { agentSteps } from "../../../conversations/agentHandoff";
 import type { ResolvedPromptAgentSelection } from "../../../conversations/assistantMentions";
 import { DARK_PANEL_SOFT_BG_CLASS } from "../../../theme/darkSurfaces";
-import { reviewRequest, splitAgentDraft, type AgentHandoff } from "./agentHandoffDraft";
+import { splitAgentDraft, type AgentHandoff } from "./agentHandoffDraft";
 import { firstRouteWarning, routeWarning, type AgentRoute } from "./agentRoute";
 
 type PreviewProps = {
@@ -24,11 +24,9 @@ type PreviewProps = {
   handoff: AgentHandoff | null;
   reviewDraft?: AgentReview;
   reviewRefusal?: string;
-  supportsReview?: boolean;
   onReviewChange?: (review?: AgentReview) => void;
-  onAddAgent?: () => void;
   nextDraft?: string;
-  onDraft: (value: string, nextDraft?: string, review?: AgentReview) => void;
+  onDraft: (value: string, nextDraft?: string) => void;
   onManage: (handle: string) => void;
   onWait?: () => void;
   disabled: boolean;
@@ -36,80 +34,27 @@ type PreviewProps = {
   busy: boolean;
 };
 
-// A handle can use the author's own connection. Only default to a different
-// agent with a route, and never redirect quoted feedback to a third party.
 function canReview(route: AgentRoute) {
   return !route.blocked && !!route.provider;
 }
 
-export function suggestedReviewer(routes: PreviewProps["routes"], handoff: AgentHandoff) {
-  return Array.from(routes.values()).find(route =>
-    route.handle !== handoff.handle && (!handoff.feedbackTo || route.handle === handoff.feedbackTo) && canReview(route),
-  );
-}
-
-// Opening settings before drafting an older change would lose its revision.
-// Name the author explicitly when that is the only draft we can offer.
+// Quoted feedback belongs to the original author. A new review can instead
+// use another available agent or ask the author about their own saved work.
 export function savedChangeAction(routes: PreviewProps["routes"], handoff: AgentHandoff) {
-  const reviewer = suggestedReviewer(routes, handoff);
-  if (reviewer) return { handle: reviewer.handle, label: `Ask @${reviewer.handle} for feedback…` };
-  const author = routes.get(handoff.handle);
-  return author ? {
-    handle: author.handle,
-    label: `Ask @${author.handle}${canReview(author) ? "…" : " (unavailable)"}`,
+  if (handoff.partial) return null;
+  if (handoff.feedbackTo) {
+    const author = routes.get(handoff.feedbackTo);
+    return author && canReview(author) ? {
+      handle: author.handle, label: handoff.shortened ? "Draft with excerpt…" : "Draft with feedback…",
+    } : null;
+  }
+  if (!handoff.revision) return null;
+  const reviewer = Array.from(routes.values()).find(route => route.handle !== handoff.handle && canReview(route))
+    ?? routes.get(handoff.handle);
+  return reviewer ? {
+    handle: reviewer.handle,
+    label: canReview(reviewer) ? `Ask @${reviewer.handle} for feedback…` : `Ask @${reviewer.handle} (unavailable)`,
   } : null;
-}
-
-// Not a valid @handle. Shared by the native selectors, never inserted into a draft.
-const NEW_AGENT = ":new";
-
-function reviewerOption(route: AgentRoute, author?: string) {
-  const available = canReview(route);
-  const label = !available ? " (unavailable)" : route.handle === author ? " (author)" : "";
-  return <option key={route.handle} value={route.handle} disabled={!available}>@{route.handle}{label}</option>;
-}
-
-function ReviewAction({ handoff, routes, onAddAgent, onDraft }: Pick<PreviewProps, "routes" | "onAddAgent" | "onDraft"> & {
-  handoff: AgentHandoff;
-}) {
-  const [picked, setPicked] = useState("");
-  const choice = picked ? routes.get(picked) : suggestedReviewer(routes, handoff);
-  const recipient = choice && canReview(choice) ? choice : null;
-  const feedback = !!handoff.feedbackTo;
-  const draftFor = (handle: string) => onDraft(reviewRequest(handle, handoff), undefined, {
-    sourceMessageId: handoff.id, mode: "request",
-  });
-  const author = routes.get(handoff.handle);
-  const solo = !feedback && routes.size === 1 && author && canReview(author);
-  return (
-    <>
-      {!solo && Array.from(routes.values()).some(canReview) ? (
-        <select className="field-sizing-content min-w-0 max-w-full cursor-pointer text-ellipsis bg-transparent py-1 font-medium pointer-coarse:min-h-11"
-          aria-label={feedback ? "Choose who follows up" : "Choose agent"}
-          value={recipient?.handle ?? ""} onChange={(event) => {
-            if (event.target.value === NEW_AGENT) onAddAgent?.();
-            else setPicked(event.target.value);
-          }}>
-          {!recipient ? <option value="" disabled>{feedback ? "Choose recipient" : "Choose agent"}</option> : null}
-          {Array.from(routes.values(), route => reviewerOption(route, feedback ? undefined : handoff.handle))}
-          {recipient && onAddAgent ? <option value={NEW_AGENT}>Add agent…</option> : null}
-        </select>
-      ) : null}
-      {recipient && !solo ? (
-        <Button type="button" variant="ghost" size="xs" tone="accent" onPress={() => draftFor(recipient.handle)}>
-          {feedback ? handoff.shortened ? "Draft with excerpt" : "Draft with feedback" : "Ask for feedback…"}
-        </Button>
-      ) : onAddAgent ? (
-        <Button type="button" variant="ghost" size="xs" tone="accent" onPress={onAddAgent}>Add agent</Button>
-      ) : null}
-      {solo ? (
-        <Button type="button" variant="ghost" size="xs" className="min-w-0 max-w-full" onPress={() => draftFor(author.handle)}>
-          <span className="truncate">Ask @{author.handle}…</span>
-        </Button>
-      ) : null}
-      {handoff.savedLater ? <span>Saved later, possibly with newer edits.</span> : null}
-    </>
-  );
 }
 
 function AgentOptions({ menu, recipient, picker, partnerPicker, review, onReviewChange, addReply }: {
@@ -178,19 +123,11 @@ function AgentOptions({ menu, recipient, picker, partnerPicker, review, onReview
 
 export function AgentRoutePreview({
   selection, routes, draft, menu, partnerPicker, nextDraft, handoff, onDraft, onManage, onWait, disabled, canEdit, busy,
-  reviewDraft, reviewRefusal, onReviewChange, onAddAgent, supportsReview = true,
+  reviewDraft, reviewRefusal, onReviewChange,
 }: PreviewProps) {
   // Only the unsent follow-up is persisted with the chat's draft. Undo is local.
   const [undo, setUndo] = useState<{ first: string; original: string } | null>(null);
   if (disabled || (!reviewDraft && draft.trimStart().startsWith("/"))) return null;
-  if (supportsReview && handoff && !handoff.partial && (handoff.feedbackTo || handoff.revision) && canEdit && !busy &&
-      !nextDraft && !draft.trim() && !reviewDraft) {
-    return (
-      <div data-testid="agent-route-preview" className={`mx-1 flex w-fit min-w-0 flex-wrap items-center gap-1 rounded-xl bg-slate-50 px-2 py-1 pointer-coarse:py-0 text-xs text-slate-700 dark:text-slate-200 ${DARK_PANEL_SOFT_BG_CLASS}`}>
-        <ReviewAction key={handoff.id} handoff={handoff} routes={routes} onDraft={onDraft} onAddAgent={onAddAgent} />
-      </div>
-    );
-  }
   const { targetHandles, explicitMentionedHandles, mentionedHandles } = selection;
   const target = targetHandles[0];
   const multi = targetHandles.length > 1;
@@ -208,21 +145,21 @@ export function AgentRoutePreview({
     draft.trim() && quote && !draft.includes(quote) && !busy;
   const canJoin = nextDraft && canEdit && undo?.first === draft;
   const canRestore = nextDraft && canEdit && !draft.trim();
-  const showRoute = !!target && (sticky || !!draft.trim()) && !canRestore;
+  const showRoute = !!target && !!draft.trim();
   const selected = menu?.target && routes.get(menu.target.handle);
   const leading = !multi && !!target && draft.match(/^@([a-z0-9_-]+)(?:\s|$)/i)?.[1]?.toLowerCase() === target;
-  const picker = selected?.handle === target && leading && steps.length <= 1 && canEdit && (routes.size > 1 || onAddAgent) ? (
+  const picker = selected?.handle === target && leading && steps.length <= 1 && canEdit && routes.size > 1 ? (
     <Select native size="sm" tone="ghost" fullWidth={false} className="inline-block max-w-full align-middle"
       selectClassName="field-sizing-content pl-0 font-semibold" aria-label="Change recipient"
       value={target} onChange={(event) => {
         menu?.close();
-        if (event.target.value === NEW_AGENT) onAddAgent?.();
-        else menu?.target?.edit({ recipient: event.target.value });
+        menu?.target?.edit({ recipient: event.target.value });
       }}>
-      {reviewDraft
-        ? Array.from(routes.values(), route => reviewerOption(route))
-        : Array.from(routes.keys(), name => <option key={name} value={name}>@{name}</option>)}
-      {onAddAgent ? <option value={NEW_AGENT}>Add agent…</option> : null}
+      {Array.from(routes.values(), route => (
+        <option key={route.handle} value={route.handle} disabled={!!reviewDraft && !canReview(route)}>
+          @{route.handle}{reviewDraft && !canReview(route) ? " (unavailable)" : ""}
+        </option>
+      ))}
     </Select>
   ) : null;
   const addReply = handoffButton ? (
@@ -245,7 +182,7 @@ export function AgentRoutePreview({
   const missingRecipient = guarded && (!leading || !routes.has(target));
   const grouped = multi && (steps.some(step => step.dependent) || (steps[0] && draft.slice(0, steps[0].index).trim()));
   const helper = partnerPicker?.choice?.request.partnerHandle;
-  if (!helper && !nextDraft && !sticky && !repeated && !warning && !grouped && !split && !reviewRefusal && !missingRecipient) {
+  if (!helper && !nextDraft && !(showRoute && (sticky || warning)) && !repeated && !grouped && !split && !reviewRefusal && !missingRecipient) {
     return options;
   }
   return <>
