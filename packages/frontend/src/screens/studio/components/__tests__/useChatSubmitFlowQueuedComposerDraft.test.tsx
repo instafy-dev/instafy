@@ -356,6 +356,30 @@ describe("useChatSubmitFlow queued composer draft", () => {
     expect(options.performSubmit).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])("releases a steer immediately and leaves the next draft alone (accepted=%s)", async (accepted) => {
+    const { composer, clearComposerIfUnchanged } = createComposer(TYPED_DRAFT);
+    let settle!: (ok: boolean) => void;
+    const options = createOptions({
+      clearComposerIfUnchanged, recoverDraft: vi.fn(),
+      submitSendIntent: () => new Promise(resolve => { settle = resolve; }),
+    });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    let submit!: Promise<boolean>;
+    await act(async () => {
+      submit = resultRef.current!.submitMessage(undefined, { intent: "steer", expectedActiveJobId: "job" });
+      expect(composer.draft).toBe("");
+      composer.draft = accepted ? TYPED_DRAFT : "New question";
+    });
+    await act(async () => { settle(accepted); await submit; });
+    expect(composer.draft).toBe(accepted ? TYPED_DRAFT : "New question");
+    expect(options.focusInput).toHaveBeenCalledTimes(1);
+    if (accepted) expect(options.recoverDraft).not.toHaveBeenCalled();
+    else expect(options.recoverDraft).toHaveBeenCalledWith(
+      "conversation-local", { draft: TYPED_DRAFT, draftEditorState: null },
+    );
+  });
+
   it.each(["queue", "steer"] as const)("shows a pending %s and unlocks without clearing an unconfirmed draft", async (intent) => {
     let settle!: (accepted: boolean) => void;
     const options = createOptions({ submitSendIntent: () => new Promise(resolve => { settle = resolve; }) });

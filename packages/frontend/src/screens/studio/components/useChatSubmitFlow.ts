@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
+import type { RecoveredDraft } from "../../../conversations/conversationState";
 import type { ResolvedPromptAgentSelection } from "../../../conversations/assistantMentions";
 import { agentSteps } from "../../../conversations/agentHandoff";
 import { guardedReview, readPromptAgentReview, readReviewSourceId, type AgentReview } from "../../../conversations/agentReview";
@@ -193,6 +194,7 @@ export function useChatSubmitFlow({
   broadcastTyping,
   clearComposerAfterQueue,
   clearComposerIfUnchanged,
+  recoverDraft,
   clearPendingBrowserLaunchMode,
   composerArtifact,
   composerAwareness,
@@ -267,6 +269,7 @@ export function useChatSubmitFlow({
   broadcastTyping: (isTyping: boolean, conversationId: string | null) => void;
   clearComposerAfterQueue: (conversationId: string, expectedDraft: string) => void;
   clearComposerIfUnchanged: (conversationId: string, expectedDraft: string) => void;
+  recoverDraft?: (conversationId: string, recover: RecoveredDraft) => void;
   clearPendingBrowserLaunchMode: () => void;
   /** A choice on the current draft. Replays always carry their own context. */
   composerArtifact?: ComposerArtifact | null;
@@ -573,9 +576,11 @@ export function useChatSubmitFlow({
     };
     const hasBrowserTask = !automatic && (personalBrowserActive || sharedBrowserActive ||
       shouldApplyBrowserPageTarget || shouldApplyNewBrowserLaunch);
-    // Participation can take a round trip, even on a new chat. Give ordinary
-    // text sends a fresh editor now. Keep drafts that may need a gate or prompt.
-    const composerReleased = idleComposerSend && !override && !review && !carriedImages.length &&
+    // Release ordinary text before participation checks or a wait for the
+    // first input poll. Leave drafts that may need a gate or prompt in place.
+    const steer = requestedIntent === "steer" && !!options?.expectedActiveJobId && !!controllerId &&
+      !!recoverDraft && !automatic && !sendingAttachment && !trimmed.startsWith("/");
+    const composerReleased = (idleComposerSend || steer) && !override && !review && !carriedImages.length &&
       !hasBrowserTask && !baseSubmitMetadata.mentionedUserIds && !options?.requireAgentTurn &&
       (!messageRequiresAi || (credentialsReady && !outOfCredits)) && !!activeConversationId;
     if (composerReleased) {
@@ -748,6 +753,11 @@ export function useChatSubmitFlow({
       : learnCommand || artifact?.kind === "browser" || workspaceMetadata ? "queue" : "steer";
 
     if (effectiveIntent === "queue" || effectiveIntent === "steer") {
+      const restore = () => {
+        if (composerReleased && activeConversationId && scopeAtSend === recoveryScope.current) {
+          recoverDraft?.(activeConversationId, { draft: messageToSend, draftEditorState: submittedEditorState });
+        }
+      };
       if (carriedImages.length > 0) {
         showStatus(
           effectiveIntent === "steer"
@@ -768,9 +778,8 @@ export function useChatSubmitFlow({
         focusInput();
         return false;
       }
-      let request: Record<string, unknown>;
       try {
-        request = buildServerSendQueuePromptBody({
+        const request = buildServerSendQueuePromptBody({
           message: dispatchedMessage,
           composerMessage: messageToSend,
           editorState: submittedEditorState,
@@ -781,21 +790,24 @@ export function useChatSubmitFlow({
           runtimeOverride: submitRuntimeOverride,
           intent: terminalRequest ? "terminal_command" : null,
         });
+        setPendingSubmission({ sendingIn: activeConversationId, intent: effectiveIntent });
+        const accepted = await submitSendIntent({
+          mode: effectiveIntent,
+          request,
+          targetAgentHandles: effectiveTargetAgentHandles,
+          expectedActiveJobId: effectiveIntent === "steer" ? options?.expectedActiveJobId ?? null : null,
+        });
+        if (!accepted) {
+          restore();
+          return false;
+        }
       } catch (error) {
+        restore();
         showStatus(error instanceof Error ? error.message : String(error), "error", 4500);
         return false;
       }
-      setPendingSubmission({ sendingIn: activeConversationId, intent: effectiveIntent });
-      const accepted = await submitSendIntent({
-        mode: effectiveIntent,
-        request,
-        targetAgentHandles: effectiveTargetAgentHandles,
-        expectedActiveJobId: effectiveIntent === "steer" ? options?.expectedActiveJobId ?? null : null,
-      });
-      if (!accepted) {
-        return false;
-      }
       consumeBrowserComposerTarget();
+      if (composerReleased) return true;
       if (activeConversationId) {
         if (effectiveIntent === "queue") {
           clearComposerAfterQueue(activeConversationId, messageToSend);
@@ -1077,6 +1089,7 @@ export function useChatSubmitFlow({
     browserSessionOpen,
     clearComposerAfterQueue,
     clearComposerIfUnchanged,
+    recoverDraft,
     clearPendingBrowserLaunchMode,
     composerArtifact,
     composerAwareness,
