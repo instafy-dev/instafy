@@ -1,5 +1,5 @@
 import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
-import { CubeScan, Download, EditPencil, Refresh } from "iconoir-react";
+import { CubeScan, Download, MoreHoriz, Refresh } from "iconoir-react";
 import { ModelViewButton } from "./ModelViewButton";
 import { Button } from "../components/Button";
 import { Input } from "../components/Input";
@@ -34,6 +34,8 @@ export interface ARWorkspaceProps {
   /** Stop the scan camera while the dialog confirms whether to discard edits. */
   confirmingClose?: boolean;
   source?: { format: ModelFormat; url: string; path?: string };
+  /** File metadata stays with Files. Show its action on demand. */
+  fileDetails?: ReactNode;
   refresh?: ModelRefresh;
   comparing?: boolean;
   selectedPart?: ModelPart | null;
@@ -52,16 +54,13 @@ export interface ARWorkspaceProps {
 
 function partInstruction(prompt: PartFocus["prompt"], edit: Edit, groupedScan: boolean, failed: boolean) {
   if (prompt === "checking") return "Checking this part against the saved model…";
-  const adjusted = edit.percent !== initialEdit.percent || edit.yaw !== initialEdit.yaw;
-  if (adjusted && edit.note) return "Open Adjust model, reset size and rotation and clear your new note to select a part.";
-  if (adjusted) return "Open Adjust model and reset size and rotation to select a part.";
-  if (edit.note) return "Clear your new note to select a part.";
+  if (edit.note) return "Clear your note in More model options to select a part.";
   if (failed) return "Choose a part again for chat.";
   return groupedScan ? "Tap a surface again for chat." : "Tap a part again for chat.";
 }
 
 function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPick, updateStatus, calibration: Calibration, correction,
-  onPreview, onDownload, savedModel, copyAction }: {
+  onPreview, onDownload, savedModel, copyAction, fileDetails }: {
   scene: ModelScene;
   edit: Edit;
   onEdit: (value: Edit) => void;
@@ -74,6 +73,7 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
   onDownload: () => void;
   savedModel: boolean;
   copyAction: ReactNode;
+  fileDetails?: ReactNode;
   calibration?: PreviewTools["calibration"];
   correction?: ReactNode;
 }) {
@@ -90,9 +90,8 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
   const required = partFocus?.required;
   const prompt = partFocus?.prompt ?? (required && !selectedPart ? "reselect" : undefined);
   const hintId = useId();
-  const adjustmentsId = useId();
-  const [adjusting, setAdjusting] = useState(false);
-  const adjusted = edit.percent !== initialEdit.percent || edit.yaw !== initialEdit.yaw;
+  const optionsId = useId();
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const pick = useRef({ scene, onPick, prompt });
   useLayoutEffect(() => {
     pick.current = { scene, onPick: busy ? undefined : onPick, prompt };
@@ -154,19 +153,19 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
         <ModelViewButton label="Reset view" isDisabled={busy || failed} onPress={() => view.current?.reset()}>
           <Refresh aria-hidden="true" />
         </ModelViewButton>
-        <ModelViewButton label="Adjust model" aria-expanded={adjusting} aria-controls={adjustmentsId}
-          variant={adjusting ? "primary" : "outline"} onPress={() => setAdjusting(open => !open)}>
-          <EditPencil aria-hidden="true" />
-          {!adjusting && (adjusted || edit.note) && <span className="absolute right-0.5 top-0.5 size-2.5 rounded-full bg-primary-600 ring-2 ring-white">
-            <span className="sr-only">Model has adjustments</span>
-          </span>}
-        </ModelViewButton>
         <ModelViewButton label="Download GLB" isDisabled={busy} onPress={onDownload}>
           <Download aria-hidden="true" />
         </ModelViewButton>
         {onPreview && <ModelViewButton label="View in AR" isDisabled={busy} onPress={onPreview}>
           <CubeScan aria-hidden="true" />
         </ModelViewButton>}
+        <ModelViewButton label="More model options" aria-expanded={optionsOpen} aria-controls={optionsId}
+          variant={optionsOpen ? "primary" : "outline"} onPress={() => setOptionsOpen(open => !open)}>
+          <MoreHoriz aria-hidden="true" />
+          {!optionsOpen && edit.note && <span className="absolute right-0.5 top-0.5 size-2.5 rounded-full bg-primary-600 ring-2 ring-white">
+            <span className="sr-only">Unsaved note</span>
+          </span>}
+        </ModelViewButton>
       </div>
     </div>
     <div id={hintId} role="status" className={pickable && prompt && !updateStatus ? "px-3 py-2 text-xs" : "sr-only"}>
@@ -174,25 +173,20 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
         : <>{pickable && !failed && pickHint}Drag to orbit. Pinch or scroll to zoom.</>}
     </div>
     {updateStatus && <div className="px-3 py-2 text-xs">{updateStatus}</div>}
-    <div id={adjustmentsId} hidden={!adjusting}>
+    <div id={optionsId} hidden={!optionsOpen}>
       <div className={`mx-auto flex max-w-xl flex-col gap-3 ${savedModel ? "p-4" : ""}`}>
-        {(["percent", "yaw"] as const).map(key => {
-          const scale = key === "percent";
-          return <label className="flex items-center gap-3 tabular-nums" key={key}>
-            <span className="w-16">{scale ? "Scale" : "Rotation"}</span>
-            <input className="min-w-0 flex-1 accent-primary-600" type="range" min={scale ? 10 : -180}
-              max={scale ? 300 : 180} value={edit[key]} disabled={busy} aria-label={scale ? "Scale" : "Rotation"}
-              onChange={event => onEdit({ ...edit, [key]: event.target.valueAsNumber })} />
-            <span className="min-w-12 text-right">{Math.round(edit[key] * 100) / 100}{scale ? "%" : "°"}</span>
-          </label>;
-        })}
         <Input size="sm" aria-label="Model note" placeholder="Add a note to this copy" value={edit.note}
           maxLength={240} disabled={busy} onChange={event => onEdit({ ...edit, note: event.target.value })} />
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button size="sm" variant="ghost" isDisabled={busy || !adjusted}
-            onPress={() => onEdit({ ...initialEdit, note: edit.note })}>Reset size and rotation</Button>
-          {savedModel && (copyAction || <span className="text-xs">Download GLB to keep your changes.</span>)}
+        <div className="flex flex-wrap items-center gap-2">
+          {fileDetails}
+          {edit.note && <Button size="sm" variant="ghost" isDisabled={busy}
+            onPress={() => onEdit({ ...edit, note: "" })}>Clear note</Button>}
+          {savedModel && <div className="ml-auto">{copyAction || <span className="text-xs">Download GLB to keep your note.</span>}</div>}
         </div>
+        {scene.notes.length > 0 && <div className="rounded-xl bg-slate-100 p-3 dark:bg-white/5">
+          <p className="mb-1 text-xs font-medium">Saved notes · Dimensions in notes may be outdated</p>
+          {scene.notes.map((note, i) => <p key={i} className="break-words">{note}</p>)}
+        </div>}
       </div>
     </div>
     {correction}
@@ -205,10 +199,6 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
       <p className="text-xs">Object Capture estimate. Check the dimensions against the real object.</p>}
     {Calibration && scene.heightMm > 0 && <Calibration key={scene.model.uuid}
       heightMm={scene.heightMm} percent={edit.percent} busy={busy} onScale={percent => onEdit({ ...edit, percent })} />}
-    {scene.notes.length > 0 && <div className="rounded-xl bg-slate-100 p-3 dark:bg-white/5">
-      <p className="mb-1 text-xs font-medium">Saved notes · Dimensions in notes may be outdated</p>
-      {scene.notes.map((note, i) => <p key={i} className="break-words">{note}</p>)}
-    </div>}
   </>;
 }
 
@@ -224,7 +214,7 @@ function download(file: ModelFile, path?: string) {
 }
 
 export default function ARWorkspace({
-  source, refresh, comparing, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange,
+  source, fileDetails, refresh, comparing, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange,
   selectedPart, selectedPartBlobOid, partFocus, onPickPart, onExitPhotoScan, confirmingClose,
 }: ARWorkspaceProps) {
   const [status, setStatus] = useState(NO_AR);
@@ -362,8 +352,8 @@ export default function ARWorkspace({
   const updateStatus = update.waiting && !comparing && !busy && (
     dirty ? <p role="status" className="min-w-[12rem] flex-1 rounded-lg bg-amber-500/10 px-2 py-1">
       {refresh?.blobOid ? <>
-        A newer version is available.{saveCopy ? " Save a copy to keep your adjustments." : ""}
-        {" "}Clear your changes in Adjust model to load it.
+        A newer version is available.{saveCopy ? " Save a copy to keep your note." : ""}
+        {" "}Clear your note in More model options to load it.
       </> : "Studio will check for updates after you finish editing."}
     </p> : update.failed ? <div role="alert" className="flex items-center gap-2">
       <span>Couldn’t update the model.{asset && " Your view is unchanged."}</span>
@@ -458,13 +448,13 @@ export default function ARWorkspace({
       {asset && <>
         {tools?.warning && <p role="alert">{tools.warning}</p>}
         {asset.scene ? <ModelEditor scene={asset.scene} edit={edit} onEdit={next => { setSaved(""); setEdit(next); }}
-          busy={busy} updateStatus={updateStatus} savedModel={savedModel} copyAction={copyAction}
+          busy={busy} updateStatus={updateStatus} savedModel={savedModel} copyAction={copyAction} fileDetails={fileDetails}
           onPreview={preview} onDownload={exportCopy} selectedPart={replaced ? null : selectedPart}
           partFocus={replaced ? { required: !!partFocus?.required, prompt: "reselect" } : partFocus}
           calibration={asset.scene.fromObjectCapture ? tools?.calibration : undefined}
           correction={tools?.correction?.({ disabled: busy || !!confirmingClose, rebuild })}
           onPick={canPick ? part => onPickPart(part, loadedOid) : undefined} /> :
-          <p>USDZ model · {(asset.file.bytes.length / 1048576).toFixed(2)} MiB. Preview it in the iOS app.</p>}
+          <p>Preview this USDZ model in the iOS app.</p>}
         {!savedModel && <div className="flex flex-wrap gap-2">
           {!asset.scene && preview && <Button size="sm" isDisabled={busy} onPress={preview}>View in AR</Button>}
           {copyAction}
@@ -491,6 +481,7 @@ export default function ARWorkspace({
           Use saved copy in chat
         </Button>}
       {error && <p role="alert" className="text-rose-700 dark:text-rose-300">{error}</p>}
+      {source && !asset?.scene && (asset || error) && fileDetails}
       {source && !asset && error && (
         <a href={source.url} target="_blank" rel="noreferrer" className="underline">Open original in new tab</a>
       )}

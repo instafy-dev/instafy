@@ -38,8 +38,8 @@ async function render(update?: ModelRefresh, comparing = false) {
     comparing={comparing} onEditorState={onEditorState} onTransform={onTransform} />));
 }
 async function note(value: string) {
-  const adjust = host.querySelector<HTMLButtonElement>('button[aria-label="Adjust model"]')!;
-  if (adjust.getAttribute("aria-expanded") !== "true") await act(async () => adjust.click());
+  const options = host.querySelector<HTMLButtonElement>('button[aria-label="More model options"]')!;
+  if (options.getAttribute("aria-expanded") !== "true") await act(async () => options.click());
   const input = host.querySelector<HTMLInputElement>('input[aria-label="Model note"]')!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
@@ -168,7 +168,7 @@ it("keeps a stale chat target distinct from choosing the whole model, even after
   expect(menu.selectedOptions[0].label).toBe("Select again");
   expect(menu.textContent).not.toContain("Whole model");
   await note("A local note");
-  expect(host.textContent).toContain("Clear your new note to select a part.");
+  expect(host.textContent).toContain("Clear your note in More model options to select a part.");
   await note("");
   expect(mountView).toHaveBeenCalledOnce();
 });

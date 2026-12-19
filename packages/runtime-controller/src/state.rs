@@ -327,6 +327,8 @@ pub(crate) struct EventHub {
     /// Lease polls waiting on this node for work, per project. Held weakly:
     /// an entry lives as long as one of its waiting polls.
     lease_wakers: Arc<StdMutex<HashMap<Uuid, std::sync::Weak<tokio::sync::Notify>>>>,
+    /// Local scheduler hints only. These never enter the workspace event stream.
+    support_wakes: broadcast::Sender<Uuid>,
     /// Per-org spacing of `credits.updated`.
     pub(crate) credit_signals: SignalCoalescer,
 }
@@ -579,8 +581,18 @@ impl EventHub {
             outbound,
             project_watchers: Claims::default(),
             lease_wakers: Arc::new(StdMutex::new(HashMap::new())),
+            support_wakes: broadcast::Sender::new(128),
             credit_signals: SignalCoalescer::new(CREDITS_UPDATED_INTERVAL),
         }
+    }
+
+    pub(crate) fn wake_support_automation(&self, automation_id: Uuid) {
+        // The committed row survives even if this node has no scheduler.
+        let _ = self.support_wakes.send(automation_id);
+    }
+
+    pub(crate) fn support_automation_wakes(&self) -> broadcast::Receiver<Uuid> {
+        self.support_wakes.subscribe()
     }
 
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<ControllerEvent> {

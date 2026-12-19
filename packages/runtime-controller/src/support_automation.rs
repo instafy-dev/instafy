@@ -62,11 +62,12 @@ pub(crate) async fn enqueue(
     source_id: Uuid,
     kind: &str,
     activity_at: DateTime<Utc>,
-) -> ApiResult<()> {
+) -> ApiResult<Option<Uuid>> {
     // The caller holds the report row. A new customer message supersedes
     // pending work on this case, but never changes a committed run receipt.
+    // Each reporter has at most one route. Only a fresh insert needs a wake.
     transaction
-        .execute(
+        .query_opt(
             "with added as (
            insert into support_automation_events (route_id, report_id, source_id, kind, activity_at)
            select r.id, b.id, $2, $3, $4
@@ -79,15 +80,17 @@ pub(crate) async fn enqueue(
                   where route_id=r.id and report_id=b.id and kind='submitted'))
            on conflict (route_id, source_id) do nothing
            returning route_id
+         ), superseded as (
+           update support_automation_events e set superseded=true from added
+            where e.route_id=added.route_id and e.report_id=$1 and e.source_id<>$2
+              and e.run_id is null and not e.superseded
          )
-         update support_automation_events e set superseded=true from added
-          where e.route_id=added.route_id and e.report_id=$1 and e.source_id<>$2
-            and e.run_id is null and not e.superseded",
+         select r.automation_id from added join support_automation_routes r on r.id=added.route_id",
             &[&report_id, &source_id, &kind, &activity_at],
         )
         .await
-        .map_err(|_| internal_error("failed to queue private support event"))?;
-    Ok(())
+        .map(|row| row.map(|r| r.get(0)))
+        .map_err(|_| internal_error("failed to queue private support event"))
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -308,8 +308,71 @@ async fn with_fixture(
 }
 
 #[tokio::test]
+async fn support_dispatches_matching_steps_before_first_scheduler_tick() -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    with_fixture("support-wake", async |case| {
+        let selected = Uuid::new_v4();
+        sql(
+            &case.pool,
+            "insert into user_credentials (id,user_id,kind,nonce_b64,ciphertext_b64,metadata,is_default)
+             values ($1,$2,'codex_auth_json','inert','fixture','{}',true)",
+            &[&selected, &case.owner_id],
+        )
+        .await?;
+        let pin = json!({"supportSubscription":{
+            "schemaVersion":1, "credentialId":selected, "reporterId":case.reporter_id,
+            "oneSubmissionSha256":hex::encode(Sha256::digest(SHARED_STEPS.as_bytes()))
+        }});
+        sql(
+            &case.pool,
+            "update automations set metadata=$2 where id=$1",
+            &[&case.automation_id, &pin],
+        )
+        .await?;
+        let before_poll = crate::background_loops::AUTOMATION_SCHEDULER.offset / 2;
+        tokio::time::timeout(before_poll, async {
+            crate::automations::spawn_automation_scheduler(case.state.clone());
+            let ordinary = case.report().await?;
+            case.elapse_report_cooldown(ordinary).await?;
+            let (status, report) = automation_json_request(
+                &case.app,
+                "POST",
+                "/support/reports",
+                &case.reporter_token,
+                json!({"expectedUserId":case.reporter_id,"clientRequestId":Uuid::new_v4(),
+                       "message":"Test wake","automationReproduction":SHARED_STEPS}),
+            )
+            .await?;
+            assert_eq!(status, StatusCode::CREATED);
+            let report = Uuid::parse_str(report["id"].as_str().context("missing report")?)?;
+            eventually("subscription-only job on the matching submission", || async {
+                let ready: bool = sql_one(
+                    &case.pool,
+                    "select exists(select 1 from support_automation_events e
+                       join agent_jobs j on j.id=e.job_id join runs r on r.id=e.run_id
+                      where e.report_id=$1 and j.credential_id=$2
+                        and j.payload->'support_subscription_only'='true'::jsonb
+                        and r.metadata->>'managedAiUsed'='false')",
+                    &[&report, &selected],
+                )
+                .await?;
+                Ok(ready.then_some(()))
+            })
+            .await
+        })
+        .await
+        .context("support waited for the polling scheduler")??;
+        case.tick().await?;
+        assert_eq!(case.jobs().await?, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn support_submission_replay_enqueues_once() -> anyhow::Result<()> {
     with_fixture("support-submit", async |case| {
+        let mut wakes = case.state.events.support_automation_wakes();
         let request_id = Uuid::new_v4();
         let (a, b) = tokio::try_join!(
             case.submit(case.reporter_id, &case.reporter_token, request_id),
@@ -319,6 +382,8 @@ async fn support_submission_replay_enqueues_once() -> anyhow::Result<()> {
         statuses.sort_unstable();
         assert_eq!(statuses, [200, 201]);
         assert_eq!(a.1, b.1);
+        assert_eq!(wakes.try_recv()?, case.automation_id);
+        assert!(wakes.is_empty());
         let report_id = Uuid::parse_str(a.1["id"].as_str().context("missing report")?)?;
         let count: i64 = sql_one(
             &case.pool,
@@ -348,6 +413,7 @@ async fn support_submission_replay_enqueues_once() -> anyhow::Result<()> {
 async fn only_customer_messages_enqueue_follow_up_and_reopen_once() -> anyhow::Result<()> {
     with_fixture("support-reopen", async |case| {
         let report = case.report().await?;
+        let mut wakes = case.state.events.support_automation_wakes();
         let path = format!("/bug-reports/{report}");
         let operator = async |method: &str, path: &str, body| {
             automation_json_request(&case.app, method, path, &case.operator_token, body).await
@@ -377,11 +443,14 @@ async fn only_customer_messages_enqueue_follow_up_and_reopen_once() -> anyhow::R
                 assert_eq!(case.event_count().await?, 2);
             }
             let request = Uuid::new_v4();
+            assert!(wakes.is_empty());
             let (status, posted) = case.follow_up(report, request).await?;
             assert_eq!(status, StatusCode::CREATED, "{posted}");
             let replay = case.follow_up(report, request).await?;
             assert_eq!(replay.0, StatusCode::OK);
             assert_eq!(posted, replay.1);
+            assert_eq!(wakes.try_recv()?, case.automation_id);
+            assert!(wakes.is_empty());
             let message = Uuid::parse_str(
                 posted["message"]["id"]
                     .as_str()
@@ -408,6 +477,7 @@ async fn only_customer_messages_enqueue_follow_up_and_reopen_once() -> anyhow::R
 async fn support_enrollment_requires_the_exact_reporter_and_source() -> anyhow::Result<()> {
     with_fixture("support-excluded", async |case| {
         case.prepare_dispatch().await?;
+        let wakes = case.state.events.support_automation_wakes();
         // Even a member of the destination project cannot activate the route.
         let (status, _) = case
             .submit(case.operator_id, &case.operator_token, Uuid::new_v4())
@@ -447,6 +517,7 @@ async fn support_enrollment_requires_the_exact_reporter_and_source() -> anyhow::
         assert_eq!(case.event_count().await?, 0);
         assert_eq!(case.jobs().await?, 0);
 
+        assert!(wakes.is_empty());
         // The same active automation should pick up a new report from the enrolled account.
         case.elapse_report_cooldown(outside_space).await?;
         case.report().await?;
@@ -551,8 +622,8 @@ async fn refuse_event_writes(
          begin
              raise exception 'support event refused (injected)' using errcode = '23514';
          end $$;
-         create trigger {refusal} before insert or update of run_id on support_automation_events
-           for each row when (new.route_id = '{route}') execute function {refusal}();"
+         create constraint trigger {refusal} after insert or update of run_id on support_automation_events
+           deferrable initially deferred for each row when (new.route_id = '{route}') execute function {refusal}();"
         ))
         .await?;
     let result = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(run())).await;
@@ -570,6 +641,8 @@ async fn refuse_event_writes(
 #[tokio::test]
 async fn failed_event_insertion_rolls_back_customer_submission() -> anyhow::Result<()> {
     with_fixture("support-rollback", async |case| {
+        // Queue insertion succeeds but the transaction fails at commit.
+        let mut wakes = case.state.events.support_automation_wakes();
         let request_id = Uuid::new_v4();
         refuse_event_writes(case, async || {
             let (status, _) = case
@@ -587,11 +660,13 @@ async fn failed_event_insertion_rolls_back_customer_submission() -> anyhow::Resu
         )
         .await?;
         assert!(!persisted);
+        assert!(wakes.is_empty());
         let (status, _) = case
             .submit(case.reporter_id, &case.reporter_token, request_id)
             .await?;
         assert_eq!(status, StatusCode::CREATED);
         assert_eq!(case.event_count().await?, 1);
+        assert_eq!(wakes.try_recv()?, case.automation_id);
         Ok(())
     })
     .await
@@ -1053,7 +1128,11 @@ async fn paused_support_keeps_events_and_concurrent_ticks_dispatch_once() -> any
             &[&case.route_id],
         )
         .await?;
+        let mut wakes = case.state.events.support_automation_wakes();
         case.set_status("active").await?;
+        assert_eq!(wakes.try_recv()?, case.automation_id);
+        case.set_status("active").await?;
+        assert!(wakes.is_empty());
         // Simulate another scheduler already working on this automation.
         sql(
             &case.pool,
