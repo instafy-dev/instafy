@@ -305,6 +305,55 @@ to observe a rare miss. Only the lead's first prompt can include the fixed summa
 Test whether it actually changes decisions on unseen work. Small related
 samples cannot establish the rate of rare catches.
 
+### Comparing discovery with a fixed reading budget
+
+Use [discovery.mjs](../scripts/fixtures/research-project/discovery.mjs) in
+an evaluator outside the space to isolate how agents choose evidence.
+It is a pure fixture. It never fetches a source, signs in or starts a job.
+Keep scoring keys separate. Decide on a question, a ceiling of 5–24
+distinct cards, and at most 100 checked source cards. Use one uppercase
+letter and two digits for each unique ID. Freeze the same index and card
+order across runs.
+
+Each call to `step(config, transcript)` returns the next requests in order.
+The first prompt contains only the question and index. After planning,
+each reader sees the same first batch. The remaining places go to their
+ranked requests in rotation. Empty lists stop further reads. The final
+turn gets the selected evidence. A team reconciles the notes too.
+To replay recorded replies offline, run this from the repository root.
+
+```js
+import { step } from "./scripts/fixtures/research-project/discovery.mjs";
+
+const items = Array.from({ length: 5 }, (_, i) => ({
+  id: "A0" + i, title: "Record " + i,
+  url: "https://example.org/" + i, text: "Observation " + i,
+}));
+const config = { question: "Which records agree?", items, limit: 5, mode: "auto" };
+const transcript = [
+  ['{"width":2,"read":["A00","A01"]}'],
+  ['{"notes":"Check dates","more":["A02"]}', '{"notes":"Check units","more":[]}'],
+];
+const next = step(config, transcript);
+console.log(next.selected, next.requests[0].stage);
+```
+
+For a live comparison use the two owned profiles in fresh read-only
+conversations, with the proxy account handling team verification.
+Enforce tool restrictions in the runner, check receipts and reject any
+external reads. A prompt alone cannot enforce permissions. Append one
+array of raw replies per stage in request order. The last call returns
+the answer and no requests. Record failed trials as well.
+
+Run `codex` and `claude` as solo baselines, `pair` for two readers,
+`auto` for the lead's choice of one or two and optionally `five` for
+five contexts alternating between two profiles. Report actual concurrency.
+The common ceiling controls access to unique evidence. Repeated context,
+tokens and time may differ. Compare the final decision, supporting
+citations and significant omissions with the fastest qualifying solo.
+Check what the first reader already requested before attributing a
+discovery to another reader.
+
 ### Comparing open-ended web research
 
 Use [web.mjs](../scripts/fixtures/research-project/web.mjs) outside the space
