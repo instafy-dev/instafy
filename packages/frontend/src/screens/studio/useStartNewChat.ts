@@ -4,6 +4,7 @@ import { findReusableBlankConversation, isReusableBlankConversation } from "../.
 import { NEW_CHAT_TITLE } from "../../conversations/conversationState";
 import { controllerClient } from "../../sdk/instafy";
 import { isUUID } from "../../utils/uuid";
+import { focusChatAfterClick } from "../../workspace/focusChatComposer";
 import { useWorkspaceTabs } from "../../workspace/WorkspaceTabsProvider";
 
 /** What the empty chat New chat makes says before the person writes. */
@@ -39,6 +40,7 @@ export function useStartNewChat({
   const { openConversationTab } = useWorkspaceTabs();
 
   return useCallback(() => {
+    focusChatAfterClick();
     beforeOpen();
     const active = conversations.find((conversation) => conversation.localId === activeConversationId) ?? null;
     const blank = isReusableBlankConversation(active) ? active : findReusableBlankConversation(conversations);

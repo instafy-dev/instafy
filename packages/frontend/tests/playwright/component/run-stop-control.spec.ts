@@ -82,6 +82,19 @@ async function appendLine(page: Page, text: string) {
   await page.keyboard.type(text);
 }
 
+test("Escape after clicking + returns typing to the end of the draft", async ({ page }) => {
+  const errors = await openFixture(page, "ordinary");
+  const input = page.getByTestId("chat-input");
+  await input.fill("Keep");
+  await page.getByRole("button", { name: "Open composer actions" }).click();
+  await expect(page.getByTestId("composer-action-menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(input).toBeFocused();
+  await page.keyboard.type(" typing");
+  await expect(input).toHaveText("Keep typing");
+  expect(errors).toEqual([]);
+});
+
 test("an ordinary @tag opens options from the keyboard without sending or changing the message", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 800 });
   const errors = await openFixture(page, "ordinary");

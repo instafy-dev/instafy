@@ -79,6 +79,32 @@ describe("New chat", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
+  it("requests desktop focus after opening, unless focus has moved elsewhere", async () => {
+    const focus = vi.fn();
+    const other = document.createElement("button");
+    document.body.appendChild(other);
+    window.addEventListener("instafy:focus-composer", focus);
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    vi.useFakeTimers();
+    try {
+      mocks.conversations = [];
+      await render();
+      await act(async () => start());
+      expect(focus).not.toHaveBeenCalled();
+      vi.advanceTimersToNextFrame();
+      expect(focus).toHaveBeenCalledOnce();
+      await act(async () => start());
+      other.focus();
+      vi.advanceTimersToNextFrame();
+      expect(focus).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      window.removeEventListener("instafy:focus-composer", focus);
+      other.remove();
+    }
+  });
+
   // A local test: the space's first, empty "New chat" stayed in the tab bar
   // beside every chat New chat made after it.
   it("stays in an empty chat instead of making another", async () => {
