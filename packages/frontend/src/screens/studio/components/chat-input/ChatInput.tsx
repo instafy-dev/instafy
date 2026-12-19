@@ -7,7 +7,7 @@ import { HistoryPlugin } from "@lexical/react/LexicalHistoryPlugin";
 import { OnChangePlugin } from "@lexical/react/LexicalOnChangePlugin";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
 import type { EditorState, LexicalEditor } from "lexical";
-import { $getRoot, $getSelection, $isRangeSelection } from "lexical";
+import { $getRoot, $getSelection, $isRangeSelection, $setSelection } from "lexical";
 import { RecordingIndicator } from "../RecordingIndicator";
 import { textTones } from "../../../../styles/typography";
 import { AgentMentionNode } from "./AgentMentionNode";
@@ -237,7 +237,11 @@ function ChatInputEditor(
       clear: () => {
         lastValueRef.current = "";
         lastEditorStateRef.current = null;
-        editor.update(() => $applyChatInputText(""));
+        // Clearing a background draft must not reclaim focus from the reader.
+        editor.update(() => {
+          $applyChatInputText("");
+          if (editor.getRootElement() !== document.activeElement) $setSelection(null);
+        });
       },
     }),
     [editor]

@@ -905,6 +905,7 @@ export function ChatComposerSurface({
   );
 
   const touchSendModePicker = useTouchSendModePicker({
+    keyboardOpen: nativeKeyboardOpen,
     primaryMode: primaryActionMode,
     primaryDisabled: mutationDisabled || sendButtonDisabled,
     queueDisabled:

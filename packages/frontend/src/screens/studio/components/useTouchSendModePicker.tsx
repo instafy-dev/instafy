@@ -26,6 +26,7 @@ import {
 } from "./touchSendModePicker";
 
 type TouchSendModePickerOptions = {
+  keyboardOpen: boolean;
   primaryMode: TouchSendModePrimary;
   primaryDisabled: boolean;
   queueDisabled: boolean;
@@ -111,6 +112,7 @@ function formatEnabledModeLabels(layout: TouchSendModePickerLayout): string {
 }
 
 export function useTouchSendModePicker({
+  keyboardOpen,
   primaryMode,
   primaryDisabled,
   queueDisabled,
@@ -207,7 +209,7 @@ export function useTouchSendModePicker({
       }
       // Keep the tap's synthetic mouse-down from moving focus off the editor
       // and dismissing the Android keyboard. The click still delivers Send.
-      event.preventDefault();
+      if (keyboardOpen) event.preventDefault();
       clearHoldTimer();
       anchorRectRef.current = domRect(event.currentTarget.getBoundingClientRect());
       stateRef.current = startTouchSendModePicker(
@@ -314,7 +316,7 @@ export function useTouchSendModePicker({
         vibrate(12);
       }, TOUCH_SEND_MODE_HOLD_DELAY_MS);
     },
-    [clearHoldTimer, currentLayout, reset],
+    [clearHoldTimer, currentLayout, keyboardOpen, reset],
   );
 
   const handleContextMenu = useCallback((event: ReactMouseEvent<HTMLButtonElement>) => {
