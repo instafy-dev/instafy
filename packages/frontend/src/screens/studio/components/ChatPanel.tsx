@@ -5130,7 +5130,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     })();
   }, [currentRuntime?.isLikelyLocal, ensureDesktopRuntime, ensureHostedRuntime]);
 
-  const { submissionPending, sendingMessage, sendingIntent, submitMessage } = useChatSubmitFlow({
+  const { submissionPending, followUpJobId, sendingMessage, sendingIntent, submitMessage } = useChatSubmitFlow({
     composerArtifact,
     composerAwareness,
     composerBrowserTransport: composerArtifact?.kind === "browser" ? browserTransport : null,
@@ -6571,7 +6571,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     queueStatusLabel,
     sendingAttachment,
     sharedBrowserSendBlocked: sharedBrowserSendBlocker !== null,
-    submissionPending,
+    submissionPending: submissionPending && !(composerPrimaryActionMode === "steer" &&
+      followUpJobId && followUpJobId === expectedActiveJobId),
     totalQueuedCount,
     voiceHoldActive,
     voiceInputListening,
