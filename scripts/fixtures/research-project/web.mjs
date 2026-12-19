@@ -3,6 +3,7 @@ export const questions = {
   feeds: "We’re building a reading app that imports RSS 2.0, Atom and JSON Feed 1.1. How should we match an updated item with an earlier one without accidentally losing posts? Compare the three formats’ identity and date guarantees, propose a fallback for missing IDs, and point out where a seemingly reasonable rule could fail. Check the original specifications and cite them.",
   worlds: "Our museum has room for a three-panel exhibit on rivers and oceans beyond Earth. Compare Mars, Titan and Europa. For each, choose one compelling finding, explain what a named mission actually measured versus what is inferred, identify the liquid and when and where it existed, and flag one tempting overstatement. Which panel should we open with, and why? Cite authoritative evidence.",
   index: "We need offline keyword search for a museum catalogue with daily edits, occasional bulk imports and multilingual titles. Should we use SQLite FTS5, DuckDB full-text search or PostgreSQL full-text search? Compare update behavior and language configuration, describe a specific operational trap in each, and recommend a practical deployment and test plan. Cite the official documentation.",
+  photo: "We’re rebuilding a photo exhibition for mobile visitors on slow connections. It has a full-width opening photo, ornamental dividers, 40 thumbnails that are the only links to individual exhibits, and a detailed timeline graphic. What should the editor and developer change for accessibility, download size and first paint? Give concrete markup examples and primary documentation links.",
 };
 
 // Grade the final answer manually. Record one point for each complete, accurate
@@ -52,6 +53,20 @@ export const checkpoints = {
     "Proposes observable freshness and multilingual checks, including old and new title matches.",
     "Cites official documentation supporting the comparison for each engine.",
   ],
+  photo: [
+    "Gives the opening photo meaningful alternative text appropriate to the exhibit.",
+    "Uses an empty text alternative or CSS for ornamental dividers.",
+    "Names each image-only link by its exhibit or destination.",
+    "Pairs a short alternative for the timeline with a full text equivalent.",
+    "Provides responsive image markup with width descriptors.",
+    "Specifies sizes matching the rendered layout.",
+    "Offers a modern format with correctly ordered source choices.",
+    "Includes a fallback img with a text alternative.",
+    "Makes the opening photo discoverable early and avoids lazy loading it.",
+    "Defers loading offscreen thumbnails.",
+    "Reserves layout space using dimensions or an equivalent technique.",
+    "Cites documentation supporting both accessible markup and loading advice.",
+  ],
 };
 
 export const references = {
@@ -71,5 +86,12 @@ export const references = {
     "https://www.postgresql.org/docs/current/textsearch-tables.html",
     "https://www.postgresql.org/docs/current/textsearch-configuration.html",
     "https://www.postgresql.org/docs/current/tutorial-arch.html",
+  ],
+  photo: [
+    "https://www.w3.org/WAI/tutorials/images/",
+    "https://developer.mozilla.org/en-US/docs/Web/HTML/Guides/Responsive_images",
+    "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/picture",
+    "https://web.dev/articles/optimize-lcp",
+    "https://web.dev/articles/browser-level-image-lazy-loading",
   ],
 };

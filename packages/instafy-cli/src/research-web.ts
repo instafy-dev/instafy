@@ -6,12 +6,48 @@ export function webQuestion(question: string, study?: string) {
   return question.trim();
 }
 
+type WebProfile = {
+  id: string; provider: string; credentialId?: string; claudeCodeLoginId?: string;
+  routeHint?: { text?: { backup?: unknown; blocked?: boolean } };
+};
+type Machine = {
+  status: string; health: string;
+  claudeCode?: { ready: boolean; logins?: Record<string, { ready: boolean }> };
+};
+
+// Aggregate capacity can include idle machines that cannot run the selected
+// login. Check both profiles before starting either paid turn.
+export async function prepareWebAccounts(
+  profiles: WebProfile[], project: string, get: <T>(path: string) => Promise<T>,
+) {
+  for (const profile of profiles) {
+    const route = profile.routeHint?.text;
+    if (route?.blocked || route?.backup) {
+      throw new Error("The agent's primary account is unavailable. Try later or choose another agent.");
+    }
+    if (profile.provider !== "claude-code") continue;
+    // A profile without an explicit login uses the owner's first one.
+    if (!profile.claudeCodeLoginId) {
+      const { logins } = await get<{ logins: { id: string }[] }>("/me/claude-code-logins");
+      profile.claudeCodeLoginId = logins[0]?.id;
+    }
+    const login = profile.claudeCodeLoginId;
+    if (!login) throw new Error("Connect your agent to a Claude Code login first.");
+    const { runtimes } = await get<{ runtimes: Machine[] }>(project + "/runtime/status");
+    if (!runtimes.some(machine =>
+      ["ready", "running"].includes(machine.status) && ["online", "idle"].includes(machine.health) &&
+      machine.claudeCode?.ready && machine.claudeCode.logins?.[login]?.ready)) {
+      throw new Error("Connect the computer running your agent and check its Claude Code login.");
+    }
+  }
+}
+
 // Ordinary sends select a handle. A rename or an automatic switch to a
 // backup can change the recipient. Check the controller's completion stamp
 // before displaying a report or using it as input to another turn.
 export function checkWebReceipt(
   metadata: Record<string, unknown>,
-  profile: { id: string; provider: string; credentialId?: string; claudeCodeLoginId?: string },
+  profile: WebProfile,
 ) {
   const agent = metadata.agent as { id?: string; writeScope?: { mode?: string } } | undefined;
   const signIn = metadata.aiSignIn as { credentialId?: string; claudeCodeLoginId?: string; backup?: boolean } | undefined;

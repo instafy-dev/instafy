@@ -35,7 +35,7 @@ const webReplies = {
   verify: "The archive opens at 11:15 except on listed special dates.",
 };
 type Scenario = "legacy" | "default" | "solo" | "delegate" | "badPlan" | "cold" | "oneSlot" | "rejectResearch" | "missingHelper" | "extraParticipant" | "interrupt"
-  | "web" | "webSerial" | "webNoTeam" | "webReject" | "webBackup" | "webWrongAgent" | "webOffline";
+  | "web" | "webSerial" | "webNoTeam" | "webReject" | "webBackup" | "webWrongAgent" | "webOffline" | "webDefault" | "webMissing" | "webUnavailable" | "webOtherLogin";
 async function setup(scenario: Scenario = "default") {
   const oneSlot = scenario === "oneSlot";
   const web = scenario.startsWith("web");
@@ -71,7 +71,22 @@ async function setup(scenario: Scenario = "default") {
     const url = new URL(req.url!, "http://127.0.0.1");
     const [, , conversationId, route, kind] = url.pathname.split("/");
     if (req.method === "GET") {
-      if (req.url === `/me/agents?projectId=${projectId}`) return reply(scenario === "missingHelper" ? [lead] : [lead, helper]);
+      if (req.url === `/me/agents?projectId=${projectId}`) {
+        if (scenario === "missingHelper") return reply([lead]);
+        if (scenario === "webDefault" || scenario === "webMissing") return reply([lead, { ...helper, claudeCodeLoginId: null }]);
+        if (scenario === "webUnavailable") return reply([lead, { ...helper, routeHint: { text: { backup: { credentialId: randomUUID() } } } }]);
+        return reply([lead, helper]);
+      }
+      if (req.url === "/me/claude-code-logins") {
+        return reply({ logins: scenario === "webMissing" ? [] : [{ id: helper.claudeCodeLoginId }, { id: randomUUID() }] });
+      }
+      if (url.pathname === `/projects/${projectId}/runtime/status`) {
+        const login = scenario === "webOtherLogin" ? randomUUID() : helper.claudeCodeLoginId;
+        return reply({ runtimes: [{
+          status: "ready", health: scenario === "webOffline" ? "offline" : "online",
+          claudeCode: { ready: true, logins: { [login]: { ready: true } } },
+        }] });
+      }
       if (url.pathname === `/projects/${projectId}/agent-capacity`) {
         if (scenario === "webOffline" || (scenario === "cold" && sends.length <= 1)) {
           return reply({ idleRuntimes: 0, readyRuntimes: 0, teamWorkerSlotsAvailable: 2, profiles: [] });
@@ -409,4 +424,16 @@ it("asks for the owner's computer when no runtime can start a local-only web tur
   const { runWeb, helper, sends } = await setup("webOffline");
   await expect(runWeb(helper.handle)).rejects.toMatchObject({ stderr: expect.stringContaining("computer") });
   expect(sends).toHaveLength(0);
+});
+
+it("checks a default local account against the owner's first login", async () => {
+  const { runWeb, helper } = await setup("webDefault");
+  expect((await runWeb(helper.handle)).answer).toBe(webReplies.reviewer);
+});
+
+it.each(["webMissing", "webOtherLogin", "webUnavailable"] as const)("checks both web accounts before any work (%s)", async scenario => {
+  const { runWeb, lead, helper, chats, sends } = await setup(scenario);
+  await expect(runWeb(lead.handle, helper.handle)).rejects.toMatchObject({ code: 1 });
+  expect(sends).toHaveLength(0);
+  expect(chats.size).toBe(0);
 });

@@ -7,7 +7,7 @@ import { questions, checkpoints, references } from "./web.mjs";
 const joint = cases.find(c => c.id === "joint-review");
 
 test("manual web questions keep the 12 grading checks and source links separate", () => {
-  const ids = ["feeds", "index", "worlds"];
+  const ids = ["feeds", "index", "photo", "worlds"];
   for (const section of [questions, checkpoints, references]) {
     assert.deepEqual(Object.keys(section).sort(), ids);
   }

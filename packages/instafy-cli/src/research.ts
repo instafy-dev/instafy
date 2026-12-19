@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { requestControllerApiJson } from "./api.js";
 import { resolveControllerUrl } from "./config.js";
-import { checkWebReceipt, discoveryPrompt, webQuestion, webReviewPrompt } from "./research-web.js";
+import { checkWebReceipt, discoveryPrompt, prepareWebAccounts, webQuestion, webReviewPrompt } from "./research-web.js";
 import { researchReply } from "./chat.js";
 import { isUuid } from "./conversations.js";
 import { resolveSpaceId } from "./space-id.js";
@@ -81,9 +81,6 @@ export async function research(file: string, options: Options) {
     const profile = profiles.find(agent => agent.handle === bare);
     if (!profile || !/^[a-z0-9][a-z0-9_-]{0,19}$/.test(bare)) throw new Error("Choose one of your saved agents.");
     uuid(profile.id);
-    if (web && profile.provider === "claude-code" && !profile.claudeCodeLoginId) {
-      throw new Error("Connect your agent to a Claude Code login first.");
-    }
     return profile;
   }
   const lead = select(options.lead);
@@ -100,6 +97,7 @@ export async function research(file: string, options: Options) {
   const limit = Math.min(settings.maxAgentsPerPlan, settings.maxConcurrentAgents, 4);
   if (!Number.isInteger(limit) || limit < 1) throw new Error("Invalid space team limits.");
   if (web && helper && settings.maxAgentsPerPlan < 2) throw new Error("The space allows only one agent. Omit --helper.");
+  if (web) await prepareWebAccounts(helper ? [lead, helper] : [lead], project, get);
   const study = web ? randomUUID() : digest("research-v1", auth.controllerUrl, space, options.study ?? "default",
     [lead, helper].map(p => p && [p.id, p.updatedAt]), brief.question, names);
   const state = web ? {
@@ -163,7 +161,7 @@ export async function research(file: string, options: Options) {
     const pending = new Set(tasks);
     while (active.size || pending.size) {
       if (Date.now() > deadline) {
-        throw new Error(web ? "Web research is still pending. Check your private chats." :
+        throw new Error(web ? `Web research is still pending. Check private chat ${root} and its threads before retrying.` :
           "Research is still pending. Repeat the command to resume.");
       }
       // Offer work tied to its owner's computer first. A flexible proxy job
