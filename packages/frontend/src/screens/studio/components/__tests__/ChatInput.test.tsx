@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatInput, type AgentMentionMenuTrigger, type ChatInputHandle } from "../chat-input/ChatInput";
 import { $createUserMentionNode } from "../chat-input/UserMentionNode";
-import { $getRoot, getNearestEditorFromDOMNode, HISTORY_PUSH_TAG, UNDO_COMMAND } from "lexical";
+import { $getRoot, $getSelection, getNearestEditorFromDOMNode, HISTORY_PUSH_TAG, SKIP_DOM_SELECTION_TAG, UNDO_COMMAND } from "lexical";
 import {
   CHAT_INPUT_CONTROL_HEIGHT_CLASS,
   CHAT_INPUT_LINE_HEIGHT_PX,
@@ -209,6 +209,39 @@ describe("ChatInput", () => {
     expect(onOpen).not.toHaveBeenCalled();
     expect(touch(2)).toBe(true);
     expect(onOpen).toHaveBeenCalledExactlyOnceWith("octo", tag, expect.any(Function));
+  });
+
+  it("ends IME composition before typing the next draft", async () => {
+    const ref = createRef<ChatInputHandle>();
+    await act(async () => root.render(
+      <ChatInput ref={ref} value="Ready" editorState={null} placeholder="Write"
+        agentHandles={[]} onChange={vi.fn()} onKeyDown={vi.fn()} />,
+    ));
+    const input = container.querySelector<HTMLElement>('[data-testid="chat-input"]')!;
+    const editor = getNearestEditorFromDOMNode(input)!;
+    await act(async () => editor.update(() => {
+      $getRoot().selectEnd();
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    }, { tag: SKIP_DOM_SELECTION_TAG }));
+    expect(editor.isComposing()).toBe(true);
+    await act(async () => ref.current!.clear());
+    expect(editor.isComposing()).toBe(false);
+  });
+
+  it("does not bring focus back when sending after dismissing the keyboard", async () => {
+    const ref = createRef<ChatInputHandle>();
+    await act(async () => root.render(
+      <ChatInput ref={ref} value="Ready" editorState={null} placeholder="Write"
+        agentHandles={[]} onChange={vi.fn()} onKeyDown={vi.fn()} />,
+    ));
+    const input = container.querySelector<HTMLElement>('[data-testid="chat-input"]')!;
+    const editor = getNearestEditorFromDOMNode(input)!;
+    // Lexical can retain a selection even after the DOM has lost focus.
+    await act(async () => editor.update(() => { $getRoot().selectEnd(); }, { tag: SKIP_DOM_SELECTION_TAG }));
+    await act(async () => ref.current!.clear());
+    expect(input.textContent).toBe("");
+    expect(editor.getEditorState().read($getSelection)).toBeNull();
+    expect(document.activeElement).not.toBe(input);
   });
 
   it("clears visible editor text when the controlled draft resets", async () => {

@@ -90,7 +90,7 @@ export function Composer({ controller, draftState, replyContext, readOnly, recor
           tone: goalStatus === "blocked" ? "blocked" : goalStatus === "paused" ? "paused" : "active", progressRatio: .4,
           stagnation: { level: goalStatus === "blocked" ? "blocked" : "none", reason: "none", summary: null },
         } : null} onPauseGoal={() => setGoalStatus("paused")} onResumeGoal={() => setGoalStatus("active")} onClearGoal={() => setGoalStatus(null)}
-        onHelpUnblockGoal={() => { setDraft("Help me review the remaining comparison"); setEditorState(null); }} goalDetailsCollapseToken={0} nativeKeyboardOpen={false} onboardingInputLocked={false}
+        onHelpUnblockGoal={() => { setDraft("Help me review the remaining comparison"); setEditorState(null); }} goalDetailsCollapseToken={0} nativeKeyboardOpen={matchMedia("(pointer: coarse)").matches} onboardingInputLocked={false}
         onDragOver={noop} onDrop={noop} chatInputRef={input}
         chatInputProps={{ draftKey: "playground-draft", value: draft, editorState, placeholder: "Message Octo…",
           agentHandles: ["octo", "scribe"], onChange: onDraftChange,
