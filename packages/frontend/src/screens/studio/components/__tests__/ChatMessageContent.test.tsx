@@ -954,6 +954,35 @@ describe("ChatMessageContent", () => {
     expect(container.textContent).toContain("After");
   });
 
+  it("styles a growing list title before its closing stars arrive", async () => {
+    for (const title of ["*", "**", "**Sunset", "**Sunset Spin*", "**Sunset Spin**"]) {
+      await act(async () => {
+        root.render(<MessageContent isReplyDraft content={`1. Ride\n2. ${title}`} />);
+      });
+      const item = container.querySelector("li:last-child");
+      expect(item?.textContent).toBe(title.replaceAll("*", ""));
+      if (title.includes("Sunset")) {
+        expect(item?.querySelector("strong .chat-reply-tail")?.textContent).toBe(item?.textContent);
+      }
+    }
+    await act(async () => {
+      root.render(<MessageContent isAssistantReply content={"1. Ride\n2. **Sunset Spin"} />);
+    });
+    expect(container.querySelector("li:last-child")?.textContent).toBe("**Sunset Spin");
+  });
+
+  it("renders reply headings and italics while leaving code and literal symbols alone", async () => {
+    const content = "# Garden guide\n*General tips.*\n### Easiest tasks\n#42, 2 * 3 * 4, *.ts and `**raw**`\n```\n# *code*\n```";
+    await act(async () => {
+      root.render(<MessageContent isAssistantReply content={content} />);
+    });
+    expect(container.querySelector("h1")?.textContent).toBe("Garden guide");
+    expect(container.querySelector("em")?.textContent).toBe("General tips.");
+    expect(container.querySelector("h3")?.textContent).toBe("Easiest tasks");
+    expect(container.textContent).toContain("#42, 2 * 3 * 4, *.ts and **raw**");
+    expect(container.querySelector("pre")?.textContent).toBe("# *code*");
+  });
+
   it("renders strong markdown without leaking markers outside inline code", async () => {
     await act(async () => {
       root.render(
