@@ -328,6 +328,7 @@ const researchCommand = program.command("research")
   .option("--helper <handle>", "A second personal agent for independent research")
   .option("--helper-if-needed <handle>", "Let the web lead request one independent check of a gap or conflict")
   .option("--study <name>", "Use a different name to start a fresh document study")
+  .option("--learn <series>", "Consider verified local results for similar document briefs with this helper")
   .option("--json", "Include the chosen approach, run IDs and reused findings");
 addSpaceOption(researchCommand, "Space UUID");
 addServerUrlOptions(researchCommand);

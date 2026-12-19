@@ -3,6 +3,8 @@ import test from "node:test";
 import { changedSource, prompt, score, sources, updatedSources, updatePrompt } from "./index.mjs";
 import { cases } from "./large.mjs";
 import { questions, checkpoints, references } from "./web.mjs";
+import "./comparison.test.mjs";
+import "./record.test.mjs";
 
 const joint = cases.find(c => c.id === "joint-review");
 
