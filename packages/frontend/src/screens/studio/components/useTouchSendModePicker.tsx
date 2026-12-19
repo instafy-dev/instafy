@@ -205,6 +205,9 @@ export function useTouchSendModePicker({
       ) {
         return;
       }
+      // Keep the tap's synthetic mouse-down from moving focus off the editor
+      // and dismissing the Android keyboard. The click still delivers Send.
+      event.preventDefault();
       clearHoldTimer();
       anchorRectRef.current = domRect(event.currentTarget.getBoundingClientRect());
       stateRef.current = startTouchSendModePicker(

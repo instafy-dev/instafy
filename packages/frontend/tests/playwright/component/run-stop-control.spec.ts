@@ -606,6 +606,17 @@ test("an unacknowledged request times out with explicit retry", async ({ page })
 
 test.describe("true touch Stop target", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  test("tapping Send keeps the keyboard open without blurring the editor", async ({ page }) => {
+    await openFixture(page, "rail");
+    const editor = page.getByTestId("chat-input");
+    await editor.fill("First question");
+    await editor.evaluate(node => node.addEventListener("blur", () => node.setAttribute("data-blurred", "yes")));
+    await page.getByTestId("chat-send-button").tap();
+    await expect(page.getByTestId("sent-messages")).toHaveText(JSON.stringify(["First question"]));
+    await expect(editor).not.toHaveAttribute("data-blurred", "yes");
+    await expect(editor).toBeFocused();
+  });
+
   test("remains reachable for empty and drafted composers, two agents and both themes", async ({ page }) => {
     const errors = await openFixture(page, "rail");
     for (const theme of ["Dark", "Light"]) {
