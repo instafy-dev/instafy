@@ -1021,7 +1021,7 @@ export function useStudioLayoutWorkspaceRouting({
         state: shouldReplace ? {
           ...(locationState && typeof locationState === "object" ? locationState : {}),
           instafyVisitKey: getStudioVisitKey({ key: locationKey ?? "default", state: locationState }),
-        } : null,
+        } : activePanel === "chat" ? { instafyResumeChat: true } : null,
       },
     );
     if (suppressQueryEffectRef.current) {

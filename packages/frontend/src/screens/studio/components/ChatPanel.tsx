@@ -2332,6 +2332,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     lastScrollHeightRef,
     pinnedScrollTopRef,
     recordScrollPosition,
+    anchorSnapshotKey,
     scrollSnapshotKey,
     requestOlderMessages,
     scrollContainerRef,
@@ -7162,7 +7163,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               rows.push(
                 <ConversationMessageRows
                   identityLayout={chatTranscriptIdentityLayout}
-                  scrollSnapshotKey={scrollSnapshotKey}
+                  scrollSnapshotKey={anchorSnapshotKey}
                   targetedMessageId={messageTargetActive ? requestedMessageId : null}
                   highlightedMessageId={highlightedMessageId}
                   key="conversation-message-rows"

@@ -45,6 +45,7 @@ describe("routing with the real tab owner's history readiness", () => {
   let updateScope: (update: (scope: Scope) => Scope) => void;
   let navigateTo: ReturnType<typeof useNavigate>;
   let openFilesExplorer: () => void;
+  let openChat: () => void;
   let strictMode: boolean;
   const placeholder = () => ({ ...createInitialConversation({ localId: "new-space-placeholder" }), createdAt: 1 });
   const oldChat = () => ({ ...createInitialConversation({ localId: "old-chat", controllerId: REMOTE }), createdAt: 1 });
@@ -55,6 +56,7 @@ describe("routing with the real tab owner's history readiness", () => {
     const [drawer, setDrawer] = useState<LeftDrawerPanel | null>(null);
     // Mirrors StudioLayout's Files explorer: an explicit push, then the drawer.
     openFilesExplorer = () => { tabs.requestUrlNavigation("push"); setDrawer("files"); };
+    openChat = () => { tabs.requestUrlPush(); tabs.openConversationTab("old-chat"); };
     const tab = tabs.activeTab;
     useStudioLayoutWorkspaceRouting({
       activeConversationControllerId: state.conversations.find(c => c.localId === state.selected)?.controllerId ?? null,
@@ -109,6 +111,13 @@ describe("routing with the real tab owner's history readiness", () => {
   const render = () => act(async () => root.render(<BrowserRouter>{strictMode
     ? <StrictMode><TestBoundary><Fixture /></TestBoundary></StrictMode>
     : <TestBoundary><Fixture /></TestBoundary>}</BrowserRouter>));
+  it("resumes the reading position on a chat tab push", async () => {
+    await render();
+    await act(async () => openChat());
+    expect(read("tab-chat")).toBe("old-chat");
+    expect(window.history.state.usr?.instafyResumeChat).toBe(true);
+  });
+
   async function enterPendingSpace(suffix = "") {
     await render();
     expect(read("tab")).toBe("projects");

@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { ChatMessage } from "../types";
 import type { AiCredentialsGateState } from "./AiCredentialsStatusBubble";
-import { chatScrollSnapshotKey, type ChatScrollHistoryVisit } from "./chatScrollHistory";
+import { chatScrollSnapshotKey, chatTranscriptPrefix, type ChatScrollHistoryVisit } from "./chatScrollHistory";
 
 const AUTO_SCROLL_BOTTOM_THRESHOLD_PX = 24;
 const SCROLL_SNAPSHOT_INTERVAL_MS = 250;
@@ -152,6 +152,13 @@ export function useChatScrollController({
   const scrollSnapshotKey = historyVisit?.conversationId === activeConversationId
     ? chatScrollSnapshotKey(historyVisit)
     : null;
+  // Workspace selections start a new visit. Materialize the previous anchor
+  // before layout, but always save under the new visit's own Back/Forward key.
+  let anchorSnapshotKey = scrollSnapshotKey;
+  if (scrollSnapshotKey && historyVisit?.resume && !conversationScrollSnapshots.has(scrollSnapshotKey)) {
+    const prefix = chatTranscriptPrefix(historyVisit);
+    anchorSnapshotKey = [...conversationScrollSnapshots.keys()].findLast(key => key.startsWith(prefix)) ?? scrollSnapshotKey;
+  }
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [scrollContentNode, setScrollContentNode] = useState<HTMLDivElement | null>(null);
   const [layoutRevision, setLayoutRevision] = useState(0);
@@ -466,7 +473,7 @@ export function useChatScrollController({
       return;
     }
 
-    const snapshot = conversationScrollSnapshots.get(scrollSnapshotKey) ?? null;
+    const snapshot = anchorSnapshotKey ? conversationScrollSnapshots.get(anchorSnapshotKey) : null;
     if (isInitialHistoryLoading || node.clientHeight <= 0) {
       cancelScrollAnimation();
       shouldAutoScrollRef.current = false;
@@ -553,9 +560,9 @@ export function useChatScrollController({
       startHistoryScrollAnchor(node, snapshot.anchor);
       if (snapshot.clientWidth !== node.clientWidth) applyHistoryScrollAnchor(true);
     }
-    snapshot.clientWidth = node.clientWidth;
+    if (anchorSnapshotKey === scrollSnapshotKey) snapshot.clientWidth = node.clientWidth;
     saveCurrentConversationScrollSnapshot();
-  }, [scrollSnapshotKey, historyVisit?.messageId, applyHistoryScrollAnchor, cancelScrollAnimation, clearHistoryScrollAnchor, isInitialHistoryLoading, layoutRevision, measureHistoryWindowUnderfill, messages, saveCurrentConversationScrollSnapshot, scrollToBottom, startHistoryScrollAnchor]);
+  }, [scrollSnapshotKey, anchorSnapshotKey, historyVisit?.messageId, applyHistoryScrollAnchor, cancelScrollAnimation, clearHistoryScrollAnchor, isInitialHistoryLoading, layoutRevision, measureHistoryWindowUnderfill, messages, saveCurrentConversationScrollSnapshot, scrollToBottom, startHistoryScrollAnchor]);
 
   useEffect(() => () => { if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current); }, []);
 
@@ -849,6 +856,7 @@ export function useChatScrollController({
     lastScrollHeightRef,
     pinnedScrollTopRef,
     recordScrollPosition: saveCurrentConversationScrollSnapshot,
+    anchorSnapshotKey,
     scrollSnapshotKey,
     requestOlderMessages,
     scrollContainerRef,

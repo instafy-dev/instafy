@@ -7,18 +7,25 @@ export type ChatScrollHistoryVisit = {
   conversationId: string;
   jobId?: string | null;
   messageId?: string | null;
+  artifactId?: string;
+  resume?: boolean;
 };
 
 /** A filtered transcript has different rows and therefore its own reading position.
  * Deep links and job threads always use their original history window. */
 export function artifactScrollVisit(visit: ChatScrollHistoryVisit | null, artifactId: string | null): ChatScrollHistoryVisit | null {
   if (!visit || !artifactId || visit.messageId || visit.jobId) return visit;
-  return { ...visit, key: JSON.stringify([visit.key, "artifact", artifactId]) };
+  return { ...visit, artifactId };
+}
+
+export function chatTranscriptPrefix(visit: ChatScrollHistoryVisit): string {
+  return JSON.stringify([visit.userId, visit.projectId, visit.conversationId, visit.jobId ?? null,
+    visit.messageId ?? null, visit.artifactId ?? null]) + ":";
 }
 
 export function chatScrollSnapshotKey(visit: ChatScrollHistoryVisit | null): string | null {
   if (!visit) return null;
-  return JSON.stringify([visit.userId, visit.projectId, visit.conversationId, visit.jobId ?? null, visit.messageId ?? null, visit.key]);
+  return chatTranscriptPrefix(visit) + visit.key;
 }
 
 /** A route may be ahead of (or behind) the hydrated project/conversation providers. */
@@ -50,5 +57,8 @@ export function resolveChatScrollHistoryVisit({
   if ((params.get("jobId")?.trim() || null) !== jobId ||
       (jobThread && jobThread.conversationId !== conversationId)) return null;
   const messageId = params.get("messageId")?.trim() || null;
-  return { key: getStudioVisitKey(location), userId, projectId, conversationId, jobId, messageId };
+  const { state } = location;
+  const resume = !messageId && state !== null && typeof state === "object" &&
+    "instafyResumeChat" in state && state.instafyResumeChat === true;
+  return { key: getStudioVisitKey(location), userId, projectId, conversationId, jobId, messageId, resume };
 }

@@ -615,11 +615,13 @@ Detection uses viewport geometry, not native keyboard settings: floating keyboar
 resize the viewport cannot be reliably inferred. Physical one-handed comfort and iOS accessory-bar
 clearance still require device testing; automated target-size checks do not establish thumb reach.
 
-Chat positions are remembered per signed-in account, space, history visit and conversation
-(or job thread), not merely per conversation. Visiting the same chat twice can therefore retain
-two reading positions. Restoring a route waits for the matching space and conversation; a late
-response from a previous space must not select that chat or rewrite the destination. Drafts remain
-conversation-owned and are not restored from history, put in URLs or shared with other clients.
+Switching chats through the open tabs or chat history resumes the last reading position in
+that conversation. Back and Forward still restore each visit independently. Positions are scoped
+to the signed-in account, space, conversation, job thread and artifact filter. Message links open
+their target and Jump to latest follows new replies. Restoring a route waits for the matching
+space and conversation. A late response from a previous space must not select that chat or
+rewrite the destination. Drafts remain conversation-owned and are not restored from history,
+put in URLs or shared with other clients.
 Navigation history and reading positions stay local to each client, even when clients collaborate
 in the same chat or remote browser session.
 

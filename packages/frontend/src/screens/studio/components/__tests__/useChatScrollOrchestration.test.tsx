@@ -226,8 +226,8 @@ function RouterHistoryHarness() {
     conversationId, conversationControllerId: null,
   });
   return <>
-    <button onClick={() => navigate("/studio?projectId=router-project&conversationId=a&panel=chat")}>Visit A</button>
     <button onClick={() => navigate("/studio?projectId=router-project&conversationId=b&panel=chat")}>Visit B</button>
+    <button onClick={() => navigate("/studio?projectId=router-project&conversationId=a&panel=chat", { state: { instafyResumeChat: true } })}>Resume A</button>
     <button onClick={() => navigate(-1)}>Back</button>
     <button onClick={() => navigate(1)}>Forward</button>
     <AnchorHarness conversationId={conversationId} historyVisit={historyVisit} scrollHeight={1200} rows={[
@@ -749,7 +749,7 @@ describe("useChatScrollController", () => {
     expect(node.scrollTop).toBe(927);
   });
 
-  it("restores each A → B → A history visit independently on Back and Forward", async () => {
+  it("resumes a selected tab while keeping each Back and Forward visit independent", async () => {
     await act(async () => root.render(<MemoryRouter initialEntries={["/studio?projectId=router-project&conversationId=a&panel=chat"]}>
       <RouterHistoryHarness />
     </MemoryRouter>));
@@ -763,8 +763,8 @@ describe("useChatScrollController", () => {
     await navigate("Visit B");
     expect(scroller().scrollTop).toBe(1000);
     scroller().scrollTop = 70;
-    await navigate("Visit A");
-    expect(scroller().scrollTop).toBe(1000);
+    await navigate("Resume A");
+    expect(scroller().scrollTop).toBe(430);
     scroller().scrollTop = 850;
     await navigate("Back");
     expect(scroller().scrollTop).toBe(70);
@@ -774,6 +774,32 @@ describe("useChatScrollController", () => {
     expect(scroller().scrollTop).toBe(70);
     await navigate("Forward");
     expect(scroller().scrollTop).toBe(850);
+    // Explicit navigation to the latest messages still starts at the bottom.
+    await navigate("Visit B");
+    expect(scroller().scrollTop).toBe(1000);
+    await navigate("Resume A");
+    expect(scroller().scrollTop).toBe(850);
+  });
+
+  it("resumes a tab by message through loading and follows the newest reply after returning to the bottom", async () => {
+    const conversationId = "resume-change";
+    const render = async (key: string, extra: number, loading = false) => {
+      const rows = [{ id: "first", top: 0, height: 400 + extra }, { id: "reading", top: 400 + extra, height: 800 }];
+      await act(async () => root.render(<AnchorHarness conversationId={conversationId}
+        historyVisit={{ ...visit(conversationId, key), resume: true }} loading={loading}
+        scrollHeight={loading ? 200 : 1200 + extra} rows={loading ? [] : rows} />));
+    };
+    await render("original", 0);
+    const scroller = () => container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    scroller().scrollTop = 430;
+    await act(async () => root.render(null));
+    await render("reopened", 200, true);
+    await render("reopened", 200);
+    expect(scroller().scrollTop).toBe(630);
+    scroller().scrollTop = 1200;
+    await act(async () => root.render(null));
+    await render("following", 300);
+    expect(scroller().scrollTop).toBe(1300);
   });
 
   it.each(["route-first", "transcript-first"])("does not assign stale transcript geometry during %s hydration", async (order) => {
@@ -812,7 +838,7 @@ describe("useChatScrollController", () => {
   });
 
   it("isolates equal history and conversation IDs across authenticated users, projects and job views", async () => {
-    const a = visit("scope-chat", "shared-key", "user-a", "project-a");
+    const a = { ...visit("scope-chat", "shared-key", "user-a", "project-a"), resume: true };
     const b = { ...a, userId: "user-b" };
     const c = { ...a, projectId: "project-b" };
     const d = { ...a, jobId: "job-a" };
