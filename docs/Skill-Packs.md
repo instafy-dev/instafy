@@ -5,6 +5,18 @@ repository as a release archive. The runtime installs the packs pinned in
 [`packages/runtime-agent/skill-packs.json`](../packages/runtime-agent/skill-packs.json) once, and every
 space gets them without carrying their files in its history.
 
+## Make an editable 3D model
+
+When **Skills** lists **Instafy Blender** under **Included with Instafy**, ask “Make a little
+radio in Blender with a cream tuning dial.” Open the returned GLB in Studio. In the same chat,
+ask “Make just the dial teal.” The plugin keeps an editable Blender scene, preview and scene
+record for each version. It supports assemblies of boxes and cylinders and edits to named parts.
+
+The pack includes the commands and recipes. On supported Linux x64 and ARM64 workers the first
+model can take a few minutes while the plugin prepares Blender. Later requests reuse verified
+packages when the same cache is available. If you run a local machine, see the
+[compatible Blender versions and setup options](https://github.com/instafy-dev/ar-skill-pack/blob/v0.2.0/README.md#editable-blender-models).
+
 ## Pinning
 
 Each entry names the pack's repository, version and tag, the commit the archive was made from, the
