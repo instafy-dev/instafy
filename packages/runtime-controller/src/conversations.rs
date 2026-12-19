@@ -58,6 +58,8 @@ pub(crate) struct ConversationPromptBody {
     pub(crate) prefer_runtime: Option<bool>,
     #[serde(rename = "expectedLaneIdle", alias = "expected_lane_idle")]
     pub(crate) expected_lane_idle: Option<bool>,
+    #[serde(skip_serializing)]
+    pub(crate) research_partner: Option<crate::dispatch::research::Partner>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3097,6 +3099,15 @@ async fn send_conversation_message(
     }
 
     let expected_lane_idle = body.expected_lane_idle.unwrap_or(false);
+    // This is a one-send hint from a person. Never inherit it through the
+    // queue, a job acting as its owner, or a generated research step.
+    let research_partner = body.research_partner.take().filter(|_| {
+        !expected_lane_idle
+            && placement.is_none()
+            && research_agent_id.is_none()
+            && active_job.is_none()
+            && crate::auth::require_user_session(&context).is_ok()
+    });
     let queued_message = if expected_lane_idle {
         Some(serde_json::to_value(&body).map_err(|error| {
             internal_error(format!(
@@ -3127,6 +3138,7 @@ async fn send_conversation_message(
     request.conversation_is_new = false;
     request.placement = placement;
     request.research_agent_id = research_agent_id;
+    request.research_partner = research_partner;
     request.expected_lane_idle = expected_lane_idle;
     request.delegating_job = active_job.as_ref().map(ActiveJobAuthorization::lease);
     // From the caller's own credential, never `access_context`: a job token

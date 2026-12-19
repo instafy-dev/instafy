@@ -1073,6 +1073,7 @@ async fn execute_automation_once(
         delegating_job: None,
         placement: None,
         research_agent_id: None,
+        research_partner: None,
         allow_silent_automation_decline: record.silent_when_nothing_to_report,
         allow_internal_review: record.mode == MODE_SPACE_REVIEW,
         trigger: None,

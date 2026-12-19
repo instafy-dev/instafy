@@ -552,7 +552,7 @@ pub(crate) async fn a_computer_is_ready(
 /// `claudeCode` capability of version 2, ready, whose entry for `login` is
 /// ready (11.19). Registration never attests a login ready while the program
 /// is not, so the program's `ready` only repeats what the login's says.
-fn runtime_takes_lane_turns(
+pub(crate) fn runtime_takes_lane_turns(
     state: &AppState,
     record: &runtime::RuntimeRecord,
     person: Uuid,
