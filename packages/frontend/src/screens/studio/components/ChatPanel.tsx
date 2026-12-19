@@ -4306,7 +4306,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const handleSelectionReplyAction = useCallback(
     (action: MessageSelectionReplyAction) => {
       if (workerQuestionReply.busy) return;
-      workerQuestionReply.cancel();
       if (!selectedMessage || !messageMenu?.selectedText) {
         showStatus("Select text in a message first.", "info", 2500);
         closeMessageMenu();
@@ -4331,14 +4330,17 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
       if (shouldStageSelectionReplyDraft(action)) {
         if (reviewInProgress()) return;
-        latestInputValueRef.current = nextValue;
-        chatInputRef.current?.focusAfterValueSync();
-        onInputChange(activeConversationId, nextValue, null);
+        if (workerQuestionReply.active || editingQueuedItem || restoredMessageStash) {
+          showStatus("Finish or cancel your current draft first.", "info", 3500);
+          return;
+        }
         pendingReplyContextRef.current = context;
+        chatInputRef.current?.prependQuote(nextValue);
         focusInput({ force: true });
         return;
       }
 
+      workerQuestionReply.cancel();
       pendingReplyContextRef.current = null;
       void invokeSubmitMessage({
         message: nextValue,
@@ -4354,7 +4356,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       invokeSubmitMessage,
       messageMenu?.selectedText,
       reviewInProgress,
-      onInputChange,
+      editingQueuedItem,
+      restoredMessageStash,
       workerQuestionReply,
       selectedMessage,
       showStatus,
