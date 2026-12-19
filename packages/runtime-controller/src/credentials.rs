@@ -2013,11 +2013,11 @@ async fn test_my_support_subscription(
 
     // The proxy calls back to lease this exact credential. Release the pool
     // slot first, then check for revocation or a changed default before OK.
-    let ok = probe_support_subscription(&state, id)
-        .await
-        .unwrap_or(false)
-        && can_probe_support_subscription(&state, user, id).await?;
-    Ok(Json(json!({"ok":ok})))
+    let mut result = probe_support_subscription(&state, id).await;
+    if result.is_ok() && !can_probe_support_subscription(&state, user, id).await? {
+        result = Err(SupportProbeFailure::ConnectionChanged);
+    }
+    Ok(Json(support_probe_reply(&headers, result)))
 }
 
 async fn can_probe_support_subscription(
@@ -2115,21 +2115,78 @@ fn completed_assistant_text(answer: &JsonValue) -> Option<&str> {
     part["text"].as_str()
 }
 
-async fn probe_support_subscription(state: &AppState, id: Uuid) -> Option<bool> {
-    require_personal_proxy(state).await?;
-    let result = credential_probe_request(state, id, Probe::Support)?
+// Keep diagnostics independent of provider messages, status codes and account data.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum SupportProbeFailure {
+    ProxyUnavailable,
+    AuthorizationFailed,
+    RateLimited,
+    RequestFailed,
+    InvalidResponse,
+    ModelMismatch,
+    EffortMismatch,
+    ResponseMismatch,
+    ConnectionChanged,
+}
+
+fn support_probe_reply(headers: &HeaderMap, result: Result<(), SupportProbeFailure>) -> JsonValue {
+    let details = headers
+        .get_all("x-instafy-support-probe-details")
+        .iter()
+        .map(|value| value.as_bytes())
+        .eq([b"1".as_slice()]);
+    match result {
+        Ok(()) => json!({"ok":true}),
+        Err(reason) if details => json!({"ok":false,"reason":reason}),
+        Err(_) => json!({"ok":false}),
+    }
+}
+
+fn support_request_failure(status: u16) -> SupportProbeFailure {
+    match status {
+        401 | 403 => SupportProbeFailure::AuthorizationFailed,
+        429 => SupportProbeFailure::RateLimited,
+        _ => SupportProbeFailure::RequestFailed,
+    }
+}
+
+fn check_support_answer(answer: &JsonValue) -> Result<(), SupportProbeFailure> {
+    if answer["status"] == "failed" || !answer["error"].is_null() {
+        return Err(SupportProbeFailure::RequestFailed);
+    }
+    if answer["status"] != "completed" || !answer["incomplete_details"].is_null() {
+        return Err(SupportProbeFailure::InvalidResponse);
+    }
+    if answer["model"] != SUPPORT_MODEL {
+        return Err(SupportProbeFailure::ModelMismatch);
+    }
+    if answer["reasoning"]["effort"] != SUPPORT_EFFORT {
+        return Err(SupportProbeFailure::EffortMismatch);
+    }
+    if completed_assistant_text(answer).map(str::trim) != Some("OK") {
+        return Err(SupportProbeFailure::ResponseMismatch);
+    }
+    Ok(())
+}
+
+async fn probe_support_subscription(state: &AppState, id: Uuid) -> Result<(), SupportProbeFailure> {
+    require_personal_proxy(state)
+        .await
+        .ok_or(SupportProbeFailure::ProxyUnavailable)?;
+    let result = credential_probe_request(state, id, Probe::Support)
+        .ok_or(SupportProbeFailure::ProxyUnavailable)?
         .send()
         .await
-        .ok()?;
+        .map_err(|_| SupportProbeFailure::ProxyUnavailable)?;
     if !result.status().is_success() {
-        return None;
+        return Err(support_request_failure(result.status().as_u16()));
     }
-    let answer: JsonValue = result.json().await.ok()?;
-    Some(
-        answer["model"] == SUPPORT_MODEL
-            && answer["reasoning"]["effort"] == SUPPORT_EFFORT
-            && completed_assistant_text(&answer)?.trim() == "OK",
-    )
+    let answer = result
+        .json()
+        .await
+        .map_err(|_| SupportProbeFailure::InvalidResponse)?;
+    check_support_answer(&answer)
 }
 
 enum Probe<'a> {

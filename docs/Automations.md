@@ -154,6 +154,28 @@ A missing field, refusal, changed default or failed connection
 leaves access unverified. Keep the automation paused in that case. The
 ordinary connection test checks the default model and cannot confirm Ultra.
 
+For a coarse failure reason, the owner can include the request header
+`X-Instafy-Support-Probe-Details: 1` on that same empty POST. An unsuccessful
+check can then return HTTP 200 with a body such as
+`{"ok":false,"reason":"effortMismatch"}`. The header changes only the
+failure response. It adds no requests or retries. Existing clients and
+older controllers can continue to rely on `ok` alone. Rejected requests,
+including unavailable credentials, keep their original HTTP errors.
+
+| Reason | What the check found |
+| --- | --- |
+| `proxyUnavailable` | The proxy safety check or connection failed. |
+| `authorizationFailed` | The inference request was denied. |
+| `rateLimited` | The inference request hit a limit. |
+| `requestFailed` | The request failed for another reason. |
+| `invalidResponse` | The response was unreadable or incomplete. |
+| `modelMismatch` | The response did not confirm the requested model. |
+| `effortMismatch` | The response did not confirm the requested reasoning effort. |
+| `responseMismatch` | The assistant did not return the required single text reply. |
+| `connectionChanged` | The selected connection was no longer eligible after the check. |
+
+These reasons omit provider messages, response content and identifiers.
+
 The worker requests `gpt-6.3-astra` with Codex's **Ultra** preset. The
 Astra catalog resolves this preset to `xhigh` for inference. If the required
 connection is missing, revoked or no longer the default, dispatch waits.
