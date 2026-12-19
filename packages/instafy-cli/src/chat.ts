@@ -373,7 +373,10 @@ function findLatestAssistantReply(
 
 // A finding must come from a successful run. Streaming replies, including a
 // partial answer just before cancellation, cannot unblock dependent tasks.
-export async function researchReply(conversationId: string, runId: string, options: ChatCommonOptions) {
+export async function researchReply(
+  conversationId: string, runId: string, options: ChatCommonOptions,
+  validate?: (metadata: Record<string, unknown>) => void,
+) {
   let run = await pollRunStatus(conversationId, runId, options);
   if (!run) {
     // A saved decision can predate the conversation's bounded list of runs.
@@ -402,7 +405,10 @@ export async function researchReply(conversationId: string, runId: string, optio
     const reply = messages.find(message =>
       message.metadata?.source === "agent" && message.metadata?.outcome === "succeeded" &&
       !message.metadata?.kind && isAssistantReplyCandidate(message, runId));
-    if (reply) return reply.content;
+    if (reply) {
+      validate?.(reply.metadata!);
+      return reply.content;
+    }
     if (!page?.hasMore) throw new Error(`Research run ${runId} has no final answer.`);
     cursor = page.nextCursor;
     if (typeof cursor !== "string" || !isUuid(cursor) || seen.has(cursor)) {
