@@ -40,7 +40,9 @@ function canReview(route: AgentRoute) {
 
 // Quoted feedback belongs to the original author. A new review can instead
 // use another available agent or ask the author about their own saved work.
-export function savedChangeAction(routes: PreviewProps["routes"], handoff: AgentHandoff) {
+export function savedChangeAction(
+  routes: PreviewProps["routes"], handoff: AgentHandoff, preferredHandles: readonly string[] = [],
+) {
   if (handoff.partial) return null;
   if (handoff.feedbackTo) {
     const author = routes.get(handoff.feedbackTo);
@@ -49,7 +51,9 @@ export function savedChangeAction(routes: PreviewProps["routes"], handoff: Agent
     } : null;
   }
   if (!handoff.revision) return null;
-  const reviewer = Array.from(routes.values()).find(route => route.handle !== handoff.handle && canReview(route))
+  const eligible = (route?: AgentRoute) => route && route.handle !== handoff.handle && canReview(route);
+  const reviewer = preferredHandles.map(handle => routes.get(handle)).find(eligible)
+    ?? Array.from(routes.values()).find(eligible)
     ?? routes.get(handoff.handle);
   return reviewer ? {
     handle: reviewer.handle,

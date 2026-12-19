@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolvePromptAgentSelection } from "../../../../conversations/assistantMentions";
 import { reviewRequest } from "../agentHandoffDraft";
 import { AgentRoutePreview, savedChangeAction } from "../AgentRoutePreview";
+import { preferredReviewers, rememberReviewer, suggestCreatedReviewer } from "../reviewerPreference";
 import type { AgentRoute } from "../agentRoute";
 import { useAutomaticPartner } from "../useAutomaticPartner";
 
@@ -37,6 +38,8 @@ describe("agent routing before send", () => {
     root = createRoot(host);
   });
   afterEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
     act(() => root.unmount());
     host.remove();
     vi.unstubAllGlobals();
@@ -185,10 +188,34 @@ describe("agent routing before send", () => {
     expect(savedChangeAction(routes, savedEdit)).toEqual({ handle: "backup", label: "Ask @backup for feedback…" });
   });
 
+  it("uses the last sent reviewer in this space ahead of a new agent and follows the profile across renames", () => {
+    const routes = new Map([["build", builder], ["review", reviewer], ["new", { ...reviewer, handle: "new" }],
+      ["sky", { ...reviewer, handle: "sky" }]]);
+    const profiles = new Map([["1", { handle: "new" }], ["2", { handle: "sky" }]]);
+    const suggestion = (user = "me", space = "pier") =>
+      savedChangeAction(routes, savedEdit, preferredReviewers(user, space, profiles))?.handle;
+    suggestCreatedReviewer("me", "pier", "1");
+    expect(suggestion()).toBe("new");
+    rememberReviewer("me", "pier", "2");
+    suggestCreatedReviewer("me", "pier", "1");
+    expect(suggestion()).toBe("sky");
+    expect(suggestion("someone")).toBe("review");
+    expect(suggestion("me", "beach")).toBe("review");
+    profiles.set("2", { handle: "renamed" });
+    routes.set("renamed", { ...reviewer, handle: "renamed" });
+    expect(suggestion()).toBe("renamed");
+    routes.set("renamed", { ...reviewer, handle: "renamed", blocked: true });
+    expect(suggestion()).toBe("new");
+    profiles.delete("1");
+    profiles.set("3", { handle: "new" });
+    expect(suggestion()).toBe("review");
+    expect(savedChangeAction(routes, savedEdit, ["build", "missing"])?.handle).toBe("review");
+  });
+
   it("never redirects quoted feedback or an excerpt to an unrelated agent", () => {
     const routes = new Map([["build", builder], ["review", reviewer]]);
     const feedback = { ...savedEdit, handle: "review", revision: null, feedbackTo: "build" };
-    expect(savedChangeAction(routes, feedback)).toEqual({ handle: "build", label: "Draft with feedback…" });
+    expect(savedChangeAction(routes, feedback, ["review"])).toEqual({ handle: "build", label: "Draft with feedback…" });
     expect(savedChangeAction(routes, { ...feedback, shortened: true })?.label).toBe("Draft with excerpt…");
     expect(savedChangeAction(routes, { ...feedback, partial: true })).toBeNull();
     routes.set("another", { ...builder, handle: "another" });

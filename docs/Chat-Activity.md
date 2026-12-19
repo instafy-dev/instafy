@@ -36,8 +36,9 @@ To [follow one artifact](Artifact-Context.md#follow-one-artifact-in-chat), open 
 ## Asking for feedback
 
 The row under a reply leads with the saved artifact when Studio recognizes one.
-**Compare versions** shows the two versions for that turn. A new file needs a
-known source for comparison. Models have linked views, maps show changes to saved
+Choose **Compare versions** directly on the row to see the two versions for that
+turn. For a new copy, **Checking versions…** may appear while the plugin verifies
+the original. Models have linked views, maps show changes to saved
 features, and documents highlight edited lines or cells. **More change actions**
 reveals related files and **View technical changes**. **Undo** still covers the
 whole change, including the files behind the menu.
@@ -50,7 +51,10 @@ files. [How plugin comparisons work](Artifact-Context.md#review-a-saved-change).
 1. To create an agent, open **+ → Add agent** beside the message field. You can
    use the same account or another one. Type `@` to choose an existing agent.
 2. Open the saved reply’s **Message actions** menu and choose **Ask @handle for feedback…**.
-   If you have only one agent, you can ask it about its own work.
+   Studio remembers the last reviewer you asked directly in this space on this
+   browser. If you haven’t picked one yet or that agent can’t review this save,
+   Studio tries the agent you just added from chat in this tab, then another
+   available agent. If you have only one agent, you can ask it about its own work.
    This starts an editable message. Try “Does this invitation
    make it clear where to meet?” or “How could I make this map easier to read?”
    Nothing runs until you send. The agent has its usual chat permissions.
@@ -58,7 +62,8 @@ files. [How plugin comparisons work](Artifact-Context.md#review-a-saved-change).
    older saves with only the final version, it names up to twelve files or asks about
    all the changed files. Resolve partial saves in the file card first.
 4. Select the **@tag** in your draft to change the recipient, include the original
-   reply, check the account or set either option below. Both options start off and
+   reply, check the account or set either option below. Changing the recipient
+   updates the suggestion only after you send. Both options start off and
    apply only to this message. The tag shows a dot when an option is on.
    - **Read only** asks the controller for a read-only workspace and prevents Instafy
      from saving edits from the turn. Local tools can still affect files on the machine.

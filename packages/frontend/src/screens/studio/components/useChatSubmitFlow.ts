@@ -3,6 +3,7 @@ import type { RecoveredDraft } from "../../../conversations/conversationState";
 import type { ResolvedPromptAgentSelection } from "../../../conversations/assistantMentions";
 import { agentSteps } from "../../../conversations/agentHandoff";
 import { guardedReview, readPromptAgentReview, readReviewSourceId, type AgentReview } from "../../../conversations/agentReview";
+import { rememberReviewer } from "./reviewerPreference";
 import { isChoiceAnswer } from "../../../conversations/choiceAnswer";
 import { parseLearnCommand } from "../../../conversations/learnCommand";
 import { readRunFailureRetryOf } from "../../../conversations/runFailurePresentation";
@@ -187,6 +188,7 @@ export function useChatSubmitFlow({
   activeConversationId,
   activeConversationMessages,
   reviewDraft,
+  reviewerHandle,
   supportsReview = true,
   activeOrgId,
   activeProjectId,
@@ -265,6 +267,8 @@ export function useChatSubmitFlow({
   activeProjectId: string | null;
   appendMessages: (conversationId: string, messages: ChatMessage[]) => void;
   reviewDraft?: AgentReview;
+  /** Current handle of a different agent reviewing a confirmed save. */
+  reviewerHandle?: string;
   supportsReview?: boolean;
   broadcastTyping: (isTyping: boolean, conversationId: string | null) => void;
   clearComposerAfterQueue: (conversationId: string, expectedDraft: string) => void;
@@ -1098,6 +1102,11 @@ export function useChatSubmitFlow({
       // keeps the browser page or new-page launch it was aimed at.
       return false;
     }
+    if (reviewerHandle && !override && !automatic && requestedIntent === "send" &&
+        draft?.targetAgentId && draft.mode !== "feedback" && named?.length === 1 && named[0] === reviewerHandle &&
+        effectiveTargetAgentHandles.length === 1 && effectiveTargetAgentHandles[0] === reviewerHandle) {
+      rememberReviewer(currentUserId, activeProjectId, draft.targetAgentId);
+    }
     consumeBrowserComposerTarget();
     return true;
   }, [
@@ -1106,6 +1115,7 @@ export function useChatSubmitFlow({
     activeConversationId,
     activeConversationMessages,
     reviewDraft,
+    reviewerHandle,
     supportsReview,
     activeOrgId,
     activeProjectId,

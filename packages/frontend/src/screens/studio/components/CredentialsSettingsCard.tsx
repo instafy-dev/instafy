@@ -86,6 +86,7 @@ import {
   type TurnEngineAgentAiRequestFields,
 } from "../../../features/frontendFeatureModule";
 import { useOptionalActiveProjectId } from "../../../projects/ProjectStateProvider";
+import { suggestCreatedReviewer } from "./reviewerPreference";
 import type { FetchRuntimeStatusParams, FetchRuntimeStatusResult } from "../../../services/runtimeController/runtimes";
 import type { AgentBackupAi } from "@instafy/sdk/agents";
 import { setViewerConnections, signInKeyOf } from "../../../conversations/aiSignIns";
@@ -408,6 +409,7 @@ export function CredentialsSettingsCard(props: CredentialsSettingsCardProps) {
 
 function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfile }: CredentialsSettingsCardProps) {
   const { user } = useAuth();
+  const activeProjectId = useOptionalActiveProjectId();
   const mounted = useRef(true);
   const agentSaveLock = useRef(false);
   const uploadedAgentPicture = useRef<{ file: File; ownerId: string; url: string } | null>(null);
@@ -429,7 +431,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   const [actionPendingId, setActionPendingId] = useState<string | null>(null);
   const [agentActionPendingId, setAgentActionPendingId] = useState<string | null>(null);
   const [agentProfileModal, setAgentProfileModal] = useState<
-    | { mode: AgentProfileModalMode; agentId?: string; focusSignIn?: boolean; returnConversationId?: string }
+    | { mode: AgentProfileModalMode; agentId?: string; focusSignIn?: boolean; returnConversationId?: string; reviewProjectId?: string | null }
     | null
   >(null);
   const [agentHandleDraft, setAgentHandleDraft] = useState("");
@@ -1002,7 +1004,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   const openCreateBotModal = useCallback((credentialId: string | null, returnConversationId?: string) => {
     const credential = credentialId ? credentialsById.get(credentialId) ?? null : null;
     const provider = credential ? resolveCredentialProviderId(credential) : "openai";
-    setAgentProfileModal({ mode: "create", returnConversationId });
+    setAgentProfileModal({ mode: "create", returnConversationId, reviewProjectId: returnConversationId ? activeProjectId : null });
     setAgentReasoningDraft(undefined);
     setAgentAvatarFileDraft(null);
     uploadedAgentPicture.current = null;
@@ -1022,7 +1024,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     setAgentModelDraft(null);
     setAgentCredentialDirty(false);
     setAgentModelDirty(false);
-  }, [credentialsById, defaultBotFace]);
+  }, [activeProjectId, credentialsById, defaultBotFace]);
 
   const handleAgentCredentialChange = useCallback(
     (credentialId: string) => {
@@ -1238,6 +1240,9 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         if (!result.success || !result.agent) {
           showStatus(describeAgentAiSaveRefusal(result) ?? result.error ?? "Unable to create bot.", "error", 4500);
           return;
+        }
+        if (agentProfileModal.reviewProjectId) {
+          suggestCreatedReviewer(user.id, agentProfileModal.reviewProjectId, result.agent.id);
         }
         // A bot created without a handle is named after its connection and
         // seeded with its own id; the controller ignores avatarSeed there.
@@ -1569,7 +1574,6 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   // The turn engines the open space's runtime status says the editor may
   // offer this person (docs/Local-Engine-Turns.md 11.3), read each time the
   // editor opens: a person the controller's switch doesn't cover sees none.
-  const activeProjectId = useOptionalActiveProjectId();
   const agentEditorOpen = agentProfileModal !== null;
   const [agentRuntimeStatus, setAgentRuntimeStatus] = useState<FetchRuntimeStatusResult | null>(null);
   useEffect(() => {

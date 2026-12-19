@@ -1915,13 +1915,7 @@ export function ChatFileChangeList({
 
         {pendingCount > 0 ? (
           <div className={`flex max-w-full flex-wrap items-center gap-1.5 ${review ? "max-sm:gap-0.5 max-sm:[&>button]:px-1" : ""}`}>
-            {extraFiles > 0 && !siteSummary && (
-              <button type="button" className={actionChipClass} onClick={toggleReviewDetails}
-                aria-expanded={showingDetails} aria-controls={`${cardIdBase}-files`}>
-                {showingDetails ? "Hide files" : `+ ${formatFileCount(extraFiles)}`}
-              </button>
-            )}
-            {review ? <CompareVersions key={review.key + recoveryVersion} review={review} className={actionChipClass}
+            {review ? <CompareVersions key={review.key + recoveryVersion} review={review} cardRef={cardRef} className={actionChipClass}
               technical={handleReview} openCurrent={() => handleNavigate(review.scope.group.primaryPath)} /> : <button
               type="button"
               className={actionChipClass}
@@ -1932,6 +1926,12 @@ export function ChatFileChangeList({
               <Eye className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
               <span>View changes</span>
             </button>}
+            {extraFiles > 0 && !siteSummary && (
+              <button type="button" className={actionChipClass} onClick={toggleReviewDetails}
+                aria-expanded={showingDetails} aria-controls={`${cardIdBase}-files`}>
+                {showingDetails ? "Hide files" : `+ ${formatFileCount(extraFiles)}`}
+              </button>
+            )}
             {projectWriteEnabled && !saving && savesAreVersions ? (
               // One Undo. Where the change's saved version can be undone, it
               // saves a new version that does; where no save took the change,
