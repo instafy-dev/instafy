@@ -608,6 +608,24 @@ pub(crate) fn spawn_automation_scheduler(state: AppState) {
             }
         }
     });
+    // One bounded, event-only listener. Submission never waits for provisioning,
+    // and an unrelated scheduled launch cannot block a new Support event.
+    let mut wakes = state.events.support_automation_wakes();
+    let support_state = state.clone();
+    tokio::spawn(async move {
+        use tokio::sync::broadcast::error::RecvError;
+        loop {
+            let id = match wakes.recv().await {
+                Ok(id) => id,
+                // The periodic pass below recovers dropped and missed wakes.
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            };
+            if let Err(error) = run_support_automation_tick(&support_state, Some(id)).await {
+                warn!(?error, "support automation wake failed");
+            }
+        }
+    });
     tokio::spawn(async move {
         let mut ticker = crate::background_loops::staggered_interval(
             crate::background_loops::AUTOMATION_SCHEDULER,
@@ -2678,6 +2696,9 @@ async fn update_automation(
         .commit()
         .await
         .map_err(|error| internal_error(format!("failed to commit automation update: {error}")))?;
+    if event_triggered && status_changed && status == "active" {
+        state.events.wake_support_automation(automation_id);
+    }
 
     Ok(Json(record_to_payload(row_to_record(&updated))))
 }

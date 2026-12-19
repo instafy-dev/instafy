@@ -16,7 +16,6 @@ use tokio_postgres::types::Json as PgJson;
 use uuid::Uuid;
 
 use crate::auth::{authenticate_request, require_user_session, RequestContext};
-use crate::config::PgPool;
 use crate::conversations::{ensure_conversation_access, load_conversation_record};
 use crate::errors::{
     bad_request, internal_error, not_found, too_many_requests, unauthorized, ApiError,
@@ -951,7 +950,7 @@ async fn post_support_report_message(
     let request = parse_support_thread_message_request(request).await?;
     let (body, client_request_id) = validate_support_thread_message(request)?;
     let (created, message) = create_customer_visible_bug_report_message(
-        &state.pool,
+        &state,
         bug_report_id,
         CustomerVisibleMessageAuthor::Customer(customer_user_id),
         body,
@@ -989,7 +988,7 @@ async fn post_operator_bug_report_reply(
         ));
     }
     let (created, message) = create_customer_visible_bug_report_message(
-        &state.pool,
+        &state,
         bug_report_id,
         CustomerVisibleMessageAuthor::Support(Some(operator_user_id)),
         body,
@@ -1245,14 +1244,14 @@ impl CustomerVisibleMessageAuthor {
 }
 
 async fn create_customer_visible_bug_report_message(
-    pool: &PgPool,
+    state: &AppState,
     bug_report_id: Uuid,
     author: CustomerVisibleMessageAuthor,
     body: String,
     client_request_id: Option<Uuid>,
     reviewed_customer_activity_at: Option<chrono::DateTime<Utc>>,
 ) -> Result<(bool, BugReportMessageResponse), (StatusCode, Json<ApiError>)> {
-    let mut connection = pool.get().await.map_err(|error| {
+    let mut connection = state.pool.get().await.map_err(|error| {
         internal_error(format!("failed to acquire database connection: {error}"))
     })?;
     let transaction = connection.transaction().await.map_err(|error| {
@@ -1470,7 +1469,7 @@ async fn create_customer_visible_bug_report_message(
     let message_created_at = row.get::<_, chrono::DateTime<Utc>>("created_at");
     let response = map_bug_report_message_row(row);
 
-    match author {
+    let wake = match author {
         CustomerVisibleMessageAuthor::Customer(_) => {
             if status == "resolved" && append_status_transition {
                 insert_bug_report_system_message(
@@ -1509,7 +1508,7 @@ async fn create_customer_visible_bug_report_message(
                 },
                 message_created_at,
             )
-            .await?;
+            .await?
         }
         CustomerVisibleMessageAuthor::Support(_) => {
             transaction
@@ -1541,13 +1540,17 @@ async fn create_customer_visible_bug_report_message(
                 .map_err(|error| {
                     internal_error(format!("failed to update support report activity: {error}"))
                 })?;
+            None
         }
-    }
+    };
 
     transaction
         .commit()
         .await
         .map_err(|error| internal_error(format!("failed to finalize support message: {error}")))?;
+    if let Some(id) = wake {
+        state.events.wake_support_automation(id);
+    }
     Ok((true, response))
 }
 
@@ -2066,8 +2069,8 @@ async fn post_bug_report_with_context(
             })?;
     }
 
-    if customer_submission {
-        crate::automations::support::enqueue(
+    let wake = if customer_submission {
+        let destination = crate::automations::support::enqueue(
             &transaction,
             report_id,
             report_id,
@@ -2085,13 +2088,19 @@ async fn post_bug_report_with_context(
             )
             .await?;
         }
-    }
+        destination
+    } else {
+        None
+    };
 
     transaction.commit().await.map_err(|error| {
         internal_error(format!(
             "failed to finalize bug report creation transaction: {error}"
         ))
     })?;
+    if let Some(id) = wake {
+        state.events.wake_support_automation(id);
+    }
 
     if context.is_service_role {
         publish_controller_event_with_conversation(
@@ -5011,7 +5020,7 @@ mod tests {
         );
     }
 
-    fn build_dummy_pool() -> anyhow::Result<PgPool> {
+    fn build_dummy_pool() -> anyhow::Result<crate::config::PgPool> {
         let manager = bb8_postgres::PostgresConnectionManager::new_from_stringlike(
             "postgresql://ignored:ignored@127.0.0.1:1/postgres",
             crate::config::database_tls(),
