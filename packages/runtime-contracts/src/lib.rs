@@ -15,6 +15,15 @@ pub mod types;
 pub mod visible_text;
 pub use types::{AccessTokenClaims, ProxyEnvelopePayload};
 
+/// Identify the built-in command before dispatch and again on the runtime.
+/// Unknown arguments still belong to the command. A longer word does not.
+pub fn learn_command_args(prompt: &str) -> Option<&str> {
+    let (command, tail) = prompt.trim().split_at_checked("/learn".len())?;
+    (command.eq_ignore_ascii_case("/learn")
+        && (tail.is_empty() || tail.starts_with(':') || tail.starts_with(char::is_whitespace)))
+    .then(|| tail.trim())
+}
+
 /// Destructive Git cleanup is a deliberately exact controller-to-service
 /// capability shared by the token minter, edge, and shard.
 pub const GIT_DELETE_SCOPE: &str = "git.delete";

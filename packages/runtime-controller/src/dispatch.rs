@@ -673,6 +673,27 @@ fn parse_agent_prompt_segment_value(value: &JsonValue) -> Option<String> {
     }
 }
 
+/// One agent owns the chat's learning turn. Only its primary run identifies
+/// the command in history, and a per-agent override must never turn a preview
+/// (or ordinary message) into an update to shared memory.
+fn check_learn_dispatch(
+    request: &DispatchPromptNormalized,
+    handles: &[String],
+    segments: &HashMap<String, String>,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    let learning = runtime_contracts::learn_command_args(&request.prompt_text).is_some();
+    if learning && handles.len() != 1 {
+        return Err(bad_request("Choose one agent for /learn."));
+    }
+    if segments.values().any(|text| {
+        text != request.prompt_text.trim()
+            && (learning || runtime_contracts::learn_command_args(text).is_some())
+    }) {
+        return Err(bad_request("Send /learn as its own message."));
+    }
+    Ok(())
+}
+
 fn apply_agent_prompt_segment(
     request: &mut DispatchPromptNormalized,
     prompt_segments: &HashMap<String, String>,
@@ -2081,6 +2102,11 @@ pub(crate) async fn process_dispatch_prompt_timed(
     // job and must return that run, never enqueue a duplicate follow-up.
     if request.expected_lane_idle {
         let requested_handles = extract_agent_selection_handles(&request.metadata);
+        if runtime_contracts::learn_command_args(&request.prompt_text).is_some() {
+            let segments =
+                extract_agent_selection_prompt_segments(&request.metadata, &requested_handles);
+            check_learn_dispatch(&request, &requested_handles, &segments)?;
+        }
         // A teammate's local-engine turn that still waits for their own
         // computer, possibly for days, keeps nobody else's agent busy: its
         // handle names their agent, not this person's
@@ -2603,6 +2629,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
         prompt_segments.extend(parts.segments);
         follow_on = parts.follow_on;
     }
+    // A verified browser hand-back can change the recipient after the busy
+    // check. Validate the final recipients and the text each one will receive.
+    check_learn_dispatch(&request, &agent_handles, &prompt_segments)?;
     // How each target's turn may use its agent's Claude Code logins
     // (crate::sign_in_room::LoginUse, docs/Local-Engine-Turns.md 11.20): one
     // the lane's gates would refuse this turn on (L1-L3, or a write scope it
@@ -9281,6 +9310,45 @@ mod tests {
             bootstrap_project_type(&json!({"project_type": "demo"}), &with_user),
             "customer"
         );
+    }
+
+    #[test]
+    fn learn_runs_on_one_effective_target_with_the_original_command() {
+        let check = |text: &str, selection: JsonValue| {
+            let request = normalize_dispatch_request(
+                serde_json::from_value(json!({
+                    "projectId": Uuid::new_v4(),
+                    "promptText": text,
+                    "metadata": {"agentSelection": selection},
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let handles = extract_agent_selection_handles(&request.metadata);
+            let segments = extract_agent_selection_prompt_segments(&request.metadata, &handles);
+            check_learn_dispatch(&request, &handles, &segments)
+        };
+        let both = json!({"active": ["octo", "sloth"], "mentions": []});
+        for text in [
+            "/learn",
+            "/learn apply 3",
+            "/LEARN:collect 5",
+            "/learn help",
+        ] {
+            let (status, Json(error)) = check(text, both.clone()).unwrap_err();
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(error.message, "Choose one agent for /learn.");
+        }
+        assert!(check("/learning", both.clone()).is_ok());
+        assert!(check("Update the project memory skill.", both).is_ok());
+        assert!(check("/learn", json!({})).is_ok());
+        let one = json!({"active": ["octo", "sloth"], "mentions": ["Sloth", "sloth"]});
+        assert!(check("/learn collect 6", one).is_ok());
+
+        let override_text = json!({"active": ["octo"], "promptSegments": {"octo": "/learn apply"}});
+        assert!(check("/learn collect", override_text.clone()).is_err());
+        assert!(check("Show recent messages", override_text.clone()).is_err());
+        assert!(check("/learn apply", override_text).is_ok());
     }
 
     #[test]

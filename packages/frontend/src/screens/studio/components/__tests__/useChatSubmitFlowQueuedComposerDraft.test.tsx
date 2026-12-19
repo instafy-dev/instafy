@@ -273,6 +273,56 @@ describe("useChatSubmitFlow queued composer draft", () => {
     );
   });
 
+  it.each(["/learn off", "/LEARN help", "/learn:", "/learn collect 2 more", "/learn apply -5"])(
+    "keeps %s in the composer without sending or queuing it",
+    async (inputValue) => {
+      const { composer, clearComposerAfterQueue, clearComposerIfUnchanged } = createComposer(inputValue);
+      const options = createOptions({ inputValue, clearComposerAfterQueue, clearComposerIfUnchanged });
+      const resultRef: MutableRefObject<HookResult | null> = { current: null };
+      await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+      await act(async () => {
+        await expect(resultRef.current?.submitMessage()).resolves.toBe(false);
+      });
+      expect(options.showStatus).toHaveBeenCalledWith(expect.stringContaining("/learn collect"), "info", 5000);
+      expect(options.performSubmit).not.toHaveBeenCalled();
+      expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
+      expect(options.enqueueChatSendQueueItem).not.toHaveBeenCalled();
+      expect(composer.draft).toBe(inputValue);
+    },
+  );
+
+  it.each([{ targetHandles: [] }, { targetHandles: ["octo", "lee"] }])(
+    "keeps /learn out of the queue without a single target ($targetHandles)",
+    async ({ targetHandles }) => {
+      const options = createOptions({
+        inputValue: "/learn",
+        resolvePromptAgentTargets: () => ({ ...OCTO_SELECTION, targetHandles, activeHandles: targetHandles }),
+      });
+      const resultRef: MutableRefObject<HookResult | null> = { current: null };
+      await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+      await act(async () => {
+        await expect(resultRef.current?.submitMessage()).resolves.toBe(false);
+      });
+      expect(options.showStatus).toHaveBeenCalledWith("Choose one agent for /learn.", "info", 4500);
+      expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
+      expect(options.performSubmit).not.toHaveBeenCalled();
+      expect(options.clearComposerIfUnchanged).not.toHaveBeenCalled();
+    },
+  );
+
+  it("queues a scan as its own turn even when the busy chat still offers Steer", async () => {
+    const options = createOptions({ inputValue: "/learn collect 1" });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    await act(async () => {
+      await resultRef.current?.submitMessage(undefined, { intent: "steer", expectedActiveJobId: "busy-job" });
+    });
+    expect(options.submitSendIntent).toHaveBeenCalledWith(
+      expect.objectContaining({ mode: "queue", expectedActiveJobId: null }),
+    );
+    expect(options.performSubmit).not.toHaveBeenCalled();
+  });
+
   it("still clears the composer when the queued message is the user's own draft", async () => {
     const { composer, clearComposerAfterQueue, clearComposerIfUnchanged } =
       createComposer(TYPED_DRAFT);

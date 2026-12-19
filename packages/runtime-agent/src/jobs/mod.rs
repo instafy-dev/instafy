@@ -132,7 +132,7 @@ use self::skill_routing::{PromptRoutingTerms, SkillRoutingProfile};
 
 use self::conversation_context::{
     build_prompt_conversation_context, enrich_prompt_context_metrics, estimate_prompt_token_count,
-    format_conversation_history, parse_conversation_history, provider_state_claims_restored_thread,
+    parse_conversation_history, provider_state_claims_restored_thread,
 };
 pub(crate) use self::project_preferences::ProjectPreferencesSnapshot;
 use self::workspace_change_detection::GitStatusEntry;
@@ -3217,8 +3217,7 @@ fn format_project_memory_snapshot_with_preferences(
         }
     }
 
-    let normalized_prompt = prompt_text.trim().to_ascii_lowercase();
-    let is_learn = normalized_prompt.starts_with("/learn");
+    let is_learn = matches!(learn::parse_learn_request(prompt_text), Some(Ok(_)));
 
     if remaining > 0 && skills_dir.is_dir() {
         let contexts: Vec<ContextNode> = build_top_level_context_nodes(workspace_dir)
@@ -3784,6 +3783,21 @@ fn parse_terminal_command(prompt: &str) -> Option<String> {
     None
 }
 
+fn terminal_command_metadata(job: &LeaseJob) -> Option<&str> {
+    job.payload
+        .get("metadata")
+        .and_then(JsonValue::as_object)
+        .and_then(|map| {
+            map.get("terminalCommand")
+                .or_else(|| map.get("terminal_command"))
+        })
+        .and_then(JsonValue::as_object)
+        .and_then(|terminal| terminal.get("command"))
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
 fn extract_terminal_command_from_payload(
     job: &LeaseJob,
     prompt_text: &str,
@@ -3796,21 +3810,8 @@ fn extract_terminal_command_from_payload(
         .unwrap_or_default()
         .to_ascii_lowercase();
 
-    let metadata = job.payload.get("metadata").and_then(JsonValue::as_object);
-    let metadata_command = metadata
-        .and_then(|map| {
-            map.get("terminalCommand")
-                .or_else(|| map.get("terminal_command"))
-        })
-        .and_then(JsonValue::as_object)
-        .and_then(|terminal| terminal.get("command"))
-        .and_then(JsonValue::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|value| value.to_string());
-
-    if metadata_command.is_some() {
-        return metadata_command;
+    if let Some(command) = terminal_command_metadata(job) {
+        return Some(command.to_string());
     }
 
     let parsed_from_prompt = parse_terminal_command(prompt_text);
@@ -8745,6 +8746,17 @@ impl JobProcessor {
                 crate::claude_code::events::redact_tokens(engine)
             );
         }
+        let user_prompt_text = job
+            .payload
+            .get("prompt_text")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("")
+            .trim();
+        let learn_lookback = match learn::prepare(job, user_prompt_text)? {
+            None => None,
+            Some(learn::LearnAction::Reply(execution)) => return Ok(*execution),
+            Some(learn::LearnAction::Apply(lookback)) => Some(lookback),
+        };
         let proxy_envelope = job.proxy.as_ref().or(registration.proxy.as_ref());
 
         let proxy_source = if job.proxy.is_some() {
@@ -8912,12 +8924,6 @@ impl JobProcessor {
         let progress_sender = progress;
         let mut streaming_active = progress_sender.is_some();
 
-        let user_prompt_text = job
-            .payload
-            .get("prompt_text")
-            .and_then(|value| value.as_str())
-            .unwrap_or("")
-            .trim();
         let prompt_text = user_prompt_text;
         let pending_worker_input =
             worker_input_routing::PendingContext::from_payload(&job.payload)?;
@@ -8958,13 +8964,12 @@ impl JobProcessor {
         let mut prompt_override: Option<String> = None;
         let skills_request = skills::parse_skills_request(prompt_text);
         let mcp_request = mcp::parse_mcp_request(prompt_text);
-        let learn_request = learn::parse_learn_request(prompt_text);
         let git_sync_request = git_sync::parse_git_sync_request(prompt_text);
         anyhow::ensure!(
             pending_worker_input.is_none()
                 || (skills_request.is_none()
                     && mcp_request.is_none()
-                    && learn_request.is_none()
+                    && learn_lookback.is_none()
                     && git_sync_request.is_none()
                     && !bounded_execution),
             "pending worker replies require an ordinary human chat turn"
@@ -8973,7 +8978,7 @@ impl JobProcessor {
         if bounded_execution
             && (skills_request.is_some()
                 || mcp_request.is_some()
-                || learn_request.is_some()
+                || learn_lookback.is_some()
                 || git_sync_request.is_some())
         {
             bail!(
@@ -9053,50 +9058,38 @@ impl JobProcessor {
             return Ok(mcp::build_mcp_execution(request, &workspace_dir).await);
         }
 
-        if let Some(request) = learn_request {
-            match request.mode {
-                learn::LearnMode::Collect => {
-                    return Ok(learn::build_collect_execution(job, request.lookback));
-                }
-                learn::LearnMode::Apply => {
-                    let turns = parse_conversation_history(job.payload.get("conversation_history"));
-                    let safe_lookback = request.lookback.clamp(1, 200);
-                    let start = turns.len().saturating_sub(safe_lookback);
-                    let conversation_preview = format_conversation_history(&turns[start..]);
+        if let Some(lookback) = learn_lookback {
+            let conversation_preview = learn::history_preview(job, lookback);
 
-                    let agents_output = run_agents_memory_snapshot(
-                        &workspace_dir,
-                        progress_sender
-                            .as_ref()
-                            .map(|progress| progress.sender.clone()),
-                    )
-                    .await;
+            let agents_output = run_agents_memory_snapshot(
+                &workspace_dir,
+                progress_sender
+                    .as_ref()
+                    .map(|progress| progress.sender.clone()),
+            )
+            .await;
 
-                    let display_name = self
-                        .config
-                        .display_name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .unwrap_or("Instafy Agent");
-                    let agent_identity =
-                        format!("{} (runtime {})", display_name, registration.runtime_id);
-                    let mut conversation_preview_for_prompt = conversation_preview;
-                    if let Some(snapshot) = agents_output.as_deref() {
-                        conversation_preview_for_prompt
-                            .push_str("\n\nAGENTS.py output (already run):\n");
-                        conversation_preview_for_prompt.push_str(snapshot);
-                        conversation_preview_for_prompt.push('\n');
-                    }
-                    prompt_override = Some(learn::build_learn_ai_prompt(
-                        project_id,
-                        job.conversation_id,
-                        request.lookback,
-                        Some(agent_identity.as_str()),
-                        &conversation_preview_for_prompt,
-                    ));
-                }
+            let display_name = self
+                .config
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("Instafy Agent");
+            let agent_identity = format!("{} (runtime {})", display_name, registration.runtime_id);
+            let mut conversation_preview_for_prompt = conversation_preview;
+            if let Some(snapshot) = agents_output.as_deref() {
+                conversation_preview_for_prompt.push_str("\n\nAGENTS.py output (already run):\n");
+                conversation_preview_for_prompt.push_str(snapshot);
+                conversation_preview_for_prompt.push('\n');
             }
+            prompt_override = Some(learn::build_learn_ai_prompt(
+                project_id,
+                job.conversation_id,
+                lookback,
+                Some(agent_identity.as_str()),
+                &conversation_preview_for_prompt,
+            ));
         }
 
         let prompt_text = prompt_override.as_deref().unwrap_or(prompt_text);
@@ -9114,14 +9107,7 @@ impl JobProcessor {
                     execution.messages_streamed = streaming_active;
                     return Ok(execution);
                 }
-                if matches!(
-                    learn_request,
-                    Some(learn::LearnRequest {
-                        mode: learn::LearnMode::Apply,
-                        ..
-                    })
-                ) {
-                    let lookback = learn_request.map(|request| request.lookback).unwrap_or(25);
+                if let Some(lookback) = learn_lookback {
                     let mut fallback = learn::build_collect_execution(job, lookback);
                     fallback.summary = format!(
                         "AI is unavailable for this runtime ({}). `INSTAFY.md` was bootstrapped (if missing). Returning scan-only output.\n\n{}",
@@ -10306,13 +10292,8 @@ impl JobProcessor {
         // Learning prompts require that we mention `INSTAFY.md` in the final summary (even when no
         // updates were needed). Relying on the model to follow this requirement is brittle, and
         // it also drives the UI thread preview expectations.
-        if matches!(
-            learn_request,
-            Some(learn::LearnRequest {
-                mode: learn::LearnMode::Apply,
-                ..
-            })
-        ) && !outcome.summary.contains(learn::INSTAFY_FILENAME)
+        if learn_lookback.is_some()
+            && !outcome.summary.contains(learn::INSTAFY_FILENAME)
             && !is_retryable_codex_upstream_summary(&outcome.summary)
             && codex_fallback_summary_kind.is_none()
         {
@@ -12064,15 +12045,8 @@ impl JobProcessor {
 
         // Deterministic /learn optimizer: enforce budgets + prune/compact learned memory so it
         // doesn't balloon future prompts. This runs only after we know we're not retrying.
-        if matches!(
-            learn_request,
-            Some(learn::LearnRequest {
-                mode: learn::LearnMode::Apply,
-                ..
-            })
-        ) {
-            let history_turns = parse_conversation_history(job.payload.get("conversation_history"));
-            let conversation_text = format_conversation_history(&history_turns);
+        if let Some(lookback) = learn_lookback {
+            let conversation_text = learn::history_preview(job, lookback);
 
             if let Some(result) =
                 learn::optimize_learned_memory(&workspace_dir, Some(conversation_text.as_str()))

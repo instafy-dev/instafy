@@ -1606,10 +1606,14 @@ mod tests {
     #[test]
     fn the_prompt_is_a_bounded_message_and_not_a_command() {
         assert!(check_prompt_text("fix the build").is_ok());
+        assert!(check_prompt_text("Use the learning skill to update space memory.").is_ok());
         assert!(check_prompt_text(&"é".repeat(CLAUDE_CODE_LANE_MAX_PROMPT_CHARS)).is_ok());
         for (text, reason) in [
             ("   ".to_string(), "empty"),
             ("/review".to_string(), "command"),
+            ("/learn".to_string(), "command"),
+            ("  /LEARN:collect 6".to_string(), "command"),
+            ("/learn apply".to_string(), "command"),
             ("  \n /compact now".to_string(), "command"),
             (
                 "a".repeat(CLAUDE_CODE_LANE_MAX_PROMPT_CHARS + 1),

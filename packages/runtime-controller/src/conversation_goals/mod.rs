@@ -138,6 +138,27 @@ pub(crate) async fn bind_dispatch(
         {
             return Ok(());
         }
+        // A memory command (including a request for usage) is no instruction
+        // for the active goal. Keep its revision and any pending wakeup. Drop
+        // stale snapshots wherever the runtime reads them (active_goal_metadata).
+        if runtime_contracts::learn_command_args(&request.prompt_text).is_some() {
+            if let Some(map) = request.metadata.as_object_mut() {
+                for key in [
+                    "goal",
+                    "goalContinuation",
+                    "goal_continuation",
+                    "_controllerGoal",
+                ] {
+                    map.remove(key);
+                }
+                for key in ["prompt_metadata", "promptMetadata", "promptMeta"] {
+                    if let Some(nested) = map.get_mut(key).and_then(Value::as_object_mut) {
+                        nested.remove("goal");
+                    }
+                }
+            }
+            return Ok(());
+        }
         state::require_goal_command_snapshot(&request.metadata, Some(&metadata))?;
         // A newer user turn supersedes every older automatic wakeup, even when
         // the goal's text did not change. Late agent messages cannot undo it.
