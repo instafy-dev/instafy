@@ -115,6 +115,14 @@ interface CreateConversationAction {
 
 export type RecoveredDraft = Pick<ConversationState, "draft" | "draftEditorState">;
 
+// Use the latest draft in the original chat, even if its editor was unmounted.
+// Never slip a failed question into the next message someone sends.
+function recoverDraft(chat: ConversationState, recover: RecoveredDraft): ConversationState {
+  if (!chat.draft.trim()) return { ...chat, ...recover };
+  if (recover.draft.trim() === chat.draft.trim()) return chat;
+  return { ...chat, nextDraft: [recover.draft, chat.nextDraft].filter(Boolean).join("\n\n") };
+}
+
 export type ConversationsAction =
   | CreateConversationAction
   | { type: "SELECT"; id: string }
@@ -135,6 +143,7 @@ export type ConversationsAction =
   | { type: "REMOVE_AGENT_HANDLE"; id: string; handle: string }
   | { type: "APPEND"; id: string; messages: ChatMessage[] }
   | { type: "REPLACE"; id: string; messages: ChatMessage[] }
+  | { type: "RECOVER_DRAFT"; id: string; recover: RecoveredDraft }
   | { type: "REMOVE_UNSENT_MESSAGE"; id: string; clientMessageId: string; recover?: RecoveredDraft }
   | {
       type: "UPDATE_MESSAGE";
@@ -687,6 +696,12 @@ export function conversationsReducer(
         ),
       };
     }
+    case "RECOVER_DRAFT":
+      return {
+        ...state,
+        conversations: state.conversations.map((chat) =>
+          chat.localId === action.id ? recoverDraft(chat, action.recover) : chat),
+      };
     case "REMOVE_UNSENT_MESSAGE": {
       // Remove only the optimistic copy. A late server row may already
       // have replaced it while we checked an uncertain response.
@@ -708,13 +723,7 @@ export function conversationsReducer(
           messages: nextMessages,
           runtimePreference: deriveRuntimePreferenceFromMessages(nextMessages),
         };
-        // Use the current draft even if the original editor was unmounted.
-        // Never slip a failed question into the next message someone sends.
-        if (action.recover && !next.draft.trim()) return { ...next, ...action.recover };
-        if (action.recover && action.recover.draft.trim() !== next.draft.trim()) {
-          next.nextDraft = [action.recover.draft, next.nextDraft].filter(Boolean).join("\n\n");
-        }
-        return next;
+        return action.recover ? recoverDraft(next, action.recover) : next;
       });
       return removed ? { ...state, conversations } : state;
     }

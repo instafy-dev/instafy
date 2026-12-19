@@ -595,6 +595,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     replaceMessages,
     createConversation,
     setConversationDraft,
+    recoverDraft,
     setNextDraft,
     setReviewDraft,
   } = useConversations();
@@ -5140,6 +5141,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     browserSessionOpen,
     clearComposerAfterQueue,
     clearComposerIfUnchanged,
+    recoverDraft,
     clearPendingBrowserLaunchMode,
     createConversation,
     createOrgInvitation: createControllerOrgInvitationStrict,
