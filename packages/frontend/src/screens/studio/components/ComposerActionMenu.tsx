@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Bookmark,
   Brain,
@@ -99,6 +99,7 @@ export function ComposerActionMenu({
   onQueueMessage,
   onStashDraft,
   onExpandDraft,
+  onReturnToDraft,
   queueDisabled = false,
   stashDisabled = false,
   onUploadImage,
@@ -143,6 +144,7 @@ export function ComposerActionMenu({
   onQueueMessage?: () => void;
   onStashDraft?: () => void;
   onExpandDraft?: () => void;
+  onReturnToDraft?: () => void;
   queueDisabled?: boolean;
   stashDisabled?: boolean;
   // Image upload and insert suggestion live in this menu on every viewport
@@ -168,12 +170,23 @@ export function ComposerActionMenu({
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<ComposerActionMenuView>("main");
 
+  const trigger = useRef<HTMLButtonElement>(null);
+  const openedByMouse = useRef(false);
   const handleOpenChange = useCallback((nextOpen: boolean) => {
     setOpen(nextOpen);
     if (!nextOpen) {
       setView("main");
+      // Escape restores focus to the + button. After a mouse click the
+      // next space belongs in the draft, unless focus has moved elsewhere.
+      if (openedByMouse.current) {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (trigger.current && document.activeElement === trigger.current) {
+            onReturnToDraft?.();
+          }
+        }));
+      }
     }
-  }, []);
+  }, [onReturnToDraft]);
 
   const closeMenu = useCallback(() => {
     setOpen(false);
@@ -207,6 +220,8 @@ export function ComposerActionMenu({
         variant="ghost"
         size="md"
         radius="xl"
+        ref={trigger}
+        onPressStart={event => { openedByMouse.current = event.pointerType === "mouse"; }}
         aria-label="Open composer actions"
         isDisabled={disabled}
         data-testid="composer-action-menu-trigger"
