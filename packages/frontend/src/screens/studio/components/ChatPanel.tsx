@@ -7464,7 +7464,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     <MultiAgentRunsContext.Provider value={multiAgentRunContext}>
     <ViewerAgentsContext.Provider value={availableAgentById}>
     <WorkerQuestionReplyContext.Provider value={normalizedJobThread ? null : workerQuestionReply.host}>
-    <ChatRunStopNoticeProvider value={runStopNoticeContext}>
+    <ChatRunStopNoticeProvider value={{
+      ...runStopNoticeContext, stoppedReplies: replyDrafts.stoppedReplies, projectId: activeProjectId,
+    }}>
     <RunFailureRetryProvider value={runFailureRetryContextValue}>
     <ConversationFileContext.Provider value={openSurfaceFile}>
     <ConversationMessageContext.Provider value={openReferencedMessage}>

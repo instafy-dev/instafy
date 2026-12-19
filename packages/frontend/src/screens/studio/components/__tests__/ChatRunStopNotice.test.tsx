@@ -62,7 +62,7 @@ describe("persisted run stop notice", () => {
     expect(stoppedByWords({ ...notice, metadata: null }, "viewer")).toBeNull();
     // A turn stopped before it showed anything has only this row: it says Stopped.
     await render();
-    expect(container.textContent).toBe("StoppedContinue");
+    expect(container.textContent).toBe("StoppedRetry");
     await render({ viewerUserId: "other", humanLabelByUserId: new Map([["viewer", "Alex"]]) });
     expect(container.textContent).toBe("StoppedAlex stopped this");
   });
@@ -229,6 +229,7 @@ describe("persisted run stop notice", () => {
       const gapStop = stopOf("run-3", "job-build", Date.now());
       resendHandBack.mockResolvedValue(true);
       await render({ messages: [asked0, card, browserTurn, browserStep, handBack, gapStop], resendHandBack });
+      expect(controls!.continueLabel(gapStop)).toBe("Continue");
       expect(controls!.canContinue(gapStop)).toBe(true);
       await act(async () => { await controls!.onContinue(gapStop); await controls!.onContinue(gapStop); });
       expect(resendHandBack).toHaveBeenCalledTimes(1);
