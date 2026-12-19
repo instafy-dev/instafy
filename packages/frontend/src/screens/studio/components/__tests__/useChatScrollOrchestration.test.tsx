@@ -200,7 +200,7 @@ function AnchorHarness({
         Object.defineProperty(node, "clientHeight", { get: height, configurable: true });
         node.getBoundingClientRect = () => ({ top: 0, bottom: height(), height: height() } as DOMRect);
       }
-    }} data-testid="anchor-scroll" data-highlighted-message={controller.highlightedMessageId ?? undefined}>
+    }} data-testid="anchor-scroll" data-resumed={controller.resumedAboveLatest} data-highlighted-message={controller.highlightedMessageId ?? undefined}>
       <div ref={controller.handleScrollContentRef}>
         {rows.map((row) => (
           <div key={row.id} tabIndex={historyVisit?.messageId === row.id ? -1 : undefined} data-chat-scroll-message-id={row.id} ref={(node) => {
@@ -226,8 +226,8 @@ function RouterHistoryHarness() {
     conversationId, conversationControllerId: null,
   });
   return <>
-    <button onClick={() => navigate("/studio?projectId=router-project&conversationId=a&panel=chat")}>Visit A</button>
     <button onClick={() => navigate("/studio?projectId=router-project&conversationId=b&panel=chat")}>Visit B</button>
+    <button onClick={() => navigate("/studio?projectId=router-project&conversationId=a&panel=chat", { state: { instafyResumeChat: true } })}>Resume A</button>
     <button onClick={() => navigate(-1)}>Back</button>
     <button onClick={() => navigate(1)}>Forward</button>
     <AnchorHarness conversationId={conversationId} historyVisit={historyVisit} scrollHeight={1200} rows={[
@@ -586,6 +586,30 @@ describe("useChatScrollController", () => {
     expect(restored.scrollTop).toBe(480);
   });
 
+  it.each([false, true])("keeps the reader inside a long reply through saving (gap %s)", async gap => {
+    const conversationId = "finishing-reply";
+    const initial = [createMessage("question")];
+    const render = (id: string) => act(async () => root.render(
+      <AnchorHarness conversationId={conversationId} historyMessages={id === "answer" ? undefined : initial}
+        scrollHeight={id ? 1800 : 200} rows={[
+          { id: "question", top: 0, height: 150 }, ...id ? [{ id, top: 150, height: 1650 }] : [],
+        ]} />,
+    ));
+    await render("reply-draft:job");
+    const scroller = container.querySelector('[data-testid="anchor-scroll"]') as HTMLDivElement;
+    scroller.scrollTop = 381;
+    scroller.dispatchEvent(new Event("scroll"));
+    expect(savedAnchor(conversationId)).toBe("reply-draft:job");
+    if (gap) {
+      // The terminal event removes the draft before history delivers the answer.
+      await render("");
+      scroller.scrollTop = 0;
+    }
+    await render("answer");
+    expect(scroller.scrollTop).toBe(381);
+    expect(savedAnchor(conversationId)).toBe("answer");
+  });
+
   it("starts at the oldest retained row when the saved anchor was evicted", async () => {
     const conversationId = "anchor-evicted-history";
     await act(async () => root.render(<AnchorHarness conversationId={conversationId} scrollHeight={1200} rows={[
@@ -749,7 +773,7 @@ describe("useChatScrollController", () => {
     expect(node.scrollTop).toBe(927);
   });
 
-  it("restores each A → B → A history visit independently on Back and Forward", async () => {
+  it("resumes a selected tab while keeping each Back and Forward visit independent", async () => {
     await act(async () => root.render(<MemoryRouter initialEntries={["/studio?projectId=router-project&conversationId=a&panel=chat"]}>
       <RouterHistoryHarness />
     </MemoryRouter>));
@@ -763,8 +787,8 @@ describe("useChatScrollController", () => {
     await navigate("Visit B");
     expect(scroller().scrollTop).toBe(1000);
     scroller().scrollTop = 70;
-    await navigate("Visit A");
-    expect(scroller().scrollTop).toBe(1000);
+    await navigate("Resume A");
+    expect(scroller().scrollTop).toBe(430);
     scroller().scrollTop = 850;
     await navigate("Back");
     expect(scroller().scrollTop).toBe(70);
@@ -774,6 +798,59 @@ describe("useChatScrollController", () => {
     expect(scroller().scrollTop).toBe(70);
     await navigate("Forward");
     expect(scroller().scrollTop).toBe(850);
+    // Explicit navigation to the latest messages still starts at the bottom.
+    await navigate("Visit B");
+    expect(scroller().scrollTop).toBe(1000);
+    await navigate("Resume A");
+    expect(scroller().scrollTop).toBe(850);
+  });
+
+  it("resumes a tab by message through loading and follows the newest reply after returning to the bottom", async () => {
+    const conversationId = "resume-change";
+    const render = async (key: string, extra: number, loading = false) => {
+      const rows = [{ id: "first", top: 0, height: 400 + extra }, { id: "reading", top: 400 + extra, height: 800 }];
+      await act(async () => root.render(<AnchorHarness conversationId={conversationId}
+        historyVisit={{ ...visit(conversationId, key), resume: true }} loading={loading}
+        scrollHeight={loading ? 200 : 1200 + extra} rows={loading ? [] : rows} />));
+    };
+    await render("original", 0);
+    const scroller = () => container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    scroller().scrollTop = 430;
+    await act(async () => root.render(null));
+    await render("reopened", 200, true);
+    await render("reopened", 200);
+    expect(scroller().scrollTop).toBe(630);
+    expect(scroller().dataset.resumed).toBe("true");
+    expect(scroller().style.getPropertyValue("overflow-anchor")).toBe("none");
+    scroller().scrollTop = 1200;
+    await act(async () => { scroller().dispatchEvent(new Event("scroll")); });
+    expect(scroller().dataset.resumed).toBe("false");
+    await act(async () => resizeCallback?.([], {} as ResizeObserver));
+    expect(scroller().style.getPropertyValue("overflow-anchor")).toBe("");
+    await act(async () => root.render(null));
+    await render("following", 300);
+    expect(scroller().scrollTop).toBe(1300);
+    expect(scroller().style.getPropertyValue("overflow-anchor")).toBe("");
+  });
+
+  it("keeps the original visit's offset when a resumed tab rewraps", async () => {
+    const conversationId = "resume-reflow";
+    const render = async (key: string, height: number) => {
+      await act(async () => root.render(<AnchorHarness conversationId={conversationId}
+        historyVisit={{ ...visit(conversationId, key), resume: true }} scrollHeight={height}
+        rows={[{ id: "reply", top: 0, height }]} />));
+    };
+    await render("original", 1200);
+    const scroller = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    scroller.scrollTop = 300;
+    scroller.dispatchEvent(new Event("scroll"));
+    const width = scroller.clientWidth;
+    Object.defineProperty(scroller, "clientWidth", { configurable: true, value: width + 500 });
+    await render("wide", 600);
+    expect(scroller.scrollTop).toBe(150);
+    Object.defineProperty(scroller, "clientWidth", { configurable: true, value: width });
+    await render("original", 1200);
+    expect(scroller.scrollTop).toBe(300);
   });
 
   it.each(["route-first", "transcript-first"])("does not assign stale transcript geometry during %s hydration", async (order) => {
@@ -812,7 +889,7 @@ describe("useChatScrollController", () => {
   });
 
   it("isolates equal history and conversation IDs across authenticated users, projects and job views", async () => {
-    const a = visit("scope-chat", "shared-key", "user-a", "project-a");
+    const a = { ...visit("scope-chat", "shared-key", "user-a", "project-a"), resume: true };
     const b = { ...a, userId: "user-b" };
     const c = { ...a, projectId: "project-b" };
     const d = { ...a, jobId: "job-a" };

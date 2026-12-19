@@ -380,6 +380,64 @@ describe("useChatSubmitFlow queued composer draft", () => {
     );
   });
 
+  it.each([[true, true], [true, false], [false, false]])(
+    "serializes distinct corrections for one job and preserves later typing (first=%s, second=%s)",
+    async (firstAccepted, secondAccepted) => {
+      const { composer, clearComposerIfUnchanged } = createComposer(TYPED_DRAFT);
+      let settle!: (ok: boolean) => void;
+      const options = createOptions({
+        clearComposerIfUnchanged, recoverDraft: vi.fn(),
+        submitSendIntent: vi.fn(() => new Promise<boolean>(resolve => { settle = resolve; })),
+      });
+      const resultRef: MutableRefObject<HookResult | null> = { current: null };
+      const render = async (overrides: Partial<HookOptions> = {}) => act(async () => {
+        root.render(<Harness options={{ ...options, inputValue: composer.draft, ...overrides }} resultRef={resultRef} />);
+      });
+      const steer = (job = "job") => resultRef.current!.submitMessage(undefined, { intent: "steer", expectedActiveJobId: job });
+      await render();
+      let first!: Promise<boolean>;
+      await act(async () => { first = steer(); });
+      expect(resultRef.current?.followUpJobId).toBeNull();
+      await expect(steer()).resolves.toBe(false);
+
+      composer.draft = "And make it vegan.";
+      await render();
+      expect(resultRef.current?.followUpJobId).toBe("job");
+      await expect(steer("replacement")).resolves.toBe(false);
+      let second!: Promise<boolean>;
+      await act(async () => {
+        second = steer();
+        expect(composer.draft).toBe("");
+        await expect(steer()).resolves.toBe(false);
+      });
+      expect(options.submitSendIntent).toHaveBeenCalledOnce();
+
+      composer.draft = "Later draft";
+      const otherChat = vi.fn(async () => true);
+      await render({ activeConversationId: "elsewhere", submitSendIntent: otherChat });
+      expect(resultRef.current?.followUpJobId).toBeNull();
+      expect(resultRef.current?.sendingIntent).toBeUndefined();
+      await act(async () => { settle(firstAccepted); await expect(first).resolves.toBe(firstAccepted); });
+      if (firstAccepted) {
+        expect(resultRef.current?.submissionPending).toBe(true);
+        expect(options.submitSendIntent).toHaveBeenNthCalledWith(2, expect.objectContaining({
+          mode: "steer", expectedActiveJobId: "job", request: expect.objectContaining({ promptText: "And make it vegan." }),
+        }));
+        await act(async () => { settle(secondAccepted); await expect(second).resolves.toBe(secondAccepted); });
+      } else {
+        await expect(second).resolves.toBe(false);
+        expect(options.recoverDraft).toHaveBeenCalledWith("conversation-local", { draft: TYPED_DRAFT, draftEditorState: null });
+      }
+      expect(options.submitSendIntent).toHaveBeenCalledTimes(firstAccepted ? 2 : 1);
+      expect(otherChat).not.toHaveBeenCalled();
+      expect(resultRef.current?.submissionPending).toBe(false);
+      expect(composer.draft).toBe("Later draft");
+      expect(options.focusInput).toHaveBeenCalledTimes(2);
+      if (secondAccepted) expect(options.recoverDraft).not.toHaveBeenCalled();
+      else expect(options.recoverDraft).toHaveBeenCalledWith("conversation-local", { draft: "And make it vegan.", draftEditorState: null });
+    },
+  );
+
   it.each(["queue", "steer"] as const)("shows a pending %s and unlocks without clearing an unconfirmed draft", async (intent) => {
     let settle!: (accepted: boolean) => void;
     const options = createOptions({ submitSendIntent: () => new Promise(resolve => { settle = resolve; }) });

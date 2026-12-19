@@ -22,7 +22,7 @@ import {
   deriveAgentConversationActivity,
   type AgentConversationActivityEntry,
 } from "./agentConversationActivity";
-import { setPendingAgentProfileTarget } from "./agentProfileDeepLink";
+import { focusAgentConversationComposer, setPendingAgentProfileTarget } from "./agentProfileDeepLink";
 import type { AssistantAvatarMotion } from "./chatAssistantIdentity";
 
 /**
@@ -170,14 +170,7 @@ export function AgentProfileCardContent({
     openConversationTab(localId);
     overlayState?.close();
     onRequestClose?.();
-    // The tab switch unmounts the trigger, so the popover's focus restore has
-    // nowhere to land. Hand focus to the composer once the conversation
-    // surface has mounted and registered its listener (two frames).
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        window.dispatchEvent(new CustomEvent("instafy:focus-composer"));
-      });
-    });
+    focusAgentConversationComposer(localId);
   };
   const openSettings = () => {
     if (onOpenSettings) {

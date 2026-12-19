@@ -1,3 +1,4 @@
+import { focusChatAfterClick } from "./focusChatComposer";
 import { useStudioListScrollIdentity, useStudioListState } from "../navigation/StudioListNavigation";
 import { StudioPanelScrollContainer } from "../navigation/StudioPanelScrollContainer";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -641,6 +642,7 @@ export function ConversationHistoryTab({
                 if (shouldPush) {
                   requestUrlPush();
                 }
+                focusChatAfterClick();
                 openConversationTab(conversation.localId, { preview: true, restoreWorkspace: conversationWorkspace });
                 if (!isLargeScreen) {
                   onRequestClose?.();

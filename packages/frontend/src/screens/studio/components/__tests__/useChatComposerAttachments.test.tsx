@@ -10,6 +10,7 @@ import {
 } from "../useChatComposerAttachments";
 import { StudioDraftsProvider } from "../../../../workspace/StudioDrafts";
 import { ChatAttachmentDraftsProvider } from "../ChatAttachmentDrafts";
+import { buildMessageSelectionReplyContext } from "../messageSelectionReply";
 
 type Attachments = ReturnType<typeof useChatComposerAttachments>;
 let latest: Attachments;
@@ -89,6 +90,39 @@ describe("useChatComposerAttachments", () => {
     expect(names()).toEqual(["screenshot.png"]);
     expect(latest.imageAttachments[0]).toBe(original);
     expect(revokeObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("keeps a quoted source with its chat across panel changes until cleared or signed out", async () => {
+    const panel = async (chat: string | null, account = "first") => {
+      await act(async () => root.render(
+        <ChatAttachmentDraftsProvider key={account}>
+          {chat ? <Probe draftKey={chat} /> : <div>Add agent</div>}
+        </ChatAttachmentDraftsProvider>,
+      ));
+    };
+    const source = buildMessageSelectionReplyContext({
+      action: "reply",
+      conversationId: "chat-a",
+      message: { id: "original", role: "assistant", content: "Tire pressure", timestamp: 1 },
+      selectedText: "Tire pressure",
+    })!;
+    await panel("chat-a");
+    const original = latest.pendingReplyContextRef;
+    original.current = source;
+    await panel(null);
+    await panel("chat-a");
+    expect(latest.pendingReplyContextRef.current).toBe(source);
+    await panel("chat-b");
+    expect(latest.pendingReplyContextRef.current).toBeNull();
+    latest.pendingReplyContextRef.current = { ...source, conversationId: "chat-b" };
+    original.current = null; // A late send in A cannot clear B.
+    expect(latest.pendingReplyContextRef.current?.conversationId).toBe("chat-b");
+    await panel("chat-a");
+    expect(latest.pendingReplyContextRef.current).toBeNull();
+    await panel("chat-b", "second");
+    expect(latest.pendingReplyContextRef.current).toBeNull();
+    original.current = source;
+    expect(original.current).toBeNull();
   });
 
   it("finishes an upload in its original draft while another panel is open", async () => {

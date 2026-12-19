@@ -35,12 +35,15 @@ const mocks = vi.hoisted(() => ({
   showStatus: vi.fn(),
   testCredential: vi.fn(),
   updateAgent: vi.fn(),
+  openConversationTab: vi.fn(),
   openPanelTab: vi.fn(),
   requestUrlPush: vi.fn(),
 }));
 
 vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({
-  useWorkspaceTabs: () => ({ openPanelTab: mocks.openPanelTab, requestUrlPush: mocks.requestUrlPush }),
+  useWorkspaceTabs: () => ({
+    openConversationTab: mocks.openConversationTab, openPanelTab: mocks.openPanelTab, requestUrlPush: mocks.requestUrlPush,
+  }),
 }));
 
 vi.mock("../../../../providers/AuthProvider", () => ({
@@ -173,6 +176,7 @@ describe("CredentialsSettingsCard", () => {
     mocks.showStatus.mockReset();
     mocks.testCredential.mockReset();
     mocks.updateAgent.mockReset();
+    mocks.openConversationTab.mockReset();
     mocks.openPanelTab.mockReset();
     mocks.requestUrlPush.mockReset();
 
@@ -538,32 +542,71 @@ describe("CredentialsSettingsCard", () => {
     await act(async () => mocks.agentProfileProps!.onClose());
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="bots-create"]')!.click());
     expect(mocks.agentProfileProps?.displayName).toBe("");
+    expect(mocks.openConversationTab).not.toHaveBeenCalled();
     expect(mocks.createAgent).not.toHaveBeenCalled();
   });
 
   it("opens New agent from Add agent once, after loading the existing default, without changing it", async () => {
     const builder = { ...inheritedAgent, handle: "builder", credentialId: oldCredential.id };
     mocks.listAgents.mockResolvedValue({ success: true, agents: [builder] });
-    setPendingNewAgentProfile();
+    setPendingNewAgentProfile("chat:origin");
     await act(async () => { root.render(<AiPanel />); await flush(); });
     expect(container.querySelector('[data-testid="ai-category-agents"]')?.getAttribute("aria-current")).toBe("page");
     expect(mocks.agentProfileProps).toMatchObject({
       isOpen: true, saveLabel: "Create agent", credentialId: oldCredential.id,
     });
     expect(mocks.createAgent).not.toHaveBeenCalled();
+    const focus = vi.fn();
+    window.addEventListener("instafy:focus-composer", focus, { once: true });
     await act(async () => mocks.agentProfileProps!.onClose());
     expect(mocks.agentProfileProps?.isOpen).toBe(false);
     expect(container.querySelector('[data-testid="bots-edit-agent-1"]')).not.toBeNull();
+    expect(mocks.requestUrlPush).toHaveBeenCalledOnce();
+    expect(mocks.openConversationTab).toHaveBeenCalledExactlyOnceWith("chat:origin");
+    await vi.waitFor(() => expect(focus).toHaveBeenCalledWith(expect.objectContaining({ detail: "chat:origin" })));
     expect(mocks.updateAgent).not.toHaveBeenCalled();
     expect(mocks.setDefaultCredential).not.toHaveBeenCalled();
+  });
+
+  it.each(["cancel", "connect"])("guards a draft from Add agent before %s", async (action) => {
+    setPendingNewAgentProfile("origin");
+    const router = createMemoryRouter([{ path: "*", element: <StudioDraftsProvider><StudioDraftNavigationGuard>
+      <AiPanel />
+    </StudioDraftNavigationGuard></StudioDraftsProvider> }], { initialEntries: ["/studio?panel=ai"] });
+    await act(async () => { root.render(<RouterProvider router={router} />); await flush(); });
+    await act(async () => mocks.agentProfileProps!.onDisplayNameChange("Unsaved"));
+    const performAction = () => act(async () => action === "cancel"
+      ? mocks.agentProfileProps!.onClose() : mocks.agentProfileProps!.onConnectCredential!());
+    const click = (label: string) => act(async () =>
+      [...document.querySelectorAll("button")].find(item => item.textContent === label)!.click());
+    await performAction();
+    await click("Keep editing");
+    expect(mocks.agentProfileProps?.displayName).toBe("Unsaved");
+    expect(mocks.openConversationTab).not.toHaveBeenCalled();
+    expect(mocks.openConnectModalAtStep).not.toHaveBeenCalled();
+    await performAction();
+    await click("Discard and leave");
+    expect(mocks.agentProfileProps?.isOpen).toBe(false);
+    if (action === "cancel") {
+      expect(mocks.openConversationTab).toHaveBeenCalledExactlyOnceWith("origin");
+    } else {
+      expect(mocks.openConversationTab).not.toHaveBeenCalled();
+      expect(mocks.openConnectModalAtStep).toHaveBeenCalledOnce();
+    }
+    router.dispose();
   });
 
   it("switches from an already mounted Connections view to the new agent editor", async () => {
     await act(async () => { root.render(<AiPanel />); await flush(); });
     expect(container.querySelector('[data-testid="ai-category-connections"]')?.getAttribute("aria-current")).toBe("page");
-    await act(async () => setPendingNewAgentProfile());
+    await act(async () => setPendingNewAgentProfile("origin"));
     expect(container.querySelector('[data-testid="ai-category-agents"]')?.getAttribute("aria-current")).toBe("page");
     expect(mocks.agentProfileProps).toMatchObject({ isOpen: true, saveLabel: "Create agent" });
+    mocks.createAgent.mockResolvedValue({ success: true, agent: inheritedAgent });
+    await act(async () => mocks.agentProfileProps!.onHandleChange("@reviewer"));
+    await saveProfile();
+    expect(mocks.agentProfileProps?.isOpen).toBe(false);
+    expect(mocks.openConversationTab).not.toHaveBeenCalled();
   });
 
   it("opens agent deep links on the Agents view and returns to that list after editing", async () => {

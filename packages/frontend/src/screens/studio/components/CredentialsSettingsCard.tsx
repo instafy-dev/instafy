@@ -63,6 +63,7 @@ import {
 import { AgentProfileModal, type AgentProfileModalMode } from "./AgentProfileModal";
 import {
   clearPendingAgentProfileTarget,
+  focusAgentConversationComposer,
   readPendingAgentProfileTarget,
   subscribeAgentProfileTarget,
 } from "./agentProfileDeepLink";
@@ -415,7 +416,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     return () => { mounted.current = false; };
   }, []);
   const { showStatus } = useStatus();
-  const { openPanelTab, requestUrlPush } = useWorkspaceTabs();
+  const { openConversationTab, openPanelTab, requestUrlPush } = useWorkspaceTabs();
   const openSecrets = useCallback(() => {
     requestUrlPush();
     openPanelTab("secrets", { activate: true });
@@ -428,7 +429,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   const [actionPendingId, setActionPendingId] = useState<string | null>(null);
   const [agentActionPendingId, setAgentActionPendingId] = useState<string | null>(null);
   const [agentProfileModal, setAgentProfileModal] = useState<
-    | { mode: AgentProfileModalMode; agentId?: string; focusSignIn?: boolean }
+    | { mode: AgentProfileModalMode; agentId?: string; focusSignIn?: boolean; returnConversationId?: string }
     | null
   >(null);
   const [agentHandleDraft, setAgentHandleDraft] = useState("");
@@ -998,10 +999,10 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
       : undefined;
   const savedReasoning = normalizeReasoningEffort(editingAgent?.reasoningEffort);
   const chosenReasoning = agentReasoningDraft === undefined ? savedReasoning : agentReasoningDraft;
-  const openCreateBotModal = useCallback((credentialId: string | null) => {
+  const openCreateBotModal = useCallback((credentialId: string | null, returnConversationId?: string) => {
     const credential = credentialId ? credentialsById.get(credentialId) ?? null : null;
     const provider = credential ? resolveCredentialProviderId(credential) : "openai";
-    setAgentProfileModal({ mode: "create" });
+    setAgentProfileModal({ mode: "create", returnConversationId });
     setAgentReasoningDraft(undefined);
     setAgentAvatarFileDraft(null);
     uploadedAgentPicture.current = null;
@@ -1091,10 +1092,6 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     setAgentModelDraft(normalizeAiModelId(provider, agent.model));
   }, [credentialsById, defaultCredentialId]);
 
-  const handleCreateBotFromManager = useCallback(() => {
-    openCreateBotModal(defaultCredentialId);
-  }, [defaultCredentialId, openCreateBotModal]);
-
   const openPendingProfile = useCallback(() => {
     if (agentProfileModal) {
       return;
@@ -1107,7 +1104,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
       // Wait for the same default connection the New agent button would use.
       if (!credentialRequirements || loading || agentActionPendingId || !canManageAiConnections) return;
       clearPendingAgentProfileTarget();
-      handleCreateBotFromManager();
+      openCreateBotModal(defaultCredentialId, pending.returnConversationId);
       onOpenAgentProfile?.();
       return;
     }
@@ -1122,7 +1119,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     else openEditBotModal(agent, !!pending.agentId);
     onOpenAgentProfile?.();
   }, [agentProfileModal, botAgents, octoAgent, onOpenAgentProfile, openEditBotModal, openOctoProfileModal,
-    credentialRequirements, loading, agentActionPendingId, canManageAiConnections, handleCreateBotFromManager]);
+    credentialRequirements, loading, agentActionPendingId, canManageAiConnections, defaultCredentialId, openCreateBotModal]);
 
   useEffect(() => {
     openPendingProfile();
@@ -1465,6 +1462,18 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     onDiscard: closeAgentProfileModal,
   });
   const guardAgentNavigation = useStudioGuardedNavigation();
+  const cancelAgentProfile = () => {
+    const origin = agentProfileModal?.returnConversationId;
+    if (!origin || agentActionPendingId) return dismissAgentProfileModal();
+    // Only an explicit dismissal returns to chat. Save, Connect and other
+    // navigation use the same discard protection but have their own destination.
+    guardAgentNavigation(() => {
+      dismissAgentProfileModal();
+      requestUrlPush();
+      openConversationTab(origin);
+      focusAgentConversationComposer(origin);
+    });
+  };
 
   const agentProfileModalMode: AgentProfileModalMode = agentProfileModal?.mode ?? "create";
   const creatingWithoutConnection = agentProfileModalMode === "create" && codexCredentials.length === 0;
@@ -1822,7 +1831,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         onBioChange={setAgentBioDraft}
         description={agentDescriptionDraft}
         onDescriptionChange={setAgentDescriptionDraft}
-        onClose={dismissAgentProfileModal}
+        onClose={cancelAgentProfile}
         onSave={() => void handleSaveAgentProfile()}
         saveLabel={agentProfileModalMode === "create" ? "Create agent" : "Save profile"}
       />
@@ -2357,7 +2366,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
           icon={<Brain className="h-5 w-5" aria-hidden={true} />}
           actions={
             <SettingsAddButton
-              onPress={handleCreateBotFromManager}
+              onPress={() => openCreateBotModal(defaultCredentialId)}
               isDisabled={!canManageAiConnections || loading || Boolean(agentActionPendingId)}
               ariaLabel="New agent"
               title="New agent"

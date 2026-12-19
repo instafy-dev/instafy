@@ -22,8 +22,15 @@ export function setPendingAgentProfileTarget(handle: string, agentId?: string) {
   if (normalized) writeTarget(agentId ? `${normalized}:${agentId}` : normalized);
 }
 
-export function setPendingNewAgentProfile() {
-  writeTarget(":new");
+export function setPendingNewAgentProfile(returnConversationId: string | null) {
+  writeTarget(returnConversationId ? `:new:${returnConversationId}` : ":new");
+}
+
+// Allow the conversation to mount and the outgoing dialog to restore focus first.
+export function focusAgentConversationComposer(conversationId: string) {
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    window.dispatchEvent(new CustomEvent("instafy:focus-composer", { detail: conversationId }));
+  }));
 }
 
 function writeTarget(value: string) {
@@ -36,11 +43,11 @@ function writeTarget(value: string) {
   }
 }
 
-export function readPendingAgentProfileTarget(): { handle: string; agentId?: string } | { create: true } | null {
+export function readPendingAgentProfileTarget(): { handle: string; agentId?: string } | { create: true; returnConversationId?: string } | null {
   if (typeof window === "undefined") return null;
   try {
-    const [value, agentId] = (window.sessionStorage?.getItem(STORAGE_KEY) ?? "").split(":");
-    if (!value && agentId === "new") return { create: true };
+    const [value, agentId, ...origin] = (window.sessionStorage?.getItem(STORAGE_KEY) ?? "").split(":");
+    if (!value && agentId === "new") return { create: true, returnConversationId: origin.join(":") || undefined };
     const handle = normalizeHandle(value ?? "");
     return handle ? { handle, agentId } : null;
   } catch {

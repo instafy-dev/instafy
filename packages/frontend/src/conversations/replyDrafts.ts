@@ -12,6 +12,7 @@ import { getMessageType } from "../screens/studio/components/chatMessageMetadata
  * text stays where it is.
  */
 export const REPLY_DRAFT_EVENT_KIND = "run.reply_draft";
+export const REPLY_DRAFT_ID_PREFIX = "reply-draft:";
 
 export type ReplyDraft = {
   /** The controller's id of the conversation. */
@@ -189,7 +190,7 @@ export function selectVisibleReplyDrafts(
 /** A draft as the transcript row it becomes: an assistant message of the draft's job and run. */
 export function replyDraftChatMessage(draft: ReplyDraft): ChatMessage {
   return {
-    id: `reply-draft:${draft.jobId}`,
+    id: REPLY_DRAFT_ID_PREFIX + draft.jobId,
     role: "assistant",
     content: draft.text,
     timestamp: draft.startedAt,

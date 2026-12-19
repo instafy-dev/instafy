@@ -352,7 +352,6 @@ import {
   shouldAttachPendingReplyContext,
   shouldStageSelectionReplyDraft,
   type MessageSelectionReplyAction,
-  type MessageSelectionReplyContext,
 } from "./messageSelectionReply";
 import {
   createMessageUndoRequestHandler,
@@ -626,7 +625,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     stickyMentionedAgentByConversationRef,
   } = useConversation();
   const latestInputValueRef = useRef(inputValue);
-  const pendingReplyContextRef = useRef<MessageSelectionReplyContext | null>(null);
   const recentMessageSelectionRef = useRef<{
     messageId: string;
     selectedText: string;
@@ -1832,9 +1830,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
   const openNewAgent = useCallback(() => {
     keepComposerTabOpen();
-    setPendingNewAgentProfile();
+    setPendingNewAgentProfile(activeConversationId);
     openAiManager();
-  }, [keepComposerTabOpen, openAiManager]);
+  }, [activeConversationId, keepComposerTabOpen, openAiManager]);
 
   const openAgentProfileSettings = useCallback(
     (handle: string, agentId?: string) => {
@@ -1939,10 +1937,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // keyboard focus to the composer after navigating here; without this the
   // popover's focus restore lands on <body> once its trigger unmounts.
   useEffect(() => {
-    const handler = () => focusInput({ force: true });
+    const handler = (event: Event) => {
+      const target = (event as CustomEvent<string | null>).detail;
+      if (target == null || target === activeConversationId) focusInput({ force: true });
+    };
     window.addEventListener("instafy:focus-composer", handler);
     return () => window.removeEventListener("instafy:focus-composer", handler);
-  }, [focusInput]);
+  }, [activeConversationId, focusInput]);
   // Carry the observed ID across the mobile/mention entrypoint; handles alone
   // cannot identify another user's bot. An open card belongs to this account/space.
   const [agentProfileTarget, setAgentProfileTarget] = useState<{
@@ -2248,6 +2249,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     imageInputRef,
     markImageAttachmentsSending,
     openImagePicker,
+    pendingReplyContextRef,
     removeImageAttachment,
     removeSentImageAttachments,
   } = useChatComposerAttachments({
@@ -2332,6 +2334,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     lastScrollHeightRef,
     pinnedScrollTopRef,
     recordScrollPosition,
+    resumedAboveLatest,
+    anchorSnapshotKey,
     scrollSnapshotKey,
     requestOlderMessages,
     scrollContainerRef,
@@ -2460,8 +2464,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           if (agent) setReviewDraft(activeConversationId, { ...review, targetAgentId: agent.id });
         }
       }
-      if (!nextValue.trim()) {
+      if (pendingReplyContextRef.current && !shouldAttachPendingReplyContext(pendingReplyContextRef.current, nextValue)) {
         pendingReplyContextRef.current = null;
+      }
+      if (!nextValue.trim()) {
         // A send clears the ref before it clears the editor, and can still
         // fail and restore the draft. Only detach on a person's own clear.
         if (latestInputValueRef.current.trim()) setRestoredMessageStash(null);
@@ -2534,6 +2540,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       chatClientSessionId,
       keepComposerTabOpenForEdit,
       onInputChange,
+      pendingReplyContextRef,
       typingRealtimeEnabled,
     ]
   );
@@ -2699,7 +2706,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       }
     }
     return submitted;
-  }, [ensureProjectWriteAccess, imageAttachments.length, keepComposerTabOpen, removeServerMessageStash, restoredMessageStash, restoredContext, showStatus]);
+  }, [ensureProjectWriteAccess, imageAttachments.length, keepComposerTabOpen, pendingReplyContextRef, removeServerMessageStash, restoredMessageStash, restoredContext, showStatus]);
 
   // Conversational undo (#165): the Undo chip on an agent message dispatches a
   // window event; this panel owns the composer, so it turns the request into a
@@ -4306,7 +4313,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const handleSelectionReplyAction = useCallback(
     (action: MessageSelectionReplyAction) => {
       if (workerQuestionReply.busy) return;
-      workerQuestionReply.cancel();
       if (!selectedMessage || !messageMenu?.selectedText) {
         showStatus("Select text in a message first.", "info", 2500);
         closeMessageMenu();
@@ -4331,14 +4337,17 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
       if (shouldStageSelectionReplyDraft(action)) {
         if (reviewInProgress()) return;
-        latestInputValueRef.current = nextValue;
-        chatInputRef.current?.focusAfterValueSync();
-        onInputChange(activeConversationId, nextValue, null);
+        if (workerQuestionReply.active || editingQueuedItem || restoredMessageStash) {
+          showStatus("Finish or cancel your current draft first.", "info", 3500);
+          return;
+        }
         pendingReplyContextRef.current = context;
+        chatInputRef.current?.prependQuote(nextValue);
         focusInput({ force: true });
         return;
       }
 
+      workerQuestionReply.cancel();
       pendingReplyContextRef.current = null;
       void invokeSubmitMessage({
         message: nextValue,
@@ -4353,8 +4362,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       focusInput,
       invokeSubmitMessage,
       messageMenu?.selectedText,
+      pendingReplyContextRef,
       reviewInProgress,
-      onInputChange,
+      editingQueuedItem,
+      restoredMessageStash,
       workerQuestionReply,
       selectedMessage,
       showStatus,
@@ -4411,7 +4422,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     ).replyToOcto;
     // inputValue changes when a selection reply is staged, making the ref-backed
     // reply context observable to this synchronous composer affordance.
-  }, [inputValue, messages]);
+  }, [inputValue, messages, pendingReplyContextRef]);
 
   const inputCanRunAmbientParticipationPreflight = useMemo(
     () =>
@@ -5124,7 +5135,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     })();
   }, [currentRuntime?.isLikelyLocal, ensureDesktopRuntime, ensureHostedRuntime]);
 
-  const { submissionPending, sendingMessage, sendingIntent, submitMessage } = useChatSubmitFlow({
+  const { submissionPending, followUpJobId, sendingMessage, sendingIntent, submitMessage } = useChatSubmitFlow({
     composerArtifact,
     composerAwareness,
     composerBrowserTransport: composerArtifact?.kind === "browser" ? browserTransport : null,
@@ -5759,6 +5770,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     keepComposerTabOpen,
     onInputChange,
     pendingBrowserLaunchMode,
+    pendingReplyContextRef,
     personalBrowser.runtimeOverride,
     preferredBrowserPage,
     resolvePromptAgentTargets,
@@ -6564,7 +6576,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     queueStatusLabel,
     sendingAttachment,
     sharedBrowserSendBlocked: sharedBrowserSendBlocker !== null,
-    submissionPending,
+    submissionPending: submissionPending && !(composerPrimaryActionMode === "steer" &&
+      followUpJobId && followUpJobId === expectedActiveJobId),
     totalQueuedCount,
     voiceHoldActive,
     voiceInputListening,
@@ -7162,7 +7175,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               rows.push(
                 <ConversationMessageRows
                   identityLayout={chatTranscriptIdentityLayout}
-                  scrollSnapshotKey={scrollSnapshotKey}
+                  scrollSnapshotKey={anchorSnapshotKey}
                   targetedMessageId={messageTargetActive ? requestedMessageId : null}
                   highlightedMessageId={highlightedMessageId}
                   key="conversation-message-rows"
@@ -7629,7 +7642,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           onSelect={selectChatView} onSplitChange={split => updateSurfaces(surfaceScope, state => ({ ...state, split }))}
         /> : null}
         overlayWidth={splitSurfaces ? `calc((1 - var(--conversation-resource-ratio, ${surfaces.ratio})) * 100%)` : undefined}
-        aboveComposer={chatVisible && (hasNewMessages || replyInProgress || (messageTargetActive && chatScrollHistoryVisit)) ? collapseDraft => (
+        aboveComposer={chatVisible && (hasNewMessages || replyInProgress || resumedAboveLatest || (messageTargetActive && chatScrollHistoryVisit)) ? collapseDraft => (
           <ChatNewMessagesButton
             hasNewMessages={hasNewMessages}
             replyInProgress={replyInProgress}

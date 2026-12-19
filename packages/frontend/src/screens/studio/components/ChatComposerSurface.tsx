@@ -1034,6 +1034,7 @@ export function ChatComposerSurface({
   const actionMenuNode = (
     <ComposerActionMenu
       {...composerActionMenuProps}
+      onReturnToDraft={() => chatInputRef.current?.focus()}
       queueDisabled={editingQueueMessage || composerActionMenuProps.queueDisabled}
       stashDisabled={editingQueueMessage || composerActionMenuProps.stashDisabled}
       // An empty draft (no words, no pictures) has nothing to expand.

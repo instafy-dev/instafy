@@ -408,14 +408,25 @@ export function useChatSubmitFlow({
    */
   targetsWaitForBusyAgents: (targetAgentHandles: string[]) => boolean;
 }) {
-  const submitMessageInFlightRef = useRef(false);
+  type Submission = { done?: Promise<boolean> };
+  const inFlight = useRef<Submission | null>(null);
   const recoveryScope = useRef(0);
   useLayoutEffect(() => () => { recoveryScope.current += 1; }, [activeProjectId, currentUserId]);
   const [pendingSubmission, setPendingSubmission] = useState<{
     sendingIn?: string | null;
     intent?: "queue" | "steer";
+    steer?: { submission: Submission; jobId: string; draft: string };
   } | null>(null);
-  const submitMessageOnce = useCallback<SubmitMessageFn>(async (override, options) => {
+  const pendingSteer = pendingSubmission?.sendingIn === activeConversationId ? pendingSubmission.steer : undefined;
+  const draftText = inputValue.trim();
+  const followUpJobId = pendingSteer && draftText && draftText !== pendingSteer.draft &&
+    !imageFiles.length && !draftText.startsWith("/") ? pendingSteer.jobId : null;
+  const submitMessageOnce = useCallback(async (
+    submission: Submission, ...[override, options]: Parameters<SubmitMessageFn>
+  ) => {
+    const previous = inFlight.current;
+    if (previous && (previous !== pendingSteer?.submission || !followUpJobId ||
+        options?.intent !== "steer" || options.expectedActiveJobId !== followUpJobId)) return false;
     if (invitePrompt) {
       return false;
     }
@@ -430,7 +441,6 @@ export function useChatSubmitFlow({
     // the transcript. A new chat may still have a null local ID here.
     const idleComposerSend = fromComposer && !automatic && requestedIntent === "send" &&
       !isAssistantTyping && !sendingAttachment && !inputValue.trimStart().startsWith("/");
-    setPendingSubmission(idleComposerSend ? { sendingIn: activeConversationId } : {});
     const draft = fromComposer ? reviewDraft : undefined;
     const review = fromComposer ? guardedReview(draft) : readPromptAgentReview(override.metadata);
     // A retry can carry the exact text of an unsent draft with different permissions.
@@ -583,10 +593,28 @@ export function useChatSubmitFlow({
     const composerReleased = (idleComposerSend || steer) && !override && !review && !carriedImages.length &&
       !hasBrowserTask && !baseSubmitMetadata.mentionedUserIds && !options?.requireAgentTurn &&
       (!messageRequiresAi || (credentialsReady && !outOfCredits)) && !!activeConversationId;
+    if (previous && !composerReleased) return false;
+    inFlight.current = submission;
+    const jobId = composerReleased && steer ? options.expectedActiveJobId : null;
+    setPendingSubmission(jobId
+      ? { sendingIn: activeConversationId, intent: "steer", steer: { submission, jobId, draft: trimmed } }
+      : idleComposerSend ? { sendingIn: activeConversationId } : {});
+    const restore = () => {
+      if (composerReleased && activeConversationId && scopeAtSend === recoveryScope.current) {
+        recoverDraft?.(activeConversationId, { draft: messageToSend, draftEditorState: submittedEditorState });
+      }
+    };
     if (composerReleased) {
       stopTyping();
       clearComposerIfUnchanged(activeConversationId, messageToSend);
       focusInput();
+    }
+    // Take the draft now, but let the controller confirm each correction in order.
+    // Keep the original job and chat even if the user switches tabs while waiting.
+    if (previous && (!await previous.done || scopeAtSend !== recoveryScope.current ||
+        stopAtSend !== manualStopHold(activeProjectId))) {
+      restore();
+      return false;
     }
     const participationPreflight = await resolveGroupParticipationBeforeSubmit({
       conversationId: activeConversationId,
@@ -753,11 +781,6 @@ export function useChatSubmitFlow({
       : learnCommand || artifact?.kind === "browser" || workspaceMetadata ? "queue" : "steer";
 
     if (effectiveIntent === "queue" || effectiveIntent === "steer") {
-      const restore = () => {
-        if (composerReleased && activeConversationId && scopeAtSend === recoveryScope.current) {
-          recoverDraft?.(activeConversationId, { draft: messageToSend, draftEditorState: submittedEditorState });
-        }
-      };
       if (carriedImages.length > 0) {
         showStatus(
           effectiveIntent === "steer"
@@ -790,7 +813,9 @@ export function useChatSubmitFlow({
           runtimeOverride: submitRuntimeOverride,
           intent: terminalRequest ? "terminal_command" : null,
         });
-        setPendingSubmission({ sendingIn: activeConversationId, intent: effectiveIntent });
+        if (inFlight.current === submission && !(jobId && effectiveIntent === "steer")) {
+          setPendingSubmission({ sendingIn: activeConversationId, intent: effectiveIntent });
+        }
         const accepted = await submitSendIntent({
           mode: effectiveIntent,
           request,
@@ -1103,6 +1128,8 @@ export function useChatSubmitFlow({
     enqueueServerSendQueueItem,
     fetchRuntimeStatus,
     focusInput,
+    followUpJobId,
+    pendingSteer,
     hasHiddenBrowserSession,
     humanPeerContext,
     imageFiles,
@@ -1153,15 +1180,15 @@ export function useChatSubmitFlow({
   ]);
 
   const submitMessage = useCallback<SubmitMessageFn>(async (override, options) => {
-    if (submitMessageInFlightRef.current) {
-      return false;
-    }
-    submitMessageInFlightRef.current = true;
+    const submission: Submission = {};
+    submission.done = submitMessageOnce(submission, override, options);
     try {
-      return await submitMessageOnce(override, options);
+      return await submission.done;
     } finally {
-      submitMessageInFlightRef.current = false;
-      setPendingSubmission(null);
+      if (inFlight.current === submission) {
+        inFlight.current = null;
+        setPendingSubmission(null);
+      }
     }
   }, [submitMessageOnce]);
 
@@ -1205,6 +1232,7 @@ export function useChatSubmitFlow({
   return {
     handleCancelActiveTerminalCommand,
     submissionPending: pendingSubmission !== null,
+    followUpJobId,
     sendingMessage: pendingSubmission?.sendingIn === activeConversationId && !pendingSubmission.intent,
     sendingIntent: pendingSubmission?.sendingIn === activeConversationId ? pendingSubmission.intent : undefined,
     submitMessage,

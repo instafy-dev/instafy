@@ -615,11 +615,13 @@ Detection uses viewport geometry, not native keyboard settings: floating keyboar
 resize the viewport cannot be reliably inferred. Physical one-handed comfort and iOS accessory-bar
 clearance still require device testing; automated target-size checks do not establish thumb reach.
 
-Chat positions are remembered per signed-in account, space, history visit and conversation
-(or job thread), not merely per conversation. Visiting the same chat twice can therefore retain
-two reading positions. Restoring a route waits for the matching space and conversation; a late
-response from a previous space must not select that chat or rewrite the destination. Drafts remain
-conversation-owned and are not restored from history, put in URLs or shared with other clients.
+Switching chats through the open tabs or chat history resumes the last reading position in
+that conversation. Back and Forward still restore each visit independently. Positions are scoped
+to the signed-in account, space, conversation, job thread and artifact filter. Message links open
+their target and Jump to latest follows new replies. Restoring a route waits for the matching
+space and conversation. A late response from a previous space must not select that chat or
+rewrite the destination. Drafts remain conversation-owned and are not restored from history,
+put in URLs or shared with other clients.
 Navigation history and reading positions stay local to each client, even when clients collaborate
 in the same chat or remote browser session.
 
@@ -951,9 +953,10 @@ The composer exposes three one-shot actions instead of a persistent delivery mod
 
 - **Steer** adds the message to the matching agent's active turn. While that turn is active,
   `Enter` and the primary send control steer it. If the agent is starting up, the controller
-  waits up to ten seconds for that turn to accept input. You can start typing the next
-  message right away. If the turn stays unavailable, Studio restores the correction in the
-  editor or keeps it as a separate draft if you already started another message.
+  waits up to ten seconds for that turn to accept input. You can send another text
+  correction to the same turn right away. Studio delivers the corrections in order.
+  If a correction is unconfirmed, Studio keeps it and any waiting corrections as drafts
+  in the original chat, preserving any new text in the editor.
   A turn that is using a browser can be steered
   only by the person who started it. Teammates can queue a message instead. Studio marks the
   message as pending until the agent accepts it. If the turn rejects it, use **Copy message**

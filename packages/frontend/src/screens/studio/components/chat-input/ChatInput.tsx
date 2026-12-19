@@ -42,6 +42,7 @@ export type { AgentMentionMenuTrigger } from "./useAgentMentionTriggers";
 export type ChatInputHandle = {
   focus: () => void;
   focusAfterValueSync: () => void;
+  prependQuote: (quote: string) => void;
   acceptGhostSuggestion: (remainder: string) => void;
   clear: () => void;
 };
@@ -215,6 +216,14 @@ function ChatInputEditor(
       },
       focusAfterValueSync: () => {
         pendingSelectEndAfterSyncRef.current = true;
+      },
+      prependQuote: (quote: string) => {
+        // Keep the existing nodes, including tagged people and their IDs.
+        editor.update(() => {
+          const root = $getRoot();
+          root.selectStart().insertRawText(quote);
+          root.selectEnd();
+        });
       },
       acceptGhostSuggestion: (remainder: string) => {
         if (!remainder) {

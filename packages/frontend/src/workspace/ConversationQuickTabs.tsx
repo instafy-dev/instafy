@@ -1,3 +1,4 @@
+import { focusChatAfterClick } from "./focusChatComposer";
 import { useLayoutEffect, useRef } from "react";
 import { ChatBubble, NavArrowLeft, NavArrowRight, Pin, Plus } from "iconoir-react";
 import { IconButton } from "../components/Button";
@@ -55,7 +56,7 @@ export function ConversationQuickTabs({ tabs, activeId, scopeName, onSelect, onC
           aria-label={tab.attention ? `${named(tab)}, approval needed` : named(tab)}
           title={`${named(tab)}${tab.preview ? " — preview; double-click to keep open" : ""}`}
           className={`flex h-11 min-w-0 items-center gap-2 px-3 text-sm ${tab.preview ? "italic" : "font-medium"} ${TAB_FOCUS_CLASS}`}
-          onClick={() => onSelect(tab.id)} onDoubleClick={() => onKeep(tab.id)}
+          onClick={event => { if (event.detail) focusChatAfterClick(); onSelect(tab.id); }} onDoubleClick={() => onKeep(tab.id)}
           onKeyDown={event => {
             const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : event.key === "ArrowRight" ? (index + 1) % tabs.length : event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length : null;
             if (next === null) return;
