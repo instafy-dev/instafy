@@ -1,5 +1,12 @@
 # @instafy/cli
 
+## 0.5.23
+
+### Patch Changes
+
+- a72571a: Add `--helper-if-needed` to web research so the lead can request one independent check when it finds a gap or conflicting evidence.
+- dc408dd: Ask a public web question with `instafy research "your question" --web --lead <handle>`. Add `--helper <handle>` to share the source work and have the lead check both reports.
+
 ## 0.5.22
 
 ### Patch Changes
