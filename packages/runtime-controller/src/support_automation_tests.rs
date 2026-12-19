@@ -241,6 +241,60 @@ impl SupportAutomation {
         Ok(())
     }
 
+    // A customer reply locks the report first. Once the worker waits on that
+    // report, the reply must be able to reference the route, but nobody may
+    // change its enrollment under the worker. Roll the simulated reply back.
+    async fn beside_follow_up<T>(
+        &self,
+        report: Uuid,
+        worker: impl std::future::Future<Output = anyhow::Result<T>>,
+    ) -> anyhow::Result<T> {
+        let mut connection = self.pool.get().await?;
+        let reply = connection.transaction().await?;
+        let pid: i32 = reply
+            .query_one(
+                "select pg_backend_pid() from bug_reports where id=$1 for update",
+                &[&report],
+            )
+            .await?
+            .get(0);
+        let check_route = async move {
+            eventually("Support worker waiting for the customer reply", || async {
+                let waiting: bool = sql_one(
+                    &self.pool,
+                    "select exists(select 1 from pg_stat_activity where $1=any(pg_blocking_pids(pid)))",
+                    &[&pid],
+                )
+                .await?;
+                Ok(waiting.then_some(()))
+            })
+            .await?;
+            reply
+                .query_one(
+                    "select id from support_automation_routes where id=$1 for key share nowait",
+                    &[&self.route_id],
+                )
+                .await
+                .context("worker blocked the follow-up event's route foreign key")?;
+            let edit = reply
+                .query_one(
+                    "select id from support_automation_routes where id=$1 for no key update nowait",
+                    &[&self.route_id],
+                )
+                .await;
+            reply.rollback().await?;
+            anyhow::ensure!(
+                matches!(edit, Err(ref e)
+                if e.code() == Some(&tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE)),
+                "worker must prevent route edits"
+            );
+            anyhow::Ok(())
+        };
+        let (result, checked) = tokio::join!(worker, check_route);
+        checked?;
+        result
+    }
+
     async fn jobs(&self) -> anyhow::Result<i64> {
         sql_one(
             &self.pool,
@@ -345,14 +399,17 @@ async fn support_dispatches_matching_steps_before_first_scheduler_tick() -> anyh
             .await?;
             assert_eq!(status, StatusCode::CREATED);
             let report = Uuid::parse_str(report["id"].as_str().context("missing report")?)?;
-            eventually("subscription-only job on the matching submission", || async {
+            // The job commits before runtime reconnect and alert writes. Wait for the
+            // final dispatch write before the next tick and cascading fixture cleanup.
+            eventually("subscription-only dispatch on the matching submission", || async {
                 let ready: bool = sql_one(
                     &case.pool,
                     "select exists(select 1 from support_automation_events e
                        join agent_jobs j on j.id=e.job_id join runs r on r.id=e.run_id
                       where e.report_id=$1 and j.credential_id=$2
                         and j.payload->'support_subscription_only'='true'::jsonb
-                        and r.metadata->>'managedAiUsed'='false')",
+                        and r.metadata->>'managedAiUsed'='false'
+                        and r.metadata ? 'dispatchTimings')",
                     &[&report, &selected],
                 )
                 .await?;
@@ -1798,7 +1855,7 @@ async fn exercise_job_claim(cli: Option<String>, all_sources: bool) -> anyhow::R
         )
         .await?;
         assert!(matches!(claim(event, &token).await?.0.as_u16(), 401 | 403));
-        case.tick().await?;
+        case.beside_follow_up(report, case.tick()).await?;
         let next = dispatch("follow_up").await?;
         let next_token = lease_prompt(next.get("run_id"), false).await?;
         // A shared assignee alone must never transfer an earlier worker's case.
@@ -1825,7 +1882,9 @@ async fn exercise_job_claim(cli: Option<String>, all_sources: bool) -> anyhow::R
             &[&report, &assigned["labels"]],
         )
         .await?;
-        let (status, body) = claim(next.get("id"), &next_token).await?;
+        let (status, body) = case
+            .beside_follow_up(report, claim(next.get("id"), &next_token))
+            .await?;
         assert_eq!(status, StatusCode::OK);
         receipt(&next, "follow_up", "reconcile", &body);
         let (status, follow_up) = read(next.get("id"), &next_token).await?;
