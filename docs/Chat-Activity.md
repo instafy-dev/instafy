@@ -47,17 +47,17 @@ to one page under `sites/<name>/` use its preview title when known. Other files,
 unsaved work and deletions keep the file review. Expand the row to inspect individual
 files. [How plugin comparisons work](Artifact-Context.md#review-a-saved-change).
 
-1. After a save, choose an agent by the empty composer. **Add agent** opens the
-   usual agent editor. You can use the same account or another one. If you have
-   only one agent, **Ask @handle…** lets you ask that agent about its own work.
-2. **Ask for feedback…** starts an editable message. Try “Does this invitation
+1. To create an agent, open **+ → Add agent** beside the message field. You can
+   use the same account or another one. Type `@` to choose an existing agent.
+2. Open the saved reply’s **Message actions** menu and choose **Ask @handle for feedback…**.
+   If you have only one agent, you can ask it about its own work.
+   This starts an editable message. Try “Does this invitation
    make it clear where to meet?” or “How could I make this map easier to read?”
    Nothing runs until you send. The agent has its usual chat permissions.
-3. For an earlier version, open the reply menu and choose **Ask @handle for feedback…**
-   or **Ask @handle…**. The draft identifies the saved versions to compare. For
+3. For an earlier version, open that reply’s menu. The draft identifies the saved versions to compare. For
    older saves with only the final version, it names up to twelve files or asks about
    all the changed files. Resolve partial saves in the file card first.
-4. Select the **@tag** in your draft to change or add an agent, include the original
+4. Select the **@tag** in your draft to change the recipient, include the original
    reply, check the account or set either option below. Both options start off and
    apply only to this message. The tag shows a dot when an option is on.
    - **Read only** asks the controller for a read-only workspace and prevents Instafy
@@ -67,8 +67,8 @@ files. [How plugin comparisons work](Artifact-Context.md#review-a-saved-change).
      that made the original change, including any backup. Another account with
      the same provider does not qualify. If the check fails, the draft stays open.
      This option works independently of **Read only**.
-5. After another agent comments, **Draft with feedback** quotes the reply for the
-   original agent. This is also a regular editable message. You can ask for an opinion,
+5. After another agent comments, open that reply’s menu. **Draft with feedback…** quotes the reply
+   for the original agent. Long replies offer **Draft with excerpt…**. You can ask for an opinion,
    request a fix or change the recipient. If the agent saved another edit, you can ask
    for feedback on that version.
 

@@ -90,6 +90,7 @@ describe("ComposerActionMenu", () => {
       onSelectConnector?: (connector: ProductConnector) => void;
       onBrowseConnectors?: () => void;
       onConnectAi?: () => void;
+      onAddAgent?: () => void;
       installedSkillNames?: ReadonlySet<string>;
     } = {},
   ) {
@@ -569,12 +570,29 @@ describe("ComposerActionMenu", () => {
     expect(menuState.dataset.open).toBe("false");
   });
 
-  it("hides Connect an AI without a handler or while mutations are disabled", async () => {
+  it("closes the menu and opens the agent editor without starting an AI connection", async () => {
+    const onAddAgent = vi.fn();
+    const onConnectAi = vi.fn();
+    await renderMenu(true, true, { onAddAgent, onConnectAi });
+    const menuState = container.querySelector<HTMLDivElement>('[data-testid="mock-dialog-trigger"]')!;
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="mock-dialog-trigger-open"]')!.click());
+    expect(menuState.dataset.open).toBe("true");
+    const addAgent = container.querySelector<HTMLButtonElement>('[data-testid="composer-action-menu-add-agent"]')!;
+    expect(addAgent.textContent).toBe("Add agent");
+    await act(async () => addAgent.click());
+    expect(onAddAgent).toHaveBeenCalledOnce();
+    expect(onConnectAi).not.toHaveBeenCalled();
+    expect(menuState.dataset.open).toBe("false");
+  });
+
+  it("hides Connect an AI and Add agent without handlers or while mutations are disabled", async () => {
     await renderMenu(true);
     expect(container.querySelector('[data-testid="composer-action-menu-add-ai"]')).toBeNull();
+    expect(container.querySelector('[data-testid="composer-action-menu-add-agent"]')).toBeNull();
 
-    await renderMenu(true, true, { onConnectAi: vi.fn(), mutationDisabled: true });
+    await renderMenu(true, true, { onConnectAi: vi.fn(), onAddAgent: vi.fn(), mutationDisabled: true });
     expect(container.querySelector('[data-testid="composer-action-menu-add-ai"]')).toBeNull();
+    expect(container.querySelector('[data-testid="composer-action-menu-add-agent"]')).toBeNull();
   });
 
   it("hides Connect a tool without a handler or while mutations are disabled", async () => {
