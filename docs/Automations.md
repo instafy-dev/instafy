@@ -94,6 +94,12 @@ automation. Browser roles have no direct access to these tables.
   route. Enabling a route leaves earlier reports in the Support inbox without
   starting jobs for them. Support answers and triage edits cannot trigger jobs.
   Disabling a route stops new events and dispatch while reporting stays available.
+- After a new event commits, the controller wakes the local scheduler for that
+  automation. Resuming a paused automation also wakes it. The signal carries
+  only the destination ID and stays off workspace streams. Requests never wait
+  for a runtime to start. The scheduler checks the durable queue, permissions
+  and subscription policy before dispatch. The existing 30-second pass recovers
+  missed signals, busy destinations and expired leases after a restart.
 - Pause retains pending events. The latest customer message on a case
   supersedes earlier pending work. A busy thread waits. Scheduled and manual
   starts are disabled for reserved destinations, even when the route is off.
