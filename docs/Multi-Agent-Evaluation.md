@@ -396,6 +396,24 @@ detection requires the controller to expose the search and commentary events.
 The helper gets the full question and a verbatim phrase from it. A completed
 pair goes through the same review as `--helper`.
 
+To test a lead's choice of follow-up, repeat the question with
+`--web --lead blair --follow-up`, then with `--helper-if-needed kai` added.
+Use a private fresh chat for each invocation and alternate the order across
+questions. A lead can finish directly, request one fresh search on its
+own account at the end, or request a helper check early or at the end.
+Only the first accepted request runs. The new search receives the original
+question, a verbatim span and a fixed check type. Only the guarded review
+receives generated reports.
+
+Record `followUp.status` separately from `route`. A self-check has a
+`recheck` receipt alongside `lead` and `root` and remains solo. For each
+follow-up compare the initial and final conclusions, cite any decisive
+source gained, and flag supported details lost in review. Include simple
+cases where stopping is appropriate. Keep the initial answer available to
+the grader even if the second search fails. Repeating an earlier question
+in a fresh chat tests consistency but cannot reset a provider's cache,
+search index or model version.
+
 For a placement test, start two idle, private runtimes belonging to the same
 person. Make the helper login available on just one and leave both agent
 profiles and the space unpinned. Record which runtime leased the first job,

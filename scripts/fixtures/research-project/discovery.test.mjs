@@ -104,6 +104,8 @@ test("reject unrecognized IDs and values that would stringify to a real ID", () 
 
 test("reject incomplete, oversized, malformed and extra transcript stages", () => {
   const p = plan(2), r = [reply(), reply()], v = ["Final response"];
+  assert.throws(() => step(study, [p, new Array(2)]));
+  assert.throws(() => step({ ...study, items: new Array(6) }, []));
   for (const transcript of [[[]], [[...p, ...p]], [["bad JSON"]], [p, [reply()]],
     [p, [...r, reply()]], [p, r, []], [p, r, [...v, ...v]], [p, r, v, v]]) {
     assert.throws(() => step(study, transcript));

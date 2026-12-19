@@ -33,7 +33,7 @@ export function step({ question, items, limit, mode }, transcript) {
     Number.isInteger(limit) && limit >= 5 && limit <= 24 && limit <= items.length &&
     Array.isArray(transcript) && transcript.length <= 3);
   const sources = new Map();
-  const catalog = items.map(({ id, title, url, text }) => {
+  const catalog = Array.from(items, ({ id, title, url, text }) => {
     requireThat(typeof id === "string" && /^[A-Z][0-9]{2}$/.test(id) && !sources.has(id) &&
       valid(title, 140) && valid(text, 1000) && valid(url, 512) && new URL(url).protocol === "https:");
     sources.set(id, { id, title, url, text });
@@ -44,7 +44,7 @@ export function step({ question, items, limit, mode }, transcript) {
   const selected = [];
   const evidence = () => selected.map(id => sources.get(id));
   function picks(ids) {
-    requireThat(Array.isArray(ids) && ids.length <= items.length && ids.every(id => sources.has(id)));
+    requireThat(Array.isArray(ids) && ids.length <= items.length && Array.from(ids).every(id => sources.has(id)));
     return [...new Set(ids)];
   }
   function ask(stage, profile, instructions, data) {
@@ -74,7 +74,7 @@ export function step({ question, items, limit, mode }, transcript) {
   }
   requireThat(Array.isArray(transcript[1]) && transcript[1].length === width);
   const notes = [];
-  const queues = transcript[1].map(reply => {
+  const queues = Array.from(transcript[1], reply => {
     const obj = decode(reply, ["notes", "more"]);
     requireThat(valid(obj.notes, 6000));
     notes.push(obj.notes);
