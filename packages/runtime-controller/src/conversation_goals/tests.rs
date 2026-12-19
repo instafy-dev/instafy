@@ -321,6 +321,88 @@ async fn a_delayed_explicit_goal_start_cannot_overwrite_or_run_a_newer_goal() ->
 }
 
 #[tokio::test]
+async fn learn_preserves_the_goal_and_its_pending_continuation() -> anyhow::Result<()> {
+    let pool = require_origin_test_pool("learn goal isolation").await?;
+    let mut db = pool.get().await?;
+    let tx = db.transaction().await?;
+    let fixture = GoalFixture::seed(&tx).await?;
+    fixture.complete(&tx).await?;
+    let project = crate::load_project_record(
+        &tx,
+        &fixture.payload["project_id"].as_str().unwrap().parse()?,
+    )
+    .await
+    .map_err(api_error)?;
+    let context = crate::auth::RequestContext {
+        user_id: Some(fixture.owner),
+        is_service_role: false,
+        scoped_claims: None,
+    };
+    let stale = json!({"id":Uuid::new_v4(),"objective":"A previous goal","status":"active"});
+    let mut request = crate::dispatch::normalize_dispatch_request(serde_json::from_value(json!({
+        "projectId":project.id, "conversationId":fixture.conversation,
+        "promptText":"/learn",
+        "metadata":{"goal":stale,"goalContinuation":{"turn":4},
+                    "promptMetadata":{"goal":stale,"keep":true}},
+        "conversationMetadata":{"instafyGoal":stale,"instafy_goal":stale}
+    }))?)
+    .map_err(api_error)?;
+    request.trigger = Some(crate::job_trigger::JobTrigger {
+        user_id: fixture.owner,
+        kind: None,
+        device_id: None,
+        received_at: None,
+    });
+    for prompt in ["/learn", "/LEARN:collect 5", "/learn off"] {
+        let mut turn = request.clone();
+        turn.prompt_text = prompt.into();
+        let conversation =
+            crate::conversations::ensure_conversation_record(&tx, &project, &mut turn, &context)
+                .await
+                .map_err(api_error)?;
+        super::bind_dispatch(&tx, &context, &conversation, &mut turn)
+            .await
+            .map_err(api_error)?;
+        for key in ["_controllerGoal", "goal", "goalContinuation"] {
+            assert!(turn.metadata.get(key).is_none(), "{prompt}: {key}");
+        }
+        assert_eq!(turn.metadata["promptMetadata"], json!({"keep":true}));
+        assert_eq!(fixture.metadata(&tx).await?, fixture.metadata, "{prompt}");
+    }
+
+    let wake = super::claim(&tx, Some(fixture.job))
+        .await
+        .map_err(api_error)?
+        .expect("the original goal can still continue");
+    assert_eq!(wake.goal_revision, fixture.revision);
+    let conversation = crate::conversations::load_conversation_record(&tx, &fixture.conversation)
+        .await
+        .map_err(api_error)?;
+    request.goal_wakeup = Some((fixture.job, Uuid::new_v4()));
+    let error = super::bind_dispatch(&tx, &context, &conversation, &mut request)
+        .await
+        .expect_err("command text must not bypass wakeup verification");
+    assert_eq!(error.0, axum::http::StatusCode::CONFLICT);
+
+    request.goal_wakeup = None;
+    request.prompt_text = "/learning".into();
+    super::bind_dispatch(&tx, &context, &conversation, &mut request)
+        .await
+        .map_err(api_error)?;
+    assert_eq!(request.metadata["_controllerGoal"]["userTurn"], true);
+    assert_eq!(
+        request.metadata["goal"]["id"],
+        fixture.metadata["instafyGoal"]["id"]
+    );
+    assert_ne!(
+        super::revision(&fixture.metadata(&tx).await?),
+        Some(fixture.revision)
+    );
+    tx.rollback().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn unchanged_client_goal_snapshot_preserves_the_running_jobs_binding() -> anyhow::Result<()> {
     let pool = require_origin_test_pool("unchanged goal snapshot").await?;
     let mut db = pool.get().await?;

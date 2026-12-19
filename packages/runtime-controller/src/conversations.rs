@@ -3474,11 +3474,20 @@ pub(crate) async fn ensure_conversation_record(
         // Explicit goal commands save their goal before dispatch. Their inline
         // snapshot cannot overwrite a newer edit while loading the conversation.
         // Admission compares the expected goal after idempotent retries resolve.
+        // A person's /learn command never edits the goal, even if a stale
+        // client still sends its snapshot with the conversation.
         if request
             .metadata
             .pointer("/command/type")
             .and_then(JsonValue::as_str)
             == Some("goal")
+            || (request
+                .trigger
+                .as_ref()
+                .is_some_and(|trigger| Some(trigger.user_id) == saver)
+                && request.goal_wakeup.is_none()
+                && request.goal_parent_job_id.is_none()
+                && runtime_contracts::learn_command_args(&request.prompt_text).is_some())
         {
             if let Some(map) = metadata.as_object_mut() {
                 map.remove("instafyGoal");

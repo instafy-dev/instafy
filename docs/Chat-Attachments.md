@@ -129,9 +129,9 @@ it goes only with its space or its team, whose purge covers it.
   names each file by exactly the `fileName` its attachment records. If the snapshots can't be
   stored and the two versions together are at most 200,000 characters, the request is sent
   once more with them inline; otherwise the merge notice says why.
-- A `/learn` message's images are stored in the new learn thread's folder. The parent chat's
-  copy of the message points at the same objects, so members of the parent who can't read the
-  learn thread see "Image unavailable" there.
+- New `/learn` messages and their attachments stay in the chat where you send them.
+  Earlier versions created a separate thread. Images on those older messages still use
+  the thread's access rules and can show "Image unavailable" for people without access.
 - When `GET /projects/:projectId` reports `attachments: "none"`, or the app has no Supabase
   configuration, the image button is off with the reason "This server can't store
   attachments.", paste and drop say the same, and merge requests keep both versions inline.

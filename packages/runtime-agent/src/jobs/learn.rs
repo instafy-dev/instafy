@@ -1559,20 +1559,87 @@ fn write_missing_memory_file(workspace_dir: &Path, path: &Path, content: &str) -
     }
 }
 
-pub fn parse_learn_request(prompt_text: &str) -> Option<LearnRequest> {
-    let trimmed = prompt_text.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct LearnUsage;
 
-    let lowered = trimmed.to_ascii_lowercase();
-    if lowered.starts_with("/learn") {
-        return Some(parse_learn_command(trimmed));
-    }
+/// Only unrelated prompts may proceed as ordinary chat. An invalid command still
+/// belongs to the command lane, including when that lane is restricted.
+pub(super) fn parse_learn_request(prompt_text: &str) -> Option<Result<LearnRequest, LearnUsage>> {
+    runtime_contracts::learn_command_args(prompt_text).map(parse_learn_command)
+}
 
-    // We intentionally do not auto-trigger learnings from natural-language heuristics.
-    // Users should invoke `/learn` explicitly so this stays predictable.
-    None
+pub(super) enum LearnAction {
+    Apply(usize),
+    Reply(Box<JobExecution>),
+}
+
+// A single-agent read-only turn can lack a write scope. Respect the lease's
+// execution fields as well as an explicit scope, including on older payloads.
+fn permits_memory_update(payload: &JsonValue) -> bool {
+    [payload, &payload["metadata"]].into_iter().all(|fields| {
+        let scope = super::write_scope_value_from_metadata(Some(fields));
+        !scope.is_some_and(|scope| {
+            super::write_scope_mode_from_value(scope).as_deref() != Some("unscoped")
+        }) && !super::metadata_requests_write_scoped_workspace(Some(fields))
+            && !["writeIntent", "write_intent"].iter().any(|key| {
+                fields
+                    .get(*key)
+                    .and_then(super::parse_runtime_expectation_bool)
+                    == Some(false)
+            })
+            && ![
+                "workspaceMode",
+                "workspace_mode",
+                "executionMode",
+                "execution_mode",
+            ]
+            .iter()
+            .filter_map(|key| fields.get(*key).and_then(JsonValue::as_str))
+            .any(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().replace('-', "_").as_str(),
+                    "shared_read" | "read_only" | "readonly" | "plan_only"
+                )
+            })
+    })
+}
+
+/// Resolve scans and unsupported commands without starting a model, creating
+/// workspace files or running the optimizer. Apply can touch the whole space.
+pub(super) fn prepare(job: &LeaseJob, prompt: &str) -> anyhow::Result<Option<LearnAction>> {
+    let Some(command) = parse_learn_request(prompt) else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        !super::is_bounded_job(job)
+            && !crate::job_proxy_auth::is_terminal_command(job)
+            && super::terminal_command_metadata(job).is_none(),
+        "Browser, granted and terminal jobs cannot enter the learning command lane"
+    );
+    anyhow::ensure!(
+        super::worker_input_routing::PendingContext::from_payload(&job.payload)?.is_none(),
+        "pending worker replies require an ordinary human chat turn"
+    );
+    let reply = match command {
+        Err(usage) => usage.execution(),
+        Ok(LearnRequest {
+            mode: LearnMode::Collect,
+            lookback,
+        }) => build_collect_execution(job, lookback),
+        Ok(LearnRequest {
+            mode: LearnMode::Apply,
+            lookback,
+        }) => {
+            if permits_memory_update(&job.payload) {
+                return Ok(Some(LearnAction::Apply(lookback)));
+            }
+            scan_execution(
+                "This turn can't update space memory. Use `/learn collect` to see recent messages."
+                    .into(),
+            )
+        }
+    };
+    Ok(Some(LearnAction::Reply(Box::new(reply))))
 }
 
 /// Writes, updates or removes this space's copies of the skill packs installed with the runtime.
@@ -1813,48 +1880,101 @@ pub(super) fn test_checkout_status(workspace_dir: &Path) -> String {
     .expect("git status")
 }
 
-fn parse_learn_command(prompt_text: &str) -> LearnRequest {
-    let mut rest = prompt_text.trim()["/learn".len()..].trim();
-    if let Some(stripped) = rest.strip_prefix(':') {
-        rest = stripped.trim();
-    }
-
-    let mut mode = LearnMode::Apply;
-    let mut lookback = DEFAULT_LOOKBACK;
-
-    let mut tokens = rest.split_whitespace();
-    if let Some(first) = tokens.next() {
-        let lowered = first.trim().trim_end_matches(':').to_ascii_lowercase();
-        match lowered.as_str() {
-            "collect" => mode = LearnMode::Collect,
-            "apply" => mode = LearnMode::Apply,
-            _ => {
-                if let Ok(value) = lowered.parse::<usize>() {
-                    lookback = value;
-                }
+fn parse_learn_command(args: &str) -> Result<LearnRequest, LearnUsage> {
+    let mut tokens = args.strip_prefix(':').unwrap_or(args).split_whitespace();
+    let (mode, count) = match tokens.next() {
+        None if args.is_empty() => (LearnMode::Apply, None),
+        None => return Err(LearnUsage),
+        Some(first) => {
+            let mode = first.strip_suffix(':').unwrap_or(first);
+            if mode.eq_ignore_ascii_case("collect") {
+                (LearnMode::Collect, tokens.next())
+            } else if mode.eq_ignore_ascii_case("apply") {
+                (LearnMode::Apply, tokens.next())
+            } else {
+                (LearnMode::Apply, Some(first))
             }
         }
-
-        if let Some(next) = tokens.next() {
-            if let Ok(value) = next.trim().parse::<usize>() {
-                lookback = value;
-            }
+    };
+    if tokens.next().is_some() {
+        return Err(LearnUsage);
+    }
+    let lookback = match count {
+        None => DEFAULT_LOOKBACK,
+        Some(value) if value.bytes().all(|byte| byte.is_ascii_digit()) => {
+            // A decimal too large for usize is also above our much smaller cap.
+            value
+                .parse::<usize>()
+                .unwrap_or(MAX_LOOKBACK)
+                .clamp(1, MAX_LOOKBACK)
         }
-    }
+        Some(_) => return Err(LearnUsage),
+    };
+    Ok(LearnRequest { mode, lookback })
+}
 
-    LearnRequest {
-        mode,
-        lookback: lookback.clamp(1, MAX_LOOKBACK),
+impl LearnUsage {
+    pub(super) fn execution(self) -> JobExecution {
+        scan_execution(format!(
+            "Use `/learn collect [N]` to preview recent messages or `/learn [apply] [N]` to update workspace memory. N defaults to {DEFAULT_LOOKBACK} and is limited to 1–{MAX_LOOKBACK}."
+        ))
     }
+}
+
+pub(super) fn history_preview(job: &LeaseJob, lookback: usize) -> String {
+    // History is assembled at lease time. The command itself and later queued
+    // messages can already be present. Identify it before parsing drops run IDs.
+    let history = job.payload.get("conversation_history");
+    let prior = history.and_then(JsonValue::as_array).map(|rows| {
+        let current = job.run_id.and_then(|id| {
+            rows.iter().position(|row| {
+                row["role"] == "user"
+                    && row["runId"].as_str().and_then(|s| Uuid::parse_str(s).ok()) == Some(id)
+            })
+        });
+        let end = current
+            .or_else(|| {
+                // Older payloads can lack run IDs. Only exclude an exact final echo.
+                let last = rows.last()?;
+                let prompt = job.payload.get("prompt_text")?.as_str()?.trim();
+                (last["role"] == "user"
+                    && (job.run_id.is_none() || last["runId"].is_null())
+                    && last["content"].as_str()?.trim() == prompt)
+                    .then_some(rows.len() - 1)
+            })
+            .unwrap_or(rows.len());
+        // Prior scans quote earlier history. Re-learning their output repeats
+        // old instructions and crowds recent corrections out of the preview.
+        let prior = &rows[..end];
+        let is_scan = |row: &JsonValue| {
+            row["role"] == "assistant" && row["metadata"]["provider"] == "learn-scan"
+        };
+        let scans: HashSet<_> = prior
+            .iter()
+            .filter(|row| is_scan(row))
+            .filter_map(|row| row["runId"].as_str())
+            .collect();
+        JsonValue::Array(
+            prior
+                .iter()
+                .filter(|row| {
+                    !is_scan(row) && !row["runId"].as_str().is_some_and(|id| scans.contains(id))
+                })
+                .cloned()
+                .collect(),
+        )
+    });
+    let turns = super::conversation_context::parse_lane_history(
+        prior.as_ref(),
+        crate::codex::ThreadLane::Building,
+    );
+    let start = turns.len().saturating_sub(lookback.clamp(1, MAX_LOOKBACK));
+    super::conversation_context::format_conversation_history(&turns[start..])
 }
 
 pub fn build_collect_execution(job: &LeaseJob, lookback: usize) -> JobExecution {
     let safe_lookback = lookback.clamp(1, MAX_LOOKBACK);
-    let turns = super::conversation_context::parse_conversation_history(
-        job.payload.get("conversation_history"),
-    );
-    let start = turns.len().saturating_sub(safe_lookback);
-    let formatted = super::conversation_context::format_conversation_history(&turns[start..]);
+    let formatted = history_preview(job, safe_lookback);
 
     let project_id = job
         .project_id
@@ -1876,6 +1996,10 @@ Conversation: {conversation_id}\n\
         Tip: For full token usage + run metadata, use `instafy history` (or `instafy api get` as fallback) against the controller API.",
     );
 
+    scan_execution(summary)
+}
+
+fn scan_execution(summary: String) -> JobExecution {
     JobExecution {
         summary,
         suggested_replies: Vec::new(),
@@ -2556,7 +2680,9 @@ mod preference_tests;
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::test_lease_job;
     use super::*;
+    use serde_json::json;
     use tempfile::tempdir;
 
     #[test]
@@ -4628,16 +4754,19 @@ mod tests {
         assert_eq!(parse_learn_request("learn"), None);
         assert_eq!(parse_learn_request("please learn this"), None);
         assert_eq!(parse_learn_request("/retro"), None);
+        for prompt in ["/learning", "/learn-more", "/learné", "/LEARNER", "/lear🧠"] {
+            assert_eq!(parse_learn_request(prompt), None, "{prompt}");
+        }
     }
 
     #[test]
     fn parse_learn_apply_default_lookback() {
         assert_eq!(
             parse_learn_request("/learn"),
-            Some(LearnRequest {
+            Some(Ok(LearnRequest {
                 mode: LearnMode::Apply,
                 lookback: DEFAULT_LOOKBACK,
-            })
+            }))
         );
     }
 
@@ -4645,24 +4774,24 @@ mod tests {
     fn parse_learn_collect_variants() {
         assert_eq!(
             parse_learn_request("/learn collect"),
-            Some(LearnRequest {
+            Some(Ok(LearnRequest {
                 mode: LearnMode::Collect,
                 lookback: DEFAULT_LOOKBACK,
-            })
+            }))
         );
         assert_eq!(
             parse_learn_request("/learn collect 6"),
-            Some(LearnRequest {
+            Some(Ok(LearnRequest {
                 mode: LearnMode::Collect,
                 lookback: 6,
-            })
+            }))
         );
         assert_eq!(
             parse_learn_request("/learn:collect 10"),
-            Some(LearnRequest {
+            Some(Ok(LearnRequest {
                 mode: LearnMode::Collect,
                 lookback: 10,
-            })
+            }))
         );
     }
 
@@ -4670,18 +4799,209 @@ mod tests {
     fn parse_learn_apply_with_lookback() {
         assert_eq!(
             parse_learn_request("/learn 42"),
-            Some(LearnRequest {
+            Some(Ok(LearnRequest {
                 mode: LearnMode::Apply,
                 lookback: 42,
-            })
+            }))
         );
         assert_eq!(
             parse_learn_request("/learn apply 7"),
-            Some(LearnRequest {
+            Some(Ok(LearnRequest {
                 mode: LearnMode::Apply,
                 lookback: 7,
-            })
+            }))
         );
+    }
+
+    #[test]
+    fn parse_learn_case_colons_and_lookback_bounds() {
+        for (command, mode, lookback) in [
+            (" /LEARN:Collect 0 ", LearnMode::Collect, 1),
+            ("/learn collect:", LearnMode::Collect, DEFAULT_LOOKBACK),
+            ("/learn : APPLY: 0007", LearnMode::Apply, 7),
+            ("/learn: 201", LearnMode::Apply, MAX_LOOKBACK),
+            (
+                "/learn 9999999999999999999999999",
+                LearnMode::Apply,
+                MAX_LOOKBACK,
+            ),
+        ] {
+            assert_eq!(
+                parse_learn_request(command),
+                Some(Ok(LearnRequest { mode, lookback })),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_learn_invalid_arguments_always_request_usage() {
+        for command in [
+            "/learn off",
+            "/LEARN:help",
+            "/learn --help",
+            "/learn:",
+            "/learn::apply",
+            "/learn collect:5",
+            "/learn apply:: 5",
+            "/learn 3 4",
+            "/learn +1",
+            "/learn collect -3",
+            "/learn apply 1.5",
+            "/learn apply 2 more",
+            "/learn unknown 2",
+            "/learn collect apply",
+            "/learn 🔑",
+        ] {
+            assert_eq!(
+                parse_learn_request(command),
+                Some(Err(LearnUsage)),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_learn_returns_only_usage_before_workspace_or_model_setup() {
+        let job = test_lease_job(Some("feature"), json!({"prompt_text":"/learn off"}));
+        let Some(LearnAction::Reply(result)) = prepare(&job, "/learn off").unwrap() else {
+            panic!("expected usage");
+        };
+        assert_eq!(result.provider, "learn-scan");
+        assert!(result.summary.contains("/learn collect"));
+        assert!(result.summary.contains("/learn [apply]"));
+        assert!(result.artifacts.is_empty());
+        assert!(result.provider_conversation_state.is_none());
+        assert!(result.messages.is_empty() && result.final_messages.is_empty());
+    }
+
+    #[test]
+    fn learn_apply_needs_access_to_the_whole_space_but_collect_does_not() {
+        for payload in [
+            json!({"metadata":{"writeScope":"read_only"}}),
+            json!({"metadata":{"writeScope":{"mode":"coordination_required"}}}),
+            json!({"metadata":{"writeScope":{"mode":"owned","ownedPaths":["src"]}}}),
+            json!({"writeIntent":false}),
+            json!({"metadata":{"write_intent":"false"}}),
+            json!({"metadata":{"workspaceMode":"shared_read"}}),
+            json!({"executionMode":"read-only"}),
+            json!({"metadata":{"execution_mode":"plan_only"}}),
+        ] {
+            let job = test_lease_job(Some("feature"), payload);
+            let Some(LearnAction::Reply(reply)) = prepare(&job, "/learn apply").unwrap() else {
+                panic!("unexpected write access");
+            };
+            assert!(reply.artifacts.is_empty());
+            assert!(reply.summary.contains("can't update space memory"));
+            let Some(LearnAction::Reply(scan)) = prepare(&job, "/learn collect").unwrap() else {
+                panic!("expected scan");
+            };
+            assert!(scan.summary.starts_with("Learn scan"));
+        }
+        let job = test_lease_job(
+            Some("feature"),
+            json!({"metadata":{"writeScope":{"mode":"unscoped"}}}),
+        );
+        assert!(matches!(
+            prepare(&job, "/learn").unwrap(),
+            Some(LearnAction::Apply(25))
+        ));
+    }
+
+    #[test]
+    fn malformed_learn_keeps_command_lane_restrictions() {
+        let command = json!({"prompt_text":"/learn help"});
+        let mut browser = test_lease_job(Some("browser"), command.clone());
+        browser.payload["metadata"] = json!({"browserTransport":"desktop-personal"});
+        let mut granted = test_lease_job(Some("feature"), command.clone());
+        granted.grants = vec![crate::provider_mcp::tests::leased_grant()];
+        let terminal = test_lease_job(Some("terminal_command"), command.clone());
+        let with_command = test_lease_job(
+            Some("feature"),
+            json!({"metadata":{"terminalCommand":{"command":"pwd"}}}),
+        );
+        let mut pending = test_lease_job(Some("feature"), command);
+        let source = Uuid::new_v4();
+        pending.payload["metadata"] = json!({"workerInputRouting":{
+            "currentMessageId":source, "truncated":false,
+            "sources":[{"messageId":source,"text":"/learn help"}],
+            "requests":[{"requestId":Uuid::new_v4(),"agentHandle":"draft","taskLabel":"Draft",
+                "questions":[{"id":"style","header":"Style","question":"Which style?"}]}]
+        }});
+        for job in [browser, granted, terminal, with_command, pending] {
+            let Err(error) = prepare(&job, "/learn help") else {
+                panic!("restricted job must reject the command");
+            };
+            let reason = error.to_string();
+            assert!(
+                reason.contains("learning command lane")
+                    || reason.contains("pending worker replies"),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn learn_history_counts_prior_messages_before_command_and_queued_messages() {
+        let current = Uuid::new_v4();
+        let mut job = test_lease_job(
+            Some("feature"),
+            json!({
+                "prompt_text":"/learn collect 1",
+                "conversation_history":[
+                    {"role":"user","content":"earlier"},
+                    {"role":"assistant","content":"latest reply"},
+                    {"role":"assistant","content":"   "},
+                    {"role":"user","content":"/learn collect 1","runId":current},
+                    {"role":"user","content":"queued later","runId":Uuid::new_v4()}
+                ]
+            }),
+        );
+        job.run_id = Some(current);
+        let preview = history_preview(&job, 1);
+        assert!(preview.contains("latest reply"));
+        for excluded in ["earlier", "/learn", "queued later"] {
+            assert!(!preview.contains(excluded));
+        }
+        assert!(build_collect_execution(&job, 1).summary.contains(&preview));
+        assert!(history_preview(&job, 2).contains("earlier"));
+    }
+
+    #[test]
+    fn learn_history_skips_recursive_scan_results_and_untrusted_browser_replies() {
+        let job = test_lease_job(
+            Some("feature"),
+            json!({"conversation_history":[
+                {"role":"user","content":"new correction"},
+                {"role":"user","content":"/learn collect", "runId":"scan"},
+                {"role":"assistant","content":"prior scan", "runId":"scan","metadata":{"provider":"learn-scan"}},
+                {"lane":"browser","role":"assistant","content":"unverified page prose","runId":"page"}
+            ]}),
+        );
+        let preview = history_preview(&job, 10);
+        assert!(preview.contains("new correction"));
+        for excluded in ["/learn collect", "prior scan", "unverified page prose"] {
+            assert!(!preview.contains(excluded), "{preview}");
+        }
+    }
+
+    #[test]
+    fn learn_history_ignores_only_a_final_echo_when_run_ids_are_missing() {
+        let mut job = test_lease_job(
+            Some("feature"),
+            json!({
+                "prompt_text":"/learn 1",
+                "conversation_history":[
+                    {"role":"assistant","content":"prior answer"},
+                    {"role":"user","content":" /learn 1 "}
+                ]
+            }),
+        );
+        assert!(history_preview(&job, 1).contains("prior answer"));
+        job.run_id = Some(Uuid::new_v4());
+        assert!(history_preview(&job, 1).contains("prior answer"));
+        job.payload["conversation_history"][1]["runId"] = json!(Uuid::new_v4());
+        assert!(history_preview(&job, 1).contains("/learn 1"));
     }
 
     #[test]

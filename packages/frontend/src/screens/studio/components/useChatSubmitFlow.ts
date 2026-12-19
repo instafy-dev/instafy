@@ -3,6 +3,7 @@ import type { ResolvedPromptAgentSelection } from "../../../conversations/assist
 import { agentSteps } from "../../../conversations/agentHandoff";
 import { guardedReview, readPromptAgentReview, readReviewSourceId, type AgentReview } from "../../../conversations/agentReview";
 import { isChoiceAnswer } from "../../../conversations/choiceAnswer";
+import { parseLearnCommand } from "../../../conversations/learnCommand";
 import { readRunFailureRetryOf } from "../../../conversations/runFailurePresentation";
 import type {
   ConversationGroupParticipationPreflightInput,
@@ -498,6 +499,18 @@ export function useChatSubmitFlow({
       return false;
     }
 
+    const learnCommand = parseLearnCommand(messageToSend);
+    if (learnCommand === "invalid") {
+      showStatus("Use /learn to update space memory or /learn collect to show recent messages.", "info", 5000);
+      focusInput();
+      return false;
+    }
+    if (learnCommand && agentSelection.targetHandles.length !== 1) {
+      showStatus("Choose one agent for /learn.", "info", 4500);
+      focusInput();
+      return false;
+    }
+
     const named = agentSelection.explicitMentionedHandles;
     if (review && !supportsReview) {
       showStatus("These message options are unavailable. Reload your agents or clear the options.", "info", 4500);
@@ -728,11 +741,11 @@ export function useChatSubmitFlow({
         clearPendingBrowserLaunchMode();
       }
     };
-    // The active job receives only steering text. Never drop a workspace
-    // reference or switch an existing job to a different browser page.
+    // Steering only delivers text. A learning command needs its own turn
+    // even if the primary action was still Steer when Enter was pressed.
     const effectiveIntent = requestedIntent !== "steer" ? requestedIntent
       : participationRecordOnly || effectiveTargetAgentHandles.length === 0 ? "send"
-      : artifact?.kind === "browser" || workspaceMetadata ? "queue" : "steer";
+      : learnCommand || artifact?.kind === "browser" || workspaceMetadata ? "queue" : "steer";
 
     if (effectiveIntent === "queue" || effectiveIntent === "steer") {
       if (carriedImages.length > 0) {

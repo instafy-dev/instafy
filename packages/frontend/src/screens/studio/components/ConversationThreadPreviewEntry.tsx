@@ -16,6 +16,7 @@ import { Text } from "../../../components/Text";
 import { useProject } from "../../../projects/useProject";
 import { useRuntimeMenuOptions } from "../../../runtime/useRuntimeMenu";
 import { useConversations } from "../../../conversations/ConversationsProvider";
+import { parseLearnCommand } from "../../../conversations/learnCommand";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import type { ChatMessage } from "../types";
 import { truncate } from "./chatContentHelpers";
@@ -213,7 +214,7 @@ export function ConversationThreadPreviewEntry({
       return "";
     }
     const lowered = content.toLowerCase();
-    if (lowered.startsWith("/learn")) {
+    if (parseLearnCommand(content) === "learn") {
       return "Learn";
     }
     if (lowered.startsWith("/terminal") || lowered.startsWith("/term")) {
