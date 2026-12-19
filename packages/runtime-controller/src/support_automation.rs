@@ -221,6 +221,8 @@ impl Claim {
     // and lease release commit together, even if the response is lost.
     // Owner edits lock the automation before the thread. Skip an edit in
     // progress rather than waiting on that lock while holding the thread.
+    // A follow-up locks the report before its event needs KEY SHARE on the
+    // route. NO KEY UPDATE keeps the route fixed without blocking that insert.
     // Local-engine jobs have no active job credential and cannot claim.
     pub(crate) async fn bind_run(
         self,
@@ -249,7 +251,7 @@ impl Claim {
                and b.status<>'resolved' and b.customer_last_message_at=e.activity_at
                and not exists (select 1 from agent_jobs where conversation_id=$5
                    and status in ('queued','leased') and run_id is distinct from $8)
-             for update of a skip locked for update of r,b", subscription::PIN_MATCH),
+             for update of a skip locked for no key update of r for update of b", subscription::PIN_MATCH),
             &[&self.automation_id, &self.event_id, &project, &owner, &conversation,
               &self.locked_until, &self.revision, &run, &self.subscription],
         ).await.map_err(|_| internal_error("failed to check support dispatch"))?;
@@ -378,6 +380,7 @@ async fn access_event(
     .await?;
     // Recheck the live lease after any wait on the conversation lock. Lock
     // both the job and report so a concurrent retry sees the same receipt.
+    // Use the same route lock as bind_run so a customer reply can enqueue.
     let row = transaction
         .query_opt(
             "select e.report_id, e.kind, e.activity_at, e.claim_action, e.claimed_version,
@@ -399,7 +402,7 @@ async fn access_event(
           where e.id=$1 and j.id=$2 and r.project_id=$3 and r.owner_id=$4 and r.conversation_id=$5
             and j.status='leased' and j.lease_expires_at>clock_timestamp()
             and a.status='active' and a.result_visibility='private' and a.mode='prompt'
-          for update of a skip locked for update of j,r,b,e",
+          for update of a skip locked for update of j for no key update of r for update of b,e",
             &[
                 &event_id,
                 &job.job_id,
