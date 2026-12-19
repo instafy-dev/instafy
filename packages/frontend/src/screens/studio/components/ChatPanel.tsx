@@ -435,7 +435,6 @@ import { ConversationPreviewContext, type ConversationPreviewOpener } from "../.
 import { browserViewTabDetails } from "../../../workspace/browserViewTab";
 import { ArtifactMessageFilter, useArtifactMessageFilter } from "./ArtifactMessageFilter";
 import { filterArtifactConversation } from "./artifactConversation";
-import { ComposerArtifactPicker } from "./ComposerArtifactPicker";
 import { artifactVersionLabel, conversationArtifacts, fileChoice, workspaceArtifactMetadata } from "./composerArtifact";
 import { mapChatStatus, useMapFeatureFocus } from "./useMapFeatureFocus";
 import { draftModelScope, useModelPartFocus } from "./useModelPartFocus";
@@ -7611,10 +7610,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             }}
           />
         </>}
-        artifactControl={showArtifactPicker
-          ? <ComposerArtifactPicker key={surfaceScope} choices={artifacts.choices} selected={artifacts.selected}
-              awareness={composerAwareness} onChoose={chooseArtifact} />
-          : restoredLabel && restoredContext.blocked ? (
+        artifactPicker={showArtifactPicker && surfaceScope ? {
+          scope: surfaceScope, choices: artifacts.choices, selected: artifacts.selected,
+          awareness: composerAwareness, onChoose: chooseArtifact,
+        } : undefined}
+        restoredArtifactNotice={restoredLabel && restoredContext.blocked ? (
             <div className="flex items-center gap-2 text-xs" role="status">
               {restoredLabel}
               <Button size="xs" variant="outline" onPress={() => setRestoredMessageStash(stash => stash && ({

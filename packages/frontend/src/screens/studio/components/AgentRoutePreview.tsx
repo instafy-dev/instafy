@@ -96,14 +96,14 @@ function ReviewAction({ handoff, routes, onAddAgent, onDraft }: Pick<PreviewProp
         </select>
       ) : null}
       {recipient && !solo ? (
-        <Button type="button" variant="text" size="xs" tone="accent" onPress={() => draftFor(recipient.handle)}>
+        <Button type="button" variant="ghost" size="xs" tone="accent" onPress={() => draftFor(recipient.handle)}>
           {feedback ? handoff.shortened ? "Draft with excerpt" : "Draft with feedback" : "Ask for feedback…"}
         </Button>
       ) : onAddAgent ? (
-        <Button type="button" variant="text" size="xs" tone="accent" onPress={onAddAgent}>Add agent</Button>
+        <Button type="button" variant="ghost" size="xs" tone="accent" onPress={onAddAgent}>Add agent</Button>
       ) : null}
       {solo ? (
-        <Button type="button" variant="text" size="xs" className="min-w-0 max-w-full" onPress={() => draftFor(author.handle)}>
+        <Button type="button" variant="ghost" size="xs" className="min-w-0 max-w-full" onPress={() => draftFor(author.handle)}>
           <span className="truncate">Ask @{author.handle}…</span>
         </Button>
       ) : null}
@@ -186,7 +186,7 @@ export function AgentRoutePreview({
   if (supportsReview && handoff && !handoff.partial && (handoff.feedbackTo || handoff.revision) && canEdit && !busy &&
       !nextDraft && !draft.trim() && !reviewDraft) {
     return (
-      <div data-testid="agent-route-preview" className="mx-1 flex flex-wrap items-center gap-x-2 px-2 text-xs text-slate-700 dark:text-slate-200">
+      <div data-testid="agent-route-preview" className={`mx-1 flex w-fit min-w-0 flex-wrap items-center gap-1 rounded-xl bg-slate-50 px-2 py-1 pointer-coarse:py-0 text-xs text-slate-700 dark:text-slate-200 ${DARK_PANEL_SOFT_BG_CLASS}`}>
         <ReviewAction key={handoff.id} handoff={handoff} routes={routes} onDraft={onDraft} onAddAgent={onAddAgent} />
       </div>
     );

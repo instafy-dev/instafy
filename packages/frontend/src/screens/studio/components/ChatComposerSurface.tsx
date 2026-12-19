@@ -37,6 +37,7 @@ import { AttentionBadge } from "../../../components/AttentionBadge";
 import { Text } from "../../../components/Text";
 import { ComposerMessagePopover } from "./ComposerMessagePanel";
 import { ComposerActionMenu } from "./ComposerActionMenu";
+import { ComposerArtifactPicker } from "./ComposerArtifactPicker";
 import { ComposerInviteModal } from "./ComposerInviteModal";
 import { ChatComposerRunActions, resolveComposerRunStopPlacement } from "./ChatComposerRunActions";
 import { ChatRunStopFeedback } from "./ChatRunStopControl";
@@ -97,7 +98,8 @@ type ChatComposerSurfaceProps = {
   pendingNewTab?: { onCancel: () => void } | null;
   /** Compact conversation views stay in the measured overlay above the input. */
   viewNavigation?: ReactNode;
-  artifactControl?: ReactNode;
+  artifactPicker?: ComponentProps<typeof ComposerArtifactPicker> & { scope: string };
+  restoredArtifactNotice?: ReactNode;
   /**
    * Touch-first input: Enter adds a new line and the Send button sends
    * (resolveComposerEnterAction), so the spoken hints must not promise that
@@ -313,7 +315,8 @@ export function ChatComposerSurface({
   replyContext,
   pendingNewTab = null,
   viewNavigation,
-  artifactControl,
+  artifactPicker,
+  restoredArtifactNotice,
   touchLikeInput = false,
   compactBrowserViewport,
   onSubmit,
@@ -609,6 +612,12 @@ export function ChatComposerSurface({
   const showGoalHelpAction = goalHealthTone === "blocked";
   // Chat and Browser keep the editor and controls in the same positions.
   const composerInlineControlsInTextRow = !showVoiceActiveStrip;
+  // Whole views can share the input row. Keep an explicit target, a selection
+  // or a warning in view even when the editor only has room for icons.
+  const inlinePicker = composerInlineControlsInTextRow && artifactPicker &&
+    (!artifactPicker.selected || (artifactPicker.awareness?.mode === "auto" && !artifactPicker.selected.detail));
+  const picker = artifactPicker && <ComposerArtifactPicker key={artifactPicker.scope} {...artifactPicker} compact={inlinePicker} />;
+  const artifactControl = inlinePicker ? null : picker ?? restoredArtifactNotice;
   const compactLayout = useCompactComposerLayout(
     formRef, composerOverlayRef, compactBrowserViewport && composerInlineControlsInTextRow && !draftExpanded, visibleViewport.height,
   );
@@ -1711,6 +1720,7 @@ export function ChatComposerSurface({
                     className={`chat-composer-trailing-controls flex flex-none items-center justify-end gap-0.5 ${draftExpanded ? "col-start-3 row-start-2" : ""}`}
                     data-testid="chat-composer-trailing-controls"
                   >
+                    {inlinePicker ? picker : null}
                     {compactNavigationLayout ? actionMenuNode : null}
                     <ChatComposerRunActions {...runStopActionProps}
                       primaryAction={<>{voiceStripNode}{renderSendButton()}</>} />

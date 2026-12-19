@@ -954,6 +954,10 @@ Choose a name you can share, as teammates may see it on the new agent.
 Desktop can also import the detected local login
 through its native bridge. Phones offer device-code login and **Set up on your computer**.
 **Sign in again** stays restricted to device-code login.
+Both the link and device code have a **Copy** button. If the browser blocks copying, the card
+selects the value when possible and shows how to copy it by keyboard or touch. **Selected** means
+you still need to copy it. **Copied** means the browser reported a successful copy.
+
 Provider selection alone never creates a credential or changes the default. Existing connection
 verification, default selection and replacement behavior remain owned by `useCredentialsConnectFlow`.
 

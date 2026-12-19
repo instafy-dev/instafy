@@ -29,6 +29,7 @@ describe("writeClipboardText", () => {
     };
 
     vi.stubGlobal("document", {
+      get activeElement() { return focus.mock.calls.length ? textarea : null; },
       createElement: vi.fn(() => textarea),
       body: {
         appendChild,

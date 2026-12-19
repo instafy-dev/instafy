@@ -242,12 +242,14 @@ const feedbackHandoff = {
   id: SCRIBE.jobId, handle: "sage", paths: [], revision: null, partial: false,
   reply: feedback, quoted: feedback, shortened: false, savedLater: false, feedbackTo: "alpha",
 };
+const model = { id: "file:stand.glb", label: "stand.glb", target: { kind: "model", path: "stand.glb" } } as const;
 const initialHandles = ["alpha", "engineering-reviewer", "sage"];
 
 // The chat pane clips at the mobile header. Keep the actual review controls
 // and editor, with an inert refusal and no submission to a controller.
 function ReviewComposer({ followUp }: { followUp: boolean }) {
   const draftState = useState("");
+  const [context, choose] = useState<string | null>("auto");
   const [review, setReview] = useState<AgentReview>();
   const [agentHandles, setAgentHandles] = useState(params.has("solo") ? ["alpha"] : initialHandles);
   const routes = useMemo(() => new Map(agentHandles.map(handle => [handle, {
@@ -265,6 +267,10 @@ function ReviewComposer({ followUp }: { followUp: boolean }) {
   const controller = useChatRunStop({ conversationId: null, targets: [], canStop: false, viewerUserId: null });
   return <main className="relative mt-[57px] h-[calc(100dvh-57px)] overflow-hidden">
     <Composer controller={controller} readOnly={false} recording={false} fullPage draftState={draftState}
+      artifactPicker={params.has("artifact") ? {
+        scope: "fixture", choices: [model], selected: context ? model : undefined, onChoose: choose,
+        awareness: context ? { mode: context === "auto" ? "auto" : "picked", open: [] } : null,
+      } : undefined}
       chatInputOverrides={{ agentHandles, agentMentionMenu: menu.trigger }}
       replyContext={(draft, onDraft) => (
         <AgentRoutePreview menu={menu} draft={draft} handoff={followUp ? feedbackHandoff : handoff} routes={routes}

@@ -141,23 +141,33 @@ export function resolveRuntimeStateStyles(state: RuntimeStatusState): RuntimeSta
   }
 }
 
-function writeClipboardTextWithDomFallback(value: string): void {
-  if (typeof document === "undefined") {
+function writeClipboardTextWithDomFallback(value: string, container?: HTMLElement): void {
+  if (typeof document === "undefined" || !document.execCommand || (container && !container.isConnected)) {
     throw new Error("Clipboard unavailable");
   }
 
+  // Keep the temporary field inside the caller's focus trap when copying in a dialog.
+  const parent = container ?? document.body;
+  const previousFocus = document.activeElement;
   const textarea = document.createElement("textarea");
   textarea.value = value;
+  textarea.readOnly = true;
+  textarea.tabIndex = -1;
   textarea.style.position = "fixed";
   textarea.style.left = "-9999px";
   textarea.style.top = "0";
-  document.body.appendChild(textarea);
-  textarea.focus();
-  textarea.select();
-  const copied = document.execCommand("copy");
-  document.body.removeChild(textarea);
-  if (!copied) {
-    throw new Error("Clipboard unavailable");
+  parent.appendChild(textarea);
+  try {
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    if (document.activeElement !== textarea || !document.execCommand("copy")) {
+      throw new Error("Clipboard unavailable");
+    }
+  } finally {
+    parent.removeChild(textarea);
+    if (previousFocus && previousFocus instanceof HTMLElement) {
+      previousFocus.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -206,14 +216,14 @@ export function formatUsagePair(
   return `${usedLabel} / ${formatBytesCompact(limit)}`;
 }
 
-export async function writeClipboardText(value: string): Promise<void> {
+export async function writeClipboardText(value: string, fallbackContainer?: HTMLElement): Promise<void> {
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(value);
       return;
     } catch (error) {
       try {
-        writeClipboardTextWithDomFallback(value);
+        writeClipboardTextWithDomFallback(value, fallbackContainer);
         return;
       } catch {
         throw error;
@@ -221,5 +231,5 @@ export async function writeClipboardText(value: string): Promise<void> {
     }
   }
 
-  writeClipboardTextWithDomFallback(value);
+  writeClipboardTextWithDomFallback(value, fallbackContainer);
 }

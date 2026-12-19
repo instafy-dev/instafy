@@ -60,8 +60,8 @@ for (const mobile of [true, false]) test.describe(mobile ? "dark phone" : "split
     };
     await draft.fill("Please make this clearer.");
     await check({ kind: "model", path: model, scalePercent: 120, yaw: 90 });
-    await expect(trigger).toContainText("Auto");
-    await expect(trigger).toContainText("+3");
+    await expect(trigger).not.toContainText("Auto");
+    await expect(trigger).toHaveAccessibleName(/Automatic .*3 other views/);
     expect(await snapshot()).toEqual({ mode: "auto", open: [
       { kind: "file", path: "notes.md" }, { kind: "preview", previewId: "lisbon-1234" }, { kind: "browser" },
     ] });

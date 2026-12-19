@@ -85,7 +85,7 @@ describe("ChatPanel chat attachments", () => {
     expect(chatPanel).toContain("!editingQueuedItem && restoredContext.metadata?.artifactContext");
     expect(chatPanel).toMatch(/isArtifactVersion\(restoredArtifact\) \? artifactVersionLabel\(restoredArtifact\)\s*: !editingQueuedItem && restoredContext.label/);
     const toolbar = jsxProps(chatPanel, "ChatComposerSurface");
-    expect(toolbar).toMatch(/artifactControl=\{showArtifactPicker[\s\S]*?: restoredLabel \? [\s\S]*?\{restoredLabel\} · Restored draft/);
+    expect(toolbar).toMatch(/restoredArtifactNotice=\{restoredLabel && restoredContext.blocked[\s\S]*?: restoredLabel \? [\s\S]*?\{restoredLabel\} · Restored draft/);
   });
 
   it("focuses a restored draft only after the editor has applied its text", () => {
