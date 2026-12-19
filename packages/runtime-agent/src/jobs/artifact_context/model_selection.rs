@@ -48,6 +48,9 @@ const EDIT: &str = "Before naming a copy or describing the part, run \
 const SCENE_EDIT: &str = "This GLB previews an editable scene. For a requested part recolor use only \
     `scene-edit recolor-part <source.glb> <blobOid> <nodeIndex> '<#RRGGBB>' <new-stem>` \
     with literal argv, the verified selection, a quoted color and an unused neutral output stem. \
+    For other part edits, follow the installed editor skill only if it supports \
+    `scene-edit change-part <source.glb> <blobOid> <nodeIndex> <change.json> <new-stem>` \
+    for this selection. Never target by name or apply an edit to the whole model. \
     On failure or an unsupported edit, stop and explain. Never edit the preview alone or substitute another target. \
     Verify the new scene and preview preserve unrelated parts. Return both relative paths in backticks.";
 

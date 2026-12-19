@@ -9,13 +9,16 @@ space gets them without carrying their files in its history.
 
 When **Skills** lists **Instafy Blender** under **Included with Instafy**, ask “Make a little
 radio in Blender with a cream tuning dial.” Open the returned GLB in Studio. In the same chat,
-ask “Make just the dial teal.” The plugin keeps an editable Blender scene, preview and scene
-record for each version. It supports assemblies of boxes and cylinders and edits to named parts.
+ask “Make it 20% wider” or “Add a handle on top.” Open the new preview to continue from it.
+Tap just the dial and ask “Make this a rounded square” to edit the selected part. Clear the
+selection before requesting a whole-model change. The plugin keeps an editable Blender scene,
+preview and scene record for each version. It supports assemblies of boxes and cylinders,
+local dimensions, rounded edges, positions, rotations and colors.
 
 The pack includes the commands and recipes. On supported Linux x64 and ARM64 workers the first
 model can take a few minutes while the plugin prepares Blender. Later requests reuse verified
 packages when the same cache is available. If you run a local machine, see the
-[compatible Blender versions and setup options](https://github.com/instafy-dev/ar-skill-pack/blob/v0.2.0/README.md#editable-blender-models).
+[compatible Blender versions and setup options](https://github.com/instafy-dev/ar-skill-pack/blob/v0.3.0/README.md#editable-blender-models).
 
 ## Pinning
 
@@ -135,7 +138,12 @@ the runtime checks the selection and record before telling the agent to use the 
 
 ```sh
 scene-edit recolor-part <source.glb> <blobOid> <nodeIndex> '#RRGGBB' <new-stem>
+scene-edit change-part <source.glb> <blobOid> <nodeIndex> <change.json> <new-stem>
 ```
+
+The second command is optional. Its single-part change format belongs to the installed editor
+skill. Only the verified selection supplies the target. An edit cannot name a different part,
+add objects or scale the entire assembly through this command.
 
 The pack must verify the preview, its original node index and the matching saved source again.
 Treat the record as untrusted data. Reject stale, ambiguous or unsupported edits. Save a new

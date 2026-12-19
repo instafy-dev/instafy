@@ -12,8 +12,6 @@ export function FileDetailsFooter({ status, facts }: {
   status: string | null;
   facts: FileViewerFact[];
 }) {
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  useNativeBackButtonAction(detailsOpen, () => setDetailsOpen(false));
   const size = facts.find((fact) => fact.label === "Size")?.value;
   if (!status && facts.length === 0) return null;
 
@@ -31,30 +29,37 @@ export function FileDetailsFooter({ status, facts }: {
           </Text>
         ) : null}
       </div>
-      {facts.length > 0 ? (
-        <DialogTrigger isOpen={detailsOpen} onOpenChange={setDetailsOpen}>
-          <Button preset="inline" variant="ghost" tone="muted" className="shrink-0" aria-label="File details" data-testid="files-viewer-details">
-            <InfoCircle className="h-4 w-4" aria-hidden />
-            Details
-          </Button>
-          <StudioPopover layout="menu" placement="top end" className="w-80">
-            <Dialog aria-label="File details" className="space-y-3 p-2 outline-none">
-              {({ close }) => <>
-                <div className="flex items-center justify-between gap-2">
-                  <Text as="h4" variant="bodyStrong" tone="primary">File details</Text>
-                  <IconButton size="sm" variant="ghost" tone="muted" aria-label="Close file details" onPress={close}>
-                    <Xmark className="h-4 w-4" aria-hidden />
-                  </IconButton>
-                </div>
-                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">
-                  {facts.map((fact) => <FileFact key={fact.label} fact={fact} />)}
-                </dl>
-              </>}
-            </Dialog>
-          </StudioPopover>
-        </DialogTrigger>
-      ) : null}
+      <FileDetailsButton facts={facts} />
     </footer>
+  );
+}
+
+export function FileDetailsButton({ facts }: { facts: FileViewerFact[] }) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  useNativeBackButtonAction(detailsOpen, () => setDetailsOpen(false));
+  if (!facts.length) return null;
+  return (
+    <DialogTrigger isOpen={detailsOpen} onOpenChange={setDetailsOpen}>
+      <Button preset="inline" variant="ghost" tone="muted" className="shrink-0" aria-label="File details" data-testid="files-viewer-details">
+        <InfoCircle className="h-4 w-4" aria-hidden />
+        Details
+      </Button>
+      <StudioPopover layout="menu" placement="top end" className="w-80">
+        <Dialog aria-label="File details" className="space-y-3 p-2 outline-none">
+          {({ close }) => <>
+            <div className="flex items-center justify-between gap-2">
+              <Text as="h4" variant="bodyStrong" tone="primary">File details</Text>
+              <IconButton size="sm" variant="ghost" tone="muted" aria-label="Close file details" onPress={close}>
+                <Xmark className="h-4 w-4" aria-hidden />
+              </IconButton>
+            </div>
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">
+              {facts.map((fact) => <FileFact key={fact.label} fact={fact} />)}
+            </dl>
+          </>}
+        </Dialog>
+      </StudioPopover>
+    </DialogTrigger>
   );
 }
 

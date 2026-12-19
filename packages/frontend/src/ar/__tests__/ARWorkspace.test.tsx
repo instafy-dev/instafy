@@ -95,7 +95,7 @@ it("keeps imported device models out of part selection until opened as a saved f
   }
 });
 
-it("protects local notes, adjustments and pending copies without requiring a source hash", async () => {
+it("protects local notes and pending copies without requiring a source hash", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -104,8 +104,8 @@ it("protects local notes, adjustments and pending copies without requiring a sou
   const editor = vi.fn();
   let finish!: (path: string) => void;
   const save = vi.fn(() => new Promise<string>(resolve => { finish = resolve; }));
-  async function change(label: string, value: string) {
-    const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+  async function changeNote(value: string) {
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Model note"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
       input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -113,19 +113,22 @@ it("protects local notes, adjustments and pending copies without requiring a sou
   }
   try {
     await act(async () => root.render(
-      <ARWorkspace source={{ format: "glb", url: "model.glb" }} saveCopy={save}
+      <ARWorkspace source={{ format: "glb", url: "model.glb" }} saveCopy={save} fileDetails={<button>Details</button>}
         onEditorState={editor} onViewProtectionChange={protect} />,
     ));
     expect(protect.mock.calls).toEqual([[false]]);
     expect(container.querySelector("select")).toBeNull();
-    const adjust = container.querySelector<HTMLButtonElement>('button[aria-label="Adjust model"]')!;
-    const panel = document.getElementById(adjust.getAttribute("aria-controls")!)!;
+    const options = container.querySelector<HTMLButtonElement>('button[aria-label="More model options"]')!;
+    const panel = document.getElementById(options.getAttribute("aria-controls")!)!;
     expect(panel.hidden).toBe(true);
-    await act(async () => adjust.click());
+    expect(panel.textContent).toContain("Details");
+    expect(container.querySelector('input[type="range"]')).toBeNull();
+    expect(container.textContent).toContain("2000 × 1000 × 0 mm");
+    await act(async () => options.click());
     expect(panel.hidden).toBe(false);
-    await change("Model note", "local note");
+    await changeNote("local note");
     expect(protect).toHaveBeenLastCalledWith(true);
-    await change("Model note", "");
+    await act(async () => [...panel.querySelectorAll("button")].find(button => button.textContent === "Clear note")!.click());
     expect(protect).toHaveBeenLastCalledWith(false);
     const buttons = Array.from(container.querySelectorAll("button"));
     await act(async () => buttons.find(button => button.textContent === "Save copy")!.click());
@@ -133,15 +136,13 @@ it("protects local notes, adjustments and pending copies without requiring a sou
     expect(protect).toHaveBeenLastCalledWith(true);
     await act(async () => finish("copy.glb"));
     expect(protect).toHaveBeenLastCalledWith(false);
-    await change("Scale", "120");
-    await change("Rotation", "42");
-    await act(async () => adjust.click());
+    await changeNote("local note");
+    await act(async () => options.click());
     expect(panel.hidden).toBe(true);
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Reset view"]')!.click());
     expect(vi.mocked(mountView).mock.results.at(-1)!.value.reset).toHaveBeenCalledOnce();
-    await act(async () => adjust.click());
-    expect(panel.querySelector<HTMLInputElement>('[aria-label="Scale"]')?.value).toBe("120");
-    expect(panel.querySelector<HTMLInputElement>('[aria-label="Rotation"]')?.value).toBe("42");
+    await act(async () => options.click());
+    expect(panel.querySelector<HTMLInputElement>('[aria-label="Model note"]')?.value).toBe("local note");
     expect(protect).toHaveBeenLastCalledWith(true);
     expect(editor).not.toHaveBeenCalledWith(expect.anything());
   } finally {

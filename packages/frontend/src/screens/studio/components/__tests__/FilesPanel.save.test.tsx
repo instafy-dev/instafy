@@ -67,8 +67,9 @@ vi.mock("../../../../ar/ModelVersionPreview", async () => {
 
 vi.mock("../../../../ar/ARWorkspace", () => ({
   default: ({ source, saveCopy, onTransform, onUseSavedCopy, onEditorState, onViewProtectionChange, refresh,
-    onPickPart, selectedPart, selectedPartBlobOid, partFocus }: ARWorkspaceProps) => (
+    onPickPart, selectedPart, selectedPartBlobOid, partFocus, fileDetails }: ARWorkspaceProps) => (
     <div data-testid="model-viewer">
+      {fileDetails}
       {source?.format ?? "import"} {saveCopy ? "writable" : "read-only"}
       {refresh && <button data-testid="model-update" data-blob={refresh.blobOid} onClick={() => void refresh.getUrl()} />}
       {onTransform && <button data-testid="transform" onClick={() => onTransform({ scalePercent: 120, yaw: 30, blobOid: BLOB_A })} />}
@@ -82,6 +83,7 @@ vi.mock("../../../../ar/ARWorkspace", () => ({
         <button data-testid="reset" onClick={() => onViewProtectionChange(false)} />
       </>}
       {onEditorState && <>
+        <button data-testid="model-loaded" onClick={() => onEditorState({ blobOid: BLOB_A, byteLength: 2048, dirty: false, busy: false })} />
         <button data-testid="model-dirty" onClick={() => onEditorState({ blobOid: BLOB_A, dirty: true, busy: false })} />
         <button data-testid="model-clean" onClick={() => onEditorState({ blobOid: BLOB_A, dirty: false, busy: false })} />
         <button data-testid="model-replaced" onClick={() => onEditorState({ blobOid: "b".repeat(40), dirty: false, busy: false })} />
@@ -653,6 +655,26 @@ describe("FilesPanel one Save", () => {
     expect(mocks.getRawUrl).not.toHaveBeenCalled();
     await act(async () => query("model-replaced")!.click());
     expect(query("model-part")).not.toBeNull();
+  });
+
+  it.each(["glb", "usdz"])("keeps %s file size in the model tools and omits the footer", async extension => {
+    const path = "table." + extension;
+    mocks.getRawUrl.mockResolvedValue("https://origin.test/raw/" + path);
+    mocks.listAt.mockResolvedValue({
+      ok: true, entries: [{ path, name: path, kind: "file", blobOid: BLOB_A, size: 1024 }],
+      rev: REV_1, originId: "origin-1", originMode: "hosted",
+    });
+    await render([]);
+    await settle();
+    await act(async () => query("files-entry-table-" + extension)!.click());
+    await settle();
+    if (extension === "glb") await act(async () => query("model-loaded")!.click());
+    expect(query("files-viewer-footer")).toBeNull();
+    expect(query("files-viewer-size")).toBeNull();
+    expect(query("model-viewer")?.contains(query("files-viewer-details")!)).toBe(true);
+    await act(async () => query("files-viewer-details")!.click());
+    const details = document.querySelector('[role="dialog"][aria-label="File details"]');
+    expect(details?.textContent).toContain(extension === "glb" ? "2 KB" : "1 KB");
   });
 
   it("queues changed model bytes for the same editor and drops the queue on a revert", async () => {
