@@ -64,7 +64,7 @@ export function useChatComposerAttachments({
   /** Set when this server cannot store attachments; paste and drop say it. */
   unavailableReason?: string | null;
 }) {
-  const { drafts: attachmentDrafts, store: attachmentDraftsStore } = useChatAttachmentDrafts();
+  const { drafts: attachmentDrafts, store: attachmentDraftsStore, pendingReplyContextRef } = useChatAttachmentDrafts(draftKey);
   const imageAttachments = attachmentDrafts.get(draftKey) ?? EMPTY_ATTACHMENTS;
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const activeDraftKeyRef = useRef(draftKey);
@@ -350,6 +350,7 @@ export function useChatComposerAttachments({
     imageInputRef,
     markImageAttachmentsSending,
     openImagePicker,
+    pendingReplyContextRef,
     removeImageAttachment,
     removeSentImageAttachments,
   };

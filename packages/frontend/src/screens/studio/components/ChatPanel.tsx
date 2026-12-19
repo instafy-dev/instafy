@@ -352,7 +352,6 @@ import {
   shouldAttachPendingReplyContext,
   shouldStageSelectionReplyDraft,
   type MessageSelectionReplyAction,
-  type MessageSelectionReplyContext,
 } from "./messageSelectionReply";
 import {
   createMessageUndoRequestHandler,
@@ -626,7 +625,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     stickyMentionedAgentByConversationRef,
   } = useConversation();
   const latestInputValueRef = useRef(inputValue);
-  const pendingReplyContextRef = useRef<MessageSelectionReplyContext | null>(null);
   const recentMessageSelectionRef = useRef<{
     messageId: string;
     selectedText: string;
@@ -2248,6 +2246,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     imageInputRef,
     markImageAttachmentsSending,
     openImagePicker,
+    pendingReplyContextRef,
     removeImageAttachment,
     removeSentImageAttachments,
   } = useChatComposerAttachments({
@@ -2460,8 +2459,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           if (agent) setReviewDraft(activeConversationId, { ...review, targetAgentId: agent.id });
         }
       }
-      if (!nextValue.trim()) {
+      if (pendingReplyContextRef.current && !shouldAttachPendingReplyContext(pendingReplyContextRef.current, nextValue)) {
         pendingReplyContextRef.current = null;
+      }
+      if (!nextValue.trim()) {
         // A send clears the ref before it clears the editor, and can still
         // fail and restore the draft. Only detach on a person's own clear.
         if (latestInputValueRef.current.trim()) setRestoredMessageStash(null);
@@ -2534,6 +2535,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       chatClientSessionId,
       keepComposerTabOpenForEdit,
       onInputChange,
+      pendingReplyContextRef,
       typingRealtimeEnabled,
     ]
   );
@@ -2699,7 +2701,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       }
     }
     return submitted;
-  }, [ensureProjectWriteAccess, imageAttachments.length, keepComposerTabOpen, removeServerMessageStash, restoredMessageStash, restoredContext, showStatus]);
+  }, [ensureProjectWriteAccess, imageAttachments.length, keepComposerTabOpen, pendingReplyContextRef, removeServerMessageStash, restoredMessageStash, restoredContext, showStatus]);
 
   // Conversational undo (#165): the Undo chip on an agent message dispatches a
   // window event; this panel owns the composer, so it turns the request into a
@@ -4353,6 +4355,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       focusInput,
       invokeSubmitMessage,
       messageMenu?.selectedText,
+      pendingReplyContextRef,
       reviewInProgress,
       onInputChange,
       workerQuestionReply,
@@ -4411,7 +4414,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     ).replyToOcto;
     // inputValue changes when a selection reply is staged, making the ref-backed
     // reply context observable to this synchronous composer affordance.
-  }, [inputValue, messages]);
+  }, [inputValue, messages, pendingReplyContextRef]);
 
   const inputCanRunAmbientParticipationPreflight = useMemo(
     () =>
@@ -5759,6 +5762,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     keepComposerTabOpen,
     onInputChange,
     pendingBrowserLaunchMode,
+    pendingReplyContextRef,
     personalBrowser.runtimeOverride,
     preferredBrowserPage,
     resolvePromptAgentTargets,

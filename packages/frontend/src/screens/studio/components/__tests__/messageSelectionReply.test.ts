@@ -7,6 +7,7 @@ import {
   formatSelectionReplyComposerText,
   getCurrentSelectedTextForMessage,
   normalizeSelectedMessageText,
+  shouldAttachPendingReplyContext,
   shouldStageSelectionReplyDraft,
 } from "../messageSelectionReply";
 
@@ -73,6 +74,16 @@ describe("messageSelectionReply", () => {
     });
 
     expect(output).toBe("> Line one\n> Line two\n\nExplain more");
+  });
+
+  it("attaches the source only to the original leading quote, including multiline selections", () => {
+    const selectedText = "Tire pressure.\nBrake pads.";
+    const context = buildMessageSelectionReplyContext({
+      action: "reply", conversationId: "chat-a", message: message(selectedText), selectedText,
+    })!;
+    const quote = formatSelectionReplyComposerText({ context });
+    expect(shouldAttachPendingReplyContext(context, quote + "How often?")).toBe(true);
+    expect(shouldAttachPendingReplyContext(context, "> Different quote\n\n" + selectedText)).toBe(false);
   });
 
   it("stages only manual selection replies in the composer", () => {
