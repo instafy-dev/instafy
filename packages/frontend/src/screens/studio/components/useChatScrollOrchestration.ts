@@ -474,6 +474,19 @@ export function useChatScrollController({
     scrollAnimationFrameRef.current = window.requestAnimationFrame(animate);
   }, [cancelScrollAnimation, saveCurrentConversationScrollSnapshot]);
 
+  // The selected tab mounts before Router publishes its push. Its composer
+  // can reflow on another commit with the same messages. Position each such
+  // layout without saving anything under the previous visit.
+  useLayoutEffect(() => {
+    if (!pending || isInitialHistoryLoading || autoScrollSuspendedRef.current) return;
+    const node = scrollContainerRef.current;
+    if (!node || node.clientHeight <= 0) return;
+    const snapshot = anchorSnapshotKey ? conversationScrollSnapshots.get(anchorSnapshotKey) : null;
+    if (!snapshot || snapshot.wasAtBottom) node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight);
+    else restoreScrollPosition(node, snapshot);
+    lastComposerScrollTopRef.current = node.scrollTop;
+  });
+
   useLayoutEffect(() => {
     const conversationChanged = restoredSnapshotKeyRef.current !== scrollSnapshotKey;
     activeSnapshotKeyRef.current = scrollSnapshotKey;
@@ -498,13 +511,6 @@ export function useChatScrollController({
     const node = scrollContainerRef.current;
     const snapshot = anchorSnapshotKey ? conversationScrollSnapshots.get(anchorSnapshotKey) : null;
     if (!node || !scrollSnapshotKey) {
-      // The selected tab mounts before Router publishes its push. Position the
-      // first frame, but leave all snapshot writes disabled until it matches.
-      if (node && pending && !isInitialHistoryLoading && !autoScrollSuspendedRef.current && node.clientHeight > 0) {
-        if (!snapshot || snapshot.wasAtBottom) node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight);
-        else restoreScrollPosition(node, snapshot);
-        lastComposerScrollTopRef.current = node.scrollTop;
-      }
       cancelScrollAnimation();
       shouldAutoScrollRef.current = false;
       autoScrollPendingRef.current = true;
@@ -606,7 +612,7 @@ export function useChatScrollController({
     }
     if (anchorSnapshotKey === scrollSnapshotKey) snapshot.clientWidth = node.clientWidth;
     saveCurrentConversationScrollSnapshot();
-  }, [scrollSnapshotKey, anchorSnapshotKey, pending, historyVisit?.messageId, applyHistoryScrollAnchor, cancelScrollAnimation, clearHistoryScrollAnchor, isInitialHistoryLoading, layoutRevision, measureHistoryWindowUnderfill, messages, saveCurrentConversationScrollSnapshot, scrollToBottom, startHistoryScrollAnchor]);
+  }, [scrollSnapshotKey, anchorSnapshotKey, historyVisit?.messageId, applyHistoryScrollAnchor, cancelScrollAnimation, clearHistoryScrollAnchor, isInitialHistoryLoading, layoutRevision, measureHistoryWindowUnderfill, messages, saveCurrentConversationScrollSnapshot, scrollToBottom, startHistoryScrollAnchor]);
 
   useEffect(() => () => { if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current); }, []);
 

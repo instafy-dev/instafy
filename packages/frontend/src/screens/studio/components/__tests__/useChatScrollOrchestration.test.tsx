@@ -811,9 +811,11 @@ describe("useChatScrollController", () => {
   it.each([false, true])("positions the selected tab before its URL arrives without saving under the old visit (following = %s)", async (following) => {
     const conversationId = `first-paint-${following}`;
     const original = visit(conversationId);
+    // A restored composer can reflow without changing the messages.
+    const historyMessages = [createMessage("first"), createMessage("reply")];
     const render = async (historyVisit: ChatScrollHistoryVisit | null, extra: number) => {
       await act(async () => root.render(<AnchorHarness conversationId={conversationId} historyVisit={historyVisit}
-        pendingTab={historyVisit ? undefined : original} scrollHeight={1200 + extra}
+        historyMessages={historyMessages} pendingTab={historyVisit ? undefined : original} scrollHeight={1200 + extra}
         rows={[{ id: "first", top: 0, height: 400 + extra }, { id: "reply", top: 400 + extra, height: 800 }]} />));
     };
     const scroller = () => container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;

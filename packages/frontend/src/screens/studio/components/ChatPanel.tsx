@@ -6160,6 +6160,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     composerOverlayHeight,
     handleScroll,
     nativeKeyboardOpen,
+    syncComposerOverlap,
   } = useChatComposerLayoutState({
     activeConversationId,
     autoScrollPendingRef,
@@ -7687,6 +7688,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           ? { onCancel: handleClearPendingNewBrowserSession }
           : null}
         composerOverlayRef={composerOverlayRef}
+        onCompactLayoutChange={syncComposerOverlap}
         composerAutoHidden={composerAutoHidden}
         touchLikeInput={touchLikeInput}
         compactBrowserViewport={compactBrowserViewport}

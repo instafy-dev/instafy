@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, useRef } from "react";
+import { act, useLayoutEffect, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useChatComposerLayoutState } from "../useChatComposerLayoutState";
@@ -21,14 +21,14 @@ const FRAME_TOP = 114;
 const FRAME_BOTTOM = 1132;
 let overlayTop = 1074;
 
-function Harness({ mountScroller }: { mountScroller: boolean }) {
+function Harness({ mountScroller, stacked = false }: { mountScroller: boolean; stacked?: boolean }) {
   const composerOverlayRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const flag = useRef(false);
   const num = useRef(0);
   const pinned = useRef<number | null>(null);
-  const state = useChatComposerLayoutState({
+  const { chatScrollPaddingBottom, syncComposerOverlap } = useChatComposerLayoutState({
     activeConversationId: "conversation-1",
     autoScrollPendingRef: flag,
     browserModeActive: false,
@@ -58,7 +58,10 @@ function Harness({ mountScroller }: { mountScroller: boolean }) {
     voiceHoldActive: false,
     voiceInputListening: false,
   });
-  reported = state.chatScrollPaddingBottom;
+  reported = chatScrollPaddingBottom;
+  useLayoutEffect(() => {
+    if (stacked) syncComposerOverlap();
+  }, [stacked, syncComposerOverlap]);
   return (
     <div ref={rootRef}>
       {mountScroller ? (
@@ -70,7 +73,7 @@ function Harness({ mountScroller }: { mountScroller: boolean }) {
         >
           <div
             data-testid="scroller"
-            style={{ paddingBottom: state.chatScrollPaddingBottom }}
+            style={{ paddingBottom: chatScrollPaddingBottom }}
             ref={(node) => {
               // A border-box scroller fills its frame until its own padding
               // is taller than the frame; then the padding stretches it.
@@ -147,6 +150,16 @@ describe("transcript padding under the composer", () => {
     // The first paint must already clear the composer, before any animation frame.
     // 1132 - 1074 = 58px of composer over the scroller, plus 12px of air.
     expect(reported).toBe("70px");
+  });
+
+  it("clears the controls when a restored draft stacks them before the first frame", async () => {
+    await act(async () => root.render(<Harness mountScroller />));
+    expect(reported).toBe("70px");
+    overlayTop -= 28;
+    await act(async () => root.render(<Harness mountScroller stacked />));
+    expect(reported).toBe("98px");
+    await flushFrames();
+    expect(reported).toBe("98px");
   });
 
   it("re-measures against a scroller that was swapped for a new one", async () => {

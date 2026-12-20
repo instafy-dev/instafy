@@ -87,6 +87,7 @@ type ChatComposerSurfaceProps = {
   /** Native scrollbar space reserved by the transcript in this pane. */
   scrollbarInset?: number;
   composerOverlayRef: RefObject<HTMLDivElement | null>;
+  onCompactLayoutChange?: () => void;
   composerAutoHidden: boolean;
   aboveComposer?: ReactNode | ((collapseDraft: () => void) => ReactNode);
   /** Explicit reply recipient, inside the usual composer. */
@@ -310,6 +311,7 @@ export function ChatComposerSurface({
   overlayWidth,
   scrollbarInset = 0,
   composerOverlayRef,
+  onCompactLayoutChange,
   composerAutoHidden,
   aboveComposer,
   replyContext,
@@ -621,6 +623,11 @@ export function ChatComposerSurface({
   const compactLayout = useCompactComposerLayout(
     formRef, composerOverlayRef, compactBrowserViewport && composerInlineControlsInTextRow && !draftExpanded, visibleViewport.height,
   );
+  // A restored draft can move the controls below the text during mount.
+  // Reserve that space before the first paint of the transcript.
+  useLayoutEffect(() => {
+    onCompactLayoutChange?.();
+  }, [compactLayout, onCompactLayoutChange]);
   const mobileChatsNavigation = showComposerNavigationButton && composerNavigationDestination === "chats";
   const compactNavigationLayout = showComposerNavigationButton && composerNavigationDestination !== "drawer";
   const foldSuggestionIntoMenu = showMobileGhostSuggestionAcceptButton;
