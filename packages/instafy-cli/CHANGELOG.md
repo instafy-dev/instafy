@@ -1,5 +1,15 @@
 # @instafy/cli
 
+## 0.5.23
+
+### Patch Changes
+
+- a72571a: Add `--helper-if-needed` to web research so the lead can request one independent check when it finds a gap or conflicting evidence.
+- 2167ada: Add `research --web --follow-up` so your lead can stop, take a fresh look at one unresolved question or ask an optional helper to check it. The JSON result records the choice and whether the check completed.
+- dc408dd: Ask a public web question with `instafy research "your question" --web --lead <handle>`. Add `--helper <handle>` to share the source work and have the lead check both reports.
+- 0558495: Ask for an optional web research check only when it could change the answer and independent work remains. Help the controller leave a computer free for that check when another one can run the lead.
+- d712c04: Add an opt-in `research --learn <series>` preview for document studies. The lead can consider verified outcomes from similar work with the same helper in this space. Existing commands keep their current behavior.
+
 ## 0.5.22
 
 ### Patch Changes
