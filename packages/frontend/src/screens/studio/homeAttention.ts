@@ -107,6 +107,18 @@ function normalizeConversationIdentity(value: string | null | undefined): string
   return value?.trim().toLowerCase() ?? "";
 }
 
+// Switching tabs opens the selected chat before the address changes. Count
+// updates against the chat on screen, even for a draft without a controller.
+export function resolveVisibleChatControllerId(
+  tabKind: string | undefined,
+  active: Pick<ConversationState, "controllerId"> | null,
+  routedId: string | null,
+): string | null {
+  const activeId = active?.controllerId?.trim() || null;
+  if (tabKind === "conversation" && active) return activeId;
+  return routedId?.trim() || activeId;
+}
+
 export function excludeVisibleConversationInboxItems(
   inboxItems: NotificationInboxItem[],
   visibleConversationControllerId: string | null | undefined,
