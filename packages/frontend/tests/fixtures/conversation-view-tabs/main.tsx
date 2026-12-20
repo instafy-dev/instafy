@@ -1,9 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Globe, Page } from "iconoir-react";
 import { ConversationSurfaceTabs, type ConversationSurface } from "../../../src/workspace/ConversationSurfaceLayout";
 import { browserViewTabDetails } from "../../../src/workspace/browserViewTab";
-import { useChatRunStop } from "../../../src/screens/studio/components/useChatRunStop";
+import { useChatRunStop, type ChatRunStopController } from "../../../src/screens/studio/components/useChatRunStop";
+import { useChatComposerLayoutState } from "../../../src/screens/studio/components/useChatComposerLayoutState";
+import { useChatScrollController } from "../../../src/screens/studio/components/useChatScrollOrchestration";
+import { ChatTranscriptViewport } from "../../../src/screens/studio/components/ChatTranscriptViewport";
 import { Composer } from "../run-stop-control/Composer";
 import { UserMessageBubble } from "../../../src/screens/studio/components/ChatMessageEntries";
 import { ChatImageLightboxOverlay } from "../../../src/screens/studio/components/ChatPanelOverlays";
@@ -16,7 +19,39 @@ const count = Math.max(0, Math.min(12, Number(query.get("files")) || 0));
 const header = query.get("placement") === "header";
 const utilityReview = query.has("utilities") ? { goalStatus: query.get("goal") === "active" ? "active" as const : query.get("goal") === "paused" ? "paused" as const : "blocked" as const } : undefined;
 
+// A cached transcript stays unchanged while the selected chat awaits its URL.
+const pendingTab = { userId: "viewer", projectId: "project", conversationId: "saved" };
+const messages = Array.from({ length: 40 }, (_, i) => ({
+  id: String(i), content: `Reply ${i}`, role: "assistant" as const, timestamp: i,
+}));
+
+function ReturningChat({ controller }: { controller: ChatRunStopController }) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const composerOverlayRef = useRef<HTMLDivElement>(null);
+  const draft = useState(query.get("draft") ?? "");
+  const history = { activeConversationId: pendingTab.conversationId, hasMoreHistory: false, isHistoryLoading: false };
+  const scroll = useChatScrollController({ ...history, messages, pendingTab, historyVisit: null, loadOlderMessages: () => {} });
+  const layout = useChatComposerLayoutState({
+    ...history, ...scroll, rootRef, composerOverlayRef, inputValue: draft[0], isChatInputFocused: () => false,
+    compactBrowserViewport: true, touchLikeInput: true, browserModeActive: false, browserSessionOpen: false,
+    chatSendQueueExpanded: false, editingQueuedItemActive: false, queuedSummaryItemCount: 0, totalQueuedCount: 0,
+    imageAttachmentCount: 0, sendingAttachment: false, composerGhostSuggestionRemainder: null,
+    voiceHoldActive: false, voiceInputListening: false,
+  });
+  return <div ref={rootRef} className="relative flex h-dvh flex-col overflow-hidden">
+    <ChatTranscriptViewport ariaLabel="Saved chat" scrollContainerRef={scroll.scrollContainerRef}
+      scrollPaddingBottom={layout.chatScrollPaddingBottom} onScroll={layout.handleScroll}>
+      <div ref={scroll.handleScrollContentRef}>
+        {messages.map(message => <div key={message.id} className="h-12" data-chat-scroll-message-id={message.id}>{message.content}</div>)}
+      </div>
+    </ChatTranscriptViewport>
+    <Composer controller={controller} draftState={draft} readOnly={false} recording={false}
+      overlayProps={{ composerOverlayRef, onCompactLayoutChange: layout.syncComposerOverlap }} />
+  </div>;
+}
+
 function MobileComposerReview() {
+  const [reopen, setReopen] = useState(false);
   const [activeId, setActiveId] = useState("chat");
   const [imageLightbox, setImageLightbox] = useState<{ src: string; alt: string } | null>(null);
   useEffect(() => {
@@ -28,6 +63,7 @@ function MobileComposerReview() {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [imageLightbox]);
   const controller = useChatRunStop({ conversationId: null, targets: [], canStop: false, viewerUserId: null });
+  if (query.has("reopen")) return reopen ? <ReturningChat controller={controller} /> : <button onClick={() => setReopen(true)}>Open saved chat</button>;
   return <main className="relative flex h-dvh min-h-0 flex-col bg-white text-slate-900 dark:bg-[var(--color-studio-dark-panel)] dark:text-slate-100">
     <header className="px-5 py-4 text-sm font-medium">Website research <span className="block text-xs font-normal text-slate-500">Local composer preview</span></header>
     {header ? <ConversationSurfaceTabs presentation="header" chatPanelId="review-chat" activeId={activeId} resourceId="browser"
