@@ -288,6 +288,7 @@ import { captureRuntimeBrowserSessionPage } from "../../../services/runtimeContr
 import { useChatComposerPreviewTab } from "./useChatComposerPreviewTab";
 import { useChatSendQueueActions } from "./useChatSendQueueActions";
 import { useChatSendQueuePresentation } from "./useChatSendQueuePresentation";
+import { useWorkspaceStartAlerts } from "./useWorkspaceStartAlerts";
 import { useStalledWorkspaceStart } from "./useStalledWorkspaceStart";
 import { useStoppedTurnNotice } from "./useStoppedTurnNotice";
 import { useWaitingForAnotherChat } from "./useWaitingForAnotherChat";
@@ -3797,6 +3798,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     activeRuns: activeConversationRuns,
     runtimeStatuses,
   });
+  const startupAlerts = useWorkspaceStartAlerts(displayedMessages, activeConversationRuns, replyDrafts.messages, turnRuntimeReady);
   const workspaceStarting = resolveWorkspaceStarting({
     hostedRuntimeEnsuring,
     runtimeReady: turnRuntimeReady,
@@ -3834,8 +3836,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     [runtimeLimitRunKey],
   );
   const chatRuntimeActivityValue = useMemo(
-    () => ({ workspaceStarting, workspaceStartingSince, runtimeLimitRunIds }),
-    [runtimeLimitRunIds, workspaceStarting, workspaceStartingSince],
+    () => ({ workspaceStarting: workspaceStarting && !startupAlerts.suppressTyping, workspaceStartingSince, runtimeLimitRunIds }),
+    [runtimeLimitRunIds, startupAlerts.suppressTyping, workspaceStarting, workspaceStartingSince],
   );
   // After five minutes a stalled workspace start offers Try again.
   const workspaceStartStall = useStalledWorkspaceStart({
@@ -4406,9 +4408,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // Only the rendered rows are filtered. Grouping, safety checks, replies,
   // full transcript copy and the metadata sent with a turn use the whole chat.
   const filterTarget = messageFilter.active?.target;
-  const visibleTranscriptMessages = useMemo(() => filterTarget
-    ? filterArtifactConversation(transcriptMessages, filterTarget, choiceQuestionHost.states) : transcriptMessages,
-  [transcriptMessages, filterTarget, choiceQuestionHost.states]);
+  const visibleTranscriptMessages = useMemo(() => {
+    const rows = filterTarget
+      ? filterArtifactConversation(transcriptMessages, filterTarget, choiceQuestionHost.states) : transcriptMessages;
+    return startupAlerts.hidden.size ? rows.filter((row) => !startupAlerts.hidden.has(row.id)) : rows;
+  }, [transcriptMessages, filterTarget, choiceQuestionHost.states, startupAlerts.hidden]);
 
   const inputRequiresAi = useMemo(() => {
     return resolveChatInputRequiresAi({
@@ -7286,6 +7290,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               typingStatusAriaLabel={typingStatusAriaLabel}
               suppressAssistantStatus={
                 showOutOfCreditsNotice || workspaceStartStall.showNotice || stoppedTurnNotice !== null || replyDrafts.draftingRunActive ||
+                startupAlerts.suppressTyping ||
                 chatBrowserApprovalAsking || (showingSend && imageAttachments.some((attachment) => attachment.sending))
               }
               isThinkingLabelExpanded={isThinkingLabelExpanded}

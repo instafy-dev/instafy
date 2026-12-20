@@ -10,6 +10,7 @@ import type { EnsureHostedRuntimeOptions } from "../../../../runtime/hooks/useHo
 import type { ControllerRuntimeStatusEntry } from "../../../../sdk/instafy";
 import type { RunRecord } from "../../../../types";
 import type { ChatMessage } from "../../types";
+import { useWorkspaceStartAlerts } from "../useWorkspaceStartAlerts";
 import { WorkspaceStartStalledRow } from "../ChatSystemRows";
 import { ChatTypingRows } from "../ChatTypingRows";
 import { resolveStaleStartingRecoveryKey } from "../staleStartingRecovery";
@@ -369,14 +370,19 @@ describe("resolveStalledWorkspaceStart", () => {
 function Harness({
   ensureHostedRuntime,
   showStatus = () => {},
+  drafts = [],
   ...overrides
 }: Partial<StalledWorkspaceStartInput> & {
+  drafts?: ChatMessage[];
   ensureHostedRuntime: ((options?: EnsureHostedRuntimeOptions) => Promise<boolean>) | null;
   showStatus?: (message: string, intent: "info" | "success" | "warning" | "error") => void;
 }) {
-  const stall = useStalledWorkspaceStart({ ...input(overrides), ensureHostedRuntime, showStatus });
+  const current = input(overrides);
+  const stall = useStalledWorkspaceStart({ ...current, ensureHostedRuntime, showStatus });
+  const alerts = useWorkspaceStartAlerts(current.messages, Object.values(current.runs ?? {}), drafts, current.runtimeReady);
   return (
     <>
+      {current.messages.filter((row) => !alerts.hidden.has(row.id)).map((row) => row.content)}
       <ChatTypingRows
         peerTypingLabel={null}
         isAssistantTyping
@@ -388,7 +394,7 @@ function Harness({
         typingIndicatorState={{ phase: "waiting", label: null }}
         typingStatusLabel={STARTING_LABEL}
         typingStatusAriaLabel="Octo is starting its workspace"
-        suppressAssistantStatus={stall.showNotice}
+        suppressAssistantStatus={stall.showNotice || alerts.suppressTyping}
         isThinkingLabelExpanded={false}
         onToggleThinkingLabel={() => undefined}
         latestDisplayedMessageId={userMessage.id}
@@ -441,6 +447,67 @@ describe("stalled workspace start in the chat", () => {
     vi.useRealTimers();
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  const failedStart: ChatMessage = {
+    id: "alert", role: "assistant", content: "Workspace startup failed.", timestamp: REQUESTED_AT_MS,
+    metadata: {
+      source: "controller", kind: "runtime_alert", runId: "run-1",
+      details: { reason: "runtime_not_ready", detail: "status=requested, lastSeen=unknown", reconnect: { status: "failed" } },
+    },
+  };
+
+  it("lets a starting machine take the queued run, then shows the action alone if it never connects", async () => {
+    const props = { messages: [failedStart], ensureHostedRuntime: null };
+    await render(<Harness {...props} />);
+    expect(typingStatus()).not.toBeNull();
+    expect(container.textContent).not.toContain(failedStart.content);
+    await advance(19_000);
+    expect(typingStatus()).toBeNull();
+    expect(container.textContent).toContain(failedStart.content);
+
+    // Its machine connected after all, before the first reply.
+    await render(<Harness {...props} runtimeReady />);
+    expect(container.textContent).not.toContain(failedStart.content);
+    expect(typingStatus()).not.toBeNull();
+  });
+
+  it("allows for a controller clock just ahead of the phone without extending the wait on rerender", async () => {
+    const alert = { ...failedStart, timestamp: Date.now() + 100 };
+    await render(<Harness messages={[alert]} ensureHostedRuntime={null} />);
+    expect(container.textContent).not.toContain(alert.content);
+    await advance(19_000);
+    await render(<Harness messages={[alert]} ensureHostedRuntime={null} />);
+    await advance(1_100);
+    expect(container.textContent).toContain(alert.content);
+    expect(typingStatus()).toBeNull();
+  });
+
+  it("clears only the leased turn's warning while the machine list still says offline", async () => {
+    const earlier = { ...failedStart, id: "old", content: "Earlier", metadata: { ...failedStart.metadata, runId: "other" } };
+    const messages = [failedStart, earlier];
+    await advance(MINUTE);
+    await render(<Harness messages={messages} ensureHostedRuntime={null} runs={{ "run-1": queuedRun({ status: "in_progress" }) }} />);
+    expect(container.textContent).not.toContain(failedStart.content);
+    expect(container.textContent).toContain("Earlier");
+  });
+
+  it("uses the draft's run id when an answer arrives before the run list catches up", async () => {
+    const draft = { ...failedStart, id: "reply", content: "Here", metadata: { runId: "run-1", replyDraft: true } };
+    await advance(MINUTE);
+    await render(<Harness messages={[failedStart]} ensureHostedRuntime={null} drafts={[draft]} />);
+    expect(container.textContent).not.toContain(failedStart.content);
+  });
+
+  it("keeps the machine limit and alternative machine notices", async () => {
+    for (const extra of [limitWaitAlert, { runsOn: { kind: "machine" } }]) {
+      const row = { ...failedStart, content: "Other notice", metadata: { ...failedStart.metadata, details: {
+        reason: "runtime_not_ready", detail: "status=requested", ...extra,
+      } } };
+      await render(<Harness messages={[row]} ensureHostedRuntime={null} />);
+      expect(container.textContent).toContain(row.content);
+      expect(typingStatus()).not.toBeNull();
+    }
   });
 
   it("replaces the starting row with a notice once the launch passes five minutes, on a quiet tab", async () => {

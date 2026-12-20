@@ -129,6 +129,11 @@ else: each command and its output, tool
 calls, Octo's notes, reasoning titles and plan updates. This page describes where the words come from and why they
 can be trusted.
 
+If a reconnect attempt fails while the machine is still starting, the message
+can remain queued. Studio keeps the activity line for up to 20 seconds. If the
+machine still hasn't connected, a recovery card replaces the line. Once the
+turn starts, its warning clears without waiting for the reply to finish.
+
 ## In Studio
 
 The line sits in the turn under Octo's name, above the reply (`TurnActivityLine.tsx`). Its words
