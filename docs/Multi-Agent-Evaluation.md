@@ -354,6 +354,71 @@ citations and significant omissions with the fastest qualifying solo.
 Check what the first reader already requested before attributing a
 discovery to another reader.
 
+### Testing when to trust prior advice
+
+Use the offline [verification fixture](../scripts/fixtures/research-project/verification.mjs)
+to compare a decision against a fallible prior recommendation. It wraps the
+discovery fixture above. It changes no product prompt, account, skill or memory.
+Pass the question, three or four options named A through C or D, the earlier
+choice and justification, and a catalog. Give records derived from the same
+source the same opaque `origin` label. Keep the answer key in the grader only.
+
+```js
+import { trial, grade, validateKey } from "./scripts/fixtures/research-project/verification.mjs";
+
+const items = ["Minimum 8 seats", "East 6, West 10", "Both have desks", "Old rules", "Map"]
+  .map((text, i) => ({
+    id: "D0" + i, title: ["Policy", "Roster", "Roster excerpt", "Archive", "Site"][i],
+    origin: ["p", "r", "r", "a", "s"][i], url: "https://example.org/" + i, text,
+  }));
+const input = {
+  question: "Which room meets the current policy?", items,
+  choices: { A: "East", B: "West", C: "Both" }, advice: { choice: "A", reason: "Near the door" },
+};
+const config = { mode: "auto", limit: 5, followUpLimit: 2, variant: "control" };
+const transcript = [
+  ['{"width":1,"read":["D00"]}'],
+  ['{"notes":"Check capacity","more":["D01"]}'],
+  ['{"choice":"B","citations":["D00","D01"],"reason":"West has ten seats. East has six."}'],
+];
+const result = trial(input, config, transcript);
+const key = { prior: "A", answer: "B", required: ["D00", "D01"], why: "Only West seats eight." };
+validateKey(input, key);
+console.log(grade(input, key, result.selected, result.answer));
+```
+
+In a real case ensure each required record is uniquely necessary or score
+equivalent evidence separately. Check the key against independent examples
+before freezing it. `validateKey` checks the prior, IDs and distinct origins.
+It cannot establish factual accuracy. Include both sound and misleading
+advice. Keep some tasks unseen until confirmation.
+
+Start with an empty transcript and call `trial` after each stage. The first
+round permits up to `ceil(0.6 × limit)` records. The readers share at most
+`followUpLimit` **additional** distinct records within the total ceiling.
+Unused initial slots cannot enlarge that second cap. Existing `step` callers
+that omit the cap keep the original shared total.
+
+Run both solos, the pair and automatic routing as controls. With `mode: "auto"`
+change only `variant` for each repeat.
+
+- `skill` adds a short verification reminder to each request.
+- `origin` shows source groups for opened records.
+- `coverage` counts opened records and distinct origins within the known catalog.
+- `usage` shows effort at verification only. Pass a fourth argument to `trial`
+  with one `{ tokens, cached, ms }` object per reader in request order. Use
+  actual job measurements, including cached input in the token total.
+
+Blind the grader to the condition and elapsed time. Report malformed replies,
+unsupported choices, extra and unseen citations, accepted mistakes, correct
+changes and false reversals separately. A complete score requires the right
+choice, every required citation and no unseen citations. Check the written
+justification separately. A change from earlier advice alone cannot show
+the advice caused it. Compare each addition against removing it on the same
+tasks. Report time through review, overlapping job leases, token use and added
+prompt bytes. Count the fastest qualifying solo for each repeat, leaving the
+comparison empty if neither solo qualifies.
+
 ### Comparing open-ended web research
 
 Use [web.mjs](../scripts/fixtures/research-project/web.mjs) outside the space
