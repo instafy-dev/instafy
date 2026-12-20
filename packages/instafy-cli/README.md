@@ -120,6 +120,28 @@ that combines the findings. In JSON, `route` is `solo` or `delegate`, and
 `warning` explains a skipped or failed request. The command stops if it cannot
 confirm which account supplied an answer or if the final review fails.
 
+For a decision that hinges on one uncertain fact, try `--follow-up`. The
+lead can finish immediately or ask for one fresh search on the same account.
+Add `--helper-if-needed` to let it choose an independent check instead.
+
+```sh
+instafy research "Does the museum pass include the ferry on winter weekdays?" --web --lead blair --follow-up
+instafy research "Does the museum pass include the ferry on winter weekdays?" --web --lead blair --follow-up --helper-if-needed kai --json
+```
+
+The second search gets your original question, an exact phrase from it
+and a fixed instruction to check sources, exceptions, dates, alternatives
+or numbers. It starts in a fresh private thread. Only the tool-free review
+sees both reports. A completed check adds two turns including review,
+so it can take longer and consume more of your account allowance.
+This option requires a personal proxy lead. Omit `--helper`, `--study`
+and `--learn`.
+
+In JSON, `followUp.status` is `stopped`, `completed` or `unavailable`.
+A request also includes `by` (`lead` or `helper`), `focus` and `purpose`.
+The route remains `solo` for a lead's own second search. If the requested
+check is unavailable, the CLI keeps the lead's answer and reports a warning.
+
 Use `--helper kai` for two independent searches from the start and a separate review.
 For a comparison, the agents divide the subjects in order. For an open question,
 one looks for the main evidence and the other investigates exceptions and competing

@@ -1348,7 +1348,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const handlePreparedEmailInviteConsumed = useCallback(() => {
     setPreparedEmailInviteFromCommand(null);
   }, []);
-  const { tabs: workspaceTabs, keepTabOpen, openPanelTab, openConversationTab, openJobThreadTab, requestUrlPush } = useWorkspaceTabs();
+  const { tabs: workspaceTabs, keepTabOpen, openPanelTab, openConversationTab, openJobThreadTab, requestUrlPush, peekUrlNavigation } = useWorkspaceTabs();
   const guardNavigation = useStudioGuardedNavigation();
   const hasComposerViewNavigation = showComposerNavigationButton && (hasResources || pauseOffersBrowserTab || (conversationWorkspace && workspaceTabs.some(tab => tab.workspaceOwner?.conversationId === activeConversationId)));
   const { keepComposerTabOpen, keepComposerTabOpenForEdit } = useChatComposerPreviewTab({
@@ -1846,6 +1846,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const {
     agentByHandle,
     availableAgents,
+    layoutOctoId,
     mentionableAgentHandles,
     primaryAgentHandleForPopover,
     refreshAvailableAgents,
@@ -2321,6 +2322,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       ? surfaceScope : null, filterChoice,
   );
   const filterId = messageFilter.active?.id ?? null;
+  // The parent consumes this intent in layout. Keep it through any further
+  // renders before the URL arrives, but never reposition an outgoing chat on Back.
+  const [openingTab, setOpeningTab] = useState(false);
+  useLayoutEffect(() => {
+    setOpeningTab(peekUrlNavigation?.() === "push");
+  }, [activeConversationId, location.key, peekUrlNavigation]);
   const chatScrollMutationIdentity = JSON.stringify([
     location.key, currentUserId, activeProjectId, conversationsProjectKey,
     activeConversationId, jobThread?.jobId ?? null, browserSubtab, filterId,
@@ -2347,6 +2354,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   } = useChatScrollController({
     activeConversationId,
     historyVisit: artifactScrollVisit(chatScrollHistoryVisit, filterId),
+    pendingTab: openingTab && !chatScrollHistoryVisit && !jobThread && !messageTargetActive && currentUserId && activeProjectId &&
+      conversationsProjectKey === activeProjectId && activeConversationId
+      ? { userId: currentUserId, projectId: activeProjectId, conversationId: activeConversationId, artifactId: filterId ?? undefined }
+      : undefined,
     hasMoreHistory,
     isHistoryLoading,
     isInitialHistoryLoading,
@@ -3390,6 +3401,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     humanPeerContext: conversationHumanPeerContext,
     // The rail's AIs, so a reply stamped with the viewer's own Octo id is that Octo.
     rosterAgents: conversationRosterAgents,
+    layoutOctoId,
     // The newest page decides. Older pages fill with hidden progress rows, and
     // one that loads with another author switches the layout then (see the
     // resolver), so neither more pages on the server nor an older page on its
@@ -3411,6 +3423,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     currentUserId,
     hasResolvedRecentHistory,
     jobThread,
+    layoutOctoId,
     messageTargetActive,
     recentHistoryError,
     recentMessages,

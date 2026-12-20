@@ -41,6 +41,7 @@ import {
 } from "./agentMachine";
 import type { RuntimeMenuOption } from "../../../runtime/useRuntimeMenu";
 import { formatRuntimeResourcesSummary } from "./chatRuntimeResources";
+import { resolveAiFace } from "../../../utils/aiFace";
 import { isRecord } from "../../../utils/isRecord";
 
 const { enabled: runtimeControllerEnabled } = controllerClient.core;
@@ -51,6 +52,10 @@ type CardMachine = Pick<
   RuntimeMenuOption,
   "id" | "isAuto" | "isPrivateSelfHosted" | "label" | "resources" | "runsItsAgents" | "state"
 >;
+
+// A tab remount refreshes the roster. Remember only the identity needed to
+// lay out a solo transcript, never a profile for editing or sending.
+let lastSoloOcto: { scopeKey: string; id: string } | null = null;
 
 export function useChatAgentRoster({
   activeConversationId,
@@ -183,6 +188,8 @@ export function useChatAgentRoster({
       if (activeScopeRef.current !== scopeKey || requestVersionRef.current !== version) return;
 
       if (result.success) {
+        const octo = result.agents.find(agent => agent.handle === getDefaultAssistantHandle());
+        lastSoloOcto = octo && resolveAiFace(octo).kind === "octo" ? { scopeKey, id: octo.id } : null;
         setAgentResult({ scopeKey, agents: result.agents });
         return;
       }
@@ -255,6 +262,7 @@ export function useChatAgentRoster({
   ]);
 
   return {
+    layoutOctoId: !availableAgentsLoaded && lastSoloOcto?.scopeKey === scopeKey ? lastSoloOcto.id : null,
     agentByHandle,
     availableAgents,
     mentionableAgentHandles,

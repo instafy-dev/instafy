@@ -201,6 +201,12 @@ function maybePrettyPrintJson(text: string, pretty: boolean): string {
   }
 }
 
+export class ControllerApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 async function executeControllerApiRequest(
   options: ControllerApiRequestOptions,
   bodyOverride?: string | undefined,
@@ -262,7 +268,7 @@ async function executeControllerApiRequest(
     const formattedBody = isJson ? maybePrettyPrintJson(responseText, true) : responseText;
     const prefix = `Request failed (${response.status} ${response.statusText})`;
     const suffix = formattedBody.trim() ? `: ${formattedBody}` : "";
-    throw new Error(`${prefix}${suffix}`);
+    throw new ControllerApiError(response.status, `${prefix}${suffix}`);
   }
 
   return { response, responseText, isJson };
