@@ -151,6 +151,7 @@ import { WorkspaceControlsProvider } from "./studio/workspaceControls";
 import {
   buildHomeAttentionEntries,
   excludeVisibleConversationInboxItems,
+  resolveVisibleChatControllerId,
 } from "./studio/homeAttention";
 import {
   executeGithubProjectImport,
@@ -443,22 +444,9 @@ function StudioLayoutInner() {
   // The participants drawer is an overlay opened from the chat roster facepile,
   // so it needs no width gate: it renders over the workspace content when open.
   const participantsDrawerOpen = useParticipantsDrawerOpen();
-  const visibleConversationControllerId = useMemo((): string | null => {
-    if (!isChatSurfaceVisible || searchHidesWorkspace) {
-      return null;
-    }
-    try {
-      const params = new URLSearchParams(location.search);
-      const fromControllerParam = (params.get("conversationControllerId") ?? "").trim();
-      if (fromControllerParam) {
-        return fromControllerParam;
-      }
-    } catch {
-      // Ignore malformed URLs and fall back to the active conversation state.
-    }
-    const fromActiveConversation = (activeConversation?.controllerId ?? "").trim();
-    return fromActiveConversation || null;
-  }, [activeConversation?.controllerId, isChatSurfaceVisible, location.search, searchHidesWorkspace]);
+  const visibleConversationControllerId = isChatSurfaceVisible && !searchHidesWorkspace
+    ? resolveVisibleChatControllerId(activeWorkspaceTab?.kind, activeConversation, searchRoute.get("conversationControllerId"))
+    : null;
   const visibleConversationLocalId = useMemo((): string | null => {
     if (!isChatSurfaceVisible || searchHidesWorkspace) {
       return null;

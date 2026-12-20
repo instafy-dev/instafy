@@ -6,6 +6,7 @@ import type { ChatMessage } from "../../types";
 import {
   buildHomeAttentionEntries,
   excludeVisibleConversationInboxItems,
+  resolveVisibleChatControllerId,
 } from "../../homeAttention";
 
 function createMessage(id: string, content: string, timestamp: number): ChatMessage {
@@ -75,6 +76,16 @@ describe("homeAttention", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("excludes the chat just opened while the address still names the previous chat", () => {
+    const active = { controllerId: "new" };
+    const previous = createInboxItem("previous");
+    const id = resolveVisibleChatControllerId("conversation", active, "previous");
+    expect(excludeVisibleConversationInboxItems([previous, createInboxItem("new")], id)).toEqual([previous]);
+    expect(resolveVisibleChatControllerId("conversation", { controllerId: null }, "previous")).toBeNull();
+    expect(resolveVisibleChatControllerId("conversation", null, "incoming")).toBe("incoming");
+    expect(resolveVisibleChatControllerId("jobThread", active, "job")).toBe("job");
   });
 
   it("shares one deduped list across conversation and inbox attention sources", () => {
