@@ -4,6 +4,7 @@ import { RUN_STOP_FIXTURE_STUBS } from "../../fixtures/run-stop-control/dataStub
 const fixture = "/tests/fixtures/conversation-view-tabs/index.html?context=composer&navigation=compact";
 const originalOrder = ["queue-1", "queue-2", "queue-3"];
 const trigger = (page: Page) => page.getByTestId("chat-send-queue-agent-summary");
+const openSavedChat = (page: Page) => page.getByRole("button", { name: "Open saved chat" });
 const editor = (page: Page) => page.getByRole("textbox", { name: "Ask Octo" });
 const order = async (page: Page): Promise<string[]> => JSON.parse(await page.getByTestId("queue-order").textContent() ?? "[]");
 // The shared Button's focus ring transitions in. Read it only once no
@@ -14,7 +15,7 @@ const settledBoxShadow = (locator: Locator) => locator.evaluate(async node => {
   return getComputedStyle(node).boxShadow;
 });
 
-async function openFixture(page: Page, options: { width: number; theme?: string; count?: number; draft?: string; readonly?: boolean; stash?: boolean; utilities?: boolean; attachments?: number; sending?: boolean; messages?: boolean }) {
+async function openFixture(page: Page, options: { width: number; theme?: string; count?: number; draft?: string; readonly?: boolean; stash?: boolean; utilities?: boolean; attachments?: number; sending?: boolean; messages?: boolean; reopen?: boolean }) {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   for (const [path, body] of Object.entries(RUN_STOP_FIXTURE_STUBS)) {
@@ -31,13 +32,47 @@ async function openFixture(page: Page, options: { width: number; theme?: string;
   if (options.utilities) params.set("utilities", "1");
   if (options.attachments !== undefined) params.set("attachments", String(options.attachments));
   if (options.sending) params.set("sending", "1");
+  if (options.reopen) params.set("reopen", "1");
   if (options.messages) params.set("messages", "1");
   await page.goto(`${fixture}&${params}`, { waitUntil: "domcontentloaded" });
-  if (options.count === 0) await expect(editor(page)).toBeVisible();
+  if (options.reopen) await expect(openSavedChat(page)).toBeVisible();
+  else if (options.count === 0) await expect(editor(page)).toBeVisible();
   else await expect(trigger(page)).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   return { errors, cdp };
 }
+
+test("reopening a chat with a wrapping draft pins the last reply from the first frame", async ({ page }) => {
+  const draft = "Which one is best for a clear night?";
+  const { errors } = await openFixture(page, { width: 402, reopen: true, draft });
+  // Click and sample in the same browser task so Playwright cannot miss the first frame.
+  const frames = await openSavedChat(page).evaluate(async (button: HTMLButtonElement) => {
+    button.click();
+    const samples = [];
+    for (let i = 0; i < 8; i++) {
+      await new Promise<number>(requestAnimationFrame);
+      const scroller = document.querySelector<HTMLElement>('[data-testid="chat-message-scroll"]')!;
+      const reply = scroller.querySelector("[data-chat-scroll-message-id]:last-child")!;
+      const overlay = document.querySelector('[data-testid="chat-composer-overlay"]')!;
+      samples.push({
+        gap: scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+        bottom: reply.getBoundingClientRect().bottom,
+        overlayTop: overlay.getBoundingClientRect().top,
+      });
+    }
+    return samples;
+  });
+  await expect(editor(page)).toHaveText(draft);
+  await expect(page.getByTestId("chat-composer-text-row")).toHaveAttribute("data-multiline", "true");
+  const bottoms = frames.map(frame => frame.bottom);
+  expect(Math.max(...bottoms) - Math.min(...bottoms)).toBeLessThanOrEqual(1);
+  for (const frame of frames) {
+    expect(Math.abs(frame.gap)).toBeLessThanOrEqual(1);
+    expect(frame.bottom).toBeGreaterThan(0);
+    expect(frame.bottom).toBeLessThanOrEqual(frame.overlayTop);
+  }
+  expect(errors).toEqual([]);
+});
 
 for (const width of [320, 1280]) for (const theme of ["light", "dark"]) {
   test(`counted queue and stash icons keep labelled navigation and keyboard access in ${theme} at ${width}px`, async ({ page }) => {
