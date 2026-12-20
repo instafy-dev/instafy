@@ -462,6 +462,48 @@ loss of the correct decision is stronger evidence. Compare with the
 full-budget lead as well, since omission reduces the number of records.
 
 
+### Do complementary search views help?
+
+Use [catalog.mjs](../scripts/fixtures/research-project/catalog.mjs) with the
+same underlying records and the same number of opens per decision. The
+runner owns the view, available IDs and reading allowance. A record has a
+title and may include a source label and an ISO calendar date. Missing
+metadata stays unknown. Only explicitly selected catalog fields reach
+the ranking prompt.
+
+```js
+import { catalogView, substitute } from "./scripts/fixtures/research-project/catalog.mjs";
+const items = [
+  { id: "D05", title: "Gate receipts", source: "South desk", date: "2025-03-10" },
+  { id: "D02", title: "Gate receipts", source: "Press office" },
+  { id: "D08", title: "Count sheet", source: "East desk", date: "2025-03-09" },
+];
+const titles = catalogView(items, "titles");
+const sources = catalogView(items, "sources");
+const combined = catalogView(items, "both");
+const check = substitute({
+  available: items.map(item => item.id),
+  selected: ["D08", "D05"], remove: "D05", insert: "D02",
+});
+console.log(titles[0].title, sources[1].date, combined.length, check);
+```
+
+Compare a single search of the combined index with two searches by
+the same agent, parallel searches of identical fields, and parallel
+searches of different fields. Swap which agent sees each view. Have the
+same verifier decide from each individual ranking and the combined
+selection in fresh conversations. Present the opened records in catalog
+order without ranking or agent labels. Track what each search contributes
+and which evidence the combined selection loses.
+
+To check a consequential discovery, fix a neutral substitute before running
+and replace one selected record. Use fresh verification calls on the
+original and altered evidence. Check whether the **decision** changes.
+Losing a citation to the removed document is automatic. A new search can
+also give a better answer by itself. Compare against both single lists
+before attributing an improvement to combining evidence.
+
+
 ### Comparing open-ended web research
 
 Use [web.mjs](../scripts/fixtures/research-project/web.mjs) outside the space
