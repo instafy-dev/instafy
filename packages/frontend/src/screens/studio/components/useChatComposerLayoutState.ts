@@ -388,7 +388,8 @@ export function useChatComposerLayoutState({
     scroller: HTMLDivElement | null;
   }>({ overlay: null, scroller: null });
   const detachOverlapRef = useRef<(() => void) | null>(null);
-  const scheduleOverlapSyncRef = useRef<(() => void) | null>(null);
+  const overlapRef = useRef<{ sync: () => void; schedule: () => void } | null>(null);
+  const syncComposerOverlap = useCallback(() => overlapRef.current?.sync(), []);
 
   // No dependency list on purpose: the nodes are read from refs, which React
   // cannot list, and the guard above the setter keeps it to once per change.
@@ -403,12 +404,12 @@ export function useChatComposerLayoutState({
     if (observed.overlay === overlay && observed.scroller === scrollContainer) {
       // Same nodes: one deduplicated re-measure per render, so a first frame
       // measured before layout settled cannot stick.
-      scheduleOverlapSyncRef.current?.();
+      overlapRef.current?.schedule();
       return;
     }
     detachOverlapRef.current?.();
     detachOverlapRef.current = null;
-    scheduleOverlapSyncRef.current = null;
+    overlapRef.current = null;
     observedOverlapNodesRef.current = { overlay, scroller: scrollContainer };
     if (!overlay || !scrollContainer) {
       setComposerScrollOverlapPaddingPx(0);
@@ -425,7 +426,6 @@ export function useChatComposerLayoutState({
     const frame = scrollContainer.parentElement ?? scrollContainer;
     let frameId: number | null = null;
     const syncOverlap = () => {
-      frameId = null;
       // A pane can finish resizing without scrolling. The next wheel event
       // belongs to the reader, even if the previous scroll was at another size.
       lastScrollViewportSizeRef.current = { width: scrollContainer.clientWidth, height: scrollContainer.clientHeight };
@@ -446,9 +446,12 @@ export function useChatComposerLayoutState({
       if (frameId !== null) {
         return;
       }
-      frameId = window.requestAnimationFrame(syncOverlap);
+      frameId = window.requestAnimationFrame(() => {
+        frameId = null;
+        syncOverlap();
+      });
     };
-    scheduleOverlapSyncRef.current = scheduleSync;
+    overlapRef.current = { sync: syncOverlap, schedule: scheduleSync };
 
     // Include the composer in the very first bottom pin after a tab switch.
     syncOverlap();
@@ -479,7 +482,7 @@ export function useChatComposerLayoutState({
     () => () => {
       detachOverlapRef.current?.();
       detachOverlapRef.current = null;
-      scheduleOverlapSyncRef.current = null;
+      overlapRef.current = null;
       observedOverlapNodesRef.current = { overlay: null, scroller: null };
     },
     [],
@@ -488,7 +491,7 @@ export function useChatComposerLayoutState({
   // A browser session moves the composer without resizing it, which a
   // ResizeObserver does not see.
   useEffect(() => {
-    scheduleOverlapSyncRef.current?.();
+    overlapRef.current?.schedule();
   }, [activeConversationId, browserSessionOpen, composerOverlayHeight]);
 
   return {
@@ -498,5 +501,6 @@ export function useChatComposerLayoutState({
     composerOverlayHeight,
     handleScroll,
     nativeKeyboardOpen,
+    syncComposerOverlap,
   };
 }
