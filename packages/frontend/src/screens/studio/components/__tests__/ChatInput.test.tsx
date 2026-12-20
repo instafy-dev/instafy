@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { Capacitor } from "@capacitor/core";
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -524,6 +525,28 @@ describe("ChatInput", () => {
     for (const token of CHAT_INPUT_OVERLAY_TOP_CLASS.split(/\s+/)) {
       expect(placeholder?.className.split(/\s+/)).toContain(token);
     }
+  });
+
+  it("resets the Android caret on keyboard dismissal without moving it or dropping selected text", async () => {
+    vi.spyOn(Capacitor, "getPlatform").mockReturnValue("android");
+    await act(async () => {
+      root.render(<ChatInput value="Draft" editorState={null} placeholder="Write"
+        agentHandles={[]} onChange={vi.fn()} onKeyDown={vi.fn()} />);
+    });
+    const input = container.querySelector<HTMLElement>('[data-testid="chat-input"]')!;
+    const text = input.querySelector("[data-lexical-text]")!.firstChild!;
+    const selection = window.getSelection()!;
+    input.focus();
+    selection.collapse(text, 2);
+    const reset = vi.spyOn(selection, "collapse");
+    window.dispatchEvent(new Event("keyboardDidHide"));
+    expect(reset).toHaveBeenCalledWith(text, 2);
+    expect(document.activeElement).toBe(input);
+
+    selection.setBaseAndExtent(text, 1, text, 4);
+    window.dispatchEvent(new Event("keyboardDidHide"));
+    expect(selection.toString()).toBe("raf");
+    expect(reset).toHaveBeenCalledTimes(1);
   });
 
   it("expands the same editor without losing its selection or undo history", async () => {
