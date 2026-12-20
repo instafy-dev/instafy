@@ -419,6 +419,49 @@ tasks. Report time through review, overlapping job leases, token use and added
 prompt bytes. Count the fastest qualifying solo for each repeat, leaving the
 comparison empty if neither solo qualifies.
 
+### Did an independent search add anything?
+
+Use [allocation.mjs](../scripts/fixtures/research-project/allocation.mjs)
+to compare two rankings under the same reading allowance. Have each
+reader rank additional record IDs independently from the same titles and
+starting evidence. The runner sets the available IDs, limit and policy.
+The lists must each contain exactly that many distinct available IDs.
+Keep a shorter search that stopped early in a separate experiment.
+
+```js
+import { allocate } from "./scripts/fixtures/research-project/allocation.mjs";
+const input = {
+  available: ["D04", "D05", "D06", "D07", "D08", "D09"],
+  limit: 4,
+  lead: ["D04", "D05", "D06", "D07"],
+  helper: ["D04", "D08", "D09", "D06"],
+};
+const alternating = allocate(input);
+const reserved = allocate({ ...input, reserve: 3 });
+console.log(alternating.added, reserved.displaced);
+```
+
+By default readers alternate starting with the lead. Each turn skips
+records already chosen. A reservation keeps a prefix of the lead’s list
+and fills the remaining slots in helper order. Zero gives every slot to
+the helper. Reserving the entire limit reproduces the lead’s list.
+
+Hold both rankings fixed. In fresh contexts compare the lead alone,
+alternation and the reserved selection. Give the same verifier the
+selected documents in catalog order. Omit ranking, identity and notes.
+Run a second independent search with the lead’s own model as a control.
+Compare solo baselines separately and count shared work once in costs.
+
+`added` and `displaced` measure changes from the full lead list. Join
+these with the independent evidence key **after** delivery. Check which
+changes mattered, which required facts made it to the final answer and
+which were lost. Repeat verification without helper-only records and
+report whether the actual decision changes. Removing a necessary citation
+makes a complete citation score impossible by construction. A repeated
+loss of the correct decision is stronger evidence. Compare with the
+full-budget lead as well, since omission reduces the number of records.
+
+
 ### Comparing open-ended web research
 
 Use [web.mjs](../scripts/fixtures/research-project/web.mjs) outside the space

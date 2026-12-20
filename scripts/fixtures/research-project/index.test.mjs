@@ -6,6 +6,7 @@ import { questions, checkpoints, references } from "./web.mjs";
 import "./comparison.test.mjs";
 import "./discovery.test.mjs";
 import "./verification.test.mjs";
+import "./allocation.test.mjs";
 import "./record.test.mjs";
 
 const joint = cases.find(c => c.id === "joint-review");
