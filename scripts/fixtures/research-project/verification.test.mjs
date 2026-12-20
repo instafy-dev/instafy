@@ -22,6 +22,7 @@ test("a short plan cannot borrow first-round places for follow-up", () => {
   const study = { ...base, ...input };
   for (const bad of [null, 1.5, 6, "2", -1]) assert.throws(() => step({ ...study, followUpLimit: bad }, []));
   assert.deepEqual(step({ ...study, followUpLimit: 0 }, [plan, read]).selected, ["D01"]);
+  assert.doesNotMatch(step({ ...study, followUpLimit: 0 }, []).requests[0].prompt, /reserving/);
   assert.match(step(study, []).requests[0].prompt, /At most 2 additional/);
   assert.match(step(study, [plan]).requests[0].prompt, /Remaining shared allowance 2/);
   assert.deepEqual(step(study, [plan, read]).selected, selected);

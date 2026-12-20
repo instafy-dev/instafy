@@ -56,7 +56,9 @@ export function step({ question, items, limit, mode, followUpLimit = limit }, tr
   }
   if (!transcript.length) {
     return { selected, width: 0, requests: [ask("plan", lead, [
-      "Plan a short investigation using the index. Choose up to " + first + " source IDs for the first pass, reserving room for follow-up. Total ceiling " + limit + ".",
+      followUpLimit === 0
+        ? "Plan a short investigation using the index. Choose up to " + first + " source IDs for the only pass."
+        : "Plan a short investigation using the index. Choose up to " + first + " source IDs for the first pass, reserving room for follow-up. Total ceiling " + limit + ".",
       ...(followUpLimit < limit ? ["At most " + followUpLimit + " additional records can be opened later, even after a shorter first pass."] : []),
       mode === "auto"
         ? "Choose width 1 to work alone or 2 for an independent challenge. A second reader costs an extra turn. Use it if a different interpretation could change an important decision."
