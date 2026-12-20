@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { usePrefersReducedMotion } from "../components/OctoMark";
 import type { ControllerEventPayload } from "../services/runtimeController/runs";
 import type { ChatMessage } from "../screens/studio/types";
 import { getControllerConversationNoticeKind, readChatRunStopNotice } from "../screens/studio/components/controllerConversationNotice";
@@ -261,6 +262,49 @@ export function placeReplyDrafts(messages: ChatMessage[], drafts: readonly ChatM
   return ownRows.length > 0 ? [...placed, ...ownRows] : placed;
 }
 
+const DRAFT_STEP_MS = 32;
+type DisplayedDraft = ReplyDraft & { deadline?: number };
+
+// One snapshot can contain several screens of text. Pace only the live
+// transcript, leaving the full draft available to Stop. A newly opened chat
+// starts with everything already received so its scroll position is stable.
+function useDisplayedDrafts(conversationId: string | null, drafts: ReplyDraft[]) {
+  const previous = useRef<{ conversationId: string | null; drafts: DisplayedDraft[] }>({ conversationId, drafts });
+  const reducedMotion = usePrefersReducedMotion(drafts.length > 0);
+  const [tick, setTick] = useState(0);
+  const shown = useMemo(() => {
+    void tick;
+    const last = previous.current;
+    if (reducedMotion || last.conversationId !== conversationId) return drafts;
+    const now = Date.now();
+    return drafts.map((draft): DisplayedDraft => {
+      const prior = last.drafts.find((entry) => entry.jobId === draft.jobId);
+      const before = prior?.text ?? "";
+      const remaining = draft.text.length - before.length;
+      // New snapshots join the burst without pushing back its deadline.
+      const deadline = prior?.deadline ?? draft.updatedAt + 384;
+      const steps = Math.ceil((deadline - now) / DRAFT_STEP_MS);
+      if (remaining <= 96 || steps <= 1 || !draft.text.startsWith(before)) return draft;
+      const target = before.length + Math.max(32, Math.ceil(remaining / steps));
+      // Leave URLs whole and skip spaces inside Markdown link labels.
+      const boundary = draft.text.slice(target).search(draft.text.includes("://") ? /\s/u : /[\s。！？]/u);
+      if (boundary < 0) return draft;
+      let end = target + boundary + 1;
+      const link = draft.text.slice(end).match(/^[^\][\n]*\]\(\S+/u);
+      if (link) end += link[0].length;
+      return end < draft.text.length ? { ...draft, text: draft.text.slice(0, end), deadline } : draft;
+    });
+  }, [conversationId, drafts, reducedMotion, tick]);
+
+  useLayoutEffect(() => {
+    previous.current = { conversationId, drafts: shown };
+    if (shown.every((draft, index) => draft === drafts[index])) return;
+    const timer = setTimeout(() => setTick((value) => value + 1), DRAFT_STEP_MS);
+    return () => clearTimeout(timer);
+  }, [conversationId, drafts, shown]);
+  return useMemo(() => shown.map(replyDraftChatMessage), [shown]);
+}
+
 /**
  * The conversation's reply drafts, for {@link placeReplyDrafts}. A draft whose
  * run is missing/inactive gets a short grace period for snapshot ordering.
@@ -318,7 +362,7 @@ export function useReplyDraftMessages(
     }
     return {
       view: {
-        messages: visible.map(replyDraftChatMessage),
+        messages: visible,
         stoppedReplies: stoppedReplies.size ? stoppedReplies : undefined,
         draftingRunActive: visible.length > 0 || live.some((draft) =>
           draft.text.trim().length > 0 && draft.runId !== null && activeRunIds.has(draft.runId)),
@@ -334,5 +378,5 @@ export function useReplyDraftMessages(
     );
     return () => window.clearTimeout(timeoutId);
   }, [nextExpiry]);
-  return view;
+  return { ...view, messages: useDisplayedDrafts(conversationControllerId, view.messages) };
 }
