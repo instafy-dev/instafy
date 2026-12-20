@@ -217,6 +217,56 @@ describe("useReplyDraftMessages", () => {
     expect(rendered.at(-1)).toEqual({ messages: [], draftingRunActive: false });
   });
 
+  it("paces large snapshots on word boundaries and catches up even when more arrive", async () => {
+    vi.useFakeTimers();
+    try {
+      const current = () => rendered.at(-1)!.messages[0].content;
+      const link = `[${"Useful tips ".repeat(18)}](https://example.com/${"guide/".repeat(12)})`;
+      const text = `${link} ${"Visit https://example.com/this/path for more tips. ".repeat(30)}`;
+      await act(async () => root.render(<Transcript messages={[]} activeRunIds={activeRuns} />));
+      await act(async () => applyReplyDraftEvent(draftEvent({ text })));
+      expect(current().trim()).toBe(link);
+      expect(conversationReplyDrafts("conversation-1")[0].text).toBe(text);
+
+      await act(async () => vi.advanceTimersByTime(96));
+      expect(current().length).toBeGreaterThan(link.length + 1);
+      expect(current().length).toBeLessThan(text.length);
+      expect(text.startsWith(current())).toBe(true);
+      // A late second burst shouldn't get flushed on the first one's deadline.
+      await act(async () => vi.advanceTimersByTime(160));
+      const next = text + "More advice. ".repeat(150);
+      await act(async () => applyReplyDraftEvent(draftEvent({ seq: 2, text: next })));
+      await act(async () => vi.advanceTimersByTime(128));
+      expect(current().startsWith(text)).toBe(true);
+      expect(current().length).toBeLessThan(next.length);
+      await act(async () => vi.advanceTimersByTime(256));
+      expect(current()).toBe(next);
+
+      await act(async () => applyReplyDraftEvent(draftEvent({ seq: 3, text: next + text })));
+      expect(current().startsWith(next)).toBe(true);
+      expect(current().length).toBeLessThan(next.length + text.length);
+      await act(async () => root.render(<Transcript messages={[reply]} activeRunIds={activeRuns} />));
+      expect(rendered.at(-1)!.messages).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a cached draft and reduced-motion updates immediately", async () => {
+    const text = "Keep the reading position. ".repeat(50);
+    applyReplyDraftEvent(draftEvent({ text }));
+    await act(async () => root.render(<Transcript messages={[]} activeRunIds={activeRuns} />));
+    expect(rendered.at(-1)!.messages[0].content).toBe(text);
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    try {
+      await act(async () => applyReplyDraftEvent(draftEvent({ seq: 2, text: text + text })));
+      expect(rendered.at(-1)!.messages[0].content).toBe(text + text);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shows a stopped preview only for its own human Stop, in either event order", async () => {
     const stop = (job = "job-1", requested = true, runId = "run-1") => message({ id: "stop", metadata: {
       source: "controller", kind: "run_cancellation", runId,
