@@ -1,3 +1,4 @@
+import { Capacitor } from "@capacitor/core";
 import type { ClipboardEvent, KeyboardEvent } from "react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef } from "react";
 import { LexicalComposer } from "@lexical/react/LexicalComposer";
@@ -168,6 +169,22 @@ function ChatInputEditor(
     observer.observe(input);
     return () => observer.disconnect();
   }, [editor, showGhostSuggestion, syncGhostViewport]);
+
+  useEffect(() => {
+    if (Capacitor.getPlatform() !== "android") return;
+    const dismissCaretHandle = () => {
+      const input = editor.getRootElement();
+      if (!input || input !== document.activeElement) return;
+      const selection = window.getSelection();
+      // WebView can leave its insertion handle over the next tap after the
+      // keyboard closes. Reset only the caret in place, keeping selections.
+      if (selection?.isCollapsed && input.contains(selection.focusNode)) {
+        selection.collapse(selection.focusNode, selection.focusOffset);
+      }
+    };
+    window.addEventListener("keyboardDidHide", dismissCaretHandle);
+    return () => window.removeEventListener("keyboardDidHide", dismissCaretHandle);
+  }, [editor]);
 
   useEffect(() => {
     if (import.meta.env.DEV) {
