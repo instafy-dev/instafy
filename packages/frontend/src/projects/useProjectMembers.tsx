@@ -164,6 +164,7 @@ export function useProjectMembers(projectId: string | null) {
     // leaving revoked names visible in Chat or Settings.
     members: memberError ? [] : membersQuery.data ?? [],
     loading: membersQuery.isFetching,
+    initialLoading: enabled && membersQuery.isPending,
     error: memberError,
     refresh,
     updateMemberRole,

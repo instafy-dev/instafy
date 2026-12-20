@@ -1117,23 +1117,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const { billing: creditBilling, controllerEnabled: creditsControllerEnabled } = useCredits();
   const {
     members: projectMembers,
-    loading: projectMembersLoading,
+    initialLoading: projectMemberContextLoading,
     error: projectMembersError,
   } = useProjectMembers(activeProjectId);
-  const [projectMembersResolvedProjectId, setProjectMembersResolvedProjectId] =
-    useState<string | null>(null);
-  useEffect(() => {
-    if (!activeProjectId) {
-      setProjectMembersResolvedProjectId(null);
-      return;
-    }
-    if (!projectMembersLoading) {
-      setProjectMembersResolvedProjectId(activeProjectId);
-    }
-  }, [activeProjectId, projectMembersLoading]);
-  const projectMemberContextLoading = Boolean(
-    activeProjectId && projectMembersResolvedProjectId !== activeProjectId,
-  );
   const {
     participants: conversationParticipants,
     loading: conversationParticipantsLoading,

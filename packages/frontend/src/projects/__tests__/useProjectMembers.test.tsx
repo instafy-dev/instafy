@@ -27,7 +27,7 @@ vi.mock("../../sdk/instafy", () => ({
 function Probe() {
   const state = useProjectMembers("project-1");
   return (
-    <div data-error={state.error ?? ""} data-testid="probe">
+    <div data-error={state.error ?? ""} data-testid="probe" data-initial={state.initialLoading} data-fetching={state.loading}>
       {state.members.map((member) => member.email).join(",")}
     </div>
   );
@@ -60,6 +60,15 @@ describe("useProjectMembers", () => {
     queryClient.clear();
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it.each([true, false])("distinguishes a first load from a refresh on remount (cached = %s)", async (cached) => {
+    if (cached) queryClient.setQueryData(["project-members", "user-1", "project-1"], []);
+    mocks.listMembers.mockReturnValueOnce(new Promise(() => {}));
+    await act(async () => root.render(<Providers><Probe /></Providers>));
+    const probe = container.querySelector<HTMLElement>('[data-testid="probe"]')!;
+    expect(probe.dataset.fetching).toBe("true");
+    expect(probe.dataset.initial).toBe(String(!cached));
   });
 
   it("withholds a previously loaded protected directory after refresh failure", async () => {
