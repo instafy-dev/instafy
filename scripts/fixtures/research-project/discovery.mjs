@@ -16,10 +16,13 @@ const valid = (s, n) => typeof s === "string" && s.trim().length && s.length <= 
 function requireThat(ok) {
   if (!ok) throw new Error("Invalid discovery case or transcript.");
 }
-function decode(reply, keys) {
+export function decode(reply, keys) {
   requireThat(valid(reply, 12000));
   const body = reply.trim().match(/^\x60\x60\x60(?:json)?\s*([\s\S]*?)\s*\x60\x60\x60$/i)?.[1] ?? reply;
   const obj = JSON.parse(body);
+  // All protocol objects are flat. JSON.parse alone hides duplicate members.
+  const separators = body.replace(/"(?:[^"\\]|\\.)*"/g, "").split(":").length - 1;
+  requireThat(separators === keys.length);
   requireThat(obj && Object.keys(obj).length === keys.length && keys.every(key => Object.hasOwn(obj, key)));
   return obj;
 }
@@ -27,10 +30,11 @@ function decode(reply, keys) {
 // The same number of distinct documents may be opened in every condition.
 // All readers see the same first batch. Rotate through their follow-up
 // requests, skipping duplicates, until time to verify the result.
-export function step({ question, items, limit, mode }, transcript) {
+export function step({ question, items, limit, mode, followUpLimit = limit }, transcript) {
   const allowed = widths.get(mode);
   requireThat(allowed && valid(question, 4000) && Array.isArray(items) && items.length <= 100 &&
     Number.isInteger(limit) && limit >= 5 && limit <= 24 && limit <= items.length &&
+    Number.isInteger(followUpLimit) && followUpLimit >= 0 && followUpLimit <= limit &&
     Array.isArray(transcript) && transcript.length <= 3);
   const sources = new Map();
   const catalog = Array.from(items, ({ id, title, url, text }) => {
@@ -53,6 +57,7 @@ export function step({ question, items, limit, mode }, transcript) {
   if (!transcript.length) {
     return { selected, width: 0, requests: [ask("plan", lead, [
       "Plan a short investigation using the index. Choose up to " + first + " source IDs for the first pass, reserving room for follow-up. Total ceiling " + limit + ".",
+      ...(followUpLimit < limit ? ["At most " + followUpLimit + " additional records can be opened later, even after a shorter first pass."] : []),
       mode === "auto"
         ? "Choose width 1 to work alone or 2 for an independent challenge. A second reader costs an extra turn. Use it if a different interpretation could change an important decision."
         : "Use width " + allowed[0] + " for this experiment.",
@@ -64,10 +69,12 @@ export function step({ question, items, limit, mode }, transcript) {
   requireThat(allowed.includes(width));
   selected.push(...picks(read).slice(0, first));
   requireThat(selected.length);
+  // A fixed second-round cap may leave unused slots from a short first pass.
+  const ceiling = Math.min(limit, selected.length + followUpLimit);
   if (transcript.length === 1) {
     const requests = roles.slice(0, width).map((role, i) => ask("read", i % 2 ? "claude" : lead, [
       role, "Read the evidence. Give a provisional finding with supporting IDs and unresolved gaps in at most 180 words.",
-      "Request additional source IDs in priority order only for material gaps. Use an empty list to stop. Remaining shared allowance " + (limit - selected.length) + ".",
+      "Request additional source IDs in priority order only for material gaps. Use an empty list to stop. Remaining shared allowance " + (ceiling - selected.length) + ".",
       'Return only JSON with "notes" (a single string) and "more" (an array of source IDs).',
     ], { evidence: evidence(), available: catalog.filter(x => !selected.includes(x.id)) }));
     return { selected, width, requests };
@@ -80,10 +87,10 @@ export function step({ question, items, limit, mode }, transcript) {
     notes.push(obj.notes);
     return picks(obj.more).filter(id => !selected.includes(id));
   });
-  while (selected.length < limit && queues.some(queue => queue.length)) {
+  while (selected.length < ceiling && queues.some(queue => queue.length)) {
     for (const queue of queues) {
       while (queue.length && selected.includes(queue[0])) queue.shift();
-      if (queue.length && selected.length < limit) selected.push(queue.shift());
+      if (queue.length && selected.length < ceiling) selected.push(queue.shift());
     }
   }
   if (transcript.length === 2) {
