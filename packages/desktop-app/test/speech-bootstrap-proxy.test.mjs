@@ -70,6 +70,9 @@ async function fixture(t, handler, { tls = false } = {}) {
     // The fixture never resolves or connects to the requested external hostname.
     const upstream = net.connect(origin.address().port, "127.0.0.1");
     trackSocket(upstream);
+    // CONNECT sockets can stay half-open. For these GETs a client EOF ends
+    // the download even if the origin never finishes its streaming response.
+    client.once("end", () => upstream.destroy());
     client.on("close", () => upstream.destroy());
     upstream.on("close", () => client.destroy());
     upstream.once("connect", () => {
@@ -99,7 +102,7 @@ async function fixture(t, handler, { tls = false } = {}) {
   };
   const target = path.join(directory, "vendor", "uv", "test", "install.sh");
   return {
-    artifact, certificatePath, directory, sockets, target, tunnels,
+    artifact, certificatePath, directory, proxy, sockets, target, tunnels,
     proxyUrl: `http://127.0.0.1:${proxy.address().port}`,
   };
 }
@@ -223,6 +226,26 @@ test("non-OK streaming responses are cancelled and release their CONNECT tunnel"
     response.writeHead(503);
     response.write("unfinished error body");
   });
+  f.artifact.url = "http://speech-assets.invalid/install.sh";
+  const outcome = await download(f, { HTTP_PROXY: f.proxyUrl });
+  assert.match(outcome.error, /Failed to download bundled uv installer \(503\)/u);
+  assert.deepEqual(await fs.readdir(f.directory), []);
+});
+
+test("a cancelled CONNECT download releases the tunnel even when the origin stops reading", async (t) => {
+  let client;
+  const f = await fixture(t, (_request, response) => {
+    const origin = response.socket;
+    // Let the HTTP parser finish the GET before pausing. The origin must not
+    // have to read the client's EOF for the proxy to close the tunnel.
+    setImmediate(() => {
+      origin.pause();
+      client.once("close", () => origin.resume());
+      response.writeHead(503);
+      response.write("unfinished error body");
+    });
+  });
+  f.proxy.once("connect", (_request, socket) => { client = socket; });
   f.artifact.url = "http://speech-assets.invalid/install.sh";
   const outcome = await download(f, { HTTP_PROXY: f.proxyUrl });
   assert.match(outcome.error, /Failed to download bundled uv installer \(503\)/u);
