@@ -232,10 +232,14 @@ describe("useReplyDraftMessages", () => {
       expect(current().length).toBeGreaterThan(link.length + 1);
       expect(current().length).toBeLessThan(text.length);
       expect(text.startsWith(current())).toBe(true);
-      const next = text + "More advice. ".repeat(25);
+      // A late second burst shouldn't get flushed on the first one's deadline.
+      await act(async () => vi.advanceTimersByTime(160));
+      const next = text + "More advice. ".repeat(150);
       await act(async () => applyReplyDraftEvent(draftEvent({ seq: 2, text: next })));
+      await act(async () => vi.advanceTimersByTime(128));
+      expect(current().startsWith(text)).toBe(true);
       expect(current().length).toBeLessThan(next.length);
-      await act(async () => vi.advanceTimersByTime(300));
+      await act(async () => vi.advanceTimersByTime(256));
       expect(current()).toBe(next);
 
       await act(async () => applyReplyDraftEvent(draftEvent({ seq: 3, text: next + text })));

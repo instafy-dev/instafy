@@ -263,7 +263,8 @@ export function placeReplyDrafts(messages: ChatMessage[], drafts: readonly ChatM
 }
 
 const DRAFT_STEP_MS = 32;
-type DisplayedDraft = ReplyDraft & { deadline?: number };
+type DraftBurst = { length: number; deadline: number };
+type DisplayedDraft = ReplyDraft & { due?: DraftBurst };
 
 // One snapshot can contain several screens of text. Pace only the live
 // transcript, leaving the full draft available to Stop. A newly opened chat
@@ -281,18 +282,21 @@ function useDisplayedDrafts(conversationId: string | null, drafts: ReplyDraft[])
       const prior = last.drafts.find((entry) => entry.jobId === draft.jobId);
       const before = prior?.text ?? "";
       const remaining = draft.text.length - before.length;
-      // New snapshots join the burst without pushing back its deadline.
-      const deadline = prior?.deadline ?? draft.updatedAt + 384;
-      const steps = Math.ceil((deadline - now) / DRAFT_STEP_MS);
-      if (remaining <= 96 || steps <= 1 || !draft.text.startsWith(before)) return draft;
-      const target = before.length + Math.max(32, Math.ceil(remaining / steps));
+      if (remaining <= 96 || !draft.text.startsWith(before)) return draft;
+      // Finish the earlier text on time without flushing a new burst on its deadline.
+      const latest = { length: draft.text.length, deadline: draft.updatedAt + 384 };
+      const due = prior?.due ?? latest;
+      const step = ({ length, deadline }: DraftBurst) =>
+        Math.ceil((length - before.length) / Math.max(1, Math.ceil((deadline - now) / DRAFT_STEP_MS)));
+      const target = before.length + Math.max(32, step(due), step(latest));
+      if (target >= draft.text.length) return draft;
       // Leave URLs whole and skip spaces inside Markdown link labels.
       const boundary = draft.text.slice(target).search(draft.text.includes("://") ? /\s/u : /[\s。！？]/u);
       if (boundary < 0) return draft;
       let end = target + boundary + 1;
       const link = draft.text.slice(end).match(/^[^\][\n]*\]\(\S+/u);
       if (link) end += link[0].length;
-      return end < draft.text.length ? { ...draft, text: draft.text.slice(0, end), deadline } : draft;
+      return end < draft.text.length ? { ...draft, text: draft.text.slice(0, end), due: end >= due.length ? latest : due } : draft;
     });
   }, [conversationId, drafts, reducedMotion, tick]);
 
