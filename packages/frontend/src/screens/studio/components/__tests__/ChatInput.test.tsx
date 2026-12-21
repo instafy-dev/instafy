@@ -229,6 +229,22 @@ describe("ChatInput", () => {
     expect(JSON.stringify(editor.getEditorState().toJSON())).toContain('"userId":"human"');
   });
 
+  it("appends reviewed measurements to the draft without flattening a tagged person", async () => {
+    const ref = createRef<ChatInputHandle>();
+    await act(async () => root.render(
+      <ChatInput ref={ref} value="Ask " editorState={null} placeholder="Write"
+        agentHandles={[]} onChange={vi.fn()} onKeyDown={vi.fn()} />,
+    ));
+    const input = container.querySelector<HTMLElement>('[data-testid="chat-input"]')!;
+    const editor = getNearestEditorFromDOMNode(input)!;
+    await act(async () => editor.update(() => {
+      $getRoot().selectEnd().insertNodes([$createUserMentionNode({ handle: "ben", userId: "human", displayName: "Ben" })]);
+    }, { tag: SKIP_DOM_SELECTION_TAG }));
+    await act(async () => ref.current!.appendDraftText("Outer width 980 mm."));
+    expect(editor.getEditorState().read(() => $getRoot().getTextContent())).toBe("Ask @ben\nOuter width 980 mm.");
+    expect(JSON.stringify(editor.getEditorState().toJSON())).toContain('"userId":"human"');
+  });
+
   it("ends IME composition before typing the next draft", async () => {
     const ref = createRef<ChatInputHandle>();
     await act(async () => root.render(

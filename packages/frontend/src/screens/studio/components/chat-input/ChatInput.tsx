@@ -44,6 +44,7 @@ export type ChatInputHandle = {
   focus: () => void;
   focusAfterValueSync: () => void;
   prependQuote: (quote: string) => void;
+  appendDraftText: (text: string) => void;
   acceptGhostSuggestion: (remainder: string) => void;
   clear: () => void;
 };
@@ -239,6 +240,13 @@ function ChatInputEditor(
         editor.update(() => {
           const root = $getRoot();
           root.selectStart().insertRawText(quote);
+          root.selectEnd();
+        });
+      },
+      appendDraftText: (text: string) => {
+        editor.update(() => {
+          const root = $getRoot();
+          root.selectEnd().insertRawText((root.getTextContent().trim() ? "\n" : "") + text);
           root.selectEnd();
         });
       },

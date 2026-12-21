@@ -22,6 +22,13 @@ On a supported phone, tap **View in AR** beside the filename. Reading a reply on
 
 The phone handles permission prompts. Chat cannot confirm placement, see the camera feed or position the cube in the room by itself.
 
+## Make a model fit a gap
+
+1. In a writable chat, choose **+ → Measure a space**. Type the width in millimetres or, on a supported phone, choose **Measure with camera**. Place the two points directly across the opening at the same height and depth. A diagonal overestimates the available width.
+2. Review or correct the width and set the gap to leave on **each** side. A 1000 mm opening with a 10 mm gap on each side leaves 980 mm. Camera measurements are estimates. Check the narrowest point with a tape measure before relying on a close fit.
+3. Choose **Add to draft**. This inserts just the dimensions into your current message. You can edit or remove them before sending. Camera images stay on the phone.
+4. Ask for a model, for example “Design an editable bookshelf 1800 mm high and 300 mm deep for this opening.” Check the width of the returned preview. On a supported phone choose **View in AR** to inspect it in place. After closing AR, try “Add another shelf and keep the outer dimensions.”
+
 ## Edit and save a model
 
 When a reply saves a model in a versioned space, tap the filename with the cube to open the current file in the conversation. The model becomes the automatic context for your next message. Opening the file does not start AR.

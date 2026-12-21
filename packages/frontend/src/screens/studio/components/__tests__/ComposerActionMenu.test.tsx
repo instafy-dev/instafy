@@ -77,6 +77,7 @@ describe("ComposerActionMenu", () => {
       onExpandDraft?: () => void;
       onUploadImage?: () => void;
       onScanPhotos?: () => void;
+      onMeasureSpace?: () => void;
       uploadImageDisabled?: boolean;
       uploadImageUnavailableReason?: string | null;
       onInsertSuggestion?: () => void;
@@ -182,6 +183,18 @@ describe("ComposerActionMenu", () => {
     await act(async () => button()!.click());
     expect(onScanPhotos).toHaveBeenCalledOnce();
     await renderMenu(true, true, { onScanPhotos, mutationDisabled: true });
+    expect(button()).toBeNull();
+  });
+
+  it("opens the measurement dialog only on request in a writable chat", async () => {
+    const onMeasureSpace = vi.fn();
+    const button = () => container.querySelector<HTMLButtonElement>('[data-testid="composer-action-menu-measure-space"]');
+    await renderMenu(true, true, { onMeasureSpace });
+    expect(onMeasureSpace).not.toHaveBeenCalled();
+    expect(button()?.textContent).toContain("Measure a space");
+    await act(async () => button()!.click());
+    expect(onMeasureSpace).toHaveBeenCalledOnce();
+    await renderMenu(true, true, { onMeasureSpace, mutationDisabled: true });
     expect(button()).toBeNull();
   });
 
