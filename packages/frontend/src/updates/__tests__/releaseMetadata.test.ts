@@ -207,6 +207,41 @@ describe("buildReleaseMetadataDetailRows", () => {
 });
 
 describe("deriveNativeOtaPhaseAction", () => {
+  const native = {
+    supported: true,
+    builtAt: "2026-03-19T11:00:00Z",
+    state: {
+      current: { bundle_version: "release-123", git_sha: "abcdef1234567890" },
+      pending: { release_id: null, bundle_version: null, git_sha: null },
+    },
+    lastCheck: {
+      checked_at: "2026-03-19T12:00:00Z",
+      update_available: false,
+      reason: "already_active",
+      release_id: null,
+      bundle_version: null,
+      git_sha: null,
+    },
+  };
+
+  it.each(["native_version_too_old", "native_build_incompatible", "channel_not_configured",
+    "rollout_excluded", "unexpected_decision", null])("does not claim the app is current for %s", reason => {
+    expect(deriveNativeOtaPhaseAction({
+      ...native, lastCheck: { ...native.lastCheck, reason },
+    })).toEqual({ phase: "unavailable", primary_action: "check" });
+  });
+
+  it("only trusts a current check for this install, without a later error", () => {
+    expect(deriveNativeOtaPhaseAction(native).phase).toBe("up_to_date");
+    expect(deriveNativeOtaPhaseAction({ ...native, lastError: "Offline" }))
+      .toEqual({ phase: "error", primary_action: "check" });
+    expect(deriveNativeOtaPhaseAction({ ...native, builtAt: "2026-03-20T00:00:00Z" }))
+      .toEqual({ phase: "idle", primary_action: "check" });
+    expect(deriveNativeOtaPhaseAction({
+      ...native, lastCheck: { ...native.lastCheck, checked_at: "invalid" },
+    })).toEqual({ phase: "idle", primary_action: "check" });
+  });
+
   it("surfaces a staged native update as ready to install", () => {
     const result = deriveNativeOtaPhaseAction({
       supported: true,
