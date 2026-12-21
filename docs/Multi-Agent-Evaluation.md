@@ -539,6 +539,42 @@ Measure overlap of actual leases, queue time, final review time and total
 usage. Report whether any improvement survives a solo reading the same
 pages with the benefit of earlier findings.
 
+### Decide whether to investigate a gap
+
+Use [follow-up.mjs](../scripts/fixtures/research-project/follow-up.mjs)
+after the first records have been read. Let the lead choose `stop`, `self`,
+`delegate` or `parallel`. To continue, name one or two opened records in
+`focus` and optionally suggest unopened IDs in `targets`. To stop, leave both
+arrays empty. The runner sets the remaining allowance, resolves the logical
+roles to authorized accounts and supplies only the visible evidence and
+projected index. Never relay generated instructions to another reader.
+
+```js
+import { planFollowUp, followUpReads } from "./scripts/fixtures/research-project/follow-up.mjs";
+const items = ["Register", "Map", "Revision", "Minutes"].map((title, i) => ({
+  id: "D0" + (i + 1), title,
+}));
+const input = {
+  items, opened: ["D01"], limit: 2,
+  decision: '{"action":"parallel","focus":["D01"],"targets":["D03"]}',
+};
+const { readers } = planFollowUp(input);
+// Collect one ranked list per requested reader, in role order.
+const opened = followUpReads(input, ['{"read":["D03","D04"]}', '{"read":["D03","D02"]}']);
+console.log(readers, opened);
+```
+
+The two readers agree on D03. The helper adds D02, using the last slot.
+Readers alternate, starting with the lead. With one slot left, a helper
+can contribute only if the lead has no new pick. Both replies must be
+valid even then. An empty list is valid.
+
+Compare against an adaptive solo with access to
+the same index, earlier records and remaining allowance. Include the
+decision step in timing. Track whether a second search found an essential
+record, whether the final answer used it and whether an early stop missed
+a consequential exception. Keep answer keys outside all requests.
+
 ### Comparing open-ended web research
 
 Use [web.mjs](../scripts/fixtures/research-project/web.mjs) outside the space
