@@ -21,8 +21,8 @@ export default function MeasureSpaceDialog({ onClose, onUse }: {
   const size = spaceWidth(width, clearance);
   const approximate = estimate !== undefined && size?.gap === estimate;
   const bounds = useVisualViewportBounds();
-  // On phones the keyboard can cover the bottom of the sheet before the
-  // native web view reports its shorter height. Move up as soon as we focus.
+  // Keep the fields steady on small phones. Moving a field on focus can
+  // interrupt the tap before WebKit opens the keyboard.
   const compact = bounds.width < 480 || bounds.height < 550;
   const short = bounds.height < 275;
 
@@ -53,7 +53,7 @@ export default function MeasureSpaceDialog({ onClose, onUse }: {
   return <StudioDialogModal isOpen isDismissable={!busy} isKeyboardDismissDisabled={busy}
     onOpenChange={open => { if (!open && !busy) onClose(); }}
     style={bounds}
-    className="max-sm:has-[input:focus]:items-start"
+    className="max-sm:items-start"
     modalStyle={{ maxHeight: `calc(${bounds.height}px - max(var(--instafy-safe-area-inset-top, 0px), 1rem) - max(var(--instafy-safe-area-inset-bottom, 0px), 1rem))` }}
     dialogClassName={short ? "overflow-y-auto overscroll-contain" : undefined}
     size="sm" layout="editor" gutter="responsive" dialogAriaLabel="Measure a space">
