@@ -7,6 +7,8 @@ import { registerPhotoScanner } from "../../features/modelActionRegistry";
 import { SILHOUETTE_SCAN_MODULE } from "../../features/silhouette/silhouetteFeatureModule";
 import ARWorkspace from "../ARWorkspace";
 import { mountView } from "../modelScene";
+import * as nativeAR from "../nativeAR";
+import * as modelPreview from "../modelPreview";
 import { buildModel } from "../photoScan/build";
 import { readPhoto } from "../photoScan/photo";
 import { triangle } from "./triangle";
@@ -20,7 +22,7 @@ vi.mock("../modelFile", async importOriginal => ({
 vi.mock("../modelScene", async importOriginal => ({
   ...await importOriginal<typeof import("../modelScene")>(),
   mountView: vi.fn(() => ({
-    update: () => "2000 × 1000 × 0", setPartPicker: vi.fn(), selectPart: vi.fn(), dispose: vi.fn(), reset: vi.fn(),
+    update: () => "2000 × 1000 × 0", setPartPicker: vi.fn(), selectPart: vi.fn(), dispose: vi.fn(), reset: vi.fn(), redraw: vi.fn(),
     captureCamera: () => null,
   })),
 }));
@@ -220,4 +222,34 @@ it("rebuilds only a fresh scan, retaining the previous model and saved handoff i
     vi.unstubAllGlobals();
   }
   expect(build.mock.calls[4][1].aborted).toBe(true);
+});
+
+it("repaints the same view when the native AR preview closes", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.clearAllMocks();
+  let dismiss!: () => void;
+  const preview = vi.spyOn(modelPreview, "previewAsset").mockImplementation(() =>
+    new Promise<void>(resolve => { dismiss = resolve; }));
+  const status = vi.spyOn(nativeAR, "capabilities").mockResolvedValue({ ...nativeAR.NO_AR, preview: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<ARWorkspace source={{ format: "glb", url: "car.glb" }} />));
+    const view = vi.mocked(mountView).mock.results[0].value;
+    const button = container.querySelector<HTMLButtonElement>('button[aria-label="View in AR"]')!;
+    await act(async () => button.click());
+    expect(preview).toHaveBeenCalledOnce();
+    expect(view.redraw).not.toHaveBeenCalled();
+    await act(async () => dismiss());
+    expect(view.redraw).toHaveBeenCalledOnce();
+    expect(view.reset).not.toHaveBeenCalled();
+    expect(mountView).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    status.mockRestore();
+    preview.mockRestore();
+    vi.unstubAllGlobals();
+  }
 });

@@ -99,7 +99,7 @@ export type ModelCameraView = {
   offset: readonly [number, number, number];
 };
 
-// Render on input and resize only. Keep the studio grid and camera outside
+// Render on input, resize and resume only. Keep the studio grid and camera outside
 // the export hierarchy so they never become part of a saved or placed model.
 export function mountView(
   canvas: HTMLCanvasElement, { model, radius, parts }: ModelScene,
@@ -190,7 +190,19 @@ export function mountView(
   observer.observe(canvas);
   resize();
   const detach = cameraLink?.attach(pane);
+  // Paint once when the native preview returns or Three restores the GPU
+  // context. Keep the existing camera, selection and model transform.
+  let frame: number | undefined;
+  const redraw = () => {
+    if (frame !== undefined) return;
+    frame = requestAnimationFrame(() => {
+      frame = undefined;
+      render();
+    });
+  };
+  canvas.addEventListener("webglcontextrestored", redraw);
   return {
+    redraw,
     reset,
     captureCamera,
     setPartPicker(onPick?: (part: PartPick) => void) {
@@ -252,6 +264,8 @@ export function mountView(
       return size.toArray().map(value => Math.round(value * 10000) / 10).join(" × ");
     },
     dispose() {
+      canvas.removeEventListener("webglcontextrestored", redraw);
+      if (frame !== undefined) cancelAnimationFrame(frame);
       picker?.dispose();
       detach?.();
       controls.removeEventListener("change", onChange);
