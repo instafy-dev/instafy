@@ -1033,11 +1033,15 @@ export function AgentJobThreadPreviewLayout({
 
         {showReplyBody ? (
           <div
-            className={`relative ${showActivityLine ? "pt-1" : "pt-2"} pb-0`}
+            className={`chat-thread-reply relative ${showActivityLine ? "pt-1" : "pt-2"} pb-0`}
             data-workflow-spine-notch-anchor={hideThreadSpine ? "true" : undefined}
           >
             {renderThreadPreviewNotch()}
-            <EvidenceReading message={finalSummaryMessage}>
+            <EvidenceReading
+              message={finalSummaryMessage}
+              inline={!showActivityLine && !showThreadPreviewHeader && !turnEngineSpeakerLine &&
+                !shownReplyNotes.length && !cards.length && !browserApproval && !latestFiles}
+            >
               <div
                 className={
                   terminalStatusMarker && !quietRetry

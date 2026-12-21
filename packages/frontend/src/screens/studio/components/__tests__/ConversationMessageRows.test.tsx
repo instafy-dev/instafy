@@ -2568,6 +2568,7 @@ describe("ConversationMessageRows", () => {
     await renderSpeakerBoundaryMessages(messages);
     const details = container.querySelector<HTMLDetailsElement>('[data-testid="chat-evidence-reading"]')!;
     expect(details.open).toBe(false);
+    expect(details.classList.contains("chat-evidence-inline")).toBe(true);
     expect(details.textContent).toContain(reading.content);
     for (const reply of [answer, normal]) {
       expect(findTextNode(container, reply.content).parentElement?.closest("details")).toBeNull();
@@ -2597,8 +2598,10 @@ describe("ConversationMessageRows", () => {
     const disclosures = container.querySelectorAll<HTMLDetailsElement>('[data-testid="chat-evidence-reading"]');
     expect(disclosures).toHaveLength(2);
     expect(disclosures[0]?.textContent).toContain(reading.content);
+    expect(disclosures[0]?.classList.contains("chat-evidence-inline")).toBe(false);
     expect(disclosures[0]?.querySelector('[data-testid="turn-activity-line"]')).toBeNull();
-    expect(disclosures[1]?.querySelector("summary")?.textContent).toContain("Couldn’t finish");
+    expect(disclosures[1]?.querySelector("summary")?.textContent).toContain("Couldn’t check");
+    expect(disclosures[1]?.classList.contains("chat-evidence-inline")).toBe(true);
     const failures = container.querySelectorAll('[data-testid="run-failure-body"]');
     expect(failures).toHaveLength(2);
     expect(failures[0]?.closest("details")).toBe(disclosures[1]);

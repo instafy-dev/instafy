@@ -73,6 +73,31 @@
   display: flex;
 }
 
+/* A closed reading shares a line with its speaker. Long names and large
+   text can wrap. Opening the disclosure restores the full reply layout. */
+.chat-bubble-content:has(.chat-evidence-inline:not([open])) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.chat-bubble-content:has(.chat-evidence-inline:not([open])) > .chat-bubble-speaker {
+  margin-block-end: 0;
+  margin-inline-end: 0.75rem;
+}
+
+.chat-bubble-content:has(.chat-evidence-inline:not([open])) > .chat-message-shell {
+  padding-block: 0;
+}
+
+.chat-bubble-content:has(.chat-evidence-inline:not([open])) > [data-message-type="agent_job_thread"] {
+  width: fit-content;
+}
+
+.chat-thread-reply:has(> .chat-evidence-inline:not([open])) {
+  padding-block: 0;
+}
+
 /* Keep message details reachable to keyboard and assistive technology even
    when touch has no hover affordance. Revealing it never reflows the text. */
 .chat-message-actions-trigger {
