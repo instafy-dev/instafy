@@ -565,7 +565,11 @@ console.log(readers, opened);
 ```
 
 The two readers agree on D03. The helper adds D02, using the last slot.
-An empty list is valid. Compare against an adaptive solo with access to
+Readers alternate, starting with the lead. With one slot left, a helper
+can contribute only if the lead has no new pick. Both replies must be
+valid even then. An empty list is valid.
+
+Compare against an adaptive solo with access to
 the same index, earlier records and remaining allowance. Include the
 decision step in timing. Track whether a second search found an essential
 record, whether the final answer used it and whether an early stop missed

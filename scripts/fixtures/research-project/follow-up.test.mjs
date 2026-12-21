@@ -56,6 +56,13 @@ test("reject unseen anchors, opened targets, extra instructions and invalid limi
   }
 });
 
+test("one remaining slot still requires a valid reply from each reader", () => {
+  const last = { ...input, limit: 1 };
+  assert.deepEqual(followUpReads(last, [read("D03"), read("D02")]), ["D03"]);
+  assert.deepEqual(followUpReads(last, [read(), read("D02")]), ["D02"]);
+  assert.throws(() => followUpReads(last, [read("D03"), read("D99")]));
+});
+
 test("validate every response before using any part of the shared allowance", () => {
   for (const replies of [[read()], [read(), read(), read()], Array(2),
     [read("D01"), read()], [read("D02", "D02"), read()],
