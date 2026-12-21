@@ -627,10 +627,14 @@ test("every Rust child's setup step fingerprints the compiler it installed befor
       + rustcFingerprint + (item.key === 'rust-check-agent' ? '          rustup component add clippy\n' : ''), item.key);
     // Only a comment for the next step may follow the commands.
     assert.match(setup.slice(header.length + run.length), /^(?:\n {6}#.*)*$/u, item.key);
-    // The job's only step id and only step output, read by its two cache keys and nothing else.
-    assert.deepEqual(text.match(/^ *(?:- )?id:.*$/gmu), ['        id: rustc'], item.key);
+    // The agent additionally checks its hosted Codex source cache.
+    const agent = item.key === 'rust-test-agent';
+    const ids = agent ? ['rustc', 'codex', 'readCargo', 'mainCargo'] : ['rustc'];
+    assert.deepEqual(text.match(/^ *(?:- )?id:.*$/gmu), ids.map(id => '        id: ' + id), item.key);
     assert.equal(text.split('GITHUB_OUTPUT').length, 2, item.key);
-    assert.deepEqual(text.match(/steps\.[\w.-]+/gu), ['steps.rustc.outputs.fingerprint', 'steps.rustc.outputs.fingerprint'], item.key);
+    const key = [...(agent ? ['steps.codex.outputs.prefix'] : []), 'steps.rustc.outputs.fingerprint'];
+    const check = agent ? ['steps.codex.outputs.prefix', 'steps.readCargo.outputs.cache-hit', 'steps.mainCargo.outputs.cache-hit'] : [];
+    assert.deepEqual(text.match(/steps\.[\w.-]+/gu), [...key, ...key, ...check, ...check], item.key);
     // The step that writes the output comes before both steps that read it.
     const order = ['Set up stable Rust', 'Restore cargo cache without saving', 'Restore cargo cache'].map(name => {
       assert.equal(text.split(`      - name: ${name}\n`).length, 2, `${item.key}/${name}`);
@@ -718,7 +722,8 @@ test('cargo caches cannot cross OS, CPU architecture, crate lane, lockfile inven
     for (const name of ['Restore cargo cache', 'Restore cargo cache without saving']) {
       const cache = step(item.key, name);
       // The key is the step's last line and ends with the compiler its job installed.
-      assert.ok(cache.endsWith(`          key: rust-ci-v3-\${{ runner.os }}-\${{ runner.arch }}-${item.label}-\${{ hashFiles('packages/*/Cargo.lock') }}${rustcKeySuffix}\n`));
+      const prefix = item.key === 'rust-test-agent' ? '${{ steps.codex.outputs.prefix }}' : '';
+      assert.ok(cache.endsWith(`          key: rust-ci-v3-${prefix}\${{ runner.os }}-\${{ runner.arch }}-${item.label}-\${{ hashFiles('packages/*/Cargo.lock') }}${rustcKeySuffix}\n`));
       // Downloaded crates, the sparse index and git databases only: Cargo
       // re-extracts sources under CARGO_HOME, whose mtimes it does not compare.
       assert.ok(cache.includes('          path: |\n            ~/.cargo/registry/index\n            ~/.cargo/registry/cache\n'
@@ -914,4 +919,109 @@ test('the split does not change other workflow gates, triggers, privileges or Ru
   assert.match(job('rust-fmt'), /cargo fmt --all --manifest-path "\$manifest" --check/u);
   assert.match(job('browser-verification'), /uses: \.\/\.github\/workflows\/browser-e2e\.yml/u);
   for (const item of jobs) assert.doesNotMatch(job(item.key), /cancel-in-progress:|strategy:|matrix\.|workflow_dispatch:|secrets\.|deploy|publish|DOCKER|DATABASE_URL/u);
+});
+
+test('hosted Codex target is sealed only after both runtime-agent groups pass', () => {
+  const agent = 'rust-test-agent';
+  const names = ['Identify Codex sources', 'Restore cargo cache without saving', 'Restore cargo cache',
+    'Prepare cached Codex sources', 'Build the Codex code-mode host', 'Run database-free Rust test suite',
+    'Record compiled Codex sources'];
+  const offsets = names.map(name => job(agent).indexOf(step(agent, name)));
+  assert.deepEqual(offsets, [...offsets].sort((a, b) => a - b));
+  for (const [index, command] of [[0, 'key'], [3, 'prepare'], [6, 'record']]) {
+    const script = step(agent, names[index]);
+    assert.ok(script.includes("        if: runner.environment == 'github-hosted'"
+      + (index === 6 ? " && github.ref == 'refs/heads/main'" : '') + '\n'));
+    assert.ok(script.trimEnd().endsWith('        run: node scripts/ci-codex-cache.mjs ' + command));
+  }
+});
+
+test('hosted runtime-agent cache only normalizes exact, successfully compiled Codex trees', t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-cache-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const file = name => path.join(cwd, name);
+  const env = {
+    PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+    GITHUB_OUTPUT: file('out'), CARGO_TARGET_DIR: file('.cargo-target'), CI_CACHE_RUNNER: 'github-hosted',
+  };
+  const git = (...args) => {
+    const run = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout.trim();
+  };
+  const commit = ['-c', 'user.name=Local', '-c', 'user.email=local@example.invalid', 'commit', '-qm', 'fixture'];
+  const tree = file('codex/codex-rs'), watched = path.join(tree, 'core'), manifest = path.join(watched, 'Cargo.toml');
+  fs.mkdirSync(watched, { recursive: true });
+  fs.writeFileSync(manifest, 'old');
+  const link = path.join(watched, 'link');
+  fs.symlinkSync('Cargo.toml', link);
+  git('init', '-q');
+  git('-C', 'codex', 'init', '-q');
+  git('-C', 'codex', 'add', '.');
+  git('-C', 'codex', ...commit);
+  git('update-index', '--add', '--cacheinfo', '160000', git('-C', 'codex', 'rev-parse', 'HEAD'), 'codex');
+  git(...commit);
+  env.GITHUB_SHA = git('rev-parse', 'HEAD');
+  const run = (action, options = {}, success = true) => {
+    const proc = spawnSync(process.execPath, [path.join(root, 'scripts/ci-codex-cache.mjs'), action],
+      { cwd, env: { ...env, ...options }, timeout: 10000, encoding: 'utf8' });
+    if (success) assert.equal(proc.status, 0, proc.stderr);
+    else assert.ok(proc.status > 0, action + ' should have failed');
+  };
+  run('key', { GITHUB_SHA: '0'.repeat(40) }, false);
+  run('key', { CI_CACHE_RUNNER: 'self-hosted' }, false);
+  run('key');
+  const key = fs.readFileSync(env.GITHUB_OUTPUT, 'utf8').match(/^prefix=(codex-[a-f0-9]{64}-)\n$/u)[1];
+  env.CODEX_CACHE_PREFIX = key;
+  const time = name => fs.lstatSync(name).mtimeMs;
+  const original = time(manifest), originalMode = fs.statSync(manifest).mode;
+  run('prepare');
+  assert.equal(time(manifest), original, 'a cold build has no prior result');
+  fs.mkdirSync(env.CARGO_TARGET_DIR);
+  const hit = { EXACT_HIT: 'true' };
+  run('prepare', hit, false);
+  run('prepare', { EXACT_HIT: 'false' }, false);
+  fs.writeFileSync(manifest, 'new');
+  run('record', {}, false);
+  fs.writeFileSync(manifest, 'old');
+  run('record');
+  const marker = file('.cargo-target/.codex-sources');
+  assert.equal(fs.readFileSync(marker, 'utf8'), key);
+  fs.writeFileSync(marker, 'wrong');
+  run('prepare', hit, false);
+  fs.writeFileSync(marker, key);
+  run('prepare', { EXACT_HIT: 'false' }, false);
+  const extra = path.join(watched, 'added');
+  for (const [edit, undo] of [
+    [() => fs.writeFileSync(extra, 'added'), () => fs.unlinkSync(extra)],
+    [() => fs.mkdirSync(extra), () => fs.rmdirSync(extra)],
+    [() => fs.renameSync(manifest, extra), () => fs.renameSync(extra, manifest)],
+    [() => fs.chmodSync(manifest, 0o755), () => fs.chmodSync(manifest, originalMode)],
+    [() => fs.unlinkSync(link), () => fs.symlinkSync('Cargo.toml', link)],
+    [() => fs.symlinkSync('/tmp', extra), () => fs.unlinkSync(extra)],
+    [() => fs.linkSync(manifest, extra), () => fs.unlinkSync(extra)],
+  ]) {
+    edit();
+    const modified = time(watched);
+    run('prepare', hit, false);
+    assert.equal(time(watched), modified, 'never touch a changed tree');
+    undo();
+  }
+  fs.writeFileSync(manifest, 'new');
+  fs.utimesSync(manifest, 1, 1);
+  run('prepare', hit, false);
+  assert.equal(time(manifest), 1000, 'backdated edits must not be hidden');
+  fs.writeFileSync(manifest, 'old');
+  run('prepare', { ...hit, ImageVersion: 'other-image' }, false);
+  const old = watched + '-original';
+  fs.renameSync(watched, old);
+  fs.symlinkSync(old, watched);
+  run('prepare', hit, false);
+  fs.unlinkSync(watched);
+  fs.renameSync(old, watched);
+  run('prepare', hit);
+  for (const item of [manifest, watched, tree]) assert.equal(time(item), 946684800000);
+  run('record', hit);
+  git('-C', 'codex', ...commit, '--allow-empty');
+  run('prepare', hit, false);
 });
