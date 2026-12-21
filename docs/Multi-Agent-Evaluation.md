@@ -504,6 +504,41 @@ also give a better answer by itself. Compare against both single lists
 before attributing an improvement to combining evidence.
 
 
+### Compare teams on a paged index
+
+Use [pages.mjs](../scripts/fixtures/research-project/pages.mjs) when the
+catalog spans several searches. The runner orders the index and divides
+the same reading allowance equally between pages. Give a solo agent the
+pages in sequence. For a team, send a separate page to each reader. Allow
+an empty selection when a page has nothing worth opening. Keep unopened
+bodies and grading keys outside all search prompts.
+
+```js
+import { searchPages, traceSelection } from "./scripts/fixtures/research-project/pages.mjs";
+const items = ["Atlas", "Receipt", "Index", "Correction"].map((title, i) => ({
+  id: "D0" + (i + 1), title,
+}));
+const setup = { items, count: 2, budget: 4 };
+const pages = searchPages(setup);
+// Only after the last decision, compare actual reads with forwarded IDs.
+const trace = traceSelection({
+  ...setup, reads: [["D01"], ["D03", "D04"]], selected: ["D01", "D03"],
+  limit: 2, required: ["D02", "D04"],
+});
+console.log(pages[0].limit, trace.missed, trace.lost);
+```
+
+In this example the first reader missed D02. The second opened D04, but
+the final selection dropped it. Check the decision separately because
+forwarding a record does not guarantee its correct use.
+
+Compare same-model pairs with mixed pairs. Counterbalance which reader
+gets each page and who selects the evidence. Keep search instructions
+identical in a control and vary their emphasis in a second comparison.
+Measure overlap of actual leases, queue time, final review time and total
+usage. Report whether any improvement survives a solo reading the same
+pages with the benefit of earlier findings.
+
 ### Comparing open-ended web research
 
 Use [web.mjs](../scripts/fixtures/research-project/web.mjs) outside the space
