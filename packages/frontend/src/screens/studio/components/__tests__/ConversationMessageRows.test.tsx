@@ -2579,6 +2579,24 @@ describe("ConversationMessageRows", () => {
     expect(findTextNode(container, reading.content).parentElement?.closest("details")).toBeNull();
   });
 
+  it("folds a missed helper start but leaves other controller failures visible", async () => {
+    const failure = (kind: string) => createMessage({
+      id: kind, content: "The turn could not start.", messageType: "error",
+      metadata: {
+        source: "controller", messageType: "error", jobId: kind, outcome: "failed",
+        evidenceCheck: "reading", kind,
+      },
+    });
+    await renderSpeakerBoundaryMessages([failure("evidence_helper_unavailable"), failure("dependency_failed")]);
+    const disclosures = container.querySelectorAll('[data-testid="chat-evidence-reading"]');
+    expect(disclosures).toHaveLength(1);
+    expect(disclosures[0]?.querySelector("summary")?.textContent).toContain("Couldn’t check");
+    const bodies = container.querySelectorAll('[data-testid="run-failure-body"]');
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]?.closest("details")).toBe(disclosures[0]);
+    expect(bodies[1]?.closest("details")).toBeNull();
+  });
+
   it("keeps activity and a final failure visible when the helper could not check the evidence", async () => {
     const step = createMessage({
       id: "search", messageType: "web_search", content: "Find the exception",

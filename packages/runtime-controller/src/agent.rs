@@ -1626,6 +1626,7 @@ macro_rules! checkout_allows_lease {
                         select from origin_instances i join workspace_origins o on o.id = i.origin_id
                          where i.project_id = aj.project_id and o.project_id = aj.project_id
                            and i.runtime_id = ", $runtime, "
+                           and not coalesce(", crate::message_turns::late_evidence_helper!("aj", "work"), ", false)
                            and (work.metadata #> '{parallelDecision,evidence}' is distinct from 'true'::jsonb
                                 or exists (select from runtimes reader where reader.id = i.runtime_id
                                      and reader.capabilities -> 'evidenceChecks' = 'true'::jsonb))

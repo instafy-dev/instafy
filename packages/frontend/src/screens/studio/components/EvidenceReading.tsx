@@ -9,7 +9,8 @@ export function EvidenceReading({
 }: { message: ChatMessage | null; children: ReactNode; inline?: boolean }) {
   const metadata = message?.metadata;
   if (
-    message?.role !== "assistant" || metadata?.source !== "agent" || metadata.evidenceCheck !== "reading" ||
+    message?.role !== "assistant" || metadata?.evidenceCheck !== "reading" ||
+    (metadata.source !== "agent" && !(metadata.source === "controller" && metadata.kind === "evidence_helper_unavailable")) ||
     (metadata.outcome !== "succeeded" && metadata.outcome !== "failed")
   ) {
     return children;

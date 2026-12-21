@@ -56,6 +56,24 @@ pub(crate) fn evidence_check(payload: &JsonValue) -> bool {
     payload.pointer("/metadata/parallelDecision/evidence") == Some(&JsonValue::Bool(true))
 }
 
+// An optional reader must not strand the answer if its computer disappears
+// after admission. The lease and idle sweep agree on the first-start deadline.
+// Neither a running check nor the answer waiting for it has this time limit.
+macro_rules! late_evidence_helper {
+    ($job:literal, $work:literal) => {
+        concat!(
+            "(",
+            $job,
+            ".lease_attempts = 0 and ",
+            $job,
+            ".created_at + interval '1 minute' <= statement_timestamp() and ",
+            $work,
+            ".metadata #>> '{parallelDecision,role}' = 'helper')"
+        )
+    };
+}
+pub(crate) use late_evidence_helper;
+
 /// A conflicted version is off to the side. A simple failed publish, on the
 /// other hand, can leave the very files the next turn needs in the workspace.
 pub(crate) fn file_conflict(artifacts: &JsonValue) -> bool {

@@ -148,6 +148,26 @@ async fn only_a_private_owner_invitation_can_compare_independent_findings() -> a
             received.try_recv().expect("classified before placement");
             let upgrade = r#"update runtimes set capabilities=capabilities || '{"evidenceChecks":true}'::jsonb where project_id=$1"#;
             sql(lane.pool(), upgrade, &[&s.project_id]).await?;
+            let missing = lane.chat().await?;
+            sql(lane.pool(),"update conversations set visibility='private' where id=$1", &[&missing]).await?;
+            let (status, reply) = lane.send(&lane.owner(), missing, &modern).await?;
+            assert_eq!(status, StatusCode::OK, "{reply}");
+            received.try_recv().expect("classified the check");
+            let [lead, helper, review]: [Uuid; 3] = serde_json::from_value(reply["jobIds"].clone())?;
+            lane.lease_one(s.runtime, lead).await?;
+            lane.harness.complete(s.runtime, lead, json!({"outcome":"succeeded","summary":"Schedule A gives 7."})).await?;
+            lane.sweep_while_active().await?;
+            assert_eq!(lane.job(helper).await?.status, "queued");
+            sql(lane.pool(), "update agent_jobs set created_at=now()-interval '2 minutes' where conversation_id=$1", &[&missing]).await?;
+            lane.leases_nothing(lane.desktop, "too late to start the optional reading").await?;
+            lane.sweep_while_active().await?;
+            assert_eq!(lane.job(helper).await?.status, "failed");
+            let (_, failure) = lane.failure_message(lane.job(helper).await?.run_id.unwrap()).await?;
+            assert_eq!(failure["kind"], "evidence_helper_unavailable");
+            assert_eq!(failure["evidenceCheck"], "reading");
+            let answer = lane.lease_one(s.runtime, review).await?;
+            assert!(answer["payload"]["prompt_text"].as_str().unwrap().contains("Schedule A gives 7."));
+            lane.harness.complete(s.runtime, review, json!({"outcome":"succeeded","summary":"7 under A only."})).await?;
             for (private, informed, saved_goal, fail_helper) in [
                 (false, true, false, false), (true, false, false, false),
                 (true, true, true, false), (true, true, false, false), (true, true, false, true)

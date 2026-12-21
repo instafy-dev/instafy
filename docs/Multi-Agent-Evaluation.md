@@ -133,7 +133,9 @@ chat messages or provider sessions. Each can inspect permitted sources and each
 uses its own account. The primary then compares their completed findings in
 a tool-free turn, using only the question and reports. The extra turns consume
 usage. Expand a reading to inspect its sources. A failed helper leaves the
-lead's report available for a qualified answer.
+lead's report available for a qualified answer. If the optional helper never
+starts, the controller stops waiting on its next sweep after one minute.
+This deadline does not limit a running check or an ordinary local turn.
 Oversized reports (over 12,000 bytes), incomplete turns and tool transcripts
 are excluded. A failed lead prevents synthesis. A fresh request needs a new
 helper choice.
