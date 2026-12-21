@@ -4,6 +4,7 @@ import { Button } from "../components/Button";
 import { Input } from "../components/Input";
 import { StudioDialogBody, StudioDialogFooter, StudioDialogHeader } from "../components/aria/StudioDialogLayout";
 import { StudioDialogModal } from "../components/aria/StudioModal";
+import { useVisualViewportBounds } from "../hooks/useVisualViewportBounds";
 import { capabilities, measure } from "./nativeAR";
 import { spaceWidth, widthNote } from "./spaceWidth";
 
@@ -19,6 +20,9 @@ export default function MeasureSpaceDialog({ onClose, onUse }: {
   const [clearance, setClearance] = useState("10");
   const size = spaceWidth(width, clearance);
   const approximate = estimate !== undefined && size?.gap === estimate;
+  const bounds = useVisualViewportBounds();
+  const compact = bounds.height < 550;
+  const short = bounds.height < 275;
 
   useEffect(() => {
     let active = true;
@@ -46,9 +50,12 @@ export default function MeasureSpaceDialog({ onClose, onUse }: {
 
   return <StudioDialogModal isOpen isDismissable={!busy} isKeyboardDismissDisabled={busy}
     onOpenChange={open => { if (!open && !busy) onClose(); }}
+    style={bounds}
+    modalStyle={{ maxHeight: `calc(${bounds.height}px - max(var(--instafy-safe-area-inset-top, 0px), 1rem) - max(var(--instafy-safe-area-inset-bottom, 0px), 1rem))` }}
+    dialogClassName={short ? "overflow-y-auto overscroll-contain" : undefined}
     size="sm" layout="editor" gutter="responsive" dialogAriaLabel="Measure a space">
-    <StudioDialogHeader title="Measure a space" onClose={onClose} closeButtonDisabled={busy} />
-    <StudioDialogBody scrollable className="space-y-4 text-sm text-slate-700 dark:text-slate-200">
+    <StudioDialogHeader title="Measure a space" onClose={onClose} closeButtonDisabled={busy} className={compact ? "!py-1" : undefined} />
+    <StudioDialogBody scrollable={!short} className={`text-sm text-slate-700 dark:text-slate-200 ${compact ? "!py-2 space-y-2" : "space-y-4"}`}>
       <p>Measure straight across the opening. Keep both ends at the same height and depth.</p>
       {available && <Button variant="outline" className="w-full" isDisabled={busy}
         onPress={() => void capture()}>
@@ -77,7 +84,7 @@ export default function MeasureSpaceDialog({ onClose, onUse }: {
           : "Enter a width to see how much room is left."}
       </div>
     </StudioDialogBody>
-    <StudioDialogFooter padding="default" divider>
+    <StudioDialogFooter padding="default" divider className={compact ? "!py-2" : undefined}>
       <Button variant="primary" className="w-full" isDisabled={!size || busy}
         onPress={() => { if (size && !busy) onUse(widthNote(size, approximate)); }}>Add to draft</Button>
     </StudioDialogFooter>

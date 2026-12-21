@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
+import { act, type CSSProperties, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import MeasureSpaceDialog from "../MeasureSpaceDialog";
@@ -8,7 +8,8 @@ import { spaceWidth } from "../spaceWidth";
 
 vi.mock("../nativeAR", () => ({ capabilities: vi.fn(), measure: vi.fn(), NO_AR: { measure: false } }));
 vi.mock("../../components/aria/StudioModal", () => ({
-  StudioDialogModal: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  StudioDialogModal: ({ children, style, modalStyle }: { children: ReactNode; style: CSSProperties; modalStyle: CSSProperties }) =>
+    <div style={style}><div style={modalStyle}>{children}</div></div>,
 }));
 
 let host: HTMLDivElement;
@@ -76,6 +77,25 @@ it("asks on tap, labels camera estimates, and allows corrections", async () => {
   await enter(1, "6");
   await act(async () => button("Add to draft")!.click());
   expect(use).toHaveBeenCalledExactlyOnceWith("Opening width 1000 mm. Allow 6 mm on each side for a finished outer width of 988 mm.");
+});
+
+it("keeps the review and action inside the visible viewport when the keyboard opens", async () => {
+  const viewport = Object.assign(new EventTarget(), { height: 770, width: 355, offsetTop: 0 });
+  vi.stubGlobal("visualViewport", viewport);
+  vi.stubGlobal("requestAnimationFrame", undefined);
+  await open(true);
+  await enter(0, "1000");
+  await act(async () => {
+    viewport.height = 478;
+    viewport.offsetTop = 12;
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  const overlay = host.firstElementChild as HTMLElement;
+  expect(overlay.style.top).toBe("12px");
+  expect(overlay.style.height).toBe("478px");
+  expect((overlay.firstElementChild as HTMLElement).style.maxHeight).toContain("478px");
+  expect(overlay.textContent).toContain("980 mm");
+  expect(button("Add to draft")?.disabled).toBe(false);
 });
 
 it("retains the manual measurement on cancellation or denial", async () => {
