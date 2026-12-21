@@ -79,6 +79,17 @@ it("asks on tap, labels camera estimates, and allows corrections", async () => {
   expect(use).toHaveBeenCalledExactlyOnceWith("Opening width 1000 mm. Allow 6 mm on each side for a finished outer width of 988 mm.");
 });
 
+it("keeps a measurement local until write access is available again", async () => {
+  await open();
+  await enter(0, "1000");
+  await act(async () => root.render(<MeasureSpaceDialog onClose={vi.fn()} />));
+  expect(button("Add to draft")?.disabled).toBe(true);
+  expect(use).not.toHaveBeenCalled();
+  await open();
+  expect(host.textContent).toContain("980 mm");
+  expect(button("Add to draft")?.disabled).toBe(false);
+});
+
 it("keeps the review and action inside the visible viewport when the keyboard opens", async () => {
   const viewport = Object.assign(new EventTarget(), { height: 770, width: 355, offsetTop: 0 });
   vi.stubGlobal("visualViewport", viewport);

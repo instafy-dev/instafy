@@ -3494,10 +3494,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     modelPart,
     unavailableFiles,
   ), [surfaces, unavailableFiles, browserSessionOpen, skillSetupConversation, sentPageStaged, browserActivePageTitle, browserComposerShown, fileDetails, surfaceScope, mapFeature, selectedPreview, modelPart]);
-  const canUseChatArtifact = Boolean(surfaceScope && !normalizedJobThread &&
-    !pendingBrowserLaunchMode && !projectWriteDisabled &&
+  const artifactDraft = Boolean(surfaceScope && !normalizedJobThread && !pendingBrowserLaunchMode &&
     !editingQueuedItem && !restoredMessageStash && !workerQuestionReply.active && !guardedReview(activeConversation?.reviewDraft) &&
     !inputValue.trimStart().startsWith("/"));
+  const canUseChatArtifact = artifactDraft && !projectWriteDisabled;
   const showArtifactPicker = canUseChatArtifact && (artifacts.choices.length > 0 || !!artifacts.selected);
   const restoredArtifact = !editingQueuedItem && restoredContext.metadata?.artifactContext;
   const restoredLabel = isArtifactVersion(restoredArtifact) ? artifactVersionLabel(restoredArtifact)
@@ -5228,11 +5228,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     targetsWaitForBusyAgents,
   });
   submitMessageRef.current = submitMessage;
-  // Never insert a width into another chat or a draft that became read-only.
-  const canMeasure = canUseChatArtifact && scanWritable && !sendingAttachment && !submissionPending;
+  // Keep the local measurement across a permission refresh. Dictation replaces
+  // the current draft from a snapshot, so wait for its final transcript too.
+  const measurementDraft = artifactDraft && !sendingAttachment && !submissionPending &&
+    !voiceInputStarting && !voiceInputListening && !voiceInputTranscribing && !voiceHoldActive;
+  const canMeasure = measurementDraft && scanWritable;
   useEffect(() => {
-    if (measureScope && (measureScope !== surfaceScope || !canMeasure)) setMeasureScope(null);
-  }, [measureScope, surfaceScope, canMeasure]);
+    if (measureScope && (measureScope !== surfaceScope || !measurementDraft)) setMeasureScope(null);
+  }, [measureScope, surfaceScope, measurementDraft]);
   // Dispatch is scoped to the current chat, including a chat that acquired
   // its first ID during submission. The attachment tray owns upload feedback.
   const showingSend = (sendingMessage || isAssistantDispatching) && !isAssistantTyping && !activeConversationRun;
@@ -7927,13 +7930,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           void skillsImport.handleSubmitImport({ closeModalOnSuccess: true });
         }}
       />
-      {canMeasure && measureScope && measureScope === surfaceScope && <Suspense fallback={null}>
-        <MeasureSpaceDialog key={measureScope} onClose={() => setMeasureScope(null)} onUse={note => {
-          if (!chatInputRef.current) return;
+      {measurementDraft && measureScope && measureScope === surfaceScope && <Suspense fallback={null}>
+        <MeasureSpaceDialog key={measureScope} onClose={() => setMeasureScope(null)} onUse={canMeasure ? note => {
+          if (!chatInputRef.current || latestProjectAccessRef.current.projectWriteDisabled) return;
           chatInputRef.current.appendDraftText(note);
           setMeasureScope(null);
           focusInput({ force: true });
-        }} />
+        } : undefined} />
       </Suspense>}
       {scanScope && scanScope.chat === surfaceScope && activeProjectId && <ChatScanDialog
         key={scanScope.chat} projectId={activeProjectId}

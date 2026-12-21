@@ -10,7 +10,7 @@ import { spaceWidth, widthNote } from "./spaceWidth";
 
 export default function MeasureSpaceDialog({ onClose, onUse }: {
   onClose: () => void;
-  onUse: (note: string) => void;
+  onUse?: (note: string) => void;
 }) {
   const [available, setAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -21,7 +21,9 @@ export default function MeasureSpaceDialog({ onClose, onUse }: {
   const size = spaceWidth(width, clearance);
   const approximate = estimate !== undefined && size?.gap === estimate;
   const bounds = useVisualViewportBounds();
-  const compact = bounds.height < 550;
+  // On phones the keyboard can cover the bottom of the sheet before the
+  // native web view reports its shorter height. Move up as soon as we focus.
+  const compact = bounds.width < 480 || bounds.height < 550;
   const short = bounds.height < 275;
 
   useEffect(() => {
@@ -51,6 +53,7 @@ export default function MeasureSpaceDialog({ onClose, onUse }: {
   return <StudioDialogModal isOpen isDismissable={!busy} isKeyboardDismissDisabled={busy}
     onOpenChange={open => { if (!open && !busy) onClose(); }}
     style={bounds}
+    className="max-sm:has-[input:focus]:items-start"
     modalStyle={{ maxHeight: `calc(${bounds.height}px - max(var(--instafy-safe-area-inset-top, 0px), 1rem) - max(var(--instafy-safe-area-inset-bottom, 0px), 1rem))` }}
     dialogClassName={short ? "overflow-y-auto overscroll-contain" : undefined}
     size="sm" layout="editor" gutter="responsive" dialogAriaLabel="Measure a space">
@@ -85,8 +88,8 @@ export default function MeasureSpaceDialog({ onClose, onUse }: {
       </div>
     </StudioDialogBody>
     <StudioDialogFooter padding="default" divider className={compact ? "!py-2" : undefined}>
-      <Button variant="primary" className="w-full" isDisabled={!size || busy}
-        onPress={() => { if (size && !busy) onUse(widthNote(size, approximate)); }}>Add to draft</Button>
+      <Button variant="primary" className="w-full" isDisabled={!size || busy || !onUse}
+        onPress={() => { if (size && !busy) onUse?.(widthNote(size, approximate)); }}>Add to draft</Button>
     </StudioDialogFooter>
   </StudioDialogModal>;
 }
