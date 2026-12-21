@@ -3,6 +3,8 @@ import {
   FormEvent,
   KeyboardEvent,
   MouseEvent,
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -514,6 +516,7 @@ import { skillSetupProgress } from "./skillSetupProgress";
 import { routedBrowserFollowUp, sharedBrowserAgentPageIds, sharedBrowserConversationRunIds } from "./browserHandoffRouting";
 import { BROWSER_AGENT_DEFAULT_NAME } from "./browserAgentTabs";
 
+const MeasureSpaceDialog = lazy(() => import("../../../ar/MeasureSpaceDialog"));
 const { enabled: runtimeControllerEnabled } = controllerClient.core;
 const {
   addParticipant: addControllerConversationParticipant,
@@ -1385,6 +1388,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // Keep a local capture through an access refresh. Never redirect a save
   // to a different origin, chat, user or space.
   const [scanScope, setScanScope] = useState<{ chat: string; origin: string; mode: "stateless" | "desktop" } | null>(null);
+  const [measureScope, setMeasureScope] = useState<string | null>(null);
   const scanWritable = !projectWriteDisabled && !projectAccessBlocked && !projectAccessUnavailable && !projectAccessPending;
   const scanTarget = getPhotoScanner() && surfaceScope && activeProjectId && filesVersioningOriginId && scanWritable &&
     (filesVersioningMode === "stateless" || filesVersioningMode === "desktop")
@@ -3490,10 +3494,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     modelPart,
     unavailableFiles,
   ), [surfaces, unavailableFiles, browserSessionOpen, skillSetupConversation, sentPageStaged, browserActivePageTitle, browserComposerShown, fileDetails, surfaceScope, mapFeature, selectedPreview, modelPart]);
-  const canUseChatArtifact = Boolean(surfaceScope && !normalizedJobThread &&
-    !pendingBrowserLaunchMode && !projectWriteDisabled &&
+  const artifactDraft = Boolean(surfaceScope && !normalizedJobThread && !pendingBrowserLaunchMode &&
     !editingQueuedItem && !restoredMessageStash && !workerQuestionReply.active && !guardedReview(activeConversation?.reviewDraft) &&
     !inputValue.trimStart().startsWith("/"));
+  const canUseChatArtifact = artifactDraft && !projectWriteDisabled;
   const showArtifactPicker = canUseChatArtifact && (artifacts.choices.length > 0 || !!artifacts.selected);
   const restoredArtifact = !editingQueuedItem && restoredContext.metadata?.artifactContext;
   const restoredLabel = isArtifactVersion(restoredArtifact) ? artifactVersionLabel(restoredArtifact)
@@ -5224,6 +5228,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     targetsWaitForBusyAgents,
   });
   submitMessageRef.current = submitMessage;
+  // Keep the local measurement across a permission refresh. Dictation replaces
+  // the current draft from a snapshot, so wait for its final transcript too.
+  const measurementDraft = artifactDraft && !sendingAttachment && !submissionPending &&
+    !voiceInputStarting && !voiceInputListening && !voiceInputTranscribing && !voiceHoldActive;
+  const canMeasure = measurementDraft && scanWritable;
+  useEffect(() => {
+    if (measureScope && (measureScope !== surfaceScope || !measurementDraft)) setMeasureScope(null);
+  }, [measureScope, surfaceScope, measurementDraft]);
   // Dispatch is scoped to the current chat, including a chat that acquired
   // its first ID during submission. The attachment tray owns upload feedback.
   const showingSend = (sendingMessage || isAssistantDispatching) && !isAssistantTyping && !activeConversationRun;
@@ -7790,6 +7802,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           onOpenInvite: () => setAddMenuOpen(true),
           onImportGithubRepo: beginGithubImport,
           onScanPhotos: scanTarget && canUseChatArtifact ? () => setScanScope(scanTarget) : undefined,
+          onMeasureSpace: canMeasure && surfaceScope ? () => setMeasureScope(surfaceScope) : undefined,
           onSelectConnector: handleSelectConnector,
           onBrowseConnectors: openConnectBrowse,
           onConnectAi: user ? openGettingStartedConnectModal : undefined,
@@ -7917,6 +7930,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           void skillsImport.handleSubmitImport({ closeModalOnSuccess: true });
         }}
       />
+      {measurementDraft && measureScope && measureScope === surfaceScope && <Suspense fallback={null}>
+        <MeasureSpaceDialog key={measureScope} onClose={() => setMeasureScope(null)} onUse={canMeasure ? note => {
+          if (!chatInputRef.current || latestProjectAccessRef.current.projectWriteDisabled) return;
+          chatInputRef.current.appendDraftText(note);
+          setMeasureScope(null);
+          focusInput({ force: true });
+        } : undefined} />
+      </Suspense>}
       {scanScope && scanScope.chat === surfaceScope && activeProjectId && <ChatScanDialog
         key={scanScope.chat} projectId={activeProjectId}
         versioning={scanTarget?.origin === scanScope.origin && scanTarget.mode === scanScope.mode

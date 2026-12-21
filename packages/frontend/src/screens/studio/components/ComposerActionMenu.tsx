@@ -15,6 +15,7 @@ import {
   OpenNewWindow,
   PlugTypeC,
   Plus,
+  Ruler,
   Safari,
   Search,
   Send,
@@ -104,6 +105,7 @@ export function ComposerActionMenu({
   stashDisabled = false,
   onUploadImage,
   onScanPhotos,
+  onMeasureSpace,
   uploadImageDisabled = false,
   uploadImageUnavailableReason = null,
   onInsertSuggestion,
@@ -152,6 +154,7 @@ export function ComposerActionMenu({
   // composer passes each handler only while it applies.
   onUploadImage?: () => void;
   onScanPhotos?: () => void;
+  onMeasureSpace?: () => void;
   uploadImageDisabled?: boolean;
   /** Shown under "Upload image", which is then off, when this server can't store attachments. */
   uploadImageUnavailableReason?: string | null;
@@ -339,6 +342,11 @@ export function ComposerActionMenu({
               title="Scan from photos"
               onPress={() => { closeMenu(); onScanPhotos(); }}
               testId="composer-action-menu-scan-photos" />}
+            {!mutationDisabled && onMeasureSpace && <ActionRow
+              icon={<Ruler className="h-4 w-4" aria-hidden="true" />}
+              title="Measure a space"
+              onPress={() => { closeMenu(); onMeasureSpace(); }}
+              testId="composer-action-menu-measure-space" />}
             {!mutationDisabled && onStartVoiceInput ? (
               <ActionRow
                 icon={<Microphone className="h-4 w-4" aria-hidden="true" />}
@@ -367,7 +375,7 @@ export function ComposerActionMenu({
                 testId="composer-action-menu-voice-replies"
               />
             ) : null}
-            {(onExpandDraft || onInsertSuggestion || (!mutationDisabled && (onUploadImage || onScanPhotos || onStartVoiceInput || onToggleVoiceReplies))) &&
+            {(onExpandDraft || onInsertSuggestion || (!mutationDisabled && (onUploadImage || onScanPhotos || onMeasureSpace || onStartVoiceInput || onToggleVoiceReplies))) &&
             (!mutationDisabled || showInviteAction) ? (
               <StudioMenuSeparator />
             ) : null}
