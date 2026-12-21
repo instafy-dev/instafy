@@ -514,7 +514,10 @@ async function startNativeOta() {
     console.warn("[ota] unable to listen for app state changes:", error);
   });
 
-  window.addEventListener("beforeunload", () => {
+  // Studio can cancel navigation for unsaved drafts. Keep updates available
+  // when the user stays or the web view preserves this document for Back.
+  window.addEventListener("pagehide", (event) => {
+    if (event.persisted) return;
     refreshNativeOtaSession = null;
     void endSession();
     void appStateListener?.remove();

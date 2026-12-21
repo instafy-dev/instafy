@@ -99,6 +99,23 @@ describe("native OTA startup acknowledgment ordering", () => {
     expect(mocks.check).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps checks working across a cancelled navigation or a cached page", async () => {
+    const { installNativeOtaBootstrap, triggerNativeOtaCheck } = await import("../bootstrap");
+    const { markNativeOtaAppMounted } = await import("../appReady");
+    const events = new EventTarget();
+    window.addEventListener = events.addEventListener.bind(events);
+    markNativeOtaAppMounted();
+    await installNativeOtaBootstrap();
+    await vi.waitFor(() => expect(mocks.addListener).toHaveBeenCalledTimes(1));
+    events.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    events.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: true }));
+    expect(await triggerNativeOtaCheck()).toMatchObject({ reason: "already_active" });
+    expect(mocks.check).toHaveBeenCalledTimes(2);
+    events.dispatchEvent(new Event("pagehide"));
+    expect(mocks.addListener.mock.calls[0][0]).toBe("appStateChange");
+    expect(await triggerNativeOtaCheck()).toBeNull();
+  });
+
   it("keeps the native rollback timer armed and postpones checks until the shell commits", async () => {
     const { installNativeOtaBootstrap } = await import("../bootstrap");
     const { markNativeOtaAppMounted } = await import("../appReady");
