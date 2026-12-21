@@ -677,6 +677,8 @@ sending. See [Work from a saved version](Artifact-Context.md#work-from-a-saved-v
 - **History**: saved versions read from the default origin, 20 per page with Show more where
   the origin pages history. Each version can be reviewed or reverted; Revert saves a new version
   that undoes it (`POST /git/revert-commit {commit, base}`) and never rewrites history.
+  On a phone, reviewing a saved version or unsaved work replaces History with the
+  same review sheet used in chat. Desktop reviews open in a workspace tab.
   A version is titled by what it did. A turn's save takes the person's request, as the chat
   showed it, in one short line (at most 72 characters, cut at a word): a link, typed with its
   scheme or without, keeps only its site's name (no path, query, port or sign-in), a word with

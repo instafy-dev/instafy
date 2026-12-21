@@ -14,6 +14,7 @@ import { useProject } from "../../../projects/useProject";
 import { useAuth } from "../../../providers/AuthProvider";
 import { controllerClient, type WorkspaceGitHistoryEntry } from "../../../sdk/instafy";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
+import type { WorkspaceGitReviewSource } from "../../../workspace/gitReviewTypes";
 import { useWorkspaceAvailability } from "../../../workspace/WorkspaceAvailabilityProvider";
 import { refreshUnsavedWork } from "../../../workspace/unsavedWorkStore";
 import type { ActiveWorkspaceVersioning } from "../../../workspace/useActiveWorkspaceVersioning";
@@ -97,12 +98,14 @@ export function HistoryDrawer({
   actionsPortalTarget,
   versioning,
   onRequestClose,
+  onOpenReview,
   probeFailed = false,
 }: {
   headerPortalTarget?: HTMLElement | null;
   actionsPortalTarget?: HTMLElement | null;
   versioning: ActiveWorkspaceVersioning;
   onRequestClose?: () => void;
+  onOpenReview?: (review: WorkspaceGitReviewSource) => void;
   /** The mode probe made when the drawer opened got no answer. */
   probeFailed?: boolean;
 }) {
@@ -114,7 +117,7 @@ export function HistoryDrawer({
   const previousRecoveryVersionRef = useRef(recoveryVersion);
   const canWrite = projectCapabilitiesResolved === true && canWriteProject === true && !workspaceIssue;
   const { activeConversationId, createConversation, setConversationDraft } = useConversations();
-  const { openConversationTab, openGitReviewTab, requestUrlPush } = useWorkspaceTabs();
+  const { openConversationTab, openGitReviewTab, requestUrlNavigation, requestUrlPush } = useWorkspaceTabs();
   const projectId = versioning.projectId;
   const originId = versioning.originId;
   const ready = versioning.historyReady && projectId !== null && originId !== null;
@@ -484,11 +487,21 @@ export function HistoryDrawer({
     [activeConversationId, createConversation, onRequestClose, openConversationTab, setConversationDraft],
   );
 
+  const openReview = useCallback((review: WorkspaceGitReviewSource) => {
+    if (onOpenReview) {
+      // Replace the drawer route before an open chat view can restore History
+      // from its URL underneath the mobile sheet.
+      requestUrlNavigation("replace");
+      return onOpenReview(review);
+    }
+    requestUrlPush();
+    openGitReviewTab(review);
+  }, [onOpenReview, openGitReviewTab, requestUrlNavigation, requestUrlPush]);
+
   const openSavedVersion = useCallback(
     (entry: WorkspaceGitHistoryEntry) => {
       const parsed = parseSavedVersionSubject(entry.subject);
-      requestUrlPush();
-      openGitReviewTab({
+      openReview({
         kind: "savedVersion",
         commit: entry.commit,
         shortCommit: entry.shortCommit,
@@ -499,7 +512,7 @@ export function HistoryDrawer({
         originId,
       });
     },
-    [openGitReviewTab, originId, requestUrlPush],
+    [openReview, originId],
   );
 
   const runRevert = useCallback(
@@ -716,6 +729,7 @@ export function HistoryDrawer({
                   setStatusRefreshKey((key) => key + 1);
                 }}
                 onAskAgent={askAgent}
+                onOpenReview={openReview}
                 onReloadHistory={() => loadHistory({ silent: true })}
                 onFocusFallback={focusSavedVersionsHeading}
                 userId={user?.id ?? null}
