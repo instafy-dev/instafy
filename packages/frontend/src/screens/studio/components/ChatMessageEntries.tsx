@@ -39,6 +39,7 @@ import {
 import { AgentJobThreadPreviewLayout } from "./AgentJobThreadPreviewLayout";
 import { ChatFileChangeList } from "./ChatFileChangeList";
 import { ChoiceQuestionCard } from "./ChoiceQuestionCard";
+import { EvidenceReading } from "./EvidenceReading";
 import { useReplyChoiceQuestion } from "./choiceQuestionHost";
 import { IntegrationRequestEntry, SecretRequestEntry } from "./ChatCredentialRequestEntries";
 import { MessageContent } from "./ChatMessageContent";
@@ -1210,13 +1211,15 @@ export function AssistantMessageEntry({
       >
         <div className="min-w-0">
           {choice?.before === "" ? null : (
-            <MessageContent
-              isAssistantReply={message.role === "assistant"}
-              content={choice ? choice.before : message.content}
-              metadata={metadataRecord}
-              projectId={projectId ?? null}
-              mentionableAgentHandles={mentionableAgentHandles}
-            />
+            <EvidenceReading message={renderContext === "conversation" ? message : null}>
+              <MessageContent
+                isAssistantReply={message.role === "assistant"}
+                content={choice ? choice.before : message.content}
+                metadata={metadataRecord}
+                projectId={projectId ?? null}
+                mentionableAgentHandles={mentionableAgentHandles}
+              />
+            </EvidenceReading>
           )}
           {message.files && message.files.length > 0 ? (
             <div className="mt-2">
@@ -1248,7 +1251,7 @@ export function AssistantMessageEntry({
     );
   }
 
-  return (
+  const failure = (
     <div
       data-chat-message-id={message.id}
       className="chat-message-shell group relative inline-flex max-w-full"
@@ -1302,4 +1305,5 @@ export function AssistantMessageEntry({
       </ErrorBubbleSurface>
     </div>
   );
+  return <EvidenceReading message={renderContext === "conversation" ? message : null}>{failure}</EvidenceReading>;
 }

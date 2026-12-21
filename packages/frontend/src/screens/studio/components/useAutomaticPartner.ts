@@ -8,7 +8,7 @@ type Profile = Pick<ControllerAgentProfile, "id" | "handle" | "credentialId" | "
 export type PartnerChoice = {
   draftKey: string;
   primaryHandle: string;
-  request: { primaryId: string; partnerId: string; partnerHandle: string };
+  request: { primaryId: string; partnerId: string; partnerHandle: string; research: true };
 };
 
 // Only a directly addressed message can invite help. The agent's answer,
@@ -72,7 +72,7 @@ export function useAutomaticPartner({
         partnerConnection: connection(partner),
         choice: {
           draftKey, primaryHandle: primary.handle,
-          request: { primaryId: primary.id, partnerId: partner.id, partnerHandle: partner.handle },
+          request: { primaryId: primary.id, partnerId: partner.id, partnerHandle: partner.handle, research: true },
         },
       } : undefined);
     },

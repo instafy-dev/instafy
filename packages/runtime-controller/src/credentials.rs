@@ -30,7 +30,7 @@ use crate::typed_sql::typed;
 use crate::{bad_request, internal_error, not_found, unauthorized, ApiError, AppState};
 
 mod parallel_parts;
-pub(crate) use parallel_parts::choose_parallel_parts;
+pub(crate) use parallel_parts::{choose_parallel_parts, ParallelParts};
 
 pub(crate) const CREDENTIAL_KIND_CODEX_AUTH_JSON: &str = "codex_auth_json";
 const CREDENTIAL_KIND_OPENAI_API_KEY: &str = "openai_api_key";

@@ -2551,6 +2551,60 @@ describe("ConversationMessageRows", () => {
     expect(container.querySelector('[data-message-type="agent_job_thread"] [data-workflow-spine-notch-anchor="true"]')).not.toBeNull();
   });
 
+  it("folds independent findings but keeps the answer, normal replies and search results visible", async () => {
+    const reading = createMessage({
+      id: "reader", content: "The updated timetable lists Friday.",
+      metadata: { source: "agent", jobId: "first", outcome: "succeeded", evidenceCheck: "reading" },
+    });
+    const answer = createMessage({
+      id: "answer", content: "Use the holiday timetable.",
+      metadata: { source: "agent", jobId: "last", outcome: "succeeded", evidenceCheck: "answer" },
+    });
+    const normal = createMessage({
+      id: "normal", content: "Regular reply",
+      metadata: { source: "agent", outcome: "succeeded", details: { evidenceCheck: "reading" } },
+    });
+    const messages = [reading, answer, normal];
+    await renderSpeakerBoundaryMessages(messages);
+    const details = container.querySelector<HTMLDetailsElement>('[data-testid="chat-evidence-reading"]')!;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toContain(reading.content);
+    for (const reply of [answer, normal]) {
+      expect(findTextNode(container, reply.content).parentElement?.closest("details")).toBeNull();
+    }
+    await act(async () => details.querySelector("summary")!.click());
+    expect(details.open).toBe(true);
+    await renderSpeakerBoundaryMessages(messages, reading.id);
+    expect(findTextNode(container, reading.content).parentElement?.closest("details")).toBeNull();
+  });
+
+  it("keeps activity and a final failure visible when the helper could not check the evidence", async () => {
+    const step = createMessage({
+      id: "search", messageType: "web_search", content: "Find the exception",
+      metadata: { source: "agent", jobId: "first", messageType: "web_search", outcome: "in_progress" },
+    });
+    const reading = createMessage({
+      id: "reader", content: "The holiday notice applies.",
+      metadata: { source: "agent", jobId: "first", outcome: "succeeded", evidenceCheck: "reading" },
+    });
+    const failure = (id: string, evidenceCheck: string) => createMessage({
+      id, messageType: "error", content: "Connection lost.",
+      metadata: { source: "agent", jobId: id, messageType: "error", outcome: "failed", evidenceCheck },
+    });
+    const messages = [step, reading, failure("second", "reading"), failure("last", "answer")];
+    const rows = synthesizeAgentJobThreadMessages(messages, messages.filter(shouldDisplayChatMessage));
+    await renderSpeakerBoundaryMessages(rows);
+    const disclosures = container.querySelectorAll<HTMLDetailsElement>('[data-testid="chat-evidence-reading"]');
+    expect(disclosures).toHaveLength(2);
+    expect(disclosures[0]?.textContent).toContain(reading.content);
+    expect(disclosures[0]?.querySelector('[data-testid="turn-activity-line"]')).toBeNull();
+    expect(disclosures[1]?.querySelector("summary")?.textContent).toContain("Couldn’t finish");
+    const failures = container.querySelectorAll('[data-testid="run-failure-body"]');
+    expect(failures).toHaveLength(2);
+    expect(failures[0]?.closest("details")).toBe(disclosures[1]);
+    expect(failures[1]?.closest("details")).toBeNull();
+  });
+
   it("renders failed-run error bubbles with a friendly body, details toggle, and retry", async () => {
     const rawFailure =
       "Codex completed without returning a final assistant message after retry. The run trace contains the raw Codex events for debugging.";

@@ -1967,7 +1967,11 @@ In a personal chat, start with an agent mention to split work into steps. A pref
 When assigning steps by mention, give each agent one turn per message. A reference such as “@review check @build’s work” is allowed. In “@build draft, then @review check, then @build revise”, the last instruction needs a second turn. Dispatch refuses the send before it creates any jobs so the person can send the revision separately.
 
 **Optional help on one send.** The owner can open one primary agent's mention and choose
-**Ask for help if useful**. If the controller admits a [split](Multi-Agent-Evaluation.md#asking-for-help-on-one-message),
+**Ask for help if useful**. For an [independent evidence check](Multi-Agent-Evaluation.md#independent-evidence-check)
+in a private chat, both readers get read-only scope. Claude Code receives the full
+question with an evidence focus from the owner's words in a fresh plan-only turn.
+Only the proxy lead's tool-free final review receives the two findings. The local
+reading does not replace the ordinary Claude Code session. For an [editing split](Multi-Agent-Evaluation.md#independent-edits),
 both writers receive the owner's full request and separate assignments. Each can edit the
 whole space in its own checkout. Instructions to keep edits separate rely on the agents.
 A Claude Code helper still passes `check_target` as a direct owner turn without a runtime pin.

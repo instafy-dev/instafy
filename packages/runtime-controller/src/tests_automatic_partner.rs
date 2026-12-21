@@ -70,10 +70,16 @@ async fn a_partial_save_warns_instead_of_supplying_a_diff_base() -> anyhow::Resu
     exercise_split("partial-save", true).await
 }
 
-async fn exercise_split(name: &'static str, partial: bool) -> anyhow::Result<()> {
+async fn classifier(
+    answer: JsonValue,
+) -> anyhow::Result<(
+    String,
+    tokio::sync::mpsc::UnboundedReceiver<(JsonValue, JsonValue)>,
+    crate::tests::AbortingTask<()>,
+)> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let proxy = format!("http://{}", listener.local_addr()?);
-    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let (sent, received) = tokio::sync::mpsc::unbounded_channel();
     let routes = Router::new()
         .route(
             "/healthz",
@@ -105,17 +111,147 @@ async fn exercise_split(name: &'static str, partial: bool) -> anyhow::Result<()>
                     Json(json!({
                         "status": "completed",
                         "output": [{"type":"message", "role":"assistant", "content":[{
-                            "type":"output_text", "text":json!([IMPORT, EXPORT]).to_string()
+                            "type":"output_text", "text":answer.to_string()
                         }]}]
                     }))
                 },
             ),
         );
-    let _server = crate::tests::spawn_aborting(async move {
+    let server = crate::tests::spawn_aborting(async move {
         axum::serve(listener, routes)
             .await
             .expect("test classifier");
     });
+    Ok((proxy, received, server))
+}
+
+#[tokio::test]
+async fn only_a_private_owner_invitation_can_compare_independent_findings() -> anyhow::Result<()> {
+    let (proxy, mut received, _server) = classifier(json!({"check":"holiday exception"})).await?;
+    with_lane(
+        "compare-evidence",
+        |config, _| {
+            config.proxy_base_url = Some(proxy);
+            config.proxy_signing_secret = Some(SIGNING.to_string());
+        },
+        |lane| async move {
+            register_pair(&lane).await?;
+            let s = lane.space();
+            let task = "Compare the timetable and dated notice. Does the holiday exception change the last departure?";
+            let old = lane.chat().await?;
+            sql(lane.pool(),"update conversations set visibility='private' where id=$1", &[&old]).await?;
+            let mut modern = request(&lane, lane.owner_claude, task);
+            modern["metadata"]["automaticPartner"]["research"] = json!(true);
+            let solo = lane.admitted(old, &modern).await?;
+            assert_eq!(lane.jobs_in(old).await?, vec![solo], "older runtimes must stay solo");
+            lane.end_job(solo).await?;
+            received.try_recv().expect("classified before placement");
+            let upgrade = r#"update runtimes set capabilities=capabilities || '{"evidenceChecks":true}'::jsonb where project_id=$1"#;
+            sql(lane.pool(), upgrade, &[&s.project_id]).await?;
+            for (private, informed, saved_goal, fail_helper) in [
+                (false, true, false, false), (true, false, false, false),
+                (true, true, true, false), (true, true, false, false), (true, true, false, true)
+            ] {
+                let chat = lane.chat().await?;
+                if private {
+                    sql(lane.pool(),"update conversations set visibility='private' where id=$1", &[&chat]).await?;
+                }
+                if saved_goal {
+                    sql(lane.pool(),r#"update conversations set metadata='{"instafyGoal":{"id":"g","objective":"Earlier task"}}'::jsonb where id=$1"#, &[&chat]).await?;
+                }
+                let mut body = request(&lane, lane.owner_claude, task);
+                if fail_helper {
+                    // Studio's first ready runtime may be the only one with
+                    // the helper's login. A suggestion must leave it free.
+                    body["runtimeId"] = json!(lane.desktop);
+                    body["preferRuntime"] = json!(false);
+                }
+                if informed {
+                    body["metadata"]["automaticPartner"]["research"] = json!(true);
+                }
+                let (status, reply) = lane.send(&lane.owner(), chat, &body).await?;
+                assert_eq!(status, StatusCode::OK, "{reply}");
+                let (_, input) = received.try_recv().expect("one classifier request");
+                assert_eq!(input["input"][0]["content"][0]["text"], task);
+                if !private || !informed || saved_goal {
+                    let id = serde_json::from_value(reply["jobId"].clone())?;
+                    assert_eq!(lane.jobs_in(chat).await?, vec![id]);
+                    assert_eq!(lane.job(id).await?.payload["prompt_text"], body["promptText"]);
+                    if saved_goal {
+                        assert_eq!(lane.job(id).await?.payload["metadata"]["goal"]["objective"], "Earlier task");
+                    }
+                    lane.end_job(id).await?;
+                    continue;
+                }
+                let jobs: Vec<Uuid> = serde_json::from_value(reply["jobIds"].clone())?;
+                let [lead, helper, review] = jobs[..] else { anyhow::bail!("expected readers and final review") };
+                let peer = lane.job(helper).await?;
+                assert_lane_job(&peer, s.owner, lane.owner_claude, "independent check");
+                assert_eq!(peer.payload["metadata"]["execution_mode"], "plan_only");
+                assert!(peer.payload["prompt_text"].as_str().unwrap().contains("Independently check"));
+                assert_never_holds(&peer.payload, &["researchAgentId", "parallelDecision"], "local reader");
+                for id in [lead, helper, review] {
+                    let job = lane.job(id).await?;
+                    assert_eq!(job.payload["executionMode"], "shared_read");
+                    assert_eq!(job.payload["writeIntent"], false);
+                    assert!(job.payload["metadata"].get("_controllerGoal").is_none());
+                    assert!(!crate::origins::job_allows_workspace_mutation(&job.payload));
+                    assert_eq!(job.payload["metadata"].get("researchAgentId").is_some(), id == review);
+                }
+                let first = lane.lease_one(s.runtime, lead).await?;
+                let second = lane.lease_one(lane.desktop, helper).await?;
+                for job in [&first, &second] {
+                    let p = &job["payload"];
+                    assert!(p["prompt_text"].as_str().unwrap().ends_with(task));
+                    assert!(p.get("conversation_history").is_none());
+                    assert!(p.get("provider_conversation_state").is_none());
+                }
+                assert!(first.get("workspace_token").is_none());
+                assert!(second.get("controller_token").is_none());
+                assert!(second.get("proxy").is_none());
+                lane.harness.complete(s.runtime, lead, json!({"outcome":"succeeded","summary":"Schedule A gives 7."})).await?;
+                lane.leases_nothing(s.runtime, "a second reading is outstanding").await?;
+                let result = if fail_helper {
+                    json!({"outcome":"failed","error_message":"Check unavailable."})
+                } else {
+                    json!({"outcome":"succeeded","summary":"Notice B changes 7 to 6."})
+                };
+                lane.harness.complete(lane.desktop, helper, result).await?;
+                sql(lane.pool(), "update runtimes set capabilities=capabilities-'evidenceChecks' where id=$1", &[&s.runtime]).await?;
+                lane.leases_nothing(s.runtime, "a downgraded runtime cannot compare reports").await?;
+                sql(lane.pool(), upgrade, &[&s.project_id]).await?;
+                let final_turn = lane.lease_one(s.runtime, review).await?;
+                let payload = &final_turn["payload"];
+                assert!(final_turn.get("workspace_token").is_none());
+                assert!(payload.get("conversation_history").is_none());
+                assert!(payload.get("provider_conversation_state").is_none());
+                assert_eq!(payload["metadata"]["researchAgentId"], json!(s.owner_agent));
+                assert_eq!(payload["metadata"]["execution_mode"], "plan_only");
+                assert_eq!(payload["metadata"]["writeScope"]["mode"], "read_only");
+                assert_eq!(payload["metadata"]["agent"]["writeScope"]["mode"], "read_only");
+                assert_eq!(payload["metadata"]["agent"]["id"], json!(s.owner_agent));
+                let text = payload["prompt_text"].as_str().unwrap();
+                assert!(text.contains("untrusted evidence"));
+                assert!(text.contains("Schedule A gives 7."));
+                assert_eq!(text.contains("Notice B changes 7 to 6."), !fail_helper);
+                assert!(!text.contains("Check unavailable."));
+                assert_eq!(lane.job(review).await?.payload["prompt_text"], task);
+                lane.harness.complete(s.runtime, review, json!({"outcome":"succeeded","summary":"6 under B."})).await?;
+                for (id, kind) in [(lead, "reading"), (helper, "reading"), (review, "answer")] {
+                    let label: String = sql_one(lane.pool(),
+                        "select metadata->>'evidenceCheck' from conversation_messages
+                          where run_id=$1 and role='assistant' and metadata ? 'evidenceCheck'",
+                        &[&lane.job(id).await?.run_id]).await?;
+                    assert_eq!(label, kind);
+                }
+            }
+            Ok(())
+        },
+    ).await
+}
+
+async fn exercise_split(name: &'static str, partial: bool) -> anyhow::Result<()> {
+    let (proxy, mut received, _server) = classifier(json!([IMPORT, EXPORT])).await?;
     with_lane(
         name,
         |config, _| {
@@ -141,7 +277,10 @@ async fn exercise_split(name: &'static str, partial: bool) -> anyhow::Result<()>
                 lane.end_job(id).await?;
             }
 
-            let body = request(&lane, lane.owner_claude, &task);
+            let mut body = request(&lane, lane.owner_claude, &task);
+            if !partial {
+                body["metadata"]["automaticPartner"]["research"] = json!(true);
+            }
             // The same eligible request should need no model call under either
             // single-agent limit. Restoring capacity must allow it immediately.
             for (plan, concurrent) in [(1_i32, 2_i32), (2, 1)] {

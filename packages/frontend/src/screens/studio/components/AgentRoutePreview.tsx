@@ -96,7 +96,8 @@ function AgentOptions({ menu, recipient, picker, partnerPicker, review, onReview
               {partnerPicker.partners.map(agent => <option key={agent.id} value={agent.id}>@{agent.handle}</option>)}
             </Select>
             <Text id={`${id}-partner-note`} variant="caption" tone="muted">
-              Can edit a separate part of this task.
+              The helper can see your full message and edit a separate part of the task.
+              In private chats, it can also check evidence without editing.
             </Text>
           </div>
         )}

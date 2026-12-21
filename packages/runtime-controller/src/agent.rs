@@ -1626,6 +1626,9 @@ macro_rules! checkout_allows_lease {
                         select from origin_instances i join workspace_origins o on o.id = i.origin_id
                          where i.project_id = aj.project_id and o.project_id = aj.project_id
                            and i.runtime_id = ", $runtime, "
+                           and (work.metadata #> '{parallelDecision,evidence}' is distinct from 'true'::jsonb
+                                or exists (select from runtimes reader where reader.id = i.runtime_id
+                                     and reader.capabilities -> 'evidenceChecks' = 'true'::jsonb))
                            and i.status = 'online' and o.metadata -> 'savesToSpaceGit' = 'true'::jsonb
                            and i.origin_id::text = work.metadata #>> '{parallelDecision,originId}'
                     )
@@ -4076,6 +4079,7 @@ pub(crate) async fn agent_complete(
     let mut run_session_id: Option<Uuid> = job_session_id;
     let mut run_conversation_id: Option<Uuid> = job_row_conversation_id.or(job_conversation_id);
     let mut run_prompt_id: Option<Uuid> = job_prompt_id;
+    let mut evidence_role: Option<String> = None;
     // Keep a useful successful reply, but do not release an explicit follow-on
     // to work on the wrong file. Read before the stored artifact size cap.
     let file_conflict =
@@ -4097,7 +4101,8 @@ pub(crate) async fn agent_complete(
                                      else metadata end,
                      updated_at = now()
                  where id = $1
-                 returning session_id, conversation_id, prompt_id",
+                 returning session_id, conversation_id, prompt_id,
+                    metadata #>> '{parallelDecision,role}' as evidence_role",
                 &[&run_uuid, &run_status, &summary_ref, &file_conflict],
             )
             .await
@@ -4106,6 +4111,7 @@ pub(crate) async fn agent_complete(
             let session: Option<Uuid> = run_row.get("session_id");
             let conversation: Option<Uuid> = run_row.get("conversation_id");
             let prompt: Option<Uuid> = run_row.get("prompt_id");
+            evidence_role = run_row.get("evidence_role");
             if run_session_id.is_none() {
                 run_session_id = session;
             }
@@ -4480,6 +4486,16 @@ pub(crate) async fn agent_complete(
                 Some(&lease_metrics),
             );
             let mut message_metadata = sanitize_json_for_postgres(message_metadata);
+            // Both readers' results stay accessible beside the answer, including
+            // a failed optional check. The local reader never carries this flag.
+            match evidence_role.as_deref() {
+                Some("helper") => message_metadata["evidenceCheck"] = json!("reading"),
+                Some("lead") if outcome_lower == "succeeded" => {
+                    message_metadata["evidenceCheck"] = json!("reading")
+                }
+                Some("answer") => message_metadata["evidenceCheck"] = json!("answer"),
+                _ => {}
+            }
             // A local-engine turn's failure carries the runtime's failure code
             // beside its `aiAccessMode`, when the code is one Studio words
             // (crate::claude_code_lane::RUNTIME_FAILURE_CODES).
@@ -4512,7 +4528,10 @@ pub(crate) async fn agent_complete(
                 }
             }
             // A question the reply ends with keeps what its buttons are drawn from.
-            if outcome_lower == "succeeded" && state.config.chat_choice_buttons {
+            if outcome_lower == "succeeded"
+                && state.config.chat_choice_buttons
+                && message_metadata["evidenceCheck"] != "reading"
+            {
                 if let Some(map) = message_metadata.as_object_mut() {
                     crate::choice_question::stamp(map, &artifacts_value, &message_content);
                 }
@@ -6062,7 +6081,11 @@ pub(crate) async fn lease_next_agent_job(
 
     // No conversation history, hand-back keys or skill openers for a
     // local-engine turn: Claude Code's own session is its only continuity.
-    if let Some(conversation_uuid) = conversation_id.filter(|_| engine.is_none()) {
+    // Independent readers start with the question alone, even if a faster
+    // reader has already reported. Only compare_reports combines their text.
+    if let Some(conversation_uuid) = conversation_id
+        .filter(|_| engine.is_none() && !crate::message_turns::evidence_check(&payload))
+    {
         let agent_scope_id = payload
             .get("metadata")
             .and_then(JsonValue::as_object)

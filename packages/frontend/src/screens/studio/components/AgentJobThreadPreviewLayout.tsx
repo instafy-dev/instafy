@@ -24,6 +24,7 @@ import { ActionRequestOrPreviewEntry } from "./ActionRequestOrPreviewEntry";
 import { ChatMessageAvatar } from "./ChatMessageAvatar";
 import type { AssistantAvatarMotion } from "./chatAssistantIdentity";
 import { ChoiceQuestionCard } from "./ChoiceQuestionCard";
+import { EvidenceReading } from "./EvidenceReading";
 import { useReplyChoiceQuestion } from "./choiceQuestionHost";
 import { IntegrationRequestEntry, SecretRequestEntry } from "./ChatCredentialRequestEntries";
 import { MultiAgentPlanEntry } from "./MultiAgentPlanEntry";
@@ -1036,7 +1037,7 @@ export function AgentJobThreadPreviewLayout({
             data-workflow-spine-notch-anchor={hideThreadSpine ? "true" : undefined}
           >
             {renderThreadPreviewNotch()}
-            <div className="min-w-0">
+            <EvidenceReading message={finalSummaryMessage}>
               <div
                 className={
                   terminalStatusMarker && !quietRetry
@@ -1079,7 +1080,7 @@ export function AgentJobThreadPreviewLayout({
                   <MessageContent content={previewText} projectId={projectId ?? null} />
                 ) : null}
               </div>
-            </div>
+            </EvidenceReading>
           </div>
         ) : null}
 

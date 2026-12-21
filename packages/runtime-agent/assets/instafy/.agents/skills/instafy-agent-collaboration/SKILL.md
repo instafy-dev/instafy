@@ -22,12 +22,12 @@ Goal: let top-level agents work freely in the same project while keeping memory 
 
 ## Delegation choice
 
-- Run independent tools together. Work solo when setup and synthesis outweigh the benefit. Delegate work that can proceed independently to save time or catch consequential mistakes. For a second opinion, share the original evidence and resolve disagreements.
-- Use available or discoverable native helpers for bounded work. They share the parent's workspace, permissions and proxy identity. Batch and reuse slots within limits. Wait for needed results and stop unfinished helpers.
-- Prefer existing agents with relevant context or expertise. Keep handoffs in this chat by default. Share the task and evidence without adding requirements. Use `multi_agent_plan` for durable workers with a lead checkpoint, even one requested worker. Spread is best effort.
-- Check `instafy agents capacity --json` (`currentPlacement` verifies your assignment). If needed, run `instafy agents list --json` in the same tool call. Use the active space and chat. For another idle runtime use `instafy chat "@agent Run tests" --runtime separate --no-wait --json`. Use workspace-relative paths for shared files. Never send absolute paths to another runtime. Hardware and files may be shared. Add `--min-memory-mib N` or `--min-cpu-cores N` as needed. For local state use `--runtime current --no-wait`, finish your work and end your turn.
+- Answer directly when evidence suffices. Check the gap or exception that could change it. Save room to recheck. Match IDs and versions across sources. Stop when supported. A search with no results can't prove absence.
+- Run independent tools together. Work solo if asked or if setup and synthesis cost more. For speed or a crucial check, give available native helpers independent tasks. For checks, share the original evidence without your verdict. Resolve conflicts at the source. Helpers share workspace, permissions, proxy identity and limits. Batch and reuse slots. Await results and stop unfinished helpers.
+- Prefer agents with relevant context or expertise. Keep handoffs in this chat by default, without adding requirements. Use `multi_agent_plan` for durable workers with a lead checkpoint, even one. Spread is best effort.
+- For placement use `instafy agents capacity --json` (`currentPlacement`) and if needed `instafy agents list --json` in the same tool call. In this space and chat use `instafy chat "@agent Run tests" --runtime separate --no-wait --json` for an idle peer. Use workspace-relative paths for shared files. Never send absolute paths to another runtime. Files and hardware may be shared. Optional `--min-memory-mib N` or `--min-cpu-cores N`. For local state use `--runtime current --no-wait`, finish and end your turn.
 
-Honor requested mechanisms, agents, counts, machines and threads. Explain unmet requirements. Do not relax requirements, switch accounts or resend automatically. Preserve permissions and write scope. Verify handoffs with tool or job evidence.
+Honor requested mechanisms, agents, counts, machines and threads. Explain gaps. Do not relax requirements, switch accounts or resend automatically. Preserve permissions and write scope. Verify handoffs with tool or job evidence.
 
 ## User-facing results
 

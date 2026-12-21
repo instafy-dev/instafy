@@ -377,7 +377,9 @@ pub(crate) async fn authorize_active_job(
             ensure_project_read_access(transaction, &project, &subject_context, None).await?;
         }
         ActiveJobProjectAccess::Write => {
-            if payload.pointer("/metadata/researchAgentId").is_some() {
+            if payload.pointer("/metadata/researchAgentId").is_some()
+                || crate::message_turns::evidence_check(&payload)
+            {
                 return Err(crate::forbidden(
                     "Research steps can only read the project.",
                 ));

@@ -35,6 +35,7 @@ pub(super) async fn available(
     owner: Uuid,
     primary_runtime: Uuid,
     partner_login: Option<Uuid>,
+    evidence: bool,
 ) -> Result<Option<Pair>, (StatusCode, Json<ApiError>)> {
     // Share agent_capacity::select_runtime's placement fence. Dispatch can
     // already hold the conversation, so never wait for another placement or
@@ -80,6 +81,7 @@ pub(super) async fn available(
                    ) job_login on true
                   where r.project_id = $1 and r.provider = 'self-hosted'
                     and r.active_lease_id is null and r.status in ('ready', 'running')
+                    and (not $6::boolean or r.capabilities -> 'evidenceChecks' = 'true'::jsonb)
                     and r.capabilities #>> '{_instafySelfHostedAccess,mode}' = 'private'
                     and r.capabilities #>> '{_instafySelfHostedAccess,ownerUserId}' = $2::uuid::text
                     and not (r.capabilities ?| array['personalBrowser', 'personal_browser'])
@@ -104,6 +106,7 @@ pub(super) async fn available(
                 &primary_runtime,
                 &partner_login,
                 &other_job_limit,
+                &evidence,
             ],
         )
         .await
@@ -147,7 +150,7 @@ mod tests {
             let mut connection = h.pool.get().await?;
             let tx = connection.transaction().await?;
             let check = async |login| {
-                available(&tx, s.project_id, s.owner, s.runtime, login)
+                available(&tx, s.project_id, s.owner, s.runtime, login, false)
                     .await.map(|pair| pair.map(|pair| pair.peer))
             };
             assert_eq!(check(None).await.unwrap(), None, "no shared Git");
@@ -163,7 +166,7 @@ mod tests {
             )
             .await?;
             assert_eq!(check(None).await.unwrap(), Some(s.other_machine));
-            let other_owner = available(&tx, s.project_id, s.member, s.runtime, None);
+            let other_owner = available(&tx, s.project_id, s.member, s.runtime, None, false);
             assert_eq!(other_owner.await.unwrap(), None);
             tx.execute(
                 "update runtimes set last_seen_at = now() - interval '2 minutes' where id = $1",

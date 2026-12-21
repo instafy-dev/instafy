@@ -71,7 +71,7 @@ describe("real submit flow and controller dispatch", () => {
 
   it("sends a one-time helper beside the explicit recipient, only on the controller request", async () => {
     const text = "@alpha Organize the tasks and write a summary.";
-    const automaticPartner = { primaryId: "primary", partnerId: "helper", partnerHandle: "sage" };
+    const automaticPartner = { primaryId: "primary", partnerId: "helper", partnerHandle: "sage", research: true };
     const options = {
       expectedLaneIdle: true, agentHandles: ["alpha", "sage"], imageFiles: [], editorState: null,
       metadata: { input: { kind: "person" }, automaticPartner },
