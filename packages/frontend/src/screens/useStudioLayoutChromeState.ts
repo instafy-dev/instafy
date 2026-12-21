@@ -93,6 +93,12 @@ export function useStudioLayoutChromeState({
     setMobileSidebarOpen((previous) => !previous);
   }, [isLargeScreen, prepareSidebarToggleFocus, setMobileSidebarOpen, setSidebarCollapsed]);
   const [mobileGitReviewSheet, setMobileGitReviewSheet] = useState<WorkspaceGitReviewSource | null>(null);
+  const openMobileGitReview = useCallback((review: WorkspaceGitReviewSource) => {
+    // History covers the workspace on compact screens. Replace it with the
+    // same review sheet as chat so no hidden tab or extra Back step is created.
+    setLeftDrawer(null);
+    setMobileGitReviewSheet(review);
+  }, []);
   const drawerWidthStorageName = conversationWorkspace ? "instafy.conversationWorkspace.drawerWidth" : LEFT_DRAWER_WIDTH_STORAGE_NAME;
   const defaultDrawerWidth = conversationWorkspace ? 280 : LEFT_DRAWER_DEFAULT_WIDTH;
   const [leftDrawerWidth, setLeftDrawerWidth] = useState<number>(() => {
@@ -254,6 +260,7 @@ export function useStudioLayoutChromeState({
     leftDrawerResizing,
     leftDrawerWidth,
     mobileGitReviewSheet,
+    openMobileGitReview,
     mobileSidebarOpen,
     mobileSidebarNavigation,
     runAfterSidebarClose,

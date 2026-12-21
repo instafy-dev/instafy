@@ -7,7 +7,7 @@ import { LIST_ROW_SURFACE_BASE } from "../../../components/listRowStyles";
 import { DARK_DIVIDER_BORDER_CLASS } from "../../../theme/darkSurfaces";
 import { controllerClient, type OriginApplyFile, type WorkspaceRecoveryEntry } from "../../../sdk/instafy";
 import { decodeBase64 } from "../../../services/runtimeController/workspaceUtils";
-import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
+import type { WorkspaceGitReviewSource } from "../../../workspace/gitReviewTypes";
 import { markUnsavedWorkSeen, readUnsavedWorkSeen, unsavedWorkSeenKey } from "../../../workspace/unsavedWorkSeen";
 import {
   getRollingSaveScope,
@@ -95,6 +95,7 @@ export function UnsavedWorkSection({
   onNotice,
   onCommitted,
   onAskAgent,
+  onOpenReview,
   onReloadHistory,
   onFocusFallback,
   userId = null,
@@ -113,6 +114,7 @@ export function UnsavedWorkSection({
   onNotice: (notice: HistoryNotice) => void;
   onCommitted: (rev: string | null) => void;
   onAskAgent: (prompt: string, title: string) => void;
+  onOpenReview: (review: WorkspaceGitReviewSource) => void;
   /** Reload saved versions; resolves to the new `main`. */
   onReloadHistory: () => Promise<string | null>;
   /** Focus a stable place when nothing in this section can take focus. */
@@ -122,7 +124,6 @@ export function UnsavedWorkSection({
   workspaceUnavailable?: boolean;
   onWorkspaceReadFailure?: () => void;
 }) {
-  const { openGitReviewTab, requestUrlPush } = useWorkspaceTabs();
   const unsavedWork = useUnsavedWork({ projectId, originId, enabled: !workspaceUnavailable, mountRefresh: "force" });
   useEffect(() => {
     if (unsavedWork.status === "error") onWorkspaceReadFailure?.();
@@ -567,8 +568,7 @@ export function UnsavedWorkSection({
 
   const openReview = useCallback(
     (entry: WorkspaceRecoveryEntry) => {
-      requestUrlPush();
-      openGitReviewTab({
+      onOpenReview({
         kind: "unsavedWork",
         ref: entry.ref,
         rev: entry.rev,
@@ -580,7 +580,7 @@ export function UnsavedWorkSection({
         initialMode: "all",
       });
     },
-    [openGitReviewTab, originId, requestUrlPush],
+    [onOpenReview, originId],
   );
 
   // A running workspace's rolling save is left out (see visibleUnsavedWorkEntries).

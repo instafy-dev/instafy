@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useActiveWorkspaceVersioning } from "../../../workspace/useActiveWorkspaceVersioning";
+import type { WorkspaceGitReviewSource } from "../../../workspace/gitReviewTypes";
 import { HistoryDrawer } from "./HistoryDrawer";
 
 /**
@@ -11,10 +12,12 @@ export function SourceControlDrawer({
   headerPortalTarget,
   actionsPortalTarget,
   onRequestClose,
+  onOpenReview,
 }: {
   headerPortalTarget?: HTMLElement | null;
   actionsPortalTarget?: HTMLElement | null;
   onRequestClose?: () => void;
+  onOpenReview?: (review: WorkspaceGitReviewSource) => void;
   /** Read by the lazy panel's loading frame only. */
   title?: string;
 }) {
@@ -49,6 +52,7 @@ export function SourceControlDrawer({
       actionsPortalTarget={actionsPortalTarget}
       versioning={versioning}
       onRequestClose={onRequestClose}
+      onOpenReview={onOpenReview}
       probeFailed={probeFailed}
     />
   );

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { BrowserRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActiveWorkspaceVersioning } from "../../../../workspace/useActiveWorkspaceVersioning";
 
@@ -21,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   setConversationDraft: vi.fn(),
   createConversation: vi.fn(),
   requestUrlPush: vi.fn(),
+  requestUrlNavigation: vi.fn(),
   probe: vi.fn(),
   project: { activeProjectId: "project-1", projectCapabilitiesResolved: true, canWriteProject: true },
 }));
@@ -43,6 +45,7 @@ vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({
     openConversationTab: mocks.openConversationTab,
     openGitReviewTab: mocks.openGitReviewTab,
     requestUrlPush: mocks.requestUrlPush,
+    requestUrlNavigation: mocks.requestUrlNavigation,
   }),
 }));
 vi.mock("../../../../sdk/instafy", () => ({
@@ -71,6 +74,7 @@ import {
   setUnsavedWorkLiveOrigins,
 } from "../../../../workspace/unsavedWorkStore";
 import { HistoryDrawer } from "../HistoryDrawer";
+import { useStudioLayoutChromeState } from "../../../useStudioLayoutChromeState";
 import { NO_UNSAVED_WORK_COPY } from "../versioningCopy";
 
 const HEAD = "e".repeat(40);
@@ -331,9 +335,34 @@ describe("HistoryDrawer: Unsaved work", () => {
     }
   });
 
+  it.each([
+    ["source-control-history-review", { kind: "savedVersion", commit: HEAD, routing: "default" }],
+    ["unsaved-work-review", { kind: "unsavedWork", ref: RECOVERY }],
+  ] as const)("replaces compact History with the selected review for %s", async (button, expected) => {
+    let chrome: ReturnType<typeof useStudioLayoutChromeState>;
+    function CompactHistory() {
+      chrome = useStudioLayoutChromeState({ isLargeScreen: false });
+      const { setLeftDrawer } = chrome;
+      useLayoutEffect(() => setLeftDrawer("sourceControl"), [setLeftDrawer]);
+      return chrome.leftDrawer === "sourceControl"
+        ? <HistoryDrawer versioning={versioning()} onOpenReview={chrome.openMobileGitReview} />
+        : null;
+    }
+    await act(async () => root.render(<BrowserRouter><CompactHistory /></BrowserRouter>));
+    await flush();
+    expect(q(container, button)).not.toBeNull();
+    await press(container, button);
+    expect(q(container, "source-control-drawer")).toBeNull();
+    expect(chrome!.mobileGitReviewSheet).toMatchObject({ ...expected, originId: "origin-1" });
+    expect(mocks.requestUrlNavigation).toHaveBeenCalledWith("replace");
+    expect(mocks.openGitReviewTab).not.toHaveBeenCalled();
+    expect(mocks.requestUrlPush).not.toHaveBeenCalled();
+  });
+
   it("opens a read-only review of the kept work", async () => {
     await render();
     await press(row(container, RECOVERY), "unsaved-work-review");
+    expect(mocks.requestUrlPush).toHaveBeenCalledTimes(1);
     expect(mocks.openGitReviewTab).toHaveBeenCalledWith({
       kind: "unsavedWork",
       ref: RECOVERY,

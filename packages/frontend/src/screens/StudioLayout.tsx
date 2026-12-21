@@ -655,6 +655,7 @@ function StudioLayoutInner() {
     leftDrawerResizing,
     leftDrawerWidth,
     mobileGitReviewSheet,
+    openMobileGitReview,
     mobileSidebarOpen,
     mobileSidebarNavigation,
     runAfterSidebarClose,
@@ -987,8 +988,7 @@ function StudioLayoutInner() {
       }
       runStudioNavigation(() => {
         if (!isLargeScreen) {
-          setLeftDrawer(null);
-          setMobileGitReviewSheet(review);
+          openMobileGitReview(review);
           return;
         }
         requestHistoryPush();
@@ -1002,10 +1002,9 @@ function StudioLayoutInner() {
   }, [
     isLargeScreen,
     openGitReviewTab,
+    openMobileGitReview,
     requestHistoryPush,
     runStudioNavigation,
-    setLeftDrawer,
-    setMobileGitReviewSheet,
   ]);
 
     const sidebarItems = useMemo(() => {
@@ -2100,6 +2099,7 @@ function StudioLayoutInner() {
                 ) : leftDrawer === "sourceControl" ? (
                   <SourceControlDrawer
                     actionsPortalTarget={mobileDrawerActionsTarget}
+                    onOpenReview={openMobileGitReview}
                     title={sourceControlTitle}
                     onRequestClose={() => {
                       requestHistoryPush();
