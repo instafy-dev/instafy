@@ -1,6 +1,8 @@
 import { instafyBuildInfo } from "../../config/buildInfo";
 import { hasWindow } from "./shared";
 
+export const NATIVE_OTA_STATUS_CHANGED_EVENT = "instafy:native-ota-status-changed";
+
 const FALLBACK_DEVICE_ID_STORAGE_KEY = "instafy.ota.deviceId";
 const CURRENT_BUNDLE_VERSION_STORAGE_KEY = "instafy.ota.current.bundleVersion";
 const CURRENT_GIT_SHA_STORAGE_KEY = "instafy.ota.current.gitSha";

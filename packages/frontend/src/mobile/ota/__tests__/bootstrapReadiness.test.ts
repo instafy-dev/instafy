@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ ready: vi.fn(), channel: vi.fn(), check: vi.fn(), addListener: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  ready: vi.fn(), channel: vi.fn(), check: vi.fn(), addListener: vi.fn(),
+  disabled: vi.fn(), error: vi.fn(), dispatchEvent: vi.fn(), removeItem: vi.fn(),
+}));
 vi.mock("@capacitor/core", () => ({ Capacitor: { isNativePlatform: () => true } }));
 vi.mock("@capacitor/app", () => ({ App: { addListener: mocks.addListener } }));
 vi.mock("../shared", () => ({
   otaIsSupportedOnThisClient: () => true,
   resolveNativeOtaChannel: () => "internal",
 }));
-vi.mock("../nativeRuntimeConfig", () => ({ nativeBuildDisablesOta: async () => false }));
+vi.mock("../nativeRuntimeConfig", () => ({ nativeBuildDisablesOta: mocks.disabled }));
 vi.mock("../client", () => ({
   buildNativeOtaIdentity: async () => ({
     device_id: "device-1", platform: "ios", channel: "internal", native_version: "1.0", native_build: "80",
@@ -21,6 +24,8 @@ vi.mock("../liveUpdate", () => ({
   getNativeLiveUpdateCurrentBundleId: async () => null,
 }));
 vi.mock("../state", () => ({
+  NATIVE_OTA_STATUS_CHANGED_EVENT: "instafy:native-ota-status-changed",
+  storeLastNativeOtaError: mocks.error,
   readStoredNativeOtaState: () => ({}),
   reconcileNativeOtaState: () => ({
     state: { current: { bundle_version: null, git_sha: null }, pending: { bundle_version: null } },
@@ -33,8 +38,12 @@ describe("native OTA startup acknowledgment ordering", () => {
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
+    mocks.disabled.mockResolvedValue(false);
     vi.stubGlobal("window", {
-      location: { search: "" }, localStorage: { getItem: () => null }, addEventListener: vi.fn(),
+      location: { search: "" },
+      localStorage: { getItem: () => "1", removeItem: mocks.removeItem },
+      addEventListener: vi.fn(),
+      dispatchEvent: mocks.dispatchEvent,
     });
     mocks.ready.mockResolvedValue({ currentBundleId: null, previousBundleId: null, rollback: false });
     mocks.channel.mockResolvedValue(undefined);
@@ -42,6 +51,53 @@ describe("native OTA startup acknowledgment ordering", () => {
     mocks.addListener.mockResolvedValue({ remove: vi.fn() });
   });
   afterEach(() => vi.unstubAllGlobals());
+
+  it("recovers from a test flag left behind by a previous binary and coalesces manual checks", async () => {
+    const { installNativeOtaBootstrap, triggerNativeOtaCheck } = await import("../bootstrap");
+    const { markNativeOtaAppMounted } = await import("../appReady");
+    const installing = installNativeOtaBootstrap();
+    const first = triggerNativeOtaCheck();
+    const second = triggerNativeOtaCheck();
+    await installing;
+    expect(mocks.removeItem).toHaveBeenCalledWith("instafy.nativeOtaDisabled");
+    expect(mocks.removeItem).toHaveBeenCalledTimes(1);
+    expect(mocks.ready).not.toHaveBeenCalled();
+    markNativeOtaAppMounted();
+    expect(await first).toEqual({ update_available: false, reason: "already_active" });
+    expect(await second).toEqual(await first);
+    expect(mocks.check).toHaveBeenCalledTimes(1);
+    expect(mocks.dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: "instafy:native-ota-status-changed" }));
+    await triggerNativeOtaCheck();
+    expect(mocks.check).toHaveBeenCalledTimes(2);
+    expect(mocks.addListener).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["query", "iOS UI test", "Android debug"])("respects the %s guard on a manual check", async (guard) => {
+    if (guard === "query") window.location.search = "?disableNativeOta=1";
+    if (guard === "iOS UI test") Object.assign(window, { __INSTAFY_UI_TEST_DISABLE_NATIVE_OTA__: true });
+    if (guard === "Android debug") mocks.disabled.mockResolvedValue(true);
+    const { installNativeOtaBootstrap, triggerNativeOtaCheck } = await import("../bootstrap");
+    const { markNativeOtaAppMounted } = await import("../appReady");
+    markNativeOtaAppMounted();
+    await installNativeOtaBootstrap();
+    window.location.search = "";
+    expect(await triggerNativeOtaCheck()).toBeNull();
+    expect(mocks.error).toHaveBeenCalledWith(expect.stringContaining("unavailable"));
+    expect(mocks.ready).not.toHaveBeenCalled();
+    expect(mocks.check).not.toHaveBeenCalled();
+  });
+
+  it("keeps manual refresh available after a failed startup check, even without storage", async () => {
+    window.localStorage.getItem = () => { throw new Error("storage disabled"); };
+    mocks.check.mockRejectedValueOnce(new Error("network unavailable"));
+    const { triggerNativeOtaCheck } = await import("../bootstrap");
+    const { markNativeOtaAppMounted } = await import("../appReady");
+    markNativeOtaAppMounted();
+    expect(await triggerNativeOtaCheck()).toBeNull();
+    expect(mocks.error).toHaveBeenCalledWith(expect.stringContaining("connection"));
+    expect(await triggerNativeOtaCheck()).toMatchObject({ reason: "already_active" });
+    expect(mocks.check).toHaveBeenCalledTimes(2);
+  });
 
   it("keeps the native rollback timer armed and postpones checks until the shell commits", async () => {
     const { installNativeOtaBootstrap } = await import("../bootstrap");

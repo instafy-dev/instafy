@@ -6,7 +6,6 @@ describe("resolveNativeOtaDisabled", () => {
     expect(
       resolveNativeOtaDisabled({
         search: "?disableNativeOta=0",
-        persistedValue: null,
         uiTestOverride: true,
       }),
     ).toBe(true);
@@ -16,7 +15,6 @@ describe("resolveNativeOtaDisabled", () => {
     expect(
       resolveNativeOtaDisabled({
         search: "?projectId=123&disableNativeOta=1",
-        persistedValue: null,
       }),
     ).toBe(true);
   });
@@ -25,23 +23,11 @@ describe("resolveNativeOtaDisabled", () => {
     expect(
       resolveNativeOtaDisabled({
         search: "?disableNativeOta=0",
-        persistedValue: "1",
       }),
     ).toBe(false);
   });
 
-  it("falls back to persisted storage when no override is present", () => {
-    expect(
-      resolveNativeOtaDisabled({
-        search: "?projectId=123",
-        persistedValue: "1",
-      }),
-    ).toBe(true);
-    expect(
-      resolveNativeOtaDisabled({
-        search: "?projectId=123",
-        persistedValue: null,
-      }),
-    ).toBe(false);
+  it("allows checks on the next normal launch", () => {
+    expect(resolveNativeOtaDisabled({ search: "?projectId=123" })).toBe(false);
   });
 });

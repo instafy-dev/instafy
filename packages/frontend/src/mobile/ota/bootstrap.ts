@@ -16,6 +16,7 @@ import {
   setNativeLiveUpdateNextBundle,
 } from "./liveUpdate";
 import {
+  NATIVE_OTA_STATUS_CHANGED_EVENT,
   clearPendingNativeOtaState,
   readLastNativeOtaError,
   readStoredNativeOtaState,
@@ -32,83 +33,39 @@ import {
 import { nativeBuildDisablesOta } from "./nativeRuntimeConfig";
 import { waitForNativeOtaAppMounted } from "./appReady";
 
-let installed = false;
+let installation: Promise<void> | null = null;
 let refreshNativeOtaSession: (() => Promise<OtaCheckResponse | null>) | null = null;
 const NATIVE_OTA_DISABLE_QUERY_PARAM = "disableNativeOta";
-const NATIVE_OTA_DISABLE_STORAGE_KEY = "instafy.nativeOtaDisabled";
+const LEGACY_OTA_DISABLE_STORAGE_KEY = "instafy.nativeOtaDisabled";
 
 type AppStateListenerHandle = { remove: () => Promise<void> | void };
 
-function normalizeBooleanOverride(value: string | null | undefined): boolean | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-  const normalized = value.trim().toLowerCase();
-  if (!normalized.length) {
-    return true;
-  }
-  if (["1", "true", "yes", "on"].includes(normalized)) {
-    return true;
-  }
-  if (["0", "false", "no", "off"].includes(normalized)) {
-    return false;
-  }
-  return true;
-}
-
 export function resolveNativeOtaDisabled(input: {
   search?: string | null;
-  persistedValue?: string | null;
   uiTestOverride?: boolean;
 }): boolean {
-  if (input.uiTestOverride === true) {
-    return true;
-  }
-  const override = normalizeBooleanOverride(
-    new URLSearchParams(input.search ?? "").get(NATIVE_OTA_DISABLE_QUERY_PARAM),
-  );
-  if (override !== null) {
-    return override;
-  }
-  return input.persistedValue === "1";
+  if (input.uiTestOverride) return true;
+  const flag = new URLSearchParams(input.search ?? "").get(NATIVE_OTA_DISABLE_QUERY_PARAM);
+  return flag !== null && !["0", "false", "no", "off"].includes(flag.trim().toLowerCase());
 }
 
 function nativeOtaDisabledForCurrentLaunch(): boolean {
-  if (typeof window === "undefined") {
-    return false;
-  }
-
-  let persistedValue: string | null = null;
-  try {
-    persistedValue = window.localStorage.getItem(NATIVE_OTA_DISABLE_STORAGE_KEY);
-  } catch {
-    persistedValue = null;
-  }
-
   const uiTestOverride = (
     window as Window & { __INSTAFY_UI_TEST_DISABLE_NATIVE_OTA__?: boolean }
   ).__INSTAFY_UI_TEST_DISABLE_NATIVE_OTA__;
-  if (resolveNativeOtaDisabled({ uiTestOverride })) {
-    return true;
-  }
+  if (resolveNativeOtaDisabled({ search: window.location.search, uiTestOverride })) return true;
 
-  const override = normalizeBooleanOverride(
-    new URLSearchParams(window.location.search).get(NATIVE_OTA_DISABLE_QUERY_PARAM),
-  );
-  if (override !== null) {
-    try {
-      if (override) {
-        window.localStorage.setItem(NATIVE_OTA_DISABLE_STORAGE_KEY, "1");
-      } else {
-        window.localStorage.removeItem(NATIVE_OTA_DISABLE_STORAGE_KEY);
-      }
-    } catch {
-      // Ignore storage write failures during bootstrap.
+  // Older camera tests left every subsequent launch opted out, even after an
+  // in-place native upgrade. A test override belongs to its own document only.
+  try {
+    if (window.localStorage.getItem(LEGACY_OTA_DISABLE_STORAGE_KEY) !== null) {
+      window.localStorage.removeItem(LEGACY_OTA_DISABLE_STORAGE_KEY);
+      console.info("[ota] Cleared a legacy test override.");
     }
-    return override;
+  } catch {
+    // Storage availability must not decide whether this installation can update.
   }
-
-  return persistedValue === "1";
+  return false;
 }
 
 function isMissingNativeBundleError(error: unknown): boolean {
@@ -416,21 +373,28 @@ async function applyStagedNativeOtaOnNextLaunch(input: {
   }
 }
 
-export async function installNativeOtaBootstrap() {
+export function installNativeOtaBootstrap(): Promise<void> {
+  // Main, the foreground callback and Check now must share the same lifecycle.
+  // A transient plugin import failure should not disable checks for this process.
+  installation ??= startNativeOta().catch((error) => {
+    installation = null;
+    storeLastNativeOtaError("Could not start the updater. Try checking again.");
+    console.warn("[ota] unable to install native OTA bootstrap:", error);
+  });
+  return installation;
+}
+
+async function startNativeOta() {
   if (
-    installed ||
     !otaIsSupportedOnThisClient() ||
     !Capacitor.isNativePlatform() ||
-    nativeOtaDisabledForCurrentLaunch()
+    nativeOtaDisabledForCurrentLaunch() ||
+    await nativeBuildDisablesOta()
   ) {
     return;
   }
-  installed = true;
 
-  if (await nativeBuildDisablesOta()) {
-    return;
-  }
-
+  const { App } = await import("@capacitor/app");
   let appStateListener: AppStateListenerHandle | null = null;
   let currentSessionId: string | null = null;
   let sessionStarted = false;
@@ -445,6 +409,7 @@ export async function installNativeOtaBootstrap() {
     const lifecycle = await prepareNativeOtaLifecycle();
     const identity = lifecycle.identity;
     if (!identity) {
+      storeLastNativeOtaError("Unable to read the installed app version. Try checking again.");
       return null;
     }
     if (!attemptedInitialPendingApply && lifecycle.reconciliation) {
@@ -480,15 +445,7 @@ export async function installNativeOtaBootstrap() {
       identity,
       session_id: currentSessionId,
     });
-    const result = await checkForNativeOtaUpdate(identity).catch((error) => {
-      const message = error instanceof Error ? error.message : String(error);
-      console.warn("[ota] native OTA check failed:", message);
-      storeLastNativeOtaError(message);
-      return null;
-    });
-    if (!result) {
-      return null;
-    }
+    const result = await checkForNativeOtaUpdate(identity);
     if (readLastNativeOtaError()) {
       storeLastNativeOtaError(null);
     }
@@ -529,40 +486,50 @@ export async function installNativeOtaBootstrap() {
     sessionStarted = false;
   }
 
-  void (async () => {
-    try {
-      const { App } = await import("@capacitor/app");
-      refreshNativeOtaSession = ensureSessionStarted;
-      await ensureSessionStarted();
-      appStateListener = await App.addListener("appStateChange", (event) => {
-        if (event.isActive) {
-          void ensureSessionStarted();
-        } else {
-          void endSession();
-        }
+  let checking: Promise<OtaCheckResponse | null> | null = null;
+  function refresh() {
+    checking ??= ensureSessionStarted()
+      .catch((error) => {
+        console.warn("[ota] native OTA check failed:", error);
+        storeLastNativeOtaError("Couldn't check for updates. Check your connection and try again.");
+        return null;
+      })
+      .finally(() => {
+        checking = null;
+        window.dispatchEvent(new Event(NATIVE_OTA_STATUS_CHANGED_EVENT));
       });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.warn("[ota] unable to install native OTA bootstrap:", message);
-    }
-  })();
+    return checking;
+  }
 
-  if (typeof window !== "undefined") {
-    window.addEventListener("beforeunload", () => {
-      refreshNativeOtaSession = null;
-      void endSession();
-      if (appStateListener) {
-        void appStateListener.remove();
+  refreshNativeOtaSession = refresh;
+  void refresh().then(async () => {
+    appStateListener = await App.addListener("appStateChange", (event) => {
+      if (event.isActive) {
+        void refresh();
+      } else {
+        void endSession();
       }
     });
-  }
+  }).catch((error) => {
+    console.warn("[ota] unable to listen for app state changes:", error);
+  });
+
+  window.addEventListener("beforeunload", () => {
+    refreshNativeOtaSession = null;
+    void endSession();
+    void appStateListener?.remove();
+  });
 }
 
 export async function triggerNativeOtaCheck(): Promise<OtaCheckResponse | null> {
+  await installNativeOtaBootstrap();
   if (!refreshNativeOtaSession) {
+    if (!readLastNativeOtaError()) {
+      storeLastNativeOtaError("Updates are unavailable for this launch.");
+    }
     return null;
   }
-  return await refreshNativeOtaSession();
+  return refreshNativeOtaSession();
 }
 
 export async function applyStagedNativeOtaUpdate(): Promise<boolean> {

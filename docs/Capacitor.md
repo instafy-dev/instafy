@@ -462,6 +462,14 @@ pnpm test:e2e:smoke
 pnpm test:e2e:headed
 ```
 
+### Update checks during device testing
+
+The camera smoke test's `disableNativeOta` query flag applies only to the current document.
+On an ordinary native launch, Studio removes the legacy `instafy.nativeOtaDisabled` preference.
+The iOS UI-test override and Android debug policy still apply to automatic and manual checks.
+The first normal launch of a new native build can therefore repair a previous installation that
+stopped polling. An installation that no longer checks cannot fetch its own repair over the air.
+
 ## OTA packaging boundary
 
 The public repository provides `pnpm ota:bundle`, `pnpm ota:release-payload`, and
