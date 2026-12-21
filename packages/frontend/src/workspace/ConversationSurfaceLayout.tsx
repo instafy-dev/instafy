@@ -76,14 +76,16 @@ export function ConversationSurfaceTabs({
   };
   // Keep Chat within reach while the composer scrolls through open views.
   // One tab list and one set of indices preserve keyboard navigation across both.
-  const pinChat = besideComposer && !split;
+  // The compact Chat + Browser pair already fits as one strip at 200% text.
+  // Leave its shared container intact so both labels can use its narrow padding.
+  const pinChat = besideComposer && !split && (resources.length > 1 || Boolean(resources[0]?.onClose));
   const revealId = pinChat && selected === "chat" ? resources.find(view => view.attention)?.id : selected;
   // Fit the whole file tab, including Close, inside the scroll viewport. With
   // multiple views each sibling must occupy at least the two arrow widths and
   // gaps, or truncating a label could make its own scroll controls oscillate.
   const composerItemSize = resources.length > 1 ? "max-w-full min-w-18 pointer-coarse:min-w-24" : "max-w-full";
   const items = views.map((view, index) => (
-    <div key={view.id} data-tab-id={view.id} className={`group/view-tab ${tabItemStyles(tabPreset, selected === view.id)} ${besideComposer && view.id !== "chat" && (resources.length > 1 || view.onClose) ? composerItemSize : ""}`}>
+    <div key={view.id} data-tab-id={view.id} className={`group/view-tab ${tabItemStyles(tabPreset, selected === view.id)} ${pinChat && index > 0 ? composerItemSize : ""}`}>
       <button
         ref={node => { if (node) tabs.current.set(view.id, node); else tabs.current.delete(view.id); }}
         type="button" role="tab" aria-controls={view.panelId}
@@ -92,7 +94,7 @@ export function ConversationSurfaceTabs({
         aria-describedby={view.description ? `${view.panelId}-${view.id}-description` : undefined}
         title={view.title ?? view.label}
         data-testid={`conversation-subtab-${view.id}`}
-        className={`${tabTriggerStyles(tabPreset)} ${besideComposer ? "min-w-11" : ""}`}
+        className={`${tabTriggerStyles(tabPreset)} ${pinChat && index > 0 ? "min-w-11" : ""}`}
         onClick={() => onSelect(view.id)}
         onKeyDown={event => {
           if (event.key === "Delete" && view.onClose) { event.preventDefault(); close(view); return; }
@@ -118,7 +120,7 @@ export function ConversationSurfaceTabs({
       <div hidden={!resources.length} className={`flex min-w-0 flex-1 items-center ${pinChat ? "gap-1" : ""}`} role="tablist" aria-label="Conversation views">
         {pinChat ? items[0] : null}
         <HorizontalTabStrip
-          activeItemId={revealId} className="min-w-0 flex-1" contentClassName={besideComposer ? "flex items-center gap-1" : "flex w-max items-center"} testId="conversation-resource-tabs"
+          activeItemId={revealId} className="min-w-0 flex-1" contentClassName={`flex items-center ${pinChat ? "" : "w-max"} ${besideComposer ? "gap-1" : ""}`} testId="conversation-resource-tabs"
           renderScrollControl={({ direction, canScroll, scrollByDirection }) => (
             <IconButton aria-label={direction === -1 ? "Scroll views left" : "Scroll views right"} variant="ghost" size="sm" radius="none" isDisabled={!canScroll} onPress={() => scrollByDirection(direction)} className="h-9 w-8 max-[540px]:h-10">
               {direction === -1 ? <NavArrowLeft className="h-4 w-4" /> : <NavArrowRight className="h-4 w-4" />}

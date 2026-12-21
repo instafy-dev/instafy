@@ -714,8 +714,7 @@ for (const theme of ["light", "dark"]) for (const fontSize of [16, 20, 24, 32]) 
     await expect(trigger(page)).toBeInViewport();
     const toolbarBounds = (await toolbar.boundingBox())!;
     expect(toolbarBounds.x + toolbarBounds.width).toBeLessThanOrEqual(320);
-    const tablist = toolbar.getByRole("tablist", { name: "Conversation views" });
-    const viewport = tablist.getByTestId("conversation-resource-tabs").locator(".overflow-x-auto");
+    const viewport = toolbar.getByTestId("conversation-resource-tabs").locator(".overflow-x-auto");
     const tabs = ["Chat", "Browser"].map(name => toolbar.getByRole("tab", { name, exact: true }));
     for (const tab of tabs) {
       await expect(tab).toBeVisible();
@@ -724,8 +723,8 @@ for (const theme of ["light", "dark"]) for (const fontSize of [16, 20, 24, 32]) 
       expect(await tab.locator(".truncate").evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     }
     await expect.poll(async () => {
-      return (await Promise.all(tabs.map(async (tab, index) => {
-        const viewBounds = (await (index === 0 ? tablist : viewport).boundingBox())!;
+      const viewBounds = (await viewport.boundingBox())!;
+      return (await Promise.all(tabs.map(async tab => {
         const bounds = (await tab.boundingBox())!;
         return bounds.x >= viewBounds.x - 1 && bounds.x + bounds.width <= viewBounds.x + viewBounds.width + 1;
       }))).every(Boolean);
