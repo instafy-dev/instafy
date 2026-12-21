@@ -85,6 +85,25 @@ describe("Blender change review", () => {
     ]);
   });
 
+  it("compares undo with the edit it reversed and checks the exact source record", async () => {
+    const pin = (await saved("pedestal", base)).file.blobOid;
+    const undo = { undoOf: "b".repeat(40), undoOfRecordBlob: pin, parentBlob: "f".repeat(40), selection: undefined };
+    await setup(undo);
+    await expect(resolve()).resolves.toBe("pedestal.glb");
+    for (const patch of [
+      { ...undo, undoOfRecordBlob: undefined }, { ...undo, undoOf: undefined },
+      { ...undo, undoOfRecordBlob: "a".repeat(40) }, { parentRecordBlob: "f".repeat(40) },
+    ]) {
+      await setup(patch);
+      await expect(resolve()).resolves.toBeNull();
+    }
+    const { before, after } = await setup({ parentRecordBlob: pin });
+    const duplicate = await saved("previous", base);
+    before.entries.push(...duplicate.entries);
+    after.entries.push(...duplicate.entries);
+    await expect(resolve()).resolves.toBe("pedestal.glb");
+  });
+
   it("rejects a stale, forged or ambiguous source without reading metadata-selected paths", async () => {
     for (const patch of [
       { parentBlob: undefined }, { parentBlob: selection.blob }, { parentBlob: "../secret" },

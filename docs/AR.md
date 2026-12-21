@@ -101,6 +101,13 @@ select an existing part to change its dimensions, shape or color. For example,
 select a radio dial and ask “Make this a rounded square.” Open the new GLB to
 continue from that revision.
 
+With the Blender 0.4 editor, tap a tire and ask “Make all four wheels 20% larger
+in diameter. Keep them on the ground.” For wheels made of touching cylinders on a
+horizontal axle, the plugin can check the matching assemblies before editing.
+Ask “Make just the rims gold” and then “Undo the last change” to return to the
+enlarged wheels with their previous finish. Model undo creates a new copy of the
+verified preceding version. The message menu's Undo still applies to the turn.
+
 The [AR skill](https://github.com/instafy-dev/ar-skill-pack) needs the
 `--node-index` and `--expect-blob` flags for a single-part color edit.
 It checks the source bytes and writes a new GLB, preserving sibling

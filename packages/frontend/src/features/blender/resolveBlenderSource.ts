@@ -66,8 +66,15 @@ export const resolveBlenderSource: NonNullable<FrontendArtifactChangeReviewContr
     try {
       // Original creations never need a listing of the project root.
       const descriptor = await manifest(scope, paths[2], head, signal);
-      const parentBlob = descriptor?.meta.parentBlob;
+      // An undo restores an older scene without deleting the intervening
+      // versions. Compare against what was undone, not its grandparent.
+      const meta = descriptor?.meta;
+      const undo = meta?.undoOf !== undefined || meta?.undoOfRecordBlob !== undefined;
+      const parentBlob = undo ? meta?.undoOf : meta?.parentBlob;
+      const recordBlob = undo ? meta?.undoOfRecordBlob : meta?.parentRecordBlob;
       if (typeof parentBlob !== "string" || !OBJECT_ID.test(parentBlob)) return null;
+      if ((undo || recordBlob !== undefined) &&
+          (typeof recordBlob !== "string" || !OBJECT_ID.test(recordBlob))) return null;
       const after = await root(scope, group.primaryPath, head, signal);
       if (!after) return null;
       const copy = scene(after, paths, descriptor);
@@ -75,8 +82,12 @@ export const resolveBlenderSource: NonNullable<FrontendArtifactChangeReviewContr
 
       const before = await root(scope, group.primaryPath, base, signal);
       if (!before || paths.some(path => before.has(path))) return null;
-      const sources = [...before.values()].filter(entry =>
-        entry.kind === "file" && entry.path.endsWith(".blend") && entry.blobOid === parentBlob);
+      const sources = [...before.values()].filter(entry => {
+        if (entry.kind !== "file" || !entry.path.endsWith(".blend") || entry.blobOid !== parentBlob) return false;
+        // Identical scene bytes can appear in both an original and its
+        // restored copy. Only a pinned sibling record distinguishes them.
+        return !recordBlob || before.get(entry.path.slice(0, -6) + ".scene.json")?.blobOid === recordBlob;
+      });
       if (sources.length !== 1) return null;
       const original = trio(sources[0].path.slice(0, -6) + ".glb");
       if (!original || original.some(path => before.get(path)?.blobOid !== after.get(path)?.blobOid)) return null;

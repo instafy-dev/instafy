@@ -119,6 +119,21 @@ fn an_editable_preview_requires_its_matching_record_and_installed_command() {
             .contains("recolor-part <source.glb> <blobOid> <nodeIndex> '<#RRGGBB>' <new-stem>")
     );
     assert!(SCENE_EDIT.contains("change-part <source.glb> <blobOid> <nodeIndex> <change.json>"));
+    assert!(SCENE_EDIT.contains("only the selected part by default"));
+    assert!(SCENE_EDIT.contains("explicitly requests related parts"));
+    assert!(SCENE_EDIT.contains("scene-edit part-scope <source.glb> <blobOid> <nodeIndex>"));
+    assert!(SCENE_EDIT.contains("verify the exact requested scope"));
+    assert!(SCENE_EDIT.contains("ask which parts before editing"));
+    for guidance in [
+        EDIT,
+        NO_EDITOR,
+        SCENE_BLOCKED,
+        RESELECT,
+        AUTO_RESELECT,
+        VERIFY,
+    ] {
+        assert!(!guidance.contains("part-scope"));
+    }
     let raw = &metadata["artifactContext"];
     for (field, wrong) in [("path", "other.glb".to_string()), ("blob", "0".repeat(40))] {
         let saved = record["glb"][field].take();
