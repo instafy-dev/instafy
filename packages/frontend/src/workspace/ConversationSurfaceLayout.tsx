@@ -74,48 +74,54 @@ export function ConversationSurfaceTabs({
     restoreFocus.current = true;
     view.onClose();
   };
+  // Keep Chat within reach while the composer scrolls through open views.
+  // One tab list and one set of indices preserve keyboard navigation across both.
+  const pinChat = besideComposer && !split;
+  const revealId = pinChat && selected === "chat" ? resources.find(view => view.attention)?.id : selected;
+  const items = views.map((view, index) => (
+    <div key={view.id} data-tab-id={view.id} className={`group/view-tab ${tabItemStyles(tabPreset, selected === view.id)}`}>
+      <button
+        ref={node => { if (node) tabs.current.set(view.id, node); else tabs.current.delete(view.id); }}
+        type="button" role="tab" aria-controls={view.panelId}
+        aria-selected={selected === view.id} tabIndex={selected === view.id ? 0 : -1}
+        aria-label={[view.label, view.dirty ? "unsaved changes" : null, view.attention ? view.attentionLabel ?? "approval needed" : null, view.busyLabel ?? null].filter(Boolean).join(", ")}
+        aria-describedby={view.description ? `${view.panelId}-${view.id}-description` : undefined}
+        title={view.title ?? view.label}
+        data-testid={`conversation-subtab-${view.id}`}
+        className={tabTriggerStyles(tabPreset)}
+        onClick={() => onSelect(view.id)}
+        onKeyDown={event => {
+          if (event.key === "Delete" && view.onClose) { event.preventDefault(); close(view); return; }
+          const next = event.key === "Home" ? 0 : event.key === "End" ? views.length - 1 : event.key === "ArrowRight" ? (index + 1) % views.length : event.key === "ArrowLeft" ? (index + views.length - 1) % views.length : null;
+          if (next === null) return;
+          event.preventDefault();
+          onSelect(views[next].id);
+          tabs.current.get(views[next].id)?.focus();
+        }}
+      ><span className={besideComposer ? "inline-flex min-w-0 max-w-full items-center gap-1.5" : "contents"}><TabLabel label={view.label} icon={besideComposer ? undefined : view.icon} dirty={view.dirty}>
+        {view.busyLabel ? <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-violet-500 dark:bg-violet-400" data-testid={`conversation-subtab-${view.id}-busy`} /> : null}
+        {view.attention}
+      </TabLabel></span>{view.description ? <span hidden id={`${view.panelId}-${view.id}-description`}>{view.description}</span> : null}</button>
+      {view.onClose ? <TabCloseButton label={`Close ${view.label} view`} onClose={() => close(view)}
+        className={`mr-1 text-inherit ${selected === view.id ? "" : CLOSE_ON_HOVER_CLASS}`} /> : null}
+    </div>
+  ));
   return resources.length || chatActions ? (
     <div ref={toastClearance} className={`flex min-w-0 shrink-0 items-center ${besideComposer ? "w-fit max-w-full self-start py-1" : `border-b border-slate-200/70 bg-white ${DARK_DIVIDER_BORDER_CLASS} ${DARK_PANEL_BG_CLASS}`}`} data-testid="conversation-subtabs" data-presentation={presentation} data-browser-session-safe-zone="true">
       {split || !resources.length ? <div data-testid="conversation-chat-toolbar" className="flex min-w-0 shrink-0 items-center gap-1.5 px-4 text-xs text-slate-500 dark:text-slate-400" style={{ width: split ? `calc((1 - var(--conversation-resource-ratio, ${ratio})) * 100%)` : "100%" }}>
         <ChatBubble className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>Chat</span><div className="ml-auto">{chatActions}</div>
       </div> : null}
-      <div hidden={!resources.length} className="flex min-w-0 flex-1 items-center" role="tablist" aria-label="Conversation views">
+      <div hidden={!resources.length} className={`flex min-w-0 flex-1 items-center ${pinChat ? "gap-1" : ""}`} role="tablist" aria-label="Conversation views">
+        {pinChat ? items[0] : null}
         <HorizontalTabStrip
-          activeItemId={selected} className="min-w-0 flex-1" contentClassName={besideComposer ? "flex w-max items-center gap-1" : "flex w-max items-center"} testId="conversation-resource-tabs"
+          activeItemId={revealId} className="min-w-0 flex-1" contentClassName={besideComposer ? "flex w-max items-center gap-1" : "flex w-max items-center"} testId="conversation-resource-tabs"
           renderScrollControl={({ direction, canScroll, scrollByDirection }) => (
             <IconButton aria-label={direction === -1 ? "Scroll views left" : "Scroll views right"} variant="ghost" size="sm" radius="none" isDisabled={!canScroll} onPress={() => scrollByDirection(direction)} className="h-9 w-8 max-[540px]:h-10">
               {direction === -1 ? <NavArrowLeft className="h-4 w-4" /> : <NavArrowRight className="h-4 w-4" />}
             </IconButton>
           )}
         >
-          {views.map((view, index) => (
-            <div key={view.id} data-tab-id={view.id} className={`group/view-tab ${tabItemStyles(tabPreset, selected === view.id)}`}>
-              <button
-                ref={node => { if (node) tabs.current.set(view.id, node); else tabs.current.delete(view.id); }}
-                type="button" role="tab" aria-controls={view.panelId}
-                aria-selected={selected === view.id} tabIndex={selected === view.id ? 0 : -1}
-                aria-label={[view.label, view.dirty ? "unsaved changes" : null, view.attention ? view.attentionLabel ?? "approval needed" : null, view.busyLabel ?? null].filter(Boolean).join(", ")}
-                aria-describedby={view.description ? `${view.panelId}-${view.id}-description` : undefined}
-                title={view.title ?? view.label}
-                data-testid={`conversation-subtab-${view.id}`}
-                className={tabTriggerStyles(tabPreset)}
-                onClick={() => onSelect(view.id)}
-                onKeyDown={event => {
-                  if (event.key === "Delete" && view.onClose) { event.preventDefault(); close(view); return; }
-                  const next = event.key === "Home" ? 0 : event.key === "End" ? views.length - 1 : event.key === "ArrowRight" ? (index + 1) % views.length : event.key === "ArrowLeft" ? (index + views.length - 1) % views.length : null;
-                  if (next === null) return;
-                  event.preventDefault();
-                  onSelect(views[next].id);
-                  tabs.current.get(views[next].id)?.focus();
-                }}
-              ><span className={besideComposer ? "inline-flex min-w-0 max-w-full items-center gap-1.5" : "contents"}><TabLabel label={view.label} icon={besideComposer ? undefined : view.icon} dirty={view.dirty}>
-                {view.busyLabel ? <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-violet-500 dark:bg-violet-400" data-testid={`conversation-subtab-${view.id}-busy`} /> : null}
-                {view.attention}
-              </TabLabel></span>{view.description ? <span hidden id={`${view.panelId}-${view.id}-description`}>{view.description}</span> : null}</button>
-              {view.onClose ? <TabCloseButton label={`Close ${view.label} view`} onClose={() => close(view)}
-                className={`mr-1 text-inherit ${selected === view.id ? "" : CLOSE_ON_HOVER_CLASS}`} /> : null}
-            </div>
-          ))}
+          {pinChat ? items.slice(1) : items}
         </HorizontalTabStrip>
       </div>
       {!split && resources.length > 0 && activeId === "chat" ? chatActions : null}

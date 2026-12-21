@@ -67,6 +67,11 @@ for (const touch of [false, true]) {
     page.on("pageerror", error => errors.push(error.message));
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: touch, maxTouchPoints: 1 });
+    const pressAt = async (x: number, y: number) => {
+      if (!touch) return page.mouse.click(x, y);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
     await mountComposerViews(page);
     const pane = page.getByTestId("composer-pane");
     const strip = page.getByTestId("conversation-subtabs");
@@ -76,6 +81,7 @@ for (const touch of [false, true]) {
     let compactWidth: number | undefined;
     const files = ["docs/long-resource-name-that-should-truncate.md", ...Array.from({ length: 10 }, (_, i) => `docs/chapter-${i}.md`)];
     for (const { width, paneWidth } of [
+      { width: 320, paneWidth: null },
       { width: 390, paneWidth: null },
       { width: 768, paneWidth: null },
       { width: 1023, paneWidth: null },
@@ -91,6 +97,7 @@ for (const touch of [false, true]) {
       await expect(strip).toHaveAttribute("data-presentation", "composer");
       const paneBounds = (await pane.boundingBox())!;
       const stripBounds = (await strip.boundingBox())!;
+      const chatBounds = (await chat.boundingBox())!;
       expect(stripBounds.width).toBeLessThan(paneBounds.width - 40);
       if (compactWidth === undefined) compactWidth = stripBounds.width;
       else expect(Math.abs(stripBounds.width - compactWidth)).toBeLessThan(1);
@@ -105,11 +112,7 @@ for (const touch of [false, true]) {
       }
       await expect(page.getByTestId("approval-marker")).toBeVisible();
       const browserBounds = (await browser.boundingBox())!;
-      const edge = { x: browserBounds.width - 3, y: browserBounds.height / 2 };
-      if (touch) {
-        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: browserBounds.x + edge.x, y: browserBounds.y + edge.y }] });
-        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      } else await browser.click({ position: edge });
+      await pressAt(browserBounds.x + browserBounds.width - 3, browserBounds.y + browserBounds.height / 2);
       await expect(browser).toHaveAttribute("aria-selected", "true");
       await browser.press("Home");
       await expect(chat).toBeFocused();
@@ -125,7 +128,12 @@ for (const touch of [false, true]) {
       expect(lastBounds.x + lastBounds.width).toBeLessThanOrEqual(viewportBounds.x + viewportBounds.width + 1);
       expect((await strip.boundingBox())!.width).toBeLessThanOrEqual(paneBounds.width + 1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-      await last.focus();
+      // Tap the original location. A locator click would scroll Chat into view first.
+      await pressAt(chatBounds.x + chatBounds.width / 2, chatBounds.y + chatBounds.height / 2);
+      await expect(chat).toHaveAttribute("aria-selected", "true");
+      await expect(page.getByTestId("approval-marker")).toBeInViewport({ ratio: 1 });
+      await chat.press("End");
+      await expect(last).toBeFocused();
       await last.press("Delete");
       const previous = page.getByRole("tab", { name: "chapter-8.md", exact: true });
       await expect(previous).toBeFocused();

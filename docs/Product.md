@@ -501,8 +501,9 @@ without remounting the browser or composer on a resize.
 Below the desktop navigation breakpoint, Chat, Browser and file view tabs sit directly above
 the composer. They share its measured safe-area/keyboard placement and remain reachable when
 scrolling; a chat with no other views adds no row. Wide layouts keep the view bar at the top.
-The composer view strip joins the input's top toolbar and fits its tab labels instead of stretching across the input. Additional
-views scroll within the available pane width; each tab retains its 44px minimum touch height.
+The view tabs fit their labels in the composer's top toolbar. **Chat** stays on the left
+while the other tabs scroll. Returning to Chat brings a pending browser approval into view.
+Each tab retains its 44px minimum touch height.
 Conversation-owned screens without a composer retain their header view bar.
 Chat and Browser share one conversation composer and draft. In a single Browser view, AI
 requests use the current browser context; selecting Chat returns to the conversation history.
