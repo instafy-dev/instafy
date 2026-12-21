@@ -166,7 +166,7 @@ export function ChatBubbleRow({
             {avatar}
           </div>
         ) : null}
-        <div className={`min-w-0 max-w-full flex-1 ${isLeftAligned ? "" : "flex justify-end"}`}>
+        <div className={`chat-bubble-content min-w-0 max-w-full flex-1 ${isLeftAligned ? "" : "flex justify-end"}`}>
           {speakerMarker ? (
             <span
               aria-hidden="true"
@@ -188,7 +188,7 @@ export function ChatBubbleRow({
             />
           ) : null}
           {speakerIdentity ? (
-            <div className="mb-1.5 flex w-fit max-w-full" data-testid="chat-speaker-inline">
+            <div className="chat-bubble-speaker mb-1.5 flex w-fit max-w-full" data-testid="chat-speaker-inline">
               {speakerIdentity}
             </div>
           ) : null}

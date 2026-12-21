@@ -1148,6 +1148,9 @@ pub(super) async fn settle_failed_queued_jobs_with_message(
             "errorMessage": message,
             "agent": payload.pointer("/metadata/agent").cloned(),
         });
+        if kind == HELPER_MISSED_START {
+            metadata["evidenceCheck"] = json!("reading");
+        }
         if let Some(reason) = payload
             .get("requeuedReason")
             .and_then(serde_json::Value::as_str)
@@ -1166,7 +1169,7 @@ pub(super) async fn settle_failed_queued_jobs_with_message(
                 .try_get::<_, Option<Uuid>>("claude_code_login_id")
                 .ok()
                 .flatten();
-            if kind == DEPENDENCY_FAILED {
+            if kind == DEPENDENCY_FAILED || kind == HELPER_MISSED_START {
                 // This was a controller decision. The CLI never started and
                 // there is no Claude Code login failure to diagnose.
                 crate::claude_code_lane::stamp(map, login);
@@ -1685,6 +1688,19 @@ pub(crate) const AI_CONNECTION_REMOVED_MESSAGE: &str = "The AI connection this t
 
 const PLACEMENT_LOST_MESSAGE: &str =
     "The requested runtime disconnected. Check available runtimes and retry this task.";
+const HELPER_MISSED_START: &str = "evidence_helper_unavailable";
+const HELPER_MISSED_START_MESSAGE: &str =
+    "The helper couldn't start in time. The primary agent can still answer.";
+
+macro_rules! missed_helper_start {
+    () => {
+        concat!(
+            "exists (select 1 from runs work where work.id = agent_jobs.run_id and ",
+            crate::message_turns::late_evidence_helper!("agent_jobs", "work"),
+            ")"
+        )
+    };
+}
 
 /// Fails the queued jobs that the lease will never hand out:
 /// - those sent on their person's own AI connection that is gone since
@@ -1692,9 +1708,10 @@ const PLACEMENT_LOST_MESSAGE: &str =
 /// - those that run only once, holding device grants or running on their
 ///   person's own engine (`device_grants::run_once_job_cannot_start`): one a
 ///   lease of which ended, as `run_once_interrupted`, and a granted one past
-///   its minute to start, as `start_by_passed`. A local-engine turn that never
-///   started is never late: it waits for its person's computer
-///   (crate::claude_code_lane).
+///   its minute to start, as `start_by_passed`. Ordinary local-engine turns
+///   wait for their person's computer (crate::claude_code_lane).
+/// - an optional evidence helper still waiting for its first lease after
+///   a minute. The lead can answer from its own findings.
 ///
 /// Their open provider requests are canceled with them. A tick with nothing to
 /// fail runs one update, on the tick's connection.
@@ -1715,6 +1732,8 @@ async fn fail_jobs_that_can_no_longer_start(
              set status = 'failed',
                  outcome = 'failed',
                  error_message = case when ",
+                missed_helper_start!(),
+                " then $6 when ",
                 crate::sign_in_room::job_connection_is_gone!("agent_jobs"),
                 " then $4
                                       when payload ? 'required_runtime_id' then $5
@@ -1726,6 +1745,8 @@ async fn fail_jobs_that_can_no_longer_start(
                  updated_at = now()
              where status = 'queued' and (",
                 crate::device_grants::run_once_job_cannot_start!("$3"),
+                " or ",
+                missed_helper_start!(),
                 " or ",
                 crate::sign_in_room::job_connection_is_gone!("agent_jobs"),
                 " or (payload ? 'required_runtime_id' and (
@@ -1748,6 +1769,7 @@ async fn fail_jobs_that_can_no_longer_start(
                 &crate::device_grants::GRANTED_TURN_START_WITHIN_SECONDS,
                 &AI_CONNECTION_REMOVED_MESSAGE,
                 &PLACEMENT_LOST_MESSAGE,
+                &HELPER_MISSED_START_MESSAGE,
             ],
         )
         .await
@@ -1765,11 +1787,15 @@ async fn fail_jobs_that_can_no_longer_start(
     let (placement_lost, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| {
         row.get::<_, Option<&str>>("error_message") == Some(PLACEMENT_LOST_MESSAGE)
     });
+    let (missed, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| {
+        row.get::<_, Option<&str>>("error_message") == Some(HELPER_MISSED_START_MESSAGE)
+    });
     let (interrupted, late): (Vec<_>, Vec<_>) = rows
         .into_iter()
         .partition(|row| row.get::<_, i32>("lease_attempts") > 0);
     let mut failed = Vec::new();
     for (rows, code, message) in [
+        (missed, HELPER_MISSED_START, HELPER_MISSED_START_MESSAGE),
         (
             connection_removed,
             AI_CONNECTION_REMOVED_CODE,

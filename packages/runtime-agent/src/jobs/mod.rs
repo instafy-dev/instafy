@@ -7756,7 +7756,7 @@ impl JobProcessor {
         // construction for one scope can still be retried for the next.
         let http = once_cell::sync::OnceCell::new();
         let mut cards = Vec::new();
-        for scope in context_card_scope_requests(project_id, job.conversation_id) {
+        for scope in context_card_scope_requests(project_id, job) {
             match fetch_agent_context_cards_for_scope(
                 &http,
                 &self.config.controller_base_url,
@@ -22050,12 +22050,14 @@ fn context_recovery_lookup_section() -> String {
         .to_string()
 }
 
-fn context_card_scope_requests(
-    project_id: Uuid,
-    conversation_id: Option<Uuid>,
-) -> Vec<ContextCardScopeRequest> {
+fn context_card_scope_requests(project_id: Uuid, job: &LeaseJob) -> Vec<ContextCardScopeRequest> {
+    // Independent readers start with the question. A card from either
+    // scope could carry earlier findings into both answers.
+    if job.payload.pointer("/metadata/parallelDecision/evidence") == Some(&JsonValue::Bool(true)) {
+        return Vec::new();
+    }
     let mut scopes = Vec::new();
-    if let Some(conversation_id) = conversation_id {
+    if let Some(conversation_id) = job.conversation_id {
         scopes.push(ContextCardScopeRequest {
             scope_kind: "conversation",
             scope_id: conversation_id.to_string(),
@@ -42716,9 +42718,11 @@ pub(crate) mod tests {
     fn context_card_scope_requests_include_conversation_before_project() {
         let project_id = Uuid::new_v4();
         let conversation_id = Uuid::new_v4();
+        let mut job = test_lease_job(Some("feature"), json!({}));
+        job.conversation_id = Some(conversation_id);
 
         assert_eq!(
-            context_card_scope_requests(project_id, Some(conversation_id)),
+            context_card_scope_requests(project_id, &job),
             vec![
                 ContextCardScopeRequest {
                     scope_kind: "conversation",
@@ -42731,13 +42735,27 @@ pub(crate) mod tests {
             ]
         );
 
+        job.conversation_id = None;
         assert_eq!(
-            context_card_scope_requests(project_id, None),
+            context_card_scope_requests(project_id, &job),
             vec![ContextCardScopeRequest {
                 scope_kind: "project",
                 scope_id: project_id.to_string()
             }]
         );
+    }
+
+    #[test]
+    fn independent_evidence_readers_skip_conversation_and_project_cards() {
+        let project_id = Uuid::new_v4();
+        let mut job = test_lease_job(
+            Some("feature"),
+            json!({"metadata":{"parallelDecision":{"split":true,"evidence":true}}}),
+        );
+        job.conversation_id = Some(Uuid::new_v4());
+        assert!(context_card_scope_requests(project_id, &job).is_empty());
+        job.payload["metadata"]["parallelDecision"]["evidence"] = json!(false);
+        assert_eq!(context_card_scope_requests(project_id, &job).len(), 2);
     }
 
     #[test]

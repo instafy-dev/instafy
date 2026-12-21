@@ -264,6 +264,18 @@ describe("useRunFailureAutoRetry", () => {
     expect(latestAutoRetryingKey).toBeNull();
   });
 
+  it("does not resend an optional check when other turns have not loaded", async () => {
+    const autoRetry = vi.fn().mockResolvedValue(undefined);
+    const prompt = userMessage("Which timetable applies?");
+    const failure = failureMessage("failure-1", MISSING_FINAL_MESSAGE, 2);
+    const check = { ...failure, metadata: { ...failure.metadata, evidenceCheck: "reading" } };
+    const props = { conversationKey: "conv-1", isBusy: false, autoRetry };
+    await render({ ...props, messages: [prompt] });
+    await rerender({ ...props, messages: [prompt, check] });
+    expect(autoRetry).not.toHaveBeenCalled();
+    expect(latestAutoRetryingKey).toBeNull();
+  });
+
   it("(c) does not auto-retry beyond MAX per origin (manual fallback)", async () => {
     const autoRetry = vi.fn().mockResolvedValue(undefined);
     const prompt = userMessage("Build me a landing page");

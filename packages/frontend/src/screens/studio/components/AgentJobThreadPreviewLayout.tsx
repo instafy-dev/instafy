@@ -24,6 +24,7 @@ import { ActionRequestOrPreviewEntry } from "./ActionRequestOrPreviewEntry";
 import { ChatMessageAvatar } from "./ChatMessageAvatar";
 import type { AssistantAvatarMotion } from "./chatAssistantIdentity";
 import { ChoiceQuestionCard } from "./ChoiceQuestionCard";
+import { EvidenceReading } from "./EvidenceReading";
 import { useReplyChoiceQuestion } from "./choiceQuestionHost";
 import { IntegrationRequestEntry, SecretRequestEntry } from "./ChatCredentialRequestEntries";
 import { MultiAgentPlanEntry } from "./MultiAgentPlanEntry";
@@ -1032,11 +1033,15 @@ export function AgentJobThreadPreviewLayout({
 
         {showReplyBody ? (
           <div
-            className={`relative ${showActivityLine ? "pt-1" : "pt-2"} pb-0`}
+            className={`chat-thread-reply relative ${showActivityLine ? "pt-1" : "pt-2"} pb-0`}
             data-workflow-spine-notch-anchor={hideThreadSpine ? "true" : undefined}
           >
             {renderThreadPreviewNotch()}
-            <div className="min-w-0">
+            <EvidenceReading
+              message={finalSummaryMessage}
+              inline={!showActivityLine && !showThreadPreviewHeader && !turnEngineSpeakerLine &&
+                !shownReplyNotes.length && !cards.length && !browserApproval && !latestFiles}
+            >
               <div
                 className={
                   terminalStatusMarker && !quietRetry
@@ -1079,7 +1084,7 @@ export function AgentJobThreadPreviewLayout({
                   <MessageContent content={previewText} projectId={projectId ?? null} />
                 ) : null}
               </div>
-            </div>
+            </EvidenceReading>
           </div>
         ) : null}
 

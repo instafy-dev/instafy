@@ -154,14 +154,14 @@ describe("useChatSubmitFlow queued composer draft", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  const request = { primaryId: "primary", partnerId: "second", partnerHandle: "lee" };
+  const request = { primaryId: "primary", partnerId: "second", partnerHandle: "lee", research: true } as const;
   const partnerChoice = {
     primaryHandle: "octo", draftKey: JSON.stringify(["user-1", "project-1", "conversation-local"]), request,
   };
   const direct = {
     isAssistantTyping: false,
     activeProjectId: "project-1",
-    inputValue: "@octo Update the report",
+    inputValue: "@octo Which claims in the report have supporting evidence?",
     resolvePromptAgentTargets: () => ({ ...OCTO_SELECTION, explicitMentionedHandles: ["octo"], mentionedHandles: ["octo"] }),
   };
 

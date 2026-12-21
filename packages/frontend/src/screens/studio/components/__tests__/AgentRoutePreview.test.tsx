@@ -31,6 +31,7 @@ describe("agent routing before send", () => {
   const onDraft = vi.fn();
   const onManage = vi.fn();
   const onWait = vi.fn();
+  const onPartnerRequest = vi.fn();
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     host = document.createElement("div");
@@ -91,6 +92,7 @@ describe("agent routing before send", () => {
       stickyMentionedAgent: "build",
     });
     const partnerPicker = useAutomaticPartner({ draft, selection, routes, agents, draftKey: scope, disabled });
+    onPartnerRequest(partnerPicker?.choice?.request);
     return <AgentRoutePreview menu={openTag(selection.targetHandles[0]!)} draft={draft} routes={routes}
       handoff={null} onDraft={onDraft} onManage={onManage} selection={selection} partnerPicker={partnerPicker}
       canEdit disabled={false} busy={false} />;
@@ -103,11 +105,15 @@ describe("agent routing before send", () => {
       option.labels?.[0]?.textContent === "Ask for help if useful")!;
     expect(Array.from(select.options, o => o.text)).toEqual(["No helper", "@review", "@write"]);
     expect(select.value).toBe("");
+    expect(onPartnerRequest).toHaveBeenLastCalledWith(undefined);
     const pick = (id: string) => {
       select.value = id;
       act(() => { select.dispatchEvent(new Event("change", { bubbles: true })); });
     };
     pick("help");
+    expect(onPartnerRequest).toHaveBeenLastCalledWith({
+      primaryId: "lead", partnerId: "help", partnerHandle: "review", research: true,
+    });
     const indication = () => host.querySelector('[data-testid="agent-route-preview"]');
     expect(indication()?.textContent).toContain("@review can help");
     act(() => root.render(<PartnerDraft draft={draft + " please"} />));
@@ -115,6 +121,7 @@ describe("agent routing before send", () => {
     pick("author");
     expect(indication()?.textContent).toContain("@write can help");
     press("@write can help");
+    expect(onPartnerRequest).toHaveBeenLastCalledWith(undefined);
     expect(select.value).toBe("");
     expect(indication()).toBeNull();
     expect(onDraft).not.toHaveBeenCalled();

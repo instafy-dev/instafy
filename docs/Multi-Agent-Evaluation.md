@@ -77,6 +77,16 @@ cleanup removes the child from its manager before awaiting shutdown in a detache
 An empty manager therefore does not prove that this pending cleanup has finished. The
 runtime does not claim complete process containment or a verified barrier for that case.
 
+## Checking evidence in ordinary chat
+
+Ask the question in your own words. For example, “The timetable and the holiday
+notice disagree. Which departure can I promise guests on Saturday?” Include
+the records or tell the agent where it can read them. The built-in collaboration
+skill asks the lead to answer directly when the evidence is enough, follow the
+specific reference or exception that could change the decision and leave
+uncertainty visible when a search comes up empty. This guidance adds no
+separate planning call. It does not grant another account access to the request.
+
 ## Asking for help on one message
 
 In an existing, idle chat you started, begin a plain text request with one `@handle`.
@@ -93,7 +103,8 @@ review request.
 If the space limits either agents per plan or concurrent agents to one, the primary
 works alone without a planning call. Otherwise, the primary connection can make one
 tool-free decision using the message alone. It can pick two distinct phrases from
-the request for independent coding work. Unclear answers and timeouts leave the
+the request for independent coding work or one phrase for an independent evidence
+check. Unclear answers and timeouts leave the
 work with the primary. The controller rechecks both profiles and
 capacity before splitting. The space must allow at least two agents per plan and have
 two free slots after queued and leased jobs. Both runtimes must be idle, self-hosted,
@@ -103,6 +114,33 @@ the space's Git repository (`savesToSpaceGit: true`). At dispatch, only the seco
 the pair may take the Claude Code helper's login. Proxy jobs stay pinned. Claude Code
 uses the normal owner-only lease. All three leases require the online Git checkout
 chosen for the run, even if the same login is ready on another computer.
+
+### Independent evidence check
+
+Use a private chat with no other participants and include the whole question
+in the message. The helper menu must offer evidence checks. Older clients only
+authorize separate edits. Both runtimes must support independent readings and
+tool-free comparison (`evidenceChecks`) at dispatch and at lease. With automatic
+placement, the lead can leave the only computer with the helper's login free
+for that helper. A selected computer takes precedence. Chats with a saved goal
+stay with the lead. The lead can keep working alone, or ask the second
+reader to test a specific assumption, conflicting source, calculation or exception.
+The controller accepts only a unique phrase copied from the question. It checks
+the chat and both agents before creating jobs.
+
+The readers work independently with read-only scope. They start without earlier
+chat messages or provider sessions. Each can inspect permitted sources and each
+uses its own account. The primary then compares their completed findings in
+a tool-free turn, using only the question and reports. The extra turns consume
+usage. Expand a reading to inspect its sources. A failed helper leaves the
+lead's report available for a qualified answer. If the optional helper never
+starts, the controller stops waiting on its next sweep after one minute.
+This deadline does not limit a running check or an ordinary local turn.
+Oversized reports (over 12,000 bytes), incomplete turns and tool transcripts
+are excluded. A failed lead prevents synthesis. A fresh request needs a new
+helper choice.
+
+### Independent edits
 
 Both writers get whole-space access. The instructions to edit separate files and stop
 on overlap are advisory. A failed, canceled or conflicted prerequisite blocks the final

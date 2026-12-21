@@ -322,7 +322,9 @@ export function useRunFailureAutoRetry({
       return;
     }
     const candidate = messages[messages.length - 1];
-    if (!candidate) {
+    // A one-send evidence check already has its own continuation. Even
+    // before sibling runs arrive, never resend the question on its behalf.
+    if (!candidate || candidate.metadata?.evidenceCheck === "reading") {
       return;
     }
     if (baselineFailureIdsRef.current.has(candidate.id)) {

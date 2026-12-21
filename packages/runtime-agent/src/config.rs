@@ -293,6 +293,8 @@ impl Config {
             // This runtime runs a job holding device grants as a bounded granted turn
             // (`provider_mcp`); the controller leases such a job to no other runtime.
             map.insert("grantedTurns".to_string(), serde_json::json!(true));
+            // Fresh evidence readers and a tool-free final comparison.
+            map.insert("evidenceChecks".to_string(), serde_json::json!(true));
             let conversations = map
                 .entry("conversations".to_string())
                 .or_insert_with(|| serde_json::json!({}));
@@ -849,6 +851,7 @@ mod tests {
         );
         // Without it the controller leases this runtime no job holding device grants.
         assert_eq!(config.capabilities["grantedTurns"], json!(true));
+        assert_eq!(config.capabilities["evidenceChecks"], json!(true));
         assert!(config.capabilities.get("claudeCode").is_none());
         assert_eq!(
             config.runtime_access_token.as_deref(),

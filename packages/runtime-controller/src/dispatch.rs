@@ -1700,7 +1700,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
 ) -> Result<DispatchPromptResponse, (StatusCode, Json<ApiError>)> {
     let started = Instant::now();
     let candidate = Box::pin(automatic_partner::plan(state, context, &mut request)).await?;
-    // Only the guarded research route stamps a job with its recipient.
+    // Only the controller can bind an isolated research step to its recipient.
     ensure_object(&mut request.metadata).remove("researchAgentId");
     crate::conversation_goals::strip_job_claims(&mut request.metadata);
     if request.goal_wakeup.is_none()
@@ -2889,7 +2889,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
 
     // Keep an eligible computer free without reserving it or changing a
     // preference. This is an ordinary target, recoverable if the peer stops.
-    let research_runtime = match request.research_partner.take() {
+    let mut research_runtime = match request.research_partner.take() {
         Some(pair)
             if plain_turn
                 && runtime_id.is_none()
@@ -3054,7 +3054,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
 
     // Only the two authorized, independent checkouts may work without taking
     // turns. A normal multi-recipient send retains its original ordering.
-    let split = match candidate {
+    let mut split = match candidate {
         Some(candidate)
             if plain_turn
                 && may_take_turns
@@ -3069,34 +3069,45 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 && hand_back_claim.is_none()
                 && site_intent_claim.is_none() =>
         {
-            Box::pin(candidate.admit(
-                state,
-                context,
-                &transaction,
-                &mut request,
-                &mut agent_runs,
-                &mut prompt_segments,
-                runtime_id,
-            ))
+            Box::pin(
+                candidate.admit(
+                    state,
+                    context,
+                    &transaction,
+                    &mut request,
+                    &conversation,
+                    &mut agent_runs,
+                    &mut prompt_segments,
+                    runtime_id,
+                    strict_runtime_id.is_none()
+                        && research_runtime.is_none()
+                        && project_runtime_preference
+                            .as_ref()
+                            .is_none_or(|p| !p.chosen_by_a_person()),
+                ),
+            )
             .await?
         }
         _ => None,
     };
+    // Apply the automatic placement only after the pair has been admitted.
+    // A solo fallback keeps the same machine and preferences as any other send.
+    if let Some(record) = split.as_mut().and_then(|s| s.auto_lead.take()) {
+        runtime_id = Some(record.id);
+        runtime_display_name = record.display_name.clone();
+        request.runtime_id = runtime_id;
+        request.runtime_display_name = runtime_display_name.clone();
+        ensure_object(&mut request.metadata).remove("runtimePreference");
+        research_runtime = Some(record);
+    }
     let agent_handles_for_scope: Vec<String> = agent_runs
         .iter()
         .map(|(_, target)| target.handle.clone())
         .collect();
-    let write_scope_plan = if split.is_some() {
+    let write_scope_plan = if let Some(split) = &split {
         agent_handles_for_scope
             .into_iter()
-            .map(|handle| {
-                (
-                    handle,
-                    AgentWriteScopeAssignment::unscoped(
-                        "independent assignment on a separate runtime",
-                    ),
-                )
-            })
+            .map(|handle| (handle, split.work_scope()))
             .collect()
     } else {
         build_agent_write_scope_plan(
@@ -3180,10 +3191,17 @@ pub(crate) async fn process_dispatch_prompt_timed(
         ));
         earlier_turn_runs.push(((*run_id, target.handle.as_str()), target.claude_code));
         if !waited_for.is_empty() {
+            // A comparison waits for both readers but can still answer from
+            // the lead's evidence if the optional helper fails. A combined
+            // edit verification still needs both successful writers.
+            let lead_only = split
+                .as_ref()
+                .filter(|s| s.checks_evidence() && s.required(run_id).is_some())
+                .map(|_| HashSet::from([target.handle.clone()]));
             crate::message_turns::stamp_run(
                 ensure_object(&mut run_request.metadata),
                 &waited_for,
-                required,
+                lead_only.as_ref().or(required),
             );
         }
         if target.claude_code {
@@ -4054,7 +4072,11 @@ pub(crate) async fn process_dispatch_prompt_timed(
         // its person's, with this agent, in this conversation, on the login
         // its job expects, on whichever of their computers holds it
         // (docs/Local-Engine-Turns.md 11.9, 11.19).
-        let provider_conversation_state = if target.claude_code {
+        // A self-contained evidence check must not resume a thread (including
+        // a local session) that already contains the other reader's answer.
+        let provider_conversation_state = if split.as_ref().is_some_and(|s| s.checks_evidence()) {
+            None
+        } else if target.claude_code {
             match (context.user_id, request.conversation_id) {
                 (Some(person), Some(conversation_id)) => {
                     crate::claude_code_lane::load_session(
@@ -7382,7 +7404,10 @@ pub(crate) async fn load_provider_conversation_state_for_job(
     // latest state. A present stable ID takes precedence over a reused handle.
     let row = transaction
         .query_opt(
-            "select j.proxy_metadata->'conversation' as conversation_state
+            // After a private comparison, replay the visible chat on the next
+            // turn. Neither isolated reader thread contains the final answer.
+            "select case when r.metadata #> '{parallelDecision,evidence}' = 'true'::jsonb
+                         then null else j.proxy_metadata->'conversation' end as conversation_state
              from runs r
              join agent_jobs j on j.run_id = r.id
                and j.project_id = r.project_id
@@ -7392,8 +7417,9 @@ pub(crate) async fn load_provider_conversation_state_for_job(
                -- Each engine resumes only its own state: a local-engine
                -- turn's is claude_code_lane::load_session's.
                and j.engine is null
-               and j.proxy_metadata->'conversation' is not null
-               and j.proxy_metadata->'conversation' <> 'null'::jsonb
+               and (r.metadata #> '{parallelDecision,evidence}' = 'true'::jsonb
+                    or (j.proxy_metadata->'conversation' is not null
+                        and j.proxy_metadata->'conversation' <> 'null'::jsonb))
                and (r.metadata->>'jobId' is null
                     or r.metadata->>'jobId' = j.id::text)
                and (j.credential_id = $3::uuid

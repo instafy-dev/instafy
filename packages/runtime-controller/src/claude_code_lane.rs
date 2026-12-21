@@ -1395,6 +1395,10 @@ pub(crate) async fn load_session(
                 and (j.payload ->> 'user_id') = $3
                 and (j.payload #>> '{metadata,agent,id}') = $4
                 and j.claude_code_login_id = $6
+                -- A one-off independent reading is not a continuation of
+                -- this person's chat with the local agent.
+                and not exists (select 1 from runs r where r.id=j.run_id
+                                 and r.metadata #> '{parallelDecision,evidence}'='true'::jsonb)
                 and j.proxy_metadata -> 'conversation' is not null
                 and j.proxy_metadata -> 'conversation' <> 'null'::jsonb
                 and (j.proxy_metadata #>> '{conversation,provider}') = $5

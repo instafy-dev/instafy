@@ -183,6 +183,9 @@ for (const mobile of [false, true]) {
       const picker = agentOptions(page).getByLabel("Ask for help if useful");
       await open();
       await expect(picker).toHaveValue("");
+      const disclosure = agentOptions(page).getByText(/The helper can see your full message/);
+      await expect(disclosure).toBeInViewport({ ratio: 1 });
+      await expect(picker).toHaveAccessibleDescription(/full message.*edit a separate part.*private chats.*check evidence without editing/);
       await expect(picker).toBeInViewport({ ratio: 1 });
       if (mobile) expect((await picker.boundingBox())!.height).toBeGreaterThanOrEqual(44);
       await picker.selectOption("engineering-reviewer");

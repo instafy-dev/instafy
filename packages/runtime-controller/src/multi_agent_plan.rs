@@ -346,7 +346,9 @@ fn ensure_parent_job_allows_multi_agent_plan(
     if engine.is_some() {
         return Err(crate::claude_code_lane::plans_nothing());
     }
-    if job_payload.pointer("/metadata/researchAgentId").is_some() {
+    if job_payload.pointer("/metadata/researchAgentId").is_some()
+        || crate::message_turns::evidence_check(job_payload)
+    {
         return Err(bad_request(
             "The research coordinator assigns work. Return findings without starting another team.",
         ));
