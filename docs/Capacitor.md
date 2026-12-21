@@ -30,6 +30,17 @@ the Capawesome plugin is used only for device identity, download, staging, rollb
 and reload. After changing OTA plugin dependencies or config, rerun `pnpm -C packages/frontend cap:sync`
 so the native projects pick up plugin changes.
 
+### Checking for an app update
+
+Open the update row in the profile menu. **Installed app** shows the native version and build
+when the device provides them. **Show details** lists the web build, channel, bundle and last
+recorded check. A check from before the running web build remains in those details for diagnosis.
+Use **Check now** for a fresh result.
+
+**Up to date** means the controller confirmed the current bundle or the offered bundle is
+already running. **Update unavailable** explains a compatibility or rollout decision. A failed
+check can be retried. **Restart to update** appears once a new bundle is staged.
+
 ## Iteration
 
 ```bash
@@ -450,6 +461,14 @@ pnpm test:e2e
 pnpm test:e2e:smoke
 pnpm test:e2e:headed
 ```
+
+### Update checks during device testing
+
+The camera smoke test's `disableNativeOta` query flag applies only to the current document.
+On an ordinary native launch, Studio removes the legacy `instafy.nativeOtaDisabled` preference.
+The iOS UI-test override and Android debug policy still apply to automatic and manual checks.
+The first normal launch of a new native build can therefore repair a previous installation that
+stopped polling. An installation that no longer checks cannot fetch its own repair over the air.
 
 ## OTA packaging boundary
 

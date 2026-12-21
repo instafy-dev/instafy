@@ -116,6 +116,8 @@ export function deriveNativeOtaPhaseAction(input: {
   supported: boolean;
   state: NativeOtaStoredState;
   lastCheck: NativeOtaLastCheckSnapshot | null;
+  lastError?: string | null;
+  builtAt?: string;
 }): {
   phase: string | null;
   primary_action: AppUpdateAction;
@@ -136,7 +138,18 @@ export function deriveNativeOtaPhaseAction(input: {
     };
   }
 
-  if (!input.lastCheck) {
+  // A failed check leaves the previous successful snapshot in storage.
+  if (input.lastError) {
+    return { phase: "error", primary_action: "check" };
+  }
+
+  // Native app upgrades can retain a decision made for the previous install.
+  const checkedAt = Date.parse(input.lastCheck?.checked_at ?? "");
+  if (
+    !input.lastCheck ||
+    !Number.isFinite(checkedAt) ||
+    (input.builtAt && checkedAt < Date.parse(input.builtAt))
+  ) {
     return {
       phase: "idle",
       primary_action: "check",
@@ -163,9 +176,23 @@ export function deriveNativeOtaPhaseAction(input: {
   }
 
   return {
-    phase: "up_to_date",
+    phase: input.lastCheck.reason === "already_active" ? "up_to_date" : "unavailable",
     primary_action: "check",
   };
+}
+
+export function nativeUpdateUnavailableMessage(reason: string | null): string {
+  switch (reason) {
+    case "native_version_too_old":
+    case "native_build_incompatible":
+      return "This update needs a different app version. Check for updates where you installed Instafy.";
+    case "rollout_excluded":
+      return "This update hasn’t reached your device yet. Check again later.";
+    case "channel_not_configured":
+      return "There’s no release on this channel yet. Check again later.";
+    default:
+      return "No update was offered. Check again later.";
+  }
 }
 
 export function resolveNativeOtaAvailableVersion(input: {
@@ -173,14 +200,9 @@ export function resolveNativeOtaAvailableVersion(input: {
   phase: string | null;
   lastCheck: NativeOtaLastCheckSnapshot | null;
 }): string | null {
-  const bundleVersion = input.lastCheck?.bundle_version ?? null;
-  if (!bundleVersion) {
-    return null;
-  }
-  if (input.phase === "up_to_date" && bundleVersion === input.current_bundle_version) {
-    return null;
-  }
-  return bundleVersion;
+  if (input.phase !== "update_available") return null;
+  const bundleVersion = input.lastCheck?.bundle_version;
+  return bundleVersion && bundleVersion !== input.current_bundle_version ? bundleVersion : null;
 }
 
 function buildDesktopMetadata(status: DesktopUpdaterBridgeStatus | null): AppReleaseMetadata {
@@ -245,18 +267,24 @@ async function buildNativeMetadata(): Promise<AppReleaseMetadata> {
     supported,
     state: storedState,
     lastCheck,
+    lastError,
+    builtAt: instafyBuildInfo.builtAt,
   });
-  const availableVersion = resolveNativeOtaAvailableVersion({
-    current_bundle_version: currentState.bundle_version,
-    phase: derived.phase,
-    lastCheck,
-  });
+  const availableVersion = derived.phase === "downloaded"
+    ? storedState.pending.bundle_version
+    : resolveNativeOtaAvailableVersion({
+      current_bundle_version: currentState.bundle_version,
+      phase: derived.phase,
+      lastCheck,
+    });
   return {
     build: instafyBuildInfo,
     runtime_surface: "native-ota",
     binary: {
       version: identity?.native_version ?? instafyBuildInfo.packageVersion,
-      label: formatInstafyBuildLabel(instafyBuildInfo),
+      label: identity?.native_build
+        ? `Build ${identity.native_build}`
+        : formatInstafyBuildLabel(instafyBuildInfo),
       platform: browserPlatform(),
     },
     updates: {
@@ -376,6 +404,15 @@ export function summarizeAppUpdateState(metadata: AppReleaseMetadata): AppUpdate
     };
   }
 
+  if (metadata.runtime_surface === "native-ota" && updates.phase === "unavailable") {
+    return {
+      title: "Update unavailable",
+      detail: "Check now",
+      emphasis: "neutral",
+      show: true,
+    };
+  }
+
   if (updates.phase === "up_to_date") {
     return {
       title: "Up to date",
@@ -399,7 +436,10 @@ export function buildReleaseMetadataDetailRows(metadata: AppReleaseMetadata): Ar
 }> {
   const rows: Array<{ label: string; value: string }> = [
     { label: "Binary", value: metadata.binary.version || "Unknown" },
-    { label: "Build", value: metadata.build.releaseId },
+    {
+      label: metadata.runtime_surface === "native-ota" ? "Web build" : "Build",
+      value: metadata.build.releaseId,
+    },
   ];
 
   if (metadata.build.gitCommitShort || metadata.build.gitCommit) {

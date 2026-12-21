@@ -22,7 +22,11 @@ import {
 } from "../../../desktop/updates/client";
 import { applyStagedNativeOtaUpdate, triggerNativeOtaCheck } from "../../../mobile/ota/bootstrap";
 import { otaIsSupportedOnThisClient } from "../../../mobile/ota/shared";
-import { resolveDesktopDownloadFeedback, summarizeAppUpdateState } from "../../../updates/releaseMetadata";
+import {
+  nativeUpdateUnavailableMessage,
+  resolveDesktopDownloadFeedback,
+  summarizeAppUpdateState,
+} from "../../../updates/releaseMetadata";
 import { getAppAcquisitionTarget } from "../../../updates/desktopAcquisition";
 import { DESKTOP_APP_PUBLIC_LATEST_URL } from "../../../updates/desktopReleaseManifest";
 import { useAppUpdateMetadata } from "../../../updates/useAppUpdateMetadata";
@@ -63,6 +67,7 @@ export function StudioAccountMenu({
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
   const [updateDialogShowDetails, setUpdateDialogShowDetails] = useState(false);
   const [updateActionPending, setUpdateActionPending] = useState(false);
+  const [failedSnapshotAt, setFailedSnapshotAt] = useState<string | null>();
   const updateLongPressTimerRef = useRef<number | null>(null);
   const suppressUpdateRowClickRef = useRef(false);
   useNativeBackButtonAction(updateDialogOpen, () => {
@@ -91,9 +96,27 @@ export function StudioAccountMenu({
   const avatarUrl = profile?.avatarUrl?.trim() || null;
   const updateEntrySupported = desktopUpdaterBridgeAvailable() || otaIsSupportedOnThisClient();
   const {
-    metadata: updateMetadata,
+    metadata,
     refresh: refreshUpdateMetadata,
   } = useAppUpdateMetadata(updateEntrySupported);
+  // Storage can be unavailable. A failed manual check must still supersede a
+  // cached success until a fresh check replaces that snapshot.
+  const updateMetadata = useMemo(() => {
+    if (
+      metadata?.runtime_surface !== "native-ota" ||
+      metadata.updates.last_checked_at !== failedSnapshotAt ||
+      metadata.updates.phase === "downloaded"
+    ) return metadata;
+    return {
+      ...metadata,
+      updates: {
+        ...metadata.updates,
+        phase: "error",
+        primary_action: "check" as const,
+        available_version: null,
+      },
+    };
+  }, [metadata, failedSnapshotAt]);
   const updatePresentation = useMemo(
     () => (updateMetadata ? summarizeAppUpdateState(updateMetadata) : null),
     [updateMetadata],
@@ -220,14 +243,19 @@ export function StudioAccountMenu({
           current.updates.primary_action === "download" ||
           current.updates.primary_action === "check"
         ) {
-          const result = await triggerNativeOtaCheck();
+          const result = await triggerNativeOtaCheck().catch(() => null);
           const nextMeta = await refreshUpdateMetadata();
-          if (nextMeta?.updates.phase === "downloaded") {
+          setFailedSnapshotAt(result ? undefined : current.updates.last_checked_at);
+          if (!result) {
+            showStatus("Instafy couldn’t check for updates. Try again.", "error", 4000);
+          } else if (nextMeta?.updates.phase === "downloaded") {
             showStatus("Update is ready. Restart to apply it.", "success", 3000);
-          } else if (result?.update_available) {
-            showStatus("Update detected. Instafy is staging it now.", "success", 3000);
-          } else {
+          } else if (result.update_available || nextMeta?.updates.last_error) {
+            showStatus("Instafy couldn’t prepare the update. Try again.", "error", 4000);
+          } else if (result.reason === "already_active") {
             showStatus("Instafy is up to date.", "success", 2500);
+          } else {
+            showStatus(nativeUpdateUnavailableMessage(result.reason), "info", 4500);
           }
           return;
         }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { NATIVE_OTA_STATUS_CHANGED_EVENT } from "../mobile/ota/state";
 import { DESKTOP_UPDATER_STATUS_CHANGED_EVENT } from "../desktop/updates/state";
 import {
   collectAppReleaseMetadata,
@@ -29,19 +30,13 @@ export function useAppUpdateMetadata(supported: boolean) {
     }
 
     void refresh();
-    const handleDesktopUpdaterStatusChanged = () => {
-      void refresh();
-    };
-    window.addEventListener(
-      DESKTOP_UPDATER_STATUS_CHANGED_EVENT,
-      handleDesktopUpdaterStatusChanged,
-    );
+    const handleUpdate = () => { void refresh(); };
+    window.addEventListener(DESKTOP_UPDATER_STATUS_CHANGED_EVENT, handleUpdate);
+    window.addEventListener(NATIVE_OTA_STATUS_CHANGED_EVENT, handleUpdate);
     return () => {
       latestRequestIdRef.current += 1;
-      window.removeEventListener(
-        DESKTOP_UPDATER_STATUS_CHANGED_EVENT,
-        handleDesktopUpdaterStatusChanged,
-      );
+      window.removeEventListener(DESKTOP_UPDATER_STATUS_CHANGED_EVENT, handleUpdate);
+      window.removeEventListener(NATIVE_OTA_STATUS_CHANGED_EVENT, handleUpdate);
     };
   }, [refresh, supported]);
 

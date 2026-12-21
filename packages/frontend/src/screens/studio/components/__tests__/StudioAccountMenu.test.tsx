@@ -137,16 +137,70 @@ describe("shared Studio account controller", () => {
     expect(mocks.showStatus).toHaveBeenCalledExactlyOnceWith("Update kept for later.", "info", 2500);
   });
 
+  function nativeCheck() {
+    mocks.desktop = false; mocks.native = true;
+    mocks.metadata = metadata("native-ota", "check");
+    mocks.metadata.updates.phase = "up_to_date";
+    mocks.metadata.updates.last_checked_at = "2026-09-14T01:00:00Z";
+    mocks.metadata.updates.last_check_reason = "already_active";
+    return mocks.metadata;
+  }
+
+  it.each(["null", "throw"])("supersedes a cached success if the manual check returns %s", async failure => {
+    nativeCheck();
+    if (failure === "throw") mocks.otaCheck.mockRejectedValueOnce(new Error("Offline"));
+    else mocks.otaCheck.mockResolvedValueOnce(null);
+    await render(); await openUpdates();
+    await clickText("Check now");
+    expect(mocks.showStatus).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Try again"), "error", 4000);
+    const dialog = document.querySelector('[aria-label="App updates"]')!;
+    expect(dialog.textContent).toContain("Update check failed");
+    expect(dialog.textContent).not.toContain("Up to date");
+    mocks.otaCheck.mockResolvedValueOnce({ update_available: false, reason: "already_active" });
+    await clickText("Check now");
+    expect(mocks.showStatus).toHaveBeenLastCalledWith("Instafy is up to date.", "success", 2500);
+    expect(dialog.textContent).toContain("Up to date");
+  });
+
+  it.each([
+    ["native_version_too_old", "where you installed"],
+    ["native_build_incompatible", "where you installed"],
+    ["rollout_excluded", "reached your device"],
+    ["channel_not_configured", "release on this channel"],
+  ])("explains %s without opening technical details", async (reason, advice) => {
+    const current = nativeCheck();
+    current.updates.phase = "unavailable";
+    current.updates.last_check_reason = reason;
+    mocks.otaCheck.mockResolvedValue({ update_available: false, reason });
+    await render(); await openUpdates();
+    const dialog = document.querySelector('[aria-label="App updates"]')!;
+    expect(dialog.textContent).toContain("Update unavailable");
+    expect(dialog.textContent).toContain(advice);
+    await clickText("Check now");
+    expect(mocks.showStatus).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(advice), "info", 4500);
+  });
+
+  it("does not report staging when the download failed", async () => {
+    const current = nativeCheck();
+    mocks.otaCheck.mockResolvedValue({ update_available: true });
+    current.updates.last_error = "Download failed";
+    await render(); await openUpdates(); await clickText("Check now");
+    expect(mocks.showStatus).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Try again"), "error", 4000);
+  });
+
   it.each(["check", "install"] as const)("keeps native OTA %s available through the compact account menu", async action => {
     mocks.desktop = false; mocks.native = true;
     mocks.metadata = metadata("native-ota", action);
-    mocks.otaCheck.mockResolvedValue({ update_available: true });
+    mocks.otaCheck.mockImplementation(async () => {
+      mocks.metadata = metadata("native-ota", "install");
+      return { update_available: true };
+    });
     mocks.otaInstall.mockResolvedValue(true);
     await render(); await openUpdates();
     await clickText(action === "check" ? "Check now" : "Restart to update");
     expect(action === "check" ? mocks.otaCheck : mocks.otaInstall).toHaveBeenCalledOnce();
     expect(mocks.download).not.toHaveBeenCalled(); expect(mocks.install).not.toHaveBeenCalled();
-    expect(mocks.showStatus).toHaveBeenCalledWith(action === "check" ? "Update detected. Instafy is staging it now." : "Restarting to apply the staged update.", "success", 3000);
+    expect(mocks.showStatus).toHaveBeenCalledWith(action === "check" ? "Update is ready. Restart to apply it." : "Restarting to apply the staged update.", "success", 3000);
   });
 
   it("keeps developer tools outside the account menu", async () => {

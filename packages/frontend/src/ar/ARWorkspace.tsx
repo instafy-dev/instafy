@@ -69,7 +69,7 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
   partFocus?: PartFocus;
   onPick?: (part: PartPick) => void;
   updateStatus: ReactNode;
-  onPreview?: () => void;
+  onPreview?: () => Promise<void>;
   onDownload: () => void;
   savedModel: boolean;
   copyAction: ReactNode;
@@ -156,7 +156,10 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
         <ModelViewButton label="Download GLB" isDisabled={busy} onPress={onDownload}>
           <Download aria-hidden="true" />
         </ModelViewButton>
-        {onPreview && <ModelViewButton label="View in AR" isDisabled={busy} onPress={onPreview}>
+        {onPreview && <ModelViewButton label="View in AR" isDisabled={busy} onPress={() => {
+          // Quick Look can discard the canvas contents without a resize or context loss.
+          void onPreview().finally(() => view.current?.redraw());
+        }}>
           <CubeScan aria-hidden="true" />
         </ModelViewButton>}
         <ModelViewButton label="More model options" aria-expanded={optionsOpen} aria-controls={optionsId}
@@ -361,7 +364,7 @@ export default function ARWorkspace({
     </div> : <LoadingStatus>Updating model…</LoadingStatus>
   );
   const savedModel = !!(source && asset?.scene);
-  const preview = canPreview ? () => void run(async () => {
+  const preview = canPreview ? () => run(async () => {
     if (lifetime.current) await previewAsset(asset, edit, lifetime.current.signal);
   }, "Could not open AR. Check camera access and use a simpler model up to 12 MiB.") : undefined;
   const exportCopy = () => {
