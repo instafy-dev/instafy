@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { resolveViteReactDependencies } from "./viteComponentDependencies.js";
 
 async function screenshot(page: Page, info: TestInfo, name: string) {
@@ -78,6 +78,13 @@ for (const touch of [false, true]) {
     const chat = page.getByRole("tab", { name: "Chat", exact: true });
     const browser = page.getByRole("tab", { name: "Browser, approval needed", exact: true });
     const viewport = page.getByTestId("conversation-resource-tabs").locator(".overflow-x-auto");
+    const expectTabFits = async (tab: Locator) => {
+      const viewportBounds = (await viewport.boundingBox())!;
+      const itemBounds = (await tab.locator("..").boundingBox())!;
+      expect(itemBounds.x).toBeGreaterThanOrEqual(viewportBounds.x - 1);
+      expect(itemBounds.x + itemBounds.width).toBeLessThanOrEqual(viewportBounds.x + viewportBounds.width + 1);
+      await expect(tab.locator("..").getByRole("button", { name: /Close/ })).toBeInViewport({ ratio: 1 });
+    };
     let compactWidth: number | undefined;
     const files = ["docs/long-resource-name-that-should-truncate.md", ...Array.from({ length: 10 }, (_, i) => `docs/chapter-${i}.md`)];
     for (const { width, paneWidth } of [
@@ -122,10 +129,7 @@ for (const touch of [false, true]) {
       const last = page.getByRole("tab", { name: "chapter-9.md", exact: true });
       await expect(last).toHaveAttribute("aria-selected", "true");
       await expect(page.getByRole("button", { name: "Scroll views left" })).toBeEnabled();
-      const viewportBounds = (await viewport.boundingBox())!;
-      const lastBounds = (await last.locator("..").boundingBox())!;
-      expect(lastBounds.x).toBeGreaterThanOrEqual(viewportBounds.x - 1);
-      expect(lastBounds.x + lastBounds.width).toBeLessThanOrEqual(viewportBounds.x + viewportBounds.width + 1);
+      await expectTabFits(last);
       expect((await strip.boundingBox())!.width).toBeLessThanOrEqual(paneBounds.width + 1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       // Tap the original location. A locator click would scroll Chat into view first.
@@ -147,6 +151,7 @@ for (const touch of [false, true]) {
       const longName = page.getByRole("tab", { name: "long-resource-name-that-should-truncate.md", exact: true });
       await expect(longName).toBeFocused();
       await expect(longName).toHaveAttribute("title", "docs/long-resource-name-that-should-truncate.md");
+      await expectTabFits(longName);
       const label = longName.locator(".truncate");
       expect(await label.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
     }
