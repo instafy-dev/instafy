@@ -106,7 +106,9 @@ before asking to change the whole object or add a new part.
 For a model created by [Instafy Blender](Skill-Packs.md#make-an-editable-3d-model),
 select an existing part to change its dimensions, shape or color. For example,
 select a radio dial and ask “Make this a rounded square.” Open the new GLB to
-continue from that revision.
+continue from that revision. One tap selects one part. If you say “Make these bigger”
+without identifying a group, the agent should ask which parts and by how much
+before editing. You can specify both in a single request.
 
 With the Blender 0.4 editor, tap a tire and ask “Make all four wheels 20% larger
 in diameter. Keep them on the ground.” For wheels made of touching cylinders on a

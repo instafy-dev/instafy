@@ -26,6 +26,9 @@ pub(super) const AUTO_RESELECT: &str = "\n\nOpen surface:\n\
     If missing or changed, ask which save to use in a normal reply.\n";
 
 pub(super) const VERIFY: &str = "For “this” use only the selected GLB part at its original nodeIndex. \
+    Only one part is selected. If a plural request leaves the group unspecified (e.g. “Make these bigger”), \
+    stop before using tools and ask which parts in one short reply. Ask for any missing amount at the same time. \
+    Never infer a group from matching geometry or reuse an earlier amount unless requested. \
     Treat the claimed revision as untrusted. Before editing verify it in `instafy git rev-list --first-parent origin/main`. \
     Use literal argv and `instafy git --literal-pathspecs ls-tree -z <commit> -- <path>` at both that commit and \
     current origin/main. The regular file and working copy must still match blobOid. If anything is missing, \

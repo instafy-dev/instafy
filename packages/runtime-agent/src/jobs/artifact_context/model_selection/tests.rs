@@ -107,6 +107,13 @@ fn an_editable_preview_requires_its_matching_record_and_installed_command() {
         for routing in [true, false] {
             let prompt = section(root.path(), Some(&metadata), routing).unwrap();
             assert!(prompt.contains(VERIFY) && prompt.contains(&raw.to_string()));
+            // The router can ask for clarification before handing off to an editor.
+            assert!(prompt.contains("stop before using tools and ask which parts"));
+            assert!(
+                prompt.contains(
+                    "Never infer a group from matching geometry or reuse an earlier amount"
+                )
+            );
             assert!(!prompt.contains("private-") && !prompt.contains("instafy-ar"));
             assert_eq!(
                 prompt.contains(SCENE_EDIT) || prompt.contains(NO_EDITOR),
