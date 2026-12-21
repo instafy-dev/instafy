@@ -9,6 +9,7 @@ import "./verification.test.mjs";
 import "./allocation.test.mjs";
 import "./catalog.test.mjs";
 import "./pages.test.mjs";
+import "./follow-up.test.mjs";
 import "./record.test.mjs";
 
 const joint = cases.find(c => c.id === "joint-review");
