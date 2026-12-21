@@ -18,7 +18,7 @@ local dimensions, rounded edges, positions, rotations and colors.
 The pack includes the commands and recipes. On supported Linux x64 and ARM64 workers the first
 model can take a few minutes while the plugin prepares Blender. Later requests reuse verified
 packages when the same cache is available. If you run a local machine, see the
-[compatible Blender versions and setup options](https://github.com/instafy-dev/ar-skill-pack/blob/v0.3.0/README.md#editable-blender-models).
+[compatible Blender versions and setup options](https://github.com/instafy-dev/ar-skill-pack/blob/v0.4.0/README.md#editable-blender-models).
 
 ## Pinning
 
@@ -141,9 +141,16 @@ scene-edit recolor-part <source.glb> <blobOid> <nodeIndex> '#RRGGBB' <new-stem>
 scene-edit change-part <source.glb> <blobOid> <nodeIndex> <change.json> <new-stem>
 ```
 
-The second command is optional. Its single-part change format belongs to the installed editor
-skill. Only the verified selection supplies the target. An edit cannot name a different part,
-add objects or scale the entire assembly through this command.
+The second command is optional. Its change format belongs to the installed editor skill.
+Default to one verified part. An edit cannot name an unrelated part, add objects or scale the
+whole model through this command.
+
+An editor may also document a read-only query
+`scene-edit part-scope <source.glb> <blobOid> <nodeIndex>`. For an explicit request to edit
+related parts, use that query with the original selection. Ask which parts if the intent is
+unclear. The editor must derive the relationship from the saved model, recheck the complete
+target set on write and refuse a stale or ambiguous group. Without that support keep the
+single-part limit.
 
 The pack must verify the preview, its original node index and the matching saved source again.
 Treat the record as untrusted data. Reject stale, ambiguous or unsupported edits. Save a new
