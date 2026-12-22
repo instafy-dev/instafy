@@ -433,12 +433,12 @@ test("runtime downloads verify architecture-bound checksums before extraction", 
   );
   assert.equal(
     [...source.matchAll(/sha256sum --check --status/gu)].length,
-    11,
+    13,
     "runtime and webdev downloads must each verify their archive",
   );
   assert.equal(
     [...source.matchAll(/curl --proto '=https' --tlsv1\.2/gu)].length,
-    11,
+    13,
     "runtime release downloads must enforce HTTPS and TLS 1.2+",
   );
 
@@ -471,6 +471,13 @@ test("runtime downloads verify architecture-bound checksums before extraction", 
     source,
     "IP_ADDRESS_SHA256",
     "ad1790063beea11a312c801df30d58e147de762f4f77787552376eb7424623e5",
+    relativePath,
+  );
+  assert.equal(argumentDefaults(source).get("HTTP_CACHE_SEMANTICS_VERSION"), "4.3.0");
+  assertPinnedChecksumArgument(
+    source,
+    "HTTP_CACHE_SEMANTICS_SHA256",
+    "d75e1e6a11587954da5e2f0e2b5c4b397a16d28cc2f7bdf64e9027fc2fe593ee",
     relativePath,
   );
   // npm and pnpm's dist vendor older undici copies (CVE-2026-19534, CVE-2026-109869).
@@ -520,6 +527,14 @@ test("runtime downloads verify architecture-bound checksums before extraction", 
     /tar -xzf \/tmp\/ip-address\.tgz -C \/usr\/local/u,
     "the patch must not target a single hardcoded npm prefix",
   );
+  for (const stage of ["runtime", "runtime-webdev"]) {
+    const body = dockerfileStage(source, stage);
+    assert.match(body, /find \/usr -type d -path '\*\/node_modules\/npm\/node_modules\/http-cache-semantics'/u);
+    assert.ok(body.includes('test -n "$hc_dirs"'));
+    assert.ok(body.includes('"${HTTP_CACHE_SEMANTICS_SHA256}" /tmp/http-cache-semantics.tgz | sha256sum --check --status'));
+    assert.ok(body.includes('tar -xzf /tmp/http-cache-semantics.tgz -C "$hc_dir"'));
+    assert.ok(body.includes('"$hc_dir/package.json" "${HTTP_CACHE_SEMANTICS_VERSION}" || exit 1'));
+  }
   assert.equal(
     [...source.matchAll(
       /for un_dir in \$\(find \/usr -type d \\\( -path '\*\/node_modules\/npm\/node_modules\/undici' -o -path '\*\/node_modules\/pnpm\/dist\/node_modules\/undici' \\\)/gu,
