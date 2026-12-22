@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject, type RefObject } from "react";
 import { isUnreadEligibleConversationMessage } from "../../../conversations/unreadCount";
 import { isUUID } from "../../../utils/uuid";
+import { hasNotScrolledUpFromPin } from "./useChatScrollOrchestration";
 import type { ChatMessage } from "../types";
 
 const LIVE_BOTTOM_THRESHOLD_PX = 24;
@@ -18,6 +19,7 @@ interface NewMessagesOptions {
   messageTargetActive: boolean;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   shouldAutoScrollRef: MutableRefObject<boolean>;
+  pinnedScrollTopRef: RefObject<number | null>;
   composerOverlayRef?: RefObject<HTMLDivElement | null>;
   isReadingReady: (purpose?: "measure" | "display") => boolean;
   onJumpToLatest: () => void;
@@ -98,7 +100,6 @@ export function useChatNewMessages(options: NewMessagesOptions) {
   // reading position throughout the stream, including a mid-reply scroll.
   const liveDraft = options.hasReplyDraft && !messageTargetActive;
   const [draftBelow, setDraftBelow] = useState<string | null>(null);
-  const checkDraftFrame = useRef<number | null>(null);
   const pending = Boolean(scope && (pendingScope === scope || liveDraft));
   const settle = useCallback(() => {
     const node = scrollContainerRef.current;
@@ -107,17 +108,12 @@ export function useChatNewMessages(options: NewMessagesOptions) {
     if (current.visitKey !== visitKey || current.currentUserId !== currentUserId) return;
     const atNewest = readerAtNewest(node, current);
     if (atNewest) setPendingScope(null);
-    if (!liveDraft || atNewest || draftCoversChat(current) || current.shouldAutoScrollRef.current) {
-      setDraftBelow(liveDraft && draftCoversChat(current) ? scope : null);
-    } else if (draftBelow !== scope && checkDraftFrame.current === null) {
-      // A growing reply can get ahead of its bottom pin by one layout pass.
-      checkDraftFrame.current = window.requestAnimationFrame(() => {
-        checkDraftFrame.current = null;
-        const now = latest.current;
-        if (!now.shouldAutoScrollRef.current && !readerAtNewest(node, now)) setDraftBelow(scope);
-      });
-    }
-  }, [currentUserId, draftBelow, liveDraft, scope, scrollContainerRef, visitKey]);
+    // A reply can grow for several frames without the reader leaving the
+    // last bottom pin. Only movement above it warrants a live jump.
+    const following = current.shouldAutoScrollRef.current ||
+      hasNotScrolledUpFromPin(node, current.pinnedScrollTopRef.current);
+    setDraftBelow(liveDraft && !atNewest && (draftCoversChat(current) || !following) ? scope : null);
+  }, [currentUserId, liveDraft, scope, scrollContainerRef, visitKey]);
   useLayoutEffect(() => {
     const node = scrollContainerRef.current;
     if (!node || !scope || !enabled || !pending) return;
@@ -140,8 +136,6 @@ export function useChatNewMessages(options: NewMessagesOptions) {
     const grown = typeof MutationObserver === "undefined" ? null : new MutationObserver(settleOnce);
     grown?.observe(node, { childList: true, subtree: true, characterData: true });
     return () => {
-      if (checkDraftFrame.current !== null) window.cancelAnimationFrame(checkDraftFrame.current);
-      checkDraftFrame.current = null;
       node.removeEventListener("scroll", settle);
       resize?.disconnect();
       grown?.disconnect();

@@ -797,7 +797,7 @@ export function useChatScrollController({
 
     const observer = new ResizeObserver(() => {
       // Correct width changes before paint, including a rotation that clamped
-      // the browser to the bottom. Height-only changes still settle together.
+      // the browser to the bottom.
       const node = scrollContainerRef.current;
       const key = activeSnapshotKeyRef.current;
       const snapshot = key ? conversationScrollSnapshots.get(key) : null;
@@ -808,7 +808,15 @@ export function useChatScrollController({
         startHistoryScrollAnchor(node, snapshot.anchor);
         applyHistoryScrollAnchor(true);
       }
-      scheduleSync();
+      // ResizeObserver runs before paint. Waiting another frame here can
+      // expose a gap under a growing reply even though the reader never moved.
+      if (node && shouldAutoScrollRef.current && hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current) &&
+          node.scrollHeight > lastScrollHeightRef.current) {
+        if (frameId !== null) window.cancelAnimationFrame(frameId);
+        syncBottomState();
+      } else {
+        scheduleSync();
+      }
     });
     observer.observe(scrollContentNode);
     // A docked/hidden transcript can regain a viewport without changing content.

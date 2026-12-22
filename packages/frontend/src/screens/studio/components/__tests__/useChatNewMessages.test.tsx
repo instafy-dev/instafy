@@ -47,7 +47,7 @@ describe("new arrivals above the composer", () => {
     onJumpToLatest = vi.fn();
     options = { visitKey: "visit-a", routeKey: "route-a", currentUserId: "viewer-a", enabled: true,
       hasResolvedHistory: true, arrivalMessages: [message(1)], messageTargetActive: false,
-      scrollContainerRef: createRef<HTMLDivElement>(), shouldAutoScrollRef: { current: false },
+      scrollContainerRef: createRef<HTMLDivElement>(), shouldAutoScrollRef: { current: false }, pinnedScrollTopRef: { current: null },
       isReadingReady: () => true, onJumpToLatest };
     setRoute(options.routeKey);
     container = document.createElement("div");
@@ -83,18 +83,21 @@ describe("new arrivals above the composer", () => {
     expect(action()?.textContent).toBe("New messages");
   });
 
-  it("does not flash a jump when a growing reply is pinned again on the next frame", async () => {
+  it("waits for movement away from the pin even if growth takes several frames to settle", async () => {
     metrics.scrollTop = 800;
     await update({ hasReplyDraft: true });
-    metrics.scrollHeight += 84;
+    options.pinnedScrollTopRef.current = 800;
+    metrics.scrollHeight += 98;
     await render();
     expect(action()).toBeNull();
-    metrics.scrollTop += 84;
+    await frame();
+    expect(action()).toBeNull();
+    metrics.scrollTop += 98;
+    options.pinnedScrollTopRef.current = metrics.scrollTop;
     await frame();
     expect(action()).toBeNull();
     metrics.scrollTop -= 150;
     await scroll();
-    await frame();
     expect(action()?.textContent).toBe("Reply in progress");
   });
 
@@ -104,7 +107,6 @@ describe("new arrivals above the composer", () => {
     expect(action()).toBeNull();
     metrics.scrollTop = 100;
     await scroll();
-    await frame();
     expect(action()?.textContent).toBe("Reply in progress");
     expect(action()?.getAttribute("aria-label")).toBe("Reply in progress, jump to latest");
     expect(result.hasNewMessages).toBe(false);
@@ -119,14 +121,12 @@ describe("new arrivals above the composer", () => {
   it("clears the temporary action on a jump or a discarded draft without creating unread messages", async () => {
     onJumpToLatest.mockImplementation(() => { metrics.scrollTop = 800; });
     await update({ hasReplyDraft: true });
-    await frame();
     await act(async () => action()!.click());
     await scroll();
     expect(onJumpToLatest).toHaveBeenCalledOnce();
     expect(action()).toBeNull();
     metrics.scrollTop = 100;
     await scroll();
-    await frame();
     expect(action()).not.toBeNull();
     await update({ hasReplyDraft: false });
     expect(action()).toBeNull();

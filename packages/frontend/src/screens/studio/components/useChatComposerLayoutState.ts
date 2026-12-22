@@ -146,12 +146,12 @@ export function useChatComposerLayoutState({
     const reflowed = previousViewportSize !== null
       && (previousViewportSize.width !== viewportSize.width || previousViewportSize.height !== viewportSize.height);
     const distanceFromBottom = node.scrollHeight - (node.scrollTop + node.clientHeight);
-    // The same holds for the echo of our own bottom pin: rows that rendered
-    // since only moved the bottom further down, and scroll anchoring may have
-    // carried the view down with rows that grew above it. Only a move up from
-    // the pin is the reader leaving the bottom; later moves are measured from
-    // wherever this event left the view.
-    const fromPin = hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current);
+    // iOS can clamp to the previous bottom when the keyboard closes, then
+    // echo that same offset after we pin the new composer padding.
+    const atPreviousBottom = shouldAutoScrollRef.current && pinnedScrollTopRef.current !== null &&
+      (node.scrollTop === lastComposerScrollTopRef.current ||
+        Math.abs(lastScrollHeightRef.current - node.clientHeight - node.scrollTop) < 1);
+    const fromPin = atPreviousBottom || hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current);
     pinnedScrollTopRef.current = fromPin ? node.scrollTop : null;
     const grewBelowPin = fromPin && distanceFromBottom > 1;
     const reflowedAway = reflowed && distanceFromBottom > AUTO_SCROLL_BOTTOM_THRESHOLD_PX;
