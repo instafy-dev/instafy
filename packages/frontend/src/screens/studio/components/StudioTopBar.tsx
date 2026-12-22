@@ -157,6 +157,14 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
   const returnTitle = returnConversation && !isDefaultConversationTitle(returnConversation.title)
     ? returnConversation.title.trim() || null : null;
   const returnLabel = returnTitle ? `Back to ${returnTitle}` : "Back to chat";
+  const draftReturn = !isLargeScreen && !controllerProjectMissing &&
+    returnConversation?.draft?.trim() && activeWorkspaceTab?.kind === "panel" &&
+    (activeWorkspaceTab.panel === "ai" || activeWorkspaceTab.panel === "machines") ? (
+      <Button variant="ghost" size="sm" className="min-h-11 gap-1" aria-label="Back to draft"
+        onPress={() => { requestUrlPush(); openConversationTab(returnConversation.localId, { restoreWorkspace: true }); }}>
+        <NavArrowLeft className="h-4 w-4" aria-hidden="true" />Draft
+      </Button>
+    ) : null;
   const parentConversation = useMemo(() => {
     const parentId = activeConversation?.parentConversationId?.trim() ?? "";
     if (!parentId) {
@@ -654,7 +662,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
             onSwitchSpace: mobileNavigation.onSwitchSpace,
           } : undefined}
           titleIcon={mobilePageHeader || compactMobileContext ? undefined : topbarLocationOverride ? topbarLocationOverride.icon : activeWorkspaceTab?.icon}
-          primaryActions={mobilePageHeader?.actions ?? participantsControl}
+          primaryActions={mobilePageHeader?.actions ?? draftReturn ?? participantsControl}
           pageMenuActions={[
             ...(compactMobileContext ? [
               ...(onOpenHome ? [{ label: "Home, all teams", icon: <span aria-hidden="true"><OctoMark className="h-5 w-5" /></span>, onPress: onOpenHome }] : []),

@@ -1,5 +1,16 @@
 import { turnEngineAgentAiOf } from "../../../features/turnEngineRegistry";
 import type { RuntimeMenuOption } from "../../../runtime/useRuntimeMenu";
+import { runtimeEntryIsDispatchable } from "../../../runtime/utils/runtimeEntry";
+import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
+
+// Show a next step, never a promise. Only the controller can check the
+// owner, free slots and separate synced checkouts when the message is sent.
+export function partnerMachineHint(entries: readonly ControllerRuntimeStatusEntry[], desktop: boolean) {
+  const machines = entries.filter(entry => entry.provider === "self-hosted" && entry.isPrivateSelfHosted);
+  if (machines.filter(entry => runtimeEntryIsDispatchable(entry)).length >= 2) return;
+  if (desktop) return "desktop";
+  return machines.length ? "machines" : "instructions";
+}
 
 type AgentMachineOption = Pick<RuntimeMenuOption, "id" | "isAuto" | "isPrivateSelfHosted" | "state">;
 

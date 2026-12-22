@@ -138,7 +138,7 @@ import {
   requestCurrentLocation,
   type LocationSharePrecision,
 } from "../../../location/requestCurrentLocation";
-import { type AgentDefaultAi, agentRunsOnInstafyAi, resolveAgentTurnMachine } from "./agentMachine";
+import { type AgentDefaultAi, agentRunsOnInstafyAi, partnerMachineHint, resolveAgentTurnMachine } from "./agentMachine";
 import { setPendingAgentProfileTarget, setPendingNewAgentProfile } from "./agentProfileDeepLink";
 import { ChatBubbleRow } from "./ChatBubbleRow";
 import { AssistantSpeakerIdentityLabel } from "./AssistantSpeakerIdentityPill";
@@ -1828,10 +1828,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
   const openAgentProfileSettings = useCallback(
     (handle: string, agentId?: string) => {
+      keepComposerTabOpen();
       setPendingAgentProfileTarget(handle, agentId);
       openAiManager();
     },
-    [openAiManager],
+    [keepComposerTabOpen, openAiManager],
   );
 
   const {
@@ -6311,6 +6312,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   partnerPickerRef.current = partnerPicker;
   const agentMenu = useComposerAgentOptions(composerDraftKey, routes, activeConversation?.reviewDraft,
     agentOptionsDisabled, partnerPicker?.choice?.request.partnerHandle);
+  const machineHint = agentMenu.target && partnerPicker && !partnerPicker.setup
+    ? partnerMachineHint(runtimeStatuses ?? [], spaceStartOnThisComputer.available) : undefined;
 
   const dismissNotificationsNudge = useCallback(() => {
     setNotificationsNudgeOpen(false);
@@ -7627,6 +7630,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             disabled={agentOptionsDisabled}
             menu={agentMenu}
             partnerPicker={partnerPicker}
+            onOpenConnections={() => { keepComposerTabOpen(); openAiManager(); }}
+            machineHint={machineHint}
+            onCheckMachines={() => {
+              keepComposerTabOpen();
+              if (machineHint === "desktop") return runtimeContext.showDesktopRuntimeHelp();
+              requestUrlPush();
+              openPanelTab("machines", { activate: true });
+            }}
             canEdit={!imageAttachments.length && !pendingReplyContextRef.current}
             busy={assistantTurnPending}
             onWait={activeConversationControllerId && !messageStashMutating && !imageAttachments.length && inputValue.trim()

@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { RuntimeMenuOption } from "../../../../runtime/useRuntimeMenu";
 import {
   agentRunsOnInstafyAi,
+  partnerMachineHint,
   resolveAgentTurnMachine,
   resolveInstafyAiMachine,
   resolveOwnMachine,
@@ -15,6 +16,21 @@ import {
 vi.mock("../../../../features/turnEngineRegistry", () => ({
   turnEngineAgentAiOf: (provider: string | null) => (provider === "claude-code" ? { engineId: provider } : null),
 }));
+
+describe("partnerMachineHint", () => {
+  it("only sends owners to Machines when a private machine is listed", () => {
+    const first = { runtimeId: "a", provider: "self-hosted", isPrivateSelfHosted: true, isLocal: true,
+      isPreferred: false, idleTtlSeconds: 30, health: "online" as const, status: "running" };
+    const second = { ...first, runtimeId: "b" };
+    expect(partnerMachineHint([], true)).toBe("desktop");
+    expect(partnerMachineHint([], false)).toBe("instructions");
+    expect(partnerMachineHint([{ ...first, provider: "hosted" }, { ...second, isPrivateSelfHosted: false }], false))
+      .toBe("instructions");
+    expect(partnerMachineHint([first, { ...second, health: "offline" }], false)).toBe("machines");
+    expect(partnerMachineHint([first, { ...second, lastSeenAt: "2001-01-01T00:00:00Z" }], false)).toBe("machines");
+    expect(partnerMachineHint([first, second], false)).toBeUndefined();
+  });
+});
 
 describe("resolveOwnMachine", () => {
   it("is the machine an agent is pinned to, until that one is off or gone", () => {
