@@ -104,4 +104,47 @@ begin
   delete from automations where id=task_b;
   assert not exists(select from automation_connections where id=b);
 end $$;
+-- Offers are server evidence. A caller cannot turn an invitation into a
+-- different permission, restore it, or use an unrelated existing binding.
+do $$
+declare
+  api_role text;
+  offer uuid;
+  task uuid := '00000000-0000-0000-0000-000000000282';
+  cap text := 'github.repository.metadata.read';
+begin
+  foreach api_role in array array['anon','authenticated','service_role'] loop
+    assert not has_table_privilege(api_role,'public.automation_connection_offers','select,insert,update,delete');
+    assert not has_function_privilege(api_role,'public.guard_automation_connection_offer()','execute');
+  end loop;
+  assert (select relrowsecurity from pg_class where oid='public.automation_connection_offers'::regclass);
+  assert not exists(select from automation_connection_offers);
+  update automations set status='paused' where id=task;
+  begin
+    insert into automation_connection_offers(automation_id,owner_id,project_id,action,app_id,installation_id,account_id,repository_id,expires_at)
+      select id,user_id,project_id,cap,11,12,13,14,now()+interval '20 minutes' from automations where id=task;
+    raise exception 'unbounded offer';
+  exception when check_violation then null; end;
+  begin
+    insert into automation_connection_offers(automation_id,owner_id,project_id,action,app_id,installation_id,account_id,repository_id)
+      select id,user_id,project_id,'github.pull_request.create',11,12,13,14 from automations where id=task;
+    raise exception 'write offer';
+  exception when check_violation then null; end;
+  insert into automation_connection_offers(automation_id,owner_id,project_id,action,app_id,installation_id,account_id,repository_id)
+    select id,user_id,project_id,cap,11,12,13,14 from automations where id=task returning id into offer;
+  begin
+    update automation_connection_offers set repository_id=15 where id=offer;
+    raise exception 'retargeted offer';
+  exception when check_violation then null; end;
+  begin
+    update automation_connection_offers set connection_id=(select id from automation_connections where revoked_at is null)
+      where id=offer;
+    raise exception 'accepted another automation’s grant';
+  exception when check_violation then null; end;
+  update automation_connection_offers set revoked_at=now() where id=offer;
+  begin
+    update automation_connection_offers set revoked_at=null where id=offer;
+    raise exception 'restored withdrawn offer';
+  exception when check_violation then null; end;
+end $$;
 rollback;

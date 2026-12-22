@@ -6,7 +6,7 @@ const readControllerApiErrorMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../core", async (importOriginal) => ({
   ControllerApiError: (await importOriginal<typeof import("../core")>()).ControllerApiError,
-  normalizeUuidParam: (value: string | null | undefined) => value?.trim() || null,
+  normalizeUuidParam: (await importOriginal<typeof import("../core")>()).normalizeUuidParam,
   readControllerError: readControllerErrorMock,
   readControllerApiError: readControllerApiErrorMock,
   resolveControllerRequestContext: resolveControllerRequestContextMock,
@@ -16,6 +16,10 @@ vi.mock("../core", async (importOriginal) => ({
 import {
   createProjectAutomationInController,
   fetchProjectAutomationsFromController,
+  fetchAutomationConnections,
+  previewAutomationConnectionOffer,
+  acceptAutomationConnectionOffer,
+  revokeAutomationConnection,
   updateAutomationInController,
 } from "../automations";
 
@@ -104,6 +108,86 @@ describe("automation controller client", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  const access = {
+    id: "44444444-4444-4444-8444-444444444444", action: "github.repository.metadata.read",
+    appId: "11", accountId: "12", installationId: "13", repositoryId: "9007199254740993",
+    grantedAt: "2026-12-01T10:00:00Z",
+  };
+  const path = `${defaultRequestContext.baseUrl}/automations/${AUTOMATION_ID}/connections`;
+  const target = { automationId: AUTOMATION_ID, connectionId: access.id };
+
+  it("preserves private prompt eligibility, then reads and revokes an exact binding using only the user session", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json([automationPayload({ mode: "prompt", resultVisibility: "private" })]))
+      .mockResolvedValueOnce(Response.json([{ ...access, extra: "drop" }]))
+      .mockResolvedValueOnce(Response.json({ id: access.id, revokedAt: "2026-12-02T10:00:00Z" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const tasks = await fetchProjectAutomationsFromController({ projectId: PROJECT_ID });
+    expect(tasks?.[0]).toMatchObject({ mode: "prompt", resultVisibility: "private" });
+    const signal = new AbortController().signal;
+    expect(await fetchAutomationConnections({ automationId: AUTOMATION_ID, signal })).toEqual([access]);
+    const options = { headers: { authorization: "Bearer token-123" }, redirect: "error", credentials: "omit" };
+    expect(fetchMock).toHaveBeenNthCalledWith(2, path, expect.objectContaining({ ...options, signal }));
+    await revokeAutomationConnection(target);
+    expect(fetchMock).toHaveBeenNthCalledWith(3, path + "/" + access.id,
+      expect.objectContaining({ ...options, method: "DELETE" }));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([403, 404, 405])("hides unavailable or unsupported connections on HTTP %s", async (status) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status })));
+    expect(await fetchAutomationConnections({ automationId: AUTOMATION_ID })).toBeNull();
+  });
+
+  const review = { automationId: AUTOMATION_ID, offerId: "55555555-5555-4555-8555-555555555555" };
+  const offer = {
+    ...access, id: review.offerId, grantedAt: undefined,
+    verifiedAt: "2026-12-01T09:59:00Z", expiresAt: "2026-12-01T10:09:00Z",
+  };
+  it("previews one opaque offer and sends only an empty object to its explicit consent endpoint", async () => {
+    const receipt = { id: access.id, grantedAt: access.grantedAt };
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(offer)).mockResolvedValueOnce(Response.json(receipt));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await previewAutomationConnectionOffer(review)).toEqual(offer);
+    const endpoint = path + "/offers/" + review.offerId;
+    expect(fetchMock).toHaveBeenCalledWith(endpoint, expect.objectContaining({ method: "GET", redirect: "error" }));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await acceptAutomationConnectionOffer(review)).toEqual(receipt);
+    expect(fetchMock).toHaveBeenLastCalledWith(endpoint + "/accept", expect.objectContaining({
+      method: "POST", credentials: "omit", redirect: "error", body: "{}",
+      headers: { authorization: "Bearer token-123", "content-type": "application/json" },
+    }));
+  });
+
+  it("never sends non-UUID input or accepts another offer, wider scope, invalid expiry or missing receipt", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ...offer, id: access.id }))
+      .mockResolvedValueOnce(Response.json({ ...offer, action: "github.pull_request.create" }))
+      .mockResolvedValueOnce(Response.json({ ...offer, expiresAt: offer.verifiedAt }))
+      .mockResolvedValueOnce(Response.json({ id: access.id }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(previewAutomationConnectionOffer({ ...review, offerId: "not-an-offer" })).rejects.toThrow();
+    await expect(acceptAutomationConnectionOffer({ ...review, offerId: "../other" })).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
+    for (let n = 0; n < 3; n++) await expect(previewAutomationConnectionOffer(review)).rejects.toThrow();
+    await expect(acceptAutomationConnectionOffer(review)).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("refuses an unsafe path, absent login, malformed metadata and a mismatched revocation receipt", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json([{ ...access, repositoryId: 123 }]))
+      .mockResolvedValueOnce(Response.json({ id: PROJECT_ID, revokedAt: access.grantedAt }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(revokeAutomationConnection({ ...target, connectionId: "../other" })).rejects.toThrow();
+    resolveControllerRequestContextMock.mockResolvedValueOnce({ ...defaultRequestContext, accessToken: null });
+    await expect(revokeAutomationConnection(target)).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
+    await expect(fetchAutomationConnections({ automationId: AUTOMATION_ID })).rejects.toThrow();
+    await expect(revokeAutomationConnection(target)).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("defaults missing silence flags to false and preserves explicit true values", async () => {

@@ -7,8 +7,9 @@ useful new topic; see [Space review](Space-Review.md).
 
 ## Repository connections for private automations
 
-Apply `20261222191412_automation_connections.sql` before using the connection
-endpoints. Existing schedules and report submission do not use this table.
+Apply `20261222191412_automation_connections.sql` for connections and
+`20261222195010_automation_connection_offers.sql` for owner consent. These
+migrations do not enroll existing automations or start jobs.
 
 A controller-managed connection links a private prompt automation to one verified
 GitHub App installation and repository. It records the app, installation, account
@@ -18,20 +19,55 @@ URL or job payload cannot create a connection.
 
 The only supported action is `github.repository.metadata.read`. The binding
 does not initiate requests, provision an installation, open PRs or authorize
-model calls. There is no browser or runtime API to create bindings. A trusted
-provisioner must verify the provider account, installation, selected repository,
-permissions and explicit owner consent before recording a binding. Only a
-paused, private prompt automation owned by the active space's owner can be
-connected. Existing automations do not acquire a connection during migration.
+model calls. A trusted server provisioner must independently verify the GitHub
+App, installation, account, selected repository and permissions. It records
+the verified IDs with the intended owner, space and automation in
+`automation_connection_offers` and gives the owner the opaque offer ID.
+Use the actual verification time. An offer expires within 15 minutes.
+The controller provides no API for issuing offers. A provisioner can withdraw
+an unused offer by setting its `revoked_at`.
 
-The owner can inspect and revoke a connection with a user session. Both
-operations require write access to the active space, ownership of the space
-and the private prompt automation, and an owner-only thread for Support.
-Runtime tokens and service credentials cannot manage connections.
+All connection endpoints require an interactive user session, write access
+to the active space, ownership of both space and private prompt automation,
+and an owner-only thread for Support. Runtime tokens and service credentials
+cannot manage connections. Keep the automation paused during enrollment.
+
+- `GET /automations/{automationId}/connections/offers/{offerId}` previews
+  the offer's `id`, `action`, `appId`, `installationId`, `accountId`,
+  `repositoryId`, `verifiedAt` and `expiresAt`. Compare the target and
+  permission before accepting. A preview grants no access.
+- `POST /automations/{automationId}/connections/offers/{offerId}/accept`
+  with the empty JSON object `{}` records the owner's consent. The
+  controller copies the verified fields and consumes the offer in one
+  transaction. The response contains the new binding's `id` and `grantedAt`.
+  Acceptance leaves the automation paused and preserves route settings.
+  Expired, withdrawn, superseded or used offers cannot enroll a connection.
+  Retiring a Support destination also prevents new offers and invalidates
+  outstanding ones. The owner can still inspect or revoke an existing grant.
+  If the response is lost, check the owner's list before taking further action.
+
 While a connection is present, only the interactive owner can edit or
 manually run the automation, subject to its usual restrictions. Revoke
 connections before sharing results with the team or deleting the automation.
 Pausing leaves the binding in place and blocks new actions.
+
+In Studio, open **Automations**, then **Edit** on the paused private
+automation. If you have an offer ID and no current connection, choose
+**Review repository connection**. Enter only the offer ID, never a token.
+Choose **Preview connection** and check the GitHub repository, account,
+installation and app IDs, verification time and expiry. **Allow metadata
+access** takes effect immediately and leaves the automation paused. It
+does not allow reading code or opening pull requests. Studio checks the
+returned receipt against the updated list and never retries consent
+automatically. If confirmation fails, use **Refresh access** to recheck
+the list.
+
+Under **Repository access**, check the GitHub repository ID and
+grant date. Choose **Revoke access** and confirm to stop new requests
+immediately. Canceling the editor afterward does not undo revocation.
+If the result is uncertain, choose **Refresh access** to check again.
+The section stays hidden when there is no connection or the controller
+does not support it.
 
 - `GET /automations/{automationId}/connections` lists unrevoked bindings.
   Each entry contains `id`, `action`, `appId`, `installationId`, `accountId`,
