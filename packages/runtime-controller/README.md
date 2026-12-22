@@ -134,6 +134,44 @@ each space it deleted that way, then, once the team's row is deleted, sends
 `{ "reason": "team_deleted", "orgId": "<team id>" }` the same way to each user who could see the
 team or one of its spaces.
 
+### Shared preview sessions
+
+Studio users with write access can invite up to eight people to one live private
+preview. The controller takes the conversation from the preview grant or its job.
+It checks each person's project, conversation and runtime access on every read and
+write. Reopening or replacing the preview requires a fresh invitation.
+
+- `GET /projects/:projectId/conversations/:conversationId/shared-sessions` lists the
+  caller's invitations and groups without positions. A targeted `preview.session`
+  event tells Studio to refresh that list. Clients also poll to handle missed events.
+- `GET /projects/:projectId/previews/:previewId/shared-session` returns the visible
+  session and, for joined members, other members' current shared positions.
+  The optional `expiredPeerIds` array identifies joined peers whose last position
+  expired while sharing. This lets a viewer keep a label without any position.
+  A new fix, a replacement grant, pause or departure clears that status. The
+  conversation list and notifications omit it.
+- `POST` to the same preview route with `op: "invite"`, `inviteeUserIds`, the pane's
+  `conversationId` and the non-secret `previewGeneration` returned by `POST …/view`
+  starts the group. A stale pane gets 409. Compare this generation with the session
+  summary before displaying positions. Keep the viewer URL out of sharing requests.
+  Subsequent requests include the `sessionId`. Invited members can
+  `join`, `decline` or later `leave`. The organizer can `end` the session or
+  `reinvite` people from the original group who declined or left.
+
+Joining leaves location sharing off. Once two people have joined, each member
+can explicitly `share` to get an individual `shareId` for subsequent `fix`
+requests. A `pause` with that same ID invalidates it and clears the position.
+An older device's delayed pause cannot cancel a newer share. Falling below
+two joined members stops all sharing. The controller keeps just the latest
+position for up to eight seconds in memory. Positions stay out of chat, events
+and Redis.
+
+Apply `20261219204000_preview_session_alerts.sql` before updating the controller.
+Route discovery and all participants' updates to one process. Its delivery
+worker must also handle [group alerts](../../docs/Notifications.md#live-preview-groups).
+A different worker cannot verify membership and cancels the alert. Sessions
+expire after four hours at most and disappear on controller restart.
+
 ### Conversation recipients
 
 Private creation accepts at most 32 UUID `initialParticipantUserIds`. Each target must already

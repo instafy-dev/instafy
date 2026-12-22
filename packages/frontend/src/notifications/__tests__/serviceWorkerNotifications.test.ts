@@ -52,10 +52,23 @@ describe("service-worker push transport simulation", () => {
     const w = worker({ visible: true });
     await w.dispatch("push", { data: { json: () => payload } });
     expect(w.show).toHaveBeenCalledOnce();
-    expect(w.post).toHaveBeenCalledWith({ type: "instafy:notification-received", accountId: A, eventId: B });
+    expect(w.post).toHaveBeenCalledWith({ type: "instafy:notification-received", accountId: A, eventId: B, url: payload.url });
     const background = worker(); background.values.set(`${A}:${B}`, Date.now());
     await background.dispatch("push", { data: { json: () => payload } });
     expect(background.show).toHaveBeenCalledOnce();
+  });
+  it.each([
+    ["Group invitation", "You’re invited to a live group. Open the chat to join."],
+    ["Group update", "Someone joined your live group."],
+    ["Instafy", "You have a new notification."],
+  ])("restricts %s to static copy and sends only the canonical chat target to tabs", async (title, body) => {
+    const w = worker({ visible: true });
+    const url = `/studio?conversationControllerId=${B}&projectId=${A}`;
+    const canonical = `/studio?projectId=${A}&conversationControllerId=${B}`;
+    await w.dispatch("push", { data: { json: () => ({ ...payload, body, url, title: "Not trusted" }) } });
+    expect(w.show).toHaveBeenCalledWith(title, expect.objectContaining({ body }));
+    expect(w.post).toHaveBeenCalledWith({ type: "instafy:notification-received", accountId: A, eventId: B, url: canonical });
+    expect(w.navigate).not.toHaveBeenCalled();
   });
   it("suppresses deliveries after signout/account switch and rejects unsafe URLs", async () => {
     for (const account of [null, B]) {

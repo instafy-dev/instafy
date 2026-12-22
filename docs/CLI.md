@@ -676,6 +676,10 @@ request.
 `--conversation <id>` picks the conversation for the card; it is needed only without a job
 token, for example in an end-to-end test.
 
+For a site that implements [group location sharing](Previews.md#starting-a-group-from-the-conversation),
+add `--shared-location` to `preview open` to show the group controls on its card. The site must
+still opt in when it loads. Joining is private until the person chooses **Share location**.
+
 The card's picture and facts: `--summary "<text>"` is one line under the card's title (1 to 80
 characters, no control or direction characters), for example `Trip · 3 days · 14 places`; without it the
 card shows the page's own `<meta name="description">`. Once the site is live, `open` loads the page in the
@@ -869,9 +873,14 @@ the site's folder, serves a bound site and shows it in the card: a static page p
 records back to every open viewer. `--preview` drops the viewer token and answers only localhost and the capability
 host of the preview opened for that port, on exactly the domain `preview open` recorded; the page takes frame
 messages only from the Studio origin `preview open` recorded with it. "Ask Octo" buttons are asks the page hands to
-Studio as the clicker's own message; the binder reads no Instafy login. Studio's side of asks, location and follow
-mode is not built yet. Also `bind init`, `doctor`, `try`, `command` and `confirm`. Details:
-[Bound-Sites.md](Bound-Sites.md).
+Studio as the clicker's own message. The binder reads no Instafy login. The preview host advertises supported
+features such as asks, location and follow mode.
+
+Use `instafy bind actions <dir>` to inspect a site's action schemas and confirmation flags as JSON.
+Use `instafy bind try <dir> <name> '<params>'` for a local script that requires no confirmation.
+Add `--save` to persist its accepted records. Submit actions that need confirmation through the site
+and review the job in the serving terminal. See [Bound sites](Bound-Sites.md) for `init`, `doctor`, `command`,
+`confirm` and the three ways to build a view.
 
 ## Reading web pages: `instafy web read`
 

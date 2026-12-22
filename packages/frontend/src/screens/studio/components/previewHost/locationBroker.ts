@@ -17,7 +17,7 @@ import { isRecord } from "../../../../utils/isRecord";
  * person once, for Instafy; no per-site dialogs.
  *
  * Site → Studio: `{source:<the site kit's name>, v:1,
- *   type:"location-request", payload:{id, watch?, highAccuracy?}}`, and
+ *   type:"location-request", payload:{id, watch?, highAccuracy?, keepScreenAwake?, navigation?}}`, and
  *   `type:"location-stop", payload:{id}` to end a watch.
  * Studio → site: `{source:"instafy-host", v:1, type:"location", payload:{id,
  *   coords:{latitude, longitude, accuracy, altitude?, heading?, speed?}, timestamp}}`,
@@ -31,7 +31,7 @@ import { isRecord } from "../../../../utils/isRecord";
 
 export type LocationErrorCode = "denied" | "unavailable" | "timeout" | "stopped" | "hidden";
 
-export type LocationRequest = { id: string; watch: boolean; highAccuracy: boolean };
+export type LocationRequest = { id: string; watch: boolean; highAccuracy: boolean; keepScreenAwake?: true; navigation?: true };
 export type LocationSiteMessage =
   | { type: "location-request"; request: LocationRequest }
   | { type: "location-stop"; id: string };
@@ -62,7 +62,10 @@ export function parseLocationMessage(data: unknown): LocationSiteMessage | null 
   const id = typeof payload.id === "string" && REQUEST_ID.test(payload.id) ? payload.id : null;
   if (!id) return null;
   if (data.type === "location-stop") return { type: "location-stop", id };
-  return { type: "location-request", request: { id, watch: payload.watch === true, highAccuracy: payload.highAccuracy === true } };
+  const request: LocationRequest = { id, watch: payload.watch === true, highAccuracy: payload.highAccuracy === true };
+  if (request.watch && payload.keepScreenAwake === true) request.keepScreenAwake = true;
+  if (request.watch && payload.navigation === true) request.navigation = true;
+  return { type: "location-request", request };
 }
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
@@ -101,8 +104,8 @@ export const LOCATION_RATE_LIMIT = { max: 5, windowMs: 10_000 } as const;
 /** Watches one frame may hold at once. */
 export const LOCATION_MAX_WATCHES = 3;
 export const LOCATION_TIMEOUT_MS = 15_000;
-/** A one-off answer may reuse a position this old. */
-export const LOCATION_MAX_AGE_MS = 30_000;
+/** A cached fix can outlive a permission grant. Ask for a fresh position even on a quick retry. */
+export const LOCATION_MAX_AGE_MS = 0;
 
 export type LocationBrokerDeps = {
   /** The browser's geolocation; null where there is none. */
@@ -117,10 +120,18 @@ export type LocationBrokerDeps = {
   onFirstDelivery?: (site: LocationSiteMeta) => void;
   /** The browser (or the desktop app) refused location to Instafy itself; Studio says how to turn it on. */
   onDenied?: () => void;
+  /** A visible watch requesting an awake screen has started or stopped receiving positions. */
+  onKeepScreenAwake?: (active: boolean) => void;
+  /** Check at request time, before site lookup or the location permission prompt. */
+  userGesture?: () => boolean;
+  /** First delivered navigation watch through to its end, including any pauses. */
+  onNavigationChange?: (navigation: { userInitiated: boolean } | null) => void;
   now?: () => number;
 };
 
 export type LocationBroker = {
+  /** Studio's own subscription. Only trusted session controls can start it. */
+  watchSession: (receive: (message: HostLocationMessage) => void) => () => void;
   /** Handles a `message` event; true when it was a location message from this frame. */
   handleMessage: (event: Pick<MessageEvent, "data" | "origin" | "source">) => boolean;
   /** Pauses watches while hidden, resumes them when shown. */
@@ -150,6 +161,8 @@ export type LocationBroker = {
 
 /** Delivered positions remembered for the shared-view location guard (the newest win). */
 const LOCATION_RECENT_MAX = 50;
+// Deliberately outside REQUEST_ID. A frame cannot create, replace or stop this watch.
+const SESSION_WATCH = "/studio/session";
 
 let brokerCount = 0;
 const RECORD_EVERY_MS = 60_000;
@@ -163,10 +176,12 @@ export function createLocationBroker(deps: LocationBrokerDeps): LocationBroker {
   const brokerId = `location-broker-${++brokerCount}`;
   const now = deps.now ?? (() => Date.now());
   const requestTimes: number[] = [];
-  /** Watch id → whether it asked for high accuracy. */
-  const watches = new Map<string, boolean>();
-  /** Watch ids that have received at least one position. */
-  const answered = new Set<string>();
+  /** Pending site and one-shot lookups. Each callback also identifies its request if an id is reused. */
+  const pendingLookups = new Map<string, () => void>();
+  // A watch survives a pause. Its screen request needs a new fix on resume.
+  const watches = new Map<string, LocationRequest & { answered: boolean; awake: boolean; userInitiated: boolean; sampling: boolean }>();
+  let keepingScreenAwake = false;
+  let navigating = false;
   let nativeWatch: { id: number; highAccuracy: boolean } | null = null;
   let site: LocationSiteMeta | null = null;
   let visible = deps.visible();
@@ -175,26 +190,65 @@ export function createLocationBroker(deps: LocationBrokerDeps): LocationBroker {
   let recent: Array<{ latitude: number; longitude: number; at: number }> = [];
   /** Bumped by stopAll: answers still pending for an earlier page are dropped. */
   let generation = 0;
+  let sessionListener: ((message: HostLocationMessage) => void) | null = null;
 
   const post = (message: HostLocationMessage) => {
+    if (message.payload.id === SESSION_WATCH) {
+      const receive = sessionListener;
+      if (message.type !== "location") sessionListener = null;
+      receive?.(message);
+      return Boolean(receive);
+    }
     const target = deps.target();
-    if (!target) return;
-    try { target.window.postMessage(message, target.origin); } catch { /* the frame navigated away */ }
+    if (!target) return false;
+    try {
+      target.window.postMessage(message, target.origin);
+      return true;
+    } catch { return false; }
   };
 
   const stopped = () => Boolean(site && isLocationStopped(site.key));
 
-  const deliver = (ids: readonly string[], position: GeolocationPosition) => {
+  const syncWatchState = () => {
+    const current = [...watches.values()];
+    const awake = current.some(watch => watch.awake);
+    if (awake !== keepingScreenAwake) {
+      keepingScreenAwake = awake;
+      deps.onKeepScreenAwake?.(awake);
+    }
+    // Pausing GPS releases the screen, but must not undo the person's choice
+    // to return to Studio or re-expand the pane on the next position.
+    const route = current.find(watch => watch.navigation && watch.answered);
+    if (Boolean(route) !== navigating) {
+      navigating = Boolean(route);
+      deps.onNavigationChange?.(route ? { userInitiated: route.userInitiated } : null);
+    }
+  };
+
+  const deliver = (position: GeolocationPosition, oneShotId?: string, recipients?: ReadonlySet<LocationRequest>) => {
     const coords = readCoords(position);
     if (!coords || !site) {
-      for (const id of ids) post(buildLocationError(id, "unavailable"));
+      if (oneShotId) post(buildLocationError(oneShotId, "unavailable"));
+      else endWatches("unavailable");
       return;
     }
     const timestamp = finite(position.timestamp) ? position.timestamp : now();
-    for (const id of ids) post(buildLocationMessage(id, coords, timestamp));
+    let deliveredAny = false;
+    if (oneShotId) {
+      deliveredAny = post(buildLocationMessage(oneShotId, coords, timestamp));
+    } else {
+      for (const watch of watches.values()) {
+        if (recipients && !recipients.has(watch)) continue;
+        const delivered = post(buildLocationMessage(watch.id, coords, timestamp));
+        deliveredAny ||= delivered;
+        watch.answered ||= delivered;
+        watch.awake = delivered && watch.keepScreenAwake === true;
+      }
+      syncWatchState();
+    }
+    if (!deliveredAny) return;
     recent.push({ latitude: coords.latitude, longitude: coords.longitude, at: now() });
     if (recent.length > LOCATION_RECENT_MAX) recent = recent.slice(-LOCATION_RECENT_MAX);
-    for (const id of ids) if (watches.has(id)) answered.add(id);
     // A watch can fire every second; the device's list needs the time to the minute.
     const at = now();
     if (recordedAt !== null && at - recordedAt < RECORD_EVERY_MS) return;
@@ -208,6 +262,11 @@ export function createLocationBroker(deps: LocationBrokerDeps): LocationBroker {
       try { deps.geolocation()?.clearWatch(nativeWatch.id); } catch { /* nothing to clear */ }
       nativeWatch = null;
     }
+    for (const watch of watches.values()) {
+      watch.awake = false;
+      watch.sampling = false;
+    }
+    syncWatchState();
     setLocationWatching(brokerId, null);
   };
 
@@ -215,7 +274,6 @@ export function createLocationBroker(deps: LocationBrokerDeps): LocationBroker {
   const endWatches = (code: LocationErrorCode | null) => {
     const ids = [...watches.keys()];
     watches.clear();
-    answered.clear();
     clearNativeWatch();
     for (const id of ids) post(code ? buildLocationError(id, code) : buildLocationStop(id));
   };
@@ -226,31 +284,45 @@ export function createLocationBroker(deps: LocationBrokerDeps): LocationBroker {
       clearNativeWatch();
       return;
     }
-    const highAccuracy = [...watches.values()].some(Boolean);
-    if (nativeWatch && nativeWatch.highAccuracy === highAccuracy) return;
+    const highAccuracy = [...watches.values()].some(watch => watch.highAccuracy);
+    if (nativeWatch && nativeWatch.highAccuracy === highAccuracy) {
+      syncWatchState();
+      return;
+    }
     clearNativeWatch();
     const geolocation = deps.geolocation();
     if (!geolocation) { endWatches("unavailable"); return; }
-    const id = geolocation.watchPosition(
+    // Neither a replacement frame nor an old callback after resume may
+    // receive a fix or keep the screen awake, even if a watch id is reused.
+    const owner = deps.target();
+    const registration = { id: 0, highAccuracy };
+    const current = () => {
+      if (nativeWatch !== registration || !visible) return false;
+      const target = deps.target();
+      if (target && owner?.window === target.window && owner.origin === target.origin) return true;
+      watches.clear();
+      clearNativeWatch();
+      return false;
+    };
+    registration.id = geolocation.watchPosition(
       position => {
-        if (!nativeWatch || nativeWatch.id !== id) return;
-        if (!visible) return;
+        if (!current()) return;
         if (stopped()) { endWatches("stopped"); return; }
-        deliver([...watches.keys()], position);
+        deliver(position);
       },
       error => {
-        if (!nativeWatch || nativeWatch.id !== id) return;
+        if (!current()) return;
         const code = locationErrorCode(error);
         if (code === "denied") { deps.onDenied?.(); endWatches(code); return; }
         // Passing: the browser keeps this watch running. Only watches still waiting for a first position give up.
-        const waiting = [...watches.keys()].filter(watchId => !answered.has(watchId));
+        const waiting = [...watches.values()].filter(watch => !watch.answered && !watch.sampling);
         if (waiting.length === watches.size) { endWatches(code); return; }
-        for (const watchId of waiting) { watches.delete(watchId); post(buildLocationError(watchId, code)); }
+        for (const { id } of waiting) { watches.delete(id); post(buildLocationError(id, code)); }
         syncNativeWatch();
       },
-      { enableHighAccuracy: highAccuracy, maximumAge: 0 },
+      { enableHighAccuracy: highAccuracy, maximumAge: LOCATION_MAX_AGE_MS },
     );
-    nativeWatch = { id, highAccuracy };
+    nativeWatch = registration;
     setLocationWatching(brokerId, site.key);
   };
 
@@ -267,11 +339,20 @@ export function createLocationBroker(deps: LocationBrokerDeps): LocationBroker {
     // A page that asked is gone when the frame is the same window but stopAll ran since (it navigated).
     const gone = () => disposed || generation !== asked || deps.target()?.window !== sourceWindow;
     const fail = (code: LocationErrorCode) => post(buildLocationError(request.id, code));
-    if (!withinRate()) return fail("unavailable");
+    const trusted = request.id === SESSION_WATCH;
+    if (!trusted && !withinRate()) return fail("unavailable");
     if (!visible) return fail("hidden");
+    const userInitiated = trusted || (request.navigation === true && deps.userGesture?.() === true);
+    const hide = () => { if (!gone()) fail("hidden"); };
+    const finish = () => {
+      if (pendingLookups.get(request.id) !== hide) return false;
+      pendingLookups.delete(request.id);
+      return !gone();
+    };
+    pendingLookups.set(request.id, hide);
     const resolved = await deps.site().catch(() => null);
     // The frame may have changed while Studio looked the site up.
-    if (gone()) return;
+    if (!finish()) return;
     if (!resolved) return fail("unavailable");
     adoptLocationSite(resolved);
     if (site && site.key !== resolved.key) recordedAt = null;
@@ -283,20 +364,57 @@ export function createLocationBroker(deps: LocationBrokerDeps): LocationBroker {
     if (!geolocation) return fail("unavailable");
 
     if (request.watch) {
-      if (!watches.has(request.id) && watches.size >= LOCATION_MAX_WATCHES) return fail("unavailable");
-      watches.set(request.id, request.highAccuracy);
+      if (!trusted && !watches.has(request.id) && watches.size - Number(watches.has(SESSION_WATCH)) >= LOCATION_MAX_WATCHES) return fail("unavailable");
+      const previous = watches.get(request.id);
+      const watch = {
+        ...request,
+        userInitiated,
+        answered: previous?.navigation === request.navigation && (previous?.answered ?? false),
+        awake: !!(previous?.awake && request.keepScreenAwake),
+        sampling: false,
+      };
+      // A regular high-accuracy watch may already have permission but be
+      // stationary. Don't wait for movement or duplicate a pending prompt.
+      const canSample = navigating || (request.highAccuracy && [...watches.values()].some(w => w.answered));
+      watches.set(request.id, watch);
+      const running = nativeWatch;
       syncNativeWatch();
+      // Joining guidance and group sharing in either order reuses one watch.
+      // A stationary watch may stay silent, and Chromium can report a passing
+      // error just before a move. Request a fresh first fix for the newcomer.
+      if (request.navigation && !watch.answered && canSample && running && running === nativeWatch) {
+        watch.sampling = true;
+        const origin = deps.target()?.origin;
+        const current = () => running === nativeWatch && !gone() && origin === deps.target()?.origin && visible && !stopped() &&
+          watches.get(request.id) === watch && !watch.answered;
+        geolocation.getCurrentPosition(position => {
+          if (current()) deliver(position, undefined, new Set([watch]));
+        }, error => {
+          if (!current()) return;
+          const code = locationErrorCode(error);
+          if (code === "denied") { deps.onDenied?.(); endWatches(code); return; }
+          // Both browser callbacks can report unavailable in the same GPS
+          // update. Give the active watch one sample interval to deliver it.
+          setTimeout(() => {
+            if (!current()) return;
+            watches.delete(request.id);
+            post(buildLocationError(request.id, code));
+            syncNativeWatch();
+          }, 1250);
+        }, { enableHighAccuracy: true, maximumAge: 0, timeout: 2500 });
+      }
       return;
     }
+    pendingLookups.set(request.id, hide);
     geolocation.getCurrentPosition(
       position => {
-        if (gone()) return;
+        if (!finish()) return;
         if (!visible) return fail("hidden");
         if (stopped()) return fail("stopped");
-        deliver([request.id], position);
+        deliver(position, request.id);
       },
       error => {
-        if (gone()) return;
+        if (!finish()) return;
         const code = locationErrorCode(error);
         if (code === "denied") deps.onDenied?.();
         fail(code);
@@ -311,13 +429,59 @@ export function createLocationBroker(deps: LocationBrokerDeps): LocationBroker {
   });
 
   return {
+    watchSession(receive) {
+      const target = deps.target();
+      if (disposed || !target || sessionListener) {
+        receive(buildLocationError(SESSION_WATCH, "unavailable"));
+        return () => {};
+      }
+      // Some platforms stop sending watch callbacks while stationary. Once
+      // permission is granted, ask for a new reading before a waiting member
+      // goes stale. Never refresh the timestamp of a cached fix.
+      let quiet: ReturnType<typeof setTimeout>;
+      const current = () => {
+        const destination = deps.target();
+        return sessionListener === forward && visible && !disposed && !stopped() && nativeWatch
+          && destination?.window === target.window && destination.origin === target.origin;
+      };
+      const sample = () => {
+        if (!current()) return;
+        const started = quiet;
+        const registration = nativeWatch;
+        // A quiet watch may also be guiding this person. Reuse the fresh reading
+        // only for already active navigation, never for a new watch reusing its id.
+        const recipients = new Set([...watches.values()].filter(watch =>
+          watch.id === SESSION_WATCH || (watch.navigation && watch.highAccuracy && watch.answered)));
+        deps.geolocation()?.getCurrentPosition(position => {
+          if (current() && started === quiet && nativeWatch === registration) deliver(position, undefined, recipients);
+        }, error => {
+          if (!current() || started !== quiet) return;
+          if (locationErrorCode(error) === "denied") { deps.onDenied?.(); endWatches("denied"); }
+          else quiet = setTimeout(sample, 3000);
+        }, { enableHighAccuracy: true, maximumAge: 0, timeout: 2500 });
+      };
+      const forward = (message: HostLocationMessage) => {
+        clearTimeout(quiet);
+        if (message.type === "location") quiet = setTimeout(sample, 3000);
+        receive(message);
+      };
+      sessionListener = forward;
+      void handleRequest({ id: SESSION_WATCH, watch: true, navigation: true, highAccuracy: true, keepScreenAwake: true }, target.window);
+      return () => {
+        if (sessionListener !== forward) return;
+        clearTimeout(quiet);
+        sessionListener = null;
+        pendingLookups.delete(SESSION_WATCH);
+        if (watches.delete(SESSION_WATCH)) syncNativeWatch();
+      };
+    },
     handleMessage(event) {
       const target = deps.target();
       if (disposed || !target || event.source !== target.window || event.origin !== target.origin) return false;
       const message = parseLocationMessage(event.data);
       if (!message) return false;
       if (message.type === "location-stop") {
-        answered.delete(message.id);
+        pendingLookups.delete(message.id);
         if (watches.delete(message.id)) syncNativeWatch();
         return true;
       }
@@ -327,11 +491,22 @@ export function createLocationBroker(deps: LocationBrokerDeps): LocationBroker {
     setVisible(next) {
       if (visible === next) return;
       visible = next;
+      if (!visible) {
+        // Only personal watches can resume. One-shots cannot be cancelled
+        // in the browser, so retire their ids before any later callback.
+        const pending = [...pendingLookups.values()];
+        pendingLookups.clear();
+        watches.delete(SESSION_WATCH);
+        for (const hide of pending) hide();
+        if (sessionListener) post(buildLocationError(SESSION_WATCH, "hidden"));
+      }
       syncNativeWatch();
     },
     stopAll(code) {
       generation += 1;
+      pendingLookups.clear();
       endWatches(code ?? null);
+      if (sessionListener) post(buildLocationStop(SESSION_WATCH));
     },
     siteChanged(next) {
       if (disposed || !site || !next || next.key === site.key) return;
@@ -350,7 +525,9 @@ export function createLocationBroker(deps: LocationBrokerDeps): LocationBroker {
     },
     dispose() {
       if (disposed) return;
+      pendingLookups.clear();
       endWatches(null);
+      sessionListener = null;
       disposed = true;
       unsubscribe();
     },

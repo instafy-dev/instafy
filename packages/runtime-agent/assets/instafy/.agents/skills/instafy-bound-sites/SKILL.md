@@ -1,26 +1,16 @@
 ---
 name: instafy-bound-sites
-description: Build "bound sites" (live pages whose buttons run checks through a generic binder and stream typed records back to every viewer), and answer bound-site intents.
+description: Build bound sites with shared forms, typed actions and live results. Answer Ask Octo intents.
 context_kind: workflow
 context_parent: instafy-skill-router
-routing_keywords: bound site, bound.json, live page, check again, re-check, two-way
+routing_keywords: bound site, bound.json, live page, check again, re-check, two-way, shared form, form from schema, data-instafy-action, bind actions, group order page
 ---
 
 # Bound sites
 
-A bound site is an ordinary static page plus `bound.json`, served by the generic binder (`instafy bind`). Clicks become typed **intents**. The binder runs each script intent with a
-handler, validates the **records** that come back (`instafy.records@1`), writes them to `data/records/*.json` and streams
-them to every open viewer. An "Ask Octo" intent is an ask that Instafy sends as the clicker's own chat message; the
-binder never runs it. You can also push **commands** into the page.
-You never write a backend: only the page, `bound.json` and, when needed, small handler scripts.
-
-## When to use
-
-- The answer is a page people will look at and click: compare grids, trackers, dashboards, maps, "check again".
-- The data changes (prices, stock, opening hours, availability) or must be fetched per click.
-- Several people should see the same results live.
-
-Not for: a one-off answer in chat, or a static page with nothing to check (use `instafy-frontend-previews`).
+Use a bound site for shared forms, live checks or buttons that ask Octo. The binder validates script results
+(`instafy.records@1`), writes them to `data/records/*.json` and streams them to all viewers. Plain pages
+need no binder. Keep tool-only work in chat.
 
 ## Procedure
 
@@ -31,13 +21,16 @@ Not for: a one-off answer in chat, or a static page with nothing to check (use `
    - No values that change from memory (prices, stock, hours): they come from check records (step 9 fills them) or
      a page you opened, each with its source, link and date ("$145 at Fleet Feet ↗ · seen 17 Oct").
    - Products and prices: the cheat sheet's "Products and prices" section (current model, list prices).
-2. **Scaffold:** `instafy bind init <dir> --starter compare` (options side by side) or `--starter ranked` ("top N",
-   "best X"). Keep its `theme.css`, `site.js` and look; write the content in `data.json` and `app.js`.
+2. **Scaffold:** `instafy bind init <dir> --starter compare` (options side by side) or `--starter ranked`
+   ("top N"). For other pages keep the appropriate starter's look and edit its data and markup.
 3. **Declare intents in `bound.json`:** a name, `label`, a strict `params` schema (`additionalProperties: false`,
    `maxLength`, `pattern`, `format: "uri"`), a `ref` param with a `pattern` (`^shoes:[a-z0-9-]{1,50}$`),
    `target.records`, `pending`, `cooldown_s`. Per-ref URLs come from your seed data (`data.json`); a handler
    looks the URL up by `ref` (or refuses a URL whose host is not the seed item's), so a click cannot point a ref at
    another site.
+   Load `__bind/client.js`. An empty `<form data-instafy-action="vote"></form>` uses scalar fields from vote.
+   Add named inputs and a submit button for custom HTML or call `instafyBind.intent("vote", params)`.
+   Use the same intent for all three. See `references/cheatsheet.md`.
 4. **Choose an executor per intent.** Every site needs at least one `script` intent: the binder runs script
    intents only, so an agent-only site is a page of dead buttons wherever no one can ask.
    - `script` (`handler: "handlers/x.mjs"`): deterministic reads of allowed pages, open data and public APIs.
@@ -65,8 +58,7 @@ Not for: a one-off answer in chat, or a static page with nothing to check (use `
    ago", "Price unknown · why"), and `site.byFilter` lists a row whose value is unknown apart from a stated limit,
    never within it. Keep them; render new values with them. No ↻ or emoji per cell. The client underneath (`__bind/client.js`): `references/cheatsheet.md`.
    "Near me": `await instafyBind.location()` (cheat sheet), never `navigator.geolocation`, and always a typed
-   place too (a city or postcode field): in Studio's preview card location is not available yet, and the page says
-   so. Render strings with `textContent`; only open `https:` links, and take store links from your seed data unless
+   place too (a city or postcode) in case access is off. Render strings with `textContent`; only open `https:` links, and take store links from your seed data unless
    the offer is `seller.trust: "curated"`.
 7. **Serve it and show it in Studio in one command**, inside the site's folder:
    `(cd <dir> && instafy preview open --title '<short title>' --serve-cmd "instafy bind serve . --port {port} --preview" --start --json)`
@@ -81,17 +73,15 @@ Not for: a one-off answer in chat, or a static page with nothing to check (use `
    the serve command; share the `public link` line of its `logFile`, whole: it carries the
    viewer token (`#k=`), so only people with that link can open the data or click its checks, and nobody there can
    ask Octo. The card in Studio stays tokenless. Never share the bare tunnel URL.
-   Intents with `confirm: true` wait for `instafy bind confirm <dir> <job>`: set it only on an intent that cannot be
-   undone or spends money outside Instafy, never on a read or a re-check.
+   Leave approvals to the person in the trusted host. A page cannot grant consent.
 8. **Drive the view from chat:** `instafy bind command <dir> select '{"ref":"shoes:on-cloudmonster-2"}'`
    when the user says "show me B". Also `highlight {refs, ms}` and `toast {text}`. After you change the files
    of a site that is being served, every open viewer, on every device, reloads by itself once your change is
    saved: never ask people to reload by hand.
-9. **Verify:** `instafy bind doctor <dir>` (bound.json, handlers, controller, and lint warnings: fix every one),
-   then run each script intent as a click would, for every item with a readable store, with `--save` so the page
-   opens with its values: `instafy bind try <dir> <intent> '<params json>' --save`. Each must end with a value or
-   an uncertain note (exit 0); a crash, an `error` or a rejected record (exit 1) is fixed before the reply: a button
-   that always fails is not a feature. Then `instafy bind check <dir> --expect "<each item asked for>"`: add each
+9. **Verify.** Run `instafy bind doctor <dir>`. Inspect `instafy bind actions <dir>` for names and params.
+   Only try safe script actions. Never try an agent, restricted or confirmation action. For safe
+   reads, run `instafy bind try <dir> <intent> '<params json>' --save`. Fix errors or rejected records.
+   Then `instafy bind check <dir> --expect "<each item asked for>"`: add each
    item it lists as missing, or name it in the reply. If every store refuses automated reads, the
    re-check becomes a link per store (the starter's "Open <store> ↗": set `store.readable: false`) and the
    page says these stores block automated price checks: the user asked for a way to re-check, so they always get one.

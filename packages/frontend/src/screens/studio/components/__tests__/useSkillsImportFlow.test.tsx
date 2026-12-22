@@ -109,6 +109,7 @@ describe("useSkillsImportFlow", () => {
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(onSubmit).toHaveBeenCalledWith("conversation-1", `/skills import ${SOURCE} --start`, {
       expectedLaneIdle: true,
+      requireDispatch: true,
     });
     expect(showStatus).toHaveBeenCalledTimes(1);
     expect(showStatus).toHaveBeenCalledWith(
@@ -129,6 +130,7 @@ describe("useSkillsImportFlow", () => {
 
     expect(onSubmit).toHaveBeenCalledWith(null, `/skills import ${SOURCE} --start`, {
       expectedLaneIdle: true,
+      requireDispatch: true,
     });
   });
 
@@ -205,6 +207,20 @@ describe("useSkillsImportFlow", () => {
     expect(loadSkills).toHaveBeenCalledTimes(2);
   });
 
+  it("does not refresh the previous space after a switch", async () => {
+    vi.useFakeTimers();
+    const previous = vi.fn(async () => undefined);
+    const next = vi.fn(async () => undefined);
+    const { resultRef, rerender } = await renderHook(baseOptions({ loadSkills: previous }));
+    await act(async () => {
+      await resultRef.current!.queueSkillImportTask({ source: SOURCE, overwrite: false });
+    });
+    await rerender(baseOptions({ loadSkills: next }));
+    await act(async () => { vi.advanceTimersByTime(7000); });
+    expect(previous).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledTimes(2);
+  });
+
   it("does not schedule anything without loadSkills", async () => {
     vi.useFakeTimers();
     const setTimeoutSpy = vi.spyOn(window, "setTimeout");
@@ -234,7 +250,7 @@ describe("useSkillsImportFlow", () => {
     expect(onSubmit).toHaveBeenCalledWith(
       "conversation-1",
       "/skills import playwright/skill-import-fixture --name my-skill --overwrite --start",
-      { expectedLaneIdle: true },
+      { expectedLaneIdle: true, requireDispatch: true },
     );
     expect(resultRef.current!.addSkillModalOpen).toBe(false);
     expect(resultRef.current!.importSource).toBe("");
@@ -297,6 +313,7 @@ describe("useSkillsImportFlow", () => {
 
     expect(onSubmit).toHaveBeenCalledWith("conversation-1", `/skills import ${source} --name slack --start`, {
       expectedLaneIdle: true,
+      requireDispatch: true,
     });
     expect(showStatus).toHaveBeenCalledWith("Connecting Slack.", "info", 3500, undefined);
   });

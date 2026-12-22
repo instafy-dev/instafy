@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { Capacitor } from "@capacitor/core";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -92,6 +93,23 @@ describe("location in previews: marker, toast and list", () => {
     }
     await act(async () => { await vi.advanceTimersByTimeAsync(LOCATION_BLOCKED_MS); });
     expect(onDismiss).toHaveBeenCalled();
+  });
+
+  it("on native iOS, explains both the app and embedded Studio prompts without sending people to browser settings", async () => {
+    const platform = vi.spyOn(Capacitor, "getPlatform").mockReturnValue("ios");
+    try {
+      await render(<LocationBlockedNotice onDismiss={vi.fn()} />);
+      const text = container.querySelector("[data-testid=preview-location-blocked]")?.textContent ?? "";
+      expect(text).toContain("Instafy app");
+      expect(text).toContain("localhost");
+      expect(text).toContain("reopen Instafy");
+      expect(text).toContain("Studio");
+      expect(text).not.toContain("site settings");
+      await render(<PersonalLocationSettings />);
+      expect(container.textContent).not.toContain("the browser asks you once");
+    } finally {
+      platform.mockRestore();
+    }
   });
 
   it("on desktop, points to the operating system when the app itself allows location (or macOS decides)", async () => {

@@ -223,6 +223,29 @@ On Linux and macOS, the library tests include a complete leased job against a lo
 with inert credentials. Build the [code-mode host](../../DEV_SETUP.md#build-supporting-binaries)
 first, then run `cargo test --locked --lib persistent_ -- --test-threads=1` from this package.
 
+## Skill discovery and interactive artifacts
+
+A skill can run without a view. An interactive request can also use the [artifact workflow](assets/instafy/.agents/skills/instafy-interactive-artifacts/SKILL.md)
+and an installed builder together. The [bound-site workflow](assets/instafy/.agents/skills/instafy-bound-sites/SKILL.md)
+uses the site's declared intents for generated controls, HTML forms and JavaScript. The CLI lists
+the same actions with `instafy bind actions <dir>`. Approval belongs to the host.
+
+To disambiguate a keyword in a skill's `SKILL.md` front matter, add a comma-separated
+`routing_exclusions` list, for example `[invoice schema, invoices table]`. Only the matching
+phrases lose weight for that skill. The router considers the first 32 entries with 2–12
+folded words each. Keep declarations in the first 4 KiB.
+
+A GitHub folder import requires the whole bundle. Only an explicit `SKILL.md` link may fall
+back to the file alone. Disabled imports stay off even if a runtime pack shares their name.
+Turn a skill back on to keep the local copy. Explicit `--overwrite` replaces its folder.
+
+For the optional offline routing smoke test, set `INSTAFY_SKILL_PACKS_DIR` to an installed
+pack directory containing `interactive-map/` and `instafy-blender/`. Set
+`INSTAFY_TEST_SKILL_IMPORTS` to a local folder containing the complete `notion/`,
+`freefinance/` and `instafy-ar/` skill directories. With Node 22+ on PATH, run
+`cargo test --locked --lib first_party_skill_routes_smoke -- --ignored`. This checks
+imports and skill hints on direct writes and restored chats without calling a model or service.
+
 ## Routing evidence
 
 Conversation continuation restores the saved provider thread when possible. If actual restore

@@ -17,6 +17,7 @@ const paths = {
   capacitorConfig: path.join(repoRoot, "packages", "frontend", "capacitor.config.ts"),
   nativeAuth: path.join(repoRoot, "packages", "frontend", "src", "auth", "nativeAuth.ts"),
   infoPlist: path.join(repoRoot, "packages", "frontend", "ios", "App", "App", "Info.plist"),
+  appDelegate: path.join(repoRoot, "packages", "frontend", "ios", "App", "App", "AppDelegate.swift"),
   entitlementsDebug: path.join(
     repoRoot,
     "packages",
@@ -97,6 +98,20 @@ expectContains(
   infoPlist,
   "<string>arm64</string>",
   `${relative(paths.infoPlist)} should declare arm64 as required device capability`,
+);
+
+// The OS permission prompt can succeed even when Capacitor never receives
+// the APNs result. Guard both native callbacks alongside the entitlements.
+const appDelegate = read(paths.appDelegate);
+expectContains(
+  appDelegate,
+  ".capacitorDidRegisterForRemoteNotifications, object: deviceToken",
+  `${relative(paths.appDelegate)} must forward the APNs device token to Capacitor`,
+);
+expectContains(
+  appDelegate,
+  ".capacitorDidFailToRegisterForRemoteNotifications, object: error",
+  `${relative(paths.appDelegate)} must forward APNs registration failures to Capacitor`,
 );
 
 const debugEntitlements = read(paths.entitlementsDebug);

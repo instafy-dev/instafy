@@ -433,6 +433,8 @@ const LEGACY_BOUND_SITES_SHA256: &[&str] = &[
     // From before every saved change reloaded the open views of the sites it changed, so a turn
     // ran no `instafy bind command <dir> reload '{}'` of its own.
     "4078509aac054fe9d996c577ec6572bc8fa9b825d7cbb4bbb5b2df81a13c5b97", // v5
+    // Before action discovery and generated or custom forms.
+    "efce305856089dd1692cb3c79c0ead0f3a6000dbf473cc501eaa8e1ff61a8c91", // v6
 ];
 const LEGACY_BOUND_SITES_CHEATSHEET_SHA256: &[&str] = &[
     // From before each value cited its page and day, and a value never was a dash.
@@ -457,6 +459,8 @@ const LEGACY_BOUND_SITES_CHEATSHEET_SHA256: &[&str] = &[
     // From before a value said how it was read (`viewer`), so a page called "checked" only a value
     // read on its page and showed any other one's page alone.
     "a77f0bc3e09ca632f6b23284f448722110f839a73db4788922f3d801c90cf93e", // v8
+    // Before using one schema for typed actions, generated forms and HTML.
+    "f1afd4eb5165f05e8296a37554d9951d4c4116b671109007c4c80da4ec780e14", // v9
 ];
 /// The hub for pages people tap through: it picks the builder from the installed skills (a skill
 /// pack's own skill, bound sites, or a starter site) and shows the result as a preview card.
@@ -549,6 +553,10 @@ const LEGACY_INTERACTIVE_ARTIFACTS_SHA256: &[&str] = &[
     // line counts it, and a value nobody read was "not checked", never "not stated in the page
     // read".
     "0c479d1a685a86b4258950d66dd3452134bb2bcd2e8dbd18336ae10b972eabc3", // v25
+    // From before routing excluded programming uses of "map".
+    "2ba107f52264e3e70470580b89662a190813e0d500d3a5f956df55613e7b9dc9", // v26
+    // Version with map exclusions and without action forms.
+    "39ceb9bc11cf0f641511609a2661d4031b4ecb6b2c2241ba3c57446606b7af40", // v27
 ];
 const LEGACY_RESEARCH_TEAM_SHA256: &[&str] = &[
     "0855d10b442722d484f3c9fec42ba0f149fcf5102e55a6868170b0e0ab8d8fd2", // v1
@@ -783,6 +791,7 @@ const LEGACY_SKILL_IMPORT_COMPAT_SHA256: &[&str] = &[
     "a2606c5575668dbb21ed62a3cb4d3621a034a78d34f28edc966ea3982f9865e2", // v1
     "c9853bb34986a3c9b43fd11b45beab4c26f63b602f6e9aade87e3d0bfe9e31fa", // v2
     "25308d80d43ebaaf64b81615cd39177599c748243db8eadf98d360725c0a601f", // v3
+    "0a6caa8877c3cefd687fb663db1f8ae69af59bc6b09d16f75c04f7b38ccf7b16", // v4
 ];
 /// Which sources Octo reads for a fact, how many, how it cross-checks and cites them, and the sites
 /// it only links to (skill-owned data, so the list is judgement a reader enforces, not code).
@@ -3946,6 +3955,24 @@ mod tests {
     }
 
     #[test]
+    fn artifact_builders_share_the_action_schema_and_keep_approval_with_the_host() {
+        for guide in [INTERACTIVE_ARTIFACTS_TEMPLATE, BOUND_SITES_TEMPLATE] {
+            for required in [
+                "bound.json",
+                r#"<form data-instafy-action="vote"></form>"#,
+                "instafyBind.intent",
+            ] {
+                assert!(guide.contains(required), "missing {required}");
+            }
+        }
+        let bound = BOUND_SITES_TEMPLATE;
+        assert!(bound.contains("instafy bind actions <dir>"));
+        assert!(bound.contains("Only try safe script actions."));
+        assert!(bound.contains("Leave approvals to the person"));
+        assert!(!bound.contains("run each script intent"));
+    }
+
+    #[test]
     fn bound_sites_skill_never_ships_an_agent_only_site_or_a_login_step() {
         // An agent-only site is a page of dead buttons wherever nobody can ask, and a reply that
         // tells a Studio user to run `instafy login` sends them to a terminal they do not have.
@@ -3977,9 +4004,9 @@ mod tests {
         assert!(!BOUND_SITES_CHEATSHEET_TEMPLATE.contains("--detach"));
         // The router picks it by what it is, not by shopping words in one language.
         assert!(skill.contains(
-            "routing_keywords: bound site, bound.json, live page, check again, re-check, two-way\n"
+            "routing_keywords: bound site, bound.json, live page, check again, re-check, two-way, shared form, form from schema, data-instafy-action, bind actions, group order page\n"
         ));
-        // Studio does not broker location yet: a near-me page also takes a typed place.
+        // A viewer can decline location. A near-me page also takes a typed place.
         assert!(skill.contains("always a typed\n   place too"));
         // Generated pages read the progress payload, end a job's status on done or error, and
         // copy a valid uncertain claim (instafy-bind's apply tests validate that example).

@@ -101,6 +101,9 @@ export function checkBound(bound) {
     const p = `$.intents.${name}`;
     if (!/^[a-z][a-z0-9_]{0,47}$/.test(name)) problems.push({ path: p, message: "intent names must match ^[a-z][a-z0-9_]{0,47}$" });
     if (RESERVED_INTENTS.includes(name)) problems.push({ path: p, message: `"${name}" is reserved` });
+    if (def.private_params?.includes("ref")) {
+      problems.push({ path: `${p}.private_params`, message: "ref is public record metadata. Use a different name for private input." });
+    }
     problems.push(...checkSchema(def.params, { path: `${p}.params` }));
     if (def.params?.type !== "object") problems.push({ path: `${p}.params.type`, message: 'params must be a schema with type "object"' });
     const executor = executorOf(def);

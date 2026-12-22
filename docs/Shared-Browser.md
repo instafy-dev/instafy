@@ -202,6 +202,11 @@ bounded action labels, URLs, target labels, and key names for the visible cursor
 and ticker, masked like the agent's observations, but never typed values,
 clipboard contents, or full page content.
 
+When the native app enters the background, Studio disconnects its browser
+surface and releases its driver session. A hidden web tab keeps the existing
+transport. A page unload sends Leave to the active participant, including
+while a replacement connection is still waiting for its welcome.
+
 The origin owns one driver lease for the entire browser runtime because tab
 focus, navigation, viewport, and keyboard focus are shared Chromium state. The
 first Builder-or-higher participant acquires it; another eligible participant

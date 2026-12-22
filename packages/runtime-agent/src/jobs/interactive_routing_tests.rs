@@ -94,6 +94,7 @@ fn a_page_asked_for_in_plain_words_points_the_building_turn_at_the_hub() {
         "turn these notes into a page",
         "a one page summary of the three offers",
         "make a shareable page with the meeting times",
+        "build a group order page for our team",
     ] {
         let hints = hinted(prompt);
         assert!(hints.iter().any(|id| id == HUB), "{prompt}: {hints:?}");
@@ -108,6 +109,30 @@ fn a_page_asked_for_in_plain_words_points_the_building_turn_at_the_hub() {
             !routed(&contexts, prompt).iter().any(|id| id == HUB),
             "{prompt}: {:?}",
             routed(&contexts, prompt)
+        );
+    }
+}
+
+#[test]
+fn shared_forms_offer_the_binder_but_ordinary_form_edits_do_not() {
+    let tmp = tempdir().unwrap();
+    learn::ensure_project_memory_scaffold(tmp.path());
+    for lead in [DIRECT_WRITE_SKILL_HINTS_LEAD, RESTORED_SKILL_HINTS_LEAD] {
+        let hints = |prompt| {
+            format_skill_hints(tmp.path(), prompt, lead)
+                .map(|h| h.skills)
+                .unwrap_or_default()
+        };
+        let create = hints("Make a shared form to vote on dinner");
+        for id in [HUB, "instafy-bound-sites"] {
+            assert!(create.iter().any(|skill| skill == id), "{id}: {create:?}");
+        }
+        let edit = hints("Fix validation on the login form");
+        assert!(
+            !edit
+                .iter()
+                .any(|id| id == HUB || id == "instafy-bound-sites"),
+            "{edit:?}"
         );
     }
 }

@@ -174,6 +174,28 @@ describe("SitePreviewPane follow mode", () => {
       expect(heartbeat.payloadJson).toBeUndefined();
     });
 
+    it("drops queued views and ignores taps from a background presentation", async () => {
+      await renderAcked(["view", "tap"]);
+      await present();
+      await fromSite("view", { payload: { i: 1 } });
+      await fromSite("view", { payload: { i: 2 } });
+      const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      try {
+        await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+        await fromSite("tap", { payload: { x: 0.1, y: 0.2 } });
+        await fromSite("view", { payload: { i: 3 } });
+        await wait(500);
+        expect(mocks.sendFollowView).toHaveBeenCalledOnce();
+        expect(mocks.sendFollowTap).not.toHaveBeenCalled();
+        visibility.mockReturnValue("visible");
+        await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+        await wait(200);
+        expect(mocks.sendFollowView.mock.calls.at(-1)?.[2]).toMatchObject({ payloadJson: '{"i":2}' });
+      } finally {
+        visibility.mockRestore();
+      }
+    });
+
     it("never forwards views before Present, nor taps beyond 5 a second", async () => {
       await renderAcked(["view", "tap"]);
       await fromSite("view", { payload: { i: 1 } });
@@ -347,8 +369,8 @@ describe("SitePreviewPane follow mode", () => {
       await streamEvent({ type: "view", seq: 3, payload: { tab: "plan" }, at: null });
       await streamEvent({ type: "view", seq: 4, payload: { tab: "plan", day: 3 }, at: null });
       expect(toSite("apply-view")).toEqual([
-        { source: "instafy-host", v: 1, type: "apply-view", seq: 3, payload: { tab: "plan" }, from: { id: "u-kim", name: "Kim" }, smooth: false },
-        { source: "instafy-host", v: 1, type: "apply-view", seq: 4, payload: { tab: "plan", day: 3 }, from: { id: "u-kim", name: "Kim" }, smooth: true },
+        { source: "instafy-host", v: 1, type: "apply-view", seq: 3, payload: { tab: "plan" }, from: { id: "presenter", name: "Kim" }, smooth: false },
+        { source: "instafy-host", v: 1, type: "apply-view", seq: 4, payload: { tab: "plan", day: 3 }, from: { id: "presenter", name: "Kim" }, smooth: true },
       ]);
       // A reconnect jumps again.
       await act(async () => stream.handlers!.onOpen!());
@@ -412,7 +434,7 @@ describe("SitePreviewPane follow mode", () => {
       await ack(["view", "tap"]);
       await streamEvent({ type: "tap", seq: 3, payload: { x: 0.1, y: 0.2, at: { id: "stop-3" } }, at: null });
       expect(q("[data-testid=follow-ripple]")).toBeNull();
-      expect(toSite("apply-tap")).toEqual([{ source: "instafy-host", v: 1, type: "apply-tap", payload: { x: 0.1, y: 0.2, at: { id: "stop-3" } }, from: { id: "u-kim", name: "Kim" } }]);
+      expect(toSite("apply-tap")).toEqual([{ source: "instafy-host", v: 1, type: "apply-tap", payload: { x: 0.1, y: 0.2, at: { id: "stop-3" } }, from: { id: "presenter", name: "Kim" } }]);
     });
 
     it("follows the preview through a takeover, shows away, and says when it ended", async () => {

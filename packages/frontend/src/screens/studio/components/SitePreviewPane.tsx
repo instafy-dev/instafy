@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { OpenNewWindow, Refresh } from "iconoir-react";
+import { Expand, OpenNewWindow, Refresh } from "iconoir-react";
 import { Button, IconButton } from "../../../components/Button";
 import { Spinner } from "../../../components/Spinner";
 import { Text } from "../../../components/Text";
@@ -14,6 +14,7 @@ import {
   wakeSitePreview,
   type SitePreviewProblem,
   type SitePreviewShownState,
+  type SitePreviewViewer,
 } from "../../../services/runtimeController/previews";
 import { useBreakpoint } from "../../../hooks/useBreakpoint";
 import { isArtifactPath, isMapConfigPath } from "../../../workspace/artifactPath";
@@ -28,11 +29,14 @@ import { useMapViewSession } from "./previewHost/useMapViewSession";
 import type { MapChatStatus, MapFeatureChange } from "./useMapFeatureFocus";
 import { setLocationStopped } from "./previewHost/locationSites";
 import { LocationBarControl } from "./previewHost/PreviewLocation";
+import { NavigationBar } from "./previewHost/NavigationBar";
+import { GroupButton, GroupDialog, usePreviewGroup } from "./previewHost/PreviewGroupControls";
 import { followLabels } from "./previewHost/followMode";
 import { FollowRing, FollowRipples, SitePreviewFollowControls } from "./previewHost/FollowControls";
 import { PreviewFeedbackLane } from "./previewHost/PreviewFeedback";
 import type { SiteAskHost } from "./previewHost/useSiteAsks";
 import { PreviewWakeError, START_NEEDS_BUILDER_TEXT, wakeUntilLive } from "./sitePreviewWake";
+import { useSessionCardRequest } from "./PreviewSessionInvitations";
 import { holdSitePreviewPage, registerSitePreviewPaneCheck, shareSitePreviewPageShown, shareSitePreviewRecord } from "./SitePreviewCard";
 
 export const SITE_PREVIEW_HEALTH_POLL_MS = 15_000;
@@ -134,11 +138,14 @@ const PILL_DETAIL: Partial<Record<SitePreviewPaneState, string>> = { opening: "O
  * heartbeat each mint one new session; a second loss in a row ends it, so a
  * removed member never loops. Showing the pane again allows one more.
  */
-export function SitePreviewPane({ projectId, previewId, title, visible, savedScope = null, spaceName = null, asks = null, onPageTitleChange, onUseVersion, onMapFeature, mapStatus }: {
+export function SitePreviewPane({ projectId, conversationId, sessionCandidates, isPrivateChat, previewId, title, visible, savedScope = null, spaceName = null, asks = null, onPageTitleChange, onUseVersion, onMapFeature, mapStatus }: {
   onMapFeature?: MapFeatureChange;
   mapStatus?: MapChatStatus;
   savedScope?: string | null;
   projectId: string;
+  conversationId?: string | null;
+  isPrivateChat?: boolean;
+  sessionCandidates?: readonly { userId: string; name: string }[];
   previewId: string;
   title: string;
   onPageTitleChange?: (previewId: string, pageTitle: string | null) => void;
@@ -151,7 +158,8 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
   asks?: SiteAskHost | null;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const [viewerUrl, setViewerUrl] = useState<string | null>(null);
+  const [activeViewer, setActiveViewer] = useState<SitePreviewViewer | null>(null);
+  const viewerUrl = activeViewer?.viewerUrl ?? null;
   const [session, setSession] = useState<SessionState>("opening");
   const [health, setHealth] = useState<HealthState>("checking");
   /** The record's title, port and path: what keys this site for location. */
@@ -200,7 +208,7 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
       // A superseded or unmounted mint must not leave a live capability behind.
       if (!mounted.current || attempt !== mintAttempt.current) { revoke(viewer.viewerUrl); return; }
       live.current = viewer.viewerUrl;
-      setViewerUrl(viewer.viewerUrl);
+      setActiveViewer(viewer);
       setSession("ready");
     } catch (cause) {
       if (!mounted.current || attempt !== mintAttempt.current) return;
@@ -224,7 +232,7 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
   const replaceSession = useCallback(() => {
     revoke(live.current);
     live.current = null;
-    setViewerUrl(null);
+    setActiveViewer(null);
     void mint();
   }, [mint, revoke]);
 
@@ -233,7 +241,7 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
     if (reminted.current) {
       revoke(live.current);
       live.current = null;
-      setViewerUrl(null);
+      setActiveViewer(null);
       setSession("ended");
       return;
     }
@@ -463,11 +471,29 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
     return () => window.removeEventListener("message", onMessage);
   }, [sessionLost, viewerUrl]);
 
+  // An opted-in document can keep its own URL and view. A second press or a
+  // document that never loads again must still give the person a fresh frame.
+  const reloadTimer = useRef<number | null>(null);
+  const cancelReloadTimer = useCallback(() => {
+    if (reloadTimer.current !== null) window.clearTimeout(reloadTimer.current);
+    reloadTimer.current = null;
+  }, []);
+  useEffect(() => cancelReloadTimer, [cancelReloadTimer, viewerUrl, frameKey, frameShown]);
+  const { reloadInPlace } = host;
   const reload = useCallback(() => {
     setFeedback(null);
     if (session === "ready" && viewerUrl) {
       setHealth("checking");
-      setFrameKey(value => value + 1);
+      if (reloadTimer.current === null && reloadInPlace()) {
+        setLoadedFrame(null);
+        reloadTimer.current = window.setTimeout(() => {
+          reloadTimer.current = null;
+          setFrameKey(value => value + 1);
+        }, 5_000);
+      } else {
+        cancelReloadTimer();
+        setFrameKey(value => value + 1);
+      }
       void checkHealth(undefined, true);
       return;
     }
@@ -475,7 +501,7 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
     reminted.current = false;
     setHealth("checking");
     replaceSession();
-  }, [checkHealth, replaceSession, session, viewerUrl]);
+  }, [cancelReloadTimer, checkHealth, reloadInPlace, replaceSession, session, viewerUrl]);
 
   /** Synchronous up to the reservation: the tab opens while the browser still counts the press. */
   const openInNewTab = useCallback(() => {
@@ -513,10 +539,11 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
   if (!frameShown && loadedFrame !== null) setLoadedFrame(null);
   const frameLoading = frameShown && frameIdentity !== null && loadedFrame !== frameIdentity;
   const onFrameLoad = () => {
+    cancelReloadTimer();
     setLoadedFrame(frameIdentity);
     setPageLoadedOnce(true);
     mapSession.onFrameLoad();
-    host.onFrameLoad();
+    host.onFrameLoad(group.closeDocument);
   };
   // A page that says it draws itself after it loads is empty until it says it
   // has drawn (useSiteHost's `drawing`): the pane goes on saying it is opening
@@ -540,10 +567,43 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
   // tab off a narrow screen.
   const oneRow = !useBreakpoint("sm") && followLine.status === null;
   const place = mapReady && originId && pageShown && mapStatus?.previewId === previewId ? mapStatus : null;
+  const pane = useRef<HTMLDivElement>(null);
+  const compact = !useBreakpoint("lg");
+  const { location } = host;
+  const group = usePreviewGroup(host.group, frameOnScreen && follow.state.role === "none" && !follow.state.presence && !follow.state.rejoin,
+    projectId, previewId, activeViewer?.previewGeneration, conversationId, Boolean(sessionCandidates?.length));
+  useSessionCardRequest(group, {
+    projectId, conversationId, previewId, generation: activeViewer?.previewGeneration, userId: host.group.userId, visible,
+  });
+  const canExpand = compact && frameOnScreen && follow.state.role === "none" && !follow.state.presence
+    && location.navigation !== null && !location.status.stopped;
+  const navigationSite = canExpand && location.navigation === "expanded" ? location.site : null;
+  // The navigation bar already announces an interruption. Keep the route underneath clear.
+  const groupNotice = navigationSite && group.navigation?.interruption ? null : group.notice;
+  const exitNavigation = () => {
+    if (group.open) group.setOpen(false);
+    location.setNavigationExpanded(false);
+  };
+  // The permanent disclosure replaces the overlapping first-fix toast, including after Back.
+  useLayoutEffect(() => {
+    if (navigationSite && location.toast) location.dismissToast();
+  }, [navigationSite, location]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col" data-testid="site-preview-pane" data-state={shown}>
-      <BrowserChromeShell
+    <div ref={pane} className={navigationSite
+      ? "fixed inset-0 z-50 flex min-h-0 flex-col bg-white pt-[var(--instafy-safe-area-inset-top)] outline-none dark:bg-[var(--color-studio-dark-canvas)]"
+      : "flex h-full min-h-0 flex-col"} data-testid="site-preview-pane" data-state={shown}
+      role={navigationSite ? "dialog" : undefined} aria-modal={navigationSite ? true : undefined}
+      tabIndex={navigationSite ? -1 : undefined}
+      aria-label={navigationSite ? `Navigation · ${navigationSite.title}` : undefined}
+      onKeyDown={navigationSite ? event => {
+        if (event.key === "Escape" && !event.defaultPrevented) {
+          event.stopPropagation();
+          if (group.open) group.setOpen(false);
+          else exitNavigation();
+        }
+      } : undefined}>
+      {navigationSite ? <NavigationBar pane={pane} site={navigationSite} onExit={exitNavigation} group={group.navigation} /> : <BrowserChromeShell
         label={`${displayTitle} controls`}
         testId="site-preview-chrome"
         compact={oneRow}
@@ -566,8 +626,13 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
           </div>
         }
         status={<>
+          {canExpand ? <IconButton aria-label="Expand navigation" title="Expand navigation" variant="ghost" size="sm"
+            className="h-11 w-11" data-testid="site-navigation-expand" onPress={() => location.setNavigationExpanded(true)}>
+            <Expand className="h-4 w-4" aria-hidden="true" />
+          </IconButton> : null}
           <LocationBarControl site={host.location.site} status={host.location.status} />
-          <SitePreviewFollowControls follow={follow} supportsView={host.supportsView && frameOnScreen} />
+          <GroupButton group={group} />
+          <SitePreviewFollowControls follow={follow} supportsView={host.supportsView && frameOnScreen && !group.session && !group.open} />
           {/* While opening or starting, the pane's own line is the one loading signal on screen. While the site is
               being checked, its page or that line is, and nothing is starting: no pill, not even for screen readers. */}
           {problemShown || shown === "checking" ? null : (
@@ -595,12 +660,15 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
         feedback={feedback ?? mapUpdateMessage}
         feedbackTestId="site-preview-feedback"
         onDismissFeedback={feedback ? () => setFeedback(null) : mapUpdateMessage ? () => setMapUpdateMessage(null) : null}
-      />
+      />}
       <div className="relative min-h-0 flex-1 bg-white dark:bg-[var(--color-studio-dark-canvas)]">
+        <GroupDialog group={group} title={title} candidates={sessionCandidates} isPrivateChat={isPrivateChat}
+          fullscreen={Boolean(navigationSite)} stoppedSite={location.status.stopped ? location.site : null} />
         {frameShown && viewerUrl ? (
           <iframe
             key={frameKey}
             ref={frame}
+            tabIndex={navigationSite && group.open ? -1 : undefined}
             src={withHostQuery(viewerUrl)}
             title={displayTitle}
             sandbox={SITE_PREVIEW_FRAME_SANDBOX}
@@ -616,13 +684,13 @@ export function SitePreviewPane({ projectId, previewId, title, visible, savedSco
         <PreviewFeedbackLane active={frameOnScreen}
           confirmation={host.askConfirm ? { line: host.askConfirm.line, onSend: host.askConfirm.send, onCancel: host.askConfirm.cancel } : null}
           blockedLocation={host.location.blocked ? { onDismiss: host.location.dismissBlocked } : null}
-          location={host.location.toast && host.location.site ? {
+          location={!navigationSite && host.location.toast && host.location.site ? {
             title: host.location.site.title,
             onDismiss: host.location.dismissToast,
             onStop: () => { if (host.location.site) setLocationStopped(host.location.site, true); host.location.dismissToast(); },
           } : null}
           follow={followNote ? { text: followNote, timing: follow.noteTiming } : follow.locationLeftOut && follow.state.role === "presenting"
-            ? { text: "📍 Your location is left out", testId: "follow-location-toast" } : null} />
+            ? { text: "📍 Your location is left out", testId: "follow-location-toast" } : groupNotice} />
         {shown === "opening" || shown === "starting" || frameLoading || drawing ? (
           <div className={`absolute inset-0 flex items-center justify-center gap-2 text-sm text-slate-500 dark:text-slate-400 ${
             pageCovered ? "bg-white dark:bg-[var(--color-studio-dark-canvas)]" : "pointer-events-none"}`} data-testid="site-preview-progress">

@@ -71,6 +71,7 @@ export async function tryIntent(siteDir, name, rawParams = "{}", { allowLocal = 
   const def = bound.intents?.[name];
   if (!def) return { exit: 64, lines: [`error unknown intent "${name}" (intents: ${Object.keys(bound.intents || {}).join(", ")})`] };
   if (executorOf(def) !== "script") return { exit: 64, lines: [`error ${name} is an agent intent; check its prompt with serve --dry-run instead`] };
+  if (def.confirm) return { exit: 64, lines: [`error ${name} requires confirmation. Open the site and approve the request as its owner.`] };
   const resolved = resolveIntent(def, { siteDir: dir });
   if (!resolved.ok) return { exit: 64, lines: [`error ${name}: ${resolved.reason}`] };
   let params;

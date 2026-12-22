@@ -2391,6 +2391,7 @@ const previewOpenCommand = previewCommand
   .requiredOption("--title <title>", "Card title (at most 120 characters)")
   .option("--path <path>", "Path the preview opens at (default /)")
   .option("--summary <text>", "One line of facts under the card's title, e.g. \"Trip · 3 days · 14 places\" (at most 80 characters); default: the page's own meta description")
+  .option("--shared-location", "Tell Studio this site supports group location sharing so it can show group controls on the card")
   .option("--thumbnail <file>", "Use this picture on the card (JPEG, PNG or WebP, at most 512 KiB and 2000×2000) instead of taking one")
   .option("--no-thumbnail", "Put no picture of the site on the card");
 
@@ -2429,6 +2430,7 @@ previewOpenCommand
         start: Boolean(opts.start),
         replace: Boolean(opts.replace),
         summary: opts.summary,
+        sharedLocation: Boolean(opts.sharedLocation),
         thumbnail: opts.thumbnail !== false,
         thumbnailFile: typeof opts.thumbnail === "string" ? opts.thumbnail : undefined,
       });

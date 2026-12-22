@@ -3,7 +3,8 @@ name: instafy-interactive-artifacts
 description: Use when the answer should be a page the user taps through, not a long chat reply (map, ranking, comparison or shopping table, dashboard, quiz, timeline, planner, tracker, checklist). Picks the builder from the installed skills and shows the site in Studio with `instafy preview open`.
 context_kind: workflow
 context_parent: instafy-skill-router
-routing_keywords: interactive, map, maps, tap through, as a page, on a page, into a page, small page, simple page, one page, shareable page, dashboard, quiz, timeline, planner, tracker, calculator, comparison, comparison table, side by side, checklist, ranking, ranked, top 10, shortlist, compare, versus, shopping, cheapest, best price, where to buy, which to buy, should i buy, visualize, interaktiv, tidslinje, planerare, kalkylator, checklista, jämförelse, tablero, ダッシュボード
+routing_keywords: interactive, map, maps, tap through, as a page, on a page, into a page, small page, simple page, one page, shareable page, dashboard, quiz, timeline, planner, tracker, calculator, shared form, live form, generated form, form from schema, group order page, comparison, comparison table, side by side, checklist, ranking, ranked, top 10, shortlist, compare, versus, shopping, cheapest, best price, where to buy, which to buy, should i buy, visualize, interaktiv, tidslinje, planerare, kalkylator, checklista, jämförelse, tablero, ダッシュボード
+routing_exclusions: [map an array, map this array, map the array, map my array, map these values, map over an array, map over this array, map over the array, array map, array prototype map, map function, map method, hash map, source map]
 ---
 
 # Interactive artifacts
@@ -15,13 +16,15 @@ the subject: build it. "Made in another chat" (the space's pages) answers only a
 
 ## 1. Pick the builder
 
-Read the Skills index first. Installed skills, including skill packs that ship with the runtime, can build their
-own kind of page.
+Read the Skills index first. A tool can answer directly without a page. For an edit, reopen the requested
+site's files and use its builder. Check a selected item against the saved revision before changing it.
 
 - **A skill whose description covers this kind of page** (for example a map skill for anything on a map): read its
   SKILL.md in full and build with its commands. Never hand-write what it generates.
-- **Values that change or must be checked per click** (prices, stock, opening hours): a bound site per
-  `instafy-bound-sites`.
+- **Shared actions or live checks** (votes, forms, prices, opening hours) use `instafy-bound-sites`. Declare
+  each intent once in `bound.json`. Start with an empty `<form data-instafy-action="vote"></form>` for a
+  generated form, add named controls for custom HTML or use `instafyBind.intent` for custom interactions.
+- A plain static page needs no client. Keep tools and native viewers usable without a website.
 - **Anything else:** the closest starter, `instafy bind init sites/<slug> --starter compare|ranked|timeline|checklist|blank`:
   compare = 2-8 options side by side; ranked = "top N", "best X"; timeline = days or steps in time; checklist =
   packing, to-dos; blank = quiz, calculator, the rest. Keep `theme.css` and `site.js`; write `data.json` and
@@ -62,7 +65,8 @@ own kind of page.
   each value only its `"v"`, from your own knowledge, never from the space's other pages. No `src`, `url`, `date`,
   store or filter (`instafy bind check` fails them): the starter reads each value "<value>, not checked" and says
   "From what Octo knows; nothing checked." under the title.
-- Keep sort, filters and the open tab in the URL query and give rows ids, so links and Studio's Follow keep them.
+- Give rows ids. Keep public sort, filters and tab in the URL for Follow. Never put group positions, photos or
+  views derived from them in a URL, saved data, a presentation or chat.
 - Every item the request names (stops, products, entries) is on the page, or the reply says plainly which is
   missing and why. Check with `instafy bind check <dir> --expect "<item>,<item>"` (it also lists blank values, values
   without their page or date, a source line with no link, and a filter applied without `site.byFilter`) and fix what

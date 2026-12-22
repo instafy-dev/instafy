@@ -33,6 +33,7 @@ import {
   clampFloatingSurfacePositionToStudioViewport,
 } from "../../../utils/floatingSurfacePosition";
 import { ChatGettingStartedCard } from "./ChatGettingStartedCard";
+import { runtimeSkillPacks } from "./runtimeSkillPacks";
 import { ConnectSheet } from "./ConnectSheet";
 import { SkillsImportModal } from "./SkillsImportModal";
 import type { Connector, SkillConnector } from "./connectors";
@@ -303,7 +304,7 @@ import { useChatSubmitDispatch } from "./useChatSubmitDispatch";
 import { useChatSubmitFlow, type SubmitMessageFn } from "./useChatSubmitFlow";
 import { useChatVoiceComposerController } from "./useChatVoiceComposerController";
 import { useChatGettingStartedState } from "./useChatGettingStartedState";
-import { mergeMentionableMembers } from "./mentionableMembers";
+import { mergeMentionableMembers, previewSessionCandidates } from "./mentionableMembers";
 import { sendWorkspaceFileStaleMerge } from "./workspaceFileStaleMerge";
 import { reloadStaleWorkspaceFile } from "./workspaceFileStaleReload";
 import {
@@ -452,6 +453,7 @@ import { previewDisplayTitle } from "./previewHost/hostMessages";
 import { SitePreviewPanel } from "./SitePreviewPanel";
 import { FileHistoryOpenContext } from "./fileHistoryOpen";
 import { getPhotoScanner, ModelConversation } from "../../../features/modelActionRegistry";
+import { PreviewSessionHost, PreviewSessionInvitations } from "./PreviewSessionInvitations";
 import { askOutcomesFromRuns, composerAskSender, siteAskAccess } from "./previewHost/siteAsks";
 import type { SiteAskHost } from "./previewHost/useSiteAsks";
 import { endOwnPresentation } from "./previewHost/followStore";
@@ -1325,6 +1327,19 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     () => mergeMentionableMembers({ orgMembers, projectMembers, currentUserId }),
     [currentUserId, orgMembers, projectMembers],
   );
+  const isPrivateChat = activeConversationEntry?.visibility === "private";
+  const sessionCandidates = useMemo(() => previewSessionCandidates(
+    mentionableUsers, conversationParticipants, activeConversationEntry?.visibility,
+    Boolean(currentUserId && activeConversationEntry?.controllerId && projectCapabilitiesResolved && canWriteProject
+      && !projectMemberContextLoading && !orgMembersLoading && (!isPrivateChat || (!conversationParticipantsLoading && !conversationParticipantsError))),
+  ), [mentionableUsers, conversationParticipants, activeConversationEntry, currentUserId, projectCapabilitiesResolved, canWriteProject,
+    isPrivateChat, projectMemberContextLoading, orgMembersLoading, conversationParticipantsLoading, conversationParticipantsError]);
+
+  // A partial directory can still support explicit selection, never a promise
+  // to include everyone in the private chat.
+  const completePrivateAudience = isPrivateChat && !projectMembersError && !orgMembersError &&
+    conversationParticipants.every(person => person.userId === currentUserId ||
+      sessionCandidates.some(candidate => candidate.userId === person.userId));
 
   const chatInputRef = useRef<ChatInputHandle | null>(null);
 
@@ -2524,7 +2539,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // While filtering, only visible rows can acknowledge a notification.
     open: (chatVisible || browserVisible) && !jobThread && !filterId,
   });
-  useConversationOnScreen(filterId ? null : activeConversationControllerId, { chatVisible, browserVisible, jobThread: Boolean(jobThread) });
+  // A message permalink shows a transcript slice without the live group cards.
+  const previewSessionsEnabled = runtimeControllerEnabled && !filterId && !messageTargetActive;
+  useConversationOnScreen(filterId ? null : activeConversationControllerId, { chatVisible, browserVisible, jobThread: Boolean(jobThread), previewSessionsEnabled });
 
   const activeConversation = useMemo(
     () => conversations.find((conversation) => conversation.localId === activeConversationId) ?? null,
@@ -4697,9 +4714,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // sub-view, the getting-started card and the custom skill import modal.
   // Every send lands in the current conversation as a new turn; nothing here
   // creates a conversation or switches tabs.
+  const connectSheet = useConnectSheetState();
+  const connectSheetOpen = connectSheet.state !== null;
   const installedSkills = useInstalledSkillNames({
+    runtimePacks: connectSheetOpen ? runtimeSkillPacks(runtimeStatuses ?? [], effectiveRuntimeId ?? null) : undefined,
     projectId: activeProjectId,
     runtimeId: effectiveRuntimeId ?? null,
+    versioning: { mode: filesVersioningMode, originId: filesVersioningOriginId },
   });
   const skillsImport = useSkillsImportFlow({
     activeConversationId,
@@ -4708,8 +4729,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     showStatus,
     loadSkills: installedSkills.refresh,
   });
-  const connectSheet = useConnectSheetState();
-  const connectSheetOpen = connectSheet.state !== null;
   const { handleOpenAddSkillModal: openAddSkillModal, queueSkillImportTask } = skillsImport;
   const { openBrowse: openConnectBrowse, openConfirm: openConnectConfirm, back: backConnectSheet, close: closeConnectSheet } = connectSheet;
   useConnectToolsRequest({ projectId: activeProjectId ?? null, conversationId: activeConversationId }, openConnectBrowse);
@@ -7366,6 +7385,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                 retryPending={workspaceStartStall.retryPending}
               />
             ) : null}
+            <PreviewSessionInvitations />
           </ChatColumn>
           </div>
         </OctoScrollMotionScope>
@@ -7529,6 +7549,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     <ConversationFileContext.Provider value={openSurfaceFile}>
     <ConversationMessageContext.Provider value={openReferencedMessage}>
     <ConversationPreviewContext.Provider value={previewOpener}>
+    <PreviewSessionHost projectId={activeProjectId} userId={currentUserId}
+      conversationId={previewSessionsEnabled ? activeConversationEntry?.controllerId : null}
+      active={chatVisible} candidates={sessionCandidates} isPrivateChat={completePrivateAudience}>
     <ChatRuntimeActivityContext.Provider value={chatRuntimeActivityValue}>
     <BrowserRequestHostContext.Provider value={browserRequestHost}>
     <TurnBrowserApprovalContext.Provider value={turnBrowserApproval.value}>
@@ -7930,7 +7953,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         stage={connectSheet.state?.stage ?? "browse"}
         target={connectSheet.state?.target ?? null}
         showBack={connectSheet.state?.openedFromBrowse ?? false}
-        installedSkillNames={installedSkills.names}
+        skillStates={installedSkills.states}
+        includedPacks={installedSkills.includedPacks}
+        checkingSkills={installedSkills.loading}
         pending={skillsImport.importPending}
         onSelect={handleSelectConnector}
         onBack={backConnectSheet}
@@ -7939,6 +7964,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           void handleConnectConfirm(connector);
         }}
         onSetUpAgain={handleConnectSetUpAgain}
+        onRetry={() => void installedSkills.refresh()}
+        onManageSkills={() => guardNavigation(() => {
+          closeConnectSheet();
+          requestUrlPush();
+          openPanelTab("skills", { activate: true });
+        })}
         onClose={closeConnectSheet}
       />
       <SkillsImportModal
@@ -8002,6 +8033,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     </TurnBrowserApprovalContext.Provider>
     </BrowserRequestHostContext.Provider>
     </ChatRuntimeActivityContext.Provider>
+    </PreviewSessionHost>
     </ConversationPreviewContext.Provider>
     </ConversationMessageContext.Provider>
     </ConversationFileContext.Provider>

@@ -710,10 +710,13 @@ export function createBinder(options) {
         if (!headerTokenOk(site, req)) return json(res, 401, { ok: false, reason: "token" });
         return json(res, 200, { ok: true }, { "set-cookie": tokenCookie(site, req) });
       }
+      case "location.mjs":
+      case "presentation.mjs":
+      case "forms.mjs":
       case "client.js":
         if (!allow("GET")) return;
         res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" });
-        return res.end(method === "HEAD" ? undefined : fs.readFileSync(CLIENT_FILE));
+        return res.end(method === "HEAD" ? undefined : fs.readFileSync(endpoint === "client.js" ? CLIENT_FILE : path.join(HERE, "..", "client", endpoint)));
       case "intent":
         if (!allow("POST")) return;
         return handleIntent(site, req, res, url);

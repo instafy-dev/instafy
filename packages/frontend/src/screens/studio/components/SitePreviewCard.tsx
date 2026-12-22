@@ -20,6 +20,8 @@ import { sitePreviewCardTitle, type SitePreviewRequest } from "./sitePreviewRequ
 import { requestFollow, setFollowPresence, useFollowAccount, useFollowEntry } from "./previewHost/followStore";
 import { getFollowState } from "../../../services/runtimeController/previewFollow";
 import { PreviewWakeError, START_NEEDS_BUILDER_TEXT, wakeUntilLive } from "./sitePreviewWake";
+import { isAppForeground, subscribeForeground } from "../../../mobile/appForeground";
+import { PreviewSessionCardControls } from "./PreviewSessionInvitations";
 import { SitePreviewCardView, type SitePreviewCardAction, type SitePreviewCardStatus, type SitePreviewCardViewProps } from "./SitePreviewCardView";
 import { useAuthorizedImage, useNearViewport } from "./useAuthorizedImage";
 
@@ -230,17 +232,16 @@ function checkFailure(error: unknown): "gone" | "final" | "passing" {
 
 /** Runs `run` now if the page is visible, or once it next becomes visible. Returns a cancel. */
 function whenVisible(run: () => void): () => void {
-  if (typeof document === "undefined" || document.visibilityState !== "hidden") {
+  if (isAppForeground()) {
     run();
     return () => {};
   }
-  const onChange = () => {
-    if (document.visibilityState === "hidden") return;
-    document.removeEventListener("visibilitychange", onChange);
+  const cancel = subscribeForeground(() => {
+    if (!isAppForeground()) return;
+    cancel();
     run();
-  };
-  document.addEventListener("visibilitychange", onChange);
-  return () => document.removeEventListener("visibilitychange", onChange);
+  });
+  return cancel;
 }
 
 /**
@@ -521,7 +522,7 @@ export function SitePreviewCard({
   useEffect(() => {
     if (!following) return;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "hidden") return;
+      if (!isAppForeground()) return;
       if (!showing) {
         const cards = cardsByPreview.get(preview.previewId);
         if (!cards || cards.unseenFollows >= MAX_UNSEEN_FOLLOWS) {
@@ -694,6 +695,9 @@ export function SitePreviewCard({
       busy={starting}
       onOpen={open}
       followLine={followLine}
+      sessionControls={state === "live" && !showing && !followPresence && pressable && projectId && record
+        ? <PreviewSessionCardControls projectId={projectId} preview={record} />
+        : null}
       actions={actions}
       pictureRef={pictureRef}
     />

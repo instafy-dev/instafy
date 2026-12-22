@@ -9,6 +9,7 @@ import { NOTIFICATION_FEED_CHANGED_EVENT } from "./notificationFeedEvents";
 import { areMessageNotificationsEnabled, isAppInForeground, notifyAssistantMessage } from "./assistantMessageNotifications";
 import { useGatedInterval } from "../runtime/pollingGate";
 import { announceConversationReplies, isConversationOpen } from "./openConversations";
+import { listenForPreviewSessionNotifications } from "./previewSessionNotifications";
 
 // A timer tick reads only the newest unread page and refreshes the rest only
 // when that page or the unread total changed. Web Push, native push and the
@@ -73,8 +74,9 @@ export interface HomeNotifications {
  * Account-owned data and delivery. Home owns the inbox UI; Settings owns preferences. `chatName`: a chat's name by
  * its controller id, when this tab knows it.
  */
-export function useNotificationCenter({ userId, accessToken, navigate, chatName }: {
+export function useNotificationCenter({ userId, accessToken, navigate, chatName, activeProjectId }: {
   userId: string | null;
+  activeProjectId?: string | null;
   accessToken: string | null;
   navigate: (url: string) => void;
   chatName?: (conversationId: string) => string | null;
@@ -107,6 +109,15 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName 
   const announced = useRef<{ session: typeof session; ids: Set<string> } | null>(null);
   const pollRef = useRef<((options?: { check?: boolean }) => Promise<void>) | null>(null);
   const { showStatus, hideStatus } = useStatus();
+
+  const localPreferences = useCallback((category: ProductNotification["category"]) => {
+    const prefs = preferencesRef.current?.session === session ? preferencesRef.current.value : null;
+    return prefs?.preferences.some(p => p.category === category && p.channel === "local" && !p.enabled) ? null : prefs;
+  }, [session]);
+  const acknowledge = useCallback(async (id: string, action: "seen" | "read") => {
+    if (!userId || !accessToken || !current()) return;
+    await controllerClient.notifications.updateState({ id, action, accessToken, expectedUserId: userId, isCurrent: current });
+  }, [accessToken, current, userId]);
 
   const refresh = useCallback((options?: { force?: boolean; ifUnreadChanged?: boolean }): Promise<void> => {
     if (!userId || !accessToken || !current()) return Promise.resolve();
@@ -246,15 +257,15 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName 
       announceConversationReplies(replyConversations);
       for (const item of [...unread].reverse()) {
         if (item.seenAt || item.archivedAt || item.readAt) continue;
-        const prefs = preferencesRef.current?.session === session ? preferencesRef.current.value : null;
-        if (!prefs || prefs.preferences.some((pref) => pref.category === item.category && pref.channel === "local" && !pref.enabled)) continue;
+        const prefs = localPreferences(item.category);
+        if (!prefs) continue;
         const foreground = isAppInForeground();
         if (foreground && isConversationOpen(notificationConversationId(item))) {
           // The open chat is the presentation for its own replies and failed
           // runs; a banner here repeats what is on screen and its View only
           // reopens the same chat. Mark it seen so it does not toast later
           // from another view; the chat's read hook marks a reply read.
-          void controllerClient.notifications.updateState({ id: item.id, action: "seen", accessToken, expectedUserId: userId, isCurrent: current }).catch(() => {});
+          void acknowledge(item.id, "seen").catch(() => {});
           continue;
         }
         if (!foreground && !areMessageNotificationsEnabled()) continue;
@@ -278,11 +289,11 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName 
           const text = notificationToastText(item, conversationId ? chatNameRef.current?.(conversationId) ?? null : null);
           showStatus(text, "info", 10_000, { id, behavior: statusBehavior.informational, nonPreemptive: true, actionLabel: "View", onShow: () => {
             if (current() && isAppInForeground()) {
-              void controllerClient.notifications.updateState({ id: item.id, action: "seen", accessToken, expectedUserId: userId, isCurrent: current }).catch(() => {});
+              void acknowledge(item.id, "seen").catch(() => {});
             }
           }, onClose: () => toastIds.current.delete(id), onAction: () => {
             if (!current()) return;
-            void controllerClient.notifications.updateState({ id: item.id, action: "read", accessToken, expectedUserId: userId, isCurrent: current }).then(() => refresh()).catch(() => {});
+            void acknowledge(item.id, "read").then(() => refresh()).catch(() => {});
             navigate(item.url);
           } });
         } else {
@@ -290,7 +301,7 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName 
         }
         // A queued toast is not proof of visibility; its local claim suppresses
         // duplicates without advancing server seen/read state.
-        if (!foreground && presented) void controllerClient.notifications.updateState({ id: item.id, action: "seen", accessToken, expectedUserId: userId, isCurrent: current }).catch(() => {});
+        if (!foreground && presented) void acknowledge(item.id, "seen").catch(() => {});
       }
       } finally {
         presenting = false;
@@ -305,7 +316,16 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName 
     const receive = () => void poll();
     window.addEventListener(NOTIFICATION_RECEIVED_EVENT, receive);
     return () => { stopped = true; pollRef.current = null; window.removeEventListener(NOTIFICATION_RECEIVED_EVENT, receive); };
-  }, [accessToken, current, navigate, refresh, session, showStatus, userId]);
+  }, [accessToken, acknowledge, current, localPreferences, navigate, refresh, session, showStatus, userId]);
+
+  useEffect(() => {
+    if (!activeProjectId || !userId || !accessToken) return;
+    return listenForPreviewSessionNotifications({
+      projectId: activeProjectId, userId, navigate, showStatus, hideStatus, current, acknowledge,
+      enabled: () => !!localPreferences("conversations"),
+    });
+  }, [accessToken, acknowledge, activeProjectId, current, hideStatus, localPreferences, navigate, showStatus, userId]);
+
   // A check every 30 s while the user is active, every 5 min once idle, never
   // while hidden, and once when the user comes back (window focus counts as
   // input) unless the last check was under 30 s ago. A push
@@ -317,7 +337,7 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName 
     const ids = [...new Set(items.filter(item => !item.readAt && !item.archivedAt).map(item => item.id))];
     try {
       // Only the displayed snapshot is acknowledged. Concurrent arrivals stay unread.
-      await Promise.all(ids.map(id => controllerClient.notifications.updateState({ id, action: "read", accessToken, expectedUserId: userId, isCurrent: current })));
+      await Promise.all(ids.map(id => acknowledge(id, "read")));
       if (!current()) return false;
       // Supersede a pre-acknowledgement poll; it must not restore old unread rows.
       requests.current += 1;
@@ -329,7 +349,7 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName 
       if (current()) patch({ error: caught instanceof Error ? caught.message : "Unable to mark this as read." });
       return false;
     }
-  }, [accessToken, current, patch, refresh, userId]);
+  }, [accessToken, acknowledge, current, patch, refresh, userId]);
 
   const loadMore = useCallback(async () => {
     if (!current()) return;

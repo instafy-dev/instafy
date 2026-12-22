@@ -71,6 +71,7 @@ import {
 } from "../../../projects/projectAccessEvents";
 import { CREDITS_UPDATED_EVENT } from "../../../credits/creditsEvents";
 import { PREVIEW_FOLLOW_EVENT } from "../../../services/runtimeController/previewFollow";
+import { PREVIEW_SESSION_EVENT } from "../../../services/runtimeController/previewSessions";
 import { SITE_PREVIEW_THUMBNAIL_EVENT } from "../../../services/runtimeController/previews";
 import { getStudioWorkspaceOwnerKey } from "../../../screens/studio/useStudioKnownFiles";
 
@@ -828,6 +829,36 @@ describe("useRuntimeControllerSync controller access results", () => {
       expect((pictureEvent.mock.calls[1][0] as CustomEvent).detail).toEqual({ previewId: "preview-1", version: null });
     } finally {
       window.removeEventListener(SITE_PREVIEW_THUMBNAIL_EVENT, pictureEvent);
+    }
+  });
+
+  it("forwards only matching session invalidations without carrying live data", async () => {
+    const dependencies = createHookDependencies();
+    let subscription: SubscribeControllerRunsParams | null = null;
+    controllerMocks.fetchRuns.mockResolvedValue(fetchResult());
+    controllerMocks.subscribeToRuns.mockImplementation((params: SubscribeControllerRunsParams) => {
+      subscription = params;
+      return vi.fn();
+    });
+    const listener = vi.fn<(event: Event) => void>();
+    window.addEventListener(PREVIEW_SESSION_EVENT, listener);
+    try {
+      await act(async () => { root.render(<Harness projectId="project-current" dependencies={dependencies} />); });
+      await vi.waitFor(() => expect(subscription).not.toBeNull());
+      const conversationId = "22222222-2222-4222-8222-222222222222";
+      const previewId = "11111111-1111-4111-8111-111111111111";
+      const event = { kind: "preview.session", project_id: "project-current", conversation_id: conversationId,
+        data: { previewId, conversationId, latitude: 12, name: "extra" } };
+      await act(async () => {
+        subscription?.onEvent?.({ ...event, project_id: "project-other" });
+        subscription?.onEvent?.({ ...event, conversation_id: "wrong-chat" });
+        subscription?.onEvent?.({ ...event, data: { conversationId } });
+        subscription?.onEvent?.(event);
+      });
+      expect(listener).toHaveBeenCalledOnce();
+      expect((listener.mock.calls[0][0] as CustomEvent).detail).toEqual({ projectId: "project-current", previewId, conversationId });
+    } finally {
+      window.removeEventListener(PREVIEW_SESSION_EVENT, listener);
     }
   });
 

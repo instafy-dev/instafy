@@ -292,13 +292,13 @@ describe("CONNECTORS", () => {
     expect("skillName" in github!).toBe(false);
   });
 
-  it("leaves the display-only app field unset on every shipped entry", () => {
-    // The shared-display copy branch is reserved for connectors whose skill
-    // opens a web app in the shared display; none ships that way today.
+  it("keeps skill entry points separate from the GitHub flow and from embedded views", () => {
     for (const entry of CONNECTORS) {
       expect("app" in entry).toBe(false);
       if (entry.kind === "skill") {
-        expect(entry.app).toBeUndefined();
+        if (entry.clientFile) expect(entry.clientFile).toMatch(/^(?:[a-z0-9-]+\/)?[a-z0-9-]+\.mjs$/);
+      } else {
+        expect("clientFile" in entry).toBe(false);
       }
     }
   });

@@ -1,3 +1,4 @@
+import { isAppForeground, subscribeForeground } from "../../../../mobile/appForeground";
 import { useCallback, useLayoutEffect, useRef } from "react";
 import { isRecord } from "../../../../utils/isRecord";
 import { forgetMapView, readMapView, saveMapView, type MapViewScope } from "../../../../workspace/mapViewSession";
@@ -66,7 +67,7 @@ export function useMapViewSession({ chat, previewId, folder, revoked, frameKey, 
           bound.runtimeId !== feature.runtimeId)))) {
       discard();
     }
-    return privateView.current && !revoked && document.visibilityState !== "hidden";
+    return privateView.current && !revoked && isAppForeground();
   }
 
   // An in-place reload can draw a card before the new document can
@@ -105,8 +106,7 @@ export function useMapViewSession({ chat, previewId, folder, revoked, frameKey, 
   // A slow file listing or a late chat binding may finish after the map drew.
   useLayoutEffect(() => {
     resume();
-    document.addEventListener("visibilitychange", resume);
-    return () => document.removeEventListener("visibilitychange", resume);
+    return subscribeForeground(resume);
   });
 
   function onFrameLoad() {

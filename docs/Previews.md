@@ -245,6 +245,11 @@ the saved view or null. A `map-view` reply must come from that document,
 frame and origin. Only the five camera numbers and up to 24 numeric layer
 keys are saved. Links, pins, selections and device permissions stay out.
 Using location or follow mode disables this exchange for the viewer.
+Receiving a group snapshot also ends it, even when viewing privately with GPS off.
+Studio clears any pending place selection and stops accepting new selections,
+site questions and presentation updates from that frame. Pausing, leaving or
+navigating inside the frame cannot turn the group camera into a saved view.
+Reopening a fresh viewer can restore the last personal view.
 An explicit link or an interaction during opening takes priority.
 
 Older sites still open. To check which kit files an upgrade would replace,
@@ -534,13 +539,24 @@ skips itself when the broker does not report private previews, so it skips in CI
 
 ## Location
 
-A site in a preview can use the person's location, with one browser prompt for Instafy and a visible 📍 for every
-site that got it. Studio is the only part that calls the browser's geolocation. Sites ask Studio for it.
+A site in a preview can ask Studio for the person's location. Only Studio calls the browser's geolocation API.
+Every site that received a position shows a 📍.
 
 ### What the person sees
 
-- **One prompt.** The first time any site asks, Studio calls `navigator.geolocation`, so the browser asks once, for
-  Instafy. If Instafy already has location, there is no prompt. There are no per-site prompts.
+- **Permission.** Studio calls `navigator.geolocation`. On the web, the browser asks for permission for Instafy
+  if needed. Sites in previews share this permission without a separate prompt for each site.
+- **iOS app.** First use can show two requests, one for the Instafy app and then one for “localhost”.
+  “localhost” is the Studio view inside the app. Both need permission to share a position with a preview.
+  If a preview still reports a denial after you grant location in Settings, close and reopen Instafy and retry.
+- **Screen during navigation on iOS.** A visible site can ask to keep the display on while it follows your
+  position. The hold starts after the site receives a position. Stop following, stop sharing location, switch
+  tabs or leave Instafy to let the display sleep normally. You can still lock the phone yourself.
+- **Navigation on phones.** Start following a route in a supported site and the map can fill the screen
+  after the first position arrives. A compact Studio bar always identifies the site receiving your location.
+  **Studio** restores the conversation controls while the site keeps following. **Expand navigation** returns
+  to the larger view. Ending the route restores the usual preview. **Stop sharing** also blocks future
+  requests from this site until you allow location again in Studio.
 - **📍 in the bar.** A site that received the location this session shows 📍 in the preview's bar and on its tab
   in both tab strips. It pulses while the site follows the person (a watch). Pressing it offers **Stop sharing
   location** (or **Share location again**) and **Sites with your location…**.
@@ -549,27 +565,186 @@ site that got it. Studio is the only part that calls the browser's geolocation. 
 - **The list.** Settings → Profile → Location lists every site that received it on this device, with its space and
   when it last got a position, and Stop or Share again. The list belongs to the signed-in account. Another account on
   the same device never sees it, and it is not sent anywhere.
-- **Blocked.** If the browser (or the desktop app) refuses location to Instafy itself, the pane says where to allow
-  it. A site cannot tell the difference between that and "no position".
+- **Blocked.** If location is blocked for Instafy, the pane explains how to allow it. On iOS the notice covers
+  both requests because Studio cannot tell which was denied. The site receives `denied` in either case.
 
 ### The rules
 
-- **Only the site on screen.** Studio answers only the mounted, visible preview frame whose window and viewer origin
-  match the request, and posts answers to that origin only, never `"*"`. A hidden pane gets `hidden`. A watch pauses
-  while the pane is hidden. It ends, with any answer still pending, when the frame reloads or the site moves to
-  another page inside the frame (the new page did not ask), and when the tab closes or the person leaves the
-  conversation.
-- **Stop sticks.** After Stop, that site's requests get `stopped` until the person presses Share location again in
+- **Only the site on screen.** Studio checks the mounted frame's window and viewer origin and posts answers
+  only to that origin. Both the preview pane and the Studio document must be visible. `useSiteHost.ts` tracks
+  tab selection and uses the same foreground check as shared browsing. It covers
+  `visibilitychange`, `pagehide`, `pageshow` and native app activity because locking a phone can
+  leave a WebView visible. Native activity must be confirmed before a watch starts.
+- **Leaving the foreground.** When the pane or document becomes hidden, `locationBroker.ts` clears the browser GPS
+  watch and releases the pane's screen hold. Pending site lookups and one-time requests end with `hidden`.
+  The broker ignores late callbacks even if the site reuses a request ID. A personal watch can resume when
+  the same frame and document are visible again. Group sharing requires a new **Share location** action.
+  Reloading the frame, navigating to another page in it, closing the tab or leaving the conversation ends
+  the watches. A back-forward cache restore replaces the revoked viewer and discards its old watches.
+- **Stop sticks.** After Stop, that site's requests get `stopped` until the person allows location again in
   Studio. Nothing a site sends can undo a stop. A stop is kept per space, preview title, port and path on this
   device, so a reopened or renamed preview stays stopped.
-- **Limits per frame.** At most 5 requests in 10 seconds and 3 watches at once; more get `unavailable`. A one-off
-  answer may reuse a position up to 30 seconds old.
-- **What Studio keeps.** Studio does not store positions. It keeps, on this device only, which sites received the
-  location and when. It also remembers, in memory, that a frame has received positions until that frame is loaded
-  fresh, because the page may still hold them in its URL or state. Anything that shares what a pane shows with other
-  people must check this first and keep those positions out.
+- **Limits per frame.** At most 5 requests in 10 seconds and 3 watches at once. More get `unavailable`.
+- **Fresh positions.** Studio requests a fresh position (`maximumAge: 0`) for both one-off requests and watches.
+  This keeps a quick retry from reusing a position cached before the person revoked permission.
+- **What Studio keeps.** Studio records which sites received location and when on this device. It keeps
+  coordinates out of persistent storage. The broker retains up to 50 recent readings in memory to guard
+  against including them in a presentation. Once Studio sends a group snapshot to a frame, it disables
+  presentation for that frame, including across internal page changes, until Studio replaces it.
 - **Open in new tab** is the site's own page. There the browser asks for the site's own origin, as on any website,
   and Studio is not involved.
+
+### Starting a group from the conversation
+
+On a compatible preview card, **Start with …** starts a group with the named participants of
+a small private conversation. Use **Change** to choose fewer people. In a space-wide conversation
+or a larger group, **Start group** opens the audience picker first. Choose up to eight guests who
+already have access to the conversation and the preview. You can select everyone if they fit.
+This never adds people to the space or grants access to the preview.
+The guest list controls live group access. A space member outside a private chat can
+still view the underlying site, including a planned route, if they already have
+access to its runtime. They do not receive group alerts or see live positions.
+
+Guests can tap **Join** on that same card. The card shows who has joined. Opening the preview
+itself only opens the site. Neither starting nor joining turns on location sharing.
+
+Eligible guests can receive an invitation through their conversation notification settings.
+The organizer can receive a grouped alert when someone joins. Tap the alert to open the
+conversation. **Join** is available only while the invitation is current. The controller
+owns the notification audience. A preview has no push API. See [Live preview groups](Notifications.md#live-preview-groups).
+
+If the card is out of view, a notice above the composer opens the preview. **Later** quiets
+the notice. You can also use **Group** inside the preview. **Decline** and **Leave group**
+require a new invitation to join again. The organizer can end the session for everyone.
+
+You can host up to four active sessions on one controller. **Pause sharing** keeps the
+session open for the group. To free a slot, open **Group** in a session you host and
+choose **End session**. A rejected invitation requires another tap to send.
+
+You can view the group without turning on GPS. **Share location** lets the site and joined members
+see your position while the preview is visible. If you start sharing from another device, only
+that device can send new positions to the group.
+
+When you open **Group** after joining, Studio can show the profile photos of other joined
+participants. Studio checks that both people can still access the space. If a photo is
+missing or unavailable, you’ll see initials or a placeholder. Photos stay inside Studio.
+The site receives no profile data from this lookup. A live position includes only a
+local alias, a short display label and movement details. Joining never turns on GPS.
+
+While navigating on a compatible site with someone you can invite, tap **Site GPS · Start group**
+above the map. Opening the panel keeps guidance running and sends no invitations. After starting
+a session, tap the group status to manage it even after pausing.
+**Stop GPS** stops the site's remaining location access. To allow new requests, open **Group** and
+choose **Allow GPS for this site**. Personal guidance and group sharing stay off. Start guidance
+on the site or choose **Share location** in Group when you're ready.
+
+During a network outage, **Reconnecting…** means Studio is trying to reach the group. Personal
+guidance can continue offline. If you were sharing and the same preview stays in the foreground,
+Studio keeps this device's sharing grant in memory. It verifies the group again, waits for a
+position sampled after that check and submits it with the original grant. Sharing resumes
+automatically if the controller still accepts it. Studio never issues another Share command
+on reconnect or uploads readings collected during the outage. If only GPS drops out, you can
+still see other members.
+
+**Pause sharing** takes effect immediately on this device, even offline. It cancels automatic
+recovery without stopping personal guidance. Your last position can remain visible to the group
+for up to eight seconds if the controller cannot receive the pause. The same open view can
+retry an unconfirmed pause once after verifying the group, even if you locked the phone
+while offline or during the request. The retry identifies the original grant and sends no position.
+It cannot stop a later share from another device. Leaving the preview, backgrounding the app,
+choosing **Stop GPS** or losing location permission also stops sharing. If you stop GPS or
+lose permission while offline, the open group view reconnects privately. To resume sharing,
+choose **Share location** again.
+
+The controller checks the signed-in user and the current conversation and preview permissions on
+every request. The invitation card and event stream contain no positions. The controller keeps only
+the latest position for each sharing member in memory. It expires after eight seconds and is cleared on pause,
+leave or end. Losing the other joined members stops the last person's sharing too. Sessions last up
+to four hours, bounded by the preview grant. They live on one controller process, so a restart ends
+them. For multiple instances, route the conversation's `shared-sessions` list and
+the preview's `shared-session` reads and writes for every participant to the same
+controller. Pinning each user independently can split a group. A project routing
+key can cover both paths. Keep the owner stable during scaling and draining.
+The [presentation relay](Follow-Mode.md) can use Redis, but it does not carry
+these positions or grants. [Local tab sharing](Local-Browser-Sharing.md#implementation-and-limits)
+also requires a single owner and has its own registry and input permissions.
+
+`previewGroup.ts` schedules updates for each visible group-capable preview. Membership
+events request a fresh read without carrying any coordinates.
+
+After a temporary signal loss while sharing, Studio retries the membership read after
+one second, then about every two seconds for the first 15 seconds of the outage. Longer
+outages back off to five seconds. If the controller reports that previews are unavailable
+(HTTP 503) during an existing session, Studio waits five seconds before the next read.
+Returning to the foreground, coming online and receiving membership events all respect
+that deadline. **Pause sharing** still takes effect immediately.
+The controller reuses one database connection within an update, and checks the live
+grant, runtime lease and member permissions again on every request.
+
+| State | Normal update behavior |
+| --- | --- |
+| No active group view | Check for changes every 15 seconds. |
+| Viewing privately | Start reads about a second apart, counting request time. Wait at least 100 ms after a slow read. Private viewing requires no GPS watch. |
+| Sharing | Send the newest eligible reading about once a second. Each upload returns the group snapshot. Give the first fix after Share or reconnect an extra 100 ms before polling. |
+| Browser reports offline | An open group view periodically checks the browser's connectivity flag in case it misses the `online` event. A private viewer stays private and a pause stays in force. |
+
+Studio drops duplicate or older GPS timestamps. After authentication it rechecks the grant,
+visibility and connectivity, then selects the newest eligible reading again. Readings aged
+2.8 seconds or more at dispatch are discarded. An immediate first reading can arrive between
+regular GPS callbacks. Studio uses the next upload to align with the watch so the same delay
+doesn't recur every second. During alignment or after a slow response, uploads can recover
+up to 100 ms per interval without sending a backlog. If a request is already in progress,
+`pageshow`, a return to the foreground and `online` do not queue another read.
+
+On the Studio–controller connection, `snapshotElapsedMs` measures time from request handling
+through the instant the controller sampled the group. When the Share response includes it,
+Studio also sends `sampleAgeMs` on each fix to account for the time since GPS capture before
+upload. The controller counts that age and its own processing toward the eight-second limit.
+Studio adds the remaining request time conservatively when forwarding peers to the frame.
+Older controllers receive the original fix format and Studio counts the full round trip.
+Neither timing field goes to the site. The site continues to receive `ageMs` per position.
+
+When opening a site with the CLI, pass `--shared-location` to advertise group support on its
+conversation card. This is a hint, never a permission. The visible site must also list
+`shared-location` in the `layout-ack` payload's `supports`. Studio rechecks the preview generation,
+group and audience before acting. Sites that only opt in at runtime can still use **Group** in
+the preview. Optional
+`activities` are display choices such as `[{"id":"walk","label":"Walking"}]`. Studio owns the
+invitation, join, share and stop controls. A site's ordinary `location-request` never shares with
+the group. Studio sends a full replacement snapshot to the visible frame:
+
+```json
+{"source":"instafy-host","v":1,"type":"shared-location","payload":{"selfId":"person-1","lastSeenIds":[],"positions":[{"id":"person-2","name":"Sam","latitude":47.26,"longitude":11.39,"accuracy":8,"activity":"walk","ageMs":350}]}}
+```
+
+Studio includes `lastSeenIds` when peers are visible. An empty array indicates support.
+When a peer's position expires, this array can contain their previously displayed alias
+even if `positions` is empty. Keep only a roster entry for that person. Remove the pin
+and discard coordinates, course and route progress. An expired position can also mean
+poor GPS reception. Avoid guessing whether a peer is offline. When an alias is absent
+from both arrays, drop the entry immediately, including on pause or departure.
+
+After a transient upload failure while the browser is still online, Studio can leave the
+map in place for up to 3.5 seconds to avoid interrupting the follow camera. Keep aging the
+positions locally during this interval. If a recovery read confirms a pause or departure,
+Studio removes that peer immediately. A later expiry hint alone cannot restore their alias.
+
+During recovery, a snapshot can include `reconnecting: true`, even with an empty list.
+Studio clears this flag on a successful read for a private viewer or on an accepted
+position update for a viewer who is sharing. A site may keep the viewer and selected person's aliases in
+memory to resume following the same person in the same session. Wait for an unmarked
+snapshot with a fresh position for that person. Discard the choice when both lists are
+empty without a reconnect hint, the viewer or session changes, the frame is hidden
+or the viewer moves the camera. When others return first, a previously displayed alias
+in `lastSeenIds` can confirm that the selected rider’s fix expired. Keep waiting for
+a fresh position without recreating a marker or label from that alias.
+
+IDs are local aliases. The sender's own position appears only while sharing. Accuracy is in metres,
+optional `heading` is in degrees clockwise from north, and `ageMs` is elapsed milliseconds.
+Clear missing positions immediately, including on an empty snapshot, and expire each position
+locally at eight seconds even if updates stop. Keep positions and derived camera views out of URLs,
+storage, analytics, conversation drafts and presentations. Treat a preview as a recipient of the
+data you share. Only use this feature with sites and people you trust.
 
 ### Desktop app
 
@@ -615,11 +790,39 @@ Site → Studio:
 { "source": "my-site", "v": 1, "type": "location-stop", "payload": { "id": "r1" } }
 ```
 
+A foreground navigation feature may add `"keepScreenAwake": true` to a `"watch": true` request.
+After a position reaches the watch, a visible Studio pane requests a screen hold through the iOS app
+or the browser's Screen Wake Lock API. Browser support and power settings can limit the hold.
+A single fix or high accuracy alone never requests a hold. Eligible watches share the hold
+until the last one stops or the document becomes hidden. A returning personal watch must receive a new
+position before it can request the hold again. Group sharing has its own watch in Studio, so
+pausing the group can leave a personal navigation hold active.
+The usual location permissions and stop controls apply. Older hosts ignore the extra field.
+See [iOS display behavior](Capacitor.md#foreground-navigation-on-ios).
+
+The broker uses one browser watch per visible pane. When sharing joins a high-accuracy watch
+that has already received a position, the broker requests a fresh fix even if the person is
+stationary. The same applies when guidance joins an active sharing watch. After three seconds
+of silence following a group reading, Studio requests another fresh fix. It can also update
+high-accuracy guidance already running in that frame. Stopping or replacing the watch discards
+its pending update.
+
+For route guidance, add `"navigation": true` to a watch request. This is separate from keeping the screen
+awake. Studio only expands automatically on compact screens when it detects a user gesture in this frame
+at request time and delivers a position. Studio remembers that gesture for the pending navigation request
+while you answer location prompts. Denying permission or canceling before the first position leaves the
+preview inline. Without a gesture the person can still expand the view manually.
+Single fixes and ordinary watches keep the standard layout. Presentations keep their own controls.
+The same frame stays mounted when the layout changes. Handle resizes without restarting the watch.
+The expanded view can extend to the left, right and bottom edges of the screen. Use CSS safe-area
+insets to keep controls clear of the camera cutout and home indicator.
+
 `id` is the site's own short id (`[A-Za-z0-9:._-]{1,64}`). It only comes back to that site.
 
-A page that draws itself after it loads can list `ready` in its `layout-ack` and say when its first view is drawn,
-the moment it sets `data-instafy-ready="true"` (see
-[The card's picture and facts](#the-cards-picture-and-facts)):
+A page that draws itself after it loads can list `ready` in its `layout-ack` and say when its first useful
+view is drawn. If the controls work while background layers are loading, the page can announce `ready`
+then and wait until the image is complete to set `data-instafy-ready="true"` for
+[the card's picture](#the-cards-picture-and-facts).
 
 ```
 { "source": "my-site", "v": 1, "type": "layout-ack", "payload": { "supports": ["ready"] } }
@@ -641,10 +844,16 @@ all the same (the browser may hold such a page's timers for up to about a second
 Until then the pane goes on saying it is opening the site ("Loading…" after Reload), for at most 15 s, and a page that
 listed `ready` stays out of sight under that line: what it shows meanwhile, such as a starter's placeholder rows and
 its own "Loading…", would be a second loading signal. It waits once
-each time it loads the frame fresh (the press, Reload): a `ready` said before the frame's load event counts, and a page
+each time it loads the frame fresh: a `ready` said before the frame's load event counts, and a page
 that moves on inside the frame after that shows as it loads. Its line stays through the frame's load until the page
 answers the layout sent then, so it does not go off for that moment: a page that does not list `ready` is shown at that
 answer, or 250 ms after its load when it does not answer.
+
+When a visible page lists `reload` in its `layout-ack`, Studio's Reload sends
+`{ "source": "instafy-host", "v": 1, "type": "command", "command": { "name": "reload", "args": {} } }`
+to the viewer's origin. The page can reload itself at its current URL and preserve its own view.
+If it has not loaded again within five seconds or the user presses Reload again, Studio loads a fresh
+frame. Pages that do not opt in get a fresh frame immediately.
 
 Studio → site:
 

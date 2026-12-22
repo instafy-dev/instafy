@@ -4,7 +4,8 @@
 //! declared `routing_keywords` (the author's own list), the name and description (the
 //! one-line summary every index shows), and a window of the body prose. Keywords decide;
 //! prose only breaks ties. Multi-word keywords match only as whole phrases, so
-//! `near me` does not fire on "a cafe near the station".
+//! `near me` does not fire on "a cafe near the station". A skill may exclude a phrase
+//! in which a keyword means something else, without losing other matches in the request.
 //!
 //! Words are Unicode: letters and digits of any script, with Latin diacritics folded
 //! ("café" meets "cafe"). Scripts written without spaces (Chinese, Japanese, Korean) are cut
@@ -26,6 +27,8 @@ pub(super) const MAX_ROUTING_FILE_BYTES: usize = 64 * 1024;
 const KEYWORD_WEIGHT: usize = 4;
 const PHRASE_WEIGHT: usize = 4;
 const MAX_MATCHED_TOKENS: usize = 12;
+const MAX_EXCLUSIONS: usize = 32;
+const MAX_EXCLUSION_WORDS: usize = 12;
 
 /// Function words with no routing signal in any source: English, the language skills are
 /// written in, and Swedish and Spanish, whose short words meet English prose once folded
@@ -354,6 +357,8 @@ pub(super) struct SkillRoutingProfile {
     /// Multi-word `routing_keywords` (and CJK ones longer than two characters); matched only
     /// as a whole.
     pub(super) phrases: Vec<RoutingPhrase>,
+    /// Folded phrases whose words do not count as evidence for this skill.
+    exclusions: Vec<Vec<String>>,
     /// Tokens of the id, name and description.
     pub(super) summary: HashSet<String>,
     /// Tokens of the body window not already in the sets above.
@@ -418,9 +423,20 @@ impl SkillRoutingProfile {
         Self {
             keywords,
             phrases,
+            exclusions: Vec::new(),
             summary,
             body: body_tokens,
         }
+    }
+
+    pub(super) fn with_exclusions(mut self, entries: &[String]) -> Self {
+        self.exclusions = entries
+            .iter()
+            .take(MAX_EXCLUSIONS)
+            .map(|entry| routing_phrase_words(entry))
+            .filter(|words| (2..=MAX_EXCLUSION_WORDS).contains(&words.len()))
+            .collect();
+        self
     }
 
     /// Every single token, for document frequency.
@@ -449,7 +465,10 @@ pub(super) struct PromptRoutingTerms {
 impl PromptRoutingTerms {
     pub(super) fn new(prompt_text: &str) -> Self {
         let words = routing_phrase_words(prompt_text);
-        let mut tokens = tokenize_for_routing(prompt_text);
+        Self::from_words(words, tokenize_for_routing(prompt_text))
+    }
+
+    fn from_words(words: Vec<String>, mut tokens: HashSet<String>) -> Self {
         // Every CJK character on its own as well: it can only meet a one-character keyword a
         // skill declared (prose never yields one), so "表を作って" meets 表.
         for word in &words {
@@ -460,7 +479,31 @@ impl PromptRoutingTerms {
         Self { tokens, words }
     }
 
-    fn contains_phrase(&self, phrase: &[String]) -> bool {
+    /// Match against the original words so overlapping exclusions work in any order.
+    /// Empty slots keep the words on either side from becoming a new phrase. Only
+    /// allocate a private copy for a profile that actually matched an exclusion.
+    pub(super) fn excluding(&self, profile: &SkillRoutingProfile) -> Option<Self> {
+        let mut masked = None;
+        for phrase in &profile.exclusions {
+            for (start, window) in self.words.windows(phrase.len()).enumerate() {
+                if window == phrase {
+                    let words = masked.get_or_insert_with(|| self.words.clone());
+                    for word in &mut words[start..start + phrase.len()] {
+                        word.clear();
+                    }
+                }
+            }
+        }
+        let words = masked?;
+        let tokens = words
+            .iter()
+            .filter(|word| self.tokens.contains(*word))
+            .cloned()
+            .collect();
+        Some(Self::from_words(words, tokens))
+    }
+
+    pub(super) fn contains_phrase(&self, phrase: &[String]) -> bool {
         !phrase.is_empty()
             && self.words.len() >= phrase.len()
             && self
@@ -560,6 +603,63 @@ mod tests {
 
     fn keywords(list: &[&str]) -> Vec<String> {
         list.iter().map(|word| word.to_string()).collect()
+    }
+
+    #[test]
+    fn exclusions_ignore_only_the_matching_words_for_the_skill_that_declared_them() {
+        use super::super::{build_top_level_context_nodes, select_recursive_context_nodes};
+        let space = tempfile::tempdir().unwrap();
+        let add = |name: &str, fields: &str| {
+            let dir = space.path().join(".agents/skills").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\n{fields}\n---\n"),
+            )
+            .unwrap();
+        };
+        add("instafy-skill-router", "always_include: true");
+        add(
+            "press",
+            "routing_keywords: press, print, full colour\nrouting_exclusions: [press a button, print a variable]",
+        );
+        add("controls", "routing_keywords: press a button");
+        let contexts = build_top_level_context_nodes(space.path());
+        let score = |prompt: &str, skill: &str| {
+            select_recursive_context_nodes(&contexts, prompt)
+                .into_iter()
+                .find(|node| node.id == skill)
+                .map_or(0, |node| node.score)
+        };
+        // The name bonus and the keyword both disappear, without silencing a different skill.
+        assert_eq!(score("Press a button", "press"), 0);
+        assert_eq!(score("Press a button", "controls"), 4);
+        assert_eq!(score("Press a button, then ask Press", "press"), 10);
+        assert_eq!(score("Print a variable, then print a poster", "press"), 4);
+        assert_eq!(score("Full print a variable colour", "press"), 0);
+        assert_eq!(score("Print a variable in full color", "press"), 4);
+    }
+
+    #[test]
+    fn exclusions_are_bounded_and_do_not_create_keywords() {
+        let mut phrases = keywords(&[
+            "alone",
+            "one two three four five six seven eight nine ten eleven twelve thirteen",
+        ]);
+        phrases.extend((2..=MAX_EXCLUSIONS).map(|i| format!("phrase {i}")));
+        let profile = SkillRoutingProfile::default().with_exclusions(&phrases);
+        assert!(profile.is_empty());
+        assert_eq!(profile.exclusions.len(), MAX_EXCLUSIONS - 2);
+        assert!(
+            PromptRoutingTerms::new("phrase 2")
+                .excluding(&profile)
+                .is_some()
+        );
+        assert!(
+            PromptRoutingTerms::new("phrase 32")
+                .excluding(&profile)
+                .is_none()
+        );
     }
 
     #[test]

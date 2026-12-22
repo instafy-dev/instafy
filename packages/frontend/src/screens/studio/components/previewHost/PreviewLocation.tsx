@@ -1,3 +1,4 @@
+import { Capacitor } from "@capacitor/core";
 import { useEffect, useState, type ReactNode } from "react";
 import { MenuTrigger } from "react-aria-components";
 import { Xmark } from "iconoir-react";
@@ -100,18 +101,19 @@ export function LocationSitesList({ emptyText = "No site in a preview has receiv
   </ul>;
 }
 
-export const LOCATION_SITES_DESCRIPTION = "Sites in previews ask Instafy for your location; the browser asks you once, for Instafy. "
-  + "Each site that received it is listed here. Stop keeps that site from getting it until you share again. Kept on this device.";
+export const LOCATION_SITES_DESCRIPTION = "Sites in previews share Instafy’s location permission. "
+  + "Each site that received your location is listed here. Stop keeps that site from getting it until you share again. Kept on this device.";
 
 export const LOCATION_BLOCKED_MS = 12_000;
 
 export const MACOS_LOCATION_SETTINGS = "System Settings → Privacy & Security → Location Services";
 
-/** What refused location to Instafy itself: the browser, the desktop app's own answer, or the operating system. */
-export type LocationBlockedBy = "browser" | "app" | "system";
+/** On iOS the app and its embedded Studio view can both deny location. */
+export type LocationBlockedBy = "browser" | "ios" | "app" | "system";
 
 /** Where to turn location back on for Instafy itself. */
 export function locationBlockedText(by: LocationBlockedBy, platform = typeof navigator === "undefined" ? "" : navigator.platform): string {
+  if (by === "ios") return "Allow location for the Instafy app in Settings. If still blocked, reopen Instafy. Studio may also ask as “localhost”.";
   if (by === "browser") return "Your browser blocks location for Instafy. Allow it in the browser's site settings for this page, then try again.";
   if (by === "app") return "Location is off for the Instafy app. Turn it on in Settings → Profile → Location, or with the Location Permission… menu item.";
   if (/^Mac/i.test(platform)) return `macOS blocks location for Instafy. Turn it on in ${MACOS_LOCATION_SETTINGS}, then try again.`;
@@ -127,7 +129,10 @@ const desktopLocationStatus = () => typeof window === "undefined" ? undefined : 
  */
 function useLocationBlockedBy(): LocationBlockedBy | null {
   const readStatus = desktopLocationStatus();
-  const [by, setBy] = useState<LocationBlockedBy | null>(readStatus ? null : "browser");
+  const [by, setBy] = useState<LocationBlockedBy | null>(() => {
+    if (readStatus) return null;
+    return Capacitor.getPlatform() === "ios" ? "ios" : "browser";
+  });
   useEffect(() => {
     if (!readStatus) return;
     let cancelled = false;

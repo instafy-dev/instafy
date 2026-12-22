@@ -23,6 +23,9 @@ use crate::{bad_request, internal_error, not_found, ApiError, AppState};
 const CATEGORIES: &[&str] = &["support", "conversations", "runs", "automations"];
 const CHANNELS: &[&str] = &["web_push", "apns", "local"];
 const MAX_ATTEMPTS: i32 = 8;
+// These receipts exist for suppression and delivery only. The live group
+// card is the source of truth for pending invitations and participation.
+const LIVE_EVENTS: &[&str] = &["preview.invited", "preview.joined"];
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
 /// Deliberately has no arbitrary content input. Even opted-in previews only
@@ -32,6 +35,8 @@ enum EventKind {
     SupportReply,
     SupportResolved,
     ConversationReply,
+    PreviewInvited,
+    PreviewJoined,
     RunFailed,
     AutomationCompleted,
     AutomationFailed,
@@ -46,6 +51,8 @@ impl EventKind {
             "support.reply" => Self::SupportReply,
             "support.resolved" => Self::SupportResolved,
             "conversation.reply" => Self::ConversationReply,
+            "preview.invited" => Self::PreviewInvited,
+            "preview.joined" => Self::PreviewJoined,
             "run.failed" => Self::RunFailed,
             "automation.completed" => Self::AutomationCompleted,
             "automation.failed" => Self::AutomationFailed,
@@ -67,6 +74,11 @@ impl EventKind {
                 "New conversation reply",
                 "There is a new reply in your conversation.",
             ),
+            Self::PreviewInvited => (
+                "Group invitation",
+                "You’re invited to a live group. Open the chat to join.",
+            ),
+            Self::PreviewJoined => ("Group update", "Someone joined your live group."),
             Self::RunFailed => ("Run needs attention", "A run could not finish."),
             Self::AutomationCompleted => ("Automation completed", "Your automation has finished."),
             Self::AutomationFailed => (
@@ -234,22 +246,33 @@ async fn list(
         .get(0);
     let before_time = cursor.map(|cursor| cursor.0);
     let before_id = cursor.map(|cursor| cursor.1);
+    // A live invitation belongs on its card, not in Home after the
+    // session ends. Its delivery receipt remains account-bound.
     let rows = connection
         .query(
             "select e.*, r.seen_at, r.read_at, r.archived_at from notification_recipients r
          join notification_events e on e.id = r.event_id
          where r.user_id = $1 and r.archived_at is null and (not $2 or r.read_at is null)
            and notification_recipient_authorized(e.id, $1)
+           and e.event_name <> all($6::text[])
            and ($3::timestamptz is null or (e.occurred_at, e.id) < ($3, $4::uuid))
          order by e.occurred_at desc, e.id desc limit $5",
-            &[&user, &unread, &before_time, &before_id, &(limit + 1)],
+            &[
+                &user,
+                &unread,
+                &before_time,
+                &before_id,
+                &(limit + 1),
+                &LIVE_EVENTS,
+            ],
         )
         .await
         .map_err(|_| internal_error("Unable to load notifications"))?;
     let unread_count = connection.query_one(
-        "select count(*) from notification_recipients r where r.user_id = $1
+        "select count(*) from notification_recipients r join notification_events e on e.id=r.event_id
+         where r.user_id = $1 and e.event_name <> all($2::text[])
          and r.read_at is null and r.archived_at is null and notification_recipient_authorized(r.event_id, $1)",
-        &[&user],
+        &[&user, &LIVE_EVENTS],
     ).await.map_err(|_| internal_error("Unable to count notifications"))?.get(0);
     let has_more = rows.len() as i64 > limit;
     let items: Vec<Item> = rows.iter().take(limit as usize).map(item).collect();
@@ -527,8 +550,9 @@ async fn read_all(
     connection.execute(
         "update notification_recipients set seen_at = coalesce(seen_at, clock_timestamp()), read_at = coalesce(read_at, clock_timestamp())
          where user_id = $1 and created_at <= least($2, clock_timestamp()) and read_at is null
-           and notification_recipient_authorized(event_id, user_id)",
-        &[&user, &body.before],
+           and notification_recipient_authorized(event_id, user_id)
+           and exists(select 1 from notification_events e where e.id=event_id and e.event_name <> all($3::text[]))",
+        &[&user, &body.before, &LIVE_EVENTS],
     ).await.map_err(|_| internal_error("Unable to mark notifications read"))?;
     Ok(Json(OkBody { ok: true }))
 }
@@ -785,7 +809,12 @@ async fn dispatch_job(
             } else {
                 kind.text()
             };
+            let live = matches!(kind, EventKind::PreviewInvited | EventKind::PreviewJoined);
+            let alert = live
+                .then(|| crate::previews::LiveAlert::from_row(&row))
+                .flatten();
             let payload = PushNotificationPayload {
+                alert,
                 event_id,
                 account_id: user,
                 title: title.to_owned(),
@@ -796,16 +825,27 @@ async fn dispatch_job(
                     row.get("conversation_id"),
                 ),
             };
-            let result = transport
-                .deliver(state, &channel, endpoint, user, lease, &payload)
-                .await;
-            match result.disposition {
-                DeliveryDisposition::Success => ("succeeded", result.code, false),
-                DeliveryDisposition::Transient if attempt < MAX_ATTEMPTS => {
-                    ("pending", result.code, false)
+            let authorized = match alert {
+                Some(alert) => alert.authorized(state, user).await,
+                None => Ok(!live),
+            };
+            match authorized {
+                Err(()) if attempt < MAX_ATTEMPTS => ("pending", "group_lookup_failed", false),
+                Err(()) => ("failed", "group_lookup_failed", false),
+                Ok(false) => ("cancelled", "group_unavailable", false),
+                Ok(true) => {
+                    let result = transport
+                        .deliver(state, &channel, endpoint, user, lease, &payload)
+                        .await;
+                    match result.disposition {
+                        DeliveryDisposition::Success => ("succeeded", result.code, false),
+                        DeliveryDisposition::Transient if attempt < MAX_ATTEMPTS => {
+                            ("pending", result.code, false)
+                        }
+                        DeliveryDisposition::Expired => ("failed", result.code, true),
+                        _ => ("failed", result.code, false),
+                    }
                 }
-                DeliveryDisposition::Expired => ("failed", result.code, true),
-                _ => ("failed", result.code, false),
             }
         } else {
             ("failed", "unsupported_event_version", false)
@@ -857,6 +897,8 @@ mod tests {
             "support.reply",
             "support.resolved",
             "conversation.reply",
+            "preview.invited",
+            "preview.joined",
             "run.failed",
             "automation.completed",
             "automation.failed",

@@ -1,12 +1,21 @@
 import { describe, expect, it } from "vitest";
 import type { ControllerProjectMember } from "../../../../sdk/instafy";
-import { mergeMentionableMembers } from "../mentionableMembers";
+import { mergeMentionableMembers, previewSessionCandidates } from "../mentionableMembers";
 
 function member(userId: string, fullName: string): ControllerProjectMember {
   return { userId, fullName, email: `${userId}@example.test` } as ControllerProjectMember;
 }
 
 describe("mergeMentionableMembers", () => {
+  it("only offers current chat participants for a private session and no recipients to viewers", () => {
+    const members = [member("a", "Ada"), member("b", "Kim")];
+    const participants = [{ userId: "b" }, { userId: "departed" }];
+    expect(previewSessionCandidates(members, participants, "private", true)).toEqual([{ userId: "b", name: "Kim" }]);
+    expect(previewSessionCandidates(members, participants, "public", true)).toHaveLength(2);
+    expect(previewSessionCandidates(members, [], undefined, true)).toEqual([]);
+    expect(previewSessionCandidates(members, participants, "public", false)).toEqual([]);
+  });
+
   it("counts an org teammate even when the project itself lists only the viewer", () => {
     // The gate's "turn the assistant off" caption keys on this set, so an
     // org-shared space with one extra org member has teammates.

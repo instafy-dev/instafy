@@ -53,6 +53,9 @@ function setup(options: { visible?: boolean; site?: LocationSiteMeta | null; geo
   const state = { visible: options.visible ?? true, frame: frameWindow as Window | null, now: 10_000 };
   const onFirstDelivery = vi.fn();
   const onDenied = vi.fn();
+  const onKeepScreenAwake = vi.fn();
+  const onNavigationChange = vi.fn();
+  const userGesture = vi.fn(() => false);
   const current = { site: options.site === undefined ? SITE : options.site };
   const site = vi.fn(async () => current.site);
   const broker: LocationBroker = createLocationBroker({
@@ -62,6 +65,9 @@ function setup(options: { visible?: boolean; site?: LocationSiteMeta | null; geo
     site,
     onFirstDelivery,
     onDenied,
+    onKeepScreenAwake,
+    onNavigationChange,
+    userGesture,
     now: () => state.now,
   });
   const send = async (data: unknown, from: { source?: unknown; origin?: string } = {}) => {
@@ -73,7 +79,7 @@ function setup(options: { visible?: boolean; site?: LocationSiteMeta | null; geo
   const last = () => messages().at(-1);
   const setVisible = (visible: boolean) => { state.visible = visible; broker.setVisible(visible); };
   const watcher = () => [...watchers.values()][0];
-  return { site, current, broker, geolocation, watchers, watcher, pendingOnce, posted, messages, last, send, setVisible, state, onFirstDelivery, onDenied, frameWindow };
+  return { site, current, broker, geolocation, watchers, watcher, pendingOnce, posted, messages, last, send, setVisible, state, onFirstDelivery, onDenied, onKeepScreenAwake, onNavigationChange, userGesture, frameWindow };
 }
 
 const request = (id: string, payload: Record<string, unknown> = {}, source = "instafy-site") =>
@@ -91,6 +97,19 @@ describe("location messages", () => {
     expect(parseLocationMessage(request("has space"))).toBeNull();
     expect(parseLocationMessage(request("x".repeat(65)))).toBeNull();
     expect(parseLocationMessage({ source: "instafy-site", v: 1, type: "select", payload: { id: "a" } })).toBeNull();
+  });
+
+  it("accepts only an explicit screen request on a continuous watch", () => {
+    const watch = { watch: true, keepScreenAwake: true };
+    expect(parseLocationMessage(request("w", watch))).toEqual({
+      type: "location-request", request: { id: "w", highAccuracy: false, ...watch },
+    });
+    for (const payload of [{ keepScreenAwake: true }, { watch: "true", keepScreenAwake: true },
+      { watch: true, keepScreenAwake: "true" }, { watch: true, keepScreenAwake: 1 }, { watch: true, keepScreenAwake: false }]) {
+      expect(parseLocationMessage(request("w", payload))).toEqual({
+        type: "location-request", request: { id: "w", watch: payload.watch === true, highAccuracy: false },
+      });
+    }
   });
 
   it("maps the browser's error codes", () => {
@@ -146,6 +165,30 @@ describe("location broker", () => {
     t.state.frame = { postMessage: vi.fn() } as unknown as Window;
     t.pendingOnce[0].success(POSITION);
     expect(t.posted).not.toHaveBeenCalled();
+  });
+
+  it("retires pending lookups on hide even if their ids are reused on return", async () => {
+    const t = make();
+    await t.send(request("once"));
+    let resolve!: (site: LocationSiteMeta) => void;
+    t.site.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    await t.send(request("waiting", { watch: true }));
+    t.setVisible(false);
+    expect(t.messages().map(m => m.payload)).toEqual([
+      { id: "once", code: "hidden" }, { id: "waiting", code: "hidden" },
+    ]);
+    t.setVisible(true);
+    await t.send(request("once"));
+    resolve(SITE);
+    await Promise.resolve();
+    await Promise.resolve();
+    t.pendingOnce[0].success(POSITION);
+    t.pendingOnce[0].error?.({ code: 1 } as GeolocationPositionError);
+    expect(t.onDenied).not.toHaveBeenCalled();
+    expect(t.messages()).toHaveLength(2);
+    expect(t.watchers.size).toBe(0);
+    t.pendingOnce[1].success(POSITION);
+    expect(t.last()).toMatchObject({ type: "location", payload: { id: "once" } });
   });
 
   it("passes the browser's refusal on as denied, and says unavailable without geolocation", async () => {
@@ -210,6 +253,32 @@ describe("location broker", () => {
     expect(t.last()).toMatchObject({ type: "location-error", payload: { id: "a", code: "stopped" } });
   });
 
+  it.each([true, false])("honours a stop while Studio is still looking up the site (watch: %s)", async watch => {
+    const t = make();
+    let resolveSite!: (site: LocationSiteMeta) => void;
+    t.site.mockReturnValueOnce(new Promise(resolve => { resolveSite = resolve; }));
+    await t.send(request("pending", { watch }));
+    await t.send({ source: "instafy-site", v: 1, type: "location-stop", payload: { id: "pending" } });
+    resolveSite(SITE);
+    // Let the lookup finish while a different request for this frame starts.
+    await t.send(request("other", { watch: true }));
+    expect(t.geolocation.getCurrentPosition).not.toHaveBeenCalled();
+    t.watcher().success(POSITION);
+    expect(t.messages().map(message => message.payload.id)).toEqual(["other"]);
+  });
+
+  it("does not revive a stopped watch when its id is reused during site lookup", async () => {
+    const t = make();
+    let resolveSite!: (site: LocationSiteMeta) => void;
+    t.site.mockReturnValueOnce(new Promise(resolve => { resolveSite = resolve; }));
+    await t.send(request("w", { watch: true, highAccuracy: true }));
+    await t.send({ source: "instafy-site", v: 1, type: "location-stop", payload: { id: "w" } });
+    resolveSite(SITE);
+    await t.send(request("w", { watch: true }));
+    expect(t.geolocation.watchPosition).toHaveBeenCalledTimes(1);
+    expect(t.watcher().options?.enableHighAccuracy).toBe(false);
+  });
+
   it("runs one browser watch per frame, pauses it while hidden and resumes when shown", async () => {
     const t = make();
     await t.send(request("w1", { watch: true }));
@@ -233,6 +302,341 @@ describe("location broker", () => {
     expect([...t.watchers.values()][0].options).toMatchObject({ enableHighAccuracy: false });
     await t.send({ source: "instafy-site", v: 1, type: "location-stop", payload: { id: "w1" } });
     expect(t.watchers.size).toBe(0);
+  });
+
+  it("only starts navigation for an answered, opted-in watch and remembers the gesture across permission prompts", async () => {
+    const t = make();
+    await t.send(request("a", { navigation: true }));
+    t.pendingOnce[0].success(POSITION);
+    await t.send(request("b", { watch: true, navigation: "true", keepScreenAwake: true }));
+    t.watcher().success(POSITION);
+    expect(t.userGesture).not.toHaveBeenCalled();
+    t.userGesture.mockReturnValue(true);
+    const start = t.send(request("b", { watch: true, navigation: true }));
+    t.userGesture.mockReturnValue(false);
+    await start;
+    expect(t.onNavigationChange).not.toHaveBeenCalled();
+    t.watcher().success(POSITION);
+    t.setVisible(false);
+    t.setVisible(true);
+    t.watcher().success(POSITION);
+    expect(t.onNavigationChange.mock.calls).toEqual([[{ userInitiated: true }]]);
+    await t.send(request("b", { watch: true }));
+    expect(t.onNavigationChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it("keeps Studio's session subscription separate from requests in the frame and reuses GPS", async () => {
+    const t = make();
+    const receive = vi.fn();
+    const cancel = t.broker.watchSession(receive);
+    await vi.waitFor(() => expect(t.watchers.size).toBe(1));
+    const native = t.watcher();
+    expect(await t.send(request("/studio/session", { watch: true }))).toBe(false);
+    expect(await t.send({ source: "instafy-site", v: 1, type: "location-stop", payload: { id: "/studio/session" } })).toBe(false);
+    native.success(POSITION);
+    expect(receive).toHaveBeenCalledWith(expect.objectContaining({ type: "location" }));
+    expect(t.posted).not.toHaveBeenCalled();
+    expect(t.onNavigationChange).toHaveBeenCalledWith({ userInitiated: true });
+    expect(t.onKeepScreenAwake).toHaveBeenCalledWith(true);
+    await t.send(request("site", { watch: true, highAccuracy: true }));
+    expect(t.watcher()).toBe(native);
+    cancel();
+    native.success(POSITION);
+    expect(receive).toHaveBeenCalledTimes(1);
+    expect(t.last()?.payload.id).toBe("site");
+    expect(t.onKeepScreenAwake).toHaveBeenLastCalledWith(false);
+  });
+
+  it("starts guidance during sharing even if the existing watch reports unavailable just before a move", async () => {
+    const t = make();
+    const receive = vi.fn();
+    const cancel = t.broker.watchSession(receive);
+    await vi.waitFor(() => expect(t.watchers.size).toBe(1));
+    const native = t.watcher();
+    native.success(POSITION);
+    await t.send(request("ride", { watch: true, navigation: true, highAccuracy: true }));
+    t.pendingOnce[0].error?.({ code: 2 } as GeolocationPositionError);
+    native.error?.({ code: 2 } as GeolocationPositionError);
+    expect(t.messages()).toEqual([]);
+    native.success({ ...POSITION, timestamp: 10000 });
+    expect(t.last()).toMatchObject({ type: "location", payload: { id: "ride", timestamp: 10000 } });
+    expect(t.messages()).toHaveLength(1);
+    expect(t.geolocation.watchPosition).toHaveBeenCalledOnce();
+    cancel();
+  });
+
+  it("reports a sustained outage to a new navigator while preserving the original watch", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = make();
+      const cancel = t.broker.watchSession(vi.fn());
+      await vi.advanceTimersByTimeAsync(0);
+      t.watcher().success(POSITION);
+      await t.send(request("ride", { watch: true, navigation: true, highAccuracy: true }));
+      t.pendingOnce[0].error?.({ code: 2 } as GeolocationPositionError);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(t.last()).toMatchObject({ type: "location-error", payload: { id: "ride", code: "unavailable" } });
+      expect(t.watchers.size).toBe(1);
+      cancel();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("can share while stationary during guidance, without replaying a cached or cancelled lookup", async () => {
+    const t = make();
+    await t.send(request("ride", { watch: true, navigation: true, highAccuracy: true }));
+    t.watcher().success(POSITION);
+    const receive = vi.fn();
+    const cancelled = t.broker.watchSession(receive);
+    await vi.waitFor(() => expect(t.pendingOnce).toHaveLength(1));
+    cancelled();
+    const cancel = t.broker.watchSession(receive);
+    await vi.waitFor(() => expect(t.pendingOnce).toHaveLength(2));
+    t.pendingOnce[0].success(POSITION);
+    expect(receive).not.toHaveBeenCalled();
+    expect(t.pendingOnce[1].options).toMatchObject({ maximumAge: 0, enableHighAccuracy: true, timeout: 2500 });
+    t.pendingOnce[1].success({ ...POSITION, timestamp: 13000 });
+    expect(receive).toHaveBeenCalledWith(expect.objectContaining({ type: "location",
+      payload: expect.objectContaining({ timestamp: 13000 }) }));
+    expect(t.messages()).toHaveLength(1);
+    expect(t.geolocation.watchPosition).toHaveBeenCalledOnce();
+    cancel();
+  });
+
+  it("gets one fresh fix when sharing joins a stationary non-navigation watch after permission", async () => {
+    const t = make();
+    await t.send(request("nearby", { watch: true, highAccuracy: true }));
+    const waiting = t.broker.watchSession(vi.fn());
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(t.pendingOnce).toHaveLength(0);
+    waiting();
+    t.watcher().success(POSITION);
+    const receive = vi.fn();
+    const cancel = t.broker.watchSession(receive);
+    await vi.waitFor(() => expect(t.pendingOnce).toHaveLength(1));
+    expect(receive).not.toHaveBeenCalled();
+    expect(t.pendingOnce[0].options).toMatchObject({ enableHighAccuracy: true, maximumAge: 0 });
+    t.pendingOnce[0].success({ ...POSITION, timestamp: 12000 });
+    expect(receive.mock.lastCall?.[0]).toMatchObject({ type: "location", payload: { timestamp: 12000 } });
+    expect(t.messages()).toHaveLength(1);
+    expect(t.geolocation.watchPosition).toHaveBeenCalledOnce();
+    cancel();
+  });
+
+  it("restores personal guidance only, ignoring the pre-hide shared subscription and handoff", async () => {
+    const t = make();
+    await t.send(request("ride", { watch: true, highAccuracy: true, navigation: true, keepScreenAwake: true }));
+    const old = t.watcher();
+    old.success(POSITION);
+    const receive = vi.fn();
+    t.broker.watchSession(receive);
+    await vi.waitFor(() => expect(t.pendingOnce).toHaveLength(1));
+    t.setVisible(false);
+    expect(t.watchers.size).toBe(0);
+    expect(receive.mock.lastCall?.[0]).toMatchObject({ type: "location-error", payload: { code: "hidden" } });
+    t.setVisible(true);
+    old.success(POSITION);
+    t.pendingOnce[0].success(POSITION);
+    expect(t.onKeepScreenAwake.mock.calls).toEqual([[true], [false]]);
+    t.watcher().success({ ...POSITION, timestamp: 13000 });
+    expect(t.onKeepScreenAwake.mock.calls).toEqual([[true], [false], [true]]);
+    expect(t.last()).toMatchObject({ type: "location", payload: { id: "ride", timestamp: 13000 } });
+    expect(t.messages()).toHaveLength(2);
+    expect(receive).toHaveBeenCalledOnce();
+    expect(t.onNavigationChange).toHaveBeenCalledOnce();
+  });
+
+  it("stops both watches when permission is denied during the handoff", async () => {
+    const t = make();
+    await t.send(request("ride", { watch: true, navigation: true, highAccuracy: true }));
+    t.watcher().success(POSITION);
+    const receive = vi.fn();
+    t.broker.watchSession(receive);
+    await vi.waitFor(() => expect(t.pendingOnce).toHaveLength(1));
+    t.pendingOnce[0].error?.({ code: 1 } as GeolocationPositionError);
+    expect(t.watchers.size).toBe(0);
+    expect(t.last()).toMatchObject({ type: "location-error", payload: { id: "ride", code: "denied" } });
+    expect(receive.mock.lastCall?.[0]).toMatchObject({ type: "location-error", payload: { code: "denied" } });
+  });
+
+  it("keeps stationary guidance fresh only for the same active navigation watch", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = make();
+      const receive = vi.fn();
+      const cancel = t.broker.watchSession(receive);
+      await vi.advanceTimersByTimeAsync(0);
+      const route = request("route", { watch: true, navigation: true, highAccuracy: true });
+      await t.send(route);
+      await t.send(request("other", { watch: true }));
+      t.watcher().success(POSITION);
+      t.posted.mockClear();
+      await vi.advanceTimersByTimeAsync(3000);
+      t.pendingOnce[0].success({ ...POSITION, timestamp: 4000 });
+      expect(t.messages()).toEqual([expect.objectContaining({
+        type: "location", payload: expect.objectContaining({ id: "route", timestamp: 4000 }),
+      })]);
+      await vi.advanceTimersByTimeAsync(3000);
+      await t.send(route); // Same id, new watch. A lookup started before it must not answer it.
+      t.pendingOnce[1].success({ ...POSITION, timestamp: 7000 });
+      expect(t.messages()).toHaveLength(1);
+      expect(receive.mock.lastCall?.[0].payload.timestamp).toBe(7000);
+      await vi.advanceTimersByTimeAsync(3000);
+      cancel();
+      t.pendingOnce[2].success({ ...POSITION, timestamp: 10000 });
+      expect(t.messages()).toHaveLength(1);
+      expect(receive.mock.lastCall?.[0].payload.timestamp).toBe(7000);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("uses a fresh reading while stationary and discards it if paused or overtaken", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = make();
+      const receive = vi.fn();
+      const cancel = t.broker.watchSession(receive);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(t.pendingOnce).toHaveLength(0);
+      t.watcher().success(POSITION);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(t.pendingOnce[0].options?.maximumAge).toBe(0);
+      t.pendingOnce[0].success({ ...POSITION, timestamp: 4000 });
+      expect(receive.mock.lastCall?.[0].payload.timestamp).toBe(4000);
+      await vi.advanceTimersByTimeAsync(3000);
+      t.watcher().success({ ...POSITION, timestamp: 7500 });
+      t.pendingOnce[1].success(POSITION);
+      await vi.advanceTimersByTimeAsync(3000);
+      cancel();
+      t.pendingOnce[2].success(POSITION);
+      expect(receive).toHaveBeenCalledTimes(3);
+      expect(t.posted).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("revokes the Studio subscription on a site stop and rejects queued positions", async () => {
+    const t = make();
+    const receive = vi.fn();
+    t.broker.watchSession(receive);
+    await vi.waitFor(() => expect(t.watchers.size).toBe(1));
+    const native = t.watcher();
+    native.success(POSITION);
+    setLocationStopped(SITE, true);
+    native.success(POSITION);
+    expect(receive).toHaveBeenCalledTimes(2);
+    expect(receive).toHaveBeenLastCalledWith(expect.objectContaining({ type: "location-error", payload: expect.objectContaining({ code: "stopped" }) }));
+    expect(t.watchers.size).toBe(0);
+    expect(t.onKeepScreenAwake).toHaveBeenLastCalledWith(false);
+  });
+
+  it("keeps navigation independent of screen holds and ends it on the last route watch", async () => {
+    const t = make();
+    for (const id of ["a", "b"]) {
+      await t.send(request(id, { watch: true, navigation: true }));
+      t.watcher().success(POSITION);
+    }
+    await t.send({ source: "instafy-site", v: 1, type: "location-stop", payload: { id: "a" } });
+    expect(t.onNavigationChange.mock.calls).toEqual([[{ userInitiated: false }]]);
+    t.watcher().error?.({ code: 1 } as GeolocationPositionError);
+    expect(t.onNavigationChange).toHaveBeenLastCalledWith(null);
+    expect(t.onKeepScreenAwake).not.toHaveBeenCalled();
+  });
+
+  it("keeps the screen awake only after delivery to the requesting watch, including after a pause", async () => {
+    const t = make();
+    const awake = request("w", { watch: true, keepScreenAwake: true });
+    await t.send(awake, { origin: "https://evil.test" });
+    expect(t.watchers.size).toBe(0);
+    await t.send(request("w", { keepScreenAwake: true }));
+    await t.send(awake);
+    t.pendingOnce[0].success(POSITION);
+    const first = t.watcher();
+    expect(t.onKeepScreenAwake).not.toHaveBeenCalled();
+    first.success(POSITION);
+    first.success(POSITION);
+    first.error?.({ code: 2 } as GeolocationPositionError);
+    expect(t.onKeepScreenAwake.mock.calls).toEqual([[true]]);
+    t.setVisible(false);
+    // The browser may reuse the cleared watch's numeric id.
+    t.geolocation.watchPosition.mockImplementationOnce((success, error, options) => {
+      t.watchers.set(1, { success, error, options });
+      return 1;
+    });
+    t.setVisible(true);
+    first.success(POSITION);
+    expect(t.onKeepScreenAwake.mock.calls).toEqual([[true], [false]]);
+    t.watcher().success(POSITION);
+    t.watcher().error?.({ code: 1 } as GeolocationPositionError);
+    expect(t.onKeepScreenAwake.mock.calls).toEqual([[true], [false], [true], [false]]);
+  });
+
+  it("tracks the last active screen request across ids and changes without restarting GPS", async () => {
+    const t = make();
+    const watch = { watch: true, highAccuracy: true };
+    const awake = { ...watch, keepScreenAwake: true };
+    await t.send(request("a", watch));
+    t.watcher().success(POSITION);
+    await t.send(request("a", awake));
+    expect(t.onKeepScreenAwake).not.toHaveBeenCalled();
+    t.watcher().success(POSITION);
+    await t.send(request("b", awake));
+    // The second watch has yet to receive a fix.
+    await t.send(request("a", watch));
+    expect(t.onKeepScreenAwake.mock.calls).toEqual([[true], [false]]);
+    t.watcher().success(POSITION);
+    await t.send(request("a", awake));
+    t.watcher().success(POSITION);
+    await t.send({ source: "instafy-site", v: 1, type: "location-stop", payload: { id: "b" } });
+    expect(t.onKeepScreenAwake.mock.calls).toEqual([[true], [false], [true]]);
+    await t.send({ source: "instafy-site", v: 1, type: "location-stop", payload: { id: "a" } });
+    expect(t.onKeepScreenAwake.mock.calls).toEqual([[true], [false], [true], [false]]);
+    expect(t.geolocation.watchPosition).toHaveBeenCalledOnce();
+  });
+
+  it("leaves the screen alone for denied and undelivered watches", async () => {
+    const t = make();
+    const awake = request("w", { watch: true, keepScreenAwake: true });
+    await t.send(awake);
+    t.watcher().error?.({ code: 1 } as GeolocationPositionError);
+    await t.send(awake);
+    t.posted.mockImplementationOnce(() => { throw new Error("gone"); });
+    t.watcher().success(POSITION);
+    expect(t.onKeepScreenAwake).not.toHaveBeenCalled();
+    expect(t.broker.recentPositions()).toEqual([]);
+  });
+
+  it("does not pass the watch or its active screen request to a replacement frame", async () => {
+    const t = make();
+    await t.send(request("w", { watch: true, keepScreenAwake: true }));
+    t.watcher().success(POSITION);
+    const postMessage = vi.fn();
+    t.state.frame = { postMessage } as unknown as Window;
+    t.watcher().success(POSITION);
+    expect(postMessage).not.toHaveBeenCalled();
+    expect(t.watchers.size).toBe(0);
+    expect(t.onKeepScreenAwake.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it("releases the screen when an invalid fix ends a watch", async () => {
+    const t = make();
+    await t.send(request("w", { watch: true, keepScreenAwake: true }));
+    t.watcher().success(POSITION);
+    t.watcher().success({ ...POSITION, coords: { ...POSITION.coords, latitude: Number.NaN } } as GeolocationPosition);
+    expect(t.last()).toMatchObject({ type: "location-error", payload: { id: "w", code: "unavailable" } });
+    expect(t.watchers.size).toBe(0);
+    expect(t.onKeepScreenAwake.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it.each(["stop", "reload", "dispose"])("releases the screen exactly once on %s and ignores late fixes", async action => {
+    const t = make();
+    await t.send(request("w", { watch: true, keepScreenAwake: true }));
+    const first = t.watcher();
+    first.success(POSITION);
+    if (action === "stop") setLocationStopped(SITE, true);
+    if (action === "reload") t.broker.stopAll();
+    if (action === "dispose") t.broker.dispose();
+    first.success(POSITION);
+    t.broker.dispose();
+    expect(t.onKeepScreenAwake.mock.calls).toEqual([[true], [false]]);
   });
 
   it("ends watches with stopped when the person stops the site anywhere in Studio", async () => {
@@ -270,6 +674,21 @@ describe("location broker", () => {
     expect(t.watchers.size).toBe(0);
     expect(t.last()).toMatchObject({ type: "location-error", payload: { id: "w", code: "denied" } });
     expect(t.onDenied).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])("asks for a fresh fix when retrying after permission was revoked (watch: %s)", async watch => {
+    const t = make();
+    const denied = { code: 1 } as GeolocationPositionError;
+    await t.send(request("first", { watch: true, highAccuracy: true }));
+    t.watcher().success(POSITION);
+    t.watcher().error?.(denied);
+
+    await t.send(request("retry", { watch, highAccuracy: true }));
+    const retry = watch ? t.watcher() : t.pendingOnce[0];
+    expect(retry.options).toMatchObject({ enableHighAccuracy: true, maximumAge: 0 });
+    retry.error?.(denied);
+    expect(t.last()).toMatchObject({ type: "location-error", payload: { id: "retry", code: "denied" } });
+    expect(t.messages().filter(message => message.type === "location")).toHaveLength(1);
   });
 
   it("a passing 'unavailable' does not end a watch that is following the person", async () => {

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lunch club</title>
+  <style>
+    :root { color-scheme: light dark; --paper:light-dark(#fffaf0,#1b201d); --ink:light-dark(#233e2e,#e7f2dc); --line:light-dark(#cdd6c9,#475248) }
+    :root[data-theme=light] { color-scheme:light }
+    :root[data-theme=dark] { color-scheme:dark }
+    * { box-sizing:border-box }
+    body { margin:0; background:var(--paper); color:var(--ink); font:1rem/1.5 system-ui,sans-serif }
+    main { max-width:52rem; margin:4vh auto; padding:1.25rem }
+    header { border-block:2px solid currentColor; padding-block:1.2rem }
+    h1 { font:italic clamp(3.2rem,10vw,6rem)/1 Georgia,serif; letter-spacing:-.06em; margin:.1em 0 }
+    h2 { font-size:1.25rem; margin:0 0 1rem }
+    p { margin:.5em 0 }
+    small { text-transform:uppercase; font-weight:700; letter-spacing:.12em }
+    article { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr)); gap:2.5rem; margin-block:2rem }
+    label { display:block; font-weight:600; margin-bottom:1rem }
+    select,button { display:block; width:100%; min-height:46px; border:1px solid var(--line); border-radius:.5rem; padding:.55rem .8rem; background:transparent; color:inherit; font:inherit }
+    select { margin-top:.4rem }
+    input { width:1.2rem; height:1.2rem; margin-inline:.75rem; vertical-align:middle }
+    button { background:#235337; color:white; cursor:pointer; font-weight:650 }
+    button:disabled,form[aria-busy=true] button { opacity:.55; cursor:default }
+    output { display:block; margin-top:.6rem; font-size:.9rem; overflow-wrap:anywhere }
+    ol { padding-left:1.75rem; font-variant-numeric:tabular-nums }
+    li { padding:.65rem; border-bottom:1px solid var(--line) }
+    li::marker { font:italic 1.2rem Georgia,serif }
+    #approved { overflow-wrap:anywhere }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <small>Shared menu · Local demo</small>
+      <h1>Lunch club</h1>
+      <p>Pick a seat and a rice bowl. Everyone at this table can change any seat.</p>
+    </header>
+    <article>
+      <section>
+        <h2>Choose your lunch</h2>
+        <form data-instafy-action="choose" method="dialog"></form>
+      </section>
+      <section>
+        <h2>At the table</h2>
+        <ol id="table" aria-live="polite"></ol>
+        <form data-instafy-action="review" method="dialog">
+          <input type="hidden" name="order">
+          <button disabled>Request approval</button>
+        </form>
+        <p id="approved"></p>
+      </section>
+    </article>
+    <p>The owner approves a copy of the list. No food will be ordered or payment taken.</p>
+  </main>
+  <script src="__bind/client.js"></script>
+  <script>
+    const table = document.querySelector("#table");
+    const order = document.querySelector("[name=order]");
+    function render() {
+      const byRef = new Map(instafyBind.records().map(record => [record.ref, record.value]));
+      const items = [];
+      table.replaceChildren();
+      for (let seat = 1; seat <= 4; seat++) {
+        const value = byRef.get("seat:" + seat);
+        const row = document.createElement("li");
+        row.textContent = value || "Open seat";
+        table.append(row);
+        if (value && value !== "Skip lunch") items.push(seat + ". " + value);
+      }
+      order.value = items.join(", ");
+      order.form.querySelector("button").disabled = !items.length;
+      const approved = byRef.get("menu:approved");
+      document.querySelector("#approved").textContent = approved ? "Last approved list · " + approved : "";
+    }
+    instafyBind.on("records", render);
+    render();
+  </script>
+</body>
+</html>

@@ -24,6 +24,8 @@ vi.mock("../useConversationAutoTitle", () => ({ useConversationAutoTitle: () => 
 }) }));
 
 import { useConversationSubmitFlow } from "../useConversationSubmitFlow";
+import { useSkillsImportFlow } from "../../screens/studio/components/useSkillsImportFlow";
+import { StudioDraftsProvider } from "../../workspace/StudioDrafts";
 
 const PROJECT_ID = "11111111-2222-4333-8444-555555555555";
 const CONTROLLER_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
@@ -36,7 +38,12 @@ const browserOptions: SubmitConversationOptions = {
 };
 type Flow = ReturnType<typeof useConversationSubmitFlow>;
 const appendMessages = vi.fn();
-function Harness({ conversation, onReady }: { conversation: ConversationState; onReady: (flow: Flow) => void }) {
+type ImportFlow = ReturnType<typeof useSkillsImportFlow>;
+const showStatus = vi.fn();
+function Harness({ conversation, onReady }: {
+  conversation: ConversationState;
+  onReady: (flow: Flow, skills: ImportFlow) => void;
+}) {
   const flow = useConversationSubmitFlow({
     conversations: [conversation], activeConversation: conversation, activeProjectId: PROJECT_ID,
     currentUserId: "user-1", preferredRuntimeId: null, runtimeStatuses: [], effectiveRuntimeId: null,
@@ -45,7 +52,13 @@ function Harness({ conversation, onReady }: { conversation: ConversationState; o
     setConversationTitle: vi.fn(), setConversationGoal: vi.fn(), appendMessages, removeUnsentMessage: vi.fn(),
     updateMessage: vi.fn(), linkRunToConversation: vi.fn(),
   });
-  onReady(flow);
+  const skills = useSkillsImportFlow({
+    activeConversationId: conversation.localId,
+    assistantEnabled: true,
+    onSubmit: flow.handleSubmit,
+    showStatus,
+  });
+  onReady(flow, skills);
   return null;
 }
 
@@ -54,6 +67,7 @@ describe("real submit flow and controller dispatch", () => {
   let container: HTMLDivElement;
   let conversation: ConversationState;
   let flow: Flow;
+  let skills: ImportFlow;
   beforeEach(async () => {
     vi.clearAllMocks();
     sendMessage.mockReset(); createBlank.mockReset(); recordMessage.mockReset(); resolveParticipation.mockReset();
@@ -62,7 +76,11 @@ describe("real submit flow and controller dispatch", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     conversation = createInitialConversation({ localId: "conversation-local", controllerId: CONTROLLER_ID });
     container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
-    await act(async () => root.render(<Harness conversation={conversation} onReady={(value) => { flow = value; }} />));
+    await act(async () => root.render(
+      <StudioDraftsProvider>
+        <Harness conversation={conversation} onReady={(submit, imports) => { flow = submit; skills = imports; }} />
+      </StudioDraftsProvider>,
+    ));
   });
   afterEach(async () => {
     await act(async () => root.unmount()); container.remove();
@@ -161,6 +179,27 @@ describe("real submit flow and controller dispatch", () => {
     await expect(flow.handleSubmit("conversation-local", "Octo continued in the chat", handBack))
       .rejects.toThrow(refusal);
     expect(errorRows().map((row) => row.content)).toEqual([refusal]);
+  });
+
+  it.each([
+    { response: { runId: "accepted" }, accepted: true },
+    { response: { status: "queued" }, accepted: true },
+    { response: { status: "recorded" }, accepted: false },
+    { response: null, accepted: false },
+  ])("reports skill import acceptance for $response", async ({ response, accepted }) => {
+    sendMessage.mockResolvedValue(response);
+    await act(async () => {
+      expect(await skills.queueSkillImportTask({
+        source: "sample/ledger", skillName: "ledger", label: "Ledger", overwrite: false,
+      })).toBe(accepted);
+    });
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(sendMessage.mock.calls[0][0]).toMatchObject({
+      promptText: "/skills import sample/ledger --name ledger --start", expectedLaneIdle: true,
+    });
+    expect(showStatus).toHaveBeenCalledTimes(1);
+    expect(showStatus.mock.calls[0][1]).toBe(accepted ? "info" : "error");
+    if (!accepted) expect(showStatus.mock.calls[0][0]).not.toMatch(/Connecting|browser|manual input/i);
   });
 
   it("preserves ordinary caller error reporting without changing its void return", async () => {

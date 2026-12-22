@@ -122,6 +122,17 @@ expectContains(
 );
 
 const manifest = read(paths.manifest);
+// The WebView asks for both foreground permissions together on Android 12+.
+const permissions = manifest.replace(/<!--[\s\S]*?-->/g, "").match(/<uses-permission\b[^>]*>/g) ?? [];
+for (const name of ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"]) {
+  const entries = permissions.filter(tag => tag.includes(`android:name="android.permission.${name}"`));
+  if (entries.length !== 1 || /android:maxSdkVersion|tools:node/.test(entries[0])) {
+    failures.push(`${relative(paths.manifest)} must declare ${name} once without an SDK cap`);
+  }
+}
+if (permissions.some(tag => tag.includes("android.permission.ACCESS_BACKGROUND_LOCATION"))) {
+  failures.push(`${relative(paths.manifest)} must keep location access foreground-only`);
+}
 expectContains(
   manifest,
   'android:scheme="instafy" android:host="auth"',

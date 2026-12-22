@@ -87,6 +87,8 @@ export type PreviewOpenOptions = {
   procRoot?: string;
   // One short line of facts for the card (`--summary`), e.g. "Trip · 3 days · 14 places".
   summary?: string;
+  // `--shared-location` advertises support for group sharing on the card. It grants no permissions.
+  sharedLocation?: boolean;
   // `--no-thumbnail` (false): no picture on the card. `thumbnailFile`: a picture a skill made itself.
   thumbnail?: boolean;
   thumbnailFile?: string;
@@ -1462,6 +1464,7 @@ async function createAndStartClient(params: {
       path: sitePath,
       title,
       ...(opts.summary ? { summary: opts.summary } : {}),
+      ...(opts.sharedLocation ? { sharedLocation: true } : {}),
       metadata: { source: "instafy-cli" },
       ...(serve ? { serve } : {}),
       ...(page ? { pageFolder: page.age } : {}),

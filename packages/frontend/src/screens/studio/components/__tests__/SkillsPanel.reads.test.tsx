@@ -438,6 +438,14 @@ describe("SkillsPanel reads", () => {
     await render();
     await until('[data-testid="skills-included-label-interactive-map"]');
     expect(container.querySelector('[data-testid="skills-included-label-interactive-map"]')?.textContent).toBe("Included with Instafy · 0.1.4");
+
+    // A preferred machine without packs must never inherit a different machine's list.
+    mocks.runtime.runtimeStatuses = [
+      { runtimeId: "runtime-1", isPreferred: true },
+      { runtimeId: "runtime-cloud", isPreferred: false, skillPacks: [{ name: "interactive-map", version: "0.1.4", title: "Interactive map sites", summary: null }] },
+    ];
+    await render();
+    expect(container.querySelector('[data-testid="skills-included-interactive-map"]')).toBeNull();
   });
 
   it("never pairs a cloud space with the previous Desktop space's origin", async () => {

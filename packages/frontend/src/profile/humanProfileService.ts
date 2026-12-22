@@ -7,7 +7,7 @@ import { readControllerError, resolveControllerRequestContext, runtimeController
 import { createControllerReadBudget } from "../services/runtimeController/readBudget";
 
 export async function fetchHumanProfile(
-  params: ProjectMemberProfileParams & { accessToken: string },
+  params: ProjectMemberProfileParams & { accessToken: string | null },
 ): Promise<ControllerHumanProfile> {
   if (!runtimeControllerEnabled) throw new Error("Profiles are unavailable on this controller.");
   const budget = createControllerReadBudget(params.signal);

@@ -32,7 +32,7 @@ import { StudioMenuAction, StudioMenuSeparator, moveStudioMenuActionFocus } from
 import { StudioDialogPopover } from "../../../components/aria/StudioPopover";
 import { useNativeBackButtonAction } from "../../../native/useNativeBackButtonAction";
 import { CHAT_SLASH_COMMANDS } from "../../../conversations/slashCommands";
-import { AVAILABLE_FEATURED_CONNECTORS, type ProductConnector } from "./connectors";
+import { AVAILABLE_FEATURED_CONNECTORS, isConnectorInstalled, type ProductConnector } from "./connectors";
 
 type ComposerActionMenuView = "main" | "commands" | "connect";
 
@@ -268,8 +268,7 @@ export function ComposerActionMenu({
             />
             {AVAILABLE_FEATURED_CONNECTORS.map((connector) => {
               const Mark = connector.mark;
-              const installed =
-                connector.kind === "skill" && installedSkillNames.has(connector.skillName);
+              const installed = isConnectorInstalled(connector, installedSkillNames);
               return (
                 <ActionRow
                   key={connector.id}
@@ -278,7 +277,7 @@ export function ComposerActionMenu({
                   end={
                     installed ? (
                       <Badge tone="success" size="xs">
-                        Connected
+                        Installed
                       </Badge>
                     ) : undefined
                   }

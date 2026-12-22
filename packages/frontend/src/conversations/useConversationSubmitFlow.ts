@@ -1017,7 +1017,9 @@ export function useConversationSubmitFlow({
     options?.assertDispatchCurrent?.();
     await submitConversation(conversationId, rawInput, options, receipt);
     if (receipt && !receipt.accepted) {
-      throw new Error(receipt.errorMessage ?? "The browser task was not dispatched. Your manual input remains on the page; try again when ready.");
+      throw new Error(receipt.errorMessage ?? (options?.metadata?.browserTransport
+        ? "The browser task was not dispatched. Your manual input remains on the page; try again when ready."
+        : "Your request did not start or enter the queue. Try again."));
     }
   }, [submitConversation]);
 

@@ -16,24 +16,11 @@
 (function () {
   "use strict";
   var h = site.h;
-  var optimistic = {}; // "<ref>|<attr>" -> {done, id}: shown at once, until the binder answers
+  var optimistic = {}; // "<ref>|<attr>" -> {done}: shown at once, until the binder answers
   var failed = {};     // "<ref>|<attr>" -> the tick that did not save
-  var mine = {};       // intent id -> "<ref>|<attr>"
   var known = false;   // the binder (if any) has said whether it stores ticks
 
   var bind = window.instafyBind;
-  if (bind) {
-    bind.on("done", function (m) { var k = mine[m.id]; if (!k) return; delete mine[m.id]; delete optimistic[k]; site.schedule(); });
-    bind.on("error", function (m) { var k = mine[m.id]; if (!k) return; delete mine[m.id]; failed[k] = optimistic[k] && optimistic[k].done; delete optimistic[k]; site.schedule(); });
-    bind.on("ack", function (m) {
-      if (m.status !== "rejected" || !mine[m.id]) return;
-      var k = mine[m.id];
-      delete mine[m.id];
-      failed[k] = optimistic[k] && optimistic[k].done;
-      delete optimistic[k];
-      site.schedule();
-    });
-  }
   site.ready().then(function () { known = true; site.schedule(); });
 
   site.start({
@@ -74,11 +61,17 @@
     if (shared()) {
       var params = { ref: ref, done: done, at: new Date().toISOString() };
       if (who) params.who = who;
+      const pending = optimistic[k] = { done };
       try {
-        var id = bind.intent("set_check", params, { ref: ref, ui: "check" });
-        mine[id] = k;
-        optimistic[k] = { done: done, id: id };
-      } catch (e) {
+        bind.intent("set_check", params, { ref, ui: "check", onStatus(message) {
+          if (optimistic[k] !== pending) return; // a newer tap wins
+          if (message.type === "error" || message.status === "rejected") failed[k] = done;
+          else if (message.type !== "done") return;
+          delete optimistic[k];
+          site.schedule();
+        } });
+      } catch {
+        delete optimistic[k];
         failed[k] = done;
       }
     } else {

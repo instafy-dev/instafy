@@ -1523,7 +1523,7 @@ fn read_text_file_lossy_truncated(
     Some((String::from_utf8_lossy(&bytes).into_owned(), truncated))
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct SkillMetadata {
     name: Option<String>,
     description: Option<String>,
@@ -1531,6 +1531,7 @@ struct SkillMetadata {
     context_parents: Vec<String>,
     context_children: Vec<String>,
     routing_keywords: Vec<String>,
+    routing_exclusions: Vec<String>,
     /// The `## ` sections of the skill a turn with no shell leaves out (`no_shell_omits`): what
     /// only a turn that runs commands can use. The skill says which; the turn reads the rest.
     no_shell_omits: Vec<String>,
@@ -1561,6 +1562,9 @@ impl SkillMetadata {
         }
         if self.routing_keywords.is_empty() {
             self.routing_keywords = defaults.routing_keywords;
+        }
+        if self.routing_exclusions.is_empty() {
+            self.routing_exclusions = defaults.routing_exclusions;
         }
         if self.no_shell_omits.is_empty() {
             self.no_shell_omits = defaults.no_shell_omits;
@@ -1650,6 +1654,9 @@ fn apply_skill_metadata_field(out: &mut SkillMetadata, key: &str, value: &str) {
         "routingkeywords" | "keywords" | "routingterms" => {
             out.routing_keywords = parse_skill_metadata_list(normalized_value.as_str())
         }
+        "routingexclusions" => {
+            out.routing_exclusions = parse_skill_metadata_list(normalized_value.as_str())
+        }
         "noshellomits" => out.no_shell_omits = parse_skill_metadata_list(normalized_value.as_str()),
         "routedomits" => out.routed_omits = parse_skill_metadata_list(normalized_value.as_str()),
         "alwaysinclude" | "contextalwaysinclude" => {
@@ -1675,35 +1682,13 @@ fn default_skill_metadata_for_dir(dir_name: &str) -> SkillMetadata {
             ],
             always_include: true,
             max_children: Some(4),
-            ..SkillMetadata {
-                name: None,
-                description: None,
-                context_kind: None,
-                context_parents: Vec::new(),
-                context_children: Vec::new(),
-                routing_keywords: Vec::new(),
-                no_shell_omits: Vec::new(),
-                routed_omits: Vec::new(),
-                always_include: false,
-                max_children: None,
-            }
+            ..Default::default()
         },
         "instafy-skill-reading" => SkillMetadata {
             context_kind: Some("meta".to_string()),
             context_parents: vec!["instafy-persistent-contexts".to_string()],
             always_include: true,
-            ..SkillMetadata {
-                name: None,
-                description: None,
-                context_kind: None,
-                context_parents: Vec::new(),
-                context_children: Vec::new(),
-                routing_keywords: Vec::new(),
-                no_shell_omits: Vec::new(),
-                routed_omits: Vec::new(),
-                always_include: false,
-                max_children: None,
-            }
+            ..Default::default()
         },
         "instafy-skill-router" => SkillMetadata {
             context_kind: Some("meta".to_string()),
@@ -1727,65 +1712,26 @@ fn default_skill_metadata_for_dir(dir_name: &str) -> SkillMetadata {
             ],
             always_include: true,
             max_children: Some(3),
-            ..SkillMetadata {
-                name: None,
-                description: None,
-                context_kind: None,
-                context_parents: Vec::new(),
-                context_children: Vec::new(),
-                routing_keywords: Vec::new(),
-                no_shell_omits: Vec::new(),
-                routed_omits: Vec::new(),
-                always_include: false,
-                max_children: None,
-            }
+            ..Default::default()
         },
         "instafy-learned" => SkillMetadata {
             context_kind: Some("learned_index".to_string()),
             context_parents: vec!["instafy-persistent-contexts".to_string()],
             always_include: true,
             max_children: Some(2),
-            ..SkillMetadata {
-                name: None,
-                description: None,
-                context_kind: None,
-                context_parents: Vec::new(),
-                context_children: Vec::new(),
-                routing_keywords: Vec::new(),
-                no_shell_omits: Vec::new(),
-                routed_omits: Vec::new(),
-                always_include: false,
-                max_children: None,
-            }
+            ..Default::default()
         },
         _ => SkillMetadata {
-            name: None,
-            description: None,
             context_kind: Some("workflow".to_string()),
             context_parents: vec!["instafy-skill-router".to_string()],
-            context_children: Vec::new(),
-            routing_keywords: Vec::new(),
-            no_shell_omits: Vec::new(),
-            routed_omits: Vec::new(),
-            always_include: false,
             max_children: Some(2),
+            ..Default::default()
         },
     }
 }
 
 fn parse_skill_front_matter(raw: &str) -> SkillMetadata {
-    let mut out = SkillMetadata {
-        name: None,
-        description: None,
-        context_kind: None,
-        context_parents: Vec::new(),
-        context_children: Vec::new(),
-        routing_keywords: Vec::new(),
-        no_shell_omits: Vec::new(),
-        routed_omits: Vec::new(),
-        always_include: false,
-        max_children: None,
-    };
+    let mut out = SkillMetadata::default();
 
     let mut lines = raw.lines();
     let Some(first) = lines.next() else {
@@ -1812,18 +1758,7 @@ fn parse_skill_front_matter(raw: &str) -> SkillMetadata {
 fn parse_skill_header_kv(raw: &str) -> SkillMetadata {
     // Some SKILL.md files (especially learned blocks) use a simple `Key: Value` header
     // instead of YAML frontmatter. Parse a small prefix conservatively.
-    let mut out = SkillMetadata {
-        name: None,
-        description: None,
-        context_kind: None,
-        context_parents: Vec::new(),
-        context_children: Vec::new(),
-        routing_keywords: Vec::new(),
-        no_shell_omits: Vec::new(),
-        routed_omits: Vec::new(),
-        always_include: false,
-        max_children: None,
-    };
+    let mut out = SkillMetadata::default();
 
     for line in raw.lines().take(32) {
         let trimmed = line.trim();
@@ -1870,6 +1805,7 @@ fn read_skill_metadata(workspace_dir: &Path, path: &Path) -> Option<SkillMetadat
         || !front_matter.context_parents.is_empty()
         || !front_matter.context_children.is_empty()
         || !front_matter.routing_keywords.is_empty()
+        || !front_matter.routing_exclusions.is_empty()
         || front_matter.always_include
         || front_matter.max_children.is_some()
     {
@@ -2047,7 +1983,8 @@ fn read_skill_routing(
         metadata.description.as_deref(),
         &metadata.routing_keywords,
         window,
-    );
+    )
+    .with_exclusions(&metadata.routing_exclusions);
 
     let mut cue_text = String::new();
     for part in [metadata.name.as_deref(), metadata.description.as_deref()]
@@ -2104,8 +2041,15 @@ fn score_context_route(
     candidate: &SkillRoutingProfile,
     candidate_exact_cues: &ExactRoutingCues,
 ) -> (usize, Vec<String>) {
+    let filtered = prompt.excluding(candidate);
+    let prompt = filtered.as_ref().unwrap_or(prompt);
     let (mut score, matched) = skill_routing::score_routing_profile(prompt, doc_freq, candidate);
-    if !candidate_name.is_empty() && normalized_prompt.contains(candidate_name) {
+    // Keep an explicit name elsewhere in the request, even when a phrase also contains it.
+    if !candidate_name.is_empty()
+        && normalized_prompt.contains(candidate_name)
+        && (filtered.is_none()
+            || prompt.contains_phrase(&skill_routing::routing_phrase_words(candidate_name)))
+    {
         score = score.saturating_add(6);
     }
     let exact_delta = exact_routing_score_delta(prompt_exact_cues, candidate_exact_cues);

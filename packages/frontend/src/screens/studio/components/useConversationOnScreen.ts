@@ -11,11 +11,12 @@ import { registerOpenConversation } from "../../../notifications/openConversatio
  */
 export function useConversationOnScreen(
   conversationId: string | null | undefined,
-  view: { chatVisible: boolean; browserVisible: boolean; jobThread: boolean },
+  view: { chatVisible: boolean; browserVisible: boolean; jobThread: boolean; previewSessionsEnabled: boolean },
 ): void {
   const onScreen = (view.chatVisible || view.browserVisible) && !view.jobThread;
+  const showsInvitations = view.chatVisible && view.previewSessionsEnabled;
   useEffect(() => {
     if (!onScreen || !conversationId) return;
-    return registerOpenConversation(conversationId);
-  }, [conversationId, onScreen]);
+    return registerOpenConversation(conversationId, showsInvitations);
+  }, [conversationId, onScreen, showsInvitations]);
 }

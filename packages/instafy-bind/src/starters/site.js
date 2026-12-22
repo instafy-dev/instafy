@@ -443,7 +443,7 @@
   }
 
   // ---------- the trust line ----------
-  var checks = { errors: new Map(), mine: new Map(), intents: {}, allShown: false, noticed: {} };
+  var checks = { errors: new Map(), intents: {}, allShown: false, noticed: {} };
   /** Only the checks drawn with trust({action}) / checkAll report errors on their rows. */
   function isCheck(m) { return !m.name || !!checks.intents[m.name]; }
   function capital(s) { s = String(s || ""); return s.charAt(0).toUpperCase() + s.slice(1); }
@@ -772,8 +772,7 @@
     if (!b) return;
     checks.errors.delete(ref);
     try {
-      var id = b.intent(intent, params, { ref: ref, ui: "row" });
-      checks.mine.set(id, ref);
+      b.intent(intent, params, { ref: ref, ui: "row" });
     } catch (e) {
       checks.errors.set(ref, "not available here");
     }
@@ -1171,34 +1170,19 @@
     if (!b) return;
     b.on("records", schedule);
     b.on("pending", schedule);
-    // An error listener also keeps the client's generic "did not work" toast away: the row says it instead.
-    b.on("error", function (m) {
-      if (!isCheck(m)) return;
-      var ref = m.ref || checks.mine.get(m.id);
-      checks.mine.delete(m.id);
-      if (!ref) return;
-      if (!(m.error && m.error.code === "cancelled")) {
-        checks.errors.set(ref, reasonText(m.error && m.error.code, m.error && m.error.message));
-        announce("Couldn't check · " + checks.errors.get(ref));
-      }
+    function checkResult(m) {
+      if (!m.ref || !isCheck(m)) return;
+      if (m.type === "done") {
+        if (m.mine) announce("Checked");
+        checks.errors.delete(m.ref);
+      } else if (m.type === "error" ? m.error?.code !== "cancelled" : m.mine && m.status === "rejected") {
+        var reason = reasonText(m.error?.code || m.reason, m.error?.message || m.reason);
+        checks.errors.set(m.ref, reason);
+        announce("Couldn't check · " + reason);
+      } else return;
       schedule();
-    });
-    b.on("ack", function (m) {
-      if (m.status !== "rejected" || !checks.mine.has(m.id)) return;
-      var ref = checks.mine.get(m.id);
-      checks.mine.delete(m.id);
-      checks.errors.set(ref, reasonText(m.reason, m.reason));
-      announce("Couldn't check · " + checks.errors.get(ref));
-      schedule();
-    });
-    b.on("done", function (m) {
-      if (!isCheck(m)) return;
-      var ref = m.ref || checks.mine.get(m.id);
-      if (checks.mine.has(m.id)) announce("Checked");
-      checks.mine.delete(m.id);
-      if (ref) checks.errors.delete(ref);
-      schedule();
-    });
+    }
+    ["ack", "error", "done"].forEach(type => b.on(type, checkResult));
     b.on("command", function (m) {
       var c = m.command || {};
       var args = c.args || {};

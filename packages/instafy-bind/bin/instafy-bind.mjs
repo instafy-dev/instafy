@@ -8,7 +8,7 @@ import { spawn, spawnSync } from "node:child_process";
 import readline from "node:readline";
 import { createBinder, discoverSites, trimEnd } from "../src/server.mjs";
 import { initSite, STARTER_NAMES } from "../src/init.mjs";
-import { checkBound, resolveIntent, executorOf } from "../src/bound.mjs";
+import { checkBound, resolveIntent, executorOf, loadBound, intentCatalog } from "../src/bound.mjs";
 import { formatErrors } from "../src/schema-lite.mjs";
 import { resolveControllerConfig, agentExecutorRefusal, agentUnavailableReason, detachedBinderEnv } from "../src/config.mjs";
 import { findServerState, readAdminToken, writeServerState, removeServerState } from "../src/tokens.mjs";
@@ -30,6 +30,7 @@ Usage:
   instafy-bind init <dir> [--starter compare|ranked|timeline|checklist|blank] [--force]
   instafy-bind command <dir> <name> [json-args]    names: ${COMMAND_NAMES.join(", ")}
   instafy-bind confirm <dir> <job|all> [--no]
+  instafy-bind actions <dir>
   instafy-bind doctor [dir]
   instafy-bind try <dir> <intent> [json-params] [--save] [--allow-local]
   instafy-bind check <dir> --expect "<item>,<item>,…" [--json] [--files-only]
@@ -101,10 +102,12 @@ card       The card step a check that passes takes, without the check: in a spac
 command    Push a command (select, highlight, toast, reload) to every open viewer. Uses the
            admin token in .bind/admin-token.
 confirm    Approve (or --no: decline) jobs waiting for confirmation.
+actions    Print declared actions, parameter schemas and confirmation requirements as JSON.
+           The host decides which actions are available to each viewer.
 doctor     Check Node, bound.json, handlers and the Instafy controller settings (never prints tokens).
 try        Run one script intent as a viewer's click would (same input, environment and record checks), print
            its records, and exit 1 when it crashes, reports an error, sends nothing or every record is rejected.
-           Nothing is written to the site. Run it for every script intent before telling anyone the site works.
+           Nothing is written to the site. Test scripts requiring confirmation in the running site.
            --save: also store the accepted records in the site, exactly as a click's would be (same checks,
            provenance and merge), so the page opens with the values, each with its source and age. Use it to fill
            a new page (one try per item). In a space every open page shows them once the change is saved;
@@ -552,7 +555,7 @@ async function doctor(dir, flags = {}) {
       ok(`${site.name}: bound.json (${Object.keys(bound.intents).length} intents)`);
       for (const [name, def] of Object.entries(bound.intents)) {
         const r = resolveIntent(def, { siteDir: site.dir });
-        if (r.ok && executorOf(def) === "script" && r.handler) {
+        if (r.ok && executorOf(def) === "script" && r.handler && !def.confirm) {
           const last = readTried(site.dir)[name];
           if (!last || last.hash !== handlerHash(r.handler)) warn(`${site.name}: ${name} has not been tried since its handler changed: run \`instafy bind try ${dir} ${name} '<params>'\` for one real item`);
           else if (!last.ok) warn(`${site.name}: ${name} failed its last try: fix the handler, then \`instafy bind try\` again`);
@@ -686,6 +689,17 @@ async function main() {
     case "confirm":
       if (!rest[0] || !rest[1]) fail("usage: instafy-bind confirm <dir> <job|all> [--no]");
       return postAdmin(rest[0], "confirm", { job: rest[1], ok: !flags.no });
+    case "actions": {
+      if (rest.length !== 1) fail("usage: instafy-bind actions <dir>", 64);
+      try {
+        const bound = loadBound(path.resolve(rest[0]));
+        const actions = intentCatalog(bound, new Set(Object.keys(bound.intents)));
+        process.stdout.write(JSON.stringify(actions) + "\n");
+        return;
+      } catch (error) {
+        fail(error.message, 64);
+      }
+    }
     case "doctor":
       return doctor(rest[0], flags);
     case "check": {

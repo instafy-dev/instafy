@@ -23,8 +23,9 @@ nothing, and a presenter's view that holds their own location is not sent (see t
 Every route is off (503 `previews_unavailable`) wherever previews are off, and uses the gate of
 `GET /projects/:projectId/previews/:previewId` (membership and private-runtime visibility); a caller who fails it gets
 **404** on all three routes. Only a signed-in person may use them: runtime and job tokens get 403, no token gets 401.
-Names and avatars come from `profiles` or the account metadata, never from the client. Any POST body over 8 KiB gets
-413 before anything else is checked.
+The controller reads names and avatars from the saved profile. Account metadata supplies
+defaults only before a person has a saved profile. Clearing a name or photo keeps it
+cleared. Any POST body over 8 KiB gets 413 before anything else is checked.
 
 ```
 POST /projects/:projectId/previews/:previewId/follow
@@ -137,6 +138,9 @@ Studio → site  {source:"instafy-host", v:1, type:"apply-view", seq, payload, f
 Studio → site  {source:"instafy-host", v:1, type:"apply-tap", payload, from:{id,name}}   // only if the ack listed "tap"
 ```
 
+- In both messages, `from.id` is the role alias `"presenter"`. Older hosts could send an
+  account ID in that field. Use `from.name` for the label. The account ID and photo
+  stay in Studio. An email address or profile URL in the name becomes `"Member"`.
 - Studio sends `present` and `apply-view` only to a frame whose ack listed `"view"`, and offers **Present** only for
   one. Within one page load the supported list only grows; a new page load starts empty.
 - `smooth:false` is for the first view after (re)connecting, a late join and **Follow again**.

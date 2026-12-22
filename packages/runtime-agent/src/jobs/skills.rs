@@ -10,6 +10,7 @@ use serde_json::{Value as JsonValue, json};
 use super::{CodexFileDescriptor, FileChangeDescriptor, JobExecution, JobMessage, learn};
 
 const SKILL_FILENAME: &str = "SKILL.md";
+pub(super) const DISABLED_SKILL_FILENAME: &str = "SKILL.disabled.md";
 const INSTAFY_COMPAT_MARKER: &str = "<!-- instafy-compat -->";
 const MAX_IMPORTED_SKILL_FILES: usize = 256;
 const MAX_IMPORTED_SKILL_TOTAL_BYTES: usize = 8 * 1024 * 1024;
@@ -523,6 +524,16 @@ fn resolve_installed_skill(
     if let Some((name, path)) = found {
         return Ok((name.clone(), path.clone()));
     }
+    if let Some(name) = normalized {
+        let dir = workspace_dir
+            .join(learn::SKILLS_ROOT_RELATIVE_PATH)
+            .join(&name);
+        if dir.join(DISABLED_SKILL_FILENAME).is_file() {
+            return Err(Box::new(build_help_execution(Some(format!(
+                "The `{name}` skill is disabled. Turn it on in Skills before starting setup."
+            )))));
+        }
+    }
     let installed_list = if installed.is_empty() {
         "none".to_string()
     } else {
@@ -618,8 +629,8 @@ fn build_import_report(
     let content = match (ordered.as_slice(), setup_requested) {
         ([only], true) => format!("Added {}.", skill_display_name(&only.name)),
         (many, true) => format!("Added {} tools.", many.len()),
-        ([only], false) => format!("{} is ready.", skill_display_name(&only.name)),
-        (many, false) => format!("{} tools are ready.", many.len()),
+        ([only], false) => format!("{} is installed.", skill_display_name(&only.name)),
+        (many, false) => format!("{} tools are installed.", many.len()),
     };
     let detail = build_import_detail(imported, source);
 
@@ -1052,6 +1063,14 @@ async fn import_skills(
             .unwrap_or(&plan.target_dir)
             .to_string_lossy()
             .replace('\\', "/");
+        // A disabled skill still belongs to the space. Merging over it
+        // would re-enable it and could silently replace edited companions.
+        if !request.overwrite && plan.target_dir.join(DISABLED_SKILL_FILENAME).exists() {
+            bail!(
+                "The `{}` skill is disabled. Turn it on in Skills to use the existing copy.",
+                plan.name
+            );
+        }
         // A folder holding only the runtime's unchanged copy of a skill pack is written over as
         // if it were empty: the import brings the full pack in its place.
         if plan.existed
@@ -1407,7 +1426,8 @@ fn plan_skill_write(
     }
 
     let target_dir = skills_root.join(&normalized_name);
-    let existed = target_dir.join(SKILL_FILENAME).exists();
+    let existed = target_dir.join(SKILL_FILENAME).exists()
+        || target_dir.join(DISABLED_SKILL_FILENAME).exists();
     Ok(SkillWritePlan {
         name: normalized_name,
         files: files_to_write,
@@ -1598,29 +1618,16 @@ async fn read_remote_skill(source: &str) -> Result<SkillSourceData> {
                         error = %error,
                         "GitHub tree listing failed; falling back to the contents API"
                     );
-                    match read_remote_github_skill_bundle(&github).await {
-                        Ok(bundle) => return Ok(bundle),
-                        Err(error) => {
-                            tracing::warn!(
-                                source = %source,
-                                error = %error,
-                                "GitHub skill bundle fetch failed; falling back to SKILL.md-only import"
-                            );
-                        }
-                    }
                 }
             }
-        } else if !github.skill_directory_path.is_empty() {
+        }
+        if !github.is_repo_root() {
             match read_remote_github_skill_bundle(&github).await {
-                Ok(bundle) => {
-                    return Ok(bundle);
-                }
+                Ok(bundle) => return Ok(bundle),
                 Err(error) => {
-                    tracing::warn!(
-                        source = %source,
-                        error = %error,
-                        "GitHub skill bundle fetch failed; falling back to SKILL.md-only import"
-                    );
+                    // Only a request for a specific file may proceed without its
+                    // companions. A folder often contains the tool itself.
+                    tracing::warn!(error = %error, "GitHub skill bundle fetch failed");
                 }
             }
         }
@@ -2076,50 +2083,30 @@ async fn fetch_remote_file_bytes(
     Ok(bytes)
 }
 
+/// Last resort when GitHub could not deliver a bundle. Never synthesize
+/// SKILL.md for a folder here, even if a raw file would still be reachable.
 fn resolve_remote_skill_url(source: &str) -> Result<(Url, Option<String>)> {
-    let parsed = Url::parse(source).with_context(|| format!("invalid source URL `{source}`"))?;
-
-    let Some(host) = parsed.host_str() else {
-        bail!("source URL is missing a host");
-    };
-
-    if host.eq_ignore_ascii_case("github.com") {
-        return resolve_github_url_to_raw_skill(parsed.as_str());
-    }
-
-    if host.eq_ignore_ascii_case("raw.githubusercontent.com") {
-        let mut url = parsed;
-        let mut segments: Vec<String> = url
-            .path_segments()
-            .map(|value| value.map(str::to_string).collect())
-            .unwrap_or_default();
-        if !segments
-            .last()
-            .map(|value| value.eq_ignore_ascii_case(SKILL_FILENAME))
-            .unwrap_or(false)
-        {
-            segments.push(SKILL_FILENAME.to_string());
-            let mut path = String::new();
-            for segment in &segments {
-                path.push('/');
-                path.push_str(segment);
-            }
-            if path.is_empty() {
-                path.push('/');
-            }
-            url.set_path(path.as_str());
+    let mut url = Url::parse(source).with_context(|| format!("invalid source URL `{source}`"))?;
+    let explicit_file =
+        url.path_segments().and_then(|mut path| path.next_back()) == Some(SKILL_FILENAME);
+    if let Some(github) = parse_github_skill_source(source)? {
+        if github.kind == GitHubSkillSourceKind::Tree || !explicit_file {
+            bail!(
+                "Could not download the full skill folder from GitHub. Try importing the folder again."
+            );
         }
-        let hint = derive_name_hint_from_url(url.as_str());
-        return Ok((url, hint));
+        if github.kind == GitHubSkillSourceKind::Blob {
+            url = Url::parse(&format!(
+                "https://raw.githubusercontent.com/{}/{}/{}/{}",
+                github.owner, github.repo, github.branch, github.skill_file_path
+            ))
+            .context("failed to build raw GitHub URL")?;
+        }
+    } else if !explicit_file {
+        bail!("unsupported URL format; use a GitHub tree/blob SKILL URL or a direct SKILL.md URL");
     }
-
-    let path = parsed.path();
-    if path.ends_with(SKILL_FILENAME) {
-        let hint = derive_name_hint_from_url(parsed.as_str());
-        return Ok((parsed, hint));
-    }
-
-    bail!("unsupported URL format; use a GitHub tree/blob SKILL URL or a direct SKILL.md URL")
+    let hint = derive_name_hint_from_url(url.as_str());
+    Ok((url, hint))
 }
 
 fn parse_github_skill_source(source: &str) -> Result<Option<GitHubSkillSource>> {
@@ -2252,25 +2239,6 @@ fn parse_github_skill_source(source: &str) -> Result<Option<GitHubSkillSource>> 
     }
 
     Ok(None)
-}
-
-fn resolve_github_url_to_raw_skill(source: &str) -> Result<(Url, Option<String>)> {
-    let Some(parsed) = parse_github_skill_source(source)? else {
-        bail!("{GITHUB_URL_FORMAT_ERROR}");
-    };
-    if parsed.branch.trim().is_empty() {
-        bail!(
-            "bare GitHub repo URLs are imported as packs; the default branch could not be resolved"
-        );
-    }
-    let raw_url = format!(
-        "https://raw.githubusercontent.com/{}/{}/{}/{}",
-        parsed.owner, parsed.repo, parsed.branch, parsed.skill_file_path
-    );
-    let parsed_raw = Url::parse(raw_url.as_str())
-        .with_context(|| format!("failed to build raw GitHub URL from `{source}`"))?;
-    let hint = derive_name_hint_from_url(parsed_raw.as_str());
-    Ok((parsed_raw, hint))
 }
 
 fn derive_name_hint_from_url(source: &str) -> Option<String> {
@@ -2581,7 +2549,7 @@ fn list_installed_skills(workspace_dir: &Path) -> Vec<(String, String)> {
 }
 
 fn usage_text() -> &'static str {
-    "Skills command usage:\n- `/skills list`\n- `/skills import <source> [--name <skill-name>] [--overwrite] [--start]`\n- `/skills start <skill-name>`\n\nSupported import sources:\n- GitHub repo URL: `https://github.com/<owner>/<repo>` (every folder with a SKILL.md, `.agents/skills/` preferred)\n- GitHub tree URL to a skill folder, or to a folder that holds several skill folders: `https://github.com/<owner>/<repo>/tree/<branch>/<path>`\n- GitHub blob URL: `https://github.com/<owner>/<repo>/blob/<branch>/<path>/SKILL.md`\n- Direct `SKILL.md` URL\n- Local path to `SKILL.md` (or a directory containing it)\n\nNotes:\n- Directory-based imports bring companion files (for example `run.js`, `lib/*`, `package.json`) when available.\n- A source with several SKILL.md folders is a pack: up to 12 skills, `--name` not allowed.\n- `--start` continues the same turn by running each installed skill's `## Getting started` section in chat."
+    "Skills command usage:\n- `/skills list`\n- `/skills import <source> [--name <skill-name>] [--overwrite] [--start]`\n- `/skills start <skill-name>`\n\nSupported import sources:\n- GitHub repo URL: `https://github.com/<owner>/<repo>` (every folder with a SKILL.md, `.agents/skills/` preferred)\n- GitHub tree URL to a skill folder, or to a folder that holds several skill folders: `https://github.com/<owner>/<repo>/tree/<branch>/<path>`\n- GitHub blob URL: `https://github.com/<owner>/<repo>/blob/<branch>/<path>/SKILL.md`\n- Direct `SKILL.md` URL\n- Local path to `SKILL.md` (or a directory containing it)\n\nNotes:\n- Folder imports include companion files. If GitHub cannot deliver the folder, retry the import. Use a direct `SKILL.md` link only for a standalone skill.\n- A source with several SKILL.md folders is a pack: up to 12 skills, `--name` not allowed.\n- `--start` continues the same turn by running each installed skill's `## Getting started` section in chat."
 }
 
 #[cfg(test)]
@@ -2589,7 +2557,7 @@ mod tests {
     use super::{
         INSTAFY_COMPAT_MARKER, SKILL_FILENAME, SkillsRequest, adapt_skill_markdown_for_instafy,
         normalize_relative_import_path, normalize_skill_name, parse_github_skill_source,
-        parse_skills_request, resolve_github_url_to_raw_skill,
+        parse_skills_request, resolve_remote_skill_url,
     };
 
     #[test]
@@ -2628,7 +2596,7 @@ mod tests {
 
     #[test]
     fn resolve_github_blob_to_raw_skill_url() {
-        let (url, hint) = resolve_github_url_to_raw_skill(
+        let (url, hint) = resolve_remote_skill_url(
             "https://github.com/acme/repo/blob/main/skills/review/SKILL.md",
         )
         .expect("expected valid github blob URL");
@@ -2641,16 +2609,29 @@ mod tests {
     }
 
     #[test]
-    fn resolve_github_tree_to_raw_skill_url() {
-        let (url, hint) =
-            resolve_github_url_to_raw_skill("https://github.com/acme/repo/tree/main/skills/review")
-                .expect("expected valid github tree URL");
+    fn failed_github_folders_never_fall_back_to_just_the_instructions() {
+        for source in [
+            "https://github.com/acme/repo",
+            "https://github.com/acme/repo/tree/main/skills/review",
+            "https://github.com/acme/repo/tree/main/skills/review/SKILL.md",
+            "https://github.com/acme/repo/blob/main/skills/review",
+            "https://raw.githubusercontent.com/acme/repo/main/skills/review?file=SKILL.md",
+        ] {
+            let error = resolve_remote_skill_url(source).unwrap_err();
+            assert!(error.to_string().contains("full skill folder"), "{source}");
+        }
+    }
 
-        assert_eq!(
-            url.as_str(),
-            "https://raw.githubusercontent.com/acme/repo/main/skills/review/SKILL.md"
-        );
-        assert_eq!(hint.as_deref(), Some("review"));
+    #[test]
+    fn explicit_raw_and_direct_files_can_still_be_imported_alone() {
+        for source in [
+            "https://raw.githubusercontent.com/acme/repo/main/review/SKILL.md?raw=1",
+            "https://example.com/review/SKILL.md",
+        ] {
+            let (url, hint) = resolve_remote_skill_url(source).unwrap();
+            assert_eq!(url.as_str(), source);
+            assert_eq!(hint.as_deref(), Some("review"));
+        }
     }
 
     #[test]
@@ -3082,7 +3063,11 @@ mod tests {
         );
         super::super::learn::commit_test_checkout_all(folder, "Import demo");
         fs::write(skill_dir.join("SKILL.md"), "edited\n").expect("edit");
-        super::super::runtime_pack_files::keep_current(folder, &[pack], Some((22, 11, 0)));
+        super::super::runtime_pack_files::keep_current(
+            folder,
+            std::slice::from_ref(&pack),
+            Some((22, 11, 0)),
+        );
         assert_eq!(
             fs::read_to_string(skill_dir.join("SKILL.md")).expect("skill"),
             "edited\n"
@@ -3091,6 +3076,16 @@ mod tests {
             super::super::learn::test_checkout_status(folder),
             "M .agents/skills/demo/SKILL.md"
         );
+
+        // Once the space has saved a disabled copy, the next turn must not
+        // put the runtime's SKILL.md back alongside it.
+        let disabled = skill_dir.join(super::DISABLED_SKILL_FILENAME);
+        fs::rename(skill_dir.join("SKILL.md"), &disabled).unwrap();
+        super::super::learn::commit_test_checkout_all(folder, "Disable demo");
+        super::super::runtime_pack_files::keep_current(folder, &[pack], Some((22, 11, 0)));
+        assert!(!skill_dir.join("SKILL.md").exists());
+        assert_eq!(fs::read_to_string(disabled).unwrap(), "edited\n");
+        assert_eq!(super::super::learn::test_checkout_status(folder), "");
     }
 
     #[tokio::test]
@@ -3109,6 +3104,173 @@ mod tests {
             "`--name` applies to single-skill sources; this source has 3 skills"
         );
         assert!(!workspace.path().join(".agents/skills").exists());
+    }
+
+    // The full first-party set lives across four repositories. This test takes copies of
+    // the real installed packs and importable skill directories. It never runs the imports.
+    #[tokio::test]
+    #[ignore = "requires installed packs and local import fixtures. See runtime-agent/README.md"]
+    async fn first_party_skill_routes_smoke() {
+        use super::super::{
+            DIRECT_WRITE_SKILL_HINTS_LEAD, RESTORED_SKILL_HINTS_LEAD, format_skill_hints, learn,
+            runtime_pack_files,
+        };
+
+        let space = tempdir().unwrap();
+        let root = space.path();
+        learn::ensure_project_memory_scaffold(root);
+        let dir = std::env::var_os(crate::skill_packs::SKILL_PACKS_DIR_ENV)
+            .expect("installed packs folder");
+        let packs = crate::skill_packs::list_packs(Path::new(&dir));
+        let node = crate::skill_packs::node_on_path().expect("node on PATH");
+        runtime_pack_files::keep_current(root, &packs, Some(node));
+        let imports =
+            std::env::var("INSTAFY_TEST_SKILL_IMPORTS").expect("importable skills folder");
+        assert!(Path::new(&imports).is_dir());
+        import_skills(root, &import_request(&imports, None, false))
+            .await
+            .unwrap();
+        for file in [
+            "notion/notion.mjs",
+            "freefinance/client.mjs",
+            "instafy-ar/scripts/ar.mjs",
+        ] {
+            assert!(root.join(".agents/skills").join(file).is_file(), "{file}");
+        }
+
+        for lead in [DIRECT_WRITE_SKILL_HINTS_LEAD, RESTORED_SKILL_HINTS_LEAD] {
+            for (id, yes, no) in [
+                (
+                    "instafy-skill-import-compat",
+                    "Import a skill from this repo",
+                    "Find the metro route to the bookshop for Monday morning.",
+                ),
+                (
+                    "interactive-map",
+                    "Plan an interactive map of Vienna",
+                    "Map this array in JS",
+                ),
+                (
+                    "instafy-blender",
+                    "Make an editable 3D model in Blender",
+                    "Round to one decimal",
+                ),
+                ("instafy-ar", "View in AR in my room", "Count the rows"),
+                (
+                    "notion",
+                    "Look up our meeting notes in Notion",
+                    "Explain the notion of recursion",
+                ),
+                (
+                    "freefinance",
+                    "Show bank statements for bookkeeping",
+                    "Change the invoices table",
+                ),
+            ] {
+                for (request, expected) in [(yes, true), (no, false)] {
+                    let ids = format_skill_hints(root, request, lead)
+                        .map(|h| h.skills)
+                        .unwrap_or_default();
+                    assert_eq!(
+                        ids.iter().any(|name| name == id),
+                        expected,
+                        "{request}: {ids:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn imported_tools_keep_their_companions_and_route_independently_of_views() {
+        use super::super::{
+            DIRECT_WRITE_SKILL_HINTS_LEAD, RESTORED_SKILL_HINTS_LEAD, format_skill_hints, learn,
+        };
+
+        let space = tempdir().unwrap();
+        learn::ensure_project_memory_scaffold(space.path());
+        let source = space.path().join("incoming");
+        fs::create_dir_all(source.join("scripts")).unwrap();
+        let tool = "export const entries = []";
+        fs::write(source.join("scripts/read.mjs"), tool).unwrap();
+        fs::write(
+            source.join("SKILL.md"),
+            concat!(
+                "---\nname: acme-books\ndescription: Check a ledger.\n",
+                "routing_keywords: invoices, open bills\n",
+                "routing_exclusions: [invoice schema, invoices table]\n---\n",
+            ),
+        )
+        .unwrap();
+        import_skills(space.path(), &import_request("incoming", None, false))
+            .await
+            .unwrap();
+        let installed = space.path().join(".agents/skills/acme-books");
+        assert_eq!(
+            fs::read_to_string(installed.join("scripts/read.mjs")).unwrap(),
+            tool
+        );
+        for lead in [DIRECT_WRITE_SKILL_HINTS_LEAD, RESTORED_SKILL_HINTS_LEAD] {
+            let hints = |s| {
+                format_skill_hints(space.path(), s, lead)
+                    .map(|h| h.skills)
+                    .unwrap_or_default()
+            };
+            // Sample schedules in the import guide are not routing instructions.
+            let import = |s| {
+                hints(s)
+                    .iter()
+                    .any(|id| id == "instafy-skill-import-compat")
+            };
+            assert!(import("Import a skill from this repo"));
+            assert!(!import("Find a route for Monday morning"));
+            let books = |s| hints(s).iter().any(|id| id == "acme-books");
+            let view = |s| {
+                hints(s)
+                    .iter()
+                    .any(|id| id == "instafy-interactive-artifacts")
+            };
+            assert!(!books("change the invoices table"));
+            assert!(books("list open bills"));
+            assert!(!view("list open bills"));
+            let combined = "list my invoices as a dashboard";
+            assert!(books(combined) && view(combined));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_disabled_skill_blocks_setup_and_import_without_overwrite() {
+        let workspace = tempdir().expect("workspace");
+        let dir = workspace.path().join(".agents/skills/beta");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.disabled.md"), "# My copy").unwrap();
+        fs::write(dir.join("package.json"), "edited").unwrap();
+
+        let start = super::resolve_installed_skill(workspace.path(), "Beta").unwrap_err();
+        assert!(
+            start.final_messages[0]
+                .content
+                .starts_with("The `beta` skill is disabled.")
+        );
+        let source = pack_fixture_dir().display().to_string();
+        let error = import_skills(workspace.path(), &import_request(&source, None, false))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("disabled"));
+        assert!(!workspace.path().join(".agents/skills/alpha").exists());
+        assert!(!dir.join("SKILL.md").exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("package.json")).unwrap(),
+            "edited"
+        );
+
+        let overwrite = SkillImportRequest {
+            overwrite: true,
+            ..import_request(&source, None, false)
+        };
+        import_skills(workspace.path(), &overwrite).await.unwrap();
+        assert!(dir.join("SKILL.md").is_file());
+        assert!(!dir.join("SKILL.disabled.md").exists());
     }
 
     #[tokio::test]
@@ -3356,7 +3518,7 @@ mod tests {
         let (message, artifacts) =
             build_import_report(&one, "https://github.com/acme/skills-pack", false);
         // Said to the customer: one sentence, no repo, no path, no file count.
-        assert_eq!(message.content, "Books is ready.");
+        assert_eq!(message.content, "Books is installed.");
         let metadata = message.metadata.expect("metadata");
         assert!(metadata.get("setupRequested").is_none());
         let (starting, _) = build_import_report(&one, "https://github.com/acme/skills-pack", true);
@@ -3384,7 +3546,7 @@ mod tests {
         let two = vec![imported("ledger", 4), imported("books", 7)];
         let (message, artifacts) =
             build_import_report(&two, "https://github.com/acme/skills-pack", false);
-        assert_eq!(message.content, "2 tools are ready.");
+        assert_eq!(message.content, "2 tools are installed.");
         let (starting, _) = build_import_report(&two, "https://github.com/acme/skills-pack", true);
         assert_eq!(starting.content, "Added 2 tools.");
         assert_eq!(starting.metadata.expect("metadata")["setupRequested"], true);
@@ -3777,7 +3939,10 @@ mod tests {
                 assert!(execution.messages.is_empty());
                 assert!(!execution.messages_streamed);
                 // No path, no `/skills list` command: one sentence.
-                assert_eq!(execution.final_messages[0].content, "Solo skill is ready.");
+                assert_eq!(
+                    execution.final_messages[0].content,
+                    "Solo skill is installed."
+                );
                 assert!(
                     execution
                         .summary
