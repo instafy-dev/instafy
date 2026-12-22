@@ -73,6 +73,31 @@ describe("new arrivals above the composer", () => {
     expect(onJumpToLatest).not.toHaveBeenCalled();
   });
 
+  it("carries unseen replies with a restored reading position until the reader catches up", async () => {
+    const history = { current: {} };
+    await update({ visitKey: "reading", arrivalHistoryRef: history });
+    await update({ visitKey: "other", arrivalHistoryRef: { current: {} }, arrivalMessages: [] });
+    await update({ visitKey: "return", arrivalHistoryRef: history, hasResolvedHistory: false });
+    expect(action()).toBeNull();
+    const replies = [message(1), message(2, { role: "assistant" })];
+    await update({ arrivalMessages: replies, hasResolvedHistory: true });
+    expect(action()?.textContent).toBe("New messages");
+    await update({ visitKey: "second-return" });
+    expect(action()?.textContent).toBe("New messages");
+    metrics.scrollTop = 800;
+    await scroll();
+    expect(action()).toBeNull();
+    metrics.scrollTop = 100;
+    await update({ visitKey: "caught-up" });
+    expect(action()).toBeNull();
+  });
+
+  it("does not promote old history or a self message when returning above the bottom", async () => {
+    await update({ visitKey: "quiet", arrivalHistoryRef: { current: {} } });
+    await update({ visitKey: "quiet-return", arrivalMessages: [message(0), message(1), message(2, { authorId: "viewer-a" })] });
+    expect(action()).toBeNull();
+  });
+
   it("keeps an unread notice visible when reflow temporarily clamps the reader to the bottom", async () => {
     await update({ arrivalMessages: [message(1), message(2)] });
     metrics.scrollTop = 800;

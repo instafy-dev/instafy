@@ -10,7 +10,7 @@ import type { BeforePrepend } from "../../../conversations/useConversationHistor
 import { REPLY_DRAFT_ID_PREFIX } from "../../../conversations/replyDrafts";
 import type { ChatMessage } from "../types";
 import type { AiCredentialsGateState } from "./AiCredentialsStatusBubble";
-import { chatScrollSnapshotKey, chatTranscriptPrefix, type ChatScrollHistoryVisit } from "./chatScrollHistory";
+import { chatScrollSnapshotKey, chatTranscriptPrefix, type ChatArrivalHistory, type ChatScrollHistoryVisit } from "./chatScrollHistory";
 
 const AUTO_SCROLL_BOTTOM_THRESHOLD_PX = 24;
 const SCROLL_SNAPSHOT_INTERVAL_MS = 250;
@@ -137,6 +137,7 @@ type ConversationScrollSnapshot = {
   wasAtBottom: boolean;
   anchor: MessageScrollAnchor | null;
   revealedMessageId: string | null;
+  arrivals: ChatArrivalHistory;
 };
 
 // A previous visit may have used a different width without this scroller resizing.
@@ -225,6 +226,7 @@ export function useChatScrollController({
   });
   // Only a committed, route/data-matched visit can own geometry. During route
   // hydration this is null, even if the old transcript is still on screen.
+  const arrivalHistoryRef = useRef<ChatArrivalHistory>({});
   const activeSnapshotKeyRef = useRef<string | null>(null);
   const activeMessageTargetRef = useRef<string | null>(null);
   const pendingMessageTargetRef = useRef<string | null>(null);
@@ -284,6 +286,7 @@ export function useChatScrollController({
       wasAtBottom: followsBottom,
       anchor: followsBottom ? null : readVisibleMessageAnchor(node),
       revealedMessageId: activeMessageTargetRef.current,
+      arrivals: arrivalHistoryRef.current,
     });
     if (conversationScrollSnapshots.size > MAX_CHAT_SCROLL_SNAPSHOTS) {
       const oldest = conversationScrollSnapshots.keys().next().value;
@@ -515,6 +518,9 @@ export function useChatScrollController({
     }
     const node = scrollContainerRef.current;
     const snapshot = anchorSnapshotKey ? conversationScrollSnapshots.get(anchorSnapshotKey) : null;
+    if (conversationChanged) {
+      arrivalHistoryRef.current = snapshot && !snapshot.wasAtBottom ? snapshot.arrivals : {};
+    }
     if (!node || !scrollSnapshotKey) {
       cancelScrollAnimation();
       shouldAutoScrollRef.current = false;
@@ -947,6 +953,7 @@ export function useChatScrollController({
     && (purpose === "display" || !awaitingReflow())), [awaitingReflow, scrollSnapshotKey]);
 
   return {
+    arrivalHistoryRef,
     autoScrollSuspendedRef,
     autoScrollPendingRef,
     handleScrollContentRef,
