@@ -27,6 +27,12 @@ export interface PersistedWorkspaceGitReviewState {
   projects: Record<string, PersistedWorkspaceGitReviewProjectState>;
 }
 
+export function savedChatForStartup(projectId: string): string | null {
+  const saved = loadPersistedWorkspaceTabs()?.projects[projectId];
+  const id = saved?.activeConversationId;
+  return id && saved.conversations.includes(id) ? id : null;
+}
+
 export function loadPersistedWorkspaceTabs(): PersistedWorkspaceTabsState | null {
   if (typeof window === "undefined") {
     return null;
