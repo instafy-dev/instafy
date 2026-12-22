@@ -18,6 +18,9 @@ ARG BRACE_EXPANSION_VERSION=5.0.12
 ARG BRACE_EXPANSION_SHA256=ef8448ec78f20b692f04fa6d01f39b5ab34c66404bea3429f5a39c6c9e0be8b4
 ARG IP_ADDRESS_VERSION=10.3.1
 ARG IP_ADDRESS_SHA256=ad1790063beea11a312c801df30d58e147de762f4f77787552376eb7424623e5
+# npm 12.0.1 bundles http-cache-semantics 4.2.0. Pin the fix for CVE-2026-93750.
+ARG HTTP_CACHE_SEMANTICS_VERSION=4.3.0
+ARG HTTP_CACHE_SEMANTICS_SHA256=d75e1e6a11587954da5e2f0e2b5c4b397a16d28cc2f7bdf64e9027fc2fe593ee
 # npm and pnpm each vendor an older undici; 6.29.1 fixes CVE-2026-19534 and CVE-2026-109869.
 ARG UNDICI_VERSION=6.29.1
 ARG UNDICI_SHA256=29c4b8e0b2d86cb8795571c1959012ce057a14ecfd34858335f47c31e770a04f
@@ -379,6 +382,8 @@ ARG BRACE_EXPANSION_VERSION
 ARG BRACE_EXPANSION_SHA256
 ARG IP_ADDRESS_VERSION
 ARG IP_ADDRESS_SHA256
+ARG HTTP_CACHE_SEMANTICS_VERSION
+ARG HTTP_CACHE_SEMANTICS_SHA256
 ARG UNDICI_VERSION
 ARG UNDICI_SHA256
 
@@ -474,6 +479,18 @@ RUN npm install -g "npm@${NPM_VERSION}" && \
     rm /tmp/ip-address.tgz && \
     unpatched="$(find /usr -type f -path '*/node_modules/npm/node_modules/ip-address/package.json' -exec grep -L "\"version\": \"${IP_ADDRESS_VERSION}\"" {} + 2>/dev/null || true)" && \
     if [ -n "$unpatched" ]; then echo "unpatched ip-address copies: $unpatched" >&2; exit 1; fi && \
+    curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
+      "https://registry.npmjs.org/http-cache-semantics/-/http-cache-semantics-${HTTP_CACHE_SEMANTICS_VERSION}.tgz" \
+      --output /tmp/http-cache-semantics.tgz && \
+    printf '%s  %s\n' "${HTTP_CACHE_SEMANTICS_SHA256}" /tmp/http-cache-semantics.tgz | sha256sum --check --status && \
+    hc_dirs="$(find /usr -type d -path '*/node_modules/npm/node_modules/http-cache-semantics')" && \
+    test -n "$hc_dirs" && \
+    printf '%s\n' "$hc_dirs" | while IFS= read -r hc_dir; do \
+      rm -rf "$hc_dir" && mkdir -p "$hc_dir" && \
+      tar -xzf /tmp/http-cache-semantics.tgz -C "$hc_dir" --strip-components=1 && \
+      node -e 'if (require(process.argv[1]).version !== process.argv[2]) process.exit(1)' "$hc_dir/package.json" "${HTTP_CACHE_SEMANTICS_VERSION}" || exit 1; \
+    done && \
+    rm /tmp/http-cache-semantics.tgz && \
     curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
       "https://registry.npmjs.org/undici/-/undici-${UNDICI_VERSION}.tgz" \
       --output /tmp/undici.tgz && \
@@ -620,6 +637,8 @@ ARG BRACE_EXPANSION_VERSION
 ARG BRACE_EXPANSION_SHA256
 ARG IP_ADDRESS_VERSION
 ARG IP_ADDRESS_SHA256
+ARG HTTP_CACHE_SEMANTICS_VERSION
+ARG HTTP_CACHE_SEMANTICS_SHA256
 ARG UNDICI_VERSION
 ARG UNDICI_SHA256
 ARG WEBDEV_OPENSSL_MIN_VERSION
@@ -723,6 +742,18 @@ RUN npm install -g "npm@${NPM_VERSION}" && \
     rm /tmp/ip-address.tgz && \
     unpatched="$(find /usr -type f -path '*/node_modules/npm/node_modules/ip-address/package.json' -exec grep -L "\"version\": \"${IP_ADDRESS_VERSION}\"" {} + 2>/dev/null || true)" && \
     if [ -n "$unpatched" ]; then echo "unpatched ip-address copies: $unpatched" >&2; exit 1; fi && \
+    curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
+      "https://registry.npmjs.org/http-cache-semantics/-/http-cache-semantics-${HTTP_CACHE_SEMANTICS_VERSION}.tgz" \
+      --output /tmp/http-cache-semantics.tgz && \
+    printf '%s  %s\n' "${HTTP_CACHE_SEMANTICS_SHA256}" /tmp/http-cache-semantics.tgz | sha256sum --check --status && \
+    hc_dirs="$(find /usr -type d -path '*/node_modules/npm/node_modules/http-cache-semantics')" && \
+    test -n "$hc_dirs" && \
+    printf '%s\n' "$hc_dirs" | while IFS= read -r hc_dir; do \
+      rm -rf "$hc_dir" && mkdir -p "$hc_dir" && \
+      tar -xzf /tmp/http-cache-semantics.tgz -C "$hc_dir" --strip-components=1 && \
+      node -e 'if (require(process.argv[1]).version !== process.argv[2]) process.exit(1)' "$hc_dir/package.json" "${HTTP_CACHE_SEMANTICS_VERSION}" || exit 1; \
+    done && \
+    rm /tmp/http-cache-semantics.tgz && \
     curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
       "https://registry.npmjs.org/undici/-/undici-${UNDICI_VERSION}.tgz" \
       --output /tmp/undici.tgz && \
