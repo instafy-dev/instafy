@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import path from "node:path";
 import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import vm from "node:vm";
@@ -217,4 +218,38 @@ test("an old delayed native download cannot approve a different retry feed", asy
   native.ready();
   await tick();
   assert.deepEqual(calls.slice(4), ["drain-native_prompt", "install"]);
+});
+
+test("only an approved normal Mac quit arms a single reopen helper for the default profile", () => {
+  const watch = main.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "watchForMacReopen");
+  const code = ts.transpileModule(watch.getText(main), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  function quit({ packaged = true, customProfile = false, shutdown = false, ...overrides } = {}) {
+    const calls = [];
+    const app = Object.assign(new EventEmitter(), {
+      isPackaged: packaged, commandLine: { hasSwitch: () => customProfile }, hide: () => calls.push("hide"),
+    });
+    const powerMonitor = new EventEmitter();
+    vm.runInNewContext(code + "\nwatchForMacReopen()", {
+      app, powerMonitor, path, process: { platform: "darwin", resourcesPath: "/app/Contents/Resources" },
+      allowMultipleInstances: false, desktopUserDataDir: null, smokeParentWatchdogConfig: null,
+      getStartUrl: () => "studio", DEFAULT_PROD_URL: "studio",
+      desktopQuitApproved: true, pendingDesktopUpdateInstall: false,
+      spawn(file) {
+        calls.push(path.basename(file));
+        return Object.assign(new EventEmitter(), { unref: () => calls.push("unref") });
+      },
+      ...overrides,
+    });
+    if (shutdown) powerMonitor.emit("shutdown");
+    app.emit("will-quit");
+    app.emit("will-quit");
+    return calls;
+  }
+  assert.deepEqual(quit(), ["hide", "instafy-reopen", "unref"]);
+  for (const skip of [
+    { process: { platform: "linux" } }, { packaged: false }, { shutdown: true }, { customProfile: true },
+    { desktopQuitApproved: false }, { pendingDesktopUpdateInstall: true },
+    { allowMultipleInstances: true }, { desktopUserDataDir: "/custom" },
+    { smokeParentWatchdogConfig: {} }, { getStartUrl: () => "other" },
+  ]) assert.deepEqual(quit(skip), []);
 });

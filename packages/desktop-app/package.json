@@ -88,6 +88,12 @@
     ],
     "mac": {
       "minimumSystemVersion": "13.0",
+      "extraFiles": [
+        {
+          "from": "build/instafy-reopen",
+          "to": "Helpers/instafy-reopen"
+        }
+      ],
       "artifactName": "instafy-${version}-mac-${arch}.${ext}",
       "category": "public.app-category.developer-tools",
       "icon": "assets/icon.icns",
