@@ -241,13 +241,81 @@ dispatch with the object. Leave a used destination paused and disable its
 route. Removing the restriction or changing it back to a UUID can release
 other pending events.
 
+### Run on each new submission with shared steps
+
+Use this option for an ongoing private automation. Each new report needs its
+own **Steps for private AI automation**. Reports without those steps, replies
+and reopened cases still reach Support. They never start a job under this
+policy. A reply before dispatch supersedes the pending submission. The card
+for the latest message can show **Steps received** without starting another
+job or displaying an earlier fix. Pausing retains eligible submissions for
+the same enrollment.
+
+Deploy the matching controller and scheduler everywhere first. Verify the
+owner's default connection and Ultra access as above. Choose a new, paused,
+private prompt automation with an unused conversation and no outstanding
+leases. Never convert a UUID or single-submission pin in place. A disabled
+route still reserves its reporter. Reconcile and retire it before creating
+another one.
+
+A trusted administrator can use this statement in a transaction. Bind the
+verified automation, owner, destination project, conversation, reporter and
+connection UUIDs as `$1` through `$6`. Bind the all-spaces boolean as `$7`
+and the optional source project UUID as `$8` using the scope table above.
+The statement creates a disabled route and saves the exact version 2 policy
+with its new ID and a database timestamp in Unix microseconds.
+
+```sql
+with destination as (
+    select a.id, a.user_id, a.project_id, a.conversation_id
+      from automations a
+      join user_credentials c on c.id=$6 and c.user_id=a.user_id
+       and c.kind='codex_auth_json' and c.is_default and c.revoked_at is null
+     where a.id=$1 and a.user_id=$2 and a.project_id=$3 and a.conversation_id=$4
+       and a.status='paused' and a.mode='prompt' and a.result_visibility='private'
+       and a.last_run_at is null and a.locked_until is null
+       and not (a.metadata ? 'supportSubscription')
+       and not exists (select from runs where conversation_id=a.conversation_id)
+       and not exists (select from agent_jobs where conversation_id=a.conversation_id)
+       and not exists (select from workspace_leases where project_id=a.project_id and status='active')
+     for update of a for share of c
+), enrolled as (
+    insert into support_automation_routes
+        (automation_id,owner_id,project_id,conversation_id,reporter_id,
+         all_source_projects,source_project_id,enabled)
+    select id,user_id,project_id,conversation_id,$5,$7,$8,false from destination
+     where $5::uuid is not null
+    returning id,automation_id,reporter_id
+)
+update automations a
+   set metadata=jsonb_set(a.metadata,'{supportSubscription}',jsonb_build_object(
+       'schemaVersion',2,'credentialId',$6::uuid,'reporterId',e.reporter_id,
+       'routeId',e.id,'requireSharedSteps',true,
+       'enrolledAtMicros',(extract(epoch from clock_timestamp())*1000000)::bigint))
+  from enrolled e where a.id=e.automation_id
+returning e.id;
+```
+
+Require exactly one new route. Roll back on a conflict, missing result or
+mismatch. Verify the private owner-only conversation, policy, disabled route
+and empty event history before enabling intake and resuming separately.
+The scheduler accepts only submissions strictly after the enrollment time.
+It rechecks the policy at dispatch and on the live job. If the policy changes
+or shared steps are removed, the controller refuses further leases, claims,
+settings requests and proxy token renewals for the affected job. An issued
+proxy token can remain valid until it expires. Disable intake, pause the
+automation and drain existing jobs before any policy change. Never clear or
+downgrade the pin to release pending work. This permission covers investigation
+only.
+
 ### Sharing reproduction steps
 
 The report form checks `GET /support/automation-availability` for the
 signed-in reporter and the current project. Only a matching enrollment
 shows **Steps for private AI automation (optional)**. Leave this blank to
 keep all report text out of the automation. An enrolled report still queues
-an event. The worker must stop if it cannot obtain shared steps.
+an event. Version 2 skips that event without starting a job if no steps were
+shared. A worker that cannot obtain shared steps must stop.
 
 If the reporter fills in this field, the client includes
 `automationReproduction` with `expectedUserId` and `clientRequestId` on

@@ -763,6 +763,215 @@ async fn single_submission_only_runs_matching_steps_once_on_the_pinned_subscript
     .await
 }
 
+#[tokio::test]
+async fn recurring_subscription_requires_fresh_shared_steps_on_each_submission(
+) -> anyhow::Result<()> {
+    with_fixture("support-recurring", check_recurring_subscription).await
+}
+
+async fn check_recurring_subscription(case: &SupportAutomation) -> anyhow::Result<()> {
+    case.set_status("paused").await?;
+    sql(
+        &case.pool,
+        "update support_automation_routes set enabled=false,all_source_projects=true where id=$1",
+        &[&case.route_id],
+    )
+    .await?;
+    let selected = Uuid::new_v4();
+    sql(
+        &case.pool,
+        "insert into user_credentials (
+             id, user_id, kind, nonce_b64, ciphertext_b64, metadata, is_default
+         ) values ($1,$2,'codex_auth_json','inert','fixture','{}',true)",
+        &[&selected, &case.owner_id],
+    )
+    .await?;
+    let start: i64 = sql_one(
+        &case.pool,
+        "select (extract(epoch from clock_timestamp()) * 1000000)::bigint",
+        &[],
+    )
+    .await?;
+    let pin = json!({
+        "schemaVersion": 2, "credentialId": selected,
+        "reporterId": case.reporter_id, "routeId": case.route_id,
+        "requireSharedSteps": true, "enrolledAtMicros": start
+    });
+    let set_pin = async |value: Value| {
+        sql(
+            &case.pool,
+            "update automations set metadata=jsonb_set(metadata,'{supportSubscription}',$2)
+             where id=$1",
+            &[&case.automation_id, &value],
+        )
+        .await
+    };
+    set_pin(pin.clone()).await?;
+    sql(
+        &case.pool,
+        "update support_automation_routes set enabled=true where id=$1",
+        &[&case.route_id],
+    )
+    .await?;
+    let ordinary = case.report().await?;
+    case.elapse_report_cooldown(ordinary).await?;
+    let first = case.report_with_shared_steps().await?;
+    case.tick().await?;
+    assert_eq!(case.jobs().await?, 0);
+    case.set_status("active").await?;
+
+    // A submission at the exact enrollment boundary must stay ineligible.
+    let submitted: i64 = sql_one(
+        &case.pool,
+        "select (extract(epoch from activity_at) * 1000000)::bigint
+         from support_automation_events where report_id=$1",
+        &[&first],
+    )
+    .await?;
+    assert!(submitted > start);
+    for (field, invalid) in [
+        ("routeId", json!(Uuid::new_v4())),
+        ("reporterId", json!(case.operator_id)),
+        ("credentialId", json!(Uuid::new_v4())),
+        ("schemaVersion", json!(3)),
+        ("requireSharedSteps", json!(false)),
+        ("enrolledAtMicros", json!(start.to_string())),
+        ("enrolledAtMicros", json!(0)),
+        ("enrolledAtMicros", json!(submitted)),
+        ("enrolledAtMicros", json!(submitted + 1)),
+        ("unknown", json!(true)),
+    ] {
+        let mut changed = pin.clone();
+        changed[field] = invalid;
+        set_pin(changed).await?;
+        case.tick().await?;
+        assert_eq!(case.jobs().await?, 0, "{field}");
+    }
+    set_pin(pin.clone()).await?;
+    tokio::try_join!(case.tick(), case.tick())?;
+    assert_eq!(case.jobs().await?, 1);
+    let worker = lease_subscription_job(case, selected).await?;
+    let renew = async || {
+        automation_json_request(
+            &case.app,
+            "POST",
+            &format!("/agent/jobs/{}/proxy-token", worker.job),
+            &worker.machine,
+            json!({"lease_attempt":1}),
+        )
+        .await
+    };
+    assert_eq!(renew().await?.0, StatusCode::OK);
+    // A withdrawal holding a lock must not grant access using the
+    // previous row version or wait on a lock held by that withdrawal.
+    for (statement, id) in [
+        (
+            "update support_automation_routes set enabled=false where id=$1",
+            case.route_id,
+        ),
+        (
+            "update automations set metadata='{}' where id=$1",
+            case.automation_id,
+        ),
+        (
+            "delete from support_automation_reproductions where submission_id=$1",
+            worker.event,
+        ),
+    ] {
+        let mut connection = case.pool.get().await?;
+        let edit = connection.transaction().await?;
+        assert_eq!(edit.execute(statement, &[&id]).await?, 1);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(3), renew()).await??;
+        assert_eq!(result.0, StatusCode::FORBIDDEN, "{statement}");
+        edit.rollback().await?;
+    }
+    assert_eq!(renew().await?.0, StatusCode::OK);
+    // Keep all eligibility fields valid while changing only the policy
+    // fingerprint. The original lease is bound to the exact enrollment.
+    let mut changed = pin.clone();
+    changed["enrolledAtMicros"] = json!(start - 1);
+    set_pin(changed).await?;
+    assert_eq!(renew().await?.0, StatusCode::FORBIDDEN);
+    let mut changed = pin.clone();
+    changed["routeId"] = json!(Uuid::new_v4());
+    set_pin(changed).await?;
+    assert_eq!(renew().await?.0, StatusCode::FORBIDDEN);
+    // A more permissive legacy pin must not revive the original lease.
+    set_pin(json!(selected)).await?;
+    assert_eq!(renew().await?.0, StatusCode::FORBIDDEN);
+    set_pin(pin).await?;
+    assert_eq!(
+        sql(
+            &case.pool,
+            "delete from support_automation_reproductions where submission_id=$1",
+            &[&worker.event]
+        )
+        .await?,
+        1
+    );
+    assert_eq!(renew().await?.0, StatusCode::FORBIDDEN);
+    sql(
+        &case.pool,
+        "update agent_jobs set status='completed' where id=$1",
+        &[&worker.job],
+    )
+    .await?;
+    case.elapse_report_cooldown(first).await?;
+
+    // A reply supersedes even a submission that shared steps. Reopening
+    // the case must not opt in again or hold up the next new submission.
+    let stale = case.report_with_shared_steps().await?;
+    assert_eq!(
+        case.follow_up(stale, Uuid::new_v4()).await?.0,
+        StatusCode::CREATED
+    );
+    case.tick().await?;
+    assert_eq!(case.jobs().await?, 1);
+    sql(
+        &case.pool,
+        "update bug_reports set status='resolved',resolved_at=now() where id=$1",
+        &[&stale],
+    )
+    .await?;
+    assert_eq!(
+        case.follow_up(stale, Uuid::new_v4()).await?.0,
+        StatusCode::CREATED
+    );
+    case.tick().await?;
+    assert_eq!(case.jobs().await?, 1);
+    case.elapse_report_cooldown(stale).await?;
+
+    sql(
+        &case.pool,
+        "update user_credentials set revoked_at=now() where id=$1",
+        &[&selected],
+    )
+    .await?;
+    let next = case.report_with_shared_steps().await?;
+    case.tick().await?;
+    assert_eq!(case.jobs().await?, 1);
+    sql(
+        &case.pool,
+        "update user_credentials set revoked_at=null where id=$1",
+        &[&selected],
+    )
+    .await?;
+    tokio::try_join!(case.tick(), case.tick())?;
+    assert_eq!(case.jobs().await?, 2);
+    let reports: Vec<Uuid> = sql_one(
+        &case.pool,
+        "select array_agg(e.report_id order by e.activity_at) from support_automation_events e
+               join agent_jobs j on j.id=e.job_id join runs r on r.id=e.run_id
+              where e.route_id=$1 and e.kind='submitted' and j.credential_id=$2
+                and j.payload->'support_subscription_only'='true'::jsonb
+                and r.metadata->>'aiAccessMode'='byoc' and r.metadata->>'managedAiUsed'='false'",
+        &[&case.route_id, &selected],
+    )
+    .await?;
+    assert_eq!(reports, [first, next]);
+    Ok(())
+}
+
 struct SubscriptionLease {
     job: Uuid,
     runtime: Uuid,
@@ -844,7 +1053,8 @@ async fn lease_subscription_job(
 }
 
 #[tokio::test]
-async fn support_claims_are_isolated_and_recheck_revocation_while_waiting() -> anyhow::Result<()> {
+async fn support_claims_are_isolated_and_refuse_pending_and_committed_revocation(
+) -> anyhow::Result<()> {
     with_fixture("support-isolation", async |first| {
         with_fixture("support-isolation", async |second| {
             check_claim_isolation(first, second).await
@@ -904,26 +1114,20 @@ async fn check_claim_isolation(
     assert_eq!(claim(a.event, &a).await?.0, StatusCode::FORBIDDEN);
     point_at(own).await?;
 
-    // Hold the uncommitted revocation until the first claim is validating the
-    // login. It must observe the committed revocation before assigning the case.
+    // Fail closed on an in-flight revocation, then check the committed state.
     let mut connection = first.pool.get().await?;
     let revoke = connection.transaction().await?;
-    let pid: i32 = revoke
-        .query_one(
-            "update user_credentials set revoked_at=now() where id=$1 returning pg_backend_pid()",
+    revoke
+        .execute(
+            "update user_credentials set revoked_at=now() where id=$1",
             &[&own],
         )
-        .await?
-        .get(0);
-    let (response, revoked) = tokio::join!(claim(a.event, &a), async move {
-        first
-            .wait_for_worker(pid, "claim waiting on subscription revocation")
-            .await?;
-        revoke.commit().await?;
-        anyhow::Ok(())
-    });
-    revoked?;
-    assert_eq!(response?.0, StatusCode::FORBIDDEN);
+        .await?;
+    let response =
+        tokio::time::timeout(std::time::Duration::from_secs(3), claim(a.event, &a)).await??;
+    assert_eq!(response.0, StatusCode::FORBIDDEN);
+    revoke.commit().await?;
+    assert_eq!(claim(a.event, &a).await?.0, StatusCode::FORBIDDEN);
     let untouched: bool = sql_one(
         &first.pool,
         "select e.claim_action is null and b.assignee is null from support_automation_events e

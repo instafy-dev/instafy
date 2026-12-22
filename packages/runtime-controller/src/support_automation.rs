@@ -274,7 +274,7 @@ impl Claim {
             ));
         }
         if let Some(id) = self.subscription {
-            subscription::bind_job(transaction, job, id).await?;
+            subscription::bind_job(transaction, job, id, self.automation_id).await?;
         }
         transaction
             .execute(
