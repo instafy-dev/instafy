@@ -198,11 +198,8 @@ Providing a helper leaves the choice with the lead.
 Omit `--helper` to use only your lead. With a helper, you authorize independent
 analysis of any selected subset of your documents and the original question.
 A helper using Claude Code receives that request in plan mode, under your own login.
-In new studies that split the work, the final review asks the lead to check
-the original entries for missing or disputed facts that could change the answer,
-even when the findings agree. Resumed studies keep their original instructions.
-Review mode limits project writes. Use sources you trust because agent tools
-can still be available.
+The lead verifies the answer against the current documents. Review mode limits
+project writes. Use sources you trust because agent tools can still be available.
 
 Keep the command running while it coordinates. If it stops, already submitted turns
 can still finish. Repeat it on the same computer to resume. To correct evidence, replace
