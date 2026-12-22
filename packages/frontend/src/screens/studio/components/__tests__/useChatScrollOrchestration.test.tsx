@@ -589,28 +589,33 @@ describe("useChatScrollController", () => {
     expect(restored.scrollTop).toBe(480);
   });
 
-  it.each([false, true])("keeps the reader inside a long reply through saving (gap %s)", async gap => {
+  it.each([
+    { position: "inside", gap: false, top: 681 },
+    { position: "inside", gap: true, top: 681 },
+    { position: "above", gap: true, top: 312 },
+  ])("keeps the reading position $position a long reply through saving (gap $gap)", async ({ position, gap, top }) => {
     const conversationId = "finishing-reply";
     const initial = [createMessage("question")];
     const render = (id: string) => act(async () => root.render(
       <AnchorHarness conversationId={conversationId} historyMessages={id === "answer" ? undefined : initial}
-        scrollHeight={id ? 1800 : 200} rows={[
-          { id: "question", top: 0, height: 150 }, ...id ? [{ id, top: 150, height: 1650 }] : [],
+        scrollHeight={id ? 1800 : 500} rows={[
+          { id: "question", top: 0, height: 500 }, ...id ? [{ id, top: 500, height: 1300 }] : [],
         ]} />,
     ));
     await render("reply-draft:job");
     const scroller = container.querySelector('[data-testid="anchor-scroll"]') as HTMLDivElement;
-    scroller.scrollTop = 381;
+    scroller.scrollTop = top;
     scroller.dispatchEvent(new Event("scroll"));
-    expect(savedAnchor(conversationId)).toBe("reply-draft:job");
+    expect(savedAnchor(conversationId)).toBe(position === "inside" ? "reply-draft:job" : "question");
     if (gap) {
       // The terminal event removes the draft before history delivers the answer.
       await render("");
-      scroller.scrollTop = 0;
+      scroller.scrollTop = 300; // WebKit clamps to the shorter transcript.
+      scroller.dispatchEvent(new Event("scroll"));
     }
     await render("answer");
-    expect(scroller.scrollTop).toBe(381);
-    expect(savedAnchor(conversationId)).toBe("answer");
+    expect(scroller.scrollTop).toBe(top);
+    expect(savedAnchor(conversationId)).toBe(position === "inside" ? "answer" : "question");
   });
 
   it("starts at the oldest retained row when the saved anchor was evicted", async () => {

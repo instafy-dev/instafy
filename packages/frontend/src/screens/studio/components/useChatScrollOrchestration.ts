@@ -39,7 +39,7 @@ function readTranscriptTopInset(node: HTMLDivElement): number {
   return Number.isFinite(inset) ? Math.max(0, inset) : 0;
 }
 
-type MessageScrollAnchor = { messageId: string; offset: number; readFraction?: number };
+type MessageScrollAnchor = { messageId: string; offset: number; readFraction?: number; draftId?: string };
 
 function readVisibleMessageAnchor(node: HTMLDivElement): MessageScrollAnchor | null {
   const rows = node.querySelectorAll<HTMLElement>(CHAT_SCROLL_MESSAGE_SELECTOR);
@@ -58,9 +58,12 @@ function readVisibleMessageAnchor(node: HTMLDivElement): MessageScrollAnchor | n
   if (!row) return null;
   const rect = row.getBoundingClientRect();
   const messageId = row.dataset.chatScrollMessageId;
+  const tailId = rows[rows.length - 1]?.dataset.chatScrollMessageId;
   return messageId && rect.top < viewport.bottom
     ? {
         messageId,
+        draftId: messageId.startsWith(REPLY_DRAFT_ID_PREFIX) ? messageId
+          : tailId?.startsWith(REPLY_DRAFT_ID_PREFIX) ? tailId : undefined,
         offset: rect.top - viewport.top,
         readFraction: rect.height > 0 ? Math.max(0, readableTop - rect.top) / rect.height : 0,
       }
@@ -80,7 +83,7 @@ export function hasNotScrolledUpFromPin(node: HTMLElement, pinnedScrollTop: numb
   return pinnedScrollTop !== null && node.scrollTop > pinnedScrollTop - 1;
 }
 
-function findMessageAnchorRow(node: HTMLDivElement, anchor: MessageScrollAnchor): HTMLElement | null {
+function findMessageAnchorRow(node: HTMLDivElement, anchor: Pick<MessageScrollAnchor, "messageId">): HTMLElement | null {
   // Compare dataset values rather than interpolating arbitrary message IDs in a selector.
   for (const row of node.querySelectorAll<HTMLElement>(CHAT_SCROLL_MESSAGE_SELECTOR)) {
     if (row.dataset.chatScrollMessageId === anchor.messageId) return row;
@@ -261,10 +264,11 @@ export function useChatScrollController({
     if (awaitingReflow()) return;
     const distanceFromBottom = node.scrollHeight - (node.scrollTop + node.clientHeight);
     // A terminal event can remove the draft one render before the saved
-    // message arrives. The browser clamps the shorter transcript to its end.
+    // message arrives. The shorter transcript can clamp the reader to the
+    // bottom even when the first visible row is above that draft.
     const prior = conversationScrollSnapshots.get(snapshotKey);
-    if (distanceFromBottom <= 1 && prior?.anchor?.messageId.startsWith(REPLY_DRAFT_ID_PREFIX) &&
-        prior.scrollTop > node.scrollTop && !findMessageAnchorRow(node, prior.anchor)) return;
+    if (distanceFromBottom <= 1 && prior?.anchor?.draftId &&
+        prior.scrollTop > node.scrollTop && !findMessageAnchorRow(node, { messageId: prior.anchor.draftId })) return;
     // Not scrolled up from our own pin while following: the transcript grew
     // below the reader, who never left the bottom. Saving that as a reading
     // position made the next render restore it and stop following.
