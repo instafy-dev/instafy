@@ -2439,6 +2439,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const {
     autoScrollSuspendedRef,
     autoScrollPendingRef,
+    arrivalHistoryRef,
     handleScrollContentRef,
     highlightedMessageId,
     isHistoryReadingReady,
@@ -2512,6 +2513,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     enabled: Boolean(chatScrollHistoryVisit) && chatVisible && !jobThread && !filterId,
     hasResolvedHistory: hasResolvedRecentHistory,
     arrivalMessages: latestArrivalMessages,
+    arrivalHistoryRef,
     hasReplyDraft: replyDrafts.messages.length > 0,
     composerOverlayRef,
     messageTargetActive: messageTargetActive || Boolean(filterId),
