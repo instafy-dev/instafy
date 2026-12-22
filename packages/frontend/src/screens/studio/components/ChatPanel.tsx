@@ -2447,7 +2447,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     lastScrollHeightRef,
     pinnedScrollTopRef,
     recordScrollPosition,
-    resumedAboveLatest,
+    aboveLatest,
     anchorSnapshotKey,
     scrollSnapshotKey,
     requestOlderMessages,
@@ -7720,7 +7720,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           onSelect={selectChatView} onSplitChange={split => updateSurfaces(surfaceScope, state => ({ ...state, split }))}
         /> : null}
         overlayWidth={splitSurfaces ? `calc((1 - var(--conversation-resource-ratio, ${surfaces.ratio})) * 100%)` : undefined}
-        aboveComposer={chatVisible && (hasNewMessages || replyInProgress || resumedAboveLatest || (messageTargetActive && chatScrollHistoryVisit)) ? collapseDraft => (
+        aboveComposer={chatVisible && (hasNewMessages || replyInProgress || (aboveLatest && !filterId && !jobThread && hasResolvedRecentHistory) || (messageTargetActive && chatScrollHistoryVisit)) ? collapseDraft => (
           <ChatNewMessagesButton
             hasNewMessages={hasNewMessages}
             replyInProgress={replyInProgress}

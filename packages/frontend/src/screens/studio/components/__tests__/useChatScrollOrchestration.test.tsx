@@ -203,7 +203,7 @@ function AnchorHarness({
         Object.defineProperty(node, "clientHeight", { get: height, configurable: true });
         node.getBoundingClientRect = () => ({ top: 0, bottom: height(), height: height() } as DOMRect);
       }
-    }} data-testid="anchor-scroll" data-resumed={controller.resumedAboveLatest} data-highlighted-message={controller.highlightedMessageId ?? undefined}>
+    }} data-testid="anchor-scroll" data-above-latest={controller.aboveLatest} data-highlighted-message={controller.highlightedMessageId ?? undefined}>
       <div ref={controller.handleScrollContentRef}>
         {rows.map((row) => (
           <div key={row.id} tabIndex={historyVisit?.messageId === row.id ? -1 : undefined} data-chat-scroll-message-id={row.id} ref={(node) => {
@@ -905,16 +905,19 @@ describe("useChatScrollController", () => {
     };
     await render("original", 0);
     const scroller = () => container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    expect(scroller().dataset.aboveLatest).toBe("false");
     scroller().scrollTop = 430;
+    await act(async () => { scroller().dispatchEvent(new Event("scroll")); });
+    expect(scroller().dataset.aboveLatest).toBe("true");
     await act(async () => root.render(null));
     await render("reopened", 200, true);
     await render("reopened", 200);
     expect(scroller().scrollTop).toBe(630);
-    expect(scroller().dataset.resumed).toBe("true");
+    expect(scroller().dataset.aboveLatest).toBe("true");
     expect(scroller().style.getPropertyValue("overflow-anchor")).toBe("none");
     scroller().scrollTop = 1200;
     await act(async () => { scroller().dispatchEvent(new Event("scroll")); });
-    expect(scroller().dataset.resumed).toBe("false");
+    expect(scroller().dataset.aboveLatest).toBe("false");
     await act(async () => resizeCallback?.([], {} as ResizeObserver));
     expect(scroller().style.getPropertyValue("overflow-anchor")).toBe("");
     await act(async () => root.render(null));

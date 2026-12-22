@@ -158,7 +158,7 @@ function restoreScrollPosition(node: HTMLDivElement, snapshot: ConversationScrol
     target = 0;
   }
   node.scrollTop = Math.max(0, Math.min(target, maxScrollTop));
-  return { anchor, maxScrollTop };
+  return anchor;
 }
 
 const conversationScrollSnapshots = new Map<string, ConversationScrollSnapshot>();
@@ -257,7 +257,7 @@ export function useChatScrollController({
       snapshot.clientWidth !== scrollContainerRef.current?.clientWidth;
   }, []);
 
-  const [resumedAboveLatest, setResumedAboveLatest] = useState(false);
+  const [aboveLatest, setAboveLatest] = useState(false);
   const saveCurrentConversationScrollSnapshot = useCallback(() => {
     const snapshotKey = activeSnapshotKeyRef.current;
     const node = scrollContainerRef.current;
@@ -278,7 +278,7 @@ export function useChatScrollController({
     const stillPinned = shouldAutoScrollRef.current && hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current);
     const followsBottom = !activeMessageTargetRef.current
       && (distanceFromBottom <= AUTO_SCROLL_BOTTOM_THRESHOLD_PX || stillPinned);
-    if (followsBottom) setResumedAboveLatest(false);
+    setAboveLatest(!followsBottom && !activeMessageTargetRef.current);
     conversationScrollSnapshots.delete(snapshotKey);
     conversationScrollSnapshots.set(snapshotKey, {
       scrollTop: node.scrollTop,
@@ -501,7 +501,7 @@ export function useChatScrollController({
     activeMessageTargetRef.current = historyVisit?.messageId ?? null;
     restoredSnapshotKeyRef.current = scrollSnapshotKey;
     if (conversationChanged) {
-      setResumedAboveLatest(false);
+      setAboveLatest(false);
       const requestedMessageId = activeMessageTargetRef.current;
       const saved = scrollSnapshotKey ? conversationScrollSnapshots.get(scrollSnapshotKey) : null;
       // A placeholder's bottom position must never count as having revealed
@@ -608,13 +608,8 @@ export function useChatScrollController({
 
     cancelScrollAnimation();
     shouldAutoScrollRef.current = false;
-    const { anchor, maxScrollTop } = restoreScrollPosition(node, snapshot);
+    const anchor = restoreScrollPosition(node, snapshot);
     lastComposerScrollTopRef.current = node.scrollTop;
-    // A resumed chat has no new arrival in this visit, but the latest
-    // message can be many screens away. Offer the neutral return action.
-    if (anchorSnapshotKey !== scrollSnapshotKey && maxScrollTop - node.scrollTop > AUTO_SCROLL_BOTTOM_THRESHOLD_PX) {
-      setResumedAboveLatest(true);
-    }
     lastScrollHeightRef.current = node.scrollHeight;
     if (anchor) {
       startHistoryScrollAnchor(node, anchor);
@@ -965,7 +960,7 @@ export function useChatScrollController({
     lastScrollHeightRef,
     pinnedScrollTopRef,
     recordScrollPosition: saveCurrentConversationScrollSnapshot,
-    resumedAboveLatest,
+    aboveLatest,
     anchorSnapshotKey,
     scrollSnapshotKey,
     requestOlderMessages,
