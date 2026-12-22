@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ list: vi.fn(), state: vi.fn(), readAll: vi.fn(), getPreferences: vi.fn(), savePreferences: vi.fn(), navigate: vi.fn(), show: vi.fn(), hide: vi.fn(), foreground: false, subscription: false }));
 vi.mock("../../sdk/instafy", () => ({ controllerClient: { notifications: { list: mocks.list, updateState: mocks.state, readAll: mocks.readAll, getPreferences: mocks.getPreferences, savePreferences: mocks.savePreferences } } }));
 vi.mock("../../status/useStatus", () => ({ useStatus: () => ({ showStatus: mocks.show, hideStatus: mocks.hide }) }));
-vi.mock("../notificationPresentation", () => ({ NOTIFICATION_RECEIVED_EVENT: "instafy:notification-received", claimNotificationPresentation: async () => true }));
+vi.mock("../notificationPresentation", () => ({ NOTIFICATION_RECEIVED_EVENT: "instafy:notification-received", claimNotificationPresentation: vi.fn(async () => true) }));
 vi.mock("../assistantMessageNotifications", () => ({ areMessageNotificationsEnabled: () => false, enableMessageNotifications: async () => true, isAppInForeground: () => mocks.foreground, notifyAssistantMessage: vi.fn() }));
 vi.mock("../webPushRegistration", () => ({ hasActiveWebPushSubscription: async () => mocks.subscription }));
 const listSessions = vi.hoisted(() => vi.fn());
@@ -13,6 +13,7 @@ vi.mock("../../services/runtimeController/previewSessions", () => ({
   PREVIEW_SESSION_EVENT: "instafy:preview-session",
   listPreviewSessions: listSessions,
 }));
+import { claimNotificationPresentation } from "../notificationPresentation";
 import { useNotificationCenter } from "../useNotificationCenter";
 import { CONVERSATION_REPLY_NOTIFIED_EVENT, registerOpenConversation, registerOpenPreviewSession, resetOpenConversationsForTests } from "../openConversations";
 import { NOTIFICATION_FEED_CHANGED_EVENT } from "../notificationFeedEvents";
@@ -28,6 +29,10 @@ function previewSignal(action?: "invite" | "join", notificationEventId = RECEIPT
   } }));
 }
 const event = (id = A) => ({ id, eventName: "support.reply", version: 1, category: "support", resourceId: id, resourceType: "support_report", occurredAt: "2026-09-06T12:00:00Z", title: "Instafy", body: "Support replied to your report.", url: `/studio?supportReportId=${id}`, readAt: null as string | null, seenAt: null, archivedAt: null });
+const reply = (id: string, conversation: string) => ({
+  ...event(id), eventName: "conversation.reply", category: "conversations", resourceType: "conversation", resourceId: conversation,
+  body: "There is a new reply in your conversation.", url: `/studio?projectId=${A}&conversationControllerId=${conversation}`,
+});
 const page = (items = [event()], nextCursor: string | null = null) => ({ items, nextCursor, unreadCount: items.length, asOf: "2026-09-06T12:01:00Z" });
 const preferences = { hidePreviews: true, preferences: [{ category: "support", channel: "local", enabled: true }] };
 function Harness({ userId = A, token = `token-${userId}`, chatName }: { userId?: string; token?: string; chatName?: (id: string) => string | null }) {
@@ -418,16 +423,51 @@ describe("notification center", () => {
     expect(mocks.state).not.toHaveBeenCalled();
   });
 
+  it("dismisses the queued and visible replies only for the chat brought on screen", async () => {
+    mocks.foreground = true;
+    const failed = { ...reply("failure", B), eventName: "run.failed", category: "runs", resourceType: "run" };
+    mocks.list.mockResolvedValue(page([failed, reply(RECEIPT, A), reply(B, B), reply(A, B)]));
+    await act(async () => {
+      window.dispatchEvent(new Event(RECEIVED));
+      await vi.dynamicImportSettled();
+    });
+    expect(mocks.show).toHaveBeenCalledTimes(4);
+    mocks.show.mock.calls[0][3].onShow();
+    const closePreview = registerOpenPreviewSession(B, "preview");
+    expect(mocks.hide).not.toHaveBeenCalled();
+    closePreview();
+    const closeChat = registerOpenConversation(B);
+    closeChat();
+    expect(mocks.hide.mock.calls).toEqual([[`notification:${A}:${B}`], [`notification:${A}:${A}`]]);
+    expect(mocks.state).toHaveBeenCalledOnce();
+    expect(mocks.state).toHaveBeenCalledWith(expect.objectContaining({ id: A, action: "seen" }));
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("skips a reply when its chat opens during the claim (foreground %s)", async foreground => {
+    mocks.foreground = true;
+    mocks.list.mockResolvedValue(page([reply(A, B)]));
+    let close: (() => void) | undefined;
+    vi.mocked(claimNotificationPresentation).mockImplementationOnce(async () => {
+      close = registerOpenConversation(B);
+      mocks.foreground = foreground;
+      return true;
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event(RECEIVED));
+      await vi.dynamicImportSettled();
+    });
+    close?.();
+    expect(mocks.show).not.toHaveBeenCalled();
+    if (foreground) expect(mocks.state).toHaveBeenCalledWith(expect.objectContaining({ id: A, action: "seen" }));
+    else expect(mocks.state).not.toHaveBeenCalled();
+  });
+
   it("asks an open conversation to re-read each new reply once and leaves its banner to the chat", async () => {
-    const PROJECT = "55555555-5555-4555-8555-555555555555";
     const OPEN = "66666666-6666-4666-8666-666666666666";
     const ELSEWHERE = "77777777-7777-4777-8777-777777777777";
     const C = "88888888-8888-4888-8888-888888888888";
     const D = "99999999-9999-4999-8999-999999999999";
-    const reply = (id: string, conversation: string) => ({
-      ...event(id), eventName: "conversation.reply", category: "conversations", resourceType: "conversation", resourceId: conversation,
-      body: "There is a new reply in your conversation.", url: `/studio?projectId=${PROJECT}&conversationControllerId=${conversation}`,
-    });
     const announced: string[][] = [];
     const listener = (e: Event) => announced.push((e as CustomEvent<{ conversationIds: string[] }>).detail.conversationIds);
     window.addEventListener(CONVERSATION_REPLY_NOTIFIED_EVENT, listener);
@@ -468,15 +508,10 @@ describe("notification center", () => {
   // Local test, Oct 31: a reply in another chat toasted "There is a new reply
   // in your conversation." without saying which chat.
   it("names the chat a reply's toast is about when Studio knows it", async () => {
-    const PROJECT = "55555555-5555-4555-8555-555555555555";
     const NAMED = "66666666-6666-4666-8666-666666666666";
     const UNKNOWN = "77777777-7777-4777-8777-777777777777";
     const C = "88888888-8888-4888-8888-888888888888";
     const D = "99999999-9999-4999-8999-999999999999";
-    const reply = (id: string, conversation: string) => ({
-      ...event(id), eventName: "conversation.reply", category: "conversations", resourceType: "conversation", resourceId: conversation,
-      body: "There is a new reply in your conversation.", url: `/studio?projectId=${PROJECT}&conversationControllerId=${conversation}`,
-    });
     const names: Record<string, string> = { [NAMED]: "Open github.com in your browser, sign me…" };
     await act(async () => root.render(<Harness chatName={(id) => names[id] ?? null} />));
     mocks.foreground = true;

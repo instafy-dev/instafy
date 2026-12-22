@@ -8,7 +8,7 @@ import { NOTIFICATION_PREFERENCES_CHANGED_EVENT } from "./notificationPreference
 import { NOTIFICATION_FEED_CHANGED_EVENT } from "./notificationFeedEvents";
 import { areMessageNotificationsEnabled, isAppInForeground, notifyAssistantMessage } from "./assistantMessageNotifications";
 import { useGatedInterval } from "../runtime/pollingGate";
-import { announceConversationReplies, isConversationOpen } from "./openConversations";
+import { announceConversationReplies, isConversationOpen, onConversationOpened } from "./openConversations";
 import { listenForPreviewSessionNotifications } from "./previewSessionNotifications";
 
 // A timer tick reads only the newest unread page and refreshes the rest only
@@ -104,7 +104,7 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
   // The newest unread page from the last refresh, so presentation does not
   // request it a second time on every tick.
   const latestUnread = useRef<{ session: typeof session; items: ProductNotification[] } | null>(null);
-  const toastIds = useRef(new Set<string>());
+  const replyByToast = useRef(new Map<string, string | null>());
   // Reply notifications already announced to the open chat, per session.
   const announced = useRef<{ session: typeof session; ids: Set<string> } | null>(null);
   const pollRef = useRef<((options?: { check?: boolean }) => Promise<void>) | null>(null);
@@ -199,8 +199,21 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
 
   useEffect(() => {
     mounted.current = true;
-    const ids = toastIds.current;
-    return () => { mounted.current = false; requests.current += 1; if (inFlight.current?.session === session) inFlight.current = null; for (const id of ids) hideStatus(id); ids.clear(); };
+    const toasts = replyByToast.current;
+    const stop = onConversationOpened(conversationId => {
+      // Remove queued replies before closing the visible one can promote them.
+      for (const [id, target] of [...toasts].reverse()) {
+        if (target === conversationId) hideStatus(id);
+      }
+    });
+    return () => {
+      stop();
+      mounted.current = false;
+      requests.current += 1;
+      if (inFlight.current?.session === session) inFlight.current = null;
+      for (const id of toasts.keys()) hideStatus(id);
+      toasts.clear();
+    };
   }, [session, hideStatus]);
 
   useEffect(() => {
@@ -284,14 +297,19 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
         let presented = false;
         if (foreground) {
           const id = `notification:${userId}:${item.id}`;
-          toastIds.current.add(id);
           const conversationId = replyConversationId(item);
+          // The user may have opened this chat while the claim was pending.
+          if (conversationId && isConversationOpen(conversationId)) {
+            if (isAppInForeground()) void acknowledge(item.id, "seen").catch(() => {});
+            continue;
+          }
+          replyByToast.current.set(id, conversationId);
           const text = notificationToastText(item, conversationId ? chatNameRef.current?.(conversationId) ?? null : null);
           showStatus(text, "info", 10_000, { id, behavior: statusBehavior.informational, nonPreemptive: true, actionLabel: "View", onShow: () => {
             if (current() && isAppInForeground()) {
               void acknowledge(item.id, "seen").catch(() => {});
             }
-          }, onClose: () => toastIds.current.delete(id), onAction: () => {
+          }, onClose: () => replyByToast.current.delete(id), onAction: () => {
             if (!current()) return;
             void acknowledge(item.id, "read").then(() => refresh()).catch(() => {});
             navigate(item.url);
