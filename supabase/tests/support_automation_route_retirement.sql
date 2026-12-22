@@ -70,6 +70,12 @@ begin
 
     update support_automation_routes set retired_at=clock_timestamp() where id=route;
     begin
+        insert into automation_connection_offers
+            (automation_id,owner_id,project_id,action,app_id,installation_id,account_id,repository_id)
+            values (original,owner_id,destination,'github.repository.metadata.read',11,12,13,14);
+        raise exception 'offered access to a retired automation';
+    exception when check_violation then null; end;
+    begin
         update support_automation_routes set retired_at=null where id=route;
         raise exception 'restored a retired route';
     exception when check_violation then null; end;

@@ -37,6 +37,7 @@ import { ControllerApiError } from "../../../services/runtimeController/core";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import { AutomationIntervalField, INTERVAL_HOURS_ERROR, isWholeHours } from "./AutomationIntervalField";
 import { AutomationRunHistoryProvider, AutomationRunStatus, automationRunHistoryKey } from "./AutomationRunStatus";
+import { AutomationConnections } from "./AutomationConnections";
 import { DeleteAutomationDialog } from "./DeleteAutomationDialog";
 import {
   AUTOMATIONS_QUICK_REFRESH_MS,
@@ -557,6 +558,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
     }
   };
 
+  const editing = editorOpen && draft.id ? automations.find(({ id }) => id === draft.id) : null;
   const editorTitle = draft.id ? "Edit automation" : "Create automation";
   const editorBody = (
     <StudioDialogBody scrollable={desktopEditor}>
@@ -735,6 +737,15 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
           isDisabled={saving}
           data-testid="automation-silent-when-nothing-to-report-toggle"
         />
+        {editing?.mode === "prompt" && editing.resultVisibility === "private" &&
+          userId && editing.userId === userId && editing.projectId === activeProjectId ? (
+          <AutomationConnections
+            key={editing.id}
+            automation={editing}
+            disabled={saving}
+            setup={editing.status === "paused" && !draft.enabled}
+          />
+        ) : null}
       </SettingsFormLayout>
     </StudioDialogBody>
   );

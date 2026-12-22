@@ -2496,3 +2496,106 @@ async fn automation_connections_require_revocation_before_sharing_or_deleting() 
         Ok(())
     }).await
 }
+
+#[tokio::test]
+async fn automation_connections_offer_requires_exact_owner_consent() -> anyhow::Result<()> {
+    with_fixture("connection-offer", async |case| {
+        case.set_status("paused").await?;
+        sql(&case.pool, "update support_automation_routes set enabled=false where id=$1", &[&case.route_id]).await?;
+        let issue = async |expired: bool| -> anyhow::Result<Uuid> {
+            sql_one(&case.pool,
+                "insert into automation_connection_offers
+                    (automation_id,owner_id,project_id,action,app_id,installation_id,account_id,repository_id,
+                     verified_at,expires_at)
+                 values ($1,$2,$3,'github.repository.metadata.read',11,12,13,9007199254740993,
+                    now()-case when $4 then interval '11 minutes' else interval '0' end,
+                    now()+case when $4 then interval '-1 minute' else interval '10 minutes' end)
+                 returning id",
+                &[&case.automation_id, &case.owner_id, &case.project_id, &expired]).await
+        };
+        let base = format!("/automations/{}/connections",case.automation_id);
+        let owner = &case.owner_token;
+        let call = async |method: &str, path: &str, actor: &str| {
+            automation_json_request(&case.app, method, path, actor, json!({})).await
+        };
+        let refused = async |url: &str, user: &str, status: StatusCode| -> anyhow::Result<()> {
+            assert_eq!(call("GET",url,user).await?.0, status);
+            assert_eq!(call("POST",&format!("{url}/accept"),user).await?.0, status);
+            Ok(())
+        };
+
+        let expired = issue(true).await?;
+        let withdrawn = issue(false).await?;
+        sql(&case.pool, "update automation_connection_offers set revoked_at=now() where id=$1", &[&withdrawn]).await?;
+        for id in [expired, withdrawn, Uuid::new_v4()] {
+            refused(&format!("{base}/offers/{id}"), owner, StatusCode::NOT_FOUND).await?;
+        }
+
+        let id = issue(false).await?;
+        let older = issue(false).await?;
+        let url = format!("{base}/offers/{id}");
+        let accept = format!("{url}/accept");
+        let other: Uuid = sql_one(&case.pool,
+            "insert into automations(project_id,user_id,name,schedule_kind,interval_hours,status)
+             values ($1,$2,'another task','hourly',1,'paused') returning id",
+            &[&case.project_id,&case.owner_id]).await?;
+        refused(&format!("/automations/{other}/connections/offers/{id}"),owner,StatusCode::NOT_FOUND).await?;
+        for user in [&case.reporter_token, &case.operator_token] {
+            refused(&url,user,StatusCode::NOT_FOUND).await?;
+        }
+        let runtime = Uuid::new_v4().to_string();
+        let scoped = mint_scoped_token(&case.state.config, ScopedTokenRequest {
+            audience: runtime.clone(), subject: case.owner_id.to_string(),
+            project_id: case.project_id.to_string(), origin_id: None, runtime_id: Some(runtime),
+            protocol: None, scopes: vec!["support.event".into()],
+            lease_id: Some(Uuid::new_v4().to_string()), run_id: Some(Uuid::new_v4().to_string()),
+            prefer_runtime: None, ttl_seconds: Some(300),
+        }).map_err(|error| controller_error("scoped offer fixture", error))?;
+        for user in ["service-role-token", scoped.token.as_str()] {
+            refused(&url,user,StatusCode::UNAUTHORIZED).await?;
+        }
+        case.set_status("active").await?;
+        refused(&url,owner,StatusCode::NOT_FOUND).await?;
+        case.set_status("paused").await?;
+        let (status, preview) = call("GET",&url,owner).await?;
+        assert_eq!(status,StatusCode::OK);
+        let verified = preview["verifiedAt"].as_str().context("missing verification time")?;
+        let expires = preview["expiresAt"].as_str().context("missing expiry")?;
+        assert_eq!(preview, json!({
+            "id":id, "action":"github.repository.metadata.read", "appId":"11",
+            "installationId":"12", "accountId":"13", "repositoryId":"9007199254740993",
+            "verifiedAt":verified, "expiresAt":expires
+        }));
+        for input in [json!({"repositoryId":"10"}), json!({"action":"github.pull_request.create"}), json!([]), Value::Null] {
+            assert_eq!(automation_json_request(&case.app,"POST",&accept,owner,input).await?.0, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(call("GET",&base,owner).await?.1,json!([]));
+        let (mut first, mut other) = tokio::try_join!(call("POST",&accept,owner),call("POST",&accept,owner))?;
+        if first.0 != StatusCode::OK { std::mem::swap(&mut first,&mut other); }
+        assert_eq!((first.0,other.0),(StatusCode::OK,StatusCode::NOT_FOUND));
+        let bound: Uuid = serde_json::from_value(first.1["id"].clone())?;
+        let granted = first.1["grantedAt"].as_str().context("missing grant time")?;
+        assert_eq!(call("GET",&base,owner).await?.1, json!([{
+            "id":bound, "action":"github.repository.metadata.read", "appId":"11",
+            "installationId":"12", "accountId":"13", "repositoryId":"9007199254740993",
+            "grantedAt":granted
+        }]));
+        assert!(sql_one::<bool>(&case.pool,
+            "select not r.enabled and a.status='paused' and o.connection_id=$2
+             from support_automation_routes r join automations a on a.id=r.automation_id
+             join automation_connection_offers o on o.automation_id=a.id where r.id=$1 and o.id=$3",
+            &[&case.route_id,&bound,&id]).await?);
+        assert_eq!(call("DELETE",&format!("{base}/{bound}"),owner).await?.0, StatusCode::OK);
+        refused(&url,owner,StatusCode::NOT_FOUND).await?;
+        refused(&format!("{base}/offers/{older}"),owner,StatusCode::NOT_FOUND).await?;
+        let outstanding = issue(false).await?;
+        let outstanding_url = format!("{base}/offers/{outstanding}");
+        assert_eq!(call("GET",&outstanding_url,owner).await?.0, StatusCode::OK);
+        sql(&case.pool, "update support_automation_routes set retired_at=now() where id=$1", &[&case.route_id]).await?;
+        refused(&outstanding_url,owner,StatusCode::NOT_FOUND).await?;
+        assert!(issue(false).await.is_err());
+        assert_eq!(call("GET",&base,owner).await?.1,json!([]));
+        assert_eq!(case.jobs().await?,0);
+        Ok(())
+    }).await
+}

@@ -12,6 +12,8 @@ export type ControllerAutomationRuntimeMode = "auto" | "hosted" | "existing";
 export type ControllerAutomationStatus = "active" | "paused";
 
 export interface ControllerAutomation {
+  mode?: "prompt" | "space_review";
+  resultVisibility?: "private" | "team";
   id: string;
   projectId: string;
   userId: string;
@@ -127,6 +129,9 @@ function normalizeAutomationPayload(payload: unknown): ControllerAutomation | nu
     typeof value === "string" && value.trim().length > 0 ? value : null;
 
   return {
+    mode: record.mode === "prompt" || record.mode === "space_review" ? record.mode : undefined,
+    resultVisibility: record.resultVisibility === "private" || record.resultVisibility === "team"
+      ? record.resultVisibility : undefined,
     id,
     projectId,
     userId,
@@ -395,4 +400,135 @@ export async function runAutomationNowInController(params: {
   }
 
   return true;
+}
+
+interface RepositoryAccess {
+  id: string;
+  action: "github.repository.metadata.read";
+  appId: string;
+  installationId: string;
+  accountId: string;
+  repositoryId: string;
+}
+
+export interface ControllerAutomationConnection extends RepositoryAccess {
+  grantedAt: string;
+}
+
+export interface ControllerAutomationConnectionOffer extends RepositoryAccess {
+  verifiedAt: string;
+  expiresAt: string;
+}
+
+type ConnectionRequest =
+  | { kind: "list"; signal?: AbortSignal }
+  | { kind: "revoke" | "preview" | "accept"; id: string };
+
+async function connectionRequest(automationId: string, operation: ConnectionRequest): Promise<unknown> {
+  const task = normalizeUuidParam(automationId);
+  const target = operation.kind === "list" ? null : normalizeUuidParam(operation.id);
+  if (!runtimeControllerEnabled || !task || (operation.kind !== "list" && (!target || target !== operation.id))) {
+    throw new Error("Invalid automation connection request.");
+  }
+  const context = await resolveControllerRequestContext(null);
+  if (!context.accessToken) throw new Error("A controller session is required.");
+  const url = `${context.baseUrl}/automations/${task}/connections`;
+  const accept = operation.kind === "accept";
+  const suffix = operation.kind === "list" ? "" : operation.kind === "revoke"
+    ? `/${target}` : `/offers/${target}${accept ? "/accept" : ""}`;
+  const headers: Record<string, string> = { authorization: `Bearer ${context.accessToken}` };
+  if (accept) headers["content-type"] = "application/json";
+  const response = await fetch(url + suffix, {
+    method: accept ? "POST" : operation.kind === "revoke" ? "DELETE" : "GET",
+    headers,
+    body: accept ? "{}" : undefined,
+    redirect: "error",
+    credentials: "omit",
+    cache: "no-store",
+    signal: operation.kind === "list" ? operation.signal : undefined,
+  });
+  // Only a supported, authorized empty list permits setup. Never treat a
+  // stale offer or revocation response as confirmation.
+  if (operation.kind === "list" && [403, 404, 405].includes(response.status)) return undefined;
+  if (!response.ok) {
+    throw new ControllerApiError(await readControllerApiError(response, "Connection unavailable", context));
+  }
+  return response.json();
+}
+
+function connectionRecord(value: unknown): Record<string, unknown> & { id: string } {
+  if (!value || typeof value !== "object" || !("id" in value) ||
+      typeof value.id !== "string" || normalizeUuidParam(value.id) !== value.id) {
+    throw new Error("Invalid connection response.");
+  }
+  return { ...value, id: value.id };
+}
+
+function timestamp(value: unknown): string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(value) || !Number.isFinite(Date.parse(value))) {
+    throw new Error("Invalid connection time.");
+  }
+  return value;
+}
+
+function providerId(value: unknown): string {
+  if (typeof value !== "string" || !/^[1-9][0-9]{0,18}$/.test(value)) {
+    throw new Error("Invalid connection target.");
+  }
+  return value;
+}
+
+function repository(item: ReturnType<typeof connectionRecord>): RepositoryAccess {
+  if (item.action !== "github.repository.metadata.read") throw new Error("Unsupported connection scope.");
+  return {
+    id: item.id,
+    action: item.action,
+    appId: providerId(item.appId),
+    installationId: providerId(item.installationId),
+    accountId: providerId(item.accountId),
+    repositoryId: providerId(item.repositoryId),
+  };
+}
+
+export async function fetchAutomationConnections(params: {
+  automationId: string;
+  signal?: AbortSignal;
+}): Promise<ControllerAutomationConnection[] | null> {
+  const items = await connectionRequest(params.automationId, { kind: "list", signal: params.signal });
+  if (items === undefined) return null;
+  if (!Array.isArray(items)) throw new Error("Invalid connection list.");
+  const ids = new Set<string>();
+  return items.map((item) => {
+    const record = connectionRecord(item);
+    if (ids.has(record.id)) throw new Error("Duplicate connection.");
+    ids.add(record.id);
+    return { ...repository(record), grantedAt: timestamp(record.grantedAt) };
+  });
+}
+
+type OfferTarget = { automationId: string; offerId: string };
+
+export async function previewAutomationConnectionOffer(params: OfferTarget): Promise<ControllerAutomationConnectionOffer> {
+  const record = connectionRecord(await connectionRequest(params.automationId, { kind: "preview", id: params.offerId }));
+  const verifiedAt = timestamp(record.verifiedAt);
+  const expiresAt = timestamp(record.expiresAt);
+  const duration = Date.parse(expiresAt) - Date.parse(verifiedAt);
+  if (record.id !== params.offerId || duration <= 0 || duration > 15 * 60_000) {
+    throw new Error("Invalid connection offer.");
+  }
+  return { ...repository(record), verifiedAt, expiresAt };
+}
+
+export async function acceptAutomationConnectionOffer(params: OfferTarget) {
+  const record = connectionRecord(await connectionRequest(params.automationId, { kind: "accept", id: params.offerId }));
+  return { id: record.id, grantedAt: timestamp(record.grantedAt) };
+}
+
+export async function revokeAutomationConnection(params: {
+  automationId: string;
+  connectionId: string;
+}): Promise<void> {
+  const record = connectionRecord(await connectionRequest(params.automationId, { kind: "revoke", id: params.connectionId }));
+  if (record.id !== params.connectionId) throw new Error("Unconfirmed connection revocation.");
+  timestamp(record.revokedAt);
 }
