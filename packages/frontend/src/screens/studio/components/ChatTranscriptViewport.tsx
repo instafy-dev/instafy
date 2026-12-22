@@ -7,6 +7,7 @@ import {
   type RefObject,
   type UIEventHandler,
 } from "react";
+import { ChatLoadingPill } from "./ChatLoadingPill";
 import "./ChatTranscriptViewport.css";
 import "./ChatReadingLayout.css";
 
@@ -31,6 +32,7 @@ export function ChatTranscriptViewport({
   onScrollbarWidthChange,
   scrollContainerRef,
   scrollPaddingBottom,
+  waitingForSpeakers,
 }: {
   ariaLabel: string;
   children: ReactNode;
@@ -40,6 +42,7 @@ export function ChatTranscriptViewport({
   onScroll?: UIEventHandler<HTMLDivElement>;
   onScrollbarWidthChange?: (width: number) => void;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
+  waitingForSpeakers?: boolean;
   scrollPaddingBottom?: CSSProperties["paddingBottom"] | null;
 }) {
   const [scrollbarWidth, setScrollbarWidth] = useState(0);
@@ -88,7 +91,11 @@ export function ChatTranscriptViewport({
         ref={scrollContainerRef}
         style={scrollStyle}
       >
-        {children}
+        {waitingForSpeakers ? (
+          <div className="flex min-h-full flex-col justify-end">
+            <ChatLoadingPill>Loading messages…</ChatLoadingPill>
+          </div>
+        ) : children}
       </div>
     </div>
   );

@@ -477,7 +477,7 @@ import {
   writeBrowserTransportPreference,
 } from "./browserTransportPreference";
 import { ChatTranscriptViewport } from "./ChatTranscriptViewport";
-import { resolveChatTranscriptIdentityLayout } from "./chatTranscriptIdentityLayout";
+import { resolveChatTranscriptIdentityLayout, useOpeningSpeakerLayout } from "./chatTranscriptIdentityLayout";
 import { resolveSharedBrowserControlOwner } from "./sharedBrowserControlOwner";
 import { useSharedBrowserApprovalTransport } from "./useSharedBrowserApprovalTransport";
 import { useChatBrowserHandoff } from "./useChatBrowserHandoff";
@@ -2319,6 +2319,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   useLayoutEffect(() => {
     setOpeningTab(peekUrlNavigation?.() === "push");
   }, [activeConversationId, location.key, peekUrlNavigation]);
+  const openingSpeakers = useOpeningSpeakerLayout(
+    !jobThread && !messageTargetActive && hasResolvedRecentHistory && recentMessages.length
+      ? activeConversationEntry?.controllerId ?? null : null,
+    !activeConversationEntry?.messages.length && !conversationHumanPeerContext.resolved,
+  );
+  const waitingForSpeakers = openingSpeakers === "waiting";
   const chatScrollMutationIdentity = JSON.stringify([
     location.key, currentUserId, activeProjectId, conversationsProjectKey,
     activeConversationId, jobThread?.jobId ?? null, browserSubtab, filterId,
@@ -2349,9 +2355,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       conversationsProjectKey === activeProjectId && activeConversationId
       ? { userId: currentUserId, projectId: activeProjectId, conversationId: activeConversationId, artifactId: filterId ?? undefined }
       : undefined,
-    hasMoreHistory,
+    hasMoreHistory: hasMoreHistory && !waitingForSpeakers,
     isHistoryLoading,
-    isInitialHistoryLoading,
+    isInitialHistoryLoading: isInitialHistoryLoading || waitingForSpeakers,
     loadOlderMessages,
     messages,
   });
@@ -3386,7 +3392,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     candidates.sort((left, right) => resolveRunSortTimestamp(right) - resolveRunSortTimestamp(left));
     return candidates;
   }, [activeConversationEntry?.controllerId, activeConversationEntry?.pendingRunIds, messages, runs]);
-  const chatTranscriptIdentityLayout = useMemo(() => resolveChatTranscriptIdentityLayout({
+  const resolvedIdentityLayout = useMemo(() => resolveChatTranscriptIdentityLayout({
     currentUserId,
     chatClientSessionId,
     humanPeerContext: conversationHumanPeerContext,
@@ -3420,6 +3426,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     recentMessages,
     runAgentIdentityByRunId,
   ]);
+  const chatTranscriptIdentityLayout = openingSpeakers === "participants" ? "participants" : resolvedIdentityLayout;
   // A browser turn of this chat on its way: the Browser view says where Octo
   // is going over the blank tab it starts on.
   const browserArrival = useMemo(
@@ -7049,6 +7056,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       <ChatScrollSnapshotBoundary identity={chatScrollMutationIdentity} messages={messages} capture={recordScrollPosition}>
       <ChatTranscriptViewport
         ariaLabel={conversationLabel}
+        waitingForSpeakers={waitingForSpeakers}
         identityLayout={chatTranscriptIdentityLayout}
         onScrollbarWidthChange={setChatScrollbarWidth}
         onScroll={handleScroll}

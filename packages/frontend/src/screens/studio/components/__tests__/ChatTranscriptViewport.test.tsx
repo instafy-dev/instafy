@@ -4,6 +4,7 @@ import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatTranscriptViewport } from "../ChatTranscriptViewport";
+import { useOpeningSpeakerLayout } from "../chatTranscriptIdentityLayout";
 
 describe("ChatTranscriptViewport", () => {
   let container: HTMLDivElement;
@@ -22,6 +23,46 @@ describe("ChatTranscriptViewport", () => {
     });
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it("opens once with settled speakers and keeps the group layout if the lookup stalls", async () => {
+    const scrollContainerRef = createRef<HTMLDivElement>();
+    function Chat({ id, pending }: { id: string | null; pending: boolean }) {
+      const layout = useOpeningSpeakerLayout(id, pending);
+      return <ChatTranscriptViewport
+        ariaLabel="Conversation"
+        scrollContainerRef={scrollContainerRef}
+        waitingForSpeakers={layout === "waiting"}
+        identityLayout={pending || layout === "participants" ? "participants" : "solo"}
+      >
+        <p>Saved answer</p>
+      </ChatTranscriptViewport>;
+    }
+    const render = (id: string | null, pending: boolean) => act(() => root.render(<Chat id={id} pending={pending} />));
+    const identity = () => container.querySelector("[data-chat-identity-layout]")?.getAttribute("data-chat-identity-layout");
+    vi.useFakeTimers();
+    try {
+      render(null, true); // A new conversation does not wait for a directory.
+      expect(container.textContent).toBe("Saved answer");
+      render("a", true);
+      act(() => vi.advanceTimersByTime(1380));
+      expect(container.textContent).toBe("Loading messages…");
+      render("a", false);
+      expect(container.textContent).toBe("Saved answer");
+      expect(identity()).toBe("solo");
+      render("a", true); // A refresh never hides an open conversation.
+      expect(container.textContent).toBe("Saved answer");
+
+      render("b", true);
+      act(() => vi.advanceTimersByTime(2000));
+      expect(container.textContent).toBe("Saved answer");
+      render("b", false);
+      expect(identity()).toBe("participants");
+      render("c", false);
+      expect(identity()).toBe("solo");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   async function renderViewport(options: { scrollPaddingBottom?: number | null; header?: boolean; onScrollbarWidthChange?: (width: number) => void } = {}) {

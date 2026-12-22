@@ -776,6 +776,10 @@ drawer alike; the AI on a mention chip's profile card; or a thread's owner befor
 carries a face) wears the hollow hatchling, unless it is Octo or, in a chat, one of the viewer's
 own saved agents.
 
+When reopening a saved chat, Studio briefly keeps the loading indicator while it checks
+who is in the conversation. This lets a solo reply open without a temporary speaker heading.
+If that lookup takes longer than 1.5 seconds, the chat opens with names visible for the visit.
+
 The Studio corner-radius scale uses 6px for compact search scope chips, 8px for menu rows,
 12px for form controls and profile actions, and 16px for cards and dialogs. People's avatars
 remain circular, every AI's face (Octo's included) is a rounded square tile
