@@ -1209,6 +1209,9 @@ pub struct CodexRunOptions {
     pub persist_conversation_thread: bool,
     pub provider_conversation_state: Option<JsonValue>,
     pub allow_plain_text_final_fallback: bool,
+    /// A single optional evidence check may be requested through commentary.
+    /// This flag controls reply recovery only. Admission is controller-owned.
+    pub discovery_reader: bool,
     // When set alongside a plain-text final mode, the model is instructed to make workspace
     // file changes with apply_patch and then finish with a natural summary — distinct from the
     // read-only "report" plain-text mode which discourages mutations.
@@ -1340,6 +1343,19 @@ pub(crate) const TURN_WRAP_UP_EVENT_TYPE: &str = "runtime.turn_wrap_up";
 pub(crate) struct CodexThreadRestoreNeedsHistory;
 
 impl CodexRunOptions {
+    // A turn can end immediately after asking for a check. The progress event
+    // still reaches the controller, but is never itself an answer or preview.
+    fn reply_candidate<'a>(&self, text: Option<&'a str>) -> Option<&'a str> {
+        text.filter(|value| {
+            !(self.discovery_reader
+                && value
+                    .trim()
+                    .strip_prefix("INSTAFY_CHECK ")
+                    .and_then(|line| line.split_whitespace().next())
+                    .is_some_and(|host| host.contains('.')))
+        })
+    }
+
     /// Keep setup recovery inside the original turn budget, including an operator's limit.
     pub(crate) fn preserve_run_deadline(&mut self) -> Result<()> {
         if let Some(limit) = self.hard_limit() {
@@ -3268,10 +3284,10 @@ impl CodexClient {
         }
 
         let final_json = derive_final_json(
-            last_agent_message.as_deref(),
-            latest_completed_agent_message_from_events(&events),
-            last_agent_message_event.as_deref(),
-            latest_completed_agent_commentary_message_from_events(&events),
+            options.reply_candidate(last_agent_message.as_deref()),
+            options.reply_candidate(latest_completed_agent_message_from_events(&events)),
+            options.reply_candidate(last_agent_message_event.as_deref()),
+            options.reply_candidate(latest_completed_agent_commentary_message_from_events(&events)),
             latest_completed_reasoning_message_from_events(&events),
             options.allow_plain_text_final_fallback,
         )?;
@@ -12163,6 +12179,37 @@ mod tests {
             assert_eq!(parsed["summary"].as_str().unwrap(), text);
             assert_eq!(parsed["files"], json!([]));
         }
+    }
+
+    #[test]
+    fn discovery_request_is_never_recovered_as_a_reply_or_preview() {
+        let line = "INSTAFY_CHECK example.at hotel booking changes";
+        let events = [json!({"type":"item.completed","item":{
+            "type":"agent_message","phase":"commentary","text":line
+        }})];
+        let progress = latest_completed_agent_commentary_message_from_events(&events);
+        assert_eq!(
+            CodexRunOptions::default().reply_candidate(progress),
+            Some(line)
+        );
+        let reader = CodexRunOptions {
+            discovery_reader: true,
+            ..Default::default()
+        };
+        for plain in [false, true] {
+            let parsed = derive_final_json(
+                reader.reply_candidate(Some(line)),
+                None,
+                None,
+                reader.reply_candidate(progress),
+                None,
+                plain,
+            )
+            .unwrap();
+            assert_eq!(parsed["summary"], MISSING_FINAL_ASSISTANT_MESSAGE_SUMMARY);
+        }
+        let prose = "INSTAFY_CHECK is the name of the control line.";
+        assert_eq!(reader.reply_candidate(Some(prose)), Some(prose));
     }
 
     #[test]

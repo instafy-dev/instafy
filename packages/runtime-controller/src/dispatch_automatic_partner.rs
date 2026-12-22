@@ -4,6 +4,12 @@
 use super::*;
 use crate::credentials::ParallelParts;
 
+#[path = "discovery.rs"]
+mod discovery;
+#[path = "discovery_signal.rs"]
+mod signal;
+pub(crate) use discovery::on_message;
+
 type Result<T> = std::result::Result<T, (StatusCode, Json<ApiError>)>;
 
 #[derive(Debug, Deserialize)]
@@ -44,6 +50,7 @@ pub(super) struct Split {
     check_prompt: String,
     check_scope: AgentWriteScopeAssignment,
     evidence_lead: Option<Uuid>,
+    discovering: bool,
 }
 
 impl Split {
@@ -73,7 +80,9 @@ impl Split {
         };
         metadata["parallelDecision"]["originId"] = json!(origin);
         if self.checks_evidence() {
-            metadata["parallelDecision"]["role"] = json!(if *run == self.partner {
+            metadata["parallelDecision"]["role"] = json!(if self.discovering {
+                "discovery"
+            } else if *run == self.partner {
                 "helper"
             } else if *run == self.check {
                 "answer"
@@ -262,6 +271,7 @@ impl Invitation {
         &self,
         tx: &Transaction<'_>,
         project: Uuid,
+        active_lead: Option<Uuid>,
     ) -> Result<Option<(Uuid, Option<Uuid>, Option<Uuid>)>> {
         let c = &self.choice;
         // As in OwnerSignIns, an unpinned local profile uses its oldest
@@ -282,8 +292,8 @@ impl Invitation {
                                 and (q.status='queued' or (q.status='dispatched' and q.dispatched_run_id is null
                                      and q.dispatched_at>=now()-interval '10 minutes')))
                 and not exists (select 1 from agent_jobs j where j.conversation_id=chat.id
-                                and j.status in ('queued','leased'))",
-            typed![&project,&self.chat,&self.owner,&c.primary_id,&self.primary,&c.partner_id,&c.partner_handle]
+                                and j.status in ('queued','leased') and j.id is distinct from $8::uuid)",
+            typed![&project,&self.chat,&self.owner,&c.primary_id,&self.primary,&c.partner_id,&c.partner_handle,&active_lead]
         ).await.map_err(|e|internal_error(format!("check optional partner: {e}")))?;
         Ok(row.map(|r| (r.get(0), r.get(2), r.get(1))))
     }
@@ -312,7 +322,7 @@ pub(super) async fn plan(
             .map_err(|e| internal_error(format!("partner lookup: {e}")))?;
         let record = crate::load_project_record(&tx, &project).await?;
         ensure_project_prompt_access(&tx, &record, context, req.session_id).await?;
-        let Some(ids) = invite.lookup(&tx, project).await? else {
+        let Some(ids) = invite.lookup(&tx, project, None).await? else {
             return Ok(None);
         };
         if ids.1.is_some() == ids.2.is_some()
@@ -411,6 +421,7 @@ impl Candidate {
         segments: &mut HashMap<String, String>,
         runtime: Option<Uuid>,
         automatic: bool,
+        active: Option<(Uuid, signal::Subject<'_>)>,
     ) -> Result<Option<Split>> {
         let Self {
             invite,
@@ -432,7 +443,15 @@ impl Candidate {
         let Some(parts) = parts else {
             return Ok(None);
         };
-        let evidence_lead = if matches!(parts, ParallelParts::Evidence(_)) {
+        let discovering = matches!(parts, ParallelParts::Discovery(_));
+        if (discovering || active.is_some())
+            && !crate::credentials::credential_allows_native_web_search(tx, Some(&credential))
+                .await?
+        {
+            return Ok(None);
+        }
+        let active_lead = active.map(|(job, _)| job);
+        let evidence_lead = if discovering || matches!(parts, ParallelParts::Evidence(_)) {
             // Recheck the locked chat and actual target after planning. No
             // reports from shared chats go to the isolated synthesis route.
             if !invite.choice.research
@@ -459,7 +478,7 @@ impl Candidate {
             || primary.persistent_credential.is_some()
             || primary.sign_in.is_none_or(|s| s.backup || !s.room)
             || req.conversation_id != Some(invite.chat)
-            || invite.lookup(tx, req.project_id).await?
+            || invite.lookup(tx, req.project_id, active_lead).await?
                 != Some((credential, partner_login, partner_connection))
             || claude_code_words(&req.prompt_text, std::slice::from_ref(&invite.primary)).trim()
                 != invite.text
@@ -497,6 +516,13 @@ impl Candidate {
             ),
             ParallelParts::Evidence(focus) => (
                 reading(&invite.text, None),
+                match active {
+                    Some((_, subject)) => discovery::check(&invite.text, focus, subject),
+                    None => reading(&invite.text, Some(focus)),
+                },
+            ),
+            ParallelParts::Discovery(focus) => (
+                discovery::lead(&invite.text, focus),
                 reading(&invite.text, Some(focus)),
             ),
         };
@@ -553,6 +579,7 @@ impl Candidate {
             primary_runtime,
             partner_login,
             evidence_lead.is_some(),
+            active_lead,
         )
         .await?
         else {
@@ -564,16 +591,38 @@ impl Candidate {
             }
             helper.runtime_id = Some(pair.peer);
         }
+        let partner = Uuid::new_v4();
         let check = Uuid::new_v4();
         let required = HashSet::from([primary.handle.clone(), helper.handle.clone()]);
         let mut verifier = primary.clone();
         verifier.runtime_id = Some(primary_runtime);
         segments.insert(primary.handle.clone(), lead_prompt);
+        if let ParallelParts::Discovery(focus) = &parts {
+            // Validate eligibility now, reserve nothing. No waiting helper or answer.
+            runs[0].1.runtime_id = Some(primary_runtime);
+            crate::conversation_goals::strip_job_claims(&mut req.metadata);
+            req.metadata["parallelDecision"] = json!({
+                "split":false, "planningMs":planning_ms, "evidence":true,
+                "discovery":true, "focus":focus,"partnerId":invite.choice.partner_id,
+                "partnerHandle":helper.handle,
+                "binding":discovery::binding(runs[0].0, &invite, credential,partner_login,partner_connection)
+            });
+            return Ok(Some(Split {
+                auto_lead,
+                partner,
+                pair,
+                check,
+                required,
+                check_prompt: String::new(),
+                check_scope: AgentWriteScopeAssignment::read_only("compare the evidence"),
+                evidence_lead,
+                discovering,
+            }));
+        }
         segments.insert(helper.handle.clone(), partner_prompt);
         req.metadata["parallelDecision"] = json!({"split":true,"planningMs":planning_ms,
             "partnerHandle":helper.handle,"verificationRunId":check});
         runs[0].1.runtime_id = Some(primary_runtime);
-        let partner = Uuid::new_v4();
         runs.push((partner, helper));
         runs.push((check, verifier));
         let (check_prompt, check_scope) = if evidence_lead.is_some() {
@@ -604,6 +653,7 @@ impl Candidate {
             required,
             check_scope,
             evidence_lead,
+            discovering,
             check_prompt,
         }))
     }

@@ -360,10 +360,11 @@ pub(crate) async fn check_retry(
             "select 1 from conversation_messages m
          join agent_jobs j on j.run_id = m.run_id and j.conversation_id = m.conversation_id
          where m.conversation_id = $1 and m.id = $2 and j.payload ? 'required_runtime_id'
-           -- An automatic pair's pin lasts one send. Its plain retry cannot
-           -- request a new split and has no relative placement to reproduce.
+           -- Automatic pins last one send, including a lead that starts
+           -- alone. The retry has no relative placement to reproduce.
            and (j.payload ? 'required_placement' or
-                j.payload #> '{metadata,parallelDecision,split}' is distinct from 'true'::jsonb)
+                (j.payload #> '{metadata,parallelDecision,split}' is distinct from 'true'::jsonb
+                 and j.payload #> '{metadata,parallelDecision,discovery}' is distinct from 'true'::jsonb))
          limit 1",
             &[&conversation, &failure],
         )
@@ -649,6 +650,49 @@ mod lease_tests;
 mod placement_http {
     use super::*;
     use crate::tests_provider_space::{person_with, prompt_metadata, with_space};
+
+    #[tokio::test]
+    async fn discovery_pin_is_temporary_but_required_placement_still_applies() -> anyhow::Result<()>
+    {
+        with_space("discovery-retry", false, |h| async move {
+            let space = &h.space;
+            let job = h
+                .send(space.owner, space.log, person_with(json!({"writeIntent":true})))
+                .await?;
+            let mut connection = h.pool.get().await?;
+            let tx = connection.transaction().await?;
+            let failure = Uuid::new_v4();
+            tx.execute(
+                "insert into conversation_messages (id, conversation_id, project_id, prompt_id, run_id, role, content)
+                 select $2, conversation_id, project_id, prompt_id, run_id, 'assistant', 'Interrupted.'
+                   from agent_jobs where id=$1",
+                &[&job.id, &failure],
+            ).await?;
+            let retry = json!({"retryOfMessageId":failure});
+            for (decision, placed, allowed) in [
+                (json!({"split":false}), false, false),
+                (json!({"split":true}), false, true),
+                (json!({"split":false,"discovery":true}), false, true),
+                (json!({"split":false,"discovery":true}), true, false),
+            ] {
+                let mut payload = json!({
+                    "required_runtime_id":space.runtime, "metadata":{"parallelDecision":decision}
+                });
+                if placed {
+                    payload["required_placement"] = json!({"runtime":"separate"});
+                }
+                tx.execute(
+                    "update agent_jobs set payload=(payload - 'required_placement') || $2::jsonb where id=$1",
+                    &[&job.id, &tokio_postgres::types::Json(payload)],
+                )
+                .await?;
+                let result = check_retry(&tx, space.log, &retry).await.map_err(|e| e.0);
+                assert_eq!(result, if allowed { Ok(()) } else { Err(StatusCode::BAD_REQUEST) });
+            }
+            Ok(())
+        })
+        .await
+    }
 
     #[tokio::test]
     async fn capacity_and_placement_follow_the_active_job_and_leave_chat_preferences_alone(

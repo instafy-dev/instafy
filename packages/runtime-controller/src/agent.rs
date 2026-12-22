@@ -1618,10 +1618,12 @@ struct LeasingRuntime {
 macro_rules! checkout_allows_lease {
     ($runtime:literal) => {
         concat!(
-            "((aj.engine is null and aj.payload #> '{metadata,parallelDecision,split}' is distinct from 'true'::jsonb)
+            "((aj.engine is null and aj.payload #> '{metadata,parallelDecision,split}' is distinct from 'true'::jsonb
+                and aj.payload #> '{metadata,parallelDecision,discovery}' is distinct from 'true'::jsonb)
               or not exists (
                   select 1 from runs work where work.id = aj.run_id
-                    and work.metadata #> '{parallelDecision,split}' = 'true'::jsonb
+                    and (work.metadata #> '{parallelDecision,split}' = 'true'::jsonb
+                         or work.metadata #> '{parallelDecision,discovery}' = 'true'::jsonb)
                     and not exists (
                         select from origin_instances i join workspace_origins o on o.id = i.origin_id
                          where i.project_id = aj.project_id and o.project_id = aj.project_id
@@ -2848,6 +2850,39 @@ pub(crate) async fn agent_message(
     // (crate::claude_code_lane). Refused before anything is written.
     if row.get::<_, Option<String>>("engine").is_some() {
         crate::claude_code_lane::refuse_message_that_starts_a_turn(&metadata_value)?;
+    }
+
+    // A discovery request is a control event from the exact leased reader.
+    // It never becomes a chat bubble or a new message from the owner.
+    if job_payload.pointer("/metadata/parallelDecision/discovery") == Some(&json!(true))
+        && row.get::<_, Option<String>>("engine").is_none()
+        && message_type.as_deref() == Some("status")
+        && content_trimmed.starts_with("INSTAFY_CHECK")
+    {
+        let queued = Box::pin(crate::dispatch::automatic_partner::on_message(
+            &state,
+            &transaction,
+            &row,
+            project_id,
+            conversation_uuid,
+            job_uuid,
+            &job_payload,
+            content_trimmed,
+            &metadata_value,
+        ))
+        .await;
+        match queued {
+            Ok(Some(batch)) => {
+                transaction
+                    .commit()
+                    .await
+                    .map_err(|e| internal_error(format!("commit independent check: {e}")))?;
+                batch.publish(&state, &mut *connection).await;
+            }
+            Ok(None) => (),
+            Err((status, _)) => warn!(%job_uuid, %status, "skipped optional independent check"),
+        }
+        return Ok(Json(AgentMessageResponseBody { ok: true }));
     }
 
     let mut deferred_credit_org_id: Option<Uuid> = None;

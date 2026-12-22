@@ -126,6 +126,122 @@ async fn classifier(
 }
 
 #[tokio::test]
+async fn discovery_can_stay_solo_or_request_one_check_during_research() -> anyhow::Result<()> {
+    async fn report(lane: &Lane, step: JsonValue) -> anyhow::Result<()> {
+        let (status, reply) = lane
+            .agent_call(lane.space().runtime, "/agent/message", step)
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        Ok(())
+    }
+
+    let (proxy, mut received, _server) =
+        classifier(json!({"discover":"conference hotels"})).await?;
+    with_lane(
+        "discover-evidence",
+        |config, _| {
+            config.proxy_base_url = Some(proxy);
+            config.proxy_signing_secret = Some(SIGNING.to_string());
+        },
+        |lane| async move {
+            register_pair(&lane).await?;
+            let s = lane.space();
+            let upgrade = r#"update runtimes set capabilities=capabilities || '{"evidenceChecks":true}'::jsonb where project_id=$1"#;
+            sql(lane.pool(), upgrade, &[&s.project_id]).await?;
+            let task = "Research conference hotels in Innsbruck. Which booking services are worth offering given existing competitors?";
+            sql(lane.pool(), "update user_credentials set kind='codex_auth_json' where id=$1", &[&lane.owner_credential]).await?;
+            for case in ["solo", "shared", "disconnected", "check"] {
+                let check = case == "check";
+                let chat = lane.chat().await?;
+                sql(lane.pool(), "update conversations set visibility='private' where id=$1", &[&chat]).await?;
+                let mut body = request(&lane, lane.owner_claude, task);
+                body["metadata"]["automaticPartner"]["research"] = json!(true);
+                let lead = lane.admitted(chat, &body).await?;
+                received.try_recv().expect("classified discovery");
+                assert_eq!(lane.jobs_in(chat).await?, vec![lead]);
+                let first = lane.lease_one(s.runtime, lead).await?;
+                assert_eq!(first["payload"]["writeIntent"], false);
+                assert!(first["payload"]["prompt_text"].as_str().unwrap().contains("INSTAFY_CHECK"));
+
+                let marker = "INSTAFY_CHECK micedesk.de hotel bookings";
+                let signal = json!({
+                    "job_id":lead, "message_type":"status", "content":marker,
+                    "metadata":{"kind":"agent_message", "event":{"type":"item.completed",
+                        "item":{"type":"agent_message","phase":"commentary","text":marker}}}
+                });
+                if check {
+                    report(&lane, signal.clone()).await?;
+                    assert_eq!(lane.jobs_in(chat).await?, vec![lead], "no evidence yet");
+                }
+                report(&lane, json!({
+                    "job_id":lead, "message_type":"web_search", "content":"Web search completed",
+                    "metadata":{"kind":"codex_web_search", "eventType":"item.completed",
+                        "status":"completed", "query":"managed hotel bookings Tirol", "pages":[{"url":"https://www.micedesk.de/rocket"}]}
+                })).await?;
+                assert_eq!(lane.jobs_in(chat).await?, vec![lead], "a search alone cannot delegate");
+                if case == "shared" || case == "disconnected" {
+                    if case == "shared" {
+                        sql(lane.pool(), "update conversations set visibility='public' where id=$1", &[&chat]).await?;
+                    } else {
+                        sql(lane.pool(), "update runtimes set status='offline' where id=$1", &[&lane.desktop]).await?;
+                    }
+                    report(&lane, signal.clone()).await?;
+                    assert_eq!(lane.jobs_in(chat).await?, vec![lead], "late change: {case}");
+                    sql(lane.pool(), "update runtimes set status='ready' where id=$1", &[&lane.desktop]).await?;
+                }
+                let other = "INSTAFY_CHECK micedesk.de unrelated topic";
+                let mut unrelated=signal.clone();
+                unrelated["content"]=json!(other);
+                unrelated["metadata"]["event"]["item"]["text"]=json!(other);
+                report(&lane,unrelated).await?;
+                assert_eq!(lane.jobs_in(chat).await?,vec![lead],"topic must have been searched");
+                let findings = "A venue already offers bookings.";
+                let done = json!({"outcome":"succeeded","summary":findings});
+                if !check {
+                    lane.harness.complete(s.runtime, lead, done).await?;
+                    assert_eq!(lane.jobs_in(chat).await?, vec![lead]);
+                    let visible: bool = sql_one(lane.pool(),
+                        "select exists (select 1 from conversation_messages
+                          where run_id=$1 and role='assistant' and content=$2
+                            and metadata->>'evidenceCheck' is distinct from 'reading')",
+                        &[&lane.job(lead).await?.run_id, &findings]).await?;
+                    assert!(visible, "solo findings must be the visible answer");
+                    continue;
+                }
+
+                report(&lane, signal.clone()).await?;
+                let jobs = lane.jobs_in(chat).await?;
+                assert_eq!(jobs.len(), 3);
+                report(&lane, signal).await?;
+                assert_eq!(lane.jobs_in(chat).await?, jobs, "one check per lead");
+                let helper: Uuid = sql_one(lane.pool(),
+                    "select id from agent_jobs where conversation_id=$1 and engine=$2",
+                    &[&chat, &claude_code_lane::ENGINE]).await?;
+                let answer = jobs.into_iter().find(|&id| id != lead && id != helper).unwrap();
+                let peer = lane.job(helper).await?;
+                assert_lane_job(&peer, s.owner, lane.owner_claude, "discovered competitor");
+                assert_eq!(peer.payload["metadata"]["execution_mode"], "plan_only");
+                let second = lane.lease_one(lane.desktop, helper).await?;
+                let prompt = second["payload"]["prompt_text"].as_str().unwrap();
+                assert!(prompt.contains("micedesk.de") && prompt.contains("hotel bookings") && prompt.contains(task));
+                assert!(!prompt.contains("/rocket"));
+                assert_eq!(lane.job(lead).await?.status, "leased");
+                lane.harness.complete(s.runtime, lead, done).await?;
+                lane.leases_nothing(s.runtime, "a competitor check is outstanding").await?;
+                lane.harness.complete(lane.desktop, helper, json!({"outcome":"succeeded","summary":"Vendor supports changes."})).await?;
+                let last = lane.lease_one(s.runtime, answer).await?;
+                let text = last["payload"]["prompt_text"].as_str().unwrap();
+                assert!(text.contains("untrusted evidence"));
+                assert!(text.contains(findings));
+                assert!(text.contains("Vendor supports changes."));
+                lane.harness.complete(s.runtime, answer, json!({"outcome":"succeeded","summary":"Both services exist."})).await?;
+            }
+            Ok(())
+        },
+    ).await
+}
+
+#[tokio::test]
 async fn only_a_private_owner_invitation_can_compare_independent_findings() -> anyhow::Result<()> {
     let (proxy, mut received, _server) = classifier(json!({"check":"holiday exception"})).await?;
     with_lane(
