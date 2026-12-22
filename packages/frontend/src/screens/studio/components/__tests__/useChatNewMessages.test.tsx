@@ -36,6 +36,7 @@ describe("new arrivals above the composer", () => {
   }
   const render = async () => { await act(async () => root.render(<Harness />)); };
   const scroll = async () => { await act(async () => options.scrollContainerRef.current!.dispatchEvent(new Event("scroll"))); };
+  const frame = () => act(async () => { await new Promise(requestAnimationFrame); });
   const update = async (values: Partial<Options>) => { options = { ...options, ...values }; await render(); };
   const setRoute = (key: string) => window.history.replaceState({ key, idx: 1 }, "", "/studio");
 
@@ -46,7 +47,7 @@ describe("new arrivals above the composer", () => {
     onJumpToLatest = vi.fn();
     options = { visitKey: "visit-a", routeKey: "route-a", currentUserId: "viewer-a", enabled: true,
       hasResolvedHistory: true, arrivalMessages: [message(1)], messageTargetActive: false,
-      scrollContainerRef: createRef<HTMLDivElement>(), shouldAutoScrollRef: { current: false },
+      scrollContainerRef: createRef<HTMLDivElement>(), shouldAutoScrollRef: { current: false }, pinnedScrollTopRef: { current: null },
       isReadingReady: () => true, onJumpToLatest };
     setRoute(options.routeKey);
     container = document.createElement("div");
@@ -80,6 +81,24 @@ describe("new arrivals above the composer", () => {
     metrics.scrollTop = 100;
     await update({ isReadingReady: () => true });
     expect(action()?.textContent).toBe("New messages");
+  });
+
+  it("waits for movement away from the pin even if growth takes several frames to settle", async () => {
+    metrics.scrollTop = 800;
+    await update({ hasReplyDraft: true });
+    options.pinnedScrollTopRef.current = 800;
+    metrics.scrollHeight += 98;
+    await render();
+    expect(action()).toBeNull();
+    await frame();
+    expect(action()).toBeNull();
+    metrics.scrollTop += 98;
+    options.pinnedScrollTopRef.current = metrics.scrollTop;
+    await frame();
+    expect(action()).toBeNull();
+    metrics.scrollTop -= 150;
+    await scroll();
+    expect(action()?.textContent).toBe("Reply in progress");
   });
 
   it("offers a jump mid-stream and replaces it with one notice when the reply is saved", async () => {

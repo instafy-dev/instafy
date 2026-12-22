@@ -173,6 +173,48 @@ for (const mobile of [false, true]) {
       expect(errors).toEqual([]);
     });
 
+    test("a single account can reach setup from the tag and return without inviting anyone", async ({ page }) => {
+      const errors = await openFixture(page, "solo");
+      const input = page.getByTestId("chat-input");
+      const draft = "@alpha Which invitation should we print?";
+      await input.fill(draft);
+      const open = () => mobile ? agentTag(page).tap() : agentTag(page).click();
+      const options = agentOptions(page);
+      const picker = options.getByLabel("Ask for help if useful");
+      const press = async (name: string) => {
+        const button = page.getByRole("button", { name, exact: true });
+        await expect(button).toBeInViewport({ ratio: 1 });
+        if (mobile) {
+          expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+          await button.tap();
+        } else await button.click();
+      };
+      await expect(page.getByTestId("agent-route-preview")).toHaveCount(0);
+      await open();
+      await expect(options).toContainText("separate sign-in");
+      await expect(picker).toHaveCount(0);
+      await press("Open Your AI");
+      await press("Back to draft");
+      await expect(input).toHaveText(draft);
+      await open();
+      await press("Open Your AI");
+      await press("Connect test account");
+      await press("Back to draft");
+      await expect(input).toHaveText(draft);
+      await open();
+      await expect(picker).toHaveValue("");
+      await expect(picker.getByRole("option", { name: "@reader" })).toHaveCount(1);
+      await expect(options).toContainText("two private machines");
+      await press("Check machines");
+      await press("Back to draft");
+      await expect(input).toHaveText(draft);
+      await expect(page.getByTestId("sent-messages")).toHaveText("[]");
+      await expect(page.getByTestId("agent-route-preview")).toHaveCount(0);
+      await open();
+      await expect(picker).toHaveValue("");
+      expect(errors).toEqual([]);
+    });
+
     test("one message can ask for help without changing the draft or the next message", async ({ page }) => {
       const errors = await openFixture(page, "ordinary");
       const input = page.getByTestId("chat-input");

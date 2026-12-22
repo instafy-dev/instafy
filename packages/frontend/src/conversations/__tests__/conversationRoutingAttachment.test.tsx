@@ -12,10 +12,12 @@ import type {
 import {
   conversationsReducer,
   createInitialConversation,
+  createInitialState,
   type ConversationsAction,
   type ConversationsState,
 } from "../conversationState";
 import { createConversationRoutingMetadataPatch } from "../conversationRoutingMetadata";
+import { persistWorkspaceTabsState } from "../../workspace/workspaceTabPersistence";
 import { buildHomeAttentionEntries } from "../../screens/studio/homeAttention";
 
 vi.mock("../../sdk/instafy", async () => {
@@ -643,6 +645,53 @@ describe("conversation routing during controller attachment", () => {
     });
     expect(dispatch).toHaveBeenCalledWith({ type: "SELECT", id: CONTROLLER_ID });
     expect(dispatch).toHaveBeenCalledWith({ type: "CLOSE", id: LOCAL_ID });
+  });
+
+  it("uses a stable tab id when a link only names a controller conversation", () => {
+    try {
+      window.history.replaceState(null, "", `/?projectId=${PROJECT_ID}&conversationControllerId=${CONTROLLER_ID}`);
+      expect(createInitialState(PROJECT_ID).activeId).toBe(CONTROLLER_ID);
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it.each([
+    { name: "kept tab", expected: "older" },
+    { name: "controller-only tab", controllerOnly: true, expected: "older" },
+    { name: "preview tab", preview: true, expected: "older" },
+    { name: "closed tab", closed: true, expected: "newer" },
+    { name: "another space", differentProject: true, expected: "newer" },
+    { name: "tool thread", source: "review", expected: "newer" },
+    { name: "draft in progress", draft: "Writing", expected: LOCAL_ID },
+    { name: "explicit link", query: "?conversationControllerId=" + CONTROLLER_ID, expected: LOCAL_ID },
+    { name: "local link", query: "?conversationId=" + LOCAL_ID, expected: LOCAL_ID },
+  ])("resolves the initial chat before displaying history for a $name", async (scenario) => {
+    const initial = buildState();
+    initial.conversations[0].draft = scenario.draft ?? "";
+    const olderId = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+    const savedId = scenario.controllerOnly ? olderId : "older";
+    persistWorkspaceTabsState({ projects: {
+      [scenario.differentProject ? CONTROLLER_ID : PROJECT_ID]: {
+        activeConversationId: savedId, conversations: scenario.closed ? ["newer"] : ["newer", savedId],
+        previewConversationId: scenario.preview ? "older" : undefined,
+      },
+    } });
+    try {
+      if (scenario.query) window.history.replaceState(null, "", scenario.query);
+      let state = initial;
+      const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+      await act(async () => root.render(<ControllerSyncHarness state={initial} dispatch={dispatch}
+        fetchProjectConversations={async () => [
+          buildRemoteConversation({ localId: "newer" }),
+          { ...buildRemoteConversation({ localId: "older", source: scenario.source }),
+            id: olderId, createdAt: "2026-07-12T20:00:00.000Z" },
+        ]} />));
+      expect(state.activeId).toBe(scenario.expected);
+    } finally {
+      window.localStorage.removeItem("instafy.workspace.tabs");
+      window.history.replaceState(null, "", "/");
+    }
   });
 
   it("marks a tool's work thread from the chat list and never lands in it on first hydration", async () => {

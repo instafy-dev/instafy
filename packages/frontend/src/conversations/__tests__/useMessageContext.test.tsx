@@ -42,7 +42,10 @@ describe("targeted message context", () => {
     await render();
     expect(fetchMessageContext).toHaveBeenNthCalledWith(1, expect.objectContaining(target));
     expect(api.messages.map((message) => message.id)).toEqual(["old", "middle", "new"]);
-    await act(async () => api.loadOlder());
+    const idle = deferred<void>();
+    await act(async () => { void api.loadOlder(() => idle.promise); });
+    expect(api.messages.map(message => message.id)).toEqual(["old", "middle", "new"]);
+    await act(async () => idle.resolve());
     expect(fetchMessageContext).toHaveBeenNthCalledWith(2, expect.objectContaining({ messageId: "old", before: 40, after: 0 }));
     await act(async () => api.loadNewer());
     expect(fetchMessageContext).toHaveBeenNthCalledWith(3, expect.objectContaining({ messageId: "new", before: 0, after: 40 }));

@@ -51,9 +51,10 @@ is bound to that tab by its CDP target id, and the blank tab is never named in t
 Until the browser has connected and has a tab, Send stays off and the composer's status says
 why ("Instafy's browser is still connecting." or "Instafy's browser has no page open yet.");
 a message sent with Enter is kept instead of submitting an invalid browser job.
-Unsent text drafts survive same-tab reloads in session storage, scoped to the account and
-space. They are not sent to other participants or restored on another device; attachments
-and file contents are not included.
+The desktop and mobile apps keep unsent text drafts on the device across restarts.
+Web drafts last for the browser tab’s session. Drafts are scoped to the account and
+space and cleared when sent or discarded. They exclude attachments and file contents
+and stay private to that device.
 
 **Browser options** (the toolbar's three-dot button) opens sessions, a **Copy resume link**
 action and browser-data controls. The sessions, **Copy resume link** and login-recovery

@@ -401,7 +401,9 @@ Escape returns to the sidebar. On narrow layouts the picker remains a drill-in i
 navigation, with Back returning to the recent chats list. Browser history remembers the
 picker through `workspaceTab=workspaces`.
 
-Open conversation tabs are remembered per space in the current browser. Previously loaded chat
+Open conversation tabs are remembered per space in the current browser. Reopening Studio
+without a chat link resumes the selected tab, including a preview or an unsent draft.
+If that chat is unavailable, the usual selection applies. Previously loaded chat
 history stays visible while refreshing, including when a refresh fails; transient failures retry
 without replacing saved messages with an empty conversation. Recent history is cached in memory
 for up to 30 inactive minutes. Inactive chats share a budget of 10 conversations and 8 MiB of
@@ -453,8 +455,9 @@ longer available falls back to its chat. Background shortcuts do not claim live 
 
 Participant avatars sit in the selected chat's neutral view bar, above the chat pane when a
 resource is shown alongside it. They open the existing participants panel. Compact layouts
-keep a single chat title with participants beside it, without the desktop shortcut strip;
-compact headers show fewer avatars with a count for the remaining members. One view bar holds
+show one chat title beside the participants and omit the desktop shortcut strip. While a saved
+chat reopens, the title stays blank until its name is known. Compact headers show fewer
+avatars with a count for the remaining members. One view bar holds
 that chat's files, Browser, Git reviews, diffs and run threads. Files opened from the explorer or
 search join the selected conversation's views. Selecting a chat from Chats, or returning from a
 shared tool such as Settings, restores its last selected view. Explicit conversation, message,
@@ -774,6 +777,11 @@ viewer has no saved agent for, in the mention picker, the header roster and the 
 drawer alike; the AI on a mention chip's profile card; or a thread's owner before any of its rows
 carries a face) wears the hollow hatchling, unless it is Octo or, in a chat, one of the viewer's
 own saved agents.
+
+When reopening a saved chat, Studio briefly keeps the loading indicator while it checks
+who is in the conversation. If a saved reply could be from your Octo, Studio also checks
+the assistant’s identity before showing the messages. Both checks share a 1.5-second limit.
+If the assistant lookup fails or the time runs out, names stay visible for this visit.
 
 The Studio corner-radius scale uses 6px for compact search scope chips, 8px for menu rows,
 12px for form controls and profile actions, and 16px for cards and dialogs. People's avatars

@@ -392,8 +392,10 @@ export function ChatComposerSurface({
     });
     return () => cancelAnimationFrame(frame);
   }, [composerOverlayRef, draftExpanded]);
+  const gutter = Math.max(0, scrollbarInset);
   const composerHidden = composerAutoHidden && !draftExpanded && !viewNavigation;
   const latestAction = typeof aboveComposer === "function" ? aboveComposer(() => setDraftExpanded(false)) : aboveComposer;
+  const showLatestBar = latestAction && !draftExpanded;
   // A read-only composer swallows keystrokes at the Lexical layer; flash the
   // visible notice instead so a blocked attempt never feels like dead input.
   const [blockedInputFlash, setBlockedInputFlash] = useState(false);
@@ -1190,24 +1192,27 @@ export function ChatComposerSurface({
       <div
         ref={composerOverlayRef}
         className={`chat-composer-reading-area pointer-events-none absolute inset-x-0 bottom-0 z-20 transition-transform duration-200 ease-out ${
-          // One mechanism at a time: Tailwind's translate-y-full sets the CSS `translate` property, which adds to an
-          // inline `transform`, so the compact peek (inline) must not also get the class or it slides fully off.
-          composerHidden && !compactBrowserViewport ? "translate-y-full" : "translate-y-0"
+          composerHidden ? "translate-y-full" : "translate-y-0"
         } ${draftExpanded ? "top-0 pt-2" : ""}`}
         data-testid="chat-composer-overlay"
         data-expanded={draftExpanded || undefined}
         data-browser-session-safe-zone="true"
-        style={{
-          width: overlayWidth,
-          ...(composerHidden && compactBrowserViewport ? {
-            transform: "translateY(calc(100% - max(var(--instafy-safe-area-inset-bottom), 0.75rem)))",
-          } : {}),
-        }}
+        style={{ width: overlayWidth }}
       >
-        {latestAction && !draftExpanded ? <div className="pointer-events-none absolute inset-x-0 bottom-full flex justify-center pb-2">
-          {latestAction}
-        </div> : null}
-        <div className={draftExpanded ? "h-full min-h-0" : undefined} style={{ paddingInlineEnd: Math.max(0, scrollbarInset) }}>
+        {showLatestBar ? (
+          <div
+            className={`chat-latest-bar absolute inset-x-0 bottom-full flex justify-center pt-2 transition-[padding] duration-200 ease-out ${
+              composerHidden ? "pb-[max(var(--instafy-safe-area-inset-bottom),0.5rem)]" : "pb-2"
+            }`}
+            style={{ marginInlineEnd: gutter }}
+          >
+            {latestAction}
+          </div>
+        ) : null}
+        <div
+          className={draftExpanded ? "h-full min-h-0" : showLatestBar ? "chat-latest-base" : undefined}
+          style={showLatestBar ? { marginInlineEnd: gutter } : { paddingInlineEnd: gutter }}
+        >
         <form
           ref={formRef}
           onSubmit={onSubmit}

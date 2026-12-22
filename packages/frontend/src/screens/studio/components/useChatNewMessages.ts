@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject, type RefObject } from "react";
 import { isUnreadEligibleConversationMessage } from "../../../conversations/unreadCount";
 import { isUUID } from "../../../utils/uuid";
+import { hasNotScrolledUpFromPin } from "./useChatScrollOrchestration";
 import type { ChatMessage } from "../types";
 
 const LIVE_BOTTOM_THRESHOLD_PX = 24;
@@ -18,6 +19,7 @@ interface NewMessagesOptions {
   messageTargetActive: boolean;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   shouldAutoScrollRef: MutableRefObject<boolean>;
+  pinnedScrollTopRef: RefObject<number | null>;
   composerOverlayRef?: RefObject<HTMLDivElement | null>;
   isReadingReady: (purpose?: "measure" | "display") => boolean;
   onJumpToLatest: () => void;
@@ -97,7 +99,7 @@ export function useChatNewMessages(options: NewMessagesOptions) {
   // Live drafts grow in place before a saved message exists. Watch the
   // reading position throughout the stream, including a mid-reply scroll.
   const liveDraft = options.hasReplyDraft && !messageTargetActive;
-  const [draftBelow, setDraftBelow] = useState(false);
+  const [draftBelow, setDraftBelow] = useState<string | null>(null);
   const pending = Boolean(scope && (pendingScope === scope || liveDraft));
   const settle = useCallback(() => {
     const node = scrollContainerRef.current;
@@ -106,7 +108,11 @@ export function useChatNewMessages(options: NewMessagesOptions) {
     if (current.visitKey !== visitKey || current.currentUserId !== currentUserId) return;
     const atNewest = readerAtNewest(node, current);
     if (atNewest) setPendingScope(null);
-    if (liveDraft) setDraftBelow(!atNewest && (draftCoversChat(current) || !current.shouldAutoScrollRef.current));
+    // A reply can grow for several frames without the reader leaving the
+    // last bottom pin. Only movement above it warrants a live jump.
+    const following = current.shouldAutoScrollRef.current ||
+      hasNotScrolledUpFromPin(node, current.pinnedScrollTopRef.current);
+    setDraftBelow(liveDraft && !atNewest && (draftCoversChat(current) || !following) ? scope : null);
   }, [currentUserId, liveDraft, scope, scrollContainerRef, visitKey]);
   useLayoutEffect(() => {
     const node = scrollContainerRef.current;
@@ -175,7 +181,7 @@ export function useChatNewMessages(options: NewMessagesOptions) {
   const show = pending && enabled && hasResolvedHistory && placeFound;
   return {
     hasNewMessages: show && pendingScope === scope,
-    replyInProgress: show && pendingScope !== scope && draftBelow,
+    replyInProgress: show && pendingScope !== scope && draftBelow === scope,
     jumpToLatest,
   };
 }

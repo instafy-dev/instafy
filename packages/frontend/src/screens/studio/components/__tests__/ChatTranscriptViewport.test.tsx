@@ -4,6 +4,7 @@ import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatTranscriptViewport } from "../ChatTranscriptViewport";
+import { useOpeningSpeakerLayout } from "../chatTranscriptIdentityLayout";
 
 describe("ChatTranscriptViewport", () => {
   let container: HTMLDivElement;
@@ -22,6 +23,51 @@ describe("ChatTranscriptViewport", () => {
     });
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it("opens once with settled speakers and keeps the group layout if the lookup stalls", async () => {
+    const scrollContainerRef = createRef<HTMLDivElement>();
+    type Lookup = "waiting" | "failed" | null;
+    function Chat({ id, lookup }: { id: string | null; lookup: Lookup }) {
+      const layout = useOpeningSpeakerLayout(id, lookup);
+      return <ChatTranscriptViewport
+        ariaLabel="Conversation"
+        scrollContainerRef={scrollContainerRef}
+        waitingForSpeakers={layout === "waiting"}
+        identityLayout={lookup || layout === "participants" ? "participants" : "solo"}
+      >
+        <p>Saved answer</p>
+      </ChatTranscriptViewport>;
+    }
+    const render = (id: string | null, lookup: Lookup) => act(() => root.render(<Chat id={id} lookup={lookup} />));
+    const identity = () => container.querySelector("[data-chat-identity-layout]")?.getAttribute("data-chat-identity-layout");
+    vi.useFakeTimers();
+    try {
+      render(null, "waiting"); // A new conversation does not wait for a directory.
+      expect(container.textContent).toBe("Saved answer");
+      render("a", "waiting");
+      act(() => vi.advanceTimersByTime(1380));
+      expect(container.textContent).toBe("Loading messages…");
+      render("a", null);
+      expect(container.textContent).toBe("Saved answer");
+      expect(identity()).toBe("solo");
+      render("a", "waiting"); // A refresh never hides an open conversation.
+      expect(container.textContent).toBe("Saved answer");
+
+      render("b", "waiting");
+      act(() => vi.advanceTimersByTime(2000));
+      expect(container.textContent).toBe("Saved answer");
+      render("b", null);
+      expect(identity()).toBe("participants");
+      render("c", "failed");
+      expect(container.textContent).toBe("Saved answer");
+      render("c", null); // A later successful refresh cannot move the visible rows.
+      expect(identity()).toBe("participants");
+      render("d", null);
+      expect(identity()).toBe("solo");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   async function renderViewport(options: { scrollPaddingBottom?: number | null; header?: boolean; onScrollbarWidthChange?: (width: number) => void } = {}) {

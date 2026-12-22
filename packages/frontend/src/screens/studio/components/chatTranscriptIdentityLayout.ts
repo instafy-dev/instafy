@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { getDefaultAssistantHandle } from "../../../assistants/localBuiltInAssistantCatalog";
 import type { ConversationHumanPeerPresence } from "../../../conversations/groupParticipation";
 import { resolveAiFace } from "../../../utils/aiFace";
@@ -15,11 +16,35 @@ import { isRecord } from "../../../utils/isRecord";
 
 export type ChatTranscriptIdentityLayout = "solo" | "participants";
 
+// A saved page can beat the roster. Keep the existing loading state briefly
+// instead of showing and then stripping a heading from every solo reply.
+// A failed or stalled lookup leaves names visible for this visit, even if it recovers.
+export function useOpeningSpeakerLayout(savedChatId: string | null, lookup: "waiting" | "failed" | null) {
+  const [opened, setOpened] = useState<{ id: string; keepLabels: boolean } | null>(null);
+  const current = opened?.id === savedChatId ? opened : null;
+  useEffect(() => {
+    if (!savedChatId) {
+      setOpened(null);
+      return;
+    }
+    if (current) return;
+    if (lookup !== "waiting") {
+      setOpened({ id: savedChatId, keepLabels: lookup === "failed" });
+      return;
+    }
+    const timer = window.setTimeout(() => setOpened({ id: savedChatId, keepLabels: true }), 1500);
+    return () => window.clearTimeout(timer);
+  }, [savedChatId, current, lookup]);
+  if (current?.keepLabels) return "participants";
+  return savedChatId && !current && lookup === "waiting" ? "waiting" : "ready";
+}
+
 type IdentityLayoutInput = {
   currentUserId: string | null;
   chatClientSessionId: string | null;
   humanPeerContext: ConversationHumanPeerPresence | null | undefined;
   layoutOctoId?: string | null;
+  rosterUnresolved?: boolean;
   /** The chat's AIs as its participant rail lists them (resolveConversationRosterAgents). */
   rosterAgents: readonly Pick<ConversationRosterAgent, "handle" | "agentId" | "avatarSeed">[];
   /**
@@ -109,11 +134,12 @@ export function resolveChatTranscriptIdentityLayout({
   humanPeerContext,
   rosterAgents,
   layoutOctoId,
+  rosterUnresolved,
   historyLoaded,
   messages,
   runAgentIdentityByRunId,
   runMetadata,
-}: IdentityLayoutInput): ChatTranscriptIdentityLayout {
+}: IdentityLayoutInput): ChatTranscriptIdentityLayout | "unresolved" {
   if (!currentUserId?.trim() || !humanPeerContext?.resolved || humanPeerContext.hasHumanPeer || !historyLoaded) {
     return "participants";
   }
@@ -121,7 +147,16 @@ export function resolveChatTranscriptIdentityLayout({
   const railOcto = resolveRailOcto(rosterAgents, defaultHandle);
   if (!railOcto) return "participants";
   railOcto.id ??= layoutOctoId ?? null;
-  const isChatOcto = (identity: AssistantAgentIdentity) => isRailOcto(identity, railOcto, defaultHandle);
+  // One saved id could still be the viewer's Octo. A peer, helper or
+  // second id settles the layout immediately, even while the list loads.
+  let pendingId: string | null = null;
+  const isChatOcto = (identity: AssistantAgentIdentity) => {
+    if (rosterUnresolved && !railOcto.id && identity.id && identity.handle === defaultHandle) {
+      pendingId ??= identity.id;
+      return identity.id === pendingId;
+    }
+    return isRailOcto(identity, railOcto, defaultHandle);
+  };
   if (runMetadata.some(metadata => hasOtherOrUnknownAgent(metadata, isChatOcto))) return "participants";
 
   for (const message of messages) {
@@ -142,5 +177,5 @@ export function resolveChatTranscriptIdentityLayout({
     if (runId && !runIdentity && !extractAgentIdentityFromMetadata(metadata)) return "participants";
     if (runIdentity && !isChatOcto(runIdentity)) return "participants";
   }
-  return "solo";
+  return pendingId ? "unresolved" : "solo";
 }

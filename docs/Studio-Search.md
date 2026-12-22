@@ -114,8 +114,9 @@ are not resurrected; older chats outside that activity remain discoverable via
 Chats and search. The shortcuts follow Home's selected team filter.
 
 In live chats and chats opened from search, scrolling up starts loading older
-messages within two screens of the top. When the page arrives, Studio keeps the
-message you are reading in place, even if you kept scrolling during the request.
+messages within two screens of the top. On touch screens, Studio fetches the
+page during the swipe and inserts the older rows once scrolling settles. The
+message you are reading stays in place even if you scrolled during the request.
 
 Scrolling down near the end of a historical message window automatically loads
 the next page while preserving the reading position. Search-result reveals and
@@ -135,8 +136,9 @@ cleared on reload or account change. Results are fetched again when returning,
 so a checkpoint does not bypass authorization.
 
 When you scroll up while the assistant is writing, **Reply in progress ↓**
-appears above the composer. A saved reply or a teammate's message shows
-**New messages ↓** in the same place. Neither moves the text you are reading.
+appears in a clear row above the composer. A saved reply or a teammate's
+message shows **New messages ↓** in the same row. The row keeps the button
+clear of message text without moving the conversation.
 Replies that arrive out of order still count. In an expanded draft the action
 appears beside **Draft** even if the chat underneath is already at the bottom.
 Select it to collapse the editor, keep your draft and jump to the latest message.

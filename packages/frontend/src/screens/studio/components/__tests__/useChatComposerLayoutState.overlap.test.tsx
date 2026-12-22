@@ -20,6 +20,7 @@ let reported: string | undefined;
 const FRAME_TOP = 114;
 const FRAME_BOTTOM = 1132;
 let overlayTop = 1074;
+let translateY = 0;
 
 function Harness({ mountScroller, stacked = false }: { mountScroller: boolean; stacked?: boolean }) {
   const composerOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -91,7 +92,7 @@ function Harness({ mountScroller, stacked = false }: { mountScroller: boolean; s
       <div
         data-testid="overlay"
         ref={(node) => {
-          if (node) node.getBoundingClientRect = () => rect(overlayTop, FRAME_BOTTOM);
+          if (node) node.getBoundingClientRect = () => rect(overlayTop + translateY, FRAME_BOTTOM + translateY);
           composerOverlayRef.current = node;
         }}
       />
@@ -114,6 +115,7 @@ describe("transcript padding under the composer", () => {
     root = createRoot(container);
     reported = undefined;
     overlayTop = 1074;
+    translateY = 0;
     frames = new Map();
     nextFrameId = 0;
     vi.stubGlobal("requestAnimationFrame", (callback: () => void) => {
@@ -150,6 +152,32 @@ describe("transcript padding under the composer", () => {
     // The first paint must already clear the composer, before any animation frame.
     // 1132 - 1074 = 58px of composer over the scroller, plus 12px of air.
     expect(reported).toBe("70px");
+  });
+
+  it("keeps keyboard reveals above the latest row without changing the scroll range", async () => {
+    await act(async () => root.render(<Harness mountScroller />));
+    const scroller = container.querySelector<HTMLElement>('[data-testid="scroller"]')!;
+    const bar = document.createElement("div");
+    bar.className = "chat-latest-bar";
+    Object.defineProperty(bar, "offsetHeight", { value: 48 });
+    container.querySelector('[data-testid="overlay"]')!.prepend(bar);
+    window.dispatchEvent(new Event("resize"));
+    await flushFrames();
+    expect(scroller.style.scrollPaddingBottom).toBe("106px");
+    expect(reported).toBe("70px");
+    bar.remove();
+    window.dispatchEvent(new Event("resize"));
+    await flushFrames();
+    expect(scroller.style.scrollPaddingBottom).toBe("");
+  });
+
+  it("reserves the full composer while it slides out and back", async () => {
+    await act(async () => root.render(<Harness mountScroller />));
+    for (translateY of [24, 58, 12, 0]) {
+      window.dispatchEvent(new Event("resize"));
+      await flushFrames();
+      expect(reported).toBe("70px");
+    }
   });
 
   it("clears the controls when a restored draft stacks them before the first frame", async () => {

@@ -138,7 +138,7 @@ import {
   requestCurrentLocation,
   type LocationSharePrecision,
 } from "../../../location/requestCurrentLocation";
-import { type AgentDefaultAi, agentRunsOnInstafyAi, resolveAgentTurnMachine } from "./agentMachine";
+import { type AgentDefaultAi, agentRunsOnInstafyAi, partnerMachineHint, resolveAgentTurnMachine } from "./agentMachine";
 import { setPendingAgentProfileTarget, setPendingNewAgentProfile } from "./agentProfileDeepLink";
 import { ChatBubbleRow } from "./ChatBubbleRow";
 import { AssistantSpeakerIdentityLabel } from "./AssistantSpeakerIdentityPill";
@@ -477,7 +477,7 @@ import {
   writeBrowserTransportPreference,
 } from "./browserTransportPreference";
 import { ChatTranscriptViewport } from "./ChatTranscriptViewport";
-import { resolveChatTranscriptIdentityLayout } from "./chatTranscriptIdentityLayout";
+import { resolveChatTranscriptIdentityLayout, useOpeningSpeakerLayout } from "./chatTranscriptIdentityLayout";
 import { resolveSharedBrowserControlOwner } from "./sharedBrowserControlOwner";
 import { useSharedBrowserApprovalTransport } from "./useSharedBrowserApprovalTransport";
 import { useChatBrowserHandoff } from "./useChatBrowserHandoff";
@@ -1828,16 +1828,18 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
   const openAgentProfileSettings = useCallback(
     (handle: string, agentId?: string) => {
+      keepComposerTabOpen();
       setPendingAgentProfileTarget(handle, agentId);
       openAiManager();
     },
-    [openAiManager],
+    [keepComposerTabOpen, openAiManager],
   );
 
   const {
     agentByHandle,
     availableAgents,
     layoutOctoId,
+    rosterLookup,
     mentionableAgentHandles,
     primaryAgentHandleForPopover,
     refreshAvailableAgents,
@@ -2319,6 +2321,102 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   useLayoutEffect(() => {
     setOpeningTab(peekUrlNavigation?.() === "push");
   }, [activeConversationId, location.key, peekUrlNavigation]);
+  // AI participants active in this conversation (default assistant when
+  // enabled plus any added agents).
+  const conversationRosterAgents = useMemo<ConversationRosterAgent[]>(
+    () => resolveConversationRosterAgents({ agentHandles, agentByHandle }),
+    [agentByHandle, agentHandles],
+  );
+
+  const activeConversationRuns = useMemo<RunRecord[]>(() => {
+    const controllerId = activeConversationEntry?.controllerId ?? null;
+    if (!controllerId) {
+      return [];
+    }
+
+    const nowMs = Date.now();
+    const byId = new Map<string, RunRecord>();
+    const pendingRunIds = activeConversationEntry?.pendingRunIds ?? [];
+    const hasNonRecoverableErrorForRun = (runId: string) =>
+      messages.some((message) => isNonRecoverableRunErrorMessage(message, runId));
+    for (const runId of pendingRunIds) {
+      const run = runs?.[runId];
+      if (
+        !run ||
+        run.conversationId !== controllerId ||
+        !isRunActivelyProgressing(run, nowMs) ||
+        hasNonRecoverableErrorForRun(run.id)
+      ) {
+        continue;
+      }
+      byId.set(run.id, run);
+    }
+
+    for (const run of Object.values(runs ?? {})) {
+      if (
+        run.conversationId !== controllerId ||
+        !isRunActivelyProgressing(run, nowMs) ||
+        hasNonRecoverableErrorForRun(run.id)
+      ) {
+        continue;
+      }
+      byId.set(run.id, run);
+    }
+
+    const candidates = Array.from(byId.values());
+    if (candidates.length === 0) {
+      return [];
+    }
+
+    candidates.sort((left, right) => resolveRunSortTimestamp(right) - resolveRunSortTimestamp(left));
+    return candidates;
+  }, [activeConversationEntry?.controllerId, activeConversationEntry?.pendingRunIds, messages, runs]);
+  const resolvedIdentityLayout = useMemo(() => resolveChatTranscriptIdentityLayout({
+    currentUserId,
+    chatClientSessionId,
+    humanPeerContext: conversationHumanPeerContext,
+    // The rail's AIs, so a reply stamped with the viewer's own Octo id is that Octo.
+    rosterAgents: conversationRosterAgents,
+    layoutOctoId,
+    rosterUnresolved: Boolean(rosterLookup),
+    // The newest page decides. Older pages fill with hidden progress rows, and
+    // one that loads with another author switches the layout then (see the
+    // resolver), so neither more pages on the server nor an older page on its
+    // way takes part. A targeted search window or a job thread is not this
+    // chat's own transcript. Never fetch extra history for cosmetic layout.
+    historyLoaded: Boolean(activeConversationEntry) &&
+      activeConversationEntry?.visibility != null &&
+      hasResolvedRecentHistory && !recentHistoryError &&
+      !messageTargetActive && !jobThread,
+    messages: recentMessages,
+    runAgentIdentityByRunId,
+    runMetadata: activeConversationRuns.map(run => run.metadata),
+  }), [
+    activeConversationEntry,
+    activeConversationRuns,
+    chatClientSessionId,
+    conversationHumanPeerContext,
+    conversationRosterAgents,
+    currentUserId,
+    hasResolvedRecentHistory,
+    jobThread,
+    layoutOctoId,
+    rosterLookup,
+    messageTargetActive,
+    recentHistoryError,
+    recentMessages,
+    runAgentIdentityByRunId,
+  ]);
+  const speakerLookup = !conversationHumanPeerContext.resolved ? "waiting"
+    : resolvedIdentityLayout === "unresolved" ? rosterLookup : null;
+  const openingSpeakers = useOpeningSpeakerLayout(
+    !jobThread && !messageTargetActive && hasResolvedRecentHistory && recentMessages.length
+      ? activeConversationEntry?.controllerId ?? null : null,
+    activeConversationEntry?.messages.length ? null : speakerLookup,
+  );
+  const waitingForSpeakers = openingSpeakers === "waiting";
+  const chatTranscriptIdentityLayout = openingSpeakers === "participants" || resolvedIdentityLayout === "unresolved"
+    ? "participants" : resolvedIdentityLayout;
   const chatScrollMutationIdentity = JSON.stringify([
     location.key, currentUserId, activeProjectId, conversationsProjectKey,
     activeConversationId, jobThread?.jobId ?? null, browserSubtab, filterId,
@@ -2349,9 +2447,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       conversationsProjectKey === activeProjectId && activeConversationId
       ? { userId: currentUserId, projectId: activeProjectId, conversationId: activeConversationId, artifactId: filterId ?? undefined }
       : undefined,
-    hasMoreHistory,
+    hasMoreHistory: hasMoreHistory && !waitingForSpeakers,
     isHistoryLoading,
-    isInitialHistoryLoading,
+    isInitialHistoryLoading: isInitialHistoryLoading || waitingForSpeakers,
     loadOlderMessages,
     messages,
   });
@@ -2385,7 +2483,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     .filter((run) => run.conversationId === activeConversationEntry?.controllerId &&
       ["queued", "in_progress", "awaiting_approval"].includes(run.status))
     .map((run) => run.id)), [runs, activeConversationEntry?.controllerId]);
-  const replyDrafts = useReplyDraftMessages(activeConversationEntry?.controllerId ?? null, messages, activeReplyRunIds);
+  // Initial history is pending only while there are no local or saved rows.
+  const waitingForSavedHistory = !messageTargetActive && Boolean(isInitialRecentHistoryLoading || recentHistoryError);
+  const replyDrafts = useReplyDraftMessages(
+    activeConversationEntry?.controllerId ?? null, messages, activeReplyRunIds, waitingForSavedHistory,
+  );
   const { hasNewMessages, replyInProgress, jumpToLatest: jumpToNewMessages } = useChatNewMessages({
     visitKey: chatScrollSnapshotKey(chatScrollHistoryVisit),
     routeKey: location.key,
@@ -2400,6 +2502,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     messageTargetActive: messageTargetActive || Boolean(filterId),
     scrollContainerRef,
     shouldAutoScrollRef,
+    pinnedScrollTopRef,
     isReadingReady: isHistoryReadingReady,
     onJumpToLatest: () => {
       if (messageTargetActive) returnToLatestMessages();
@@ -3185,13 +3288,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       projectMembers,
     ],
   );
-  // AI participants active in this conversation (default assistant when
-  // enabled plus any added agents).
-  const conversationRosterAgents = useMemo<ConversationRosterAgent[]>(
-    () => resolveConversationRosterAgents({ agentHandles, agentByHandle }),
-    [agentByHandle, agentHandles],
-  );
-
   const peerTypingLabel = useMemo(() => {
     const peerIds = Object.keys(peerTypingActivity);
     if (peerIds.length === 0) {
@@ -3343,83 +3439,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
     openBrowserSession(newest.runtimeId);
   }, [activeConversationId, messages, openBrowserSession]);
-  const activeConversationRuns = useMemo<RunRecord[]>(() => {
-    const controllerId = activeConversationEntry?.controllerId ?? null;
-    if (!controllerId) {
-      return [];
-    }
-
-    const nowMs = Date.now();
-    const byId = new Map<string, RunRecord>();
-    const pendingRunIds = activeConversationEntry?.pendingRunIds ?? [];
-    const hasNonRecoverableErrorForRun = (runId: string) =>
-      messages.some((message) => isNonRecoverableRunErrorMessage(message, runId));
-    for (const runId of pendingRunIds) {
-      const run = runs?.[runId];
-      if (
-        !run ||
-        run.conversationId !== controllerId ||
-        !isRunActivelyProgressing(run, nowMs) ||
-        hasNonRecoverableErrorForRun(run.id)
-      ) {
-        continue;
-      }
-      byId.set(run.id, run);
-    }
-
-    for (const run of Object.values(runs ?? {})) {
-      if (
-        run.conversationId !== controllerId ||
-        !isRunActivelyProgressing(run, nowMs) ||
-        hasNonRecoverableErrorForRun(run.id)
-      ) {
-        continue;
-      }
-      byId.set(run.id, run);
-    }
-
-    const candidates = Array.from(byId.values());
-    if (candidates.length === 0) {
-      return [];
-    }
-
-    candidates.sort((left, right) => resolveRunSortTimestamp(right) - resolveRunSortTimestamp(left));
-    return candidates;
-  }, [activeConversationEntry?.controllerId, activeConversationEntry?.pendingRunIds, messages, runs]);
-  const chatTranscriptIdentityLayout = useMemo(() => resolveChatTranscriptIdentityLayout({
-    currentUserId,
-    chatClientSessionId,
-    humanPeerContext: conversationHumanPeerContext,
-    // The rail's AIs, so a reply stamped with the viewer's own Octo id is that Octo.
-    rosterAgents: conversationRosterAgents,
-    layoutOctoId,
-    // The newest page decides. Older pages fill with hidden progress rows, and
-    // one that loads with another author switches the layout then (see the
-    // resolver), so neither more pages on the server nor an older page on its
-    // way takes part. A targeted search window or a job thread is not this
-    // chat's own transcript. Never fetch extra history for cosmetic layout.
-    historyLoaded: Boolean(activeConversationEntry) &&
-      activeConversationEntry?.visibility != null &&
-      hasResolvedRecentHistory && !recentHistoryError &&
-      !messageTargetActive && !jobThread,
-    messages: recentMessages,
-    runAgentIdentityByRunId,
-    runMetadata: activeConversationRuns.map(run => run.metadata),
-  }), [
-    activeConversationEntry,
-    activeConversationRuns,
-    chatClientSessionId,
-    conversationHumanPeerContext,
-    conversationRosterAgents,
-    currentUserId,
-    hasResolvedRecentHistory,
-    jobThread,
-    layoutOctoId,
-    messageTargetActive,
-    recentHistoryError,
-    recentMessages,
-    runAgentIdentityByRunId,
-  ]);
   // A browser turn of this chat on its way: the Browser view says where Octo
   // is going over the blank tab it starts on.
   const browserArrival = useMemo(
@@ -6311,6 +6330,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   partnerPickerRef.current = partnerPicker;
   const agentMenu = useComposerAgentOptions(composerDraftKey, routes, activeConversation?.reviewDraft,
     agentOptionsDisabled, partnerPicker?.choice?.request.partnerHandle);
+  const machineHint = agentMenu.target && partnerPicker && !partnerPicker.setup
+    ? partnerMachineHint(runtimeStatuses ?? [], spaceStartOnThisComputer.available) : undefined;
 
   const dismissNotificationsNudge = useCallback(() => {
     setNotificationsNudgeOpen(false);
@@ -7049,6 +7070,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       <ChatScrollSnapshotBoundary identity={chatScrollMutationIdentity} messages={messages} capture={recordScrollPosition}>
       <ChatTranscriptViewport
         ariaLabel={conversationLabel}
+        waitingForSpeakers={waitingForSpeakers}
         identityLayout={chatTranscriptIdentityLayout}
         onScrollbarWidthChange={setChatScrollbarWidth}
         onScroll={handleScroll}
@@ -7287,8 +7309,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               typingStatusLabel={typingStatusLabel}
               typingStatusAriaLabel={typingStatusAriaLabel}
               suppressAssistantStatus={
-                showOutOfCreditsNotice || workspaceStartStall.showNotice || stoppedTurnNotice !== null || replyDrafts.draftingRunActive ||
-                startupAlerts.suppressTyping ||
+                showOutOfCreditsNotice || workspaceStartStall.showNotice || stoppedTurnNotice !== null ||
+                waitingForSavedHistory || replyDrafts.draftingRunActive || startupAlerts.suppressTyping ||
                 chatBrowserApprovalAsking || (showingSend && imageAttachments.some((attachment) => attachment.sending))
               }
               isThinkingLabelExpanded={isThinkingLabelExpanded}
@@ -7627,6 +7649,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             disabled={agentOptionsDisabled}
             menu={agentMenu}
             partnerPicker={partnerPicker}
+            onOpenConnections={() => { keepComposerTabOpen(); openAiManager(); }}
+            machineHint={machineHint}
+            onCheckMachines={() => {
+              keepComposerTabOpen();
+              if (machineHint === "desktop") return runtimeContext.showDesktopRuntimeHelp();
+              requestUrlPush();
+              openPanelTab("machines", { activate: true });
+            }}
             canEdit={!imageAttachments.length && !pendingReplyContextRef.current}
             busy={assistantTurnPending}
             onWait={activeConversationControllerId && !messageStashMutating && !imageAttachments.length && inputValue.trim()

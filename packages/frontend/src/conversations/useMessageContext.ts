@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchMessageContext, MessageContextUnavailableError, type MessageContextPage } from "../services/runtimeController/messageContext";
+import type { BeforePrepend } from "./useConversationHistoryState";
 import { mapControllerMessageToChat } from "./conversationMessageUtils";
 
 export type MessageContextTarget = {
@@ -49,7 +50,7 @@ export function useMessageContext(target: MessageContextTarget | null) {
     return () => { request.controller.abort(); if (requestRef.current === request) requestRef.current = null; };
   }, [key, revision]);
 
-  const load = useCallback(async (direction: "older" | "newer") => {
+  const load = useCallback(async (direction: "older" | "newer", beforePrepend?: BeforePrepend) => {
     const { key: currentKey, target: selected, state: current } = latestRef.current;
     const request = requestRef.current;
     if (!selected || !currentKey || current?.key !== currentKey || !current.page || current.unavailable ||
@@ -63,6 +64,7 @@ export function useMessageContext(target: MessageContextTarget | null) {
       const next = await fetchMessageContext({ ...selected, messageId: cursor,
         before: direction === "older" ? 40 : 0, after: direction === "newer" ? 40 : 0,
         signal: request.controller.signal });
+      if (beforePrepend && next.messages.length) await beforePrepend();
       if (request.controller.signal.aborted || latestRef.current.key !== currentKey) return;
       // Server order is authoritative (timestamps may differ below millisecond precision).
       const joined = direction === "older" ? [...page.messages, ...next.messages] : [...next.messages, ...page.messages];
@@ -93,7 +95,7 @@ export function useMessageContext(target: MessageContextTarget | null) {
     accessDenied: current?.accessDenied ?? false,
     hasOlder: current?.page?.hasOlder ?? false,
     hasNewer: current?.page?.hasNewer ?? false,
-    loadOlder: useCallback(() => load("older"), [load]),
+    loadOlder: useCallback((beforePrepend?: BeforePrepend) => load("older", beforePrepend), [load]),
     loadNewer: useCallback(() => load("newer"), [load]),
     retry: useCallback(() => setRevision((value) => value + 1), []),
   };

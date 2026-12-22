@@ -83,9 +83,10 @@ export function useChatAgentRoster({
   stickyMentionedAgentByConversationRef: MutableRefObject<Map<string, string>>;
 }) {
   const scopeKey = currentUserId && activeProjectId ? `${currentUserId}:${activeProjectId}` : null;
-  const [agentResult, setAgentResult] = useState<{ scopeKey: string; agents: ControllerAgentProfile[] } | null>(null);
-  const availableAgents = useMemo(() => agentResult?.scopeKey === scopeKey ? agentResult.agents : [], [agentResult, scopeKey]);
-  const availableAgentsLoaded = Boolean(scopeKey && agentResult?.scopeKey === scopeKey);
+  const [agentResult, setAgentResult] = useState<{ scopeKey: string; agents: ControllerAgentProfile[] | null } | null>(null);
+  const scopedAgents = agentResult?.scopeKey === scopeKey ? agentResult.agents : undefined;
+  const availableAgents = useMemo(() => scopedAgents ?? [], [scopedAgents]);
+  const availableAgentsLoaded = Boolean(scopedAgents);
   const activeScopeRef = useRef(scopeKey);
   const lastRefresh = useRef(0);
   const requestVersionRef = useRef(0);
@@ -194,6 +195,9 @@ export function useChatAgentRoster({
         return;
       }
 
+      // Settle the first lookup without treating failure as an empty directory
+      // or dropping a previously resolved roster on refresh.
+      setAgentResult(previous => previous?.scopeKey === scopeKey ? previous : { scopeKey, agents: null });
       if (!options?.silent) {
         showStatus(result.error ?? "Unable to load agents.", "error", 4500);
       }
@@ -262,6 +266,9 @@ export function useChatAgentRoster({
   ]);
 
   return {
+    rosterLookup: runtimeControllerEnabled && scopeKey && !availableAgentsLoaded
+      ? scopedAgents === null ? "failed" as const : "waiting" as const
+      : null,
     layoutOctoId: !availableAgentsLoaded && lastSoloOcto?.scopeKey === scopeKey ? lastSoloOcto.id : null,
     agentByHandle,
     availableAgents,

@@ -6,6 +6,7 @@ import {
   useState,
   type MutableRefObject,
 } from "react";
+import type { BeforePrepend } from "../../../conversations/useConversationHistoryState";
 import { REPLY_DRAFT_ID_PREFIX } from "../../../conversations/replyDrafts";
 import type { ChatMessage } from "../types";
 import type { AiCredentialsGateState } from "./AiCredentialsStatusBubble";
@@ -39,7 +40,7 @@ function readTranscriptTopInset(node: HTMLDivElement): number {
   return Number.isFinite(inset) ? Math.max(0, inset) : 0;
 }
 
-type MessageScrollAnchor = { messageId: string; offset: number; readFraction?: number };
+type MessageScrollAnchor = { messageId: string; offset: number; readFraction?: number; draftId?: string };
 
 function readVisibleMessageAnchor(node: HTMLDivElement): MessageScrollAnchor | null {
   const rows = node.querySelectorAll<HTMLElement>(CHAT_SCROLL_MESSAGE_SELECTOR);
@@ -58,9 +59,12 @@ function readVisibleMessageAnchor(node: HTMLDivElement): MessageScrollAnchor | n
   if (!row) return null;
   const rect = row.getBoundingClientRect();
   const messageId = row.dataset.chatScrollMessageId;
+  const tailId = rows[rows.length - 1]?.dataset.chatScrollMessageId;
   return messageId && rect.top < viewport.bottom
     ? {
         messageId,
+        draftId: messageId.startsWith(REPLY_DRAFT_ID_PREFIX) ? messageId
+          : tailId?.startsWith(REPLY_DRAFT_ID_PREFIX) ? tailId : undefined,
         offset: rect.top - viewport.top,
         readFraction: rect.height > 0 ? Math.max(0, readableTop - rect.top) / rect.height : 0,
       }
@@ -80,7 +84,7 @@ export function hasNotScrolledUpFromPin(node: HTMLElement, pinnedScrollTop: numb
   return pinnedScrollTop !== null && node.scrollTop > pinnedScrollTop - 1;
 }
 
-function findMessageAnchorRow(node: HTMLDivElement, anchor: MessageScrollAnchor): HTMLElement | null {
+function findMessageAnchorRow(node: HTMLDivElement, anchor: Pick<MessageScrollAnchor, "messageId">): HTMLElement | null {
   // Compare dataset values rather than interpolating arbitrary message IDs in a selector.
   for (const row of node.querySelectorAll<HTMLElement>(CHAT_SCROLL_MESSAGE_SELECTOR)) {
     if (row.dataset.chatScrollMessageId === anchor.messageId) return row;
@@ -99,7 +103,7 @@ type UseChatScrollControllerOptions = {
   hasMoreHistory: boolean;
   isHistoryLoading: boolean;
   isInitialHistoryLoading?: boolean;
-  loadOlderMessages: () => void | Promise<unknown>;
+  loadOlderMessages: (beforePrepend: BeforePrepend) => void | Promise<unknown>;
   messages: ChatMessage[];
 };
 
@@ -261,10 +265,11 @@ export function useChatScrollController({
     if (awaitingReflow()) return;
     const distanceFromBottom = node.scrollHeight - (node.scrollTop + node.clientHeight);
     // A terminal event can remove the draft one render before the saved
-    // message arrives. The browser clamps the shorter transcript to its end.
+    // message arrives. The shorter transcript can clamp the reader to the
+    // bottom even when the first visible row is above that draft.
     const prior = conversationScrollSnapshots.get(snapshotKey);
-    if (distanceFromBottom <= 1 && prior?.anchor?.messageId.startsWith(REPLY_DRAFT_ID_PREFIX) &&
-        prior.scrollTop > node.scrollTop && !findMessageAnchorRow(node, prior.anchor)) return;
+    if (distanceFromBottom <= 1 && prior?.anchor?.draftId &&
+        prior.scrollTop > node.scrollTop && !findMessageAnchorRow(node, { messageId: prior.anchor.draftId })) return;
     // Not scrolled up from our own pin while following: the transcript grew
     // below the reader, who never left the bottom. Saving that as a reading
     // position made the next render restore it and stop following.
@@ -620,6 +625,7 @@ export function useChatScrollController({
     setScrollContentNode(node);
   }, []);
 
+  const touchScrollIdleRef = useRef<Promise<void> | null>(null);
   const requestOlderMessages = useCallback(() => {
     if (!activeSnapshotKeyRef.current || restoringInitialHistoryRef.current || !hasMoreHistory || isHistoryLoading) {
       return;
@@ -634,7 +640,7 @@ export function useChatScrollController({
     };
     historyPaginationRef.current = request;
     shouldAutoScrollRef.current = false;
-    const result = loadOlderMessages();
+    const result = loadOlderMessages(() => touchScrollIdleRef.current);
     if (result && typeof (result as Promise<unknown>).catch === "function") {
       (result as Promise<unknown>).catch(() => {
         if (historyPaginationRef.current === request) {
@@ -662,17 +668,55 @@ export function useChatScrollController({
     if (!node) {
       return;
     }
+    // WebKit can overwrite a prepend's scrollTop correction on the next native
+    // scroll frame. Fetch during the swipe but wait to insert until momentum ends.
+    let touching = false;
+    let timer: number | undefined;
+    let finish: (() => void) | undefined;
+    const settle = () => {
+      if (touching || !finish) return;
+      window.clearTimeout(timer);
+      finish();
+      finish = undefined;
+      touchScrollIdleRef.current = null;
+    };
+    const start = () => {
+      touching = true;
+      window.clearTimeout(timer);
+      touchScrollIdleRef.current ??= new Promise<void>(resolve => { finish = resolve; });
+    };
+    const scheduleSettle = () => {
+      if (touching || !finish) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(settle, 120);
+    };
+    const end = (event: TouchEvent) => {
+      if (!finish) return;
+      touching = event.touches.length > 0;
+      scheduleSettle();
+    };
     const handleScroll = () => {
+      scheduleSettle();
       if (autoScrollPendingRef.current) {
         return;
       }
       saveCurrentConversationScrollSnapshot();
     };
-    node.addEventListener("scroll", handleScroll, { passive: true });
+    const events = new AbortController();
+    const options = { passive: true, signal: events.signal };
+    // The last finger can belong to a second touch outside the transcript.
+    const touchOptions = { ...options, capture: true };
+    node.addEventListener("touchstart", start, touchOptions);
+    window.addEventListener("touchend", end, touchOptions);
+    window.addEventListener("touchcancel", end, touchOptions);
+    node.addEventListener("scroll", handleScroll, options);
+    node.addEventListener("scrollend", settle, options);
     return () => {
-      node.removeEventListener("scroll", handleScroll);
+      events.abort();
+      touching = false;
+      settle();
     };
-  }, [saveCurrentConversationScrollSnapshot]);
+  }, [saveCurrentConversationScrollSnapshot, scrollContentNode, scrollSnapshotKey]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -753,7 +797,7 @@ export function useChatScrollController({
 
     const observer = new ResizeObserver(() => {
       // Correct width changes before paint, including a rotation that clamped
-      // the browser to the bottom. Height-only changes still settle together.
+      // the browser to the bottom.
       const node = scrollContainerRef.current;
       const key = activeSnapshotKeyRef.current;
       const snapshot = key ? conversationScrollSnapshots.get(key) : null;
@@ -764,7 +808,15 @@ export function useChatScrollController({
         startHistoryScrollAnchor(node, snapshot.anchor);
         applyHistoryScrollAnchor(true);
       }
-      scheduleSync();
+      // ResizeObserver runs before paint. Waiting another frame here can
+      // expose a gap under a growing reply even though the reader never moved.
+      if (node && shouldAutoScrollRef.current && hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current) &&
+          node.scrollHeight > lastScrollHeightRef.current) {
+        if (frameId !== null) window.cancelAnimationFrame(frameId);
+        syncBottomState();
+      } else {
+        scheduleSync();
+      }
     });
     observer.observe(scrollContentNode);
     // A docked/hidden transcript can regain a viewport without changing content.

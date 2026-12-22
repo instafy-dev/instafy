@@ -261,6 +261,10 @@ must separately verify keyboard dismissal, drill-in dismissal and underlying rou
 Only Home, Chats history and Spaces overviews have a bottom destination bar; conversations,
 job threads, editors and settings details do not, even with the keyboard closed. The touch
 composer's Chats control remains in its writing row with the keyboard open; no second row is added.
+In a compact touch chat, scrolling toward earlier messages hides the empty composer.
+Scroll toward newer messages or return to the bottom to bring it back. A draft, focused
+editor or view selector keeps it visible. The jump to new messages stays above the
+home indicator and the last reply stays clear of the returning composer.
 When the software keyboard leaves a touch conversation less than 240px of visible height,
 the org/space header yields so the conversation header and composer do not overlap. It returns
 when the keyboard closes or the viewport has enough room again.

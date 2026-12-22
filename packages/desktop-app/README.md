@@ -52,6 +52,11 @@ pnpm --filter @instafy/desktop-app start
 On macOS, the launcher now opens a patched temporary app bundle so Bluetooth scans can use a
 real app-bundle `Info.plist` instead of the stock Electron bundle metadata.
 
+Closing the last Studio window on macOS leaves the app running. Starting it again reopens
+a window in the same process. After a full quit, macOS can send an immediate reopen request
+to the exiting process. If the installed app does not appear, use `open -n -b dev.instafy.studio`
+to request a fresh launch. The app still checks its single-instance lock.
+
 If you want to point the desktop app at production (no local server needed):
 
 ```bash

@@ -14,3 +14,14 @@ export function getStudioWindow(): BrowserWindow | null {
   const current = getStudioWindows();
   return current.find((window) => window.isFocused()) ?? current[0] ?? null;
 }
+
+export function focusMainWindow(mainWindow: BrowserWindow | null, openIfMissing?: () => void) {
+  if (!mainWindow) {
+    openIfMissing?.();
+    return;
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.focus();
+}

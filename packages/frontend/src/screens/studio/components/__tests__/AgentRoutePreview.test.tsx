@@ -71,9 +71,11 @@ describe("agent routing before send", () => {
     id: "save", handle: "build", paths: ["totals.js"], revision: "a1b2c3d4",
     partial: false, reply: "", quoted: "", shortened: false, savedLater: false, feedbackTo: null,
   };
-  function PartnerDraft({ draft, scope = "one", id = "help", disabled = false,
+  const connect = vi.fn();
+  const edit = vi.fn();
+  function PartnerDraft({ draft, scope = "one", id = "help", disabled = false, only,
     primaryCredential = "private", helperLogin = "local", writerCredential = "other" }: {
-    draft: string; scope?: string; id?: string; disabled?: boolean;
+    draft: string; scope?: string; id?: string; disabled?: boolean; only?: string[];
     primaryCredential?: string; helperLogin?: string; writerCredential?: string;
   }) {
     const agents = [
@@ -83,9 +85,12 @@ describe("agent routing before send", () => {
       { handle: "same", id: "same", credentialId: "private", reasoningEffort: null },
       { handle: "disconnected", id: "offline", credentialId: null, reasoningEffort: null },
       { handle: "default", id: "default", credentialId: null, reasoningEffort: null },
+      { handle: "managed", id: "managed", credentialId: null, reasoningEffort: null },
       { handle: "long", id: "long", credentialId: "third", reasoningEffort: "persistent" },
-    ];
+    ].filter(agent => !only || only.includes(agent.handle));
     const routes = new Map(agents.map(({ handle }) => [handle, handle === "review" ? { ...reviewer, connectionKey: helperLogin }
+      : handle === "default" ? { ...builder, handle, connectionKey: "inherited" }
+      : handle === "managed" ? { ...builder, handle, provider: "Instafy AI" }
       : handle === "disconnected" ? { ...reviewer, handle } : { ...builder, handle }]));
     const selection = resolvePromptAgentSelection({
       prompt: draft, assistantEnabled: true, extraAgentHandles: [], configuredAgentHandles: routes.keys(),
@@ -93,10 +98,55 @@ describe("agent routing before send", () => {
     });
     const partnerPicker = useAutomaticPartner({ draft, selection, routes, agents, draftKey: scope, disabled });
     onPartnerRequest(partnerPicker?.choice?.request);
-    return <AgentRoutePreview menu={openTag(selection.targetHandles[0]!)} draft={draft} routes={routes}
+    const menu = openTag(selection.targetHandles[0]!);
+    menu.target.edit = edit;
+    return <AgentRoutePreview menu={menu} draft={draft} routes={routes} onOpenConnections={connect}
       handoff={null} onDraft={onDraft} onManage={onManage} selection={selection} partnerPicker={partnerPicker}
       canEdit disabled={false} busy={false} />;
   }
+
+  it.each([
+    ["managed", "separate AI connections", "Open Your AI"],
+    ["review", "can help another agent", "Open Your AI"],
+    ["disconnected", "Check this agent’s sign-in", "Open Your AI"],
+    ["default", "follows your default", "Edit @default"],
+    ["long", "persistent mode", "Edit @long"],
+    ["same", "separate sign-in", "Open Your AI"],
+  ])("offers setup for @%s without adding consent or touching the draft", (handle, hint, action) => {
+    const only = handle === "same" ? ["build", "same"] : [handle];
+    act(() => root.render(<PartnerDraft draft={`@${handle} Check the timetable`} only={only} />));
+    expect(host.textContent).toContain(hint);
+    expect(host.querySelector('[data-testid="agent-route-preview"]')).toBeNull();
+    expect(host.textContent).not.toContain("Ask for help if useful");
+    press(action);
+    if (action.startsWith("Edit")) expect(onManage).toHaveBeenCalledWith(handle);
+    else expect(connect).toHaveBeenCalledOnce();
+    expect(onPartnerRequest).toHaveBeenLastCalledWith(undefined);
+    expect(onDraft).not.toHaveBeenCalled();
+    expect(edit).not.toHaveBeenCalled();
+  });
+
+  it("does not offer to switch when there would still be no helper", () => {
+    act(() => root.render(<PartnerDraft draft="@default Check this" only={["default", "build"]} />));
+    expect(host.textContent).not.toContain("Use @build");
+    expect(host.textContent).toContain("separate sign-in");
+    act(() => root.render(<PartnerDraft draft="@long Check this" only={["long", "build"]} />));
+    expect(host.textContent).toContain("Edit @long");
+    act(() => root.render(<PartnerDraft draft="@review Check this" only={["review", "build"]} />));
+    expect(host.textContent).toContain("Use @build");
+    expect(onPartnerRequest).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it("offers an existing lead only when editing a single tag keeps a single recipient", () => {
+    act(() => root.render(<PartnerDraft draft="@review First. @review Second." />));
+    expect(host.textContent).not.toContain("Use @build");
+    expect(host.querySelector('[aria-label="Change recipient"]')).toBeNull();
+    act(() => root.render(<PartnerDraft draft={'@review Explain `@review`'} />));
+    press("Use @build");
+    expect(edit).toHaveBeenCalledExactlyOnceWith({ recipient: "build" });
+    expect(onPartnerRequest).toHaveBeenLastCalledWith(undefined);
+    expect(connect).not.toHaveBeenCalled();
+  });
 
   it("offers a helper only inside the primary tag, without adding a recipient or altering the draft", () => {
     const draft = "@build Finish this order";

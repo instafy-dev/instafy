@@ -33,7 +33,7 @@ export function MobileConversationSwitcher({
     <DialogTrigger isOpen={open} onOpenChange={changeOpen}>
       <h1 className="min-w-0 flex-1">
         <Button variant="ghost" className="!min-h-12 !min-w-12 w-full justify-start gap-2 px-1 text-left"
-          aria-label={`Switch chats: ${title}`} aria-haspopup="dialog" data-testid="mobile-chat-switcher-trigger">
+          aria-label={title ? `Switch chats: ${title}` : "Switch chats"} aria-haspopup="dialog" data-testid="mobile-chat-switcher-trigger">
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-center gap-1.5 text-sm font-semibold">
               <span className="truncate" data-testid="mobile-header-title">{title}</span>

@@ -14,6 +14,7 @@ import { isNativeKeyboardViewportOpen } from "../../../utils/keyboardViewport";
 export { isNativeKeyboardViewportOpen } from "../../../utils/keyboardViewport";
 
 const AUTO_SCROLL_BOTTOM_THRESHOLD_PX = 24;
+const COMPOSER_SCROLL_THRESHOLD_PX = 12;
 const BROWSER_SURFACE_GAP_PX = 8;
 const HISTORY_PREFETCH_MIN_THRESHOLD_PX = 48;
 
@@ -93,33 +94,22 @@ export function useChatComposerLayoutState({
   const [composerAutoHidden, setComposerAutoHidden] = useState(false);
   const browserSurfaceGapPx = browserModeActive ? 0 : BROWSER_SURFACE_GAP_PX;
 
-  const canAutoHideComposer = useMemo(() => {
-    return (
-      touchLikeInput &&
-      compactBrowserViewport &&
-      !nativeKeyboardOpen &&
-      !isChatInputFocused() &&
-      !voiceInputListening &&
-      !voiceHoldActive &&
-      inputValue.trim().length === 0 &&
-      imageAttachmentCount === 0 &&
-      !sendingAttachment &&
-      !editingQueuedItemActive &&
-      totalQueuedCount === 0
-    );
-  }, [
-    compactBrowserViewport,
-    editingQueuedItemActive,
-    imageAttachmentCount,
-    inputValue,
-    isChatInputFocused,
-    nativeKeyboardOpen,
-    sendingAttachment,
-    totalQueuedCount,
-    touchLikeInput,
-    voiceHoldActive,
-    voiceInputListening,
-  ]);
+  const composerTravelRef = useRef(0);
+  const showComposer = useCallback(() => {
+    composerTravelRef.current = 0;
+    setComposerAutoHidden(false);
+  }, []);
+  const canAutoHideComposer =
+    touchLikeInput &&
+    compactBrowserViewport &&
+    !nativeKeyboardOpen &&
+    !voiceInputListening &&
+    !voiceHoldActive &&
+    inputValue.trim().length === 0 &&
+    imageAttachmentCount === 0 &&
+    !sendingAttachment &&
+    !editingQueuedItemActive &&
+    totalQueuedCount === 0;
 
   const chatScrollPaddingBottom = useMemo(() => {
     if (composerScrollOverlapPaddingPx <= 0) {
@@ -156,12 +146,10 @@ export function useChatComposerLayoutState({
     const reflowed = previousViewportSize !== null
       && (previousViewportSize.width !== viewportSize.width || previousViewportSize.height !== viewportSize.height);
     const distanceFromBottom = node.scrollHeight - (node.scrollTop + node.clientHeight);
-    // The same holds for the echo of our own bottom pin: rows that rendered
-    // since only moved the bottom further down, and scroll anchoring may have
-    // carried the view down with rows that grew above it. Only a move up from
-    // the pin is the reader leaving the bottom; later moves are measured from
-    // wherever this event left the view.
-    const fromPin = hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current);
+    // iOS can echo the keyboard clamp after we pin the new composer padding.
+    const atPreviousBottom = shouldAutoScrollRef.current && pinnedScrollTopRef.current !== null &&
+      node.scrollTop === lastComposerScrollTopRef.current;
+    const fromPin = atPreviousBottom || hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current);
     pinnedScrollTopRef.current = fromPin ? node.scrollTop : null;
     const grewBelowPin = fromPin && distanceFromBottom > 1;
     const reflowedAway = reflowed && distanceFromBottom > AUTO_SCROLL_BOTTOM_THRESHOLD_PX;
@@ -179,17 +167,21 @@ export function useChatComposerLayoutState({
     }
     recordScrollPosition();
     const currentScrollTop = node.scrollTop;
-    const scrollDelta = currentScrollTop - lastComposerScrollTopRef.current;
+    const previousScrollTop = lastComposerScrollTopRef.current;
+    const scrollDelta = currentScrollTop - previousScrollTop;
     lastComposerScrollTopRef.current = currentScrollTop;
     if (canAutoHideComposer) {
-      if (scrollDelta > 10 && currentScrollTop > 72 && distanceFromBottom > AUTO_SCROLL_BOTTOM_THRESHOLD_PX) {
-        setComposerAutoHidden(true);
-      } else if (
-        scrollDelta < -10 ||
-        currentScrollTop <= 16 ||
-        distanceFromBottom <= AUTO_SCROLL_BOTTOM_THRESHOLD_PX
-      ) {
-        setComposerAutoHidden(false);
+      if (shouldAutoScrollRef.current || isChatInputFocused()) {
+        showComposer();
+      } else if (!reflowed && !fromPin) {
+        // Count slow drags across events, ignoring iOS rubber-banding above the first row.
+        const delta = Math.max(0, currentScrollTop) - Math.max(0, previousScrollTop);
+        const travel = composerTravelRef.current;
+        composerTravelRef.current = travel * delta < 0 ? delta : travel + delta;
+        if (Math.abs(composerTravelRef.current) >= COMPOSER_SCROLL_THRESHOLD_PX) {
+          setComposerAutoHidden(composerTravelRef.current < 0);
+          composerTravelRef.current = 0;
+        }
       }
     }
     if (
@@ -204,6 +196,7 @@ export function useChatComposerLayoutState({
     autoScrollPendingRef,
     canAutoHideComposer,
     hasMoreHistory,
+    isChatInputFocused,
     isHistoryLoading,
     lastComposerScrollTopRef,
     lastScrollHeightRef,
@@ -212,12 +205,13 @@ export function useChatComposerLayoutState({
     requestOlderMessages,
     scrollContainerRef,
     shouldAutoScrollRef,
+    showComposer,
   ]);
 
   useLayoutEffect(() => {
-    setComposerAutoHidden(false);
+    showComposer();
     lastComposerScrollTopRef.current = scrollContainerRef.current?.scrollTop ?? 0;
-  }, [activeConversationId, lastComposerScrollTopRef, scrollContainerRef]);
+  }, [activeConversationId, lastComposerScrollTopRef, scrollContainerRef, showComposer]);
 
   useEffect(() => {
     // Software-keyboard occlusion happens on touch-like web browsers (mobile
@@ -294,6 +288,9 @@ export function useChatComposerLayoutState({
     };
 
     const handleFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof HTMLElement && event.target.closest(".chat-composer-form")) {
+        showComposer();
+      }
       if (!isKeyboardRelevantNode(event.target)) {
         return;
       }
@@ -334,7 +331,7 @@ export function useChatComposerLayoutState({
         window.cancelAnimationFrame(frameId);
       }
     };
-  }, [rootRef, touchLikeInput]);
+  }, [rootRef, showComposer, touchLikeInput]);
 
   useEffect(() => {
     const overlay = composerOverlayRef.current;
@@ -371,9 +368,9 @@ export function useChatComposerLayoutState({
 
   useEffect(() => {
     if (!canAutoHideComposer) {
-      setComposerAutoHidden(false);
+      showComposer();
     }
-  }, [canAutoHideComposer]);
+  }, [canAutoHideComposer, showComposer]);
 
   // The two nodes this measures arrive at different moments: the composer
   // with the panel, the transcript once the conversation resolves, and a
@@ -428,18 +425,34 @@ export function useChatComposerLayoutState({
     const syncOverlap = () => {
       // A pane can finish resizing without scrolling. The next wheel event
       // belongs to the reader, even if the previous scroll was at another size.
-      lastScrollViewportSizeRef.current = { width: scrollContainer.clientWidth, height: scrollContainer.clientHeight };
+      const previous = lastScrollViewportSizeRef.current;
+      const height = scrollContainer.clientHeight;
+      if (previous && height > previous.height && shouldAutoScrollRef.current) {
+        // A taller viewport clamps the old bottom even before its scroll event.
+        lastComposerScrollTopRef.current = Math.max(0, lastScrollHeightRef.current - height);
+      }
+      lastScrollViewportSizeRef.current = { width: scrollContainer.clientWidth, height };
+      // Collapsing a row can remove the scroll range without a scroll event at the top.
+      if (scrollContainer.clientHeight > 0 && scrollContainer.scrollHeight <= scrollContainer.clientHeight) {
+        showComposer();
+      }
       const visualViewport = window.visualViewport;
       const frameRect = frame.getBoundingClientRect();
+      // Reserve the bottom-aligned composer even if measured partway through its slide.
+      const overlayRect = overlay.getBoundingClientRect();
       const overlapPx = Math.min(
         getChatScrollObstructionPaddingPx({
           scrollContainerBottom: frameRect.bottom,
-          composerOverlayTop: overlay.getBoundingClientRect().top,
+          composerOverlayTop: Math.min(overlayRect.top, frameRect.bottom - overlayRect.height),
           visualViewportHeight: visualViewport ? visualViewport.height : null,
           visualViewportOffsetTop: visualViewport ? visualViewport.offsetTop : null,
         }),
         Math.max(0, Math.floor(frameRect.height)),
       );
+      // Keep focus reveals above the jump row without adding scrollable space.
+      const bar = overlay.firstElementChild;
+      scrollContainer.style.scrollPaddingBottom = bar instanceof HTMLElement && bar.classList.contains("chat-latest-bar")
+        ? `${overlapPx + bar.offsetHeight}px` : "";
       setComposerScrollOverlapPaddingPx((current) => (current === overlapPx ? current : overlapPx));
     };
     const scheduleSync = () => {

@@ -345,6 +345,45 @@ describe("useChatScrollController", () => {
     expect(controller!.isHistoryReadingReady()).toBe(true);
   });
 
+  it.each(["scrollend", "timeout"])("prefetches during a touch drag and waits for momentum to end via %s", async (end) => {
+    vi.useFakeTimers();
+    try {
+      let controller: ReturnType<typeof useChatScrollController>;
+      const insert = vi.fn();
+      const load = vi.fn(async (beforePrepend?: () => Promise<void> | null) => {
+        await beforePrepend?.();
+        insert();
+      });
+      await act(async () => root.render(<AnchorHarness conversationId={`touch-${end}`} hasMoreHistory
+        rows={[{ id: "reading", top: 0, height: 800 }]} scrollHeight={800} loadOlderMessages={load}
+        onController={value => { controller = value; }} />));
+      const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+      node.dispatchEvent(new TouchEvent("touchstart"));
+      await act(async () => controller.requestOlderMessages());
+      expect(load).toHaveBeenCalledOnce();
+      await act(async () => vi.advanceTimersByTimeAsync(500));
+      expect(insert).not.toHaveBeenCalled();
+
+      if (end === "timeout") {
+        node.dispatchEvent(new TouchEvent("touchend", { touches: [{} as Touch] }));
+        await act(async () => vi.advanceTimersByTimeAsync(500));
+        expect(insert).not.toHaveBeenCalled();
+        document.body.dispatchEvent(new TouchEvent("touchcancel"));
+      } else {
+        node.dispatchEvent(new TouchEvent("touchend"));
+      }
+      await act(async () => vi.advanceTimersByTimeAsync(80));
+      node.dispatchEvent(new Event("scroll"));
+      await act(async () => vi.advanceTimersByTimeAsync(80));
+      expect(insert).not.toHaveBeenCalled();
+      await act(async () => {
+        if (end === "scrollend") node.dispatchEvent(new Event("scrollend"));
+        else await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(insert).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each([0, 400])("keeps the live reading position when the browser already compensated %i px of a prepend", async (browserShift) => {
     const conversationId = `prepend-${browserShift}`;
     let controller: ReturnType<typeof useChatScrollController>;
@@ -589,28 +628,33 @@ describe("useChatScrollController", () => {
     expect(restored.scrollTop).toBe(480);
   });
 
-  it.each([false, true])("keeps the reader inside a long reply through saving (gap %s)", async gap => {
+  it.each([
+    { position: "inside", gap: false, top: 681 },
+    { position: "inside", gap: true, top: 681 },
+    { position: "above", gap: true, top: 312 },
+  ])("keeps the reading position $position a long reply through saving (gap $gap)", async ({ position, gap, top }) => {
     const conversationId = "finishing-reply";
     const initial = [createMessage("question")];
     const render = (id: string) => act(async () => root.render(
       <AnchorHarness conversationId={conversationId} historyMessages={id === "answer" ? undefined : initial}
-        scrollHeight={id ? 1800 : 200} rows={[
-          { id: "question", top: 0, height: 150 }, ...id ? [{ id, top: 150, height: 1650 }] : [],
+        scrollHeight={id ? 1800 : 500} rows={[
+          { id: "question", top: 0, height: 500 }, ...id ? [{ id, top: 500, height: 1300 }] : [],
         ]} />,
     ));
     await render("reply-draft:job");
     const scroller = container.querySelector('[data-testid="anchor-scroll"]') as HTMLDivElement;
-    scroller.scrollTop = 381;
+    scroller.scrollTop = top;
     scroller.dispatchEvent(new Event("scroll"));
-    expect(savedAnchor(conversationId)).toBe("reply-draft:job");
+    expect(savedAnchor(conversationId)).toBe(position === "inside" ? "reply-draft:job" : "question");
     if (gap) {
       // The terminal event removes the draft before history delivers the answer.
       await render("");
-      scroller.scrollTop = 0;
+      scroller.scrollTop = 300; // WebKit clamps to the shorter transcript.
+      scroller.dispatchEvent(new Event("scroll"));
     }
     await render("answer");
-    expect(scroller.scrollTop).toBe(381);
-    expect(savedAnchor(conversationId)).toBe("answer");
+    expect(scroller.scrollTop).toBe(top);
+    expect(savedAnchor(conversationId)).toBe(position === "inside" ? "answer" : "question");
   });
 
   it("starts at the oldest retained row when the saved anchor was evicted", async () => {
@@ -659,6 +703,21 @@ describe("useChatScrollController", () => {
       { id: "new", top: 0, height: 800 },
     ]} />));
     expect((container.querySelector('[data-testid="anchor-scroll"]') as HTMLDivElement).scrollTop).toBe(600);
+  });
+
+  it("pins reply growth before paint while leaving a reader who scrolled up alone", async () => {
+    const rows = [{ id: "reply-draft:job", top: 0, height: 1000 }];
+    await act(async () => root.render(<AnchorHarness conversationId="live-growth" rows={rows} scrollHeight={1000} />));
+    const node = container.querySelector('[data-testid="anchor-scroll"]') as HTMLDivElement;
+    expect(node.scrollTop).toBe(800);
+    Object.defineProperty(node, "scrollHeight", { get: () => 1098, configurable: true });
+    resizeCallback?.([], {} as ResizeObserver);
+    expect(node.scrollTop).toBe(898);
+    node.scrollTop = 740;
+    node.dispatchEvent(new Event("scroll"));
+    Object.defineProperty(node, "scrollHeight", { get: () => 1158, configurable: true });
+    resizeCallback?.([], {} as ResizeObserver);
+    expect(node.scrollTop).toBe(740);
   });
 
   it("keeps following the bottom when a row grows between the pin and its scroll event", async () => {

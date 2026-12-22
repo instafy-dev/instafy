@@ -15,6 +15,7 @@ vi.mock("../useConversationProviderEffects", async () => ({
   useConversationMetadataPersistence: (await import("../useConversationMetadataPersistence")).useConversationMetadataPersistence,
 }));
 import { ConversationsProvider, useConversations } from "../ConversationsProvider";
+import { persistWorkspaceTabsState } from "../../workspace/workspaceTabPersistence";
 import { createConversationGoal } from "../conversationGoals";
 
 let current: ReturnType<typeof useConversations>;
@@ -47,6 +48,24 @@ it("restores the mounted composer after reload and clears persisted text after s
   await draft("");
   await act(async () => root.unmount()); root = createRoot(container); await render();
   expect(current.activeConversation?.draft).toBe("");
+});
+
+it.each([null, "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee"])("reopens the selected draft on a bare launch with controller %s", async (controllerId) => {
+  await render();
+  if (controllerId) await act(async () => current.setConversationControllerId("draft-chat", controllerId));
+  await draft("Keep this message");
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  window.history.replaceState(null, "", "/studio");
+  persistWorkspaceTabsState({ projects: { [session.projectId]: {
+    conversations: ["draft-chat"], activeConversationId: "draft-chat",
+  } } });
+  try {
+    await render();
+    expect(current.activeConversation).toMatchObject({ localId: "draft-chat", controllerId, draft: "Keep this message" });
+  } finally {
+    localStorage.removeItem("instafy.workspace.tabs");
+  }
 });
 
 it("isolates drafts through space changes and an A to B to A account switch", async () => {

@@ -45,6 +45,7 @@ import {
   controllerConversationHasRemoteMessages,
 } from "./conversationRemoteHistory";
 import { isRecord } from "../utils/isRecord";
+import { savedChatForStartup } from "../workspace/workspaceTabPersistence";
 
 const CONTROLLER_CONVERSATION_BACKFILL_INTERVAL_MS = 30_000;
 // A hydration that fails outright (no session token yet, controller hiccup)
@@ -605,35 +606,38 @@ export function useConversationControllerSync({
         if (!activeLocalConversation || !isEmptyConversationPlaceholder(activeLocalConversation)) {
           return false;
         }
-        if (latestState.conversations.length !== 1) {
-          return false;
-        }
         if (typeof window === "undefined") {
           return true;
         }
         try {
           const params = new URLSearchParams(window.location.search);
           const controllerParam = params.get("conversationControllerId");
-          return !isUuid(controllerParam ?? "");
+          return !isUuid(controllerParam ?? "") && !params.get("conversationId")?.trim();
         } catch {
           return true;
         }
       })();
 
       if (shouldAutoSelectControllerConversation) {
-        const latestRemote = [...remoteConversations]
+        // Resolve the saved tab before selecting a default. Once a conversation
+        // is active, the tab strip follows that choice and persists it again.
+        const savedId = savedChatForStartup(projectId);
+        const candidates = remoteConversations
           .filter((remote) => isUuid(typeof remote?.id === "string" ? remote.id : ""))
           .filter((remote) => !hasRecommendationOrigin(remote.metadata))
           // A tool's own work thread is not the chat to land in.
           .filter((remote) => toolSourceOf(remote.metadata) === null)
+          .filter((remote) => extractConversationLifecycleFromMetadata(remote.metadata, currentUserId) === "active")
           .map((remote) => ({
-            controllerId: remote.id as string,
-            createdAt: parseTimestamp(remote.createdAt ?? null),
-          }))
-          .sort((a, b) => b.createdAt - a.createdAt)[0];
-        const candidateLocalId = latestRemote
-          ? controllerToLocal.get(latestRemote.controllerId) ?? null
-          : null;
+            localId: controllerToLocal.get(remote.id),
+            controllerId: remote.id,
+            createdAt: parseTimestamp(remote.createdAt),
+          }));
+        const restored = savedId
+          ? candidates.find((chat) => chat.localId === savedId || chat.controllerId === savedId)
+          : undefined;
+        const candidateLocalId = restored?.localId ?? (latestState.conversations.length === 1
+          ? candidates.sort((a, b) => b.createdAt - a.createdAt)[0]?.localId : null);
         if (
           activeLocalConversation &&
           candidateLocalId &&

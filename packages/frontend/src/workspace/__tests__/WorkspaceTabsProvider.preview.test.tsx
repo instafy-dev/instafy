@@ -778,6 +778,24 @@ describe("conversation preview tabs", () => {
     expect(api.tabs.some((tab) => tab.kind === "panel" && tab.panel === "home")).toBe(true);
   });
 
+  it("keeps a controller-linked tab active beside a saved draft after hydration", async () => {
+    const draft = conversation("a", { draft: "Not finished" });
+    persistWorkspaceTabsState({ projects: {
+      [projectA]: { conversations: ["a", "remote-b"], activeConversationId: "remote-b" },
+    } });
+    fixture.conversations = [createInitialConversation({ localId: "placeholder" }), draft];
+    fixture.activeConversationId = "placeholder";
+    fixture.historyResolved = false;
+    await render({ conversationWorkspaceUserId: "user-a" });
+    fixture.conversations = [draft, conversation("b")];
+    fixture.activeConversationId = "b";
+    fixture.historyResolved = true;
+    await render({ conversationWorkspaceUserId: "user-a" });
+    expect(fixture.activeConversationId).toBe("b");
+    expect(api.activeTab?.id).toBe(getTabIdForConversation("b"));
+    expect(loadPersistedWorkspaceTabs()?.projects[projectA].activeConversationId).toBe("b");
+  });
+
   it("restores each space's own preview and kept tabs", async () => {
     persistWorkspaceTabsState({ projects: {
       [projectA]: { conversations: ["a", "b"], activeConversationId: "b", previewConversationId: "b" },
