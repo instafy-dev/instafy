@@ -373,8 +373,10 @@ describe("Group controls in a site preview", () => {
 
     await act(async () => container.querySelector<HTMLButtonElement>("[data-testid=site-preview-reload]")!.click());
     await tick();
-    expect(frame().contentWindow).not.toBe(target);
-    const fresh = vi.spyOn(frame().contentWindow!, "postMessage");
+    // A negated toBe still deep-compares the detached jsdom window on Node 20.
+    const replacement = frame().contentWindow!;
+    expect(replacement !== target).toBe(true);
+    const fresh = vi.spyOn(replacement, "postMessage");
     await verify();
     await act(async () => frame().dispatchEvent(new Event("load")));
     await post("layout-ack", { drawn: true, supports: ["map-resume", "view"] });
