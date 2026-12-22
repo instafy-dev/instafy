@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { Capacitor } from "@capacitor/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createInitialConversation, type ConversationsState } from "../conversationState";
 import { restoreConversationDrafts, saveConversationDrafts } from "../conversationDraftStorage";
@@ -7,9 +8,35 @@ function state(projectKey = "space-a"): ConversationsState {
   return { projectKey, conversations: [createInitialConversation({ localId: "new-chat" })],
     activeId: "new-chat", sequence: 2, runMap: {} };
 }
-beforeEach(() => { sessionStorage.clear(); vi.restoreAllMocks(); });
+beforeEach(() => { localStorage.clear(); sessionStorage.clear(); vi.restoreAllMocks(); });
 
 describe("conversation draft reloads", () => {
+  it.each(["desktop", "mobile"])("restores unsent text across a full %s restart", (platform) => {
+    if (platform === "mobile") vi.spyOn(Capacitor, "isNativePlatform").mockReturnValue(true);
+    else vi.stubGlobal("instafyDesktop", {});
+    try {
+      const original = state();
+      original.conversations[0].draft = "Picnic in the rain?";
+      saveConversationDrafts("user-a", original);
+      sessionStorage.clear();
+      expect(restoreConversationDrafts("user-b", state()).conversations[0].draft).toBe("");
+      expect(restoreConversationDrafts("user-a", state("space-b")).conversations[0].draft).toBe("");
+      expect(restoreConversationDrafts("user-a", state()).conversations[0].draft).toBe("Picnic in the rain?");
+      saveConversationDrafts("user-a", state());
+      expect(localStorage.length).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps web drafts in their original tab", () => {
+    const original = state();
+    original.conversations[0].draft = "This tab only";
+    saveConversationDrafts("user-a", original);
+    sessionStorage.clear();
+    expect(restoreConversationDrafts("user-a", state()).conversations[0].draft).toBe("");
+  });
+
   it.each(["request", "review"])("keeps the private %s draft's choice across a reload without account details", (mode) => {
     const original = state();
     const review = { mode, requireDifferentAi: true,
