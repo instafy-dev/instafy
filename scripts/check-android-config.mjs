@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { androidLocationPermissionErrors } from "./lib/androidLocationPermissions.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -122,16 +123,8 @@ expectContains(
 );
 
 const manifest = read(paths.manifest);
-// The WebView asks for both foreground permissions together on Android 12+.
-const permissions = manifest.replace(/<!--[\s\S]*?-->/g, "").match(/<uses-permission\b[^>]*>/g) ?? [];
-for (const name of ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"]) {
-  const entries = permissions.filter(tag => tag.includes(`android:name="android.permission.${name}"`));
-  if (entries.length !== 1 || /android:maxSdkVersion|tools:node/.test(entries[0])) {
-    failures.push(`${relative(paths.manifest)} must declare ${name} once without an SDK cap`);
-  }
-}
-if (permissions.some(tag => tag.includes("android.permission.ACCESS_BACKGROUND_LOCATION"))) {
-  failures.push(`${relative(paths.manifest)} must keep location access foreground-only`);
+for (const error of androidLocationPermissionErrors(manifest)) {
+  failures.push(`${relative(paths.manifest)} ${error}`);
 }
 expectContains(
   manifest,
