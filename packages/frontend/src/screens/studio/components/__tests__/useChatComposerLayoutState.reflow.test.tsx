@@ -14,6 +14,7 @@ import { useChatComposerLayoutState } from "../useChatComposerLayoutState";
 let state: ReturnType<typeof useChatComposerLayoutState> | null = null;
 let scroller: HTMLDivElement | null = null;
 let autoScrollRef: MutableRefObject<boolean> | null = null;
+let heightRef: MutableRefObject<number> | null = null;
 let pinnedRef: MutableRefObject<number | null> | null = null;
 const box = { width: 1152, height: 848, scrollHeight: 1578 };
 
@@ -30,6 +31,7 @@ function Harness({ requestOlderMessages, mobile = false, inputValue = "" }: {
   autoScrollRef = autoScroll;
   const lastTop = useRef(0);
   const lastHeight = useRef(0);
+  heightRef = lastHeight;
   const pinned = useRef<number | null>(null);
   pinnedRef = pinned;
   state = useChatComposerLayoutState({
@@ -218,6 +220,36 @@ describe("useChatComposerLayoutState: a reflow is not the reader scrolling", () 
 // reading the event as "the reader scrolled up" left the newest message under
 // the composer.
 describe("useChatComposerLayoutState: the echo of our own pin is not the reader scrolling", () => {
+  it("keeps following the previous bottom when keyboard dismissal clamps the old pin", async () => {
+    await act(async () => root.render(<Harness />));
+    pinnedRef!.current = 730;
+    await scrollEvent(730);
+    box.height += 335;
+    state!.syncComposerOverlap();
+    box.scrollHeight += 26;
+    await scrollEvent(395);
+    expect(scroller!.scrollTop).toBe(421);
+    expect(autoScrollRef!.current).toBe(true);
+  });
+
+  it.each([true, false])("ignores a delayed keyboard clamp (initial scroll event: %s)", async (initialScroll) => {
+    await act(async () => root.render(<Harness mobile />));
+    pinnedRef!.current = 730;
+    await scrollEvent(730);
+    box.height += 335;
+    if (initialScroll) await scrollEvent(395);
+    state!.syncComposerOverlap();
+    box.scrollHeight += 26;
+    pinnedRef!.current = 421;
+    heightRef!.current = box.scrollHeight;
+
+    await scrollEvent(395);
+    expect(scroller!.scrollTop).toBe(421);
+    expect(autoScrollRef!.current).toBe(true);
+    await scrollEvent(380);
+    expect(autoScrollRef!.current).toBe(false);
+  });
+
   it("keeps following and closes the gap when rows grew after the pin", async () => {
     await act(async () => root.render(<Harness />));
     pinnedRef!.current = 1578 - 848;

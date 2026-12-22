@@ -2411,6 +2411,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     messageTargetActive: messageTargetActive || Boolean(filterId),
     scrollContainerRef,
     shouldAutoScrollRef,
+    pinnedScrollTopRef,
     isReadingReady: isHistoryReadingReady,
     onJumpToLatest: () => {
       if (messageTargetActive) returnToLatestMessages();

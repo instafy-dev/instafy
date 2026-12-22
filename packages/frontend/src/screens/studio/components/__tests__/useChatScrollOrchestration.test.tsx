@@ -705,6 +705,21 @@ describe("useChatScrollController", () => {
     expect((container.querySelector('[data-testid="anchor-scroll"]') as HTMLDivElement).scrollTop).toBe(600);
   });
 
+  it("pins reply growth before paint while leaving a reader who scrolled up alone", async () => {
+    const rows = [{ id: "reply-draft:job", top: 0, height: 1000 }];
+    await act(async () => root.render(<AnchorHarness conversationId="live-growth" rows={rows} scrollHeight={1000} />));
+    const node = container.querySelector('[data-testid="anchor-scroll"]') as HTMLDivElement;
+    expect(node.scrollTop).toBe(800);
+    Object.defineProperty(node, "scrollHeight", { get: () => 1098, configurable: true });
+    resizeCallback?.([], {} as ResizeObserver);
+    expect(node.scrollTop).toBe(898);
+    node.scrollTop = 740;
+    node.dispatchEvent(new Event("scroll"));
+    Object.defineProperty(node, "scrollHeight", { get: () => 1158, configurable: true });
+    resizeCallback?.([], {} as ResizeObserver);
+    expect(node.scrollTop).toBe(740);
+  });
+
   it("keeps following the bottom when a row grows between the pin and its scroll event", async () => {
     // Measured on a cold load: the history pin landed at the bottom, a late row
     // grew the transcript by 31px before the browser reported the pin as a
