@@ -56,7 +56,7 @@ interface UseConversationResult {
   isInitialHistoryLoading: boolean;
   initialHistoryError: string | null;
   retryInitialHistory: () => Promise<void>;
-  loadOlderMessages: () => Promise<void>;
+  loadOlderMessages: ReturnType<typeof useConversationHistoryState>["loadOlderMessages"];
   onSelectConversation: (conversationId: string) => void;
   onCreateConversation: () => void;
   onCloseConversation: (conversationId: string) => void;

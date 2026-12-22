@@ -211,6 +211,27 @@ describe("useConversationHistoryState", () => {
     expect(mocks.listMessages).not.toHaveBeenCalled();
   });
 
+  it("fetches immediately but keeps older rows out of the transcript during a swipe", async () => {
+    const older = historyPage("conversation-a", "Earlier");
+    older.messages[0].id = "earlier";
+    mocks.listMessages
+      .mockResolvedValueOnce({ ...historyPage("conversation-a", "Latest"), nextCursor: "first", hasMore: true })
+      .mockResolvedValueOnce(older);
+
+    await select("conversation-a");
+    let finish!: () => void;
+    const idle = new Promise<void>(resolve => { finish = resolve; });
+    await act(async () => { void latestHistoryState.loadOlderMessages(() => idle); });
+    await advance(1);
+    expect(mocks.listMessages).toHaveBeenCalledTimes(2);
+    expect(latestHistoryState.isHistoryLoading).toBe(true);
+    expect(container.textContent).toBe("Latest");
+    await act(async () => finish());
+    await advance(1);
+    expect(container.textContent).toContain("Earlier");
+    expect(latestHistoryState.isHistoryLoading).toBe(false);
+  });
+
   it("keeps equally timestamped older pages out of arrival candidates while accepting a newest-page arrival", async () => {
     const initialMessage = historyPage("conversation-a", "Original newest message").messages[0];
     const olderMessage = { ...initialMessage, id: "older-message", content: "Older pagination row" };

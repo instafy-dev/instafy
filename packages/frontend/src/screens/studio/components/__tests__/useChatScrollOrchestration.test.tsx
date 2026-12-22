@@ -345,6 +345,45 @@ describe("useChatScrollController", () => {
     expect(controller!.isHistoryReadingReady()).toBe(true);
   });
 
+  it.each(["scrollend", "timeout"])("prefetches during a touch drag and waits for momentum to end via %s", async (end) => {
+    vi.useFakeTimers();
+    try {
+      let controller: ReturnType<typeof useChatScrollController>;
+      const insert = vi.fn();
+      const load = vi.fn(async (beforePrepend?: () => Promise<void> | null) => {
+        await beforePrepend?.();
+        insert();
+      });
+      await act(async () => root.render(<AnchorHarness conversationId={`touch-${end}`} hasMoreHistory
+        rows={[{ id: "reading", top: 0, height: 800 }]} scrollHeight={800} loadOlderMessages={load}
+        onController={value => { controller = value; }} />));
+      const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+      node.dispatchEvent(new TouchEvent("touchstart"));
+      await act(async () => controller.requestOlderMessages());
+      expect(load).toHaveBeenCalledOnce();
+      await act(async () => vi.advanceTimersByTimeAsync(500));
+      expect(insert).not.toHaveBeenCalled();
+
+      if (end === "timeout") {
+        node.dispatchEvent(new TouchEvent("touchend", { touches: [{} as Touch] }));
+        await act(async () => vi.advanceTimersByTimeAsync(500));
+        expect(insert).not.toHaveBeenCalled();
+        document.body.dispatchEvent(new TouchEvent("touchcancel"));
+      } else {
+        node.dispatchEvent(new TouchEvent("touchend"));
+      }
+      await act(async () => vi.advanceTimersByTimeAsync(80));
+      node.dispatchEvent(new Event("scroll"));
+      await act(async () => vi.advanceTimersByTimeAsync(80));
+      expect(insert).not.toHaveBeenCalled();
+      await act(async () => {
+        if (end === "scrollend") node.dispatchEvent(new Event("scrollend"));
+        else await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(insert).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each([0, 400])("keeps the live reading position when the browser already compensated %i px of a prepend", async (browserShift) => {
     const conversationId = `prepend-${browserShift}`;
     let controller: ReturnType<typeof useChatScrollController>;

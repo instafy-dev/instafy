@@ -114,8 +114,9 @@ are not resurrected; older chats outside that activity remain discoverable via
 Chats and search. The shortcuts follow Home's selected team filter.
 
 In live chats and chats opened from search, scrolling up starts loading older
-messages within two screens of the top. When the page arrives, Studio keeps the
-message you are reading in place, even if you kept scrolling during the request.
+messages within two screens of the top. On touch screens, Studio fetches the
+page during the swipe and inserts the older rows once scrolling settles. The
+message you are reading stays in place even if you scrolled during the request.
 
 Scrolling down near the end of a historical message window automatically loads
 the next page while preserving the reading position. Search-result reveals and
