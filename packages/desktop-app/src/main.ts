@@ -7,7 +7,8 @@ import {
   type StoredStudioLocationConsent,
   type StudioLocationPermissionState,
 } from "./studioPermissions";
-import { BrowserWindow, Menu, Notification, app, dialog, ipcMain, net, shell } from "electron";
+import { BrowserWindow, Menu, Notification, app, dialog, ipcMain, net, powerMonitor, shell } from "electron";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -2283,7 +2284,38 @@ function broadcastPersonalBrowserStatus(status: PersonalBrowserStatus) {
   }
 }
 
+function watchForMacReopen() {
+  if (
+    process.platform !== "darwin" ||
+    !app.isPackaged ||
+    allowMultipleInstances ||
+    desktopUserDataDir ||
+    app.commandLine.hasSwitch("user-data-dir") ||
+    smokeParentWatchdogConfig ||
+    getStartUrl() !== DEFAULT_PROD_URL
+  ) {
+    return;
+  }
+
+  // A normal open during native shutdown targets this process, even after
+  // Electron stops delivering activate. Only the default profile can be
+  // reopened without replaying arguments or an updater handoff.
+  const onQuit = () => {
+    if (!desktopQuitApproved || pendingDesktopUpdateInstall) return;
+    const helper = path.join(process.resourcesPath, "..", "Helpers", "instafy-reopen");
+    app.hide();
+    spawn(helper, [], { detached: true, stdio: "ignore" })
+      .on("error", (error) => desktopLog("warn", "[instafy-desktop] reopen helper unavailable", {
+        message: error.message,
+      }))
+      .unref();
+  };
+  app.once("will-quit", onQuit);
+  powerMonitor.once("shutdown", () => app.removeListener("will-quit", onQuit));
+}
+
 app.whenReady().then(() => {
+  watchForMacReopen();
   personalBrowserHost = new PersonalBrowserHost({
     enabled: isPersonalBrowserFeatureEnabled(process.env.INSTAFY_DESKTOP_PERSONAL_BROWSER),
     onReleaseExpiry: expirePersonalBrowserRelease,

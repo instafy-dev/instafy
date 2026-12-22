@@ -194,9 +194,12 @@ function findSingleMacApp(root) {
   return apps[0];
 }
 
-function verifySignedMacAppUnder(root) {
-  if (!requireSignedArtifacts) return;
+function verifyMacAppUnder(root) {
   const appPath = findSingleMacApp(root);
+  const helper = path.join(appPath, "Contents", "Helpers", "instafy-reopen");
+  if (!fs.lstatSync(helper).isFile()) throw new Error("Expected a regular macOS reopen helper.");
+  fs.accessSync(helper, fs.constants.X_OK);
+  if (!requireSignedArtifacts) return;
   run("codesign", ["--verify", "--deep", "--strict", "--verbose=2", appPath]);
   run("xcrun", ["stapler", "validate", appPath]);
 }
@@ -231,11 +234,11 @@ async function verifyMacArtifacts() {
   try {
     run("ditto", ["-x", "-k", zip, zipRoot]);
     await verifyRuntimeUnder(zipRoot);
-    verifySignedMacAppUnder(zipRoot);
+    verifyMacAppUnder(zipRoot);
     run("hdiutil", ["attach", "-readonly", "-nobrowse", "-mountpoint", mountRoot, dmg]);
     mounted = true;
     await verifyRuntimeUnder(mountRoot);
-    verifySignedMacAppUnder(mountRoot);
+    verifyMacAppUnder(mountRoot);
   } finally {
     if (mounted) detachVerificationDiskImage(mountRoot);
     fs.rmSync(zipRoot, { recursive: true, force: true });
