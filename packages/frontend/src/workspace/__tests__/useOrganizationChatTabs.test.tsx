@@ -32,6 +32,25 @@ it("lists only the open space's chats, and brings a space's chats back with it",
   await visit("a"); expect(ids()).toEqual([organizationChatId("a", "same")]);
   expect(result.tabs[0].spaceName).toBe("Autofix");
 });
+it("reflects only this space's live drafts without copying them into saved shortcuts", async () => {
+  props.conversations = [{ ...chat(), draft: "Keep these words private" }];
+  await render();
+  expect(result.tabs[0].dirty).toBe(true);
+  expect(JSON.stringify(result.tabs)).not.toContain("Keep these words private");
+  expect(sessionStorage.getItem("instafy:organization-chat-tabs:v1:user")).not.toMatch(/Keep these words private|dirty/);
+
+  props.ready = false;
+  await render();
+  expect(result.tabs[0].dirty).toBe(false);
+  props.ready = true;
+  props.conversations = [{ ...chat(), draft: "   ", nextDraft: "Recovered text" }];
+  await render();
+  expect(result.tabs[0].dirty).toBe(true);
+  props.conversations = [{ ...chat(), draft: "   " }];
+  await render();
+  expect(result.tabs[0].dirty).toBe(false);
+});
+
 it("lists no chats when no space is open", async () => {
   await render();
   props = { ...props, projectId: null, ready: false, tabs: [], conversations: [] }; await render();

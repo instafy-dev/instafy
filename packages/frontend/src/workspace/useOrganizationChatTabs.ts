@@ -16,6 +16,7 @@ export type OrganizationChatReference = {
 };
 export type OrganizationChatTab = OrganizationChatReference & {
   spaceName: string;
+  dirty?: boolean;
   /** A browser prompt of the person's waits in this chat (never kept). */
   attention?: boolean;
 };
@@ -63,9 +64,10 @@ export function useOrganizationChatTabs({ userId, orgKey, projects, projectId, r
   // Account changes must never paint the preceding user's labels, even for one render.
   const state = useMemo(() => snapshot.userId === userId ? snapshot.state : read(userId), [snapshot, userId]);
   const project = projects.find(item => item.id === projectId);
+  const known = useMemo(() => new Map(conversations.filter(chat => chat.lifecycleStatus !== "deleted")
+    .map(chat => [chat.localId, chat])), [conversations]);
   const nextProject = useMemo(() => {
     if (!userId || !ready || !project || !projectId) return null;
-    const known = new Map(conversations.filter(chat => chat.lifecycleStatus !== "deleted").map(chat => [chat.localId, chat]));
     const previous = new Map((state[projectId] ?? []).map(tab => [tab.conversationId, tab]));
     return tabs.flatMap(tab => {
       if (tab.kind !== "conversation") return [];
@@ -79,7 +81,7 @@ export function useOrganizationChatTabs({ userId, orgKey, projects, projectId, r
         conversationId: chat.localId, controllerId: chat.controllerId ?? undefined, title: chat.title,
         preview: tab.preview === true, viewTabId, badge: tab.badge }];
     });
-  }, [activeTab, conversations, project, projectId, ready, state, tabs, userId]);
+  }, [activeTab, known, project, projectId, ready, state, tabs, userId]);
   const currentState = useMemo(() => nextProject && projectId ? { ...state, [projectId]: nextProject } : state, [nextProject, projectId, state]);
   useEffect(() => {
     if (snapshot.userId === userId && JSON.stringify(snapshot.state) === JSON.stringify(currentState)) return;
@@ -98,7 +100,11 @@ export function useOrganizationChatTabs({ userId, orgKey, projects, projectId, r
     if (!space || !projectId) return [];
     return (currentState[projectId] ?? [])
       .filter(tab => tab.orgKey === orgKey)
-      .map(tab => ({ ...tab, spaceName: space.name }));
-  }, [currentState, orgKey, projectId, projects]);
+      .map(tab => {
+        // Keep draft status out of saved references and scope it to the loaded space.
+        const chat = ready ? known.get(tab.conversationId) : undefined;
+        return { ...tab, spaceName: space.name, dirty: Boolean(chat?.draft.trim() || chat?.nextDraft?.trim()) };
+      });
+  }, [currentState, known, orgKey, projectId, projects, ready]);
   return { tabs: visible };
 }
