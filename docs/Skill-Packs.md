@@ -15,10 +15,14 @@ selection before requesting a whole-model change. The plugin keeps an editable B
 preview and scene record for each version. It supports assemblies of boxes and cylinders,
 local dimensions, rounded edges, positions, rotations and colors.
 
+For a fitted bookshelf, give the opening width and clearance on each side. A 1,000 mm gap
+with 10 mm on each side leaves 980 mm for the entire model. The agent should ask for missing
+height and depth limits before building. For a rough concept, you can let it suggest sizes.
+
 The pack includes the commands and recipes. On supported Linux x64 and ARM64 workers the first
 model can take a few minutes while the plugin prepares Blender. Later requests reuse verified
 packages when the same cache is available. If you run a local machine, see the
-[compatible Blender versions and setup options](https://github.com/instafy-dev/ar-skill-pack/blob/v0.4.0/README.md#editable-blender-models).
+[compatible Blender versions and setup options](https://github.com/instafy-dev/ar-skill-pack/blob/v0.4.1/README.md#editable-blender-models).
 
 ## Pinning
 
