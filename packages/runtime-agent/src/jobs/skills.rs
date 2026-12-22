@@ -3106,11 +3106,22 @@ mod tests {
         assert!(!workspace.path().join(".agents/skills").exists());
     }
 
-    // The full first-party set lives across four repositories. This test takes copies of
-    // the real installed packs and importable skill directories. It never runs the imports.
     #[tokio::test]
-    #[ignore = "requires installed packs and local import fixtures. See runtime-agent/README.md"]
+    #[ignore = "requires the updated Maps pack and local imports. See runtime-agent/README.md"]
     async fn first_party_skill_routes_smoke() {
+        check_first_party_skill_routes("interactive-map").await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the published Maps 0.1.43 pack and local imports. See runtime-agent/README.md"]
+    async fn pinned_skill_routes_smoke() {
+        // Before the pack declared "interactive map", the artifact workflow picked the builder.
+        check_first_party_skill_routes("instafy-interactive-artifacts").await;
+    }
+
+    // The full first-party set lives across four repositories. Use copies of the real
+    // installed packs and importable skill directories without running the imports.
+    async fn check_first_party_skill_routes(interactive_map_hint: &str) {
         use super::super::{
             DIRECT_WRITE_SKILL_HINTS_LEAD, RESTORED_SKILL_HINTS_LEAD, format_skill_hints, learn,
             runtime_pack_files,
@@ -3145,8 +3156,9 @@ mod tests {
                     "Import a skill from this repo",
                     "Find the metro route to the bookshop for Monday morning.",
                 ),
+                ("interactive-map", "Find hotels on a map", "Count the rows"),
                 (
-                    "interactive-map",
+                    interactive_map_hint,
                     "Plan an interactive map of Vienna",
                     "Map this array in JS",
                 ),

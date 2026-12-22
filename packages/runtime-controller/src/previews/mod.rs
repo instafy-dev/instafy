@@ -186,7 +186,9 @@ pub(crate) fn router() -> Router<AppState> {
         )
         .route(
             "/projects/:project_id/previews/:preview_id/shared-session",
-            get(shared_session::get).post(shared_session::post),
+            get(shared_session::get)
+                .post(shared_session::post)
+                .layer(DefaultBodyLimit::max(4096)),
         )
         .route(
             "/projects/:project_id/conversations/:conversation_id/shared-sessions",

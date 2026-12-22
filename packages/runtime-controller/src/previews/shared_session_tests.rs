@@ -391,6 +391,55 @@ async fn shared_location_hint_is_scoped_to_one_open() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn session_writes_require_bounded_json_before_creating_a_group() -> anyhow::Result<()> {
+    run(|f| {
+        Box::pin(async move {
+            let job = f.job(None).await?;
+            let preview = f.open(&job).await?;
+            let room = Room::new(&f, &preview).await?;
+            let invite = room.invite(&[f.users[1]]).to_string();
+            let post = |media: &str, body: String| {
+                f.app.clone().oneshot(
+                    Request::post(&room.path)
+                        .header(header::AUTHORIZATION, format!("Bearer {}", f.tokens[0]))
+                        .header(header::CONTENT_TYPE, media)
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+            };
+            let invalid = "Invalid session request";
+            for (media, body, message) in [
+                ("text/plain", invite.clone(), invalid),
+                ("application/json", "{".to_owned(), invalid),
+                (
+                    "application/json",
+                    format!("{invite:4097}"),
+                    "Session request too large",
+                ),
+            ] {
+                let response = post(media, body).await?;
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+                assert_eq!(
+                    response.headers()[header::CACHE_CONTROL],
+                    "private, no-store"
+                );
+                let bytes = axum::body::to_bytes(response.into_body(), 1024).await?;
+                assert_eq!(
+                    bytes.as_ref(),
+                    json!({"message":message}).to_string().as_bytes()
+                );
+            }
+            assert!(room.ok(0, JsonValue::Null).await?["session"].is_null());
+            let response =
+                post("application/json; charset=utf-8", format!("{invite:4096}")).await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            Ok(())
+        })
+    })
+    .await
+}
+
+#[tokio::test]
 async fn invitation_is_scoped_and_consent_is_per_user_and_generation() -> anyhow::Result<()> {
     run(|f| {
         Box::pin(async move {

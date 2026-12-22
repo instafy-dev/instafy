@@ -8,7 +8,7 @@ pub(crate) mod alerts;
 use std::collections::HashSet;
 use std::sync::MutexGuard;
 
-use axum::body::Bytes;
+use axum::extract::rejection::JsonRejection;
 use axum::http::{header, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use tokio::time::Instant;
@@ -33,7 +33,7 @@ const MAX_PER_CONVERSATION: usize = 8;
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
-enum Action {
+pub(super) enum Action {
     Invite {
         conversation_id: Uuid,
         preview_generation: String,
@@ -869,17 +869,9 @@ async fn handle(
     state: AppState,
     path: PreviewPath,
     headers: HeaderMap,
-    body: Option<Bytes>,
+    action: Option<Action>,
 ) -> ApiResult<Snapshot> {
     let received = Instant::now();
-    let action: Option<Action> = body
-        .map(|bytes| {
-            if bytes.len() > 4096 {
-                return Err(bad_request("Session request too large"));
-            }
-            serde_json::from_slice(&bytes).map_err(|_| bad_request("Invalid session request"))
-        })
-        .transpose()?;
     let user = caller(&state, &headers, action.as_ref()).await?;
     if let Some(op) = &action {
         op.validate(user)?;
@@ -912,9 +904,20 @@ pub(super) async fn post(
     State(state): State<AppState>,
     Path(path): Path<PreviewPath>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Result<Json<Action>, JsonRejection>,
 ) -> Response {
-    response(handle(state, path, headers, Some(body)).await)
+    let action = match body {
+        Ok(Json(action)) => action,
+        Err(error) => {
+            let message = if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                "Session request too large"
+            } else {
+                "Invalid session request"
+            };
+            return response::<Snapshot>(Err(bad_request(message)));
+        }
+    };
+    response(handle(state, path, headers, Some(action)).await)
 }
 
 pub(super) async fn list(

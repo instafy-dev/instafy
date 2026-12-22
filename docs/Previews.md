@@ -657,7 +657,8 @@ lose permission while offline, the open group view reconnects privately. To resu
 choose **Share location** again.
 
 The controller checks the signed-in user and the current conversation and preview permissions on
-every request. The invitation card and event stream contain no positions. The controller keeps only
+every request. Send shared-session actions as `application/json` with a body of at most 4 KiB.
+The invitation card and event stream contain no positions. The controller keeps only
 the latest position for each sharing member in memory. It expires after eight seconds and is cleared on pause,
 leave or end. Losing the other joined members stops the last person's sharing too. Sessions last up
 to four hours, bounded by the preview grant. They live on one controller process, so a restart ends
