@@ -136,6 +136,13 @@ function verifyUpdaterMetadata(metadataName) {
     (_filePath, name) => name === metadataName,
     metadataName,
   );
+  if (metadataName === "latest-mac.yml") {
+    const metadata = fs.readFileSync(metadataPath, "utf8");
+    const minimums = [...metadata.matchAll(/^minimumSystemVersion:(.*)$/gm)];
+    if (minimums.length !== 1 || unquoteYamlScalar(minimums[0][1]) !== "22.0.0") {
+      throw new Error("latest-mac.yml must require Darwin 22.0.0 (macOS 13).");
+    }
+  }
   for (const entry of parseUpdaterFiles(metadataPath)) {
     const name = artifactBasename(entry.url);
     const artifactPath = requireSingleFile(

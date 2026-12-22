@@ -134,7 +134,8 @@ export async function runLaunchSmoke(options, env = process.env) {
       exePath: electronApp.getPath("exe"),
     }));
     page = await app.firstWindow({ timeout: options.timeoutMs });
-    await page.waitForLoadState("domcontentloaded", { timeout: options.timeoutMs }).catch(() => {});
+    // Electron can expose the initial blank document before Studio navigates.
+    await page.waitForURL(/^https?:\/\//u, { waitUntil: "domcontentloaded", timeout: options.timeoutMs });
     const realExePath = (() => {
       try {
         return fs.realpathSync(runtime.exePath);

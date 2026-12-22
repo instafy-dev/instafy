@@ -1,6 +1,6 @@
 # Instafy Studio Desktop App (Electron)
 
-This package wraps the Instafy Studio web app in an Electron shell.
+This package wraps the Instafy Studio web app in an Electron shell. The macOS build requires macOS 13 or later on Apple silicon.
 
 ## Desktop-only features (minimal parity)
 
