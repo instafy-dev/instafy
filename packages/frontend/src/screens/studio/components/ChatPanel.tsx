@@ -2385,7 +2385,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     .filter((run) => run.conversationId === activeConversationEntry?.controllerId &&
       ["queued", "in_progress", "awaiting_approval"].includes(run.status))
     .map((run) => run.id)), [runs, activeConversationEntry?.controllerId]);
-  const replyDrafts = useReplyDraftMessages(activeConversationEntry?.controllerId ?? null, messages, activeReplyRunIds);
+  const waitingForSavedHistory = Boolean(activeConversationEntry?.hasRemoteMessages &&
+    (isInitialHistoryLoading || initialHistoryError));
+  const replyDrafts = useReplyDraftMessages(
+    activeConversationEntry?.controllerId ?? null, messages, activeReplyRunIds, waitingForSavedHistory,
+  );
   const { hasNewMessages, replyInProgress, jumpToLatest: jumpToNewMessages } = useChatNewMessages({
     visitKey: chatScrollSnapshotKey(chatScrollHistoryVisit),
     routeKey: location.key,
@@ -7287,7 +7291,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               typingStatusLabel={typingStatusLabel}
               typingStatusAriaLabel={typingStatusAriaLabel}
               suppressAssistantStatus={
-                showOutOfCreditsNotice || workspaceStartStall.showNotice || stoppedTurnNotice !== null || replyDrafts.draftingRunActive ||
+                waitingForSavedHistory || showOutOfCreditsNotice || workspaceStartStall.showNotice ||
+                stoppedTurnNotice !== null || replyDrafts.draftingRunActive ||
                 startupAlerts.suppressTyping ||
                 chatBrowserApprovalAsking || (showingSend && imageAttachments.some((attachment) => attachment.sending))
               }

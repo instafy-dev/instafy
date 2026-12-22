@@ -319,10 +319,14 @@ export function useReplyDraftMessages(
   conversationControllerId: string | null,
   messages: readonly ChatMessage[],
   activeRunIds: ReadonlySet<string>,
+  waitingForHistory = false,
 ): { messages: ChatMessage[]; draftingRunActive: boolean; stoppedReplies?: ReadonlyMap<string, ReplyDraft[]> } {
+  // Keep incoming snapshots in the store. Opening the transcript with the
+  // first page also skips animating through the text received while waiting.
+  const visibleId = waitingForHistory ? null : conversationControllerId;
   const list = useSyncExternalStore(
     subscribe,
-    () => conversationSnapshots(conversationControllerId),
+    () => conversationSnapshots(visibleId),
     () => EMPTY,
   );
   // Index the notices once per transcript, across all streaming updates.
@@ -382,5 +386,5 @@ export function useReplyDraftMessages(
     );
     return () => window.clearTimeout(timeoutId);
   }, [nextExpiry]);
-  return { ...view, messages: useDisplayedDrafts(conversationControllerId, view.messages) };
+  return { ...view, messages: useDisplayedDrafts(visibleId, view.messages) };
 }

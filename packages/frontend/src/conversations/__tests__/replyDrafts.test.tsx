@@ -172,8 +172,12 @@ describe("useReplyDraftMessages", () => {
   let rendered: Array<ReturnType<typeof useReplyDraftMessages>>;
   const activeRuns = new Set(["run-1"]);
 
-  function Transcript({ messages, activeRunIds }: { messages: ChatMessage[]; activeRunIds: ReadonlySet<string> }) {
-    rendered.push(useReplyDraftMessages("conversation-1", messages, activeRunIds));
+  function Transcript({ messages, activeRunIds, waitingForHistory }: {
+    messages: ChatMessage[];
+    activeRunIds: ReadonlySet<string>;
+    waitingForHistory?: boolean;
+  }) {
+    rendered.push(useReplyDraftMessages("conversation-1", messages, activeRunIds, waitingForHistory));
     return null;
   }
 
@@ -188,6 +192,17 @@ describe("useReplyDraftMessages", () => {
     await act(async () => root.unmount());
     clearReplyDrafts();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it("reveals the entire live snapshot with the first saved page, without replaying it", async () => {
+    await act(async () => root.render(<Transcript messages={[]} activeRunIds={activeRuns} waitingForHistory />));
+    const text = "An answer already several screens long. ".repeat(80);
+    await act(async () => applyReplyDraftEvent(draftEvent({ text })));
+    expect(rendered.every(frame => frame.messages.length === 0)).toBe(true);
+    const question = message({ role: "user", content: "Question" });
+    rendered = [];
+    await act(async () => root.render(<Transcript messages={[question]} activeRunIds={activeRuns} />));
+    expect(rendered[0].messages[0].content).toBe(text);
   });
 
   it("grows the draft and swaps it for the reply in the render that adds the reply", async () => {
