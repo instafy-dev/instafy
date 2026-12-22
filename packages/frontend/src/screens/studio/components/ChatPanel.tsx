@@ -7291,9 +7291,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               typingStatusLabel={typingStatusLabel}
               typingStatusAriaLabel={typingStatusAriaLabel}
               suppressAssistantStatus={
-                waitingForSavedHistory || showOutOfCreditsNotice || workspaceStartStall.showNotice ||
-                stoppedTurnNotice !== null || replyDrafts.draftingRunActive ||
-                startupAlerts.suppressTyping ||
+                showOutOfCreditsNotice || workspaceStartStall.showNotice || stoppedTurnNotice !== null ||
+                waitingForSavedHistory || replyDrafts.draftingRunActive || startupAlerts.suppressTyping ||
                 chatBrowserApprovalAsking || (showingSend && imageAttachments.some((attachment) => attachment.sending))
               }
               isThinkingLabelExpanded={isThinkingLabelExpanded}
