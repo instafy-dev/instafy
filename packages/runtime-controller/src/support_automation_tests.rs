@@ -2339,3 +2339,160 @@ async fn support_event_stays_pending_for_a_local_engine_job() -> anyhow::Result<
     })
     .await
 }
+
+#[tokio::test]
+async fn automation_connections_owner_status_and_exact_revocation() -> anyhow::Result<()> {
+    with_fixture("support-connections", async |case| {
+        case.set_status("paused").await?;
+        let bind = async || -> anyhow::Result<Uuid> {
+            sql_one(
+                &case.pool,
+                "insert into automation_connections
+                  (automation_id,owner_id,project_id,action,app_id,installation_id,account_id,repository_id)
+                 values ($1,$2,$3,'github.repository.metadata.read',11,12,13,9007199254740993) returning id",
+                &[&case.automation_id, &case.owner_id, &case.project_id],
+            )
+            .await
+        };
+        let request = async |method: &str, path: &str, user: &str| {
+            automation_json_request(&case.app, method, path, user, Value::Null).await
+        };
+        let owner = &case.owner_token;
+        let path = format!("/automations/{}/connections", case.automation_id);
+        assert_eq!(request("GET", &path, owner).await?, (StatusCode::OK, json!([])));
+        let id = bind().await?;
+        let target = format!("{path}/{id}");
+        let (status, items) = request("GET", &path, owner).await?;
+        assert_eq!(status, StatusCode::OK);
+        let granted = items[0]["grantedAt"].as_str().context("missing grant time")?;
+        assert_eq!(items, json!([{
+            "id": id, "action": "github.repository.metadata.read", "appId": "11",
+            "installationId": "12", "accountId": "13", "repositoryId": "9007199254740993",
+            "grantedAt": granted
+        }]));
+
+        // The operator also has project write access. Only the interactive
+        // owner can inspect or revoke, including when scoped to that same user.
+        let runtime = Uuid::new_v4().to_string();
+        let scoped = mint_scoped_token(&case.state.config, ScopedTokenRequest {
+            audience: runtime.clone(), subject: case.owner_id.to_string(),
+            project_id: case.project_id.to_string(), origin_id: None, runtime_id: Some(runtime),
+            protocol: None, scopes: vec!["support.event".into()],
+            lease_id: Some(Uuid::new_v4().to_string()), run_id: Some(Uuid::new_v4().to_string()),
+            prefer_runtime: None, ttl_seconds: Some(300),
+        }).map_err(|error| controller_error("scoped connection fixture", error))?;
+        for (method, url) in [("GET", &path), ("DELETE", &target)] {
+            for user in [&case.operator_token, &case.reporter_token] {
+                assert_eq!(request(method,url,user).await?.0, StatusCode::NOT_FOUND);
+            }
+            for token in ["service-role-token", scoped.token.as_str()] {
+                assert_eq!(request(method,url,token).await?.0, StatusCode::UNAUTHORIZED);
+            }
+        }
+        let other: Uuid = sql_one(
+            &case.pool,
+            "insert into automations(project_id,user_id,name,schedule_kind,interval_hours)
+             values ($1,$2,'another task','hourly',1) returning id",
+            &[&case.project_id, &case.owner_id],
+        ).await?;
+        let other_path = format!("/automations/{other}/connections");
+        assert_eq!(request("GET",&other_path,owner).await?, (StatusCode::OK, json!([])));
+        assert_eq!(request("DELETE",&format!("{other_path}/{id}"),owner).await?.0, StatusCode::NOT_FOUND);
+        assert_eq!(request("GET",&path,owner).await?.1, items);
+
+        case.set_status("active").await?;
+        let (status, revoked) = request("DELETE",&target,owner).await?;
+        assert_eq!(status, StatusCode::OK);
+        let when = revoked["revokedAt"].as_str().context("missing revocation time")?;
+        assert_eq!(revoked, json!({"id":id,"revokedAt":when}));
+        assert_eq!(request("GET",&path,owner).await?.1, json!([]));
+        case.set_status("paused").await?;
+        let replacement = bind().await?;
+        assert_ne!(id, replacement);
+        assert_eq!(request("DELETE",&target,owner).await?.0, StatusCode::NOT_FOUND);
+        assert_eq!(request("GET",&path,owner).await?.1[0]["id"], replacement.to_string());
+        assert!(sql_one::<bool>(&case.pool,
+            "select count(*)=2 and count(*) filter(where id=$2 and revoked_at is not null)=1
+             from automation_connections where automation_id=$1", &[&case.automation_id,&id]).await?);
+
+        sql(&case.pool,
+            "insert into conversation_participants (conversation_id,user_id,role,added_by)
+             values ($1,$2,'member',$3)",
+            &[&case.conversation_id,&case.operator_id,&case.owner_id]).await?;
+        assert_eq!(request("GET",&path,owner).await?.0, StatusCode::FORBIDDEN);
+        assert_eq!(request("DELETE",&format!("{path}/{replacement}"),owner).await?.0, StatusCode::FORBIDDEN);
+        assert_eq!(case.jobs().await?, 0);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+async fn automation_connections_require_revocation_before_sharing_or_deleting() -> anyhow::Result<()>
+{
+    with_fixture("ordinary-connections", async |case| {
+        // Remove the fixture's Support enrollment. Only a normal prompt automation remains.
+        sql(&case.pool, "delete from support_automation_routes where id=$1", &[&case.route_id]).await?;
+        case.set_status("paused").await?;
+        let path = format!("/automations/{}", case.automation_id);
+        let run_path = format!("{path}/run");
+        let grant: Uuid = sql_one(
+            &case.pool,
+            "insert into automation_connections
+                (automation_id,owner_id,project_id,action,app_id,installation_id,account_id,repository_id)
+             values ($1,$2,$3,'github.repository.metadata.read',11,12,13,14) returning id",
+            &[&case.automation_id, &case.owner_id, &case.project_id],
+        ).await?;
+
+        // A live ordinary job for this owner may normally adjust their schedule.
+        let (runtime, lease) = seed_registered_hosted_runtime(
+            &case.pool, case.project_id, studio_standard_lease_metadata,
+        ).await?;
+        let run = Uuid::new_v4();
+        sql(
+            &case.pool,
+            "insert into runs(id,project_id,conversation_id,run_type,status)
+             values ($1,$2,$3,'prompt','in_progress')",
+            &[&run, &case.project_id, &case.conversation_id],
+        ).await?;
+        sql(
+            &case.pool,
+            "insert into agent_jobs(project_id,run_id,conversation_id,status,payload,
+                                    leased_by_runtime_id,leased_at,lease_expires_at)
+             values ($1,$2,$3,'leased',$4,$5,now(),now()+interval '5 minutes')",
+            &[&case.project_id, &run, &case.conversation_id, &PgJson(json!({"user_id":case.owner_id})), &runtime],
+        ).await?;
+        let token = mint_scoped_token(&case.state.config, ScopedTokenRequest {
+            audience: runtime.to_string(), subject: case.owner_id.to_string(),
+            project_id: case.project_id.to_string(), origin_id: None, runtime_id: Some(runtime.to_string()),
+            protocol: None, scopes: vec!["prompt.execute".into(), crate::origins::JOB_TOKEN_SEPARATED_SCOPE.into()],
+            lease_id: Some(lease.to_string()), run_id: Some(run.to_string()),
+            prefer_runtime: None, ttl_seconds: Some(300),
+        }).map_err(|error| controller_error("scoped job fixture", error))?.token;
+        let call = async |method: &str, url: &str, actor: &str, body: Value| {
+            automation_json_request(&case.app, method, url, actor, body).await
+        };
+        let resume = json!({"status":"active"});
+        let share = json!({"resultVisibility":" Team "});
+        let owner = &case.owner_token;
+        for (method, url, body) in [
+            ("PATCH", &path, resume.clone()), ("POST", &run_path, json!({})), ("DELETE", &path, Value::Null),
+        ] {
+            assert_eq!(call(method, url, &token, body.clone()).await?.0, StatusCode::FORBIDDEN);
+            assert_eq!(call(method, url, "service-role-token", body).await?.0, StatusCode::UNAUTHORIZED);
+        }
+        assert_eq!(call("PATCH", &path, owner, share.clone()).await?.0, StatusCode::FORBIDDEN);
+        assert_eq!(call("DELETE", &path, owner, Value::Null).await?.0, StatusCode::FORBIDDEN);
+        let (status, current) = call("GET", &path, owner, Value::Null).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(current["status"], "paused");
+        assert_eq!(current["resultVisibility"], "private");
+        assert!(!current.to_string().contains(&grant.to_string()));
+
+        let target = format!("{path}/connections/{grant}");
+        assert_eq!(call("DELETE", &target, owner, Value::Null).await?.0, StatusCode::OK);
+        assert_eq!(call("PATCH", &path, &token, resume).await?.0, StatusCode::OK);
+        assert_eq!(call("PATCH", &path, owner, share).await?.0, StatusCode::OK);
+        assert_eq!(call("DELETE", &path, owner, Value::Null).await?.0, StatusCode::OK);
+        Ok(())
+    }).await
+}

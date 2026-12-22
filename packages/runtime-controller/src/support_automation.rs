@@ -65,7 +65,7 @@ pub(crate) async fn enqueue(
 ) -> ApiResult<Option<Uuid>> {
     // The caller holds the report row. A new customer message supersedes
     // pending work on this case, but never changes a committed run receipt.
-    // Each reporter has at most one route. Only a fresh insert needs a wake.
+    // Each reporter has at most one unretired route. Wake only on insert.
     transaction
         .query_opt(
             "with added as (

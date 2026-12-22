@@ -29,6 +29,13 @@ concurrent producers, concurrent support resolutions, concurrent `SKIP LOCKED`
 claims, lease recovery, stale-token fencing, bounded retry exhaustion, and replay
 of the notification migration without changing existing state.
 
+The `automation_connections.sql` fixture checks two separate owners,
+spaces and tasks. It rejects the wrong installation, repository or action,
+a second live connection, an expired project and activity from before
+enrollment. Replacing a revoked connection does not authorize an old event.
+To check the owner API too, pass
+`--controller-test automation_connections_owner_status_and_exact_revocation`.
+
 The same run also executes `org_credit_ledger_idempotency.sql`. It posts repeated
 burn and credit keys, with and without `on conflict do nothing`, and checks that a
 repeated key adds no ledger row and never moves the org balance. It also checks that
@@ -80,6 +87,12 @@ while the space is live, but not once it is deleted, and still reads their promp
 `has_project_access` and `has_conversation_access` refuse the deleted space, its onboarding AI
 choice reads as unsettled and cannot be settled, and nobody may change its picture. The service
 role still reads every row. It also rolls back.
+
+`support_automation_route_retirement.sql` checks that a disabled route
+still reserves its reporter. Explicit retirement requires a paused, drained
+destination, preserves the old binding and events, and allows a new disabled
+route for the same reporter. Account deletion still clears both references.
+The fixture rolls back.
 
 The cluster has no Supabase Storage, so the replay also proves that
 `20261003120000_chat_attachments.sql` succeeds without it and only reports a notice. The

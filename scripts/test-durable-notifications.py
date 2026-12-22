@@ -79,6 +79,8 @@ def main():
                 sql('create database notification_controller_tests template postgres;')
             sql((ROOT/'supabase/tests/durable_notifications.sql').read_text())
             print('PASS: support lifecycle, transactional rollback, preferences, account isolation, privacy, all producers, quiet runs, monotonic state, revocation')
+            sql((ROOT/'supabase/tests/automation_connections.sql').read_text())
+            print('PASS: automation connection isolation, revocation and no backfill')
             sql((ROOT/'supabase/tests/org_credit_ledger_idempotency.sql').read_text())
             print('PASS: a repeated credit ledger idempotency key adds no row and never moves the balance')
             sql((ROOT/'supabase/tests/reserved_managed_credential_id.sql').read_text())
@@ -89,6 +91,8 @@ def main():
             print('PASS: only the controller writes credential rows; owners still read their own')
             sql((ROOT/'supabase/tests/deleted_space_access.sql').read_text())
             print('PASS: a deleted space is hidden from its owner, members and team; live spaces and the service role still read')
+            sql((ROOT/'supabase/tests/support_automation_route_retirement.sql').read_text())
+            print('PASS: retiring a disabled Support route preserves its history and releases only the reporter')
             sql((ROOT/'supabase/tests/user_deletion.sql').read_text())
             print('PASS: a person who invited others or made invite links can be deleted; the records forget who acted')
             # The cluster has no Storage, so the chat attachments migration took its
