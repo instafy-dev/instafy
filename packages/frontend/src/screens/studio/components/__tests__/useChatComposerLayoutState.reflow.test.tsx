@@ -17,7 +17,11 @@ let autoScrollRef: MutableRefObject<boolean> | null = null;
 let pinnedRef: MutableRefObject<number | null> | null = null;
 const box = { width: 1152, height: 848, scrollHeight: 1578 };
 
-function Harness({ requestOlderMessages }: { requestOlderMessages?: () => void }) {
+function Harness({ requestOlderMessages, mobile = false, inputValue = "" }: {
+  requestOlderMessages?: () => void;
+  mobile?: boolean;
+  inputValue?: string;
+}) {
   const composerOverlayRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -34,14 +38,14 @@ function Harness({ requestOlderMessages }: { requestOlderMessages?: () => void }
     browserModeActive: false,
     browserSessionOpen: false,
     chatSendQueueExpanded: false,
-    compactBrowserViewport: false,
+    compactBrowserViewport: mobile,
     composerGhostSuggestionRemainder: null,
     composerOverlayRef,
     editingQueuedItemActive: false,
     hasMoreHistory: Boolean(requestOlderMessages),
     imageAttachmentCount: 0,
-    inputValue: "",
-    isChatInputFocused: () => false,
+    inputValue,
+    isChatInputFocused: () => document.activeElement?.tagName === "TEXTAREA",
     isHistoryLoading: false,
     lastComposerScrollTopRef: lastTop,
     lastScrollHeightRef: lastHeight,
@@ -54,7 +58,7 @@ function Harness({ requestOlderMessages }: { requestOlderMessages?: () => void }
     sendingAttachment: false,
     shouldAutoScrollRef: autoScroll,
     totalQueuedCount: 0,
-    touchLikeInput: false,
+    touchLikeInput: mobile,
     voiceHoldActive: false,
     voiceInputListening: false,
   });
@@ -71,7 +75,9 @@ function Harness({ requestOlderMessages }: { requestOlderMessages?: () => void }
           }
         }}
       />
-      <div ref={composerOverlayRef} />
+      <div ref={composerOverlayRef}>
+        <form className="chat-composer-form"><button type="button" /><textarea /></form>
+      </div>
     </div>
   );
 }
@@ -101,6 +107,50 @@ afterEach(() => {
   scroller = null;
   autoScrollRef = null;
   pinnedRef = null;
+});
+
+it("hides toward history and reveals toward latest, even with small scroll steps", async () => {
+  await act(async () => root.render(<Harness mobile />));
+  await scrollEvent(730);
+  await scrollEvent(600);
+  expect(state!.composerAutoHidden).toBe(true);
+  for (const top of [604, 608, 604, 608]) await scrollEvent(top);
+  expect(state!.composerAutoHidden).toBe(true);
+  for (const top of [612, 616, 620]) await scrollEvent(top);
+  expect(state!.composerAutoHidden).toBe(false);
+  for (const top of [616, 612, 608, 604]) await scrollEvent(top);
+  expect(state!.composerAutoHidden).toBe(true);
+  await scrollEvent(-32);
+  await scrollEvent(0);
+  expect(state!.composerAutoHidden).toBe(true);
+  await scrollEvent(730);
+  expect(state!.composerAutoHidden).toBe(false);
+});
+
+it("keeps a focused input or draft visible while reading history", async () => {
+  await act(async () => root.render(<Harness mobile />));
+  await scrollEvent(730);
+  await scrollEvent(600);
+  await act(async () => container.querySelector("button")!.focus());
+  expect(state!.composerAutoHidden).toBe(false);
+  await act(async () => container.querySelector("textarea")!.focus());
+  expect(state!.composerAutoHidden).toBe(false);
+  await scrollEvent(500);
+  expect(state!.composerAutoHidden).toBe(false);
+  await act(async () => container.querySelector("textarea")!.blur());
+  await act(async () => root.render(<Harness mobile inputValue="draft" />));
+  await scrollEvent(400);
+  expect(state!.composerAutoHidden).toBe(false);
+});
+
+it("restores the composer when collapsing history leaves no room to scroll", async () => {
+  await act(async () => root.render(<Harness mobile />));
+  await scrollEvent(730);
+  await scrollEvent(0);
+  expect(state!.composerAutoHidden).toBe(true);
+  box.scrollHeight = box.height;
+  await act(async () => state!.syncComposerOverlap());
+  expect(state!.composerAutoHidden).toBe(false);
 });
 
 it("prefetches two screens ahead on the way up without loading on a bottom pin or a downward scroll", async () => {

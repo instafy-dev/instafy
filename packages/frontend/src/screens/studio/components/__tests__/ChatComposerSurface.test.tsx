@@ -496,10 +496,8 @@ describe("ChatComposerSurface", () => {
     expect(container.querySelector('[data-testid="chat-input"]')).toBe(input);
     await act(async () => root.render(<ChatComposerSurface {...props} />));
     expect(container.querySelector('[role="tablist"]')).toBeNull();
-    // Compact: only the inline peek transform. The translate-y-full class would add a second
-    // 100% (CSS `translate` stacks on `transform`) and push even the peek off the screen.
-    expect(overlay.className).not.toContain("translate-y-full");
-    expect(overlay.style.transform).toContain("translateY(calc(100% - max(");
+    expect(overlay.className).toContain("translate-y-full");
+    expect(overlay.style.transform).toBe("");
   });
 
   it("shows no browser page strip, whatever browser state its caller once passed", async () => {
