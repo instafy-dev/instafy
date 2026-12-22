@@ -38,6 +38,7 @@ vi.mock("../../conversations/ConversationsProvider", () => ({
   useConversations: () => ({
     conversations: fixture.conversations,
     activeConversationId: fixture.activeConversationId,
+    activeConversation: fixture.conversations.find(chat => chat.localId === fixture.activeConversationId) ?? null,
     projectKey: fixture.projectKey,
     remoteConversationHistoryResolved: fixture.historyResolved,
     selectConversation: fixture.selectConversation,
@@ -787,10 +788,13 @@ describe("conversation preview tabs", () => {
     fixture.activeConversationId = "placeholder";
     fixture.historyResolved = false;
     await render({ conversationWorkspaceUserId: "user-a" });
+    expect(api.conversationTabsReady).toBe(false);
+    expect(loadPersistedWorkspaceTabs()?.projects[projectA].activeConversationId).toBe("remote-b");
     fixture.conversations = [draft, conversation("b")];
     fixture.activeConversationId = "b";
     fixture.historyResolved = true;
     await render({ conversationWorkspaceUserId: "user-a" });
+    expect(api.conversationTabsReady).toBe(true);
     expect(fixture.activeConversationId).toBe("b");
     expect(api.activeTab?.id).toBe(getTabIdForConversation("b"));
     expect(loadPersistedWorkspaceTabs()?.projects[projectA].activeConversationId).toBe("b");

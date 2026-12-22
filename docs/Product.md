@@ -403,6 +403,7 @@ picker through `workspaceTab=workspaces`.
 
 Open conversation tabs are remembered per space in the current browser. Reopening Studio
 without a chat link resumes the selected tab, including a preview or an unsent draft.
+An unsent draft in another tab stays there while the selected chat loads.
 If that chat is unavailable, the usual selection applies. Previously loaded chat
 history stays visible while refreshing, including when a refresh fails; transient failures retry
 without replacing saved messages with an empty conversation. Recent history is cached in memory
