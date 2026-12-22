@@ -66,6 +66,15 @@ describe("MobileConversationSwitcher", () => {
     ];
   }
 
+  it.each([["1", "1 unread message"], ["9+", "9+ unread messages"]])("names the %s unread badge and chat row", async (badge, label) => {
+    props.tabs[0] = { ...props.tabs[0], badge };
+    await render();
+    await click("trigger");
+    const row = query("tab-gateway")!;
+    expect(row.getAttribute("aria-label")).toBe(`Describe image, Gateway check, ${label}`);
+    expect(row.querySelector("span[aria-label]")?.getAttribute("aria-label")).toBe(label);
+  });
+
   it("distinguishes organization open tabs from the current space's full chat directory", async () => {
     await render();
     await click("trigger");

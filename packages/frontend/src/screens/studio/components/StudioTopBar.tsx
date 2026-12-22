@@ -35,6 +35,7 @@ import { useRuntime } from "../../../runtime/useRuntime";
 import { isUUID } from "../../../utils/uuid";
 import { ConversationQuickTabs } from "../../../workspace/ConversationQuickTabs";
 import { WorkspaceTabs } from "../../../workspace/WorkspaceTabs";
+import { unreadBadgeLabel } from "../../../workspace/workspaceTabFactories";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import { useConversations } from "../../../conversations/ConversationsProvider";
 import { isDefaultConversationTitle } from "../../../conversations/conversationAutoTitle";
@@ -310,7 +311,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
                 {tab.badge ? (
                   <span
                     className="inline-flex h-4 min-w-[1rem] shrink-0 items-center justify-center rounded-full bg-primary-500/90 px-1 text-3xs font-semibold leading-none text-white dark:bg-primary-500/85"
-                    aria-label={`${tab.badge} unread messages`}
+                    aria-label={unreadBadgeLabel(tab.badge)}
                   >
                     {tab.badge}
                   </span>
