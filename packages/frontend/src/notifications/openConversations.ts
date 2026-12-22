@@ -21,11 +21,20 @@ export interface ConversationReplyNotifiedDetail {
 // same chat, and either may close first.
 type Surface = { conversationId: string; invitations: boolean; previewId?: string };
 const visible = new Set<Surface>();
+const opened = new Set<(conversationId: string) => void>();
 const normalize = (id: string) => id.trim().toLowerCase();
 
 function register(surface: Surface): () => void {
-  if (surface.conversationId) visible.add(surface);
+  if (surface.conversationId) {
+    visible.add(surface);
+    if (surface.previewId === undefined) opened.forEach(listener => listener(surface.conversationId));
+  }
   return () => { visible.delete(surface); };
+}
+
+export function onConversationOpened(listener: (conversationId: string) => void): () => void {
+  opened.add(listener);
+  return () => { opened.delete(listener); };
 }
 
 /** A Browser turn shows replies. Only a transcript with group cards shows invitations. */

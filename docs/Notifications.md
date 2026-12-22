@@ -159,9 +159,10 @@ when it actually becomes visible; the center entry remains unread until read.
 A notification about the conversation open on screen (its target names that
 `conversationControllerId`: a reply, a failed run, an automation outcome) shows no
 toast while the app is in the foreground; the chat already shows it, so the
-center marks it seen instead. The conversation counts as on screen while its Chat
-view or its Browser view is in front (the reply belongs to the turn the person is
-watching there), not while one of its files or previews is. An in-app toast starts
+center marks it seen instead. Opening a chat through the switcher or sidebar also
+dismisses any visible or queued reply notices for that chat. Its Chat and Browser
+views both count as open because the reply belongs to the turn on screen.
+Files and previews leave the reply notices in place. An in-app toast starts
 under the chat's view bar (Chat | Browser) when that bar is at the top of the
 screen, and under the address bar of the Browser view, a preview or the browser in
 the desktop app while one is on screen. Across, it sits over Studio's workspace (or
