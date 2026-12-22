@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { getDefaultAssistantHandle } from "../../../assistants/localBuiltInAssistantCatalog";
 import type { ConversationHumanPeerPresence } from "../../../conversations/groupParticipation";
 import { resolveAiFace } from "../../../utils/aiFace";
@@ -14,6 +15,29 @@ import type { ConversationRosterAgent } from "./conversationRosterMembers";
 import { isRecord } from "../../../utils/isRecord";
 
 export type ChatTranscriptIdentityLayout = "solo" | "participants";
+
+// A saved page can beat the roster. Keep the existing loading state briefly
+// instead of showing and then stripping a heading from every solo reply.
+// A stalled lookup leaves names visible for this visit, even if it recovers.
+export function useOpeningSpeakerLayout(savedChatId: string | null, loading: boolean) {
+  const [opened, setOpened] = useState<{ id: string; keepLabels: boolean } | null>(null);
+  const current = opened?.id === savedChatId ? opened : null;
+  useEffect(() => {
+    if (!savedChatId) {
+      setOpened(null);
+      return;
+    }
+    if (current) return;
+    if (!loading) {
+      setOpened({ id: savedChatId, keepLabels: false });
+      return;
+    }
+    const timer = window.setTimeout(() => setOpened({ id: savedChatId, keepLabels: true }), 1500);
+    return () => window.clearTimeout(timer);
+  }, [savedChatId, current, loading]);
+  if (current?.keepLabels) return "participants";
+  return savedChatId && !current && loading ? "waiting" : "ready";
+}
 
 type IdentityLayoutInput = {
   currentUserId: string | null;
