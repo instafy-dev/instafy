@@ -449,6 +449,10 @@ export function useChatComposerLayoutState({
         }),
         Math.max(0, Math.floor(frameRect.height)),
       );
+      // Keep focus reveals above the jump row without adding scrollable space.
+      const bar = overlay.firstElementChild;
+      scrollContainer.style.scrollPaddingBottom = bar instanceof HTMLElement && bar.classList.contains("chat-latest-bar")
+        ? `${overlapPx + bar.offsetHeight}px` : "";
       setComposerScrollOverlapPaddingPx((current) => (current === overlapPx ? current : overlapPx));
     };
     const scheduleSync = () => {

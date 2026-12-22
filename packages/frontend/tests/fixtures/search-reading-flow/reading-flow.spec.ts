@@ -117,6 +117,16 @@ for (const theme of ["light", "dark"]) {
         else {
           const latest = page.getByTestId("chat-new-messages");
           await insideViewport(page, latest);
+          // Text and links must not show through beside the button.
+          const row = await latest.evaluate(button => {
+            const bar = button.parentElement!;
+            const { left, width, top, height } = bar.getBoundingClientRect();
+            const hit = document.elementFromPoint(left + 8, top + height / 2);
+            return { background: getComputedStyle(bar).backgroundColor, width, shielded: hit === bar };
+          });
+          expect(row.background).not.toBe("rgba(0, 0, 0, 0)");
+          expect(row.width).toBeCloseTo(await scroll.evaluate(element => element.clientWidth), 0);
+          expect(row.shielded).toBe(true);
           await latest.click();
         }
         await expect(page.getByTestId("review-chat-pane")).toHaveAttribute("data-message-target", "");
@@ -198,7 +208,12 @@ test.describe("history intent and short viewport", () => {
     await insideViewport(page, page.getByTestId("chat-new-messages"));
     await expect(scroll.getByRole("alert")).toBeVisible();
     await insideViewport(page, page.getByTestId("chat-new-messages"));
-    await page.getByTestId("chat-message-load-newer").click();
+    await scroll.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    const retry = page.getByTestId("chat-message-load-newer");
+    const retryBottom = await retry.evaluate(button => button.getBoundingClientRect().bottom);
+    const actionTop = await page.getByTestId("chat-new-messages").evaluate(button => button.parentElement!.getBoundingClientRect().top);
+    expect(retryBottom).toBeLessThanOrEqual(actionTop);
+    await retry.click();
     await expect(page.getByTestId("review-chat-pane")).toHaveAttribute("data-history-pages", "1");
     await expect(scroll.getByRole("alert")).toHaveCount(0);
     await page.getByTestId("chat-new-messages").click();

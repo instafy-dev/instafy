@@ -154,6 +154,23 @@ describe("transcript padding under the composer", () => {
     expect(reported).toBe("70px");
   });
 
+  it("keeps keyboard reveals above the latest row without changing the scroll range", async () => {
+    await act(async () => root.render(<Harness mountScroller />));
+    const scroller = container.querySelector<HTMLElement>('[data-testid="scroller"]')!;
+    const bar = document.createElement("div");
+    bar.className = "chat-latest-bar";
+    Object.defineProperty(bar, "offsetHeight", { value: 48 });
+    container.querySelector('[data-testid="overlay"]')!.prepend(bar);
+    window.dispatchEvent(new Event("resize"));
+    await flushFrames();
+    expect(scroller.style.scrollPaddingBottom).toBe("106px");
+    expect(reported).toBe("70px");
+    bar.remove();
+    window.dispatchEvent(new Event("resize"));
+    await flushFrames();
+    expect(scroller.style.scrollPaddingBottom).toBe("");
+  });
+
   it("reserves the full composer while it slides out and back", async () => {
     await act(async () => root.render(<Harness mountScroller />));
     for (translateY of [24, 58, 12, 0]) {
