@@ -29,6 +29,19 @@ describe("conversation draft reloads", () => {
     }
   });
 
+  it("carries an open app session through the update without reviving sent text", () => {
+    const original = state();
+    original.conversations[0].draft = "From the old session";
+    saveConversationDrafts("user-a", original);
+    vi.spyOn(Capacitor, "isNativePlatform").mockReturnValue(true);
+    const restored = restoreConversationDrafts("user-a", state());
+    expect(restored.conversations[0].draft).toBe("From the old session");
+    saveConversationDrafts("user-a", restored);
+    expect(sessionStorage.length).toBe(0);
+    saveConversationDrafts("user-a", state());
+    expect(restoreConversationDrafts("user-a", state()).conversations[0].draft).toBe("");
+  });
+
   it("keeps web drafts in their original tab", () => {
     const original = state();
     original.conversations[0].draft = "This tab only";

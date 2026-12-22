@@ -23,18 +23,20 @@ export function saveConversationDrafts(userId: string, state: ConversationsState
       nextDraft: c.nextDraft, reviewDraft: readAgentReview(c.reviewDraft),
       createdAt: c.createdAt, lifecycleStatus: c.lifecycleStatus,
     }));
-    if (!drafts.length) { if (storage.getItem(key)) storage.removeItem(key); return; }
-    const serialized = JSON.stringify({ drafts, sequence: state.sequence });
-    if (serialized.length <= MAX_STORED_LENGTH) {
+    const serialized = drafts.length ? JSON.stringify({ drafts, sequence: state.sequence }) : null;
+    if (serialized && serialized.length <= MAX_STORED_LENGTH) {
       if (storage.getItem(key) !== serialized) storage.setItem(key, serialized);
-    }
-    else storage.removeItem(key);
+    } else if (storage.getItem(key)) storage.removeItem(key);
+    if (storage !== sessionStorage && sessionStorage.getItem(key)) sessionStorage.removeItem(key);
   } catch { /* Storage unavailable: retain the existing in-memory draft. */ }
 }
 
 export function restoreConversationDrafts(userId: string, state: ConversationsState): ConversationsState {
   try {
-    const serialized = draftStorage().getItem(keyFor(userId, state.projectKey));
+    const key = keyFor(userId, state.projectKey);
+    const storage = draftStorage();
+    // An app updating in place may still have the draft in this session.
+    const serialized = storage.getItem(key) ?? (storage === sessionStorage ? null : sessionStorage.getItem(key));
     if (!serialized || serialized.length > MAX_STORED_LENGTH) return state;
     const saved = JSON.parse(serialized);
     if (!Array.isArray(saved?.drafts)) return state;
