@@ -453,8 +453,9 @@ longer available falls back to its chat. Background shortcuts do not claim live 
 
 Participant avatars sit in the selected chat's neutral view bar, above the chat pane when a
 resource is shown alongside it. They open the existing participants panel. Compact layouts
-keep a single chat title with participants beside it, without the desktop shortcut strip;
-compact headers show fewer avatars with a count for the remaining members. One view bar holds
+show one chat title beside the participants and omit the desktop shortcut strip. While a saved
+chat reopens, the title stays blank until its name is known. Compact headers show fewer
+avatars with a count for the remaining members. One view bar holds
 that chat's files, Browser, Git reviews, diffs and run threads. Files opened from the explorer or
 search join the selected conversation's views. Selecting a chat from Chats, or returning from a
 shared tool such as Settings, restores its last selected view. Explicit conversation, message,

@@ -116,7 +116,8 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
   const [desktopVoiceStatusLoading, setDesktopVoiceStatusLoading] = useState(false);
 
   const { conversationWorkspace, tabs: workspaceTabs, activeTabId, focusTab, closeTab, keepTabOpen, requestUrlPush, openConversationTab } = useWorkspaceTabs();
-  const { conversations, activeConversationId, projectKey: conversationsProjectKey } = useConversations();
+  const { conversations, activeConversationId, remoteConversationHistoryResolved,
+    remoteConversationHistoryError, projectKey: conversationsProjectKey } = useConversations();
   const participantsSnapshot = useChatParticipantsSnapshot();
   const { runtime } = useRuntime();
   const controllerProjectMissing = runtime.controllerProjectMissing || projectAccessBlocked;
@@ -168,6 +169,11 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
   const workConversation = conversationWorkspace && activeWorkspaceTab?.workspaceOwner
     ? conversations.find(conversation => conversation.localId === activeWorkspaceTab.workspaceOwner?.conversationId) : null;
   const topbarLocationTitle = topbarLocationOverride?.title ?? workConversation?.title ?? activeWorkspaceTab?.title ?? resolvedProjectName;
+  // The tab label can trail the restored conversation by one paint.
+  const mobileChatTitle = !topbarLocationOverride && activeConversation && isDefaultConversationTitle(topbarLocationTitle)
+    ? remoteConversationHistoryResolved === false && !remoteConversationHistoryError && isDefaultConversationTitle(activeConversation.title)
+      ? "" : activeConversation.title
+    : topbarLocationTitle;
   // ChatPanel owns the live roster. Do not briefly show the previous chat's
   // members while it publishes the newly selected conversation's snapshot.
   const headerParticipants = participantsSnapshot.conversationId === (activeConversation?.controllerId ?? null)
@@ -645,7 +651,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
             (activeWorkspaceTab?.kind === "panel" && activeWorkspaceTab.panel === "chat")
           )}
           onOpenPicker={onToggleSidebar ?? mobileNavigation.onOpenPicker}
-          title={mobilePageHeader?.title ?? topbarLocationTitle}
+          title={mobilePageHeader?.title ?? mobileChatTitle}
           conversationSwitcher={showConversationQuickTabs && !mobilePageHeader && !topbarLocationOverride && !controllerProjectMissing ? {
             tabs: openChatTabs.map(tab => ({ ...tab, spaceName: "spaceName" in tab ? tab.spaceName : resolvedProjectName })),
             activeId: activeChatTabId,

@@ -66,6 +66,23 @@ describe("StudioTopBar mobile navigation integration", () => {
     expect(query(testId)).not.toBeNull(); await act(async () => query(testId)!.click());
   }
 
+  it("waits for the saved chat title and skips a stale New chat tab label", async () => {
+    mocks.tabs.mockReturnValue({ ...mocks.tabs(), conversationWorkspace: true,
+      tabs: [{ id: "tab-a", kind: "conversation", conversationId: "chat-a", title: "New chat" }] });
+    const conversation = { localId: "chat-a", controllerId: "controller-a", title: "New chat" };
+    mocks.conversations.mockReturnValue({ conversations: [conversation], remoteConversationHistoryResolved: false });
+    await render();
+    expect(query("mobile-header-title")?.textContent).toBe("");
+    expect(query("mobile-chat-switcher-trigger")?.getAttribute("aria-label")).toBe("Switch chats");
+    mocks.conversations.mockReturnValue({ conversations: [{ ...conversation, title: "Weekend rides" }],
+      remoteConversationHistoryResolved: true });
+    await render();
+    expect(query("mobile-header-title")?.textContent).toBe("Weekend rides");
+    mocks.conversations.mockReturnValue({ conversations: [conversation], remoteConversationHistoryResolved: true });
+    await render();
+    expect(query("mobile-header-title")?.textContent).toBe("New chat");
+  });
+
   it("keeps a compact participants control beside the chat title, with page tools replacing it in explorers", async () => {
     mocks.tabs.mockReturnValue({ ...mocks.tabs(), conversationWorkspace: true });
     mocks.conversations.mockReturnValue({ conversations: [{ localId: "chat-a", controllerId: "controller-a", title: "Active chat" }] });
