@@ -184,15 +184,17 @@ export function DeferredChatMessageRow({ message, layoutKey, eager, eligible, ta
   const cached = measurements.get(message);
   const validMeasurement = cached?.layoutKey === layoutKey && cached.viewportWidth === window.innerWidth
     ? cached : null;
-  const [visible, setVisible] = useState(() => eager || !validMeasurement);
-  const deferred = Boolean(context?.enabled && eligible && !eager && !visible && validMeasurement);
+  // An offscreen row renders once to measure a new layout. Record which layout
+  // was observed so the next "still offscreen" notification can defer it again.
+  const [offscreenLayout, setOffscreenLayout] = useState(() => !eager && validMeasurement ? layoutKey : null);
+  const deferred = Boolean(context?.enabled && eligible && !eager && offscreenLayout === layoutKey && validMeasurement);
   const measure = useCallback(() => {
     const node = nodeRef.current;
     if (!node) return;
     const rect = node.getBoundingClientRect();
     if (node.dataset.chatRowDeferred === "true") {
       const previous = measurements.get(message);
-      if (previous?.width !== rect.width || previous.viewportWidth !== window.innerWidth) setVisible(true);
+      if (previous?.width !== rect.width || previous.viewportWidth !== window.innerWidth) setOffscreenLayout(null);
       return;
     }
     if (rect.height > 0 && rect.width > 0) {
@@ -205,8 +207,8 @@ export function DeferredChatMessageRow({ message, layoutKey, eager, eligible, ta
     const node = nodeRef.current;
     if (!node) return;
     if (!context) { measure(); return; }
-    return context.observer.observe(node, setVisible, measure);
-  }, [context, measure]);
+    return context.observer.observe(node, (visible) => setOffscreenLayout(visible ? null : layoutKey), measure);
+  }, [context, layoutKey, measure]);
 
   return (
     <div

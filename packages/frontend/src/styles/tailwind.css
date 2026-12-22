@@ -115,8 +115,7 @@
   --color-mint: #a0f0d0;
   --color-sunshine: #ffd166;
 
-  --font-instafy: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", sans-serif;
 
   --text-xxs: 0.6875rem;
   --text-xxs--line-height: 1rem;

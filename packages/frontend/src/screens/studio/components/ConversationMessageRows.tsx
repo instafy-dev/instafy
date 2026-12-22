@@ -1,5 +1,6 @@
 import { isReplyDraftMessage } from "../../../conversations/replyDrafts";
 import { showsTurnEngineSpeakerLine } from "../../../conversations/runFailurePresentation";
+import { useChatTextSize } from "../../../theme/ThemeProvider";
 import { useEffect, useMemo, type JSX, type MouseEvent as ReactMouseEvent } from "react";
 import type { ChatMessage } from "../types";
 import { isCurrentUserChatMessage } from "./chatMessageDetailHelpers";
@@ -254,6 +255,7 @@ export function ConversationMessageRows({
   onMessageContextMenu: (event: ReactMouseEvent<HTMLDivElement>, messageId: string) => void;
 }) {
   const timelineNow = useChatTimelineClock();
+  const chatTextSize = useChatTextSize();
   // Visibility of failed browser continuations can change independently of
   // the message array. Derive landmarks from the current rendered sequence.
   const timeDividers = buildChatTimeDividers(messages);
@@ -639,7 +641,7 @@ export function ConversationMessageRows({
             message={message}
             targeted={message.id === targetedMessageId}
             highlighted={message.id === highlightedMessageId}
-            layoutKey={`${identityLayout}:${isLeftAligned}:${Boolean(speakerIdentity)}:${Boolean(narrowSpeakerIdentity)}`}
+            layoutKey={`${chatTextSize}:${identityLayout}:${isLeftAligned}:${Boolean(speakerIdentity)}:${Boolean(narrowSpeakerIdentity)}`}
             eager={anchorIndex >= 0 ? Math.abs(messageIndex - anchorIndex) <= 10 : messageIndex >= messages.length - 20}
             eligible={
               ["", "message", "text", "assistant_message", "user_message"].includes(normalizedMessageType) &&

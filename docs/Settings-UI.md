@@ -526,8 +526,11 @@ Its header is account-wide on both desktop and mobile: **Your settings**, a retu
 and global search, without the previous space's breadcrumb or organization tint. Back returns
 to the previous route, or Home when there is no in-app history. Team and space settings retain
 their scoped context and search.
-Appearance owns the device's System/Light/Dark theme. Theme changes apply immediately. Team and
-space colors remain in their scoped identity settings. On mobile the four categories use the
+Instafy uses the device’s system font for interface text and chat prose. In **Your settings →
+Appearance**, choose System, Light or Dark and set **Chat text size** to 14px (default) or
+16px. Both choices apply immediately and are saved on this device. The size changes messages
+and replies while menus and controls keep their usual size. Team and space colors remain in
+their scoped identity settings. On mobile the four categories use the
 shared anchored picker. There is no file-saving preference: every agent turn saves its files,
 so the former Preferences category is gone and an old link to it opens Profile.
 
