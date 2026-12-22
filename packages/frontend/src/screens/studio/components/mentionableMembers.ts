@@ -33,3 +33,19 @@ export function mergeMentionableMembers({
   });
   return result;
 }
+
+/** A session invitation never adds anybody to a private conversation. */
+export function previewSessionCandidates(
+  members: readonly ControllerProjectMember[],
+  participants: readonly { userId: string }[],
+  visibility: string | null | undefined,
+  canInvite: boolean,
+) {
+  if (!canInvite) return [];
+  const allowed = visibility === "public" ? null : new Set(participants.map(person => person.userId));
+  return members.flatMap(member => {
+    const userId = member.userId?.trim();
+    if (!userId || (allowed && !allowed.has(userId))) return [];
+    return [{ userId, name: member.fullName?.trim() || member.email?.trim() || "Teammate" }];
+  });
+}

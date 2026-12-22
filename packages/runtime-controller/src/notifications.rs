@@ -554,6 +554,8 @@ fn format_notification_body(content: &str) -> Option<String> {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PushNotificationPayload {
+    #[serde(skip)]
+    pub(crate) alert: Option<crate::previews::LiveAlert>,
     pub(crate) event_id: Uuid,
     pub(crate) account_id: Uuid,
     pub(crate) title: String,
@@ -837,12 +839,12 @@ fn web_push_request(
     jwt: &str,
     public_key: &str,
     payload: Vec<u8>,
-    event_id: Uuid,
+    message: &PushNotificationPayload,
 ) -> reqwest::RequestBuilder {
     client
         .post(url.clone())
-        .header("TTL", "3600")
-        .header("Topic", event_id.simple().to_string())
+        .header("TTL", if message.alert.is_some() { "0" } else { "3600" })
+        .header("Topic", message.event_id.simple().to_string())
         .header("Authorization", format!("vapid t={jwt}, k={public_key}"))
         .header("Content-Encoding", "aes128gcm")
         .header("Content-Type", "application/octet-stream")
@@ -856,8 +858,14 @@ fn apns_request(
     bundle_id: &str,
     payload: &PushNotificationPayload,
 ) -> reqwest::RequestBuilder {
-    client
-        .post(url.clone())
+    let request = client.post(url.clone());
+    // Never let a provider store a live group alert for later delivery.
+    let request = if payload.alert.is_some() {
+        request.header("apns-expiration", "0")
+    } else {
+        request
+    };
+    request
         .header("authorization", format!("bearer {jwt}"))
         .header("apns-topic", bundle_id.trim())
         .header("apns-push-type", "alert")
@@ -874,7 +882,7 @@ fn apns_request(
 
 // Recheck after DNS, client preparation and encryption. The snapshot also fences
 // a token re-registration/account switch while the attempt was being prepared.
-async fn revalidate_delivery_endpoint(
+pub(crate) async fn revalidate_delivery_endpoint(
     state: &AppState,
     channel: &str,
     endpoint_id: Uuid,
@@ -882,6 +890,23 @@ async fn revalidate_delivery_endpoint(
     payload: &PushNotificationPayload,
     endpoint_updated_at: DateTime<Utc>,
 ) -> Result<(), DeliveryResult> {
+    // Chat visibility alone cannot establish that the preview generation and
+    // both parties' permissions survived provider preparation. Release those
+    // lookups before borrowing the connection for the final endpoint fence.
+    if let Some(alert) = payload.alert {
+        let valid = alert
+            .authorized(state, payload.account_id)
+            .await
+            .map_err(|_| {
+                DeliveryResult::new(DeliveryDisposition::Transient, "group_lookup_failed")
+            })?;
+        if !valid {
+            return Err(DeliveryResult::new(
+                DeliveryDisposition::Terminal,
+                "delivery_eligibility_changed",
+            ));
+        }
+    }
     let connection = state.pool.get().await.map_err(|_| {
         DeliveryResult::new(DeliveryDisposition::Transient, "endpoint_lookup_failed")
     })?;
@@ -899,7 +924,11 @@ async fn revalidate_delivery_endpoint(
                else false end)",
         &[&payload.event_id, &payload.account_id, &channel, &endpoint_id, &endpoint_updated_at, &generic_preview, &lease_token],
     ).await.map_err(|_| DeliveryResult::new(DeliveryDisposition::Transient, "endpoint_lookup_failed"))?.get(0);
-    if authorized {
+    if authorized
+        && payload
+            .alert
+            .is_none_or(|alert| alert.current(state, payload.account_id))
+    {
         Ok(())
     } else {
         Err(DeliveryResult::new(
@@ -1014,14 +1043,7 @@ pub(crate) async fn deliver_notification(
             return result;
         }
         execute_push_request(
-            web_push_request(
-                &client,
-                &url,
-                &jwt,
-                public_key.trim(),
-                encrypted,
-                payload.event_id,
-            ),
+            web_push_request(&client, &url, &jwt, public_key.trim(), encrypted, payload),
             channel,
         )
         .await

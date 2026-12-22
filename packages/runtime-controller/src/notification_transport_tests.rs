@@ -3,12 +3,48 @@ use httpmock::prelude::*;
 
 fn payload() -> PushNotificationPayload {
     PushNotificationPayload {
+        alert: None,
         event_id: Uuid::new_v4(),
         account_id: Uuid::new_v4(),
         title: "Instafy support".into(),
         body: "You have a new support reply.".into(),
         url: format!("/studio?supportReportId={}", Uuid::new_v4()),
     }
+}
+
+#[test]
+fn live_group_pushes_cannot_be_stored_by_providers_or_expose_internal_state() {
+    let client = reqwest::Client::new();
+    let url = reqwest::Url::parse("https://push.example.com/test").unwrap();
+    let mut message = payload();
+    message.title = "Instafy".into();
+    message.body = "You have a new notification.".into();
+    message.url = format!(
+        "/studio?projectId={}&conversationControllerId={}",
+        Uuid::new_v4(),
+        Uuid::new_v4()
+    );
+    let plain = serde_json::to_value(&message).unwrap();
+    message.alert = Some(Default::default());
+    assert_eq!(serde_json::to_value(&message).unwrap(), plain);
+
+    let web = web_push_request(&client, &url, "jwt", "public", vec![], &message)
+        .build()
+        .unwrap();
+    assert_eq!(web.headers()["ttl"], "0");
+    let ios = apns_request(&client, &url, "jwt", "dev.instafy.test", &message)
+        .build()
+        .unwrap();
+    assert_eq!(ios.headers()["apns-expiration"], "0");
+    let body: serde_json::Value =
+        serde_json::from_slice(ios.body().unwrap().as_bytes().unwrap()).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "aps": {"alert": {"title": message.title, "body": message.body}},
+            "eventId": message.event_id, "accountId": message.account_id, "url": message.url,
+        })
+    );
 }
 
 #[test]
@@ -254,7 +290,7 @@ async fn notification_transport_mock_web_push_contract_and_redirect_refusal() {
             "test-jwt",
             "test-public",
             b"encrypted-body".to_vec(),
-            message.event_id,
+            &message,
         ),
         "web_push",
     )
@@ -390,6 +426,7 @@ async fn notification_transport_db_final_preflight_rechecks_changes_during_prepa
         ),
     );
     let mut message = PushNotificationPayload {
+        alert: None,
         event_id: event,
         account_id: owner,
         title: "Instafy".into(),

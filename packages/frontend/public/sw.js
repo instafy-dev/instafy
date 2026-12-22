@@ -263,7 +263,18 @@ function canonicalPushUrl(value) {
   } catch { /* Invalid or untrusted URL. */ }
   return null;
 }
-const SAFE_NOTIFICATION_BODIES = new Set(["There is a new reply to your support report.", "Your support report has been resolved.", "There is a new reply in your conversation.", "A run could not finish.", "Your automation has finished.", "Your automation could not finish."]);
+// Lock-screen text is limited to the controller's static templates. Never
+// forward a sender-supplied title or body to a client.
+const SAFE_NOTIFICATION_TEMPLATES = new Map([
+  ["There is a new reply to your support report.", "Instafy"],
+  ["Your support report has been resolved.", "Instafy"],
+  ["There is a new reply in your conversation.", "Instafy"],
+  ["A run could not finish.", "Instafy"],
+  ["Your automation has finished.", "Instafy"],
+  ["Your automation could not finish.", "Instafy"],
+  ["You’re invited to a live group. Open the chat to join.", "Group invitation"],
+  ["Someone joined your live group.", "Group update"],
+]);
 self.addEventListener("push", (event) => {
   event.waitUntil((async () => {
     let payload;
@@ -274,15 +285,16 @@ self.addEventListener("push", (event) => {
     try {
       if (!(await notificationAccountAndClaim(payload.accountId, payload.eventId, false))) return;
       const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      for (const client of windows) client.postMessage({ type: "instafy:notification-received", accountId: payload.accountId, eventId: payload.eventId });
+      for (const client of windows) client.postMessage({ type: "instafy:notification-received", accountId: payload.accountId, eventId: payload.eventId, url });
       // userVisibleOnly requires displaying every valid push, including retries
       // and focused windows (WebKit can revoke permission for silent pushes).
       // The stable tag replaces an earlier OS notification where supported.
       // matchAll awaited above; a sign-out or account switch may have happened
       // meanwhile. The atomic second account check must gate presentation too.
       if (!(await notificationAccountAndClaim(payload.accountId, payload.eventId, true))) return;
-      await self.registration.showNotification("Instafy", {
-        body: SAFE_NOTIFICATION_BODIES.has(payload.body) ? payload.body : "You have a new notification.",
+      const title = SAFE_NOTIFICATION_TEMPLATES.get(payload.body);
+      await self.registration.showNotification(title ?? "Instafy", {
+        body: title ? payload.body : "You have a new notification.",
         tag: payload.eventId,
         renotify: false,
         data: { url, eventId: payload.eventId, accountId: payload.accountId },

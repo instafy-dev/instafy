@@ -470,7 +470,9 @@ export function useConversationControllerDispatch({
         // A prompt the controller put in the conversation's send queue, behind
         // a run that took the lane first, is sent: it runs next.
         if (requirements?.requireRun && resolveRunIds(response).length === 0 && response.status !== "queued") {
-          throw new Error("The controller did not start a browser turn. Your manual input remains on the page; try again when ready.");
+          throw new Error(metadata?.browserTransport
+            ? "The controller did not start a browser turn. Your manual input remains on the page; try again when ready."
+            : "Your request did not start or enter the queue. Try again.");
         }
         const isAgentEvaluationDispatch = isSkillModeAmbientDispatchMetadata(metadata);
         resolveRunIds(response).forEach((runId) => {

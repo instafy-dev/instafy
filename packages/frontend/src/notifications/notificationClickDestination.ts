@@ -1,6 +1,6 @@
 import { controllerClient } from "../sdk/instafy";
 import { parseNotificationClickUrl } from "./notificationContract";
-import { NOTIFICATION_RECEIVED_EVENT } from "./notificationPresentation";
+import { announceNotificationReceived } from "./notificationPresentation";
 
 export interface ProcessNotificationClickOptions {
   url: string;
@@ -24,7 +24,10 @@ export async function processNotificationClickDestination(options: ProcessNotifi
   }
   await options.openResource(click.resourceUrl);
   if (!options.isCurrent()) return { status: "ignored", resourceUrl: click.resourceUrl };
-  await controllerClient.notifications.updateState({ id: click.eventId, action: "read", accessToken: options.accessToken });
-  if (options.isCurrent()) window.dispatchEvent(new Event(NOTIFICATION_RECEIVED_EVENT));
+  await controllerClient.notifications.updateState({
+    id: click.eventId, action: "read", accessToken: options.accessToken,
+    expectedUserId: options.userId, isCurrent: options.isCurrent,
+  });
+  if (options.isCurrent()) announceNotificationReceived(click.accountId, click.resourceUrl);
   return { status: "opened", resourceUrl: click.resourceUrl };
 }

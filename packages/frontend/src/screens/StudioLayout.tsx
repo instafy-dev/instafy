@@ -2,6 +2,7 @@ import { organizationChatId, useOrganizationChatTabs } from "../workspace/useOrg
 import { ConversationWorkspaceViews } from "../workspace/ConversationWorkspaceViews";
 import { chatListDestination, type StudioDestination } from "../navigation/studioNavigation";
 import { openChat } from "../workspace/openChat";
+import { conversationSurfaceScope, selectConversationView } from "../workspace/conversationSurfaces";
 import { DEFAULT_HOME_LIST_STATE, StudioListNavigationProvider, useStudioListNavigation } from "../navigation/StudioListNavigation";
 import { StudioDraftsProvider, StudioDraftPanel } from "../workspace/StudioDrafts";
 import { StudioDraftNavigationGuard } from "../navigation/StudioDraftNavigationGuard";
@@ -477,8 +478,23 @@ function StudioLayoutInner() {
     const title = chatNamesRef.current.find(conversation => conversation.controllerId?.trim().toLowerCase() === id)?.title.trim();
     return title && !isDefaultConversationTitle(title) ? title : null;
   }, []);
+  const updateConversationSurfaces = conversationSurfaces.update;
+  const showNotificationChat = useCallback((params: URLSearchParams) => {
+    const conversationId = params.get("conversationControllerId");
+    if (!conversationId || params.get("projectId") !== activeProjectId || conversationsProjectKey !== activeProjectId) return;
+    const chat = chatNamesRef.current.find(item => item.controllerId === conversationId);
+    if (!chat) return;
+    // The last view may be a file, browser or site. A notification opens the
+    // transcript, where the person can choose to join or share separately.
+    const scope = conversationSurfaceScope(currentUserId, activeProjectId, chat.localId);
+    updateConversationSurfaces(scope, state => selectConversationView(state, "chat"));
+  }, [activeProjectId, conversationsProjectKey, currentUserId, updateConversationSurfaces]);
+  const navigateFromNotification = useCallback((url: string) => {
+    showNotificationChat(new URL(url, "https://instafy.invalid").searchParams);
+    navigate(url);
+  }, [navigate, showNotificationChat]);
   const notificationCenter = useNotificationCenter({
-    userId: currentUserId, accessToken: auth.session?.access_token ?? null, navigate, chatName: notificationChatName,
+    userId: currentUserId, accessToken: auth.session?.access_token ?? null, navigate: navigateFromNotification, chatName: notificationChatName, activeProjectId,
   });
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const openDiagnostics = useCallback(() => setDiagnosticsOpen(true), []);
@@ -493,53 +509,42 @@ function StudioLayoutInner() {
     controllerProjectMissing,
   });
   const openSupportReport = bugReportController.onOpenBugReportInbox;
-  const notificationDestinationIdentity = useRef({ userId: currentUserId, accessToken: auth.session?.access_token ?? null });
-  if (notificationDestinationIdentity.current.userId !== currentUserId ||
-    notificationDestinationIdentity.current.accessToken !== (auth.session?.access_token ?? null)) {
-    notificationDestinationIdentity.current = { userId: currentUserId, accessToken: auth.session?.access_token ?? null };
-  }
-  const notificationDestinationUrl = `${location.pathname}${location.search}`;
-  const notificationDestinationUrlRef = useRef(notificationDestinationUrl);
-  notificationDestinationUrlRef.current = notificationDestinationUrl;
-  const notificationDestinationRequest = useRef<{ key: string; active: boolean } | null>(null);
+  // Pin a click to one visit and account through auth and chat hydration.
+  const notificationDestination = useMemo(() => {
+    const url = location.pathname + location.search;
+    return parseNotificationClickUrl(url) && { url, userId: currentUserId, accessToken: auth.session?.access_token ?? null };
+  }, [auth.session?.access_token, currentUserId, location.pathname, location.search]);
+  const currentDestination = useRef(notificationDestination);
+  currentDestination.current = notificationDestination;
+  const waitingForNotificationChat = searchRoute.has("conversationControllerId") &&
+    searchRoute.get("notificationAccountId")?.toLowerCase() === currentUserId && (
+      !conversationTabsReady || conversationsProjectKey !== activeProjectId || searchRoute.get("projectId") !== activeProjectId ||
+      searchRoute.get("conversationControllerId") !== activeConversation?.controllerId
+    );
   useEffect(() => {
-    const click = parseNotificationClickUrl(notificationDestinationUrl);
-    const identity = notificationDestinationIdentity.current;
-    if (!click || !identity.userId || !identity.accessToken) return;
-    const key = `${identity.userId}:${notificationDestinationUrl}`;
-    if (notificationDestinationRequest.current?.key === key && notificationDestinationRequest.current.active) return;
-    const request = { key, active: true };
-    notificationDestinationRequest.current = request;
-    const isCurrent = () => request.active && notificationDestinationIdentity.current === identity;
+    if (!notificationDestination || waitingForNotificationChat) return;
+    let active = true;
+    const isCurrent = () => active && currentDestination.current === notificationDestination;
     void processNotificationClickDestination({
-      url: notificationDestinationUrl,
-      userId: identity.userId,
-      accessToken: identity.accessToken,
-      isCurrent,
+      ...notificationDestination, isCurrent,
       openResource: (resourceUrl) => {
-        const reportId = new URL(resourceUrl, "https://instafy.invalid").searchParams.get("supportReportId");
+        const params = new URL(resourceUrl, "https://instafy.invalid").searchParams;
+        const reportId = params.get("supportReportId");
         if (reportId) openSupportReport(reportId);
-        // Conversation/project routing already consumes this URL in Studio.
-        // Retain click metadata until acknowledgement succeeds, so reload retries.
+        else showNotificationChat(params);
       },
     }).then((result) => {
-      if (result.status === "pending" || !result.resourceUrl || !isCurrent() ||
-        notificationDestinationUrlRef.current !== notificationDestinationUrl) return;
+      if (result.status === "pending" || !result.resourceUrl || !isCurrent()) return;
       const target = new URL(result.status === "ignored" ? "/studio" : result.resourceUrl, "https://instafy.invalid");
       target.searchParams.delete("supportReportId");
       navigate(`${target.pathname}${target.search}`, { replace: true });
     }).catch(() => {
       // Keep IDs-only metadata in the URL for an authenticated reload retry.
-    }).finally(() => {
-      if (notificationDestinationRequest.current === request) notificationDestinationRequest.current = null;
     });
-    return () => {
-      request.active = false;
-      if (notificationDestinationRequest.current === request) notificationDestinationRequest.current = null;
-    };
-  }, [auth.session?.access_token, currentUserId, navigate, notificationDestinationUrl, openSupportReport]);
+    return () => { active = false; };
+  }, [navigate, notificationDestination, openSupportReport, showNotificationChat, waitingForNotificationChat]);
   useEffect(() => {
-    if (!currentUserId || parseNotificationClickUrl(`${location.pathname}${location.search}`)) return;
+    if (!currentUserId || notificationDestination) return;
     const params = new URLSearchParams(location.search);
     const reportId = params.get("supportReportId");
     if (!reportId || !UUID_PATTERN.test(reportId)) return;
@@ -548,7 +553,7 @@ function StudioLayoutInner() {
     params.delete("notificationEventId");
     params.delete("notificationAccountId");
     navigate({ pathname: location.pathname, search: params.toString() }, { replace: true });
-  }, [currentUserId, location.pathname, location.search, navigate, openSupportReport]);
+  }, [currentUserId, location.pathname, location.search, navigate, notificationDestination, openSupportReport]);
   const [projectPickerSearchTerm, setProjectPickerSearchTerm] = useState("");
   const [preferredFilesMobileView, setPreferredFilesMobileView] =
     useState<FilesPanelMobileView>("tree");
@@ -704,7 +709,6 @@ function StudioLayoutInner() {
     activeProjectId && !controllerProjectMissing ? (activeProjectName ?? "").trim() : "",
     chatsAwaitingOk.size > 0 || (chatOnScreen !== null && conversationBrowser.attention),
   );
-  const updateConversationSurfaces = conversationSurfaces.update;
   const viewChatAwaitingOk = useCallback((chat: { conversationId: string; localId: string | null }) => {
     if (!activeProjectId) return;
     // Its prompt shows in its Chat or Browser view, never a file or a site.

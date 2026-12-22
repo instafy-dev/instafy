@@ -51,6 +51,7 @@ use crate::tunnels::{
     RuntimeTunnelGenerationState, RuntimeTunnelGrantRecord, TunnelProbe, TunnelRequestOverrides,
     ACTIVE_JOB_TUNNEL_METADATA_KEY, ACTIVE_JOB_TUNNEL_SOURCE, PREVIEW_TUNNEL_METADATA_KEY,
 };
+use crate::typed_sql::typed;
 use crate::{
     bad_request, forbidden, internal_error, load_project_record, not_found, too_many_requests,
     unauthorized, ApiError, AppState,
@@ -64,6 +65,10 @@ mod pages;
 mod pages_tests;
 mod serve;
 mod sessions;
+mod shared_session;
+pub(crate) use shared_session::alerts::LiveAlert;
+#[cfg(test)]
+mod shared_session_tests;
 #[cfg(test)]
 mod site_intent_tests;
 #[cfg(test)]
@@ -180,6 +185,16 @@ pub(crate) fn router() -> Router<AppState> {
             get(follow::get_preview_follow_stream),
         )
         .route(
+            "/projects/:project_id/previews/:preview_id/shared-session",
+            get(shared_session::get)
+                .post(shared_session::post)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/projects/:project_id/conversations/:conversation_id/shared-sessions",
+            get(shared_session::list),
+        )
+        .route(
             "/projects/:project_id/previews/:preview_id/wake",
             post(wake::post_preview_wake),
         )
@@ -269,6 +284,9 @@ struct CreatePreviewBody {
     /// One short line of facts for the card (`--summary`), validated like the title.
     #[serde(default)]
     summary: Option<String>,
+    /// Card discovery only. This grants no permission to share a location.
+    #[serde(default)]
+    shared_location: bool,
     #[serde(default)]
     metadata: Option<JsonValue>,
     /// How the site was started (`instafy preview open` reads it from the
@@ -340,6 +358,11 @@ struct PreviewResponse {
     /// The card's facts line as `instafy preview open --summary` gave it.
     #[serde(skip_serializing_if = "Option::is_none")]
     summary: Option<String>,
+    /// Only on a single preview whose opener declared support for group sharing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shared_location: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview_generation: Option<String>,
     /// The page's own `<meta name="description">`, read when its picture was
     /// taken. Only on `GET` of one preview.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -580,6 +603,11 @@ impl PreviewGrant {
     }
 
     fn response(&self, detail: Option<(&PreviewReader, Option<TunnelProbe>)>) -> PreviewResponse {
+        let shared_location = detail.is_some()
+            && self
+                .preview_metadata()
+                .and_then(|metadata| metadata.get("sharedLocation"))
+                == Some(&JsonValue::Bool(true));
         let (page_folder, health) = match detail {
             Some((reader, health)) => (reader.page_folder(self), Some(health)),
             None => (None, None),
@@ -595,6 +623,8 @@ impl PreviewGrant {
             message_id: self.message_id(),
             visibility: self.preview_str("visibility").map(str::to_string),
             summary: self.summary(),
+            shared_location: shared_location.then_some(true),
+            preview_generation: shared_location.then(|| sessions::preview_generation(self)),
             page_description: None,
             page_folder,
             thumbnail: None,
@@ -623,10 +653,7 @@ pub(super) async fn preview_replaced(pool: &PgPool, grant: &PreviewGrant) -> Api
     let Some(tunnel_key) = grant.tunnel_key() else {
         return Ok(false);
     };
-    let connection = pool
-        .get()
-        .await
-        .map_err(|error| internal_error(format!("failed to acquire connection: {error}")))?;
+    let connection = preview_connection(pool).await?;
     let newer = connection
         .query_opt(
             "select 1 from runtime_tunnel_grants
@@ -656,22 +683,35 @@ pub(crate) fn grant_metadata_is_preview(metadata: Option<&JsonValue>) -> bool {
         .is_some_and(JsonValue::is_object)
 }
 
+async fn preview_connection(
+    pool: &PgPool,
+) -> ApiResult<bb8::PooledConnection<'_, crate::config::PgConnectionManager>> {
+    pool.get()
+        .await
+        .map_err(|error| internal_error(format!("failed to acquire connection: {error}")))
+}
+
 async fn load_preview_grant(
     pool: &PgPool,
     project_id: &Uuid,
     preview_id: &str,
 ) -> ApiResult<PreviewGrant> {
     let preview_id = parse_preview_id(preview_id)?;
-    let connection = pool
-        .get()
-        .await
-        .map_err(|error| internal_error(format!("failed to acquire connection: {error}")))?;
+    let connection = preview_connection(pool).await?;
+    load_preview_grant_on(&connection, project_id, preview_id).await
+}
+
+async fn load_preview_grant_on(
+    connection: &tokio_postgres::Client,
+    project_id: &Uuid,
+    preview_id: String,
+) -> ApiResult<PreviewGrant> {
     let row = connection
-        .query_opt(
+        .query_typed_opt(
             "select * from runtime_tunnel_grants
              where project_id = $1 and tunnel_id = $2
              limit 1",
-            &[project_id, &preview_id],
+            typed![project_id, &preview_id],
         )
         .await
         .map_err(|error| internal_error(format!("failed to load preview: {error}")))?;
@@ -796,21 +836,23 @@ fn runtime_not_live() -> (StatusCode, Json<ApiError>) {
     )
 }
 
-/// A human names the runtime; it must be live, and the lease (when given)
-/// must be its current one. Returns the lease the preview binds to.
+/// The lease and visibility policy come from the same runtime row.
+/// Never retain this policy between requests.
+struct LivePreviewRuntime {
+    lease_id: Option<Uuid>,
+    provider: String,
+    capabilities: JsonValue,
+}
+
 async fn ensure_preview_runtime_live(
+    connection: &tokio_postgres::Client,
     state: &AppState,
     project_id: &Uuid,
     runtime_id: &Uuid,
     requested_lease_id: Option<Uuid>,
-) -> ApiResult<Option<Uuid>> {
-    let connection = state
-        .pool
-        .get()
-        .await
-        .map_err(|error| internal_error(format!("failed to acquire connection: {error}")))?;
+) -> ApiResult<LivePreviewRuntime> {
     let row = connection
-        .query_opt(
+        .query_typed_opt(
             "select r.provider, r.status, r.capabilities, r.active_lease_id,
                     rl.project_id as lease_project_id,
                     rl.runtime_id as lease_runtime_id,
@@ -819,7 +861,7 @@ async fn ensure_preview_runtime_live(
              from runtimes r
              left join runtime_leases rl on rl.id = r.active_lease_id
              where r.id = $1 and r.project_id = $2",
-            &[runtime_id, project_id],
+            typed![runtime_id, project_id],
         )
         .await
         .map_err(|error| internal_error(format!("failed to load preview runtime: {error}")))?
@@ -853,7 +895,11 @@ async fn ensure_preview_runtime_live(
         },
     )
     .map_err(|_| runtime_not_live())?;
-    Ok(lease_id)
+    Ok(LivePreviewRuntime {
+        lease_id,
+        provider,
+        capabilities,
+    })
 }
 
 /// A conversation a non-job caller names for the card: in this project, and
@@ -864,11 +910,7 @@ async fn ensure_preview_conversation(
     conversation_id: &Uuid,
     viewer: Option<&RequestContext>,
 ) -> ApiResult<()> {
-    let mut connection = state
-        .pool
-        .get()
-        .await
-        .map_err(|error| internal_error(format!("failed to acquire connection: {error}")))?;
+    let mut connection = preview_connection(&state.pool).await?;
     let transaction = connection
         .transaction()
         .await
@@ -894,10 +936,7 @@ async fn revoke_sessions_of_stopped_previews(
     runtime_id: &Uuid,
     port: u16,
 ) -> ApiResult<()> {
-    let connection = pool
-        .get()
-        .await
-        .map_err(|error| internal_error(format!("failed to acquire connection: {error}")))?;
+    let connection = preview_connection(pool).await?;
     match connection
         .execute(
             "update runtime_preview_sessions
@@ -1022,9 +1061,15 @@ async fn post_preview(
             .await?
             .ok_or_else(|| bad_request("runtimeId is required"))?;
             ensure_private_runtime_access(&state, &project_id, &runtime_id, context).await?;
-            let lease_id =
-                ensure_preview_runtime_live(&state, &project_id, &runtime_id, requested_lease_id)
-                    .await?;
+            let lease_id = ensure_preview_runtime_live(
+                &*preview_connection(&state.pool).await?,
+                &state,
+                &project_id,
+                &runtime_id,
+                requested_lease_id,
+            )
+            .await?
+            .lease_id;
             let conversation_id = conversation_id
                 .ok_or_else(|| bad_request("conversationId is required without a job token"))?;
             ensure_preview_conversation(&state, &project_id, &conversation_id, Some(context))
@@ -1053,11 +1098,17 @@ async fn post_preview(
     // What the preview routes trust lives in one controller-owned object
     // the generic tunnel routes can neither set nor drop.
     let mut preview = JsonMap::new();
+    // A replacement may reuse the same tunnel, lease, title and path. Consent
+    // to share live data belongs only to this particular open.
+    preview.insert("generationId".to_string(), json!(Uuid::new_v4()));
     preview.insert("visibility".to_string(), json!(PREVIEW_VISIBILITY));
     preview.insert("path".to_string(), json!(path));
     preview.insert("title".to_string(), json!(title));
     if let Some(summary) = summary {
         preview.insert("summary".to_string(), json!(summary));
+    }
+    if body.shared_location {
+        preview.insert("sharedLocation".to_string(), json!(true));
     }
     // The grant upsert carries the cards of a still-live preview with the
     // same title and path over; anything else gets a card of its own.
@@ -1164,10 +1215,7 @@ pub(super) async fn ensure_preview_room(
     runtime_id: &Uuid,
     tunnel_key: &str,
 ) -> ApiResult<()> {
-    let connection = pool
-        .get()
-        .await
-        .map_err(|error| internal_error(format!("failed to acquire connection: {error}")))?;
+    let connection = preview_connection(pool).await?;
     let others: i64 = connection
         .query_one(
             "select count(*)
@@ -1210,10 +1258,7 @@ async fn ensure_port_shows_this_site(
     title: &str,
     serve: Option<&PreviewServe>,
 ) -> ApiResult<()> {
-    let connection = pool
-        .get()
-        .await
-        .map_err(|error| internal_error(format!("failed to acquire connection: {error}")))?;
+    let connection = preview_connection(pool).await?;
     let row = connection
         .query_opt(
             "select * from runtime_tunnel_grants
@@ -1327,11 +1372,7 @@ async fn post_preview_ready(
     let health = probe_preview_until_listening(&state, &grant).await;
     record_preview_serving(&state, &mut grant, health.as_ref()).await;
 
-    let mut connection = state
-        .pool
-        .get()
-        .await
-        .map_err(|error| internal_error(format!("failed to acquire connection: {error}")))?;
+    let mut connection = preview_connection(&state.pool).await?;
     let mut transaction = connection
         .transaction()
         .await
@@ -1719,11 +1760,7 @@ async fn authorize_preview_reader(
             runtime_id: binding.runtime_id,
         });
     }
-    let mut connection = state
-        .pool
-        .get()
-        .await
-        .map_err(|error| internal_error(format!("failed to acquire connection: {error}")))?;
+    let mut connection = preview_connection(&state.pool).await?;
     let transaction = connection
         .transaction()
         .await
@@ -1769,11 +1806,7 @@ async fn get_previews(
     ensure_previews_available(&state).await?;
     let project_id = parse_required_uuid(&params.project_id, "projectId")?;
     let reader = authorize_preview_reader(&state, &headers, &project_id).await?;
-    let connection = state
-        .pool
-        .get()
-        .await
-        .map_err(|error| internal_error(format!("failed to acquire connection: {error}")))?;
+    let connection = preview_connection(&state.pool).await?;
     let rows = connection
         .query(
             "select * from runtime_tunnel_grants
@@ -1972,11 +2005,7 @@ async fn retire_superseded_previews(
     tunnel_key: &str,
     successor_tunnel_id: &str,
 ) -> ApiResult<()> {
-    let mut connection = state
-        .pool
-        .get()
-        .await
-        .map_err(|error| internal_error(format!("failed to acquire connection: {error}")))?;
+    let mut connection = preview_connection(&state.pool).await?;
     let transaction = connection
         .transaction()
         .await
@@ -2163,10 +2192,7 @@ fn forget_preview_cards(metadata: Option<&mut JsonValue>, cards: &[String]) -> b
 /// back. A wake by a builder, or a later `instafy preview open` of the same
 /// port, writes fresh metadata without it.
 async fn mark_preview_closed(pool: &PgPool, grant_row_id: &Uuid) -> ApiResult<()> {
-    let connection = pool
-        .get()
-        .await
-        .map_err(|error| internal_error(format!("failed to acquire connection: {error}")))?;
+    let connection = preview_connection(pool).await?;
     connection
         .execute(
             "update runtime_tunnel_grants
@@ -2227,11 +2253,7 @@ async fn viewer_may_see_preview(
         is_service_role: false,
         scoped_claims: None,
     };
-    let mut connection = state
-        .pool
-        .get()
-        .await
-        .map_err(|error| internal_error(format!("failed to acquire connection: {error}")))?;
+    let mut connection = preview_connection(&state.pool).await?;
     let transaction = connection
         .transaction()
         .await

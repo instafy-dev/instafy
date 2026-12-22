@@ -482,9 +482,9 @@ async fn effective_project_access(
     let mut effective_access: Option<ProjectAccess> = None;
 
     let project_membership = client
-        .query_opt(
+        .query_typed_opt(
             "select role from project_memberships where project_id = $1 and user_id = $2 limit 1",
-            &[&project.id, &user_id],
+            typed![&project.id, &user_id],
         )
         .await
         .map_err(|error| internal_error(format!("failed to verify project access: {error}")))?;
@@ -505,9 +505,9 @@ async fn effective_project_access(
 
     if let Some(org_id) = project.org_id {
         let membership = client
-            .query_opt(
+            .query_typed_opt(
                 "select role from org_memberships where org_id = $1 and user_id = $2 limit 1",
-                &[&org_id, &user_id],
+                typed![&org_id, &user_id],
             )
             .await
             .map_err(|error| internal_error(format!("failed to verify project access: {error}")))?;

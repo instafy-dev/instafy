@@ -417,7 +417,7 @@ describe("ComposerActionMenu", () => {
     expect(
       container.querySelector('[data-testid="composer-action-menu-connect-browse"]')?.textContent,
     ).toContain("Browse all tools");
-    expect(container.textContent).not.toContain("Connected");
+    expect(container.textContent).not.toContain("Installed");
     expect(container.textContent).not.toContain("\u2014");
 
     // The published Notion row is live with no Badge and no hover title.
@@ -523,14 +523,14 @@ describe("ComposerActionMenu", () => {
 
     // An installed folder does not make an unpublished pack selectable: the
     // Slack row is absent rather than badged. Notion's pack is published, so
-    // its installed folder reads Connected and the row stays live.
+    // its available skill reads Installed and the row stays live.
     const notion = container.querySelector<HTMLButtonElement>('[data-testid="composer-action-menu-connect-notion"]')!;
-    expect(notion.textContent).toContain("Connected");
+    expect(notion.textContent).toContain("Installed");
     expect(notion.disabled).toBe(false);
     expect(container.querySelector('[data-testid="composer-action-menu-connect-slack"]')).toBeNull();
     expect(container.textContent).not.toContain("Soon");
     expect(container.querySelector('[data-testid="composer-action-menu-connect-github"]')?.textContent).not.toContain(
-      "Connected",
+      "Installed",
     );
     expect(onSelectConnector).not.toHaveBeenCalled();
     expect(menuState.dataset.open).toBe("true");

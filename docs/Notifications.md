@@ -90,6 +90,38 @@ transactional producer, and matching controller/client templates. Never copy
 message text, logs, diagnostics, prompts, paths, secrets, or agent reasoning into
 the notification ledger or external envelope.
 
+### Live preview groups
+
+The controller checks preview and conversation access before sending
+`preview.invited` to selected guests and `preview.joined` to the organizer.
+Joining keeps location private. Sharing requires a separate action. GPS updates,
+pauses and reconnects never produce notifications.
+
+Group alerts use conversation preferences and the ordinary notification queue.
+During the four-second push delay, the foreground app can acknowledge the alert
+in a visible group card, the matching preview or a displayed toast elsewhere in
+the active space. A Browser view alone cannot acknowledge an invitation. Arrivals
+within that window share one organizer alert. Acknowledgement suppresses pending
+push delivery. Muting local alerts leaves external channel preferences in effect.
+
+Only in-app notices can include names and site titles. Push previews are generic
+by default. With previews enabled the alert describes the invitation or arrival
+without identifying a participant, site or location. The ledger records the
+conversation, addressed accounts and an opaque key. These receipts stay out of
+Home, its unread count and Mark all as read.
+
+Delivery requires current access and the matching live membership change. Pending
+deliveries expire after three minutes or when the group ends. Web Push and APNs
+receive zero storage lifetime. The OS may keep an already displayed notification.
+Tapping one opens the chat for the signed-in recipient. Studio checks the group
+before offering **Join**. See [Starting a group from the conversation](Previews.md#starting-a-group-from-the-conversation).
+
+Apply `20261219204000_preview_session_alerts.sql` before updating the controller.
+A queue failure leaves a successful group action intact. All participants and the
+delivery worker must use the same controller process. A worker on another process
+cannot verify the live group and suppresses the alert. Routing requests by user
+alone cannot ensure delivery when workers share the queue.
+
 ## Delivery and retries
 
 Each controller polls the shared outbox every five seconds. Claims use bounded

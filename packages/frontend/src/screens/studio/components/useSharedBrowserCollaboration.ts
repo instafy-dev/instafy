@@ -37,19 +37,13 @@ export function useSharedBrowserCollaboration({
     INITIAL_SHARED_BROWSER_COLLABORATION_CLIENT_STATE,
   );
   const socketRef = useRef<WebSocket | null>(null);
-  const activeRef = useRef(active);
-  const connectionKeyRef = useRef(connectionKey);
-  const sessionIdRef = useRef(sessionId);
-  const wsUrlRef = useRef(wsUrl);
+  const latest = useRef({ active, connectionKey, sessionId, wsUrl });
   const pageIdRef = useRef(pageId);
   const pendingCursorRef = useRef<SharedBrowserCollaborationCursor | null>(null);
   const cursorTimerRef = useRef<number | null>(null);
   const lastCursorSentAtRef = useRef(0);
   pageIdRef.current = pageId;
-  activeRef.current = active;
-  connectionKeyRef.current = connectionKey;
-  sessionIdRef.current = sessionId;
-  wsUrlRef.current = wsUrl;
+  latest.current = { active, connectionKey, sessionId, wsUrl };
 
   const send = useCallback((message: SharedBrowserCollaborationClientMessage): boolean => {
     const socket = socketRef.current;
@@ -175,82 +169,46 @@ export function useSharedBrowserCollaboration({
     // person's reloaded Studio takes it when it joins. A connection that only
     // drops (a short Wi-Fi loss) keeps the origin's grace, and with it the
     // control, until it reconnects.
-    const leaveOnPageHide = () => {
-      const socket = socketRef.current;
-      if (openWebSocket(socket)) {
-        socket.send(JSON.stringify({ type: "leave" } satisfies SharedBrowserCollaborationClientMessage));
-      }
+    const participant = () => predecessor && !replacementEstablished ? predecessor : socketRef.current;
+    const leaveParticipant = () => {
+      const socket = participant();
+      if (openWebSocket(socket)) socket.send(JSON.stringify({ type: "leave" } satisfies SharedBrowserCollaborationClientMessage));
     };
-    window.addEventListener("pagehide", leaveOnPageHide);
+    window.addEventListener("pagehide", leaveParticipant);
 
     return () => {
       disposed = true;
-      window.removeEventListener("pagehide", leaveOnPageHide);
+      window.removeEventListener("pagehide", leaveParticipant);
       if (reconnectTimer !== null) {
         window.clearTimeout(reconnectTimer);
       }
-      const rotatingToken =
-        activeRef.current &&
-        connectionKeyRef.current === connectionKey &&
-        sessionIdRef.current === sessionId &&
-        Boolean(wsUrlRef.current) &&
-        wsUrlRef.current !== requestedWsUrl;
-      if (rotatingToken) {
+      const next = latest.current;
+      if (next.active && next.connectionKey === connectionKey && next.sessionId === sessionId &&
+          next.wsUrl && next.wsUrl !== requestedWsUrl) {
         if (predecessor && !replacementEstablished && latestCandidate) {
           latestCandidate.close(1000, "collaboration token rotation superseded");
           socketRef.current = predecessor;
         }
         return;
       }
-      const currentSocket = socketRef.current;
-      const socket =
-        predecessor && !replacementEstablished ? predecessor : currentSocket;
-      if (openWebSocket(socket)) {
-        socket.send(JSON.stringify({ type: "leave" } satisfies SharedBrowserCollaborationClientMessage));
-      }
-      if (socket) {
-        socket.close(1000, "collaboration inactive");
-      }
-      if (currentSocket && currentSocket !== socket) {
-        currentSocket.close(1000, "collaboration inactive");
-      }
+      leaveParticipant();
+      for (const socket of new Set([socketRef.current, predecessor])) socket?.close(1000, "collaboration inactive");
       socketRef.current = null;
-      if (predecessor && predecessor !== socket) {
-        predecessor.close(1000, "collaboration inactive");
-      }
     };
   }, [active, connectionKey, sessionId, wsUrl]);
 
   useEffect(() => {
-    pendingCursorRef.current = null;
-    if (cursorTimerRef.current !== null) {
-      window.clearTimeout(cursorTimerRef.current);
+    if (!active) return;
+    const heartbeat = () => send(createSharedBrowserCollaborationHeartbeatMessage(pageId));
+    heartbeat();
+    const intervalId = window.setInterval(heartbeat, COLLABORATION_HEARTBEAT_INTERVAL_MS);
+    return () => {
+      window.clearInterval(intervalId);
+      pendingCursorRef.current = null;
+      if (cursorTimerRef.current !== null) window.clearTimeout(cursorTimerRef.current);
       cursorTimerRef.current = null;
-    }
-    if (!active) {
-      return;
-    }
-    send(createSharedBrowserCollaborationHeartbeatMessage(pageId));
+    };
   }, [active, pageId, send]);
-
-  useEffect(() => {
-    if (!active) {
-      return;
-    }
-    const intervalId = window.setInterval(() => {
-      send(createSharedBrowserCollaborationHeartbeatMessage(pageIdRef.current));
-    }, COLLABORATION_HEARTBEAT_INTERVAL_MS);
-    return () => window.clearInterval(intervalId);
-  }, [active, send]);
-
-  useEffect(
-    () => () => {
-      if (cursorTimerRef.current !== null) {
-        window.clearTimeout(cursorTimerRef.current);
-      }
-    },
-    [],
-  );
 
   const publishCursor = useCallback(
     (cursor: SharedBrowserCollaborationCursor) => {

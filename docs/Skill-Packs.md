@@ -5,6 +5,36 @@ repository as a release archive. The runtime installs the packs pinned in
 [`packages/runtime-agent/skill-packs.json`](../packages/runtime-agent/skill-packs.json) once, and every
 space gets them without carrying their files in its history.
 
+## Choosing an integration
+
+A skill can work entirely in chat. Its output can also be a file or an editable website.
+Use the artifact's normal viewer to open it. A site may [bind specific actions](Bound-Sites.md)
+and [request supported Studio features](Previews.md) when embedded. Installing a skill gives
+a page no access to the agent's tools, project settings or workspace credentials.
+
+| Integration | Discovery and setup | Where the result lives |
+| --- | --- | --- |
+| Maps | The selected machine supplies `interactive-map` and `uw` | An editable website with a saved configuration and layers |
+| Blender | The machine supplies `instafy-blender` and its editor commands | Saved scene, GLB preview and edit record |
+| Instafy AR | Import the `instafy-ar` folder via Connect | GLB preview in the model viewer, with optional placement on a compatible device |
+| Notion | Import the `notion` folder and complete setup in chat | Read pages or confirm a proposed append or page creation |
+| FreeFinance | Import the `freefinance` folder and complete setup in chat | Review bookkeeping data or confirm a file upload to staging |
+| GitHub | Use Studio's repository import and account flow | Workspace files |
+
+[Studio's curated list](../packages/frontend/src/screens/studio/components/connectors.ts)
+routes GitHub directly to Studio. Each listed skill has a reviewed import folder, optional
+entry point and the names of any settings needed for setup. The entry point is a relative
+filename such as `client.mjs` or `scripts/ar.mjs`. Studio checks its presence by listing
+files. **Installed** says only that the skill files are present. Verify access with the
+tool's own setup before reporting success. An unreadable folder gets a retry. Manage disabled
+or incomplete skills from **Skills**. Keep copies of edits before removing a folder.
+
+**Import custom skill** accepts a skill folder without a catalog entry. For example, put
+`SKILL.md` and any companion scripts in `tools/review-notes/` in the workspace, then send
+`/skills import tools/review-notes --start` in chat. A plain instructions-only skill
+needs no web client, package manifest or connector registration. To update an existing
+skill, review the destination folder before opting into replacement.
+
 ## Make an editable 3D model
 
 When **Skills** lists **Instafy Blender** under **Included with Instafy**, ask “Make a little
@@ -105,6 +135,27 @@ with its switch.
 
 Importing a pack in full with `/skills import <url>` writes over the runtime's unchanged copy without
 `--overwrite`, and the imported files are saved and then kept by the space.
+
+## Skill suggestions
+
+Studio searches the name, title and summary reported by the machine when a person types in
+**Connect a tool**. An included pack can be used in chat immediately. A pack imported or
+edited in the space takes precedence over the machine's copy.
+
+The runtime also uses local hints to suggest relevant skills for a request. Authors can add
+two optional fields to the frontmatter of an included or imported `SKILL.md`.
+
+```yaml
+routing_keywords: map, travel itinerary, places to stay
+routing_exclusions: [map an array, source map]
+```
+
+A multiword keyword matches a phrase. An exclusion masks just the matching phrase while
+scoring this skill. For example, “map an array” alone gives no map hint, while “map an array
+and show a map of Vienna” keeps the second match. The runtime considers the first 32 exclusion
+entries and accepts phrases of 2 to 12 words after normalization. Older runtimes ignore the
+new field. These hints guide the model. They never run a command, authorize an action or
+prevent an explicit `/skills start`.
 
 ## Commands on PATH
 

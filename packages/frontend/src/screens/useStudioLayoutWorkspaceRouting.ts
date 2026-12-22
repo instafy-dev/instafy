@@ -7,6 +7,7 @@ import {
   type SetStateAction,
 } from "react";
 import { isUUID } from "../utils/uuid";
+import { parseNotificationClickUrl } from "../notifications/notificationContract";
 import type { ConversationState } from "../conversations/ConversationsProvider";
 import type { SettingsTab, StudioPanel } from "./studio/types";
 import { resolveStudioUrlProjectId } from "./studioProjectUrlSync";
@@ -880,6 +881,14 @@ export function useStudioLayoutWorkspaceRouting({
     }
 
     const params = new URLSearchParams(urlSyncBaseSearch);
+    // A native click carries an account-bound receipt. Adding local tab IDs
+    // before acknowledgement would invalidate the canonical destination and
+    // cancel its read. Never carry the receipt into a different tab either.
+    if (parseNotificationClickUrl(locationPathname + urlSyncBaseSearch)) {
+      if (pendingNavigationMode === null) return;
+      params.delete("notificationEventId");
+      params.delete("notificationAccountId");
+    }
     // A retained overview/placeholder is not an implicit Chat destination.
     // Do not canonicalize it while the tab owner is waiting for real history;
     // explicit navigation to independent panels remains available.

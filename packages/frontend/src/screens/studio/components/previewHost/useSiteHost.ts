@@ -1,12 +1,15 @@
+import { isAppForeground, subscribeForeground } from "../../../../mobile/appForeground";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { getSitePreview } from "../../../../services/runtimeController/previews";
-import { buildHostLayoutMessage, currentStudioTheme, isSiteEnvelope, parseSiteMessage } from "./hostMessages";
+import { HOST_MESSAGE_SOURCE, HOST_MESSAGE_VERSION, buildHostLayoutMessage, currentStudioTheme, isSiteEnvelope, parseSiteMessage } from "./hostMessages";
 import { createLocationBroker, type LocationBroker } from "./locationBroker";
 import { adoptLocationSite, locationSiteKey, useLocationSiteStatus, type LocationSiteMeta } from "./locationSites";
+import { createNavigationScreenRequest } from "./navigationScreen";
 import { usePreviewFollow } from "./usePreviewFollow";
 import { useFollowAccount } from "./followStore";
 import { useSiteAsks, type SiteAskHost } from "./useSiteAsks";
 import { useFrameGesture } from "./frameGesture";
+import type { PreviewActivity } from "./hostMessages";
 
 const NO_ERROR = () => {};
 /**
@@ -92,12 +95,28 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme"] });
     return () => observer.disconnect();
   }, []);
-  const userGesture = useFrameGesture(frame);
   const [documentEpoch, setDocumentEpoch] = useState(0);
-  const siteAsks = useSiteAsks({ host: asks, projectId, previewId, siteTitle: record?.title ?? title, frameOnScreen,
-    documentKey: `${viewerUrl ?? ""}:${frameKey}:${documentEpoch}`, post: postToFrame, userGesture });
+  const frameIdentity = `${viewerUrl ?? ""}:${frameKey}`;
+  const documentKey = `${frameIdentity}:${documentEpoch}`;
+  const { userGesture, navigationGesture } = useFrameGesture(frame, frameOnScreen, documentKey);
+  // A private viewer can follow a peer without ever running a GPS watch.
+  // Block outgoing channels before posting, including messages received in
+  // the same turn. Only replacing the entire viewer clears this guard.
+  const receivedGroup = useRef<string | null>(null);
+  const [groupFrame, setGroupFrame] = useState<string | null>(null);
+  const restricted = groupFrame === frameIdentity;
+  const sendGroup = useCallback((message: unknown) => {
+    receivedGroup.current = frameIdentity;
+    setGroupFrame(frameIdentity);
+    postToFrame(message);
+  }, [frameIdentity, postToFrame]);
+  const siteAsks = useSiteAsks({ host: restricted ? null : asks, projectId, previewId, siteTitle: record?.title ?? title,
+    frameOnScreen: frameOnScreen && !restricted,
+    documentKey, post: postToFrame, userGesture });
   const askCaps = siteAsks.caps;
-  const sendLayout = useCallback(() => { postToFrame(buildHostLayoutMessage(theme, askCaps)); }, [askCaps, postToFrame, theme]);
+  const sendLayout = useCallback(() => {
+    postToFrame(buildHostLayoutMessage(theme, askCaps));
+  }, [askCaps, postToFrame, theme]);
   useEffect(() => { sendLayout(); }, [sendLayout]);
 
   const heardFromSite = useRef(false);
@@ -105,6 +124,7 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
   const loadsSinceFresh = useRef(0);
   /** What the site's `layout-ack` listed ("view", "tap"); cleared with each new document. */
   const [supports, setSupports] = useState<readonly string[]>([]);
+  const [activities, setActivities] = useState<PreviewActivity[]>([]);
   /**
    * The page listed "ready" in a `layout-ack` since the frame was loaded
    * fresh: it draws itself after it loads. Kept through the frame's load
@@ -131,10 +151,9 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
   if (drawn && !drawnOnce) setDrawnOnce(true);
   /** Counts the frame's documents: a site that navigates must be told again that it presents. */
   const [frameLoads, setFrameLoads] = useState(0);
-  const onFrameLoad = useCallback(() => {
+  const onFrameLoad = useCallback((closeGroup: () => void) => {
     heardFromSite.current = false;
     loadsSinceFresh.current += 1;
-    setSupports([]);
     // Its answer to the layout sent below says whether it draws later.
     if (loadsSinceFresh.current === 1) setAnswerDue(true);
     setFrameLoads(count => count + 1);
@@ -143,6 +162,11 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
     // site's scripts may have asked before it fired. Positions are kept: the new page
     // may still hold them (in its URL), so a shared view must still keep them out.
     if (loadsSinceFresh.current > 1) {
+      // Detach pending reads before the new same-origin document can receive
+      // any peer fixes. An early ack belongs to the first load itself.
+      closeGroup();
+      setSupports([]);
+      setActivities([]);
       broker.current?.stopAll();
       setPageTitle(null);
       setDocumentEpoch(value => value + 1);
@@ -152,6 +176,7 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
 
   // Location: one broker per pane, answering only this frame while it is on screen.
   const [locationToast, setLocationToast] = useState(false);
+  const [navigation, setNavigation] = useState<"expanded" | "inline" | null>(null);
   /** A site asked and Instafy itself may not use location: Studio says where to turn it on. */
   const [locationBlocked, setLocationBlocked] = useState(false);
   const [fetchedRecord, setFetchedRecord] = useState<SiteRecord | null>(null);
@@ -169,12 +194,18 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
   spaceNameRef.current = spaceName;
   const frameOnScreenRef = useRef(frameOnScreen);
   frameOnScreenRef.current = frameOnScreen;
+  const locationVisible = useCallback(() => frameOnScreenRef.current && isAppForeground(), []);
   const viewerUrlRef = useRef(viewerUrl);
   viewerUrlRef.current = viewerUrl;
   const broker = useRef<LocationBroker | null>(null);
   useEffect(() => {
     let alive = true;
     const created = createLocationBroker({
+      onKeepScreenAwake: createNavigationScreenRequest(),
+      userGesture: navigationGesture,
+      onNavigationChange: next => {
+        if (alive) setNavigation(next ? next.userInitiated ? "expanded" : "inline" : null);
+      },
       geolocation: () => typeof navigator !== "undefined" && navigator.geolocation ? navigator.geolocation : null,
       target: () => {
         const target = frame.current?.contentWindow;
@@ -182,7 +213,7 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
         if (!target || !url) return null;
         try { return { window: target, origin: new URL(url).origin }; } catch { return null; }
       },
-      visible: () => frameOnScreenRef.current,
+      visible: locationVisible,
       site: async () => {
         if (locationSiteRef.current) return locationSiteRef.current;
         // A site that asks before the pane's first health check: read the record once.
@@ -197,12 +228,19 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
     });
     broker.current = created;
     return () => { alive = false; created.dispose(); if (broker.current === created) broker.current = null; };
-  }, [frame, previewId, projectId]);
+  }, [frame, previewId, projectId, navigationGesture, locationVisible]);
   useEffect(() => {
-    broker.current?.setVisible(frameOnScreen);
-    // The one-time toast is for the moment it happens, not for when the person comes back.
-    if (!frameOnScreen) { setLocationToast(false); setLocationBlocked(false); }
-  }, [frameOnScreen]);
+    // Locking the phone or switching apps needn't change Studio's selected tab.
+    const sync = (event?: Event) => {
+      // A restored page remints the viewer. Never restart its old GPS.
+      if (event?.type === "pageshow" && (event as PageTransitionEvent).persisted) broker.current?.stopAll();
+      const visible = locationVisible();
+      broker.current?.setVisible(visible);
+      if (!visible) { setLocationToast(false); setLocationBlocked(false); }
+    };
+    sync();
+    return subscribeForeground(sync);
+  }, [frameOnScreen, locationVisible]);
   // The agent renamed the preview or changed its path: same site, so its record, stop, 📍 and running watches follow it.
   useEffect(() => {
     if (!locationSite) return;
@@ -212,7 +250,7 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
   // A new document in the frame (Reload, a new capability) did not ask: its watches end, and what it held is gone.
   useEffect(() => {
     loadsSinceFresh.current = 0;
-    return () => { broker.current?.stopAll(); broker.current?.forgetPositions(); setSupports([]); setDrawsLater(false); setDrawn(false); setPageTitle(null); setAnswerDue(false); };
+    return () => { broker.current?.stopAll(); broker.current?.forgetPositions(); setSupports([]); setActivities([]); setDrawsLater(false); setDrawn(false); setPageTitle(null); setAnswerDue(false); };
   }, [frameKey, viewerUrl]);
   const locationStatus = useLocationSiteStatus(siteKey);
 
@@ -223,8 +261,8 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
     feedbackBlocked: Boolean(siteAsks.confirm || locationBlocked || (locationToast && locationSite && !locationStatus.stopped)),
     frameOnScreen,
     postToFrame,
-    supportsView: supports.includes("view"),
-    supportsTap: supports.includes("tap"),
+    supportsView: !restricted && supports.includes("view"),
+    supportsTap: !restricted && supports.includes("tap"),
     documentKey: `${viewerUrl ?? ""}:${frameKey}:${frameLoads}`,
     // The location guard: positions this frame received since it was loaded fresh.
     recentPositions: () => broker.current?.recentPositions() ?? [],
@@ -248,22 +286,24 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
     if (parsed) {
       // Within one document what a site supports only grows.
       if (parsed.type === "layout-ack") {
+        if (parsed.activities) setActivities(parsed.activities);
         setSupports(current => parsed.supports.every(name => current.includes(name)) ? current : [...new Set([...current, ...parsed.supports])]);
         if (parsed.supports.includes("ready")) setDrawsLater(true);
       }
       if (parsed.type === "ready") {
         // One display hint per document. A page may draw before its first load event.
         const name = parsed.pageTitle;
-        if (name) setPageTitle(current => current ?? name);
+        if (name && receivedGroup.current !== frameIdentity) setPageTitle(current => current ?? name);
         setDrawn(true);
         return true;
       }
+      if (receivedGroup.current === frameIdentity && (parsed.type === "view" || parsed.type === "tap" || parsed.type === "ask")) return true;
       if (parsed.type === "ask") { askEvent.current.handleAsk(parsed.ask); return true; }
       if (parsed.type === "ask-invalid") { askEvent.current.handleInvalid(parsed.id); return true; }
       followSiteEvent.current(parsed);
     }
     return true;
-  }, [sendLayout]);
+  }, [sendLayout, frameIdentity]);
 
   // A page that said it draws itself after it loads, and has not said it has;
   // or a fresh frame's first page that has not answered since its load yet.
@@ -279,10 +319,15 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
     return () => window.clearTimeout(timer);
   }, [answerDue]);
 
+  const reloadInPlace = useCallback(() => frameOnScreen && supports.includes("reload") && postToFrame({
+    source: HOST_MESSAGE_SOURCE, v: HOST_MESSAGE_VERSION, type: "command", command: { name: "reload", args: {} },
+  }), [frameOnScreen, postToFrame, supports]);
+
   return {
     onFrameLoad,
     postToFrame,
     userGesture,
+    reloadInPlace,
     handleSiteMessage,
     pageTitle,
     /**
@@ -302,8 +347,13 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
     /** An ask waiting for the person's confirm in Studio's own strip (the intent said `confirm: true`). */
     askConfirm: siteAsks.confirm,
     supports,
-    supportsView: supports.includes("view"),
+    supportsView: !restricted && supports.includes("view"),
+    group: { supported: supports.includes("shared-location"), activities, userId: selfId, documentKey,
+      broker, post: sendGroup },
     location: {
+      navigation,
+      setNavigationExpanded: (expanded: boolean) => setNavigation(current =>
+        current === null ? null : expanded ? "expanded" : "inline"),
       site: locationSite,
       status: locationStatus,
       toast: locationToast && Boolean(locationSite) && !locationStatus.stopped,
@@ -315,7 +365,7 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
        * shares what this pane shows with other people must keep
        * them out while this is true.
        */
-      hasPositions: () => (broker.current?.recentPositions().length ?? 0) > 0,
+      hasPositions: () => receivedGroup.current === frameIdentity || (broker.current?.recentPositions().length ?? 0) > 0,
     },
   };
 }

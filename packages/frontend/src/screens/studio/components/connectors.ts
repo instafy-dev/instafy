@@ -79,27 +79,15 @@ export type SkillConnector = ProductConnectorBase & {
   sourceLabel: string;
   /** Folder under .agents/skills. */
   skillName: string;
-  /**
-   * The environment variable names this skill's setup asks for. Not copy: no
-   * customer reads one, and nothing here is shown on any surface. It is the
-   * trusted half of the key `findConnectorForSecret` resolves on, which is why
-   * it survived the move of the card's words into the pack: a request arrives
-   * untrusted, so the name it asks for has to be matched against a list a
-   * reviewer approved in this file.
-   */
+  /** A reviewed entry point relative to the installed folder. Only its presence is checked. */
+  clientFile?: string;
+  /** Approved setting names for setup card identity. The skill supplies the explanatory text. */
   secretNames: readonly string[];
-  /**
-   * Display-only. Set when the tool is used through its web app inside the
-   * shared display: the human signs in there once and the project's browser
-   * profile keeps the session. Unset until a connector actually works that
-   * way; only ConnectSheet reads it.
-   */
-  app?: { url: string };
 };
 
 /**
  * Routes to the existing GitHub import and device-login flow rather than a
- * skill import: it installs nothing, so it never carries the connected glyph.
+ * skill import: it installs nothing, so it never carries the installation glyph.
  */
 export type GithubConnector = ProductConnectorBase & { kind: "github" };
 
@@ -110,45 +98,37 @@ export type OtherConnector = ConnectorBase & { kind: "other" };
 
 export type Connector = ProductConnector | OtherConnector;
 
+// Curated skill identifiers double as their installed folder name. A runtime
+// pack or an arbitrary import can never supply an install target or branding.
+function skill(skillName: string, sourceLabel: string, directory: string) {
+  return {
+    id: skillName, kind: "skill" as const, skillName, sourceLabel,
+    source: `https://github.com/${sourceLabel}/tree/main/${directory}/${skillName}`,
+  };
+}
+
 export const CONNECTORS: readonly Connector[] = [
   {
-    id: "slack",
+    ...skill("slack", "instafy-dev/skills", "packs/team/.agents/skills"),
     // Flip to "available" once packs/team/.agents/skills/slack lands in instafy-dev/skills.
     availability: "soon",
     name: "Slack",
     mark: SlackMark,
-    kind: "skill",
     category: "chat",
     featured: true,
     keywords: ["chat", "team", "messages"],
-    source: "https://github.com/instafy-dev/skills/tree/main/packs/team/.agents/skills/slack",
-    sourceLabel: "instafy-dev/skills",
-    skillName: "slack",
     secretNames: ["SLACK_BOT_TOKEN"],
   },
-  // Ordering rule for the featured entries, which is what the card's chip row
-  // and the sheet's Popular row read: a named product the customer already
-  // uses comes first, and the developer entry follows it. The first-run chip
-  // row is the first offer someone sees in an empty chat, and leading it with
-  // a repo import says "this is for programmers" before any copy can say
-  // otherwise. Notion therefore leads and GitHub sits next to it; a product
-  // tool added later enters at the front and GitHub drifts right, with no
-  // layout change anywhere.
+  // The card and Popular row both follow this order.
   {
-    id: "notion",
+    ...skill("notion", "instafy-dev/skills", "packs/team/.agents/skills"),
     availability: "available",
     name: "Notion",
     mark: NotionMark,
-    kind: "skill",
     category: "docs",
     featured: true,
     keywords: ["notes", "docs", "wiki", "database"],
-    source: "https://github.com/instafy-dev/skills/tree/main/packs/team/.agents/skills/notion",
-    sourceLabel: "instafy-dev/skills",
-    skillName: "notion",
-    // What Notion calls this value on screen is the pack's to say, and it has
-    // said it twice already this year. This list holds the variable name and
-    // nothing else.
+    clientFile: "notion.mjs",
     secretNames: ["NOTION_API_KEY"],
   },
   {
@@ -162,40 +142,26 @@ export const CONNECTORS: readonly Connector[] = [
     keywords: ["repo", "git", "code", "pull request"],
   },
   {
-    id: "discord",
+    ...skill("discord", "instafy-dev/skills", "packs/team/.agents/skills"),
     // Flip to "available" once packs/team/.agents/skills/discord lands in instafy-dev/skills.
     availability: "soon",
     name: "Discord",
     mark: Discord,
-    kind: "skill",
     category: "chat",
     featured: true,
     keywords: ["chat", "community", "server"],
-    source: "https://github.com/instafy-dev/skills/tree/main/packs/team/.agents/skills/discord",
-    sourceLabel: "instafy-dev/skills",
-    skillName: "discord",
     secretNames: ["DISCORD_BOT_TOKEN"],
   },
   {
-    id: "freefinance",
+    ...skill("freefinance", "instafy-dev/skills", "packs/bookkeeping/.agents/skills"),
     availability: "available",
     name: "FreeFinance",
     mark: FreeFinanceMark,
-    kind: "skill",
     category: "finance",
-    // Featured, and last of the three that can be picked today: Notion leads
-    // the row and GitHub follows it by the ordering rule above. This still
-    // leaves two of the five card slots free.
     featured: true,
     region: "Austria",
     keywords: ["bookkeeping", "accounting", "buchhaltung", "invoices", "uva"],
-    source: "https://github.com/instafy-dev/skills/tree/main/packs/bookkeeping/.agents/skills/freefinance",
-    sourceLabel: "instafy-dev/skills",
-    skillName: "freefinance",
-    // All four names the pack declares, not only the two sensitive ones: a
-    // name missing here resolves to no connector, so that value's card loses
-    // FreeFinance's mark and the pack's own sentence naming FreeFinance with
-    // it. The pack's optional needs are cards too.
+    clientFile: "client.mjs",
     secretNames: [
       "FREEFINANCE_API_CLIENT_ID",
       "FREEFINANCE_API_CLIENT_SECRET",
@@ -204,17 +170,14 @@ export const CONNECTORS: readonly Connector[] = [
     ],
   },
   {
-    id: "instafy-ar",
+    ...skill("instafy-ar", "instafy-dev/ar-skill-pack", "skills"),
     name: "Instafy AR",
     mark: CubeScan,
-    kind: "skill",
     category: "design",
     availability: "available",
     featured: false,
     keywords: ["ar", "augmented reality", "3d", "glb", "usdz", "model", "scan", "measure"],
-    source: "https://github.com/instafy-dev/ar-skill-pack/tree/main/skills/instafy-ar",
-    sourceLabel: "instafy-dev/ar-skill-pack",
-    skillName: "instafy-ar",
+    clientFile: "scripts/ar.mjs",
     secretNames: [],
   },
   { id: "other", name: "Import custom skill", mark: Puzzle, kind: "other" },
@@ -279,6 +242,11 @@ export const CARD_TOOL_CONNECTORS: readonly ProductConnector[] =
  */
 export const CARD_READ_ONLY_TOOL_CONNECTORS: readonly ProductConnector[] =
   CARD_TOOL_CONNECTORS.filter((connector) => connector.kind === "github");
+
+/** Repository import has no durable installed state in this space. */
+export function isConnectorInstalled(connector: ProductConnector, names: ReadonlySet<string>): boolean {
+  return connector.kind === "skill" && names.has(connector.skillName);
+}
 
 export function connectorCategoryLabel(id: ConnectorCategoryId): string {
   return CONNECTOR_CATEGORIES.find((category) => category.id === id)?.label ?? id;

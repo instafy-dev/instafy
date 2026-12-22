@@ -34,6 +34,7 @@ import {
   type ProjectAccessRefreshEventDetail,
 } from "../../projects/projectAccessEvents";
 import { PREVIEW_FOLLOW_EVENT } from "../../services/runtimeController/previewFollow";
+import { PREVIEW_SESSION_EVENT, mapPreviewSessionEvent } from "../../services/runtimeController/previewSessions";
 import { SITE_PREVIEW_THUMBNAIL_EVENT, mapSitePreviewThumbnailEvent } from "../../services/runtimeController/previews";
 import {
   CREDITS_UPDATED_EVENT,
@@ -721,6 +722,12 @@ export function useRuntimeControllerSync({
                 } satisfies ConversationSendQueueEventDetail,
               }),
             );
+          }
+          if (event.kind === "preview.session" && typeof window !== "undefined") {
+            if (cancelled || controllerSyncTerminated || event.project_id !== projectId || !projectId) return;
+            const detail = mapPreviewSessionEvent(projectId, event.conversation_id, event.data);
+            if (detail) window.dispatchEvent(new CustomEvent(PREVIEW_SESSION_EVENT, { detail }));
+            return;
           }
           if (event.kind === "preview.follow" && typeof window !== "undefined") {
             // Presence only (who presents a site, away, ended); the follow store reads it.

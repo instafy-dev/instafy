@@ -170,9 +170,20 @@ pub(crate) fn launcher(name: &str, entry: &str) -> String {
 }
 
 /// Every file the installed, runnable packs give a space.
-pub(crate) fn space_files(packs: &[InstalledPack], node: Option<NodeVersion>) -> Vec<SpaceFile> {
+fn space_files(
+    workspace: &WorkspaceDir,
+    packs: &[InstalledPack],
+    node: Option<NodeVersion>,
+) -> Vec<SpaceFile> {
     let mut files = Vec::new();
     for pack in packs {
+        let folder = format!("{SKILLS_ROOT}/{}", pack.name);
+        // A space's own copy still takes precedence when it is turned off.
+        let disabled = format!("{folder}/{}", super::skills::DISABLED_SKILL_FILENAME);
+        if !matches!(workspace.entry_kind(&disabled), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            continue;
+        }
         if !pack_runs_with(pack, node) {
             tracing::warn!(pack = %pack.name, "skill pack skipped: no matching node on PATH");
             continue;
@@ -181,7 +192,6 @@ pub(crate) fn space_files(packs: &[InstalledPack], node: Option<NodeVersion>) ->
             tracing::warn!(pack = %pack.name, "skill pack skipped: its SKILL.md is missing or too long for a space");
             continue;
         };
-        let folder = format!("{SKILLS_ROOT}/{}", pack.name);
         files.push(SpaceFile {
             path: format!("{folder}/SKILL.md"),
             content: skill.into_bytes(),
@@ -467,11 +477,11 @@ pub(crate) fn keep_current(
     packs: &[InstalledPack],
     node: Option<NodeVersion>,
 ) {
-    let wanted = space_files(packs, node);
     let links = git_links(workspace_dir);
     let Ok(workspace) = WorkspaceDir::open(workspace_dir) else {
         return;
     };
+    let wanted = space_files(&workspace, packs, node);
     let recorded = links
         .first()
         .map(|link| {

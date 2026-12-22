@@ -184,6 +184,17 @@ describe("useSharedBrowserCollaboration", () => {
     });
   });
 
+  it("releases the current driver if the page closes before its replacement is welcomed", async () => {
+    await act(async () => root.render(<Harness pageId="page-1" token="old" />));
+    const first = FakeWebSocket.instances[0];
+    await act(async () => first.emit("open"));
+    await act(async () => root.render(<Harness pageId="page-1" token="fresh" />));
+    const next = FakeWebSocket.instances[1];
+    await act(async () => window.dispatchEvent(new Event("pagehide")));
+    expect(first.sent.map(value => JSON.parse(value))).toContainEqual({ type: "leave" });
+    expect(next.sent).toEqual([]);
+  });
+
   // Local test, Oct 30: after a reload, the old page's session kept control
   // for its ten seconds of grace, so the reloaded view could not bring its
   // chat's tab forward, and once the grace ran out nobody held control. A

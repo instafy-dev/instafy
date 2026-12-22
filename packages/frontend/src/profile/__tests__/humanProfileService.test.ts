@@ -39,15 +39,15 @@ describe("human profile service", () => {
     vi.unstubAllGlobals();
   });
 
-  it("encodes the exact project and target IDs and uses the resolved authenticated context", async () => {
-    const encodedParams = { ...params, projectId: "space/one?", userId: "person/#&" };
+  it.each([params.accessToken, null])("resolves the signed-in session and scopes the request to both IDs (token %s)", async accessToken => {
+    const encodedParams = { ...params, accessToken, projectId: "space/one?", userId: "person/#&" };
     const expectedProfile = { ...profile, userId: encodedParams.userId };
     vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify(expectedProfile)));
     const abort = new AbortController();
 
     await expect(fetchHumanProfile({ ...encodedParams, signal: abort.signal })).resolves.toEqual(expectedProfile);
 
-    expect(resolveContext).toHaveBeenCalledExactlyOnceWith(params.accessToken);
+    expect(resolveContext).toHaveBeenCalledExactlyOnceWith(accessToken);
     expect(fetch).toHaveBeenCalledExactlyOnceWith(
       "https://controller.test/projects/space%2Fone%3F/members/person%2F%23%26/profile",
       {

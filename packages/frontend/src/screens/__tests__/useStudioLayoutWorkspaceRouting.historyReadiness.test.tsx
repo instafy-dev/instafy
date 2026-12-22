@@ -118,6 +118,17 @@ describe("routing with the real tab owner's history readiness", () => {
     expect(window.history.state.usr?.instafyResumeChat).toBe(true);
   });
 
+  it("keeps a native notification target canonical during hydration and drops its receipt on a new visit", async () => {
+    await render();
+    const destination = `/studio?projectId=${A}&conversationControllerId=${REMOTE}&notificationEventId=${B}&notificationAccountId=${NEW_REMOTE}`;
+    await act(async () => { await navigateTo(destination); });
+    expect(read("tab-chat")).toBe("old-chat");
+    expect(window.location.pathname + window.location.search).toBe(destination);
+    await act(async () => { openFilesExplorer(); });
+    expect(window.location.search).not.toContain("notification");
+    expect(read("drawer")).toBe("files");
+  });
+
   async function enterPendingSpace(suffix = "") {
     await render();
     expect(read("tab")).toBe("projects");

@@ -709,6 +709,7 @@ describe("instafy preview", () => {
     ]);
     const create = JSON.parse(controller.captures[0]!.body) as Record<string, unknown>;
     expect(create).toMatchObject({ port: sitePort, path: "/", title: "Site preview", metadata: { source: "instafy-cli" } });
+    expect(create).not.toHaveProperty("sharedLocation");
     expect(create).not.toHaveProperty("_instafyActiveJob");
     expect(controller.captures[0]!.liveClients).toHaveLength(0);
     expect(controller.captures[1]!.liveClients).toEqual([readState(home).previews[0]!.pid]);
@@ -1083,14 +1084,15 @@ describe("instafy preview: the card's summary and picture", () => {
     expect(controller.captures).toHaveLength(0);
   }, 30000);
 
-  it("sends --summary with the preview", async () => {
+  it("sends --summary and the optional --shared-location hint with the preview", async () => {
     const projectId = randomUUID();
     const rathole = makeStubRathole();
     const controller = await startMockController({ projectId });
     const sitePort = await startSite();
-    const result = await execCli([...openArgs({ projectId, controllerUrl: controller.url, port: sitePort, rathole: rathole.file }), "--summary", "Trip · 3 days · 14 places"], makeHome());
+    const args = openArgs({ projectId, controllerUrl: controller.url, port: sitePort, rathole: rathole.file });
+    const result = await execCli([...args, "--summary", "Trip · 3 days · 14 places", "--shared-location"], makeHome());
     expect(result.code, result.stderr).toBe(0);
-    expect(JSON.parse(controller.captures[0]!.body)).toMatchObject({ summary: "Trip · 3 days · 14 places" });
+    expect(JSON.parse(controller.captures[0]!.body)).toMatchObject({ summary: "Trip · 3 days · 14 places", sharedLocation: true });
   }, 30000);
 
   it("--no-thumbnail uploads no picture, and --thumbnail <file> uploads the skill's own once the site is live", async () => {

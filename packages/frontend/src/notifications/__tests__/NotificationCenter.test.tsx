@@ -8,18 +8,30 @@ vi.mock("../../status/useStatus", () => ({ useStatus: () => ({ showStatus: mocks
 vi.mock("../notificationPresentation", () => ({ NOTIFICATION_RECEIVED_EVENT: "instafy:notification-received", claimNotificationPresentation: async () => true }));
 vi.mock("../assistantMessageNotifications", () => ({ areMessageNotificationsEnabled: () => false, enableMessageNotifications: async () => true, isAppInForeground: () => mocks.foreground, notifyAssistantMessage: vi.fn() }));
 vi.mock("../webPushRegistration", () => ({ hasActiveWebPushSubscription: async () => mocks.subscription }));
+const listSessions = vi.hoisted(() => vi.fn());
+vi.mock("../../services/runtimeController/previewSessions", () => ({
+  PREVIEW_SESSION_EVENT: "instafy:preview-session",
+  listPreviewSessions: listSessions,
+}));
 import { useNotificationCenter } from "../useNotificationCenter";
-import { CONVERSATION_REPLY_NOTIFIED_EVENT, registerOpenConversation, resetOpenConversationsForTests } from "../openConversations";
+import { CONVERSATION_REPLY_NOTIFIED_EVENT, registerOpenConversation, registerOpenPreviewSession, resetOpenConversationsForTests } from "../openConversations";
 import { NOTIFICATION_FEED_CHANGED_EVENT } from "../notificationFeedEvents";
 // A push (Web Push, native or a local acknowledgement): refresh everything now.
 const RECEIVED = "instafy:notification-received";
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
+const RECEIPT = "33333333-3333-4333-8333-333333333333";
+function previewSignal(action?: "invite" | "join", notificationEventId = RECEIPT) {
+  window.dispatchEvent(new CustomEvent("instafy:preview-session", { detail: {
+    projectId: A, conversationId: B, previewId: "preview",
+    ...(action && { action, notificationEventId }), name: "Untrusted", title: "Not authoritative",
+  } }));
+}
 const event = (id = A) => ({ id, eventName: "support.reply", version: 1, category: "support", resourceId: id, resourceType: "support_report", occurredAt: "2026-09-06T12:00:00Z", title: "Instafy", body: "Support replied to your report.", url: `/studio?supportReportId=${id}`, readAt: null as string | null, seenAt: null, archivedAt: null });
 const page = (items = [event()], nextCursor: string | null = null) => ({ items, nextCursor, unreadCount: items.length, asOf: "2026-09-06T12:01:00Z" });
 const preferences = { hidePreviews: true, preferences: [{ category: "support", channel: "local", enabled: true }] };
 function Harness({ userId = A, token = `token-${userId}`, chatName }: { userId?: string; token?: string; chatName?: (id: string) => string | null }) {
-  const center = useNotificationCenter({ userId, accessToken: token, navigate: mocks.navigate, chatName });
+  const center = useNotificationCenter({ userId, accessToken: token, navigate: mocks.navigate, chatName, activeProjectId: A });
   return <div>
     {center.error ? <p role="alert">{center.error}</p> : null}
     <span data-testid="count">{center.page.items.length}</span>
@@ -46,6 +58,151 @@ beforeEach(async () => {
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
 describe("notification center", () => {
+  it.each(["chat", "preview"])("acknowledges a targeted invite on the foreground %s without repeating it", surface => {
+    mocks.foreground = true;
+    const close = surface === "chat" ? registerOpenConversation(B) : registerOpenPreviewSession(B, "preview");
+    try {
+      previewSignal();
+      previewSignal("invite", "malformed");
+      expect(mocks.state).not.toHaveBeenCalled();
+      previewSignal("invite");
+      expect(mocks.state).toHaveBeenCalledWith(expect.objectContaining({ id: RECEIPT, expectedUserId: A, action: "seen" }));
+      expect(listSessions).not.toHaveBeenCalled();
+      expect(mocks.show).not.toHaveBeenCalled();
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      mocks.foreground = false;
+      previewSignal("invite");
+      expect(mocks.state).toHaveBeenCalledOnce();
+    } finally { close(); }
+  });
+
+  it.each([true, false])("joins the push receipt to the existing invitation toast (receipt before presentation: %s)", async early => {
+    mocks.foreground = true;
+    listSessions.mockResolvedValue([{ previewId: "preview", sessionId: "session", previewTitle: "Coffee ride",
+      organizerUserId: B, members: [{ userId: B, name: "Nora", status: "joined" }, { userId: A, status: "invited" }] }]);
+    await act(async () => { previewSignal(); });
+    const toast = mocks.show.mock.calls[0][3];
+    if (early) await act(async () => { previewSignal("invite"); });
+    expect(mocks.state).not.toHaveBeenCalled();
+    toast.onShow();
+    if (!early) await act(async () => { previewSignal("invite"); });
+    await act(async () => { previewSignal("invite"); });
+    expect(mocks.show).toHaveBeenCalledOnce();
+    expect(mocks.state).toHaveBeenCalledOnce();
+    expect(mocks.state).toHaveBeenCalledWith(expect.objectContaining({ id: RECEIPT, action: "seen", expectedUserId: A }));
+    toast.onAction();
+    expect(mocks.state).toHaveBeenLastCalledWith(expect.objectContaining({ id: RECEIPT, action: "read", expectedUserId: A }));
+    expect(mocks.navigate).toHaveBeenCalledWith(`/studio?projectId=${A}&conversationControllerId=${B}`);
+  });
+
+  it.each([true, false])("presents a fresh invite receipt for the same session after a missed leave (closed: %s)", async closed => {
+    mocks.foreground = true;
+    listSessions.mockResolvedValue([{ previewId: "preview", sessionId: "session", previewTitle: "Coffee ride",
+      organizerUserId: B, members: [{ userId: B, name: "Nora", status: "joined" }, { userId: A, status: "invited" }] }]);
+    await act(async () => { previewSignal("invite"); });
+    const first = mocks.show.mock.calls[0][3];
+    first.onShow();
+    if (closed) first.onClose();
+    // The following invite overtakes the leave read. Membership appears
+    // unchanged and only the distinct receipt identifies a new invitation.
+    const next = "44444444-4444-4444-8444-444444444444";
+    await act(async () => { previewSignal(); previewSignal("invite", next); });
+    expect(mocks.show).toHaveBeenCalledTimes(2);
+    expect(mocks.state).toHaveBeenCalledOnce();
+    first.onAction();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    const second = mocks.show.mock.calls[1][3];
+    second.onShow();
+    expect(mocks.state).toHaveBeenLastCalledWith(expect.objectContaining({ id: next, action: "seen" }));
+    await act(async () => { previewSignal("invite", next); });
+    expect(mocks.show).toHaveBeenCalledTimes(2);
+    expect(mocks.state).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves the organizer receipt if another member joins before the first roster returns", async () => {
+    mocks.foreground = true;
+    const group = { previewId: "preview", sessionId: "session", previewTitle: "Coffee ride", organizerUserId: A,
+      members: [{ userId: B, status: "joined" }, { userId: A, status: "joined" }] };
+    listSessions.mockResolvedValue([group]);
+    // The controller batches arrivals, so the second invalidation has no receipt of its own.
+    await act(async () => { previewSignal("join"); previewSignal(); });
+    expect(mocks.show).toHaveBeenCalledOnce();
+    expect(mocks.state).not.toHaveBeenCalled();
+    mocks.show.mock.calls[0][3].onShow();
+    expect(mocks.state).toHaveBeenCalledWith(expect.objectContaining({ id: RECEIPT, expectedUserId: A, action: "seen" }));
+  });
+
+  it("only announces a guest to the verified organizer away from the session and drops old-account actions", async () => {
+    mocks.foreground = true;
+    const group = { previewId: "preview", sessionId: "session", previewTitle: "Coffee ride", organizerUserId: A,
+      members: [{ userId: B, name: "Nora", status: "joined" }, { userId: A, status: "joined" }] };
+    listSessions.mockResolvedValueOnce([{ ...group, organizerUserId: B }]).mockResolvedValue([group]);
+    await act(async () => { previewSignal("join"); });
+    await act(async () => { previewSignal(); });
+    expect(mocks.show).not.toHaveBeenCalled();
+    await act(async () => { previewSignal("join"); });
+    expect(mocks.show).toHaveBeenCalledWith("Someone joined “Coffee ride”.", "info", 10_000,
+      expect.objectContaining({ actionLabel: "Open chat" }));
+    const toast = mocks.show.mock.calls[0][3];
+    expect(mocks.state).not.toHaveBeenCalled();
+    toast.onShow();
+    expect(mocks.state).toHaveBeenCalledWith(expect.objectContaining({ id: RECEIPT, action: "seen", expectedUserId: A }));
+    await act(async () => { root.render(<Harness userId={B} />); });
+    toast.onAction();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(mocks.state).toHaveBeenCalledOnce();
+  });
+
+  it("announces a verified invitation in another chat once and opens that chat without joining", async () => {
+    const change = () => window.dispatchEvent(new CustomEvent("instafy:preview-session", {
+      detail: { projectId: A, conversationId: B, previewId: "preview", name: "Untrusted", title: "Not authoritative" },
+    }));
+    mocks.foreground = true;
+    listSessions.mockResolvedValue([{ previewId: "preview", sessionId: "session", previewTitle: "Coffee ride",
+      organizerUserId: B, members: [{ userId: B, name: "Nora", status: "joined" }, { userId: A, status: "invited" }] }]);
+    const close = registerOpenConversation(B);
+    try { change(); expect(listSessions).not.toHaveBeenCalled(); } finally { close(); }
+    await act(async () => { change(); });
+    await act(async () => { change(); });
+    expect(mocks.show).toHaveBeenCalledOnce();
+    expect(mocks.show).toHaveBeenCalledWith("Nora invited you to “Coffee ride”.", "info", 10_000,
+      expect.objectContaining({ actionLabel: "Open chat", nonPreemptive: true }));
+    mocks.show.mock.calls[0][3].onAction();
+    expect(mocks.navigate).toHaveBeenCalledWith(`/studio?projectId=${A}&conversationControllerId=${B}`);
+    listSessions.mockResolvedValue([]);
+    await act(async () => { change(); });
+    expect(mocks.hide).toHaveBeenCalledWith(`session-invite:${A}:preview`);
+  });
+
+  it("lets a visible preview present its own reinvitation while still announcing other sites", async () => {
+    mocks.foreground = true;
+    const change = (previewId: string) => window.dispatchEvent(new CustomEvent("instafy:preview-session", {
+      detail: { projectId: A, conversationId: B, previewId },
+    }));
+    listSessions.mockResolvedValue(["ride", "hike"].map(previewId => ({
+      previewId, sessionId: previewId, previewTitle: previewId, organizerUserId: B,
+      members: [{ userId: B, name: "Nora", status: "joined" }, { userId: A, status: "invited" }],
+    })));
+    const close = registerOpenPreviewSession(B, "ride");
+    try {
+      await act(async () => { change("ride"); });
+      expect(listSessions).not.toHaveBeenCalled();
+      expect(mocks.show).not.toHaveBeenCalled();
+      await act(async () => { change("hike"); });
+      expect(mocks.show.mock.calls[0][0]).toContain("hike");
+    } finally { close(); }
+    await act(async () => { change("ride"); });
+    expect(mocks.show.mock.calls[1][0]).toContain("ride");
+  });
+
+  it("does not fetch an invitation when local conversation alerts are disabled", async () => {
+    mocks.getPreferences.mockResolvedValue({ preferences: [{ category: "conversations", channel: "local", enabled: false }] });
+    await act(async () => root.render(<Harness token="changed" />));
+    mocks.foreground = true;
+    window.dispatchEvent(new CustomEvent("instafy:preview-session", { detail: { projectId: A, conversationId: B, previewId: "preview" } }));
+    expect(listSessions).not.toHaveBeenCalled();
+  });
+
   it("exposes Home data and acknowledges only the displayed IDs", async () => {
     expect(container.querySelector('[data-testid="count"]')?.textContent).toBe("1");
     await click("Mark loaded read");

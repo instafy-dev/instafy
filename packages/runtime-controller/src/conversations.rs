@@ -441,12 +441,12 @@ pub(crate) async fn ensure_conversation_access(
     }
 
     let participant = transaction
-        .query_opt(
+        .query_typed_opt(
             "select user_id
              from conversation_participants
              where conversation_id = $1 and user_id = $2
              limit 1",
-            &[&conversation.id, &user_id],
+            typed![&conversation.id, &user_id],
         )
         .await
         .map_err(|error| {

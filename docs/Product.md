@@ -870,24 +870,36 @@ a phone; anything past the cap stays in the sheet. Should no featured tool be av
 menu shows **Browse all tools** alone under GitHub. Both open the Connect sheet: a
 **Search tools** box, a **Popular** row of bare marks (a curated list, not a measurement), and
 every first-party tool grouped by category (Chat and community, Docs and notes, Code, Finance
-and bookkeeping, and so on), with **connected** or a region such as Austria as the row's meta.
+and bookkeeping, and so on). Rows show the local installation state or a region such as Austria.
+**Installed** means the space has an enabled `SKILL.md` and any required entry point.
+Setup in chat checks account access for tools that need it. Instafy AR runs locally
+and saves GLB files. For a disabled skill, open **Manage skills** and turn it on.
+An ordinary import leaves disabled skills and their files alone. Using `--overwrite` replaces
+the entire folder, including any edits.
+For an incomplete copy, save any edits before uninstalling the skill and connecting it again.
+If the listing fails, the sheet offers a retry. If the folder contains other files but no
+instructions, move it to safety before retrying so the installation keeps your edits intact.
 Tools whose skill pack is not published yet are listed only in the sheet, where they show a
 **Soon** badge and cannot be selected; the Popular row appears only once at least two of its
 tools are available. FreeFinance is available and featured alongside Notion and GitHub.
-Typing filters the rows by name, keyword, category or region and hides the Popular row; when
-nothing matches, the sheet shows an empty result without widening the search to external
-catalogs. **Import custom skill** lives in the sheet's footer. Choosing a skill opens the confirm stage, which says which skill is added
+Typing filters the rows by name, keyword, category or region and hides the Popular row.
+Matching packs reported by the space's machine also appear under **Included with Instafy**.
+Ask for those skills in chat. Search uses the pack name, title and summary and stays local.
+**Import custom skill** lives in the sheet's footer. Choosing a skill opens the confirm stage, which says which skill is added
 and from which repo, what its setup will ask for, and where the files land
 (`.agents/skills/<skill>`), with **Back** when it was reached from the list; **Connect** then
 sends one line, `/skills import <source> --name <skill> --start`, into the current chat as a
-new turn (queued behind an active reply when there is one). Nothing is sent by a chip, a menu
+new turn (queued behind an active reply when there is one). If the controller neither starts
+nor queues it, the sheet stays open and reports the failure. Nothing is sent by a chip, a menu
 row, a search, a Popular mark or a category row: **Connect** is the only sending control.
 GitHub is reached through its chip on the card, through **Import GitHub repo** in the menu and
 through the GitHub row in the sheet, all of which lead to the same repo import and device
-login; it installs no skill, so it never shows as connected. **Import custom skill** opens a dialog for any GitHub repo
+login. It installs no skill and never shows an Installed badge. **Import custom skill** opens a dialog for any GitHub repo
 or skill folder link, a `SKILL.md` link, or a workspace path, whose **Add and start** sends
-`/skills import <source> --start` the same way. The runtime
-copies every folder in the
+`/skills import <source> --start` the same way. If GitHub cannot deliver a folder, the
+import fails before installation. Retry with the folder link so the skill gets its companion
+files. An explicit link to `SKILL.md` can still import the instructions alone.
+The runtime copies every folder in the
 source that contains a `SKILL.md` into `.agents/skills/`, reports what it wrote in one
 message, and then continues the same turn by following each skill's `## Getting started`
 section: questions are asked in chat, secrets are requested by name through the secrets card
@@ -941,7 +953,8 @@ automation verbs that carry those declarations out. There is no marketplace, no 
 registry, and no remote code loading beyond files written into the workspace.
 
 The **Skills** page manages the same `.agents/skills` files used by Connect. Installed
-skills are its sole list, with enable/disable, file inspection and explicit custom import.
+skills have enable/disable, file inspection and explicit custom import. The page also lists
+included packs and their versions when the machine reports them.
 Its primary **Connect a tool** action opens the existing chat's Connect sheet, with no
 message sent until the user confirms. The Skills page and Connect sheet do not fetch or
 advertise external skill catalogs: repository discovery does not establish compatibility

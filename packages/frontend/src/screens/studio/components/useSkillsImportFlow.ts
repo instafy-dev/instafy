@@ -135,16 +135,18 @@ export function useSkillsImportFlow({
         });
         await onSubmitRef.current(activeConversationIdRef.current, text, {
           expectedLaneIdle: true,
+          requireDispatch: true,
         });
         clearRefreshTimeouts();
-        const refresh = loadSkillsRef.current;
-        if (refresh && typeof window !== "undefined") {
+        // The user can change spaces while an import waits in the send queue.
+        // Never let an old timer overwrite the new space's listing.
+        if (loadSkillsRef.current && typeof window !== "undefined") {
           refreshTimeoutRef.current = [
             window.setTimeout(() => {
-              void refresh();
+              void loadSkillsRef.current?.();
             }, 2000),
             window.setTimeout(() => {
-              void refresh();
+              void loadSkillsRef.current?.();
             }, 7000),
           ];
         }
