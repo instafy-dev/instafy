@@ -157,6 +157,10 @@ show the last preview as static text under the controller's matching Stop notice
 same in-memory cache of up to 128 jobs, pruned on new drafts after ten minutes of inactivity.
 Reloading, changing accounts or switching projects clears the preview. Only the notice persists.
 
+When reopening a saved chat mid-reply, Studio holds incoming snapshots until the first history
+page arrives. The transcript opens at the latest text in one step. If history fails, the retry
+control stays visible. Sending the first message in a new chat still gives immediate feedback.
+
 Only the top-level `summary` of a structured reply is exposed. Plain-text report/write turns
 and eligible lead replies can stream natural prose when the provider marks it `final_answer`.
 Providers that omit the phase still deliver their durable plain-text reply normally. Planning
