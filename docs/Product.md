@@ -401,7 +401,9 @@ Escape returns to the sidebar. On narrow layouts the picker remains a drill-in i
 navigation, with Back returning to the recent chats list. Browser history remembers the
 picker through `workspaceTab=workspaces`.
 
-Open conversation tabs are remembered per space in the current browser. Previously loaded chat
+Open conversation tabs are remembered per space in the current browser. Reopening Studio
+without a chat link resumes the selected tab, including a preview or an unsent draft.
+If that chat is unavailable, the usual selection applies. Previously loaded chat
 history stays visible while refreshing, including when a refresh fails; transient failures retry
 without replacing saved messages with an empty conversation. Recent history is cached in memory
 for up to 30 inactive minutes. Inactive chats share a budget of 10 conversations and 8 MiB of

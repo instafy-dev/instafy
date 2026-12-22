@@ -263,7 +263,8 @@ export function createInitialConversation(prefilled?: {
 
 export function createInitialState(projectKey = "default"): ConversationsState {
   const params = resolveInitialConversationParamsFromQuery(projectKey);
-  const conversation = createInitialConversation(params);
+  // A controller-only link needs a stable tab id for the next bare launch.
+  const conversation = createInitialConversation({ ...params, localId: params.localId ?? params.controllerId });
   return {
     projectKey,
     conversations: [conversation],

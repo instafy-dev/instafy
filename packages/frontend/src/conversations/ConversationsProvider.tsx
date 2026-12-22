@@ -30,6 +30,7 @@ import {
   cloneConversationsState,
   conversationsReducer,
   createInitialState,
+  isEmptyConversationPlaceholder,
   makeConversationId,
   NEW_CHAT_TITLE,
   type ConversationState,
@@ -46,6 +47,7 @@ import {
 } from "./useConversationProviderEffects";
 import { ConversationMessageMetadataProvider } from "./ConversationMessageMetadata";
 import { studioPerformance } from "../telemetry/studioPerformance";
+import { savedChatForStartup } from "../workspace/workspaceTabPersistence";
 import { restoreConversationDrafts, saveConversationDrafts } from "./conversationDraftStorage";
 
 const {
@@ -244,8 +246,17 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
       ? cloneConversationsState(savedState)
       : cloneConversationsState(createInitialState(projectKey));
     nextState.projectKey = projectKey;
-    dispatch({ type: "LOAD_STATE", state: currentUserId
-      ? restoreConversationDrafts(currentUserId, nextState) : nextState });
+    const restored = currentUserId ? restoreConversationDrafts(currentUserId, nextState) : nextState;
+    // A local draft may have no controller row. Select it before rendering
+    // the placeholder or persisting that placeholder as the active tab.
+    if (restored !== nextState && nextState.conversations.length === 1 &&
+        isEmptyConversationPlaceholder(nextState.conversations[0]) &&
+        !new URLSearchParams(window.location.search).get("conversationId")) {
+      const savedId = savedChatForStartup(projectKey);
+      const draft = restored.conversations.find(chat => chat.localId === savedId && chat.lifecycleStatus === "active");
+      if (draft) restored.activeId = draft.localId;
+    }
+    dispatch({ type: "LOAD_STATE", state: restored });
     lastProjectIdRef.current = projectKey;
   }, [currentUserId, projectKey]);
 
