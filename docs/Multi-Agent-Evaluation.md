@@ -141,8 +141,14 @@ authorize separate edits. Both runtimes must support independent readings and
 tool-free comparison (`evidenceChecks`) at dispatch and at lease. With automatic
 placement, the lead can leave the only computer with the helper's login free
 for that helper. A selected computer takes precedence. Chats with a saved goal
-stay with the lead. The lead can keep working alone, or ask the second
-reader to test a specific assumption, conflicting source, calculation or exception.
+stay with the lead.
+
+The lead weighs the cost of a mistake against the extra usage and the time
+to wait for both readings and a final comparison. It can ask a second reader
+to test a specific assumption, trace a disputed claim or recompute a close
+result. A quick estimate, a straightforward lookup or an unavailable record
+that neither reader can obtain usually favors working alone. Tell the lead
+when speed or accuracy matters more.
 The controller accepts only a unique phrase copied from the question. It checks
 the chat and both agents before creating jobs.
 

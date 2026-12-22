@@ -387,7 +387,7 @@ fn assignment(text: &str, own: &str, other: &str, claude_code: bool) -> String {
 fn reading(question: &str, focus: Option<&str>) -> String {
     let role = match focus {
         Some(phrase) => format!(
-            "Independently check the part about {phrase:?}. Look for evidence that could overturn the obvious answer. Check scope, dates and exceptions."
+            "Independently check the part about {phrase:?}. Test the most plausible mistake. For example, check how dated exceptions interact, trace apparent agreement to a shared source, or recompute from the inputs. Report what could change the decision and why. Leave unrelated parts to the lead."
         ),
         None => "Resolve the question from primary evidence. Follow a reference or check a conflicting fact if it could change the decision.".to_string(),
     };

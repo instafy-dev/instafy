@@ -193,6 +193,10 @@ async fn only_a_private_owner_invitation_can_compare_independent_findings() -> a
                 assert_eq!(status, StatusCode::OK, "{reply}");
                 let (_, input) = received.try_recv().expect("one classifier request");
                 assert_eq!(input["input"][0]["content"][0]["text"], task);
+                assert_eq!(
+                    input["instructions"].as_str().unwrap().contains("slower reader plus a final comparison"),
+                    informed
+                );
                 if !private || !informed || saved_goal {
                     let id = serde_json::from_value(reply["jobId"].clone())?;
                     assert_eq!(lane.jobs_in(chat).await?, vec![id]);
@@ -208,7 +212,11 @@ async fn only_a_private_owner_invitation_can_compare_independent_findings() -> a
                 let peer = lane.job(helper).await?;
                 assert_lane_job(&peer, s.owner, lane.owner_claude, "independent check");
                 assert_eq!(peer.payload["metadata"]["execution_mode"], "plan_only");
-                assert!(peer.payload["prompt_text"].as_str().unwrap().contains("Independently check"));
+                let focus = peer.payload["prompt_text"].as_str().unwrap();
+                assert!(focus.contains("Independently check the part about \"holiday exception\""));
+                assert!(focus.contains("recompute from the inputs"));
+                assert!(focus.contains("shared source"));
+                assert!(focus.contains("Stay read-only"));
                 assert_never_holds(&peer.payload, &["researchAgentId", "parallelDecision"], "local reader");
                 for id in [lead, helper, review] {
                     let job = lane.job(id).await?;
