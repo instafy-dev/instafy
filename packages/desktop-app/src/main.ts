@@ -1,5 +1,5 @@
 import { resolveDesktopNotificationClickTargetUrl, resolveDesktopNotificationBody } from "./deepLinks";
-import { registerStudioWindow, getStudioWindow, getStudioWindows } from "./desktopWindows";
+import { registerStudioWindow, getStudioWindow, getStudioWindows, focusMainWindow } from "./desktopWindows";
 import {
   STUDIO_LOCATION_PROMPT,
   createStudioPermissionHandlers,
@@ -688,13 +688,6 @@ let pendingDesktopDeepLinkTargetUrl: string | null = null;
 // the renderer drains it on mount, mirroring how the mobile bridge hands over
 // its pending URL. It expires ten minutes after it arrives.
 const heldDesktopAuthCallback = createHeldDesktopAuthCallback();
-
-function focusMainWindow(mainWindow: BrowserWindow) {
-  if (mainWindow.isMinimized()) {
-    mainWindow.restore();
-  }
-  mainWindow.focus();
-}
 
 function openUrlInMainWindow(targetUrl: string) {
   const existingWindow = getStudioWindow();
@@ -1675,12 +1668,7 @@ function requestCoordinatedDesktopQuit(options: { installUpdate: boolean }): Pro
       })
       .then((approved) => {
         if (!approved) {
-          const existingWindow = getStudioWindow();
-          if (existingWindow) {
-            focusMainWindow(existingWindow);
-          } else if (app.isReady()) {
-            createMainWindow();
-          }
+          focusMainWindow(getStudioWindow(), app.isReady() ? createMainWindow : undefined);
         }
         return approved;
       })
@@ -2257,11 +2245,10 @@ if (!allowMultipleInstances) {
       if (deepLinkArg && handleDesktopDeepLink(deepLinkArg)) {
         return;
       }
-      const existingWindow = getStudioWindow();
-      if (!existingWindow) {
-        return;
-      }
-      focusMainWindow(existingWindow);
+      // A fresh macOS launch (open -n) reaches the running app here even
+      // when the user has closed its last window.
+      if (desktopQuitApproved || !app.isReady()) return;
+      focusMainWindow(getStudioWindow(), process.platform === "darwin" ? createMainWindow : undefined);
     });
   }
 }
@@ -2283,7 +2270,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("activate", () => {
-  if (!getStudioWindow()) {
+  if (!desktopQuitApproved && !getStudioWindow()) {
     createMainWindow();
   }
 });
