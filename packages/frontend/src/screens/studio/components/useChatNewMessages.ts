@@ -97,7 +97,8 @@ export function useChatNewMessages(options: NewMessagesOptions) {
   // Live drafts grow in place before a saved message exists. Watch the
   // reading position throughout the stream, including a mid-reply scroll.
   const liveDraft = options.hasReplyDraft && !messageTargetActive;
-  const [draftBelow, setDraftBelow] = useState(false);
+  const [draftBelow, setDraftBelow] = useState<string | null>(null);
+  const checkDraftFrame = useRef<number | null>(null);
   const pending = Boolean(scope && (pendingScope === scope || liveDraft));
   const settle = useCallback(() => {
     const node = scrollContainerRef.current;
@@ -106,8 +107,17 @@ export function useChatNewMessages(options: NewMessagesOptions) {
     if (current.visitKey !== visitKey || current.currentUserId !== currentUserId) return;
     const atNewest = readerAtNewest(node, current);
     if (atNewest) setPendingScope(null);
-    if (liveDraft) setDraftBelow(!atNewest && (draftCoversChat(current) || !current.shouldAutoScrollRef.current));
-  }, [currentUserId, liveDraft, scope, scrollContainerRef, visitKey]);
+    if (!liveDraft || atNewest || draftCoversChat(current) || current.shouldAutoScrollRef.current) {
+      setDraftBelow(liveDraft && draftCoversChat(current) ? scope : null);
+    } else if (draftBelow !== scope && checkDraftFrame.current === null) {
+      // A growing reply can get ahead of its bottom pin by one layout pass.
+      checkDraftFrame.current = window.requestAnimationFrame(() => {
+        checkDraftFrame.current = null;
+        const now = latest.current;
+        if (!now.shouldAutoScrollRef.current && !readerAtNewest(node, now)) setDraftBelow(scope);
+      });
+    }
+  }, [currentUserId, draftBelow, liveDraft, scope, scrollContainerRef, visitKey]);
   useLayoutEffect(() => {
     const node = scrollContainerRef.current;
     if (!node || !scope || !enabled || !pending) return;
@@ -130,6 +140,8 @@ export function useChatNewMessages(options: NewMessagesOptions) {
     const grown = typeof MutationObserver === "undefined" ? null : new MutationObserver(settleOnce);
     grown?.observe(node, { childList: true, subtree: true, characterData: true });
     return () => {
+      if (checkDraftFrame.current !== null) window.cancelAnimationFrame(checkDraftFrame.current);
+      checkDraftFrame.current = null;
       node.removeEventListener("scroll", settle);
       resize?.disconnect();
       grown?.disconnect();
@@ -175,7 +187,7 @@ export function useChatNewMessages(options: NewMessagesOptions) {
   const show = pending && enabled && hasResolvedHistory && placeFound;
   return {
     hasNewMessages: show && pendingScope === scope,
-    replyInProgress: show && pendingScope !== scope && draftBelow,
+    replyInProgress: show && pendingScope !== scope && draftBelow === scope,
     jumpToLatest,
   };
 }

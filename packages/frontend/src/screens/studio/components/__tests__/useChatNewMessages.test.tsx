@@ -36,6 +36,7 @@ describe("new arrivals above the composer", () => {
   }
   const render = async () => { await act(async () => root.render(<Harness />)); };
   const scroll = async () => { await act(async () => options.scrollContainerRef.current!.dispatchEvent(new Event("scroll"))); };
+  const frame = () => act(async () => { await new Promise(requestAnimationFrame); });
   const update = async (values: Partial<Options>) => { options = { ...options, ...values }; await render(); };
   const setRoute = (key: string) => window.history.replaceState({ key, idx: 1 }, "", "/studio");
 
@@ -82,12 +83,28 @@ describe("new arrivals above the composer", () => {
     expect(action()?.textContent).toBe("New messages");
   });
 
+  it("does not flash a jump when a growing reply is pinned again on the next frame", async () => {
+    metrics.scrollTop = 800;
+    await update({ hasReplyDraft: true });
+    metrics.scrollHeight += 84;
+    await render();
+    expect(action()).toBeNull();
+    metrics.scrollTop += 84;
+    await frame();
+    expect(action()).toBeNull();
+    metrics.scrollTop -= 150;
+    await scroll();
+    await frame();
+    expect(action()?.textContent).toBe("Reply in progress");
+  });
+
   it("offers a jump mid-stream and replaces it with one notice when the reply is saved", async () => {
     metrics.scrollTop = 800;
     await update({ hasReplyDraft: true });
     expect(action()).toBeNull();
     metrics.scrollTop = 100;
     await scroll();
+    await frame();
     expect(action()?.textContent).toBe("Reply in progress");
     expect(action()?.getAttribute("aria-label")).toBe("Reply in progress, jump to latest");
     expect(result.hasNewMessages).toBe(false);
@@ -102,12 +119,14 @@ describe("new arrivals above the composer", () => {
   it("clears the temporary action on a jump or a discarded draft without creating unread messages", async () => {
     onJumpToLatest.mockImplementation(() => { metrics.scrollTop = 800; });
     await update({ hasReplyDraft: true });
+    await frame();
     await act(async () => action()!.click());
     await scroll();
     expect(onJumpToLatest).toHaveBeenCalledOnce();
     expect(action()).toBeNull();
     metrics.scrollTop = 100;
     await scroll();
+    await frame();
     expect(action()).not.toBeNull();
     await update({ hasReplyDraft: false });
     expect(action()).toBeNull();
