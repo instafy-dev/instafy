@@ -5,6 +5,53 @@ user and project. The default `prompt` mode writes visible results to its automa
 The explicitly opted-in `space_review` mode starts a normal private Octo chat only when it finds a
 useful new topic; see [Space review](Space-Review.md).
 
+## Repository connections for private automations
+
+Apply `20261222191412_automation_connections.sql` before using the connection
+endpoints. Existing schedules and report submission do not use this table.
+
+A controller-managed connection links a private prompt automation to one verified
+GitHub App installation and repository. It records the app, installation, account
+and repository IDs. These IDs stay stable across renames. No token, signing key
+or report text belongs in this record. A project integration label, repository
+URL or job payload cannot create a connection.
+
+The only supported action is `github.repository.metadata.read`. The binding
+does not initiate requests, provision an installation, open PRs or authorize
+model calls. There is no browser or runtime API to create bindings. A trusted
+provisioner must verify the provider account, installation, selected repository,
+permissions and explicit owner consent before recording a binding. Only a
+paused, private prompt automation owned by the active space's owner can be
+connected. Existing automations do not acquire a connection during migration.
+
+The owner can inspect and revoke a connection with a user session. Both
+operations require write access to the active space, ownership of the space
+and the private prompt automation, and an owner-only thread for Support.
+Runtime tokens and service credentials cannot manage connections.
+While a connection is present, only the interactive owner can edit or
+manually run the automation, subject to its usual restrictions. Revoke
+connections before sharing results with the team or deleting the automation.
+Pausing leaves the binding in place and blocks new actions.
+
+- `GET /automations/{automationId}/connections` lists unrevoked bindings.
+  Each entry contains `id`, `action`, `appId`, `installationId`, `accountId`,
+  `repositoryId` and `grantedAt`. IDs are strings. An entry can remain visible
+  while paused. Listing it does not prove that the installation is still active.
+- `DELETE /automations/{automationId}/connections/{connectionId}` revokes that
+  specific binding. An obsolete ID cannot revoke a replacement. Revocation
+  stops admission of new actions. Reconnecting requires fresh consent and a
+  new ID. Uninstalling the app at GitHub is a separate operation.
+
+At action time the controller must independently verify provider access, the
+source event, its original timestamp, the task and any source-specific policy.
+For example, a Support action still needs a private thread and its current
+assignment. The database predicate `automation_connection_current` compares
+that evidence with the exact connection inside the transaction admitting the
+action. It rejects events from before or at enrollment, mismatched identities,
+paused tasks, expired spaces and concurrent withdrawal. Never reuse an earlier
+positive result for a later request. The predicate alone supplies no external
+authority.
+
 ## Space review mode
 
 Create a review schedule explicitly; no schedule is enabled automatically:
@@ -78,6 +125,7 @@ updating the controller.
 2. `20261213150000_private_support_automation_events.sql`
 3. `20261213163000_support_automation_reproductions.sql`
 4. `20261214091412_support_automation_account_scope.sql`
+5. `20261222191250_support_automation_route_retirement.sql`
 
 Wait until all old controllers and schedulers have retired before adding or
 broadening a route. Existing routes retain their exact source scope on upgrade.
@@ -255,8 +303,8 @@ Deploy the matching controller and scheduler everywhere first. Verify the
 owner's default connection and Ultra access as above. Choose a new, paused,
 private prompt automation with an unused conversation and no outstanding
 leases. Never convert a UUID or single-submission pin in place. A disabled
-route still reserves its reporter. Reconcile and retire it before creating
-another one.
+route still reserves its reporter. [Retire the old route](#pausing-and-retiring-a-route)
+when replacing it. The new destination needs its own authorization.
 
 A trusted administrator can use this statement in a transaction. Bind the
 verified automation, owner, destination project, conversation, reporter and
@@ -365,11 +413,54 @@ Retry the command only from that same live job. If it has ended, reconcile
 the case privately before taking further action. A committed job is never
 automatically replaced.
 
-To retire a route, disable intake, pause the automation, reconcile open work
-and remove the dedicated automation. Deleting the automation removes its
-route, event receipts and shared steps. Preserve required private audit
-evidence first.
-Retire the binding before reverting to a controller without event support.
+To free the reporter for a fresh enrollment, disable intake, pause the old
+automation and reconcile open work. Drain jobs, leases and outstanding tokens.
+Revoke any access granted just for the old workflow. Check the exact route,
+scope, destination and subscription against the original authorization.
+
+A trusted administrator can permanently retire the disabled route by setting
+its `retired_at` column. PostgreSQL records the time. This keeps the original
+reporter, private destination, policy and event history in place. The route
+cannot be re-enabled. Only the reporter can be enrolled again. The old
+automation and conversation stay reserved. The migration itself changes no
+enrollments.
+
+For example, to replace an unused version 1 test with version 2, run the
+following statement in a serializable transaction. Bind the **original**
+values in the [enrollment order](#run-on-each-new-submission-with-shared-steps)
+for `$1` through `$8`, the original route ID as `$9` and the original
+`oneSubmissionSha256` as `$10`. This example refuses any previous event or run.
+
+```sql
+with prior as (
+    select r.id from support_automation_routes r join automations a on a.id=r.automation_id
+     where r.id=$9 and not r.enabled and r.retired_at is null
+       and r.automation_id=$1 and r.owner_id=$2 and r.project_id=$3 and r.conversation_id=$4
+       and r.reporter_id=$5 and r.all_source_projects=$7 and r.source_project_id is not distinct from $8
+       and a.metadata->'supportSubscription'=jsonb_build_object(
+           'schemaVersion',1,'credentialId',$6::uuid,'reporterId',r.reporter_id,
+           'oneSubmissionSha256',$10::text)
+       and $10::text ~ '^[0-9a-f]{64}$' and a.last_run_at is null
+       and not exists (select from support_automation_events where route_id=r.id)
+       and not exists (select from runs where conversation_id=r.conversation_id)
+       and not exists (select from agent_jobs where conversation_id=r.conversation_id)
+       and not exists (select from workspace_leases where project_id=r.project_id and status='active')
+     for update of r,a nowait
+)
+update support_automation_routes r set retired_at=clock_timestamp()
+  from prior where r.id=prior.id returning r.id;
+```
+
+Require one exact match. In the same transaction run the version 2 enrollment
+statement with a **new** automation and conversation. Verify one new disabled
+route, its new policy and no events before committing. Roll back both steps
+on a conflict, missing row or mismatch. After a lost response inspect both
+records before acting. Enabling intake and resuming are separate decisions.
+No old events or shared steps transfer to the new route.
+
+Deleting an automation still removes its route, event receipts and shared
+steps. Preserve required audit evidence first. Remove reserved automations
+before reverting to a controller without event support.
 
 ### Test the job binding locally
 
