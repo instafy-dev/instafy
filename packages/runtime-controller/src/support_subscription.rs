@@ -11,10 +11,10 @@ pub(crate) const JOB_MARKER: &str = "support_subscription_only";
 type ResultOf<T> = Result<T, (StatusCode, Json<ApiError>)>;
 
 // Shared by scheduler selection, transactional binding and live lease checks.
-// The original UUID string is a reusable pin. The versioned object permits
-// one explicitly shared reproduction, without scanning the reporter's inbox.
-// A committed event can renew its own lease. A new event can never consume
-// the same authorization, even after the first job finishes or fails.
+// A UUID permits ordinary Support events. Version 1 accepts one exact
+// reproduction. Version 2 accepts fresh submissions with their own consent
+// on one route. Compare JSON numbers directly so malformed metadata cannot
+// cause a cast error and interrupt the scheduler for other destinations.
 pub(super) const PIN_MATCH: &str = "(
     a.metadata->'supportSubscription'=to_jsonb(login.id)
     or (e.kind='submitted' and e.source_id=e.report_id
@@ -27,7 +27,27 @@ pub(super) const PIN_MATCH: &str = "(
                'schemaVersion',1,'credentialId',login.id,'reporterId',r.reporter_id,
                'oneSubmissionSha256',encode(sha256(convert_to(s.steps,'UTF8')),'hex'))
         ))
+    or (e.kind='submitted' and e.source_id=e.report_id
+        and exists (
+            select 1 from support_automation_reproductions s
+            cross join lateral (
+                select a.metadata#>'{supportSubscription,enrolledAtMicros}' as start_us
+            ) enrollment
+             where s.submission_id=e.id
+               and a.metadata->'supportSubscription'=jsonb_build_object(
+                   'schemaVersion',2,'credentialId',login.id,'reporterId',r.reporter_id,
+                   'routeId',r.id,'requireSharedSteps',true,'enrolledAtMicros',start_us)
+               and jsonb_typeof(start_us)='number' and start_us::text ~ '^[0-9]+$'
+               and start_us>=to_jsonb(extract(epoch from a.created_at)*1000000)
+               and start_us<to_jsonb(extract(epoch from e.activity_at)*1000000)
+             for share of s skip locked
+        ))
 )";
+
+// A downgrade to a UUID would otherwise still match an existing version 2
+// lease. Keep only a fingerprint of its policy in the controller job.
+const ENROLLMENT: &str = "case when a.metadata#>'{supportSubscription,schemaVersion}'='2'::jsonb
+    then encode(sha256(convert_to((a.metadata->'supportSubscription')::text,'UTF8')),'hex') end";
 
 fn unavailable() -> (StatusCode, Json<ApiError>) {
     crate::forbidden("Private Support subscription unavailable")
@@ -97,12 +117,20 @@ pub(crate) async fn authorize_dispatch(
 
 /// Write a controller-only, top-level marker in the job/event transaction.
 /// Lease retries retain it even if the route is retired or the login deleted.
-pub(super) async fn bind_job(tx: &Transaction<'_>, job: Uuid, login: Uuid) -> ResultOf<()> {
+pub(super) async fn bind_job(
+    tx: &Transaction<'_>,
+    job: Uuid,
+    login: Uuid,
+    automation: Uuid,
+) -> ResultOf<()> {
     tx.query_opt(
-        "update agent_jobs set payload=jsonb_set(payload,'{support_subscription_only}','true')
-          where id=$1 and credential_id=$2 and engine is null and grant_ids is null
-            and persistent_model_requests is null and intent='feature' returning id",
-        &[&job, &login],
+        &format!("update agent_jobs j set payload=jsonb_set(j.payload,'{{support_subscription_only}}','true')
+                 || jsonb_strip_nulls(jsonb_build_object('support_enrollment',{ENROLLMENT}))
+           from automations a
+          where a.id=$3 and a.conversation_id=j.conversation_id
+            and j.id=$1 and j.credential_id=$2 and j.engine is null and j.grant_ids is null
+            and j.persistent_model_requests is null and j.intent='feature' returning j.id"),
+        &[&job, &login, &automation],
     )
     .await
     .map_err(|_| internal_error("failed to bind Support subscription"))?
@@ -136,6 +164,9 @@ pub(super) async fn require_bound_job(
     let id = credential
         .filter(|id| !id.is_nil() && !crate::credentials::is_managed_ai_credential_id(id))
         .ok_or_else(unavailable)?;
+    // The caller already holds the job lock. Keep enrollment and login fixed
+    // through commit. A concurrent withdrawal must deny access immediately,
+    // without waiting in the opposite order from a scheduler or owner edit.
     tx.query_opt(
         &format!(
             "select j.id from agent_jobs j
@@ -154,7 +185,8 @@ pub(super) async fn require_bound_job(
           where j.id=$1 and j.credential_id=$2 and j.status='leased'
             and j.engine is null and j.grant_ids is null and j.persistent_model_requests is null
             and j.intent='feature' and j.payload->'support_subscription_only'='true'::jsonb
-            and j.lease_expires_at>clock_timestamp() for share of login"
+            and j.payload->>'support_enrollment' is not distinct from ({ENROLLMENT})
+            and j.lease_expires_at>clock_timestamp() for share of login,a,r skip locked"
         ),
         &[&job, &id],
     )
