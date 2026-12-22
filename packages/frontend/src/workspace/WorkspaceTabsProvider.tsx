@@ -175,6 +175,7 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   const {
     conversations,
     activeConversationId,
+    activeConversation: selectedConversation,
     selectConversation,
     markConversationRead,
     createConversation,
@@ -273,13 +274,12 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   const tabsUserRef = useRef(conversationWorkspaceUserId);
   const parkedViews = useRef(new Map<string, WorkspaceTabState[]>());
 
-  // A space we have not opened before starts with a single local placeholder
-  // while its real conversations are still being fetched. Giving that
-  // placeholder a tab puts a generic "New chat" in the strip, which on
-  // an org switch reads as the previous org's tab surviving. Hold the strip
-  // until the real conversations land.
-  const conversationHistoryPending =
-    !remoteConversationHistoryResolved && conversations.every(isEmptyConversationPlaceholder);
+  // A draft in another chat can arrive before the selected chat. Writing
+  // the placeholder into the URL would turn it into an explicit deep link
+  // and prevent history from restoring the selected tab.
+  const conversationHistoryPending = !remoteConversationHistoryResolved &&
+    (selectedConversation ? isEmptyConversationPlaceholder(selectedConversation)
+      : conversations.every(isEmptyConversationPlaceholder));
 
   // ConversationsProvider swaps its reducer state one commit after the active
   // project changes, so there is always a commit where workspaceProjectId is

@@ -23,6 +23,7 @@ function useFixtureConversations() {
   const state = useFixtureState();
   return {
     conversations: state.conversations, activeConversationId: state.selected,
+    activeConversation: state.conversations.find(chat => chat.localId === state.selected) ?? null,
     selectConversation: state.select, markConversationRead: state.markRead,
     createConversation: () => { throw new Error("Routing must not create a conversation to force readiness"); },
     remoteConversationHistoryResolved: state.resolved, projectKey: state.projectKey,
@@ -210,12 +211,19 @@ describe("routing with the real tab owner's history readiness", () => {
     expect(visit()).toEqual(before);
   });
 
-  it("uses the owner's existing usable-local-draft predicate, not a remote-fetch-only gate", async () => {
+  it.each([
+    { source: "draft", change: { draft: "Writing" } },
+    { source: "controller link", change: { controllerId: NEW_REMOTE } },
+    { source: "first send", change: { messages: [{ id: "m", role: "user" as const, content: "Hi", timestamp: 1 }] } },
+  ])("ignores another chat's draft but routes the selected chat's $source before history loads", async ({ change }) => {
     await enterPendingSpace();
+    const other = { ...oldChat(), draft: "Unsent in another chat" };
+    await act(async () => updateScope(scope => ({ ...scope, conversations: [placeholder(), other] })));
     expect(read("ready")).toBe("false");
-    await act(async () => updateScope(scope => ({ ...scope, conversations: [{ ...scope.conversations[0], draft: "Inert local draft" }] })));
+    expect(window.location.search).toBe(`?projectId=${B}`);
+    await act(async () => updateScope(scope => ({ ...scope, conversations: [{ ...placeholder(), ...change }, other] })));
     expect(read("ready")).toBe("true");
-    expect(read("tab")).toBe("conversation");
+    expect(read("tab-chat")).toBe("new-space-placeholder");
     expect(read("routing-error")).toBeUndefined();
   });
 
