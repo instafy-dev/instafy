@@ -214,6 +214,8 @@ async fn only_a_private_owner_invitation_can_compare_independent_findings() -> a
                 assert_eq!(peer.payload["metadata"]["execution_mode"], "plan_only");
                 let focus = peer.payload["prompt_text"].as_str().unwrap();
                 assert!(focus.contains("Independently check the part about \"holiday exception\""));
+                assert!(focus.contains("Do not guess the lead's choice"));
+                assert!(focus.contains("check what holds across options"));
                 assert!(focus.contains("recompute from the inputs"));
                 assert!(focus.contains("shared source"));
                 assert!(focus.contains("Stay read-only"));
@@ -228,9 +230,13 @@ async fn only_a_private_owner_invitation_can_compare_independent_findings() -> a
                 }
                 let first = lane.lease_one(s.runtime, lead).await?;
                 let second = lane.lease_one(lane.desktop, helper).await?;
+                let lead_prompt = first["payload"]["prompt_text"].as_str().unwrap();
+                assert!(!lead_prompt.contains("Do not guess the lead's choice"));
                 for job in [&first, &second] {
                     let p = &job["payload"];
-                    assert!(p["prompt_text"].as_str().unwrap().ends_with(task));
+                    let prompt = p["prompt_text"].as_str().unwrap();
+                    assert!(prompt.contains("without writing files, including local plans or notes"));
+                    assert!(prompt.ends_with(task));
                     assert!(p.get("conversation_history").is_none());
                     assert!(p.get("provider_conversation_state").is_none());
                 }

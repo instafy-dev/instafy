@@ -21,7 +21,8 @@ Only when two substantial implementation areas can safely be edited simultaneous
 
 const EVIDENCE: &str = r#"For a self-contained, read-only research or analysis question, weigh the user's priorities. A second reading costs extra usage and the user waits for the slower reader plus a final comparison.
 Prefer [] when speed matters most, one careful reader can readily settle the issue, or neither reader can obtain the missing evidence. Importance or length alone is insufficient.
-Choose a check only when a plausible mistake could materially change the decision and an independent approach is worth that wait. Consider what one reader might miss, such as interacting exceptions, a shared source behind apparent agreement, or a close result worth computing another way.
+Choose a check only when a plausible mistake could materially change the decision and an independent approach is worth that wait. Consider interacting exceptions, shared sources or a close calculation.
+Both readers start together. The helper must be able to identify what to check from the question alone. If the check depends on which option the lead will choose, check a premise common to the options or return [].
 Return {"check":"one short unique verbatim phrase from the question identifying what to check"} or []. Apply the same phrase rules. Do not invent a question. Never use a check for edits, actions, requests depending on chat history or a routine lookup."#;
 
 pub(crate) enum ParallelParts {
@@ -337,6 +338,8 @@ mod tests {
         assert!(rule.contains("slower reader plus a final comparison"));
         assert!(rule.contains("neither reader can obtain the missing evidence"));
         assert!(rule.contains("could materially change the decision"));
+        assert!(rule.contains("identify what to check from the question alone"));
+        assert!(rule.contains("check a premise common to the options or return []"));
         assert!(!edits["instructions"].as_str().unwrap().contains(EVIDENCE));
         assert_eq!(edits["input"], research["input"]);
         assert_eq!(research["tools"], json!([]));

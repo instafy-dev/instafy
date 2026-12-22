@@ -146,13 +146,16 @@ stay with the lead.
 The lead weighs the cost of a mistake against the extra usage and the time
 to wait for both readings and a final comparison. It can ask a second reader
 to test a specific assumption, trace a disputed claim or recompute a close
-result. A quick estimate, a straightforward lookup or an unavailable record
-that neither reader can obtain usually favors working alone. Tell the lead
-when speed or accuracy matters more.
+result. Both readers start together. If a check depends on which option the
+lead will recommend, the planner should choose a question that applies across
+the options or keep the work with the lead. A quick estimate, a straightforward
+lookup or an unavailable record that neither reader can obtain usually favors
+working alone. Tell the lead when speed or accuracy matters more.
 The controller accepts only a unique phrase copied from the question. It checks
 the chat and both agents before creating jobs.
 
-The readers work independently with read-only scope. They start without earlier
+The readers work independently with read-only scope. They are asked to reply
+directly without writing local plans or notes. They start without earlier
 chat messages or provider sessions. Each can inspect permitted sources and each
 uses its own account. The primary then compares their completed findings in
 a tool-free turn. If a gap or conflict could change the answer, it can check
