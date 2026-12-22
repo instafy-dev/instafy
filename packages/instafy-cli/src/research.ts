@@ -37,13 +37,13 @@ function uuid(value: unknown): string {
   return value;
 }
 
-// Only opaque IDs and the initial advice flag live in this journal. A stopped
+// Only opaque IDs and initial prompt flags live in this journal. A stopped
 // coordinator can reattach without persisting credentials, prompts or replies.
 function journal(directory: string) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   function checked(key: string, value: unknown) {
-    if (key !== "advice") return uuid(value);
-    if (value !== "on" && value !== "off") throw new Error("Missing or invalid research advice flag.");
+    if (key !== "advice" && key !== "recheck") return uuid(value);
+    if (value !== "on" && value !== "off") throw new Error(`Missing or invalid research ${key} flag.`);
     return value;
   }
   function read(key: string) {
@@ -150,6 +150,9 @@ export async function research(file: string, options: Options) {
     if (chat.initialParticipantUserIds?.length !== 0) throw new Error("Expected a private research chat with no other participants.");
     return chat.conversationId;
   }
+  // Prompts identify submitted runs. Pin the writer before creating the root
+  // so older studies resume without sending a second verification turn.
+  const recheck = !web && await state.once("recheck", async () => state.read("root") ? "off" : "on") === "on";
   const root = await state.once("root", () => blank("Research"));
   async function currentAccount(selected: Profile) {
     const roster = await get<Profile[]>("/me/agents", [`projectId=${space}`]);
@@ -264,7 +267,7 @@ export async function research(file: string, options: Options) {
         const findings = Object.fromEntries(task.needs.map(id => [id, results.get(id)!]));
         const work = {
           id: task.id, helper: task.helper, revisions: task.needs.map(id => revisions.get(id)!),
-          promptText: phase === "lead" || phase === "discovery" ? task.task : taskPrompt(brief, task, findings, depth(task), phase),
+          promptText: phase === "lead" || phase === "discovery" ? task.task : taskPrompt(brief, task, findings, depth(task), phase, recheck),
         };
         const revision = digest(work);
         if (!state.read(`run-${revision}`)) {

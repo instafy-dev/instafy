@@ -149,7 +149,10 @@ the chat and both agents before creating jobs.
 The readers work independently with read-only scope. They start without earlier
 chat messages or provider sessions. Each can inspect permitted sources and each
 uses its own account. The primary then compares their completed findings in
-a tool-free turn, using only the question and reports. The extra turns consume
+a tool-free turn. If a gap or conflict could change the answer, it can check
+the original entry you included in the question. It cannot open a link or
+fetch a missing document at this stage. When the evidence falls short, it
+should identify what would settle the question. The extra turns consume
 usage. Expand a reading to inspect its sources. A failed helper leaves the
 lead's report available for a qualified answer. If the optional helper never
 starts, the controller stops waiting on its next sweep after one minute.

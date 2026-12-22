@@ -38,7 +38,7 @@ const checkRequest = "Please check the evidence for “public archive”.";
 const requestedCheck = `${checkRequest}\n${webReplies.builder}`;
 const recheck = "Recheck “Sundays” for exceptions.";
 const delegate = "Delegate “public archive” for sources.";
-type Scenario = "legacy" | "default" | "solo" | "delegate" | "badPlan" | "cold" | "oneSlot" | "rejectResearch" | "missingHelper" | "extraParticipant" | "interrupt"
+type Scenario = "legacy" | "previous" | "default" | "solo" | "delegate" | "badPlan" | "cold" | "oneSlot" | "rejectResearch" | "missingHelper" | "extraParticipant" | "interrupt"
   | "web" | "webSerial" | "webNoTeam" | "webReject" | "webBackup" | "webWrongAgent" | "webOffline" | "webDefault" | "webMissing" | "webUnavailable" | "webOtherLogin" | "webAbsent"
   | "webEarly" | "webBusy" | "webLate" | "webFailed" | "webReassigned" | "webSwitched" | "webLeadChanged" | "webSmaller"
   | "webReviewChanged" | "changed";
@@ -213,8 +213,8 @@ async function setup(scenario: Scenario = "default", leadAnswer = webReplies.bui
   });
   await once(server, "listening");
   const { port } = server.address() as { port: number };
-  if (scenario === "legacy") {
-    // The old CLI saved the chat just before it submitted the planner.
+  if (scenario === "legacy" || scenario === "previous") {
+    // Earlier CLIs saved a separate planner or a root without a writer flag.
     const digest = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
     const brief = readBrief(JSON.stringify({ question, sources: sources(5) }));
     const name = digest("research-v1", `http://127.0.0.1:${port}`, projectId, "default",
@@ -224,7 +224,7 @@ async function setup(scenario: Scenario = "default", leadAnswer = webReplies.bui
     const revision = digest({ id: "plan", helper: false, revisions: [], promptText: legacyPlanPrompt(brief, true) });
     const saved = randomUUID();
     chats.add(saved);
-    fs.writeFileSync(path.join(directory, "chat-" + revision), saved);
+    fs.writeFileSync(path.join(directory, scenario === "legacy" ? "chat-" + revision : "root"), saved);
   }
   const invoke = async (...args: string[]) => {
     const { stdout } = await promisify(execFile)(process.execPath, [
@@ -439,15 +439,29 @@ it("runs two focused assignments in parallel and verifies only once", async () =
   expect(Math.max(...pendingCounts)).toBe(2);
   expect(sends[1].body.promptText).not.toMatch(/Vendor bid|Rejects|DELEGATE/);
   expect(sends[2].body.promptText).not.toMatch(/Transit|subprojects/);
+  expect(sends[3].body.promptText).toContain("reread the exact entry");
   const updated = await run(14);
   expect(updated).toMatchObject({ route: "delegate", answer: "Birch", runs: { part2: { reused: true } } });
   expect(sends.slice(4).map(s => s.step)).toEqual(["delay", "final"]);
+  expect(sends[5].body.promptText).toContain("reread the exact entry");
 });
 
 it("validates both assignments before contacting the helper", async () => {
   const { run, sends } = await setup("badPlan");
   await expect(run()).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("unknown document") });
   expect(sends.map(s => s.step)).toEqual(["plan"]);
+});
+
+it("keeps the previous writer on resume and after a correction to an existing study", async () => {
+  const { run, sends } = await setup("previous");
+  const first = await run();
+  expect(first.route).toBe("recursive");
+  expect(await run()).toMatchObject({ runs: { root: { ...first.runs.root, reused: true } } });
+  expect(sends).toHaveLength(6);
+  expect(await run(14)).toMatchObject({ conversationId: first.conversationId, answer: "Birch" });
+  const reviews = sends.filter(send => send.step === "final");
+  expect(reviews).toHaveLength(2);
+  for (const { body } of reviews) expect(body.promptText).not.toContain("reread the exact entry");
 });
 
 it("recovers a previous planner interrupted before its run ID was saved", async () => {
