@@ -27,38 +27,43 @@ describe("ChatTranscriptViewport", () => {
 
   it("opens once with settled speakers and keeps the group layout if the lookup stalls", async () => {
     const scrollContainerRef = createRef<HTMLDivElement>();
-    function Chat({ id, pending }: { id: string | null; pending: boolean }) {
-      const layout = useOpeningSpeakerLayout(id, pending);
+    type Lookup = "waiting" | "failed" | null;
+    function Chat({ id, lookup }: { id: string | null; lookup: Lookup }) {
+      const layout = useOpeningSpeakerLayout(id, lookup);
       return <ChatTranscriptViewport
         ariaLabel="Conversation"
         scrollContainerRef={scrollContainerRef}
         waitingForSpeakers={layout === "waiting"}
-        identityLayout={pending || layout === "participants" ? "participants" : "solo"}
+        identityLayout={lookup || layout === "participants" ? "participants" : "solo"}
       >
         <p>Saved answer</p>
       </ChatTranscriptViewport>;
     }
-    const render = (id: string | null, pending: boolean) => act(() => root.render(<Chat id={id} pending={pending} />));
+    const render = (id: string | null, lookup: Lookup) => act(() => root.render(<Chat id={id} lookup={lookup} />));
     const identity = () => container.querySelector("[data-chat-identity-layout]")?.getAttribute("data-chat-identity-layout");
     vi.useFakeTimers();
     try {
-      render(null, true); // A new conversation does not wait for a directory.
+      render(null, "waiting"); // A new conversation does not wait for a directory.
       expect(container.textContent).toBe("Saved answer");
-      render("a", true);
+      render("a", "waiting");
       act(() => vi.advanceTimersByTime(1380));
       expect(container.textContent).toBe("Loading messages…");
-      render("a", false);
+      render("a", null);
       expect(container.textContent).toBe("Saved answer");
       expect(identity()).toBe("solo");
-      render("a", true); // A refresh never hides an open conversation.
+      render("a", "waiting"); // A refresh never hides an open conversation.
       expect(container.textContent).toBe("Saved answer");
 
-      render("b", true);
+      render("b", "waiting");
       act(() => vi.advanceTimersByTime(2000));
       expect(container.textContent).toBe("Saved answer");
-      render("b", false);
+      render("b", null);
       expect(identity()).toBe("participants");
-      render("c", false);
+      render("c", "failed");
+      expect(container.textContent).toBe("Saved answer");
+      render("c", null); // A later successful refresh cannot move the visible rows.
+      expect(identity()).toBe("participants");
+      render("d", null);
       expect(identity()).toBe("solo");
     } finally {
       vi.useRealTimers();

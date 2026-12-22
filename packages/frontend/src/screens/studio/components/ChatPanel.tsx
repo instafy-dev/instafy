@@ -1839,6 +1839,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     agentByHandle,
     availableAgents,
     layoutOctoId,
+    rosterLookup,
     mentionableAgentHandles,
     primaryAgentHandleForPopover,
     refreshAvailableAgents,
@@ -2320,12 +2321,102 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   useLayoutEffect(() => {
     setOpeningTab(peekUrlNavigation?.() === "push");
   }, [activeConversationId, location.key, peekUrlNavigation]);
+  // AI participants active in this conversation (default assistant when
+  // enabled plus any added agents).
+  const conversationRosterAgents = useMemo<ConversationRosterAgent[]>(
+    () => resolveConversationRosterAgents({ agentHandles, agentByHandle }),
+    [agentByHandle, agentHandles],
+  );
+
+  const activeConversationRuns = useMemo<RunRecord[]>(() => {
+    const controllerId = activeConversationEntry?.controllerId ?? null;
+    if (!controllerId) {
+      return [];
+    }
+
+    const nowMs = Date.now();
+    const byId = new Map<string, RunRecord>();
+    const pendingRunIds = activeConversationEntry?.pendingRunIds ?? [];
+    const hasNonRecoverableErrorForRun = (runId: string) =>
+      messages.some((message) => isNonRecoverableRunErrorMessage(message, runId));
+    for (const runId of pendingRunIds) {
+      const run = runs?.[runId];
+      if (
+        !run ||
+        run.conversationId !== controllerId ||
+        !isRunActivelyProgressing(run, nowMs) ||
+        hasNonRecoverableErrorForRun(run.id)
+      ) {
+        continue;
+      }
+      byId.set(run.id, run);
+    }
+
+    for (const run of Object.values(runs ?? {})) {
+      if (
+        run.conversationId !== controllerId ||
+        !isRunActivelyProgressing(run, nowMs) ||
+        hasNonRecoverableErrorForRun(run.id)
+      ) {
+        continue;
+      }
+      byId.set(run.id, run);
+    }
+
+    const candidates = Array.from(byId.values());
+    if (candidates.length === 0) {
+      return [];
+    }
+
+    candidates.sort((left, right) => resolveRunSortTimestamp(right) - resolveRunSortTimestamp(left));
+    return candidates;
+  }, [activeConversationEntry?.controllerId, activeConversationEntry?.pendingRunIds, messages, runs]);
+  const resolvedIdentityLayout = useMemo(() => resolveChatTranscriptIdentityLayout({
+    currentUserId,
+    chatClientSessionId,
+    humanPeerContext: conversationHumanPeerContext,
+    // The rail's AIs, so a reply stamped with the viewer's own Octo id is that Octo.
+    rosterAgents: conversationRosterAgents,
+    layoutOctoId,
+    rosterUnresolved: Boolean(rosterLookup),
+    // The newest page decides. Older pages fill with hidden progress rows, and
+    // one that loads with another author switches the layout then (see the
+    // resolver), so neither more pages on the server nor an older page on its
+    // way takes part. A targeted search window or a job thread is not this
+    // chat's own transcript. Never fetch extra history for cosmetic layout.
+    historyLoaded: Boolean(activeConversationEntry) &&
+      activeConversationEntry?.visibility != null &&
+      hasResolvedRecentHistory && !recentHistoryError &&
+      !messageTargetActive && !jobThread,
+    messages: recentMessages,
+    runAgentIdentityByRunId,
+    runMetadata: activeConversationRuns.map(run => run.metadata),
+  }), [
+    activeConversationEntry,
+    activeConversationRuns,
+    chatClientSessionId,
+    conversationHumanPeerContext,
+    conversationRosterAgents,
+    currentUserId,
+    hasResolvedRecentHistory,
+    jobThread,
+    layoutOctoId,
+    rosterLookup,
+    messageTargetActive,
+    recentHistoryError,
+    recentMessages,
+    runAgentIdentityByRunId,
+  ]);
+  const speakerLookup = !conversationHumanPeerContext.resolved ? "waiting"
+    : resolvedIdentityLayout === "unresolved" ? rosterLookup : null;
   const openingSpeakers = useOpeningSpeakerLayout(
     !jobThread && !messageTargetActive && hasResolvedRecentHistory && recentMessages.length
       ? activeConversationEntry?.controllerId ?? null : null,
-    !activeConversationEntry?.messages.length && !conversationHumanPeerContext.resolved,
+    activeConversationEntry?.messages.length ? null : speakerLookup,
   );
   const waitingForSpeakers = openingSpeakers === "waiting";
+  const chatTranscriptIdentityLayout = openingSpeakers === "participants" || resolvedIdentityLayout === "unresolved"
+    ? "participants" : resolvedIdentityLayout;
   const chatScrollMutationIdentity = JSON.stringify([
     location.key, currentUserId, activeProjectId, conversationsProjectKey,
     activeConversationId, jobThread?.jobId ?? null, browserSubtab, filterId,
@@ -3197,13 +3288,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       projectMembers,
     ],
   );
-  // AI participants active in this conversation (default assistant when
-  // enabled plus any added agents).
-  const conversationRosterAgents = useMemo<ConversationRosterAgent[]>(
-    () => resolveConversationRosterAgents({ agentHandles, agentByHandle }),
-    [agentByHandle, agentHandles],
-  );
-
   const peerTypingLabel = useMemo(() => {
     const peerIds = Object.keys(peerTypingActivity);
     if (peerIds.length === 0) {
@@ -3355,84 +3439,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
     openBrowserSession(newest.runtimeId);
   }, [activeConversationId, messages, openBrowserSession]);
-  const activeConversationRuns = useMemo<RunRecord[]>(() => {
-    const controllerId = activeConversationEntry?.controllerId ?? null;
-    if (!controllerId) {
-      return [];
-    }
-
-    const nowMs = Date.now();
-    const byId = new Map<string, RunRecord>();
-    const pendingRunIds = activeConversationEntry?.pendingRunIds ?? [];
-    const hasNonRecoverableErrorForRun = (runId: string) =>
-      messages.some((message) => isNonRecoverableRunErrorMessage(message, runId));
-    for (const runId of pendingRunIds) {
-      const run = runs?.[runId];
-      if (
-        !run ||
-        run.conversationId !== controllerId ||
-        !isRunActivelyProgressing(run, nowMs) ||
-        hasNonRecoverableErrorForRun(run.id)
-      ) {
-        continue;
-      }
-      byId.set(run.id, run);
-    }
-
-    for (const run of Object.values(runs ?? {})) {
-      if (
-        run.conversationId !== controllerId ||
-        !isRunActivelyProgressing(run, nowMs) ||
-        hasNonRecoverableErrorForRun(run.id)
-      ) {
-        continue;
-      }
-      byId.set(run.id, run);
-    }
-
-    const candidates = Array.from(byId.values());
-    if (candidates.length === 0) {
-      return [];
-    }
-
-    candidates.sort((left, right) => resolveRunSortTimestamp(right) - resolveRunSortTimestamp(left));
-    return candidates;
-  }, [activeConversationEntry?.controllerId, activeConversationEntry?.pendingRunIds, messages, runs]);
-  const resolvedIdentityLayout = useMemo(() => resolveChatTranscriptIdentityLayout({
-    currentUserId,
-    chatClientSessionId,
-    humanPeerContext: conversationHumanPeerContext,
-    // The rail's AIs, so a reply stamped with the viewer's own Octo id is that Octo.
-    rosterAgents: conversationRosterAgents,
-    layoutOctoId,
-    // The newest page decides. Older pages fill with hidden progress rows, and
-    // one that loads with another author switches the layout then (see the
-    // resolver), so neither more pages on the server nor an older page on its
-    // way takes part. A targeted search window or a job thread is not this
-    // chat's own transcript. Never fetch extra history for cosmetic layout.
-    historyLoaded: Boolean(activeConversationEntry) &&
-      activeConversationEntry?.visibility != null &&
-      hasResolvedRecentHistory && !recentHistoryError &&
-      !messageTargetActive && !jobThread,
-    messages: recentMessages,
-    runAgentIdentityByRunId,
-    runMetadata: activeConversationRuns.map(run => run.metadata),
-  }), [
-    activeConversationEntry,
-    activeConversationRuns,
-    chatClientSessionId,
-    conversationHumanPeerContext,
-    conversationRosterAgents,
-    currentUserId,
-    hasResolvedRecentHistory,
-    jobThread,
-    layoutOctoId,
-    messageTargetActive,
-    recentHistoryError,
-    recentMessages,
-    runAgentIdentityByRunId,
-  ]);
-  const chatTranscriptIdentityLayout = openingSpeakers === "participants" ? "participants" : resolvedIdentityLayout;
   // A browser turn of this chat on its way: the Browser view says where Octo
   // is going over the blank tab it starts on.
   const browserArrival = useMemo(

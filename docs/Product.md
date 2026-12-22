@@ -779,8 +779,9 @@ carries a face) wears the hollow hatchling, unless it is Octo or, in a chat, one
 own saved agents.
 
 When reopening a saved chat, Studio briefly keeps the loading indicator while it checks
-who is in the conversation. This lets a solo reply open without a temporary speaker heading.
-If that lookup takes longer than 1.5 seconds, the chat opens with names visible for the visit.
+who is in the conversation. If a saved reply could be from your Octo, Studio also checks
+the assistant’s identity before showing the messages. Both checks share a 1.5-second limit.
+If the assistant lookup fails or the time runs out, names stay visible for this visit.
 
 The Studio corner-radius scale uses 6px for compact search scope chips, 8px for menu rows,
 12px for form controls and profile actions, and 16px for cards and dialogs. People's avatars
