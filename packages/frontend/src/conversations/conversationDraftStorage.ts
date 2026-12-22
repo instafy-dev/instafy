@@ -1,9 +1,13 @@
+import { Capacitor } from "@capacitor/core";
+import { isDesktopShell } from "../lib/desktopShell";
 import { createInitialConversation, type ConversationState, type ConversationsState } from "./conversationState";
 import { readAgentReview } from "./agentReview";
 import { isUuid } from "./conversationMessageUtils";
 
 const keyFor = (userId: string, projectId: string) =>
   `instafy:conversation-drafts:${JSON.stringify([userId, projectId])}`;
+// A browser tab owns its draft. The installed apps need it after a full quit.
+const draftStorage = () => isDesktopShell() || Capacitor.isNativePlatform() ? localStorage : sessionStorage;
 const MAX_DRAFTS = 50;
 const MAX_STORED_LENGTH = 1_000_000;
 
@@ -12,24 +16,27 @@ const MAX_STORED_LENGTH = 1_000_000;
 export function saveConversationDrafts(userId: string, state: ConversationsState): void {
   try {
     const key = keyFor(userId, state.projectKey);
+    const storage = draftStorage();
     const drafts = state.conversations.filter(c => (c.draft.trim() || c.nextDraft) && c.lifecycleStatus !== "deleted").slice(-MAX_DRAFTS).map(c => ({
       localId: c.localId, controllerId: c.controllerId, title: c.title,
       visibility: c.visibility, draft: c.draft, draftEditorState: c.draftEditorState,
       nextDraft: c.nextDraft, reviewDraft: readAgentReview(c.reviewDraft),
       createdAt: c.createdAt, lifecycleStatus: c.lifecycleStatus,
     }));
-    if (!drafts.length) { if (sessionStorage.getItem(key)) sessionStorage.removeItem(key); return; }
-    const serialized = JSON.stringify({ drafts, sequence: state.sequence });
-    if (serialized.length <= MAX_STORED_LENGTH) {
-      if (sessionStorage.getItem(key) !== serialized) sessionStorage.setItem(key, serialized);
-    }
-    else sessionStorage.removeItem(key);
+    const serialized = drafts.length ? JSON.stringify({ drafts, sequence: state.sequence }) : null;
+    if (serialized && serialized.length <= MAX_STORED_LENGTH) {
+      if (storage.getItem(key) !== serialized) storage.setItem(key, serialized);
+    } else if (storage.getItem(key)) storage.removeItem(key);
+    if (storage !== sessionStorage && sessionStorage.getItem(key)) sessionStorage.removeItem(key);
   } catch { /* Storage unavailable: retain the existing in-memory draft. */ }
 }
 
 export function restoreConversationDrafts(userId: string, state: ConversationsState): ConversationsState {
   try {
-    const serialized = sessionStorage.getItem(keyFor(userId, state.projectKey));
+    const key = keyFor(userId, state.projectKey);
+    const storage = draftStorage();
+    // An app updating in place may still have the draft in this session.
+    const serialized = storage.getItem(key) ?? (storage === sessionStorage ? null : sessionStorage.getItem(key));
     if (!serialized || serialized.length > MAX_STORED_LENGTH) return state;
     const saved = JSON.parse(serialized);
     if (!Array.isArray(saved?.drafts)) return state;
