@@ -94,6 +94,24 @@ Open that mention and choose another of your agents under **Ask for help if usef
 The choice applies only to this send. **No helper** is the default. Drafts, queued
 messages, retries and goals do not inherit it. Both agents can see the full request.
 
+If the picker is missing, open the leading mention in a plain text draft. For an
+eligible message the menu can point you to **Your AI**, the agent's profile, or
+an existing agent that can ask for help. In **Your AI → Connections**, check
+the account under each handle. A new connection gets its own agent. Two names
+on the same connection cannot form a pair. A local login can help a lead with
+its own connection. Set up that login in a supported Desktop app first.
+
+On mobile, use **Draft** to return from **Your AI** or **Machines**. Open the
+mention again and choose the helper yourself. Changing the lead only changes
+the first tag. The shortcut is hidden if that would leave another addressed
+copy of the same tag in the draft.
+
+The menu can show machine setup guidance using the space's last known status.
+To work together, both agents need available private machines that sync with
+the space. Starting a hosted machine alone won't enable this. The controller
+checks the actual machines and space limits at send time. Opening setup
+doesn't start a machine, send a message or invite another account.
+
 The primary needs a personal connection through the Instafy proxy. The helper needs a
 different personal connection or your own eligible Claude Code login. Both agents must
 use their first-choice sign-ins with persistent mode off. Use an

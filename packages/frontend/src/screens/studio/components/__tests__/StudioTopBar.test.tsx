@@ -33,7 +33,7 @@ const mocks = vi.hoisted(() => ({
   sidebarCollapsed: false,
   titleBarFree: false,
   profile: { fullName: "Alex Morgan", avatarUrl: null as string | null },
-  conversations: [{ localId: "conversation-1", title: "Draft chat" }] as { localId: string; title: string; controllerId?: string; parentConversationId?: string }[],
+  conversations: [{ localId: "conversation-1", title: "Draft chat" }] as { localId: string; title: string; draft?: string; controllerId?: string; parentConversationId?: string }[],
   isLargeScreen: false,
   showChatActions: false,
   hasTabs: true,
@@ -284,6 +284,26 @@ describe("StudioTopBar navigation", () => {
     await act(async () => render());
     expect(container.querySelector('[data-testid="mobile-header-team"]')?.textContent).toBe("Another team");
     expect(container.querySelector('[data-testid="mobile-header-space"]')?.textContent).toBe("Another space");
+  });
+
+  it.each(["ai", "machines"])("returns from %s to a mobile draft without opening a new chat", async panel => {
+    mocks.conversationWorkspace = true;
+    mocks.tab = { id: panel, kind: "panel", panel, title: panel };
+    const history = { canGoBack: true, canGoForward: false, goBack: vi.fn(), goForward: vi.fn() };
+    const render = () => root.render(<StudioTopBar
+      mobileNavigation={{ history, visitKey: panel, onOpenPicker: mocks.toggleSidebar }} />);
+    const back = () => container.querySelector<HTMLButtonElement>('[aria-label="Back to draft"]');
+    await act(async () => render());
+    expect(back()).toBeNull();
+    mocks.conversations = [{ ...mocks.conversations[0], draft: "@alpha Plan the route" }];
+    await act(async () => render());
+    expect(container.textContent).not.toContain("Plan the route");
+    await act(async () => back()!.click());
+    expect(mocks.requestUrlPush).toHaveBeenCalledOnce();
+    expect(mocks.openConversationTab).toHaveBeenCalledWith("conversation-1", { restoreWorkspace: true });
+    mocks.projectAccessBlocked = true;
+    await act(async () => render());
+    expect(back()).toBeNull();
   });
 
   it("returns from a shared tool to the selected task", async () => {
