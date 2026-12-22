@@ -28,6 +28,8 @@ const { listMessages: fetchConversationMessagesFromController } = controllerClie
 // Distinguish completed reads even when several finish in the same millisecond.
 let historyReadVersion = 0;
 
+export type BeforePrepend = () => Promise<void> | null;
+
 interface UseConversationHistoryStateArgs {
   activeConversation: ConversationState | null;
   currentUserId: string | null;
@@ -97,12 +99,15 @@ export function useConversationHistoryState({
     };
   }, [controllerConversationId, currentUserId]);
 
+  const beforePrependRef = useRef<BeforePrepend | undefined>(undefined);
   const controllerMessagesQuery = useInfiniteQuery({
     queryKey,
     enabled,
     initialPageParam: null as string | null,
     queryFn: async ({ pageParam, signal }) => {
+      const beforePrepend = pageParam === null ? undefined : beforePrependRef.current;
       const page = await fetchPage(pageParam, signal);
+      if (beforePrepend && page.messages.length) await beforePrepend();
       signal.throwIfAborted();
       if (pageParam === null) {
         // Seed the recent-page observer so the first rendered messages do not
@@ -352,14 +357,19 @@ export function useConversationHistoryState({
     await controllerMessagesQuery.refetch();
   }, [controllerMessagesQuery, needsInitialHistory]);
 
-  const loadOlderMessages = useCallback(async () => {
+  const loadOlderMessages = useCallback(async (beforePrepend?: BeforePrepend) => {
     if (!controllerConversationId) {
       return;
     }
     if (!controllerMessagesQuery.hasNextPage || controllerMessagesQuery.isFetchingNextPage) {
       return;
     }
-    await controllerMessagesQuery.fetchNextPage();
+    beforePrependRef.current = beforePrepend;
+    try {
+      await controllerMessagesQuery.fetchNextPage();
+    } finally {
+      if (beforePrependRef.current === beforePrepend) beforePrependRef.current = undefined;
+    }
   }, [controllerConversationId, controllerMessagesQuery]);
 
   return {

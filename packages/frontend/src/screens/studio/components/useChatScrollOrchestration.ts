@@ -6,6 +6,7 @@ import {
   useState,
   type MutableRefObject,
 } from "react";
+import type { BeforePrepend } from "../../../conversations/useConversationHistoryState";
 import { REPLY_DRAFT_ID_PREFIX } from "../../../conversations/replyDrafts";
 import type { ChatMessage } from "../types";
 import type { AiCredentialsGateState } from "./AiCredentialsStatusBubble";
@@ -99,7 +100,7 @@ type UseChatScrollControllerOptions = {
   hasMoreHistory: boolean;
   isHistoryLoading: boolean;
   isInitialHistoryLoading?: boolean;
-  loadOlderMessages: () => void | Promise<unknown>;
+  loadOlderMessages: (beforePrepend: BeforePrepend) => void | Promise<unknown>;
   messages: ChatMessage[];
 };
 
@@ -620,6 +621,7 @@ export function useChatScrollController({
     setScrollContentNode(node);
   }, []);
 
+  const touchScrollIdleRef = useRef<Promise<void> | null>(null);
   const requestOlderMessages = useCallback(() => {
     if (!activeSnapshotKeyRef.current || restoringInitialHistoryRef.current || !hasMoreHistory || isHistoryLoading) {
       return;
@@ -634,7 +636,7 @@ export function useChatScrollController({
     };
     historyPaginationRef.current = request;
     shouldAutoScrollRef.current = false;
-    const result = loadOlderMessages();
+    const result = loadOlderMessages(() => touchScrollIdleRef.current);
     if (result && typeof (result as Promise<unknown>).catch === "function") {
       (result as Promise<unknown>).catch(() => {
         if (historyPaginationRef.current === request) {
@@ -662,17 +664,55 @@ export function useChatScrollController({
     if (!node) {
       return;
     }
+    // WebKit can overwrite a prepend's scrollTop correction on the next native
+    // scroll frame. Fetch during the swipe but wait to insert until momentum ends.
+    let touching = false;
+    let timer: number | undefined;
+    let finish: (() => void) | undefined;
+    const settle = () => {
+      if (touching || !finish) return;
+      window.clearTimeout(timer);
+      finish();
+      finish = undefined;
+      touchScrollIdleRef.current = null;
+    };
+    const start = () => {
+      touching = true;
+      window.clearTimeout(timer);
+      touchScrollIdleRef.current ??= new Promise<void>(resolve => { finish = resolve; });
+    };
+    const scheduleSettle = () => {
+      if (touching || !finish) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(settle, 120);
+    };
+    const end = (event: TouchEvent) => {
+      if (!finish) return;
+      touching = event.touches.length > 0;
+      scheduleSettle();
+    };
     const handleScroll = () => {
+      scheduleSettle();
       if (autoScrollPendingRef.current) {
         return;
       }
       saveCurrentConversationScrollSnapshot();
     };
-    node.addEventListener("scroll", handleScroll, { passive: true });
+    const events = new AbortController();
+    const options = { passive: true, signal: events.signal };
+    // The last finger can belong to a second touch outside the transcript.
+    const touchOptions = { ...options, capture: true };
+    node.addEventListener("touchstart", start, touchOptions);
+    window.addEventListener("touchend", end, touchOptions);
+    window.addEventListener("touchcancel", end, touchOptions);
+    node.addEventListener("scroll", handleScroll, options);
+    node.addEventListener("scrollend", settle, options);
     return () => {
-      node.removeEventListener("scroll", handleScroll);
+      events.abort();
+      touching = false;
+      settle();
     };
-  }, [saveCurrentConversationScrollSnapshot]);
+  }, [saveCurrentConversationScrollSnapshot, scrollContentNode, scrollSnapshotKey]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
