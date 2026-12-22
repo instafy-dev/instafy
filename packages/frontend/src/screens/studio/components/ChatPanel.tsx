@@ -2385,8 +2385,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     .filter((run) => run.conversationId === activeConversationEntry?.controllerId &&
       ["queued", "in_progress", "awaiting_approval"].includes(run.status))
     .map((run) => run.id)), [runs, activeConversationEntry?.controllerId]);
-  const waitingForSavedHistory = Boolean(activeConversationEntry?.hasRemoteMessages &&
-    (isInitialHistoryLoading || initialHistoryError));
+  // Initial history is pending only while there are no local or saved rows.
+  const waitingForSavedHistory = !messageTargetActive && Boolean(isInitialRecentHistoryLoading || recentHistoryError);
   const replyDrafts = useReplyDraftMessages(
     activeConversationEntry?.controllerId ?? null, messages, activeReplyRunIds, waitingForSavedHistory,
   );
