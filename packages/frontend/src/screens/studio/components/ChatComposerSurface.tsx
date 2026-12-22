@@ -1190,21 +1190,16 @@ export function ChatComposerSurface({
       <div
         ref={composerOverlayRef}
         className={`chat-composer-reading-area pointer-events-none absolute inset-x-0 bottom-0 z-20 transition-transform duration-200 ease-out ${
-          // One mechanism at a time: Tailwind's translate-y-full sets the CSS `translate` property, which adds to an
-          // inline `transform`, so the compact peek (inline) must not also get the class or it slides fully off.
-          composerHidden && !compactBrowserViewport ? "translate-y-full" : "translate-y-0"
+          composerHidden ? "translate-y-full" : "translate-y-0"
         } ${draftExpanded ? "top-0 pt-2" : ""}`}
         data-testid="chat-composer-overlay"
         data-expanded={draftExpanded || undefined}
         data-browser-session-safe-zone="true"
-        style={{
-          width: overlayWidth,
-          ...(composerHidden && compactBrowserViewport ? {
-            transform: "translateY(calc(100% - max(var(--instafy-safe-area-inset-bottom), 0.75rem)))",
-          } : {}),
-        }}
+        style={{ width: overlayWidth }}
       >
-        {latestAction && !draftExpanded ? <div className="pointer-events-none absolute inset-x-0 bottom-full flex justify-center pb-2">
+        {latestAction && !draftExpanded ? <div className={`pointer-events-none absolute inset-x-0 bottom-full flex justify-center transition-[padding] duration-200 ease-out ${
+          composerHidden ? "pb-[max(var(--instafy-safe-area-inset-bottom),0.5rem)]" : "pb-2"
+        }`}>
           {latestAction}
         </div> : null}
         <div className={draftExpanded ? "h-full min-h-0" : undefined} style={{ paddingInlineEnd: Math.max(0, scrollbarInset) }}>
