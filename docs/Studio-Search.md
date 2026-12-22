@@ -136,8 +136,9 @@ cleared on reload or account change. Results are fetched again when returning,
 so a checkpoint does not bypass authorization.
 
 When you scroll up while the assistant is writing, **Reply in progress ↓**
-appears above the composer. A saved reply or a teammate's message shows
-**New messages ↓** in the same place. Neither moves the text you are reading.
+appears in a clear row above the composer. A saved reply or a teammate's
+message shows **New messages ↓** in the same row. The row keeps the button
+clear of message text without moving the conversation.
 Replies that arrive out of order still count. In an expanded draft the action
 appears beside **Draft** even if the chat underneath is already at the bottom.
 Select it to collapse the editor, keep your draft and jump to the latest message.
