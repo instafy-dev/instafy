@@ -232,12 +232,13 @@ describe("useChatComposerLayoutState: the echo of our own pin is not the reader 
     expect(autoScrollRef!.current).toBe(true);
   });
 
-  it("ignores a repeated keyboard clamp after the bottom padding has been pinned", async () => {
+  it.each([true, false])("ignores a delayed keyboard clamp (initial scroll event: %s)", async (initialScroll) => {
     await act(async () => root.render(<Harness mobile />));
     pinnedRef!.current = 730;
     await scrollEvent(730);
     box.height += 335;
-    await scrollEvent(395);
+    if (initialScroll) await scrollEvent(395);
+    state!.syncComposerOverlap();
     box.scrollHeight += 26;
     pinnedRef!.current = 421;
     heightRef!.current = box.scrollHeight;

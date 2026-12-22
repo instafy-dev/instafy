@@ -146,11 +146,9 @@ export function useChatComposerLayoutState({
     const reflowed = previousViewportSize !== null
       && (previousViewportSize.width !== viewportSize.width || previousViewportSize.height !== viewportSize.height);
     const distanceFromBottom = node.scrollHeight - (node.scrollTop + node.clientHeight);
-    // iOS can clamp to the previous bottom when the keyboard closes, then
-    // echo that same offset after we pin the new composer padding.
+    // iOS can echo the keyboard clamp after we pin the new composer padding.
     const atPreviousBottom = shouldAutoScrollRef.current && pinnedScrollTopRef.current !== null &&
-      (node.scrollTop === lastComposerScrollTopRef.current ||
-        Math.abs(lastScrollHeightRef.current - node.clientHeight - node.scrollTop) < 1);
+      node.scrollTop === lastComposerScrollTopRef.current;
     const fromPin = atPreviousBottom || hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current);
     pinnedScrollTopRef.current = fromPin ? node.scrollTop : null;
     const grewBelowPin = fromPin && distanceFromBottom > 1;
@@ -427,7 +425,13 @@ export function useChatComposerLayoutState({
     const syncOverlap = () => {
       // A pane can finish resizing without scrolling. The next wheel event
       // belongs to the reader, even if the previous scroll was at another size.
-      lastScrollViewportSizeRef.current = { width: scrollContainer.clientWidth, height: scrollContainer.clientHeight };
+      const previous = lastScrollViewportSizeRef.current;
+      const height = scrollContainer.clientHeight;
+      if (previous && height > previous.height && shouldAutoScrollRef.current) {
+        // A taller viewport clamps the old bottom even before its scroll event.
+        lastComposerScrollTopRef.current = Math.max(0, lastScrollHeightRef.current - height);
+      }
+      lastScrollViewportSizeRef.current = { width: scrollContainer.clientWidth, height };
       // Collapsing a row can remove the scroll range without a scroll event at the top.
       if (scrollContainer.clientHeight > 0 && scrollContainer.scrollHeight <= scrollContainer.clientHeight) {
         showComposer();
