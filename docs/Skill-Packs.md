@@ -12,8 +12,16 @@ radio in Blender with a cream tuning dial.” Open the returned GLB in Studio. I
 ask “Make it 20% wider” or “Add a handle on top.” Open the new preview to continue from it.
 Tap just the dial and ask “Make this a rounded square” to edit the selected part. Clear the
 selection before requesting a whole-model change. The plugin keeps an editable Blender scene,
-preview and scene record for each version. It supports assemblies of boxes and cylinders,
-local dimensions, rounded edges, positions, rotations and colors.
+preview and scene record for each version. It supports boxes, cylinders and turned solids
+such as shaped legs and lamp stems. You can edit part sizes, positions, rotations and colors,
+and round the edges of boxes and cylinders.
+
+In a chat that accepts images, attach a photo and ask “Model this lamp for AR. Make it
+45 cm tall and estimate the rest.” Try “Make the shade straight-sided and teal” and then
+“I measured the height at 48 cm. Keep the proportions.” The plugin resizes the latest
+version from one overall dimension and keeps its base on the ground. Open the new GLB
+and choose **View in AR** on a supported device. Hidden details and other dimensions
+remain estimates. Check physical fit on site.
 
 For a fitted bookshelf, give the opening width and clearance on each side. A 1,000 mm gap
 with 10 mm on each side leaves 980 mm for the entire model. The agent should ask for missing
@@ -22,7 +30,7 @@ height and depth limits before building. For a rough concept, you can let it sug
 The pack includes the commands and recipes. On supported Linux x64 and ARM64 workers the first
 model can take a few minutes while the plugin prepares Blender. Later requests reuse verified
 packages when the same cache is available. If you run a local machine, see the
-[compatible Blender versions and setup options](https://github.com/instafy-dev/ar-skill-pack/blob/v0.4.1/README.md#editable-blender-models).
+[compatible Blender versions and setup options](https://github.com/instafy-dev/ar-skill-pack/blob/v0.5.0/README.md#editable-blender-models).
 
 ## Pinning
 
@@ -78,6 +86,10 @@ launcher still carries its marker); a file someone edited, or a path the reposit
 alone and saved like other work. Each `SKILL.md` also carries a marker line with the sha256 of the rest
 of the file, so an unchanged copy is upgraded with its pack in a folder without git too. A pack whose scripts need a newer Node.js than the one on the
 runtime's PATH is skipped.
+
+Keep the guide small enough for the runtime's note and integrity marker. The runtime skips
+both space files if the resulting `SKILL.md` exceeds 12,000 bytes. Keep detailed examples
+and references in the pack and point to them from the guide.
 
 Studio's Skills panel lists these packs beside the space's own skills, as "Included with Instafy"
 with their version, although their files are never saved with the space (a cloud space's panel reads
