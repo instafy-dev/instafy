@@ -464,12 +464,19 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
     }
 
     const conversationLookup = new Map(conversations.map((conversation) => [conversation.localId, conversation]));
+    // A controller-only link saved its tab before the chat list supplied
+    // the local id. Reopen that same chat under its current id.
+    for (const chat of conversations) {
+      if (chat.controllerId && !conversationLookup.has(chat.controllerId)) {
+        conversationLookup.set(chat.controllerId, chat);
+      }
+    }
     const nonConversationTabs = tabsRef.current.filter((tab) => tab.kind !== "conversation" && (tab.kind !== "jobThread" || Boolean(tab.workspaceOwner)));
     const nextConversationTabs: WorkspaceConversationTabState[] = [];
 
     projectState.conversations.forEach((conversationId) => {
       const conversation = conversationLookup.get(conversationId);
-      if (!conversation) {
+      if (!conversation || nextConversationTabs.some(tab => tab.conversationId === conversation.localId)) {
         return;
       }
       const tab = createTabForConversation(conversation);
@@ -530,7 +537,8 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
     }
 
     appliedProjectRef.current = workspaceProjectId;
-    const targetConversationId = projectState.activeConversationId;
+    const targetConversationId = projectState.activeConversationId
+      && conversationLookup.get(projectState.activeConversationId)?.localId;
     const target = targetConversationId
       ? nextTabs.find((tab) => tab.kind === "conversation" && tab.conversationId === targetConversationId)
       : null;
