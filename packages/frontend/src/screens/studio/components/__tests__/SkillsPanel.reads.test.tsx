@@ -83,17 +83,7 @@ vi.mock("../SkillsImportModal", () => ({ SkillsImportModal: (props: NonNullable<
 } }));
 vi.mock("../useSkillsImportFlow", () => ({
   useSkillsImportFlow: () => ({
-    importSource: "",
-    setImportSource: vi.fn(),
-    importName: "",
-    setImportName: vi.fn(),
-    importOverwrite: false,
-    setImportOverwrite: vi.fn(),
-    importPending: false,
-    addSkillModalOpen: false,
-    setAddSkillModalOpen: vi.fn(),
-    queueSkillImportTask: vi.fn(),
-    handleSubmitImport: mocks.submitImport,
+    modalProps: { onOpenChange: vi.fn(), onSubmitImport: mocks.submitImport },
     handleOpenAddSkillModal: mocks.openImport,
   }),
 }));
@@ -287,7 +277,7 @@ describe("SkillsPanel reads", () => {
     await render();
     expect(mocks.importModalProps?.workspaceUnavailable).toBe(false);
     await act(async () => mocks.importModalProps?.onSubmitImport());
-    expect(mocks.submitImport).toHaveBeenCalledExactlyOnceWith({ closeModalOnSuccess: true });
+    expect(mocks.submitImport).toHaveBeenCalledExactlyOnceWith();
   });
 
   it("offers one recovery action when loading fails and does not present an empty list", async () => {
@@ -417,6 +407,22 @@ describe("SkillsPanel reads", () => {
     await until('[data-testid="skills-item-interactive-map"]');
     expect(container.querySelector('[data-testid="skills-item-interactive-map"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="skills-included-interactive-map"]')).toBeNull();
+  });
+
+  it("keeps a disabled guide editable even when it still carries an intact runtime marker", async () => {
+    const slug = "interactive-map";
+    const path = `.agents/skills/${slug}`;
+    mocks.runtime.runtimeStatuses = [{ runtimeId: "runtime-1", isPreferred: true, skillPacks: [
+      { name: slug, version: "1", title: "Runtime map", summary: null },
+    ] }];
+    mocks.list.mockResolvedValueOnce([{ name: slug, path, kind: "directory" }])
+      .mockResolvedValueOnce([{ name: "SKILL.disabled.md", path: `${path}/SKILL.disabled.md`, kind: "file" }]);
+    mocks.read.mockResolvedValueOnce({ contentText: runtimeSkillCopy("> Runtime note.\n", "# My map\n") });
+    await render();
+    await until('[data-testid="skills-toggle-interactive-map"]');
+    expect(container.querySelector('[data-testid="skills-included-interactive-map"]')).toBeNull();
+    expect(container.querySelector('[data-testid="skills-item-interactive-map"]')?.textContent).toContain("My map");
+    expect(container.querySelector<HTMLInputElement>('[role="switch"]')?.checked).toBe(false);
   });
 
   it("lists the packs of the runtime that runs the space, not another runtime's", async () => {

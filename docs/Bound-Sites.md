@@ -101,7 +101,20 @@ The [group lunch example](../packages/instafy-bind/examples/group-order/README.m
 <script src="__bind/client.js"></script>
 ```
 
-For custom presentation, supply standard HTML controls. A named submit button contributes its value. Use `method="dialog"` on these action-only forms so a failed script load cannot turn the input into a query string. Use `data-instafy-status` to position the live status output yourself.
+To customize one part at a time, put an empty `data-instafy-field` element where a generated control belongs. The binder fills in the label and control from that parameter's schema. You supply the submit button and can put the live status output anywhere inside the form.
+
+```html
+<form method="dialog" data-instafy-action="choose">
+  <div data-instafy-field="seat"></div>
+  <button name="bowl" value="Ginger tofu">Choose tofu</button>
+  <output data-instafy-status></output>
+</form>
+<script src="__bind/client.js"></script>
+```
+
+Replace the placeholder with your own named input when you want to customize that field too. The binder leaves existing content and named controls in place. A placeholder must name a scalar field of the form's action. A missing or unsupported field shows an error and stops submission.
+
+A named submit button contributes its value. Use `method="dialog"` on these action-only forms so a failed script load cannot turn the input into a query string.
 
 ```html
 <form method="dialog" data-instafy-action="choose">

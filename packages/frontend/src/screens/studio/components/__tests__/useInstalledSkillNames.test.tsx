@@ -198,6 +198,23 @@ describe("useInstalledSkillNames", () => {
     expect(result.current!.states.has("freefinance")).toBe(false);
   });
 
+  it("ignores legacy origin metadata but refreshes Connect when the pinned Desktop origin changes", async () => {
+    const options = { projectId: "project", runtimeId: "runtime", runtimePacks: [] };
+    listMock.mockResolvedValueOnce([]);
+    await renderHook(options);
+    await renderHook({ ...options, versioning: { mode: "legacy", originId: "metadata" } });
+    expect(listMock).toHaveBeenCalledOnce();
+
+    listAtMock.mockResolvedValueOnce({ ok: true, entries: [folder("notion")] })
+      .mockResolvedValueOnce({ ok: true, entries: [file("SKILL.md"), file("notion.mjs")] })
+      .mockResolvedValueOnce({ ok: true, entries: [] });
+    const first = await renderHook({ ...options, versioning: { mode: "desktop", originId: "a" } });
+    expect(first.current!.names.has("notion")).toBe(true);
+    const second = await renderHook({ ...options, versioning: { mode: "desktop", originId: "b" } });
+    expect(second.current!.names.size).toBe(0);
+    expect(listAtMock.mock.calls.map(([args]) => args.originId)).toEqual(["a", "a", "b"]);
+  });
+
   it("uses the same pinned origin as Skills and recognizes a re-enabled skill", async () => {
     listAtMock.mockResolvedValueOnce({ ok: true, entries: [folder("freefinance")] })
       .mockResolvedValueOnce({ ok: true, entries: [file("SKILL.disabled.md"), file("client.mjs")] });

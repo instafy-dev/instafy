@@ -11,11 +11,12 @@ import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import {
   AVAILABLE_FEATURED_CONNECTORS,
   CONNECTOR_CATEGORIES,
+  CUSTOM_SKILL_IMPORT,
   FEATURED_CONNECTOR_LIMIT,
   connectorCategoryLabel,
   filterConnectors,
   isConnectorAvailable,
-  type ProductConnector,
+  type Connector,
   type SkillConnector,
 } from "./connectors";
 import type { ConnectSheetStage } from "./useConnectSheetState";
@@ -42,11 +43,9 @@ type ConnectSheetProps = {
   includedPacks?: readonly ControllerRuntimeSkillPack[];
   checkingSkills: boolean;
   pending: boolean;
-  /** A browse row or Popular mark press; the host routes it (skill or GitHub). */
-  onSelect: (connector: ProductConnector) => void;
+  /** The host routes every choice, including the custom import footer. */
+  onSelect: (connector: Connector) => void;
   onBack: () => void;
-  /** "Import custom skill" in the browse footer: closes and opens the import modal. */
-  onPasteLink: () => void;
   onConnect: (connector: SkillConnector) => void;
   onSetUpAgain: (connector: SkillConnector) => void;
   onManageSkills: () => void;
@@ -130,7 +129,6 @@ function BrowseStage({
   skillStates,
   includedPacks = [],
   onSelect,
-  onPasteLink,
   onClose,
 }: {
   query: string;
@@ -139,8 +137,7 @@ function BrowseStage({
   focusOnMount: boolean;
   skillStates: ReadonlyMap<string, ConnectorSkillState>;
   includedPacks?: readonly ControllerRuntimeSkillPack[];
-  onSelect: (connector: ProductConnector) => void;
-  onPasteLink: () => void;
+  onSelect: (connector: Connector) => void;
   onClose: () => void;
 }) {
   const [autoFocusSearch] = useState(prefersSearchAutoFocus);
@@ -329,10 +326,10 @@ function BrowseStage({
           tone="muted"
           size="sm"
           radius="xl"
-          onPress={onPasteLink}
+          onPress={() => onSelect(CUSTOM_SKILL_IMPORT)}
           data-testid="connect-paste-link"
         >
-          Import custom skill
+          {CUSTOM_SKILL_IMPORT.name}
         </Button>
         <Button
           variant="outline"
@@ -504,7 +501,6 @@ export function ConnectSheet({
   pending,
   onSelect,
   onBack,
-  onPasteLink,
   onConnect,
   onSetUpAgain,
   onManageSkills,
@@ -586,7 +582,6 @@ export function ConnectSheet({
           skillStates={skillStates}
           includedPacks={includedPacks}
           onSelect={onSelect}
-          onPasteLink={onPasteLink}
           onClose={onClose}
         />
       )}

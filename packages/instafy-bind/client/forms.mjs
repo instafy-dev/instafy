@@ -38,15 +38,27 @@ function control(key, field, required) {
   return label;
 }
 
-function render(form, def) {
+function render(form, def, slots) {
   const { properties = {}, required = [] } = def.params;
   const fields = Object.entries(properties).filter(([, field]) => !Object.hasOwn(field, "const"));
-  if (fields.some(([, field]) => !scalar(field))) return false;
+  if (slots.length) {
+    // Authors can replace a generated control without changing the action.
+    const supplied = new Set([...form.elements].map(el => el.name).filter(Boolean));
+    for (const slot of slots) {
+      const key = slot.dataset.instafyField;
+      if (slot.childElementCount || slot.textContent.trim() || supplied.has(key)) continue;
+      const field = fields.find(([name]) => name === key)?.[1];
+      if (!scalar(field)) return `Cannot generate a control for "${key}". Check the action schema.`;
+      slot.append(control(key, field, required.includes(key)));
+      supplied.add(key);
+    }
+    return;
+  }
+  if (fields.some(([, field]) => !scalar(field))) return "Use the JavaScript client for complex fields.";
   const submit = document.createElement("button");
   submit.type = "submit";
   submit.textContent = def.label || def.name;
   form.prepend(...fields.map(([key, field]) => control(key, field, required.includes(key))), submit);
-  return true;
 }
 
 // Numeric controls and submit buttons are strings in FormData. Convert only
@@ -84,8 +96,9 @@ export function formParams(schema, data, checkboxes) {
 export function mount(form, bind, definition) {
   const status = form.querySelector("[data-instafy-status]") || document.createElement("output");
   const report = text => { status.textContent = text; };
-  let generate = !form.children.length;
-  let busy = false, unavailable = false;
+  const slots = form.querySelectorAll("[data-instafy-field]");
+  let generate = !form.children.length || slots.length > 0;
+  let busy = false, savedStatus, invalid;
   status.setAttribute("role", "status");
   if (!status.parentNode) form.append(status);
 
@@ -95,19 +108,25 @@ export function mount(form, bind, definition) {
     const def = definition();
     if (busy) return;
     if (generate && def?.params) {
-      if (!render(form, def)) return report("Use the JavaScript client for complex fields.");
+      invalid = render(form, def, slots);
       generate = false;
     }
-    const reason = def?.params ? def.disabled : "This action is unavailable here.";
-    if (reason || unavailable) report(reason || "");
-    unavailable = !!reason;
+    const reason = invalid || (def?.params ? def.disabled : "This action is unavailable here.");
+    if (reason) {
+      savedStatus ??= status.textContent;
+      report(reason);
+    } else if (savedStatus != null) {
+      report(savedStatus);
+      savedStatus = undefined;
+    }
   }
   refresh();
   form.addEventListener("submit", event => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || invalid) return;
     const current = definition(event.submitter?.dataset.instafyAction);
     if (!current?.params || current.disabled) return report(current?.disabled || "This action is unavailable here.");
+    savedStatus = undefined;
     const checks = new Set([...form.querySelectorAll('input[type="checkbox"][name]:enabled')].map(el => el.name));
     try {
       const params = formParams(current.params, new FormData(form, event.submitter), checks);
