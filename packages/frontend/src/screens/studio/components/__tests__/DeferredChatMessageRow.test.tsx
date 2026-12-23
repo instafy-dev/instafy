@@ -168,6 +168,25 @@ describe("DeferredChatMessageRow", () => {
     });
   }
 
+  it("paints the destination of a scroll jump before the intersection callback", async () => {
+    await render();
+    await intersection(false);
+    const scroller = container.querySelector<HTMLElement>('[data-testid="chat-message-scroll"]')!;
+    const destination = rows()[1];
+    destination.getBoundingClientRect = () => rect(rowWidth, rowHeight, 280);
+
+    await act(async () => {
+      scroller.scrollTop = 42;
+      scroller.dispatchEvent(new Event("scroll"));
+      expect(destination.querySelector("[data-body]")).toBeNull();
+
+      scroller.scrollTop = 3_000;
+      scroller.dispatchEvent(new Event("scroll"));
+      expect(destination.querySelector("[data-body]")).not.toBeNull();
+      expect(container.querySelectorAll("[data-body]")).toHaveLength(1);
+    });
+  });
+
   it("renders unknown geometry eagerly until a usable height and width have been measured", async () => {
     rowHeight = 0;
     await render();
