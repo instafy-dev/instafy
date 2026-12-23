@@ -88,6 +88,63 @@ paused tasks, expired spaces and concurrent withdrawal. Never reuse an earlier
 positive result for a later request. The predicate alone supplies no external
 authority.
 
+### Issue a GitHub metadata offer on the controller
+
+The deployment operator can prepare an offer for a paused private prompt
+automation. The owner still reviews and accepts it in Studio. Nothing here
+enables a run or permits reading source code or publishing a change.
+
+1. Select the destination owner, project and automation from trusted controller
+   records. Independently confirm the organization, app, installation and
+   repository IDs. Save a fresh request UUID for reconciliation.
+2. Use a dedicated organization-owned [private GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)
+   with only repository metadata read permission and no webhook subscriptions.
+   Install it on just the selected public, active, non-fork repository in that
+   organization. Verify private distribution in the organization settings.
+3. Run the controller binary once in a trusted server process. Supply its
+   existing direct `DATABASE_URL` and inject the app's PEM signing key as
+   `INSTAFY_AUTOMATION_GITHUB_APP_PRIVATE_KEY` for this process only. Keep both
+   out of Studio, runtime environments, command arguments, logs and Git.
+   The database role must see the complete connection history and have access
+   to the offer table. Never grant that access to clients.
+4. Send one JSON object on standard input. The following example uses inert
+   IDs. Encode GitHub IDs as positive integer literals without rounding.
+
+```sh
+runtime-controller --issue-github-metadata-offer <<'JSON'
+{
+  "requestId": "c1fd9179-fffb-46d4-bd55-95f8a716fee8",
+  "automationId": "e1f3a5cd-f504-4d4b-847a-c99e76eee806",
+  "projectId": "a1763f4a-0513-4481-81d5-fd93ca08b93f",
+  "ownerId": "f877680e-49db-4890-a2fc-b7a1bb16f0e2",
+  "github": {
+    "organization": "example-org",
+    "repository": "example-repo",
+    "appId": 11,
+    "installationId": 12,
+    "accountId": 13,
+    "repositoryId": 14
+  }
+}
+JSON
+```
+
+The command starts no listener or scheduler. It checks the destination, verifies
+the app and selected installation, requests a temporary installation token
+without narrowing its repository list, checks the complete inventory and
+repository, rechecks the installation and revokes the token. Token cleanup must
+succeed before an offer can be issued. Verify provider state separately if the
+request was interrupted. The database rechecks the owner and automation after
+the network calls. Evidence older than 30 seconds cannot create an offer.
+
+Success prints only `{"offerId":"<request UUID>"}`. Give the ID privately to
+the intended owner. The offer expires ten minutes after the initial check.
+A current grant or unexpired offer for the same action blocks another one.
+If the response is lost, check the original request ID with the owner preview
+and connection list before taking further action. Never retry under a fresh
+ID to work around an uncertain commit. Revoking a grant requires fresh
+verification and another owner decision to reconnect.
+
 ## Space review mode
 
 Create a review schedule explicitly; no schedule is enabled automatically:
