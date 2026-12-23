@@ -859,7 +859,7 @@ read apart. A device sign-in takes no typed name: its name is that, or the one i
 The row of a ChatGPT sign-in made with a device code also has **Sign in again** (Sign in again… in
 its menu), which opens the ChatGPT step to replace it with the device sign-in alone, with no
 Desktop import, auth.json or name there; **Reconnect**, which uploads an auth.json in its place,
-stays as it was. The sign-in says which one it replaces (`replacesCredentialId`), and the controller
+stays, as below. The sign-in says which one it replaces (`replacesCredentialId`), and the controller
 settles it when the sign-in finishes, in the transaction that saves it. When both name a ChatGPT
 account and it is the same (the new one's from its tokens, the old one's from its metadata or, for
 one saved before sign-ins stored it, from its own saved auth.json), the new sign-in replaces it in
@@ -872,6 +872,22 @@ this path, takes the default for none of these, and only reports the new sign-in
 dialog before the sign-in finishes cancels it, and one that finishes after Studio has gone is
 settled all the same. Every device sign-in stores its ChatGPT account in its metadata, which the
 row's account hint shows.
+
+**Reconnect** is on every ChatGPT sign-in's row (Reconnect auth.json… in its menu). The upload says
+which sign-in it replaces too (`replacesCredentialId` on `POST /me/credentials/codex`), and the
+controller settles it in the transaction that saves it. Of the same ChatGPT account (the upload's
+from its `tokens.account_id`, else from its ID token), it replaces the sign-in in place: it keeps
+whether it is the default, its agents and their backups, no agent is made for it, and the old one
+is retired as a revoke retires one; Studio retires nothing and says "Credential reconnected.". Of
+another account, or when either account cannot be read (a file that holds an API key is of none),
+the controller saves it as a new connection with an agent of its own and says which, and a
+controller from before this does the same and says nothing. Studio then retires the old one itself,
+as Reconnect always did, which moves the old one's agents to the default and clears their backups,
+and its toast says so: "Credential reconnected. Agents pinned to the old one now use the default.
+Their backups were cleared.", or "Credential reconnected with a different ChatGPT account. …" when
+that is why. A row that is no longer one of the person's live ChatGPT sign-ins, such as one removed
+in another tab, is none to replace: the controller saves nothing (422 `credential_replace_unknown`),
+and Studio shows its sentence, retires nothing and reloads the list.
 
 When saved connections share a name, the agent editor and the default connection
 picker put a short account hint first so it stays visible on narrow screens.

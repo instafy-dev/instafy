@@ -298,6 +298,8 @@ function formatAiModeErrorDetail(raw: string | null | undefined): string {
 
 /**
  * Reconnect-in-place re-uploads an auth.json, so it only exists for that kind.
+ * It is in place when the upload is of the sign-in's own ChatGPT account: the
+ * controller then gives it that sign-in's default, agents and backups.
  */
 function canReconnectCredentialInPlace(
   credential: { kind?: string | null } | null | undefined,
@@ -334,6 +336,18 @@ function canReplaceCredential(
 ): boolean {
   return Boolean(credential) && !credential?.revokedAt && !canReconnectCredentialInPlace(credential);
 }
+
+/**
+ * Reconnect that could not take the old sign-in's place, so Studio retired the
+ * old one itself: the controller could not read which ChatGPT account one of
+ * them is of, or it is one that does not replace uploads and said nothing.
+ */
+const RECONNECTED_BESIDE =
+  "Credential reconnected. Agents pinned to the old one now use the default. Their backups were cleared.";
+
+/** The same, when the upload is of another ChatGPT account than the old sign-in. */
+const RECONNECTED_TO_ANOTHER_ACCOUNT =
+  "Credential reconnected with a different ChatGPT account. Agents pinned to the old one now use the default. Their backups were cleared.";
 
 /** What to do about a refused connection, in the words of its row's own button. */
 function describeRefusedCredential(credential: ControllerCredentialListItem | null | undefined): string {
@@ -894,23 +908,46 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
           // older name that breaks the rules does not stop the reconnect.
           label: savableCredentialLabel(credential.label) ?? "Browser upload",
           makeDefault: credential.isDefault,
+          // The sign-in this one reconnects. Of the same ChatGPT account, the
+          // controller puts it in that one's place as it saves it: it keeps
+          // the default, the agents and their backups, and retires the old
+          // one itself.
+          replacesCredentialId: credentialId,
         });
         if (!result.success || !result.credentialId) {
           showStatus(result.error ?? "Unable to reconnect credential.", "error", 5000);
+          // A refusal can mean the sign-in is no longer one of the person's,
+          // removed in another tab for one: show the list as it is now.
+          await loadCredentials({ silent: true });
           return;
         }
 
-        const revokeResult = await revokeMyCredential(credentialId);
-        if (!revokeResult.success) {
-          showStatus(
-            revokeResult.error
-              ? `Credential reconnected, but the old one could not be removed: ${revokeResult.error}`
-              : "Credential reconnected, but the old one could not be removed.",
-            "error",
-            6500,
-          );
-        } else {
+        if (result.replaced === true) {
           showStatus("Credential reconnected.", "success", 3000);
+        } else {
+          // Another ChatGPT account, one that could not be read, or a
+          // controller that does not replace uploads and so says nothing:
+          // the new sign-in was saved beside the old one. The old one is
+          // retired here, as before, which moves its agents to the default,
+          // so the toast says so.
+          const revokeResult = await revokeMyCredential(credentialId);
+          if (!revokeResult.success) {
+            showStatus(
+              revokeResult.error
+                ? `Credential reconnected, but the old one could not be removed: ${revokeResult.error}`
+                : "Credential reconnected, but the old one could not be removed.",
+              "error",
+              6500,
+            );
+          } else {
+            showStatus(
+              result.notReplacedReason === "different_account"
+                ? RECONNECTED_TO_ANOTHER_ACCOUNT
+                : RECONNECTED_BESIDE,
+              "warning",
+              6500,
+            );
+          }
         }
         setCredentialTestFeedback((prev) => {
           if (!prev[credentialId]) {

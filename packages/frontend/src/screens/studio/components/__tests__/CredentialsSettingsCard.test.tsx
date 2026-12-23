@@ -1561,12 +1561,15 @@ describe("CredentialsSettingsCard", () => {
     expect(result.textContent).toBe("FailedYour AI account has reached its limit.");
   });
 
-  it("reconnects browser-upload auth.json without deleting the old row first", async () => {
+  it("reconnects an uploaded auth.json in the old sign-in's place and retires nothing itself", async () => {
+    // The controller put the upload in the old sign-in's place, with its
+    // agents and their backups, and retired the old one as it saved it.
     mocks.createCodexCredential.mockResolvedValue({
       success: true,
       credentialId: "cred-new",
       kind: "codex_auth_json",
       isDefault: true,
+      replaced: true,
     });
     mocks.revokeCredential.mockResolvedValue({ success: true });
 
@@ -1607,9 +1610,73 @@ describe("CredentialsSettingsCard", () => {
       authJson: { tokens: { access_token: "new-token" } },
       label: "Browser upload",
       makeDefault: true,
+      replacesCredentialId: "cred-old",
     });
-    expect(mocks.revokeCredential).toHaveBeenCalledWith("cred-old");
-    expect(mocks.showStatus).toHaveBeenCalledWith("Credential reconnected.", "success", 3000);
+    // A revoke here would move the agents it kept to the default and clear their backups.
+    expect(mocks.revokeCredential).not.toHaveBeenCalled();
+    expect(mocks.showStatus).toHaveBeenCalledExactlyOnceWith("Credential reconnected.", "success", 3000);
+  });
+
+  /** Presses Reconnect on the saved sign-in and picks an auth.json for it. */
+  async function reconnectWithAuthJson() {
+    await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="credentials-connection-reconnect-cred-old"]')!.click();
+      await flush();
+    });
+    const input = container.querySelector<HTMLInputElement>('[data-testid="credentials-reconnect-auth-json-input"]')!;
+    const file = { text: vi.fn().mockResolvedValue(JSON.stringify({ tokens: { access_token: "new-token" } })) };
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => {
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      await flush();
+    });
+  }
+
+  it.each([
+    ["of another ChatGPT account", { replaced: false, notReplacedReason: "different_account" },
+      "Credential reconnected with a different ChatGPT account. Agents pinned to the old one now use the default. Their backups were cleared."],
+    ["of an account that could not be read", { replaced: false, notReplacedReason: "account_unknown" },
+      "Credential reconnected. Agents pinned to the old one now use the default. Their backups were cleared."],
+    // A controller from before uploads replaced sign-ins says nothing about it.
+    ["saved by an older controller", {},
+      "Credential reconnected. Agents pinned to the old one now use the default. Their backups were cleared."],
+  ])("retires the old sign-in after an upload %s and says its agents now use the default", async (_name, outcome, toast) => {
+    mocks.createCodexCredential.mockResolvedValue({ success: true, credentialId: "cred-new", ...outcome });
+    mocks.revokeCredential.mockResolvedValue({ success: true });
+    await reconnectWithAuthJson();
+    expect(mocks.createCodexCredential.mock.lastCall?.[0]).toMatchObject({ replacesCredentialId: "cred-old" });
+    // The old one goes only once the new one is saved.
+    expect(mocks.revokeCredential).toHaveBeenCalledExactlyOnceWith("cred-old");
+    expect(mocks.revokeCredential.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mocks.createCodexCredential.mock.invocationCallOrder[0],
+    );
+    expect(mocks.showStatus).toHaveBeenCalledExactlyOnceWith(toast, "warning", 6500);
+  });
+
+  it("says when the old sign-in could not be removed after an upload that did not replace it", async () => {
+    mocks.createCodexCredential.mockResolvedValue({
+      success: true, credentialId: "cred-new", replaced: false, notReplacedReason: "account_unknown",
+    });
+    mocks.revokeCredential.mockResolvedValue({ success: false, error: "Try again" });
+    await reconnectWithAuthJson();
+    expect(mocks.showStatus).toHaveBeenCalledExactlyOnceWith(
+      "Credential reconnected, but the old one could not be removed: Try again", "error", 6500,
+    );
+  });
+
+  it("retires nothing when the controller refuses the reconnect", async () => {
+    // The sign-in was removed in another tab, so it is no longer one to replace.
+    const refusal = "The connection this sign-in would replace isn't one of your ChatGPT sign-ins.";
+    mocks.createCodexCredential.mockImplementation(async () => {
+      mocks.listCredentials.mockResolvedValue({ success: true, credentials: [] });
+      return { success: false, error: refusal };
+    });
+    await reconnectWithAuthJson();
+    expect(mocks.revokeCredential).not.toHaveBeenCalled();
+    expect(mocks.showStatus).toHaveBeenCalledExactlyOnceWith(refusal, "error", 5000);
+    // The list shows what is left.
+    expect(container.querySelector('[data-testid="credentials-connection-row-cred-old"]')).toBeNull();
   });
 
   it.each([
