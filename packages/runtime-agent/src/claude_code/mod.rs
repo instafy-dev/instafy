@@ -113,7 +113,8 @@ pub const PLAN_SIGN_IN_REPORTED_FROM: CliVersion = CliVersion::new(2, 1, 286);
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How much output one probe command may print, stdout and stderr together (3.2).
 pub const PROBE_OUTPUT_CAP: usize = 256 * 1024;
-/// How often a runtime whose capability says not ready probes again (3.2).
+/// How often a runtime probes again while its capability says not ready, or says that a login
+/// is not signed in (3.2).
 pub const NOT_READY_REPROBE_INTERVAL: Duration = Duration::from_secs(60);
 /// How far ahead a plan limit holds the lane at most (11.11): a reset time Claude Code gives
 /// further ahead counts as this.
@@ -1360,7 +1361,8 @@ impl SignIn {
     /// The capability's `signedIn`: true when `auth status` exited 0, false when it exited 1,
     /// `None` when the probe could not tell or has not run it. A sign-out never makes a login not
     /// ready: a turn on it fails as `not_signed_in`, and Studio says beforehand that the login is
-    /// not signed in (3.2).
+    /// not signed in (3.2). The timed re-probe asks such a login again, so Studio stops saying so
+    /// once the person signed in ([`Lane::reprobe_while_not_ready`]).
     pub fn signed_in(&self) -> Option<bool> {
         self.signed_in
     }
@@ -1661,10 +1663,26 @@ impl LaneState {
             })
             .map(|login| login.id)
             .collect();
-        if folders.is_empty() && reset.is_empty() {
+        // Never a login with a hold: one that lasts is asked nothing, and one that ended is in
+        // `reset` already.
+        let signed_out: Vec<Uuid> = self
+            .logins
+            .iter()
+            .filter(|login| {
+                login.folder.is_ok()
+                    && login.hold.is_none()
+                    && login.sign_in.signed_in == Some(false)
+            })
+            .map(|login| login.id)
+            .collect();
+        if folders.is_empty() && reset.is_empty() && signed_out.is_empty() {
             Reprobe::Nothing
         } else {
-            Reprobe::Logins { folders, reset }
+            Reprobe::Logins {
+                folders,
+                reset,
+                signed_out,
+            }
         }
     }
 }
@@ -1678,10 +1696,14 @@ enum Reprobe {
     /// The program is ready. The logins of `folders` have a folder that failed its checks: those
     /// checks alone run again, which read the folder's owner and mode and start nothing, and a
     /// login whose folder passes them is probed again. The plan limits of `reset` reset: each of
-    /// those logins is probed again.
+    /// those logins is probed again. The logins of `signed_out` said at their last `auth status`
+    /// that they are not signed in, with a folder that passes its checks and no plan limit's
+    /// hold: each is probed again, since Studio tells the person to sign in before they send to
+    /// it, so no turn runs to notice that they did.
     Logins {
         folders: Vec<Uuid>,
         reset: Vec<Uuid>,
+        signed_out: Vec<Uuid>,
     },
     Nothing,
 }
@@ -2150,19 +2172,25 @@ impl Lane {
         self.capability.subscribe()
     }
 
-    /// Looks again while the program or a login is not ready, and publishes a changed result
-    /// (3.2, 11.11, 11.19), since no lane turn, and so no per-turn probe, runs to notice that the
-    /// person fixed what was wrong:
+    /// Looks again while the program or a login is not ready, or a login is not signed in, and
+    /// publishes a changed result (3.2, 11.11, 11.19), since no lane turn, and so no per-turn
+    /// probe, runs to notice that the person fixed what was wrong:
     /// - every `interval` while the program is not ready, the program and every login again;
     /// - every `interval` while a login's folder fails its checks, those checks alone, which start
     ///   nothing, so a folder that stays unusable, one that was deleted say, costs no `claude`
     ///   command for as long as it stays granted; once it passes, that login alone is probed;
     /// - each login a plan limit holds, at its reset time, however soon that comes, so it reports
-    ///   ready again, or what the probe finds.
+    ///   ready again, or what the probe finds;
+    /// - every `interval` while a login's last `auth status` said it is not signed in, that login
+    ///   alone, though it reads ready: Studio tells the person to sign in before they send to it.
+    ///   It is probed as a turn on it would be, `--version` and `auth status`, and `--help` only
+    ///   for a changed program, so a login the person leaves signed out costs two commands each
+    ///   time. That ends once its `auth status` says anything else: that it is signed in, or
+    ///   nothing the probe can read, which leaves the login to its turns.
     ///
-    /// Each change registers again. A held login is probed for nothing until its reset, and ready
-    /// ones are left to their turns' probes. A hold that starts while it waits wakes it to wait
-    /// for that reset too. Runs until dropped.
+    /// Each change registers again. A held login is probed for nothing until its reset, whatever
+    /// its sign-in, and the other ready ones are left to their turns' probes. A hold that starts
+    /// while it waits wakes it to wait for that reset too. Runs until dropped.
     pub async fn reprobe_while_not_ready(&self, interval: Duration) {
         loop {
             let wait = self
@@ -2177,11 +2205,15 @@ impl Lane {
                 Reprobe::Everything => {
                     self.probe_and_publish_all().await;
                 }
-                Reprobe::Logins { folders, reset } => {
+                Reprobe::Logins {
+                    folders,
+                    reset,
+                    signed_out,
+                } => {
                     for login in folders {
                         self.recheck_folder_and_publish(login).await;
                     }
-                    for login in reset {
+                    for login in reset.into_iter().chain(signed_out) {
                         self.probe_and_publish(login).await;
                     }
                 }
@@ -3397,8 +3429,8 @@ mod tests {
     }
 
     /// The timed re-probe probes what no turn would (3.2, 11.11): everything while the program
-    /// or a login's folder is not ready, a login whose plan limit reset, and nothing while every
-    /// login is ready or only held.
+    /// or a login's folder is not ready, a login whose plan limit reset, a login that said it is
+    /// not signed in, and nothing while every login is ready and did not say so, or only held.
     #[test]
     fn the_timed_probe_probes_what_no_turn_would() {
         let now = chrono::DateTime::from_timestamp(1_900_000_000, 0).unwrap();
@@ -3443,6 +3475,7 @@ mod tests {
             Reprobe::Logins {
                 folders: vec![],
                 reset: vec![first],
+                signed_out: vec![],
             }
         );
         // A program that is not ready is probed again, and every login with it.
@@ -3464,9 +3497,64 @@ mod tests {
                 Reprobe::Logins {
                     folders: vec![first],
                     reset: vec![],
+                    signed_out: vec![],
                 },
                 "{hold:?}"
             );
+        }
+
+        // A login that said it is not signed in is asked again, since Studio tells the person to
+        // sign in before they send to it, so no turn runs to notice that they did. One that is
+        // signed in, or whose sign-in no probe could tell, is left to its turns.
+        let due = |program: Option<Result<ProgramFacts, NotReadyReason>>,
+                   signed_in: Option<bool>,
+                   folder: Result<(), NotReadyReason>,
+                   hold: Option<PlanLimitHold>| {
+            let mut state = state(program, folder, hold);
+            state.logins[0].sign_in = SignIn {
+                signed_in,
+                plan_sign_in: false,
+            };
+            state.reprobe_due(now)
+        };
+        assert_eq!(
+            due(ready, Some(false), Ok(()), None),
+            Reprobe::Logins {
+                folders: vec![],
+                reset: vec![],
+                signed_out: vec![first],
+            }
+        );
+        for told in [Some(true), None] {
+            assert_eq!(due(ready, told, Ok(()), None), Reprobe::Nothing, "{told:?}");
+        }
+        // Never while a plan limit holds it: nothing is asked until the reset, whose own probe
+        // asks its sign-in too, once.
+        assert_eq!(due(ready, Some(false), Ok(()), live), Reprobe::Nothing);
+        assert_eq!(
+            due(ready, Some(false), Ok(()), ended),
+            Reprobe::Logins {
+                folders: vec![],
+                reset: vec![first],
+                signed_out: vec![],
+            }
+        );
+        // Nor while its folder fails its checks: the folder's own look, which starts nothing,
+        // comes first.
+        for hold in [None, live, ended] {
+            assert_eq!(
+                due(ready, Some(false), unsafe_folder, hold),
+                Reprobe::Logins {
+                    folders: vec![first],
+                    reset: vec![],
+                    signed_out: vec![],
+                },
+                "{hold:?}"
+            );
+        }
+        // A program that is not ready is probed again whole, as with any login.
+        for program in [None, Some(Err(NotReadyReason::ProbeFailed))] {
+            assert_eq!(due(program, Some(false), Ok(()), None), Reprobe::Everything);
         }
     }
 
@@ -3506,6 +3594,7 @@ mod tests {
             Reprobe::Logins {
                 folders: vec![work],
                 reset: vec![],
+                signed_out: vec![],
             }
         );
         lane.recheck_folder_and_publish(work).await;

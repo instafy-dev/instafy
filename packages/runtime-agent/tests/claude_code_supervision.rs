@@ -1574,6 +1574,33 @@ async fn sign_in_and_plan_limit_failures_are_classified() {
     );
 }
 
+/// A login on extra usage is past its plan's own limit, and Claude Code says so in every turn
+/// while its requests are still served (2.6). A turn that then fails for another reason, here an
+/// overloaded API, fails as what it was: no `plan_limit`, and no reset time, an hour ahead in
+/// this line, for the runtime to hold a login by that still takes requests.
+#[tokio::test]
+async fn a_failure_while_the_login_runs_on_extra_usage_is_no_plan_limit() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    let machine = Machine::new().await;
+    let turn = Run::new(&machine, &LATCH)
+        .turn("extra-usage-api-error")
+        .await;
+    let failure = turn.failure();
+    assert_eq!(failure.code, None, "{failure:?}");
+    assert_eq!(failure.resets_at, None, "{failure:?}");
+    assert!(failure.message.starts_with("API Error"), "{failure:?}");
+    assert_eq!(failure.artifact(), None);
+    // The line was read, and the run log keeps what it always keeps of one.
+    assert!(
+        turn.adapter
+            .run_log()
+            .events()
+            .iter()
+            .any(|event| event["type"] == "rate_limit_event"
+                && event["rate_limit_info"]["status"] == "rejected"),
+    );
+}
+
 /// The `--print` calls the fake recorded since `before`, by their argv, and each one's stdin.
 fn print_calls_since(machine: &Machine, before: usize) -> Vec<(Vec<String>, Vec<u8>)> {
     machine.print_calls().split_off(before)

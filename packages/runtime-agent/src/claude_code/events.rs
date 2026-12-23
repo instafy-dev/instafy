@@ -1763,10 +1763,11 @@ impl EventAdapter {
     /// that counts as 0, the turn succeeded (3.6, 3.8).
     ///
     /// Except when Claude Code refused a request for the plan's limit (a `rate_limit_event`
-    /// whose status is `rejected`) and a held turn that could have given the reply is still
-    /// unanswered: by a reading of 2.1.325's code, a subagent's notification that only repeats a
-    /// usage limit already reached prints a held turn's `result` that no later turn answers, so
-    /// the work that turn stood for was stopped by the limit, and the turn fails as `plan_limit`.
+    /// whose status is `rejected`, unless the login runs on extra usage) and a held turn that
+    /// could have given the reply is still unanswered: by a reading of 2.1.325's code, a
+    /// subagent's notification that only repeats a usage limit already reached prints a held
+    /// turn's `result` that no later turn answers, so the work that turn stood for was stopped by
+    /// the limit, and the turn fails as `plan_limit`.
     pub fn succeeded(&self) -> bool {
         !matches!(self.status, AdapterStatus::Unexpected(_))
             && self.init.is_some()
@@ -2017,11 +2018,16 @@ impl EventAdapter {
         true
     }
 
+    /// Keeps a refusal (2.6): a `rate_limit_event` whose `status` is `rejected` says that Claude
+    /// Code refused a request for the plan's limit. Not while the login runs on extra usage
+    /// ([`runs_on_extra_usage`]): the plan's own limit is used up, so every turn's line reads
+    /// `rejected`, while Claude Code's requests are still served, and whatever fails such a turn
+    /// is no plan limit. A refusal kept earlier in the turn stays: no later line clears it.
     fn on_rate_limit(&mut self, line: &Value) {
         let Some(info) = line.get("rate_limit_info") else {
             return;
         };
-        if str_field(info, "status") != Some("rejected") {
+        if str_field(info, "status") != Some("rejected") || runs_on_extra_usage(info) {
             return;
         }
         let resets_at = info.get("resetsAt").and_then(|value| match value {
@@ -2871,6 +2877,19 @@ fn reset_epoch_in(text: &str) -> Option<i64> {
         .take_while(char::is_ascii_digit)
         .collect();
     digits.parse().ok().filter(|seconds: &i64| *seconds > 0)
+}
+
+/// Whether a `rate_limit_event`'s `rate_limit_info` says the login runs on extra usage, which the
+/// person turned on for when their plan's own limit is used up: `isUsingOverage` is true, or
+/// `overageStatus` is `allowed` or `allowed_warning`. A field that is missing, or of another type
+/// or value, says nothing, so a `rejected` status without them stays the plan's limit (2.6). No
+/// Phase 0 run was on extra usage (B.2, item 8).
+fn runs_on_extra_usage(info: &Value) -> bool {
+    info.get("isUsingOverage") == Some(&Value::Bool(true))
+        || matches!(
+            str_field(info, "overageStatus"),
+            Some("allowed" | "allowed_warning")
+        )
 }
 
 /// Whether a key names a cost (`total_cost_usd`, `costUSD`, `costBasis`) or a credential
@@ -5380,15 +5399,17 @@ mod tests {
     /// A held turn's `result` that nothing answers, while Claude Code reported a refused request
     /// for the plan's limit, fails the turn as `plan_limit` (3.6): by a reading of 2.1.325's code,
     /// a subagent's notification that only repeats a usage limit already reached runs as such a
-    /// turn. Without the refusal, or once a later `result` answered it, it fails nothing.
+    /// turn. Without the refusal, or once a later `result` answered it, it fails nothing; nor
+    /// does it while the login runs on extra usage, where the same status refuses nothing.
     #[test]
     fn a_held_turn_that_nothing_answers_after_a_refusal_fails_as_plan_limit() {
-        let limited = |refused: bool| {
+        let refusal = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1900000000}});
+        let limited = |rate_limit: Option<&Value>| {
             let (temp, folder, mut adapter) = adapter();
             adapter.feed(&init(&folder));
             adapter.feed(&started_in_the_background("a1", "run-a", "local_agent"));
-            if refused {
-                adapter.feed(&json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1900000000}}));
+            if let Some(rate_limit) = rate_limit {
+                adapter.feed(rate_limit);
             }
             adapter.feed(&task(
                 "task_notification",
@@ -5403,7 +5424,7 @@ mod tests {
             (temp, folder, adapter)
         };
 
-        let (_temp, _folder, mut repeat) = limited(true);
+        let (_temp, _folder, mut repeat) = limited(Some(&refusal));
         assert!(repeat.end_without_follow_up(
             std::time::Duration::from_secs(15),
             0,
@@ -5421,7 +5442,7 @@ mod tests {
         assert_eq!(failure.code, Some(FailureCode::PlanLimit));
         assert_eq!(failure.resets_at, Some(1_900_000_000));
 
-        let (_temp, _folder, mut plain) = limited(false);
+        let (_temp, _folder, mut plain) = limited(None);
         assert!(plain.end_without_follow_up(
             std::time::Duration::from_secs(15),
             0,
@@ -5429,8 +5450,22 @@ mod tests {
         ));
         assert!(plain.succeeded());
 
+        // On extra usage the plan's status reads the same and no request was refused: the held
+        // turn stands for no work the limit stopped.
+        let mut on_extra_usage = refusal.clone();
+        on_extra_usage["rate_limit_info"]["overageStatus"] = json!("allowed");
+        on_extra_usage["rate_limit_info"]["isUsingOverage"] = json!(true);
+        let (_temp, _folder, mut extra) = limited(Some(&on_extra_usage));
+        assert!(extra.end_without_follow_up(
+            std::time::Duration::from_secs(15),
+            0,
+            FollowUpWaitEnd::ClaudeExited
+        ));
+        assert_eq!(extra.reply(), Some("A helper is on it."));
+        assert!(extra.succeeded());
+
         // Answered by the next turn, which then gives the reply: its own `result` decides.
-        let (_temp, folder, mut answered) = limited(true);
+        let (_temp, folder, mut answered) = limited(Some(&refusal));
         answered.feed(&init(&folder));
         answered.feed(&turn_result("The helper finished.", 2, None, [1, 0, 0, 1]));
         assert_eq!(answered.status(), &AdapterStatus::EndOfTurn);
@@ -5705,6 +5740,99 @@ mod tests {
             },
         );
         assert!(killed.message.contains("signal 9"));
+    }
+
+    /// A login on extra usage is past its plan's own limit, so its plan's status reads `rejected`
+    /// while Claude Code's requests are still served: `isUsingOverage`, or an `overageStatus`
+    /// that allows them (2.6). Such a line refuses nothing, so a turn that then fails for another
+    /// reason fails as what it was, with no reset time to hold the login by. Once extra usage is
+    /// refused too, or the line does not say it is in use, it is the plan's limit as before, and
+    /// a refusal read earlier in the turn stays one.
+    #[test]
+    fn a_rejected_status_while_the_login_runs_on_extra_usage_is_no_plan_limit() {
+        const OVERLOADED: &str = "API Error: Repeated 529 Overloaded errors";
+        let classify = |lines: &[Value]| {
+            let (_temp, folder, mut adapter) = adapter();
+            adapter.feed(&init(&folder));
+            for line in lines {
+                adapter.feed(line);
+            }
+            adapter.classify_failure(&exit(1))
+        };
+        // The plan's own line, with what `extra` says of extra usage.
+        let rejected = |extra: Value| {
+            let mut info = json!({"status": "rejected", "resetsAt": 1_900_000_000, "rateLimitType": "five_hour"});
+            for (key, value) in extra.as_object().expect("an object") {
+                info[key.as_str()] = value.clone();
+            }
+            json!({"type": "rate_limit_event", "rate_limit_info": info})
+        };
+        let on_extra_usage = rejected(
+            json!({"overageStatus": "allowed", "overageResetsAt": 1_900_100_000, "isUsingOverage": true}),
+        );
+
+        // An overloaded API fails the turn: the error's own words, and no reset to wait for.
+        let overloaded = classify(&[
+            on_extra_usage.clone(),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": OVERLOADED}]}, "error": "server_error"}),
+            result(OVERLOADED, true),
+        ]);
+        assert_eq!(overloaded.code, None);
+        assert_eq!(overloaded.resets_at, None);
+        assert_eq!(overloaded.message, OVERLOADED);
+        // An expired sign-in fails as `not_signed_in`.
+        let sign_in = classify(&[
+            on_extra_usage.clone(),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Not logged in · Please run /login"}]}, "error": "authentication_failed"}),
+            result("Not logged in · Please run /login", true),
+        ]);
+        assert_eq!(sign_in.code, Some(FailureCode::NotSignedIn));
+        assert_eq!(sign_in.resets_at, None);
+        // Either field says it alone, and a crash stays a crash.
+        for extra in [
+            json!({"isUsingOverage": true}),
+            json!({"overageStatus": "allowed"}),
+            json!({"overageStatus": "allowed_warning"}),
+        ] {
+            let crashed = classify(&[rejected(extra.clone())]);
+            assert_eq!(crashed.code, Some(FailureCode::Crashed), "{extra}");
+            assert_eq!(crashed.resets_at, None, "{extra}");
+        }
+
+        // With extra usage refused too, or with those fields missing or of another type or value,
+        // the line is the plan's limit.
+        for extra in [
+            json!({}),
+            json!({"overageStatus": "rejected"}),
+            json!({"overageStatus": "rejected", "isUsingOverage": false}),
+            json!({"isUsingOverage": "true"}),
+            json!({"isUsingOverage": 1}),
+            json!({"isUsingOverage": null, "overageStatus": null}),
+            json!({"overageStatus": "Allowed"}),
+            json!({"overageStatus": true}),
+            json!({"overageStatus": {"status": "allowed"}}),
+        ] {
+            let limit = classify(&[rejected(extra.clone()), result(OVERLOADED, true)]);
+            assert_eq!(limit.code, Some(FailureCode::PlanLimit), "{extra}");
+            assert_eq!(limit.resets_at, Some(1_900_000_000), "{extra}");
+        }
+
+        // A refusal after a line on extra usage is the plan's limit, with its own reset time, and
+        // one read before such a line stays as it was: nothing clears it.
+        let mut refused = rejected(json!({"overageStatus": "rejected"}));
+        refused["rate_limit_info"]["resetsAt"] = json!(1_900_200_000);
+        for lines in [
+            [on_extra_usage.clone(), refused.clone()],
+            [refused, on_extra_usage],
+        ] {
+            let limit = classify(&[
+                lines[0].clone(),
+                lines[1].clone(),
+                result("Rate limited", true),
+            ]);
+            assert_eq!(limit.code, Some(FailureCode::PlanLimit), "{lines:?}");
+            assert_eq!(limit.resets_at, Some(1_900_200_000), "{lines:?}");
+        }
     }
 
     /// A resume miss is read only after `--resume`, and only before any `init`: the runtime then

@@ -837,9 +837,10 @@ impl RuntimeAgent {
         // A browser session machine's boot-time Chromium is started again
         // when it exits, for as long as this process runs.
         crate::boot_browser::install(shutdown.clone());
-        // While the local-engine lane's capability says not ready, it is probed again on a timer:
-        // no lane turn runs to notice that the person fixed Claude Code, and the registration
-        // renewal registers again with the new value (docs/Local-Engine-Turns.md 3.2).
+        // While the local-engine lane's capability says not ready, or says that a login is not
+        // signed in, it is probed again on a timer: no lane turn runs to notice that the person
+        // fixed Claude Code or signed in, and the registration renewal registers again with the
+        // new value (docs/Local-Engine-Turns.md 3.2).
         let lane_reprobe = crate::claude_code::lane().map(|lane| {
             tokio::spawn(
                 lane.reprobe_while_not_ready(crate::claude_code::NOT_READY_REPROBE_INTERVAL),
