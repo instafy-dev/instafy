@@ -1,6 +1,7 @@
 import { startsWithAssistantMention } from "../../../conversations/assistantMentions";
 import { shouldResolveAmbientGroupParticipation } from "../../../conversations/groupParticipation";
 import { parseInviteCommandRequest } from "../../../conversations/inviteCommand";
+import { turnEngineAgentAiOf } from "../../../features/turnEngineRegistry";
 import { extractExplicitGithubRepoReference } from "../../../services/runtimeController/githubImportPath";
 import type { ChatMessage } from "../types";
 import { shouldAutoTargetBrowserSessionMessage } from "./browserSessionPages";
@@ -58,6 +59,34 @@ export function resolveChatInputRequiresAi({
     selection.targetHandles.length > 0 ||
     aiOverride ||
     selection.explicitMentionedHandles.length > 0
+  );
+}
+
+/**
+ * Whether every agent a message reaches runs its turns on a turn engine such
+ * as Claude Code: on the sender's own computer and their own sign-in there,
+ * so on no AI connection of theirs and for no Instafy credits
+ * (docs/Local-Engine-Turns.md 11.6). The controller takes such a message
+ * with neither, so the chat's AI connection and credit gates let it through.
+ * An agent counts when it is one of the sender's own saved agents, its AI is
+ * the engine and it has no connection. False for a message that reaches no
+ * agent, and once any of its agents is another kind: that one runs on a
+ * connection, or on the sender's default AI or Instafy AI, and the gates
+ * hold the whole message as before.
+ */
+export function messageRunsOnTurnEngines({
+  targetAgentHandles,
+  agentByHandle,
+}: {
+  targetAgentHandles: readonly string[];
+  agentByHandle: ReadonlyMap<string, { provider?: string | null; credentialId?: string | null }>;
+}): boolean {
+  return (
+    targetAgentHandles.length > 0 &&
+    targetAgentHandles.every((handle) => {
+      const agent = agentByHandle.get(handle);
+      return Boolean(agent && !agent.credentialId && turnEngineAgentAiOf(agent.provider));
+    })
   );
 }
 

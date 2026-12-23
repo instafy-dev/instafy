@@ -258,6 +258,7 @@ export function useChatSubmitFlow({
   skillSetupConversation = false,
   submitSendIntent,
   targetsOverlapActiveRuns,
+  targetsRunOnTurnEngines,
   targetsWaitForBusyAgents,
 }: {
   activeConversationEntry: ConversationEntryLike;
@@ -405,6 +406,13 @@ export function useChatSubmitFlow({
     expectedActiveJobId: string | null;
   }) => Promise<boolean>;
   targetsOverlapActiveRuns: (targetAgentHandles: string[]) => boolean;
+  /**
+   * Whether every one of these agents runs its turns on a turn engine such as
+   * Claude Code (chatInputAiIntent messageRunsOnTurnEngines). A message to
+   * them needs no AI connection and no credits, so neither gate holds it.
+   * Without it, every AI message is held to both.
+   */
+  targetsRunOnTurnEngines?: (targetAgentHandles: string[]) => boolean;
   /**
    * Whether a message to these agents waits whole in the send queue while a
    * turn runs, rather than going out now (composerSendMode
@@ -595,13 +603,19 @@ export function useChatSubmitFlow({
     };
     const hasBrowserTask = !automatic && (personalBrowserActive || sharedBrowserActive ||
       shouldApplyBrowserPageTarget || shouldApplyNewBrowserLaunch);
+    // The AI connection and credit gates hold an AI message, but not one whose
+    // every agent runs on a turn engine such as Claude Code: its turns run on
+    // the sender's own computer, on no AI connection of theirs and for no
+    // credits (docs/Local-Engine-Turns.md 11.6).
+    const messageNeedsAiAccess = messageRequiresAi &&
+      !targetsRunOnTurnEngines?.(agentSelection.targetHandles);
     // Release ordinary text before participation checks or a wait for the
     // first input poll. Leave drafts that may need a gate or prompt in place.
     const steer = requestedIntent === "steer" && !!options?.expectedActiveJobId && !!controllerId &&
       !!recoverDraft && !automatic && !sendingAttachment && !trimmed.startsWith("/");
     const composerReleased = (idleComposerSend || steer) && !override && !review && !carriedImages.length &&
       !hasBrowserTask && !baseSubmitMetadata.mentionedUserIds && !options?.requireAgentTurn &&
-      (!messageRequiresAi || (credentialsReady && !outOfCredits)) && !!activeConversationId;
+      (!messageNeedsAiAccess || (credentialsReady && !outOfCredits)) && !!activeConversationId;
     if (previous && !composerReleased) return false;
     inFlight.current = submission;
     const jobId = composerReleased && steer ? options.expectedActiveJobId : null;
@@ -649,6 +663,9 @@ export function useChatSubmitFlow({
     const effectiveMessageRequiresAi = participationNeutralizesLocalPreflight
       ? false
       : messageRequiresAi;
+    const effectiveMessageNeedsAiAccess = participationNeutralizesLocalPreflight
+      ? false
+      : messageNeedsAiAccess;
     const effectiveMessageRequiresRuntime = participationNeutralizesLocalPreflight
       ? false
       : messageRequiresRuntime;
@@ -992,7 +1009,7 @@ export function useChatSubmitFlow({
       currentUserId,
       focusInput: automatic ? () => {} : focusInput,
       handleOutOfCredits: () => {
-        if (!(effectiveMessageRequiresAi && outOfCredits)) {
+        if (!(effectiveMessageNeedsAiAccess && outOfCredits)) {
           return false;
         }
         logAppWarn("Blocked assistant send because credits are exhausted.");
@@ -1003,7 +1020,7 @@ export function useChatSubmitFlow({
       },
       inputEditorState,
       isAssistantTyping,
-      messageRequiresAi: effectiveMessageRequiresAi,
+      messageRequiresAi: effectiveMessageNeedsAiAccess,
       messageRequiresRuntime: effectiveMessageRequiresRuntime,
       messageToSend,
       onMaybeAutoTitleConversation,
@@ -1191,6 +1208,7 @@ export function useChatSubmitFlow({
     skillSetupConversation,
     submitSendIntent,
     targetsOverlapActiveRuns,
+    targetsRunOnTurnEngines,
     targetsWaitForBusyAgents,
   ]);
 

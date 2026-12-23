@@ -65,6 +65,11 @@ type RunChatSubmitPreflightParams = {
   handleOutOfCredits: () => boolean;
   inputEditorState: string | null;
   isAssistantTyping: boolean;
+  /**
+   * The message starts an AI turn that needs the sender's AI connection and
+   * credits. Not one whose agents all run on a turn engine such as Claude
+   * Code, which needs neither (chatInputAiIntent messageRunsOnTurnEngines).
+   */
   messageRequiresAi: boolean;
   messageRequiresRuntime: boolean;
   messageToSend: string;

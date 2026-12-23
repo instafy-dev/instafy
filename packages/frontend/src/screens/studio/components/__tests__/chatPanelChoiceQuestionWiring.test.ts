@@ -36,7 +36,7 @@ describe("ChatPanel's wiring for a question with buttons", () => {
   });
 
   it('shows "Connect AI" for a press that found none, whatever is in the message box', () => {
-    expect(chatPanel).toContain("inputRequiresAi: inputRequiresAi || answerNeedsAi,");
+    expect(chatPanel).toContain("inputRequiresAi: inputNeedsAiAccess || answerNeedsAi,");
     expect(chatPanel).toContain("credentialGateForAnswer={answerNeedsAi}");
   });
 

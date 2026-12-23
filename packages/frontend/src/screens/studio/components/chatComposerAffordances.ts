@@ -24,6 +24,11 @@ export function resolveChatComposerAffordances({
   activeConversationControllerId: string | null;
   imageAttachmentCount: number;
   deferAiGatesForAmbientParticipation: boolean;
+  /**
+   * The message starts an AI turn that needs the sender's AI connection and
+   * credits. Not one whose agents all run on a turn engine such as Claude
+   * Code, which needs neither (chatInputAiIntent messageRunsOnTurnEngines).
+   */
   inputRequiresAi: boolean;
   inputValue: string;
   onboardingInputLocked: boolean;
