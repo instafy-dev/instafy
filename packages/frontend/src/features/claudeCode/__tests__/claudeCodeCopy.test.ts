@@ -86,7 +86,9 @@ describe("Claude Code wording outside a turn's own row", () => {
   // 11.14: what a waiting turn's row adds for its person.
   it("keeps the design's words for what makes a waiting turn run", () => {
     expect(CLAUDE_CODE_COPY.waiting.startHere).toBe("Start this space on this computer to run it.");
-    expect(CLAUDE_CODE_COPY.waiting.elsewhere).toBe("It runs when Instafy Desktop runs this space on your computer.");
+    // Read on the web, on a phone and in Instafy Desktop on Windows or Linux,
+    // which can start the space but never run this turn.
+    expect(CLAUDE_CODE_COPY.waiting.elsewhere).toBe("It runs when Instafy Desktop on your Mac runs this space.");
     expect(CLAUDE_CODE_COPY.waiting.startAction).toBe("Start");
   });
 

@@ -59,8 +59,8 @@ async function readThisComputer(
  * (docs/Local-Engine-Turns.md 11.14): what makes the turn run. In Instafy
  * Desktop that is starting this space on this computer, with the existing
  * Start action, or setting Claude Code (or the turn's own login, 11.19) up
- * here first; anywhere else, Instafy Desktop running the space on their
- * computer. It reads the login the run's stamp names, as the line does. It
+ * here first; anywhere else, Instafy Desktop running the space on their Mac,
+ * the only system whose Desktop runs these turns (D18). It reads the login the run's stamp names, as the line does. It
  * says nothing while a Claude plan's limit holds the turn, which the line
  * itself says, or while this computer runs the space and its Claude Code can
  * take the turn on that login, when the turn only waits for its lease.

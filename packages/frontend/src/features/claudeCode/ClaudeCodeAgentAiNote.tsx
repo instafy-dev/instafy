@@ -2,16 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import { Text } from "../../components/Text";
 import type { FrontendTurnEngineAgentAiNoteProps } from "../frontendFeatureModule";
 import { CLAUDE_CODE_COPY } from "./claudeCodeCopy";
-import { claudeCodeDesktopHostAvailable, readClaudeCodeDesktopStatus } from "./claudeCodeDesktop";
+import {
+  claudeCodeDesktopHostAvailable,
+  readClaudeCodeDesktopStatus,
+  type ClaudeCodeDesktopStatus,
+} from "./claudeCodeDesktop";
 import { claudeCodeRuntimeLogin } from "./claudeCodeTurnPresentation";
 
 const COPY = CLAUDE_CODE_COPY.agentAi;
 
 function setupAdvice(
   { runtimeStatus, signInId }: FrontendTurnEngineAgentAiNoteProps,
-  notSetUpHere: boolean,
+  /** What this computer's Desktop said; null outside Desktop, before it answered, and when it didn't. */
+  desktop: ClaudeCodeDesktopStatus | null,
 ): { message: string; steps?: string } | null {
-  const here = notSetUpHere ? { message: COPY.setUpHere } : null;
+  const here = desktop?.supported && !desktop.consented ? { message: COPY.setUpHere } : null;
   if (!runtimeStatus?.claudeCodeLane || signInId === undefined) return here;
   if (signInId === null) return { message: here?.message ?? COPY.noLogins, steps: COPY.setupSteps };
 
@@ -32,7 +37,10 @@ function setupAdvice(
     computer ??= entry.displayName?.trim() || COPY.yourComputer;
   }
   if (computer) return { message: COPY.signInOn(computer), steps: COPY.signInSteps };
-  if (claudeCodeDesktopHostAvailable()) return here;
+  // On a Mac, Your AI's own row says the rest. Desktop on Windows or Linux
+  // says it can't run Claude Code, and has no such row: like the web and
+  // phones, it says where the login can be used.
+  if (claudeCodeDesktopHostAvailable() && desktop?.supported !== false) return here;
   if (limited) return { message: CLAUDE_CODE_COPY.notReady.plan_limit };
   return { message: unavailable ? COPY.checkLogin : COPY.startSpace, steps: COPY.existingLoginSteps };
 }
@@ -40,7 +48,7 @@ function setupAdvice(
 /** An agent can be saved before any computer is set up. Its turns wait until one is. */
 export function ClaudeCodeAgentAiNote(props: FrontendTurnEngineAgentAiNoteProps) {
   const { resolveControllerUrl } = props;
-  const [notSetUpHere, setNotSetUpHere] = useState(false);
+  const [desktop, setDesktop] = useState<ClaudeCodeDesktopStatus | null>(null);
   const resolveControllerUrlRef = useRef(resolveControllerUrl);
   resolveControllerUrlRef.current = resolveControllerUrl;
 
@@ -51,9 +59,9 @@ export function ClaudeCodeAgentAiNote(props: FrontendTurnEngineAgentAiNoteProps)
     let cancelled = false;
     void (async () => {
       const controllerUrl = await resolveControllerUrlRef.current().catch(() => null);
-      const desktop = await readClaudeCodeDesktopStatus(controllerUrl);
+      const status = await readClaudeCodeDesktopStatus(controllerUrl);
       if (!cancelled) {
-        setNotSetUpHere(Boolean(desktop?.supported && !desktop.consented));
+        setDesktop(status);
       }
     })();
     return () => {
@@ -61,7 +69,7 @@ export function ClaudeCodeAgentAiNote(props: FrontendTurnEngineAgentAiNoteProps)
     };
   }, []);
 
-  const advice = setupAdvice(props, notSetUpHere);
+  const advice = setupAdvice(props, desktop);
   if (!advice) return null;
 
   return (

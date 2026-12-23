@@ -45,8 +45,9 @@ export const CLAUDE_CODE_COPY = {
     showSetup: "Show setup steps",
     setupSteps:
       "Sign in to Claude Code on your Mac. In Instafy Desktop, open Your AI → Connections, choose Use Claude Code on this computer and start this space there.",
+    // Also read in Instafy Desktop on Windows or Linux, so it says which one.
     existingLoginSteps:
-      "In Instafy Desktop, open Your AI → Connections → Claude Code on this computer → Manage. Check this login and choose Set up on this computer if needed.",
+      "In Instafy Desktop on your Mac, open Your AI → Connections → Claude Code on this computer → Manage. Check this login and choose Set up on this computer if needed.",
     signInSteps:
       "On that Mac, open Instafy Desktop → Your AI → Connections → Claude Code on this computer → Manage. Follow the sign-in instructions for this login.",
     /** A save the controller refused because the switch doesn't cover the person (11.3). */
@@ -64,7 +65,8 @@ export const CLAUDE_CODE_COPY = {
     startHere: "Start this space on this computer to run it.",
     startAction: "Start",
     startingAction: "Starting…",
-    elsewhere: "It runs when Instafy Desktop runs this space on your computer.",
+    /** Outside Instafy Desktop, and in one that can't run Claude Code: only a Mac's can (D18). */
+    elsewhere: "It runs when Instafy Desktop on your Mac runs this space.",
     setUpHere: "Set up Claude Code on this computer in Your AI to run it here.",
     /** Claude Code is set up here, but not the login the turn runs on (11.19). */
     loginNotHere:
