@@ -1631,7 +1631,9 @@ macro_rules! checkout_allows_lease {
                            and not coalesce(", crate::message_turns::late_evidence_helper!("aj", "work"), ", false)
                            and (work.metadata #> '{parallelDecision,evidence}' is distinct from 'true'::jsonb
                                 or exists (select from runtimes reader where reader.id = i.runtime_id
-                                     and reader.capabilities -> 'evidenceChecks' = 'true'::jsonb))
+                                     and reader.capabilities -> 'evidenceChecks' = 'true'::jsonb
+                                     and (aj.payload #> '{metadata,parallelDecision,discovery}' is distinct from 'true'::jsonb
+                                          or reader.capabilities -> 'evidenceDiscovery' = 'true'::jsonb)))
                            and i.status = 'online' and o.metadata -> 'savesToSpaceGit' = 'true'::jsonb
                            and i.origin_id::text = work.metadata #>> '{parallelDecision,originId}'
                     )
@@ -4528,6 +4530,11 @@ pub(crate) async fn agent_complete(
                 Some("helper") => message_metadata["evidenceCheck"] = json!("reading"),
                 Some("lead") if outcome_lower == "succeeded" => {
                     message_metadata["evidenceCheck"] = json!("reading")
+                }
+                // A failed lead is the visible end of this research turn. Studio
+                // can restore the question as a draft, never auto-replay it.
+                Some("lead" | "discovery") if outcome_lower == "failed" => {
+                    message_metadata["evidenceCheck"] = json!("answer")
                 }
                 Some("answer") => message_metadata["evidenceCheck"] = json!("answer"),
                 _ => {}

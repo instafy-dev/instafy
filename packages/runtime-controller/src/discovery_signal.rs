@@ -104,7 +104,8 @@ pub(super) async fn observed_subject(
 ) -> super::Result<bool> {
     let rows = tx
         .query_typed(
-            "select metadata #> '{details,pages}' as pages, metadata #>> '{details,query}' as query from conversation_messages
+            "select coalesce(metadata #> '{details,pages}', '[]'::jsonb) as pages,
+                    metadata #>> '{details,query}' as query from conversation_messages
               where project_id=$1 and conversation_id=$2 and run_id=$3 and role='assistant'
                 and metadata->>'jobId'=$4::uuid::text
                 and metadata->>'source'='agent' and metadata->>'kind'='update'
@@ -113,14 +114,14 @@ pub(super) async fn observed_subject(
                 and metadata->>'messageType'='web_search'
                 and metadata #>> '{details,kind}'='codex_web_search'
                 and metadata #>> '{details,eventType}'='item.completed'
-                and metadata #>> '{details,status}'='completed'
-                and jsonb_typeof(metadata #> '{details,pages}')='array'",
+                and metadata #>> '{details,status}'='completed'",
             typed![&project, &chat, &run, &job],
         )
         .await
         .map_err(|e| internal_error(format!("failed to check discovery sources: {e}")))?;
     // The lead may find the organization and investigate its workflow
-    // in separate searches. Both must precede the request in this lease.
+    // in separate searches. A narrow query may itself have zero hits.
+    // Both must precede the request in this lease.
     let topic_seen = rows.iter().any(|row| {
         row.get::<_, Option<&str>>("query")
             .is_some_and(|query| contains_topic(query, subject.topic))

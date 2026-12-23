@@ -150,7 +150,8 @@ async fn discovery_can_stay_solo_or_request_one_check_during_research() -> anyho
             sql(lane.pool(), upgrade, &[&s.project_id]).await?;
             let task = "Research conference hotels in Innsbruck. Which booking services are worth offering given existing competitors?";
             sql(lane.pool(), "update user_credentials set kind='codex_auth_json' where id=$1", &[&lane.owner_credential]).await?;
-            for case in ["solo", "shared", "disconnected", "check"] {
+            let enable = r#"update runtimes set capabilities=capabilities || '{"evidenceDiscovery":true}'::jsonb where id=$1"#;
+            for case in ["older", "solo", "failed", "shared", "disconnected", "check"] {
                 let check = case == "check";
                 let chat = lane.chat().await?;
                 sql(lane.pool(), "update conversations set visibility='private' where id=$1", &[&chat]).await?;
@@ -159,10 +160,36 @@ async fn discovery_can_stay_solo_or_request_one_check_during_research() -> anyho
                 let lead = lane.admitted(chat, &body).await?;
                 received.try_recv().expect("classified discovery");
                 assert_eq!(lane.jobs_in(chat).await?, vec![lead]);
+                if case == "older" {
+                    assert_eq!(lane.job(lead).await?.payload["prompt_text"], body["promptText"]);
+                    lane.end_job(lead).await?;
+                    // Only the lead needs the new commentary handling.
+                    sql(lane.pool(), enable, &[&s.runtime]).await?;
+                    continue;
+                }
+                if case == "solo" {
+                    sql(lane.pool(), "update runtimes set capabilities=capabilities-'evidenceDiscovery' where id=$1", &[&s.runtime]).await?;
+                    lane.leases_nothing(s.runtime, "a downgraded lead cannot recover control lines").await?;
+                    sql(lane.pool(), enable, &[&s.runtime]).await?;
+                }
                 let first = lane.lease_one(s.runtime, lead).await?;
                 assert_eq!(first["payload"]["writeIntent"], false);
                 assert!(first["payload"]["prompt_text"].as_str().unwrap().contains("INSTAFY_CHECK"));
 
+                if case == "failed" {
+                    lane.harness.complete(s.runtime, lead, json!({"outcome":"failed","error_message":"Research interrupted."})).await?;
+                    let failure:Uuid=sql_one(lane.pool(),
+                        "select id from conversation_messages where run_id=$1 and role='assistant'
+                           and metadata->>'outcome'='failed' and metadata->>'evidenceCheck'='answer'",
+                        &[&lane.job(lead).await?.run_id]).await?;
+                    let mut resend = body.clone();
+                    resend["metadata"] = metadata_for(&["helper"], json!({"retryOfMessageId":failure}));
+                    let (status,result) = lane.send(&lane.owner(),chat,&resend).await?;
+                    assert_eq!(status, StatusCode::BAD_REQUEST, "{result}");
+                    assert!(result.to_string().contains("original research request"), "{result}");
+                    assert_eq!(lane.jobs_in(chat).await?,vec![lead],"no writable replay");
+                    continue;
+                }
                 let marker = "INSTAFY_CHECK micedesk.de hotel bookings";
                 let signal = json!({
                     "job_id":lead, "message_type":"status", "content":marker,
@@ -176,7 +203,17 @@ async fn discovery_can_stay_solo_or_request_one_check_during_research() -> anyho
                 report(&lane, json!({
                     "job_id":lead, "message_type":"web_search", "content":"Web search completed",
                     "metadata":{"kind":"codex_web_search", "eventType":"item.completed",
-                        "status":"completed", "query":"managed hotel bookings Tirol", "pages":[{"url":"https://www.micedesk.de/rocket"}]}
+                        "status":"completed", "query":"conference venues Tirol", "pages":[{"url":"https://www.micedesk.de/rocket"}]}
+                })).await?;
+                if check {
+                    report(&lane, signal.clone()).await?;
+                    assert_eq!(lane.jobs_in(chat).await?, vec![lead], "a host alone is insufficient");
+                }
+                // A focused follow-up can have no matching pages of its own.
+                report(&lane, json!({
+                    "job_id":lead, "message_type":"web_search", "content":"Web search completed",
+                    "metadata":{"kind":"codex_web_search", "eventType":"item.completed",
+                        "status":"completed", "query":"managed hotel bookings Tirol"}
                 })).await?;
                 assert_eq!(lane.jobs_in(chat).await?, vec![lead], "a search alone cannot delegate");
                 if case == "shared" || case == "disconnected" {
@@ -225,6 +262,8 @@ async fn discovery_can_stay_solo_or_request_one_check_during_research() -> anyho
                 let prompt = second["payload"]["prompt_text"].as_str().unwrap();
                 assert!(prompt.contains("micedesk.de") && prompt.contains("hotel bookings") && prompt.contains(task));
                 assert!(!prompt.contains("/rocket"));
+                assert!(prompt.contains("automatically removed"));
+                assert!(prompt.contains("Keep the workspace unchanged"));
                 assert_eq!(lane.job(lead).await?.status, "leased");
                 lane.harness.complete(s.runtime, lead, done).await?;
                 lane.leases_nothing(s.runtime, "a competitor check is outstanding").await?;

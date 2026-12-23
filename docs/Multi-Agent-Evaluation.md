@@ -152,14 +152,16 @@ record that neither reader can obtain usually favors working alone. Tell the
 lead when speed or accuracy matters more.
 
 For an open-ended public search, the lead can also start alone and decide
-after seeing results. This needs a personal connection with native search.
-The planner can select only a unique phrase from the question. No helper is
+after seeing results. This needs a personal connection with native search
+and a lead runtime that supports mid-search checks (`evidenceDiscovery`).
+Older runtimes can still take part in checks planned up front.
+
+The planner selects one unique phrase from the question. No helper is
 reserved. To request a check while continuing its own research, the lead
 names a host from an HTTPS search result and two to eight consecutive
-words from its own search terms. The host and topic can come from different
-searches during the first lease. Both searches need completed results with
-page records. A page opened directly or a search with no recorded pages
-cannot establish the handoff.
+words from its own public search terms. The host and topic can come from
+different completed searches in the same turn. The topic can come from a
+follow-up search that found no matches. The host must appear in the results.
 
 The topic distinguishes different workflows at the same organization. The
 helper gets the topic, the host, the original question and the selected
@@ -176,11 +178,13 @@ Time the whole turn from send through comparison. Confirm the final answer
 uses the second reading and that the chat contains only one user message.
 Repeat with a quick estimate to check the solo path.
 
-The readers work independently with read-only scope. They are asked to reply
-directly without writing local plans or notes. The read-only scope prevents
-saving changes to the space. A local engine's plan mode can still use
-temporary files on its own machine. The readers start without earlier
-chat messages or provider sessions. Each can inspect permitted sources and each
+The readers work independently with read-only scope. They reply in chat
+and cannot save changes to the space. A helper called during research is
+asked to prefer memory and use only automatically cleaned temporary files
+if needed and permitted. Local plan mode can still write outside the space.
+Instafy removes its own temporary directories and leaves shared folders alone.
+
+The readers start without earlier chat messages or provider sessions. Each can inspect permitted sources and each
 uses its own account. The primary then compares their completed findings in
 a tool-free turn. If a gap or conflict could change the answer, it can check
 the original entry you included in the question. It cannot open a link or
@@ -192,8 +196,10 @@ starts, the controller stops waiting on the first sweep after the helper
 has been queued for one minute.
 This deadline does not limit a running check or an ordinary local turn.
 Oversized reports (over 12,000 bytes), incomplete turns and tool transcripts
-are excluded. A failed lead prevents synthesis. A fresh request needs a new
-helper choice.
+are excluded. A failed lead prevents synthesis. If the lead or comparison
+fails, Studio can offer the sender the original question as an editable draft.
+It never automatically resends the research as a writable request. Choose a
+helper again for a new check.
 
 ### Independent edits
 

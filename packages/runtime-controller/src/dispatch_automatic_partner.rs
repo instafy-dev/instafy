@@ -579,6 +579,7 @@ impl Candidate {
             primary_runtime,
             partner_login,
             evidence_lead.is_some(),
+            discovering || active.is_some(),
             active_lead,
         )
         .await?

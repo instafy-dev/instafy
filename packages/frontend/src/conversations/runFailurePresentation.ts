@@ -571,6 +571,9 @@ export function runFailureRecovery(
   failure: RunFailurePresentation,
   message: ChatMessage,
 ): "retry" | "draft" | "wait" {
+  // The controller cannot replay an independent reading or its comparison
+  // as an ordinary writable request. Keep account and save actions intact.
+  const resend = message.metadata?.evidenceCheck === "answer" ? "draft" : "retry";
   switch (failure.kind) {
     case "persistent_job_ended":
     case "persistent_unavailable":
@@ -579,14 +582,14 @@ export function runFailureRecovery(
       return "draft";
     case "changes_not_saved":
       // A file card can save its current paths without repeating the work.
-      return message.files?.length || message.unsavedReason ? "wait" : "retry";
+      return message.files?.length || message.unsavedReason ? "wait" : resend;
     case "persistent_not_allowed":
     case "needs_ai":
       return "wait";
     default:
       return (failure.kind === "provider_usage_limit" || failure.planLimit) && !failure.nextSignIn
         ? "wait"
-        : "retry";
+        : resend;
   }
 }
 
