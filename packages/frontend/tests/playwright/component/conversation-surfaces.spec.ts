@@ -41,6 +41,35 @@ async function mountComposerViews(page: Page) {
   await page.evaluate(() => document.fonts.ready);
 }
 
+test("similar file revisions keep the distinguishing word visible in a narrow composer", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await mountComposerViews(page);
+  const paths = ["sunset-car-original-plain.glb", "sunset-car-original-silver.glb", "sunset-car-original-gold.glb"];
+  await page.evaluate(paths => (window as unknown as {
+    configureComposer: (state: { width: number; paths: string[] }) => void;
+  }).configureComposer({ width: 310, paths }), paths);
+  for (const name of paths.slice(1).reverse()) {
+    const tab = page.getByRole("tab", { name, exact: true });
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(tab).toHaveAttribute("title", name);
+    await expect(tab).toHaveText(name);
+    // Measure the actual word, not just the presence of the full text in the DOM.
+    const word = name.slice(name.lastIndexOf("-") + 1, -4);
+    await expect.poll(() => tab.evaluate((node, word) => {
+      const text = node.querySelector("bdi")?.firstChild;
+      if (!text?.textContent?.endsWith(word)) return false;
+      const range = document.createRange();
+      range.setStart(text, text.textContent.length - word.length);
+      range.setEnd(text, text.textContent.length);
+      const rect = range.getBoundingClientRect();
+      const bounds = node.getBoundingClientRect();
+      return rect.width > 0 && rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1;
+    }, word)).toBe(true);
+    await expect(page.getByRole("tab", { name: "Chat", exact: true })).toBeInViewport({ ratio: 1 });
+    await page.getByRole("button", { name: `Close ${name} view` }).click();
+  }
+});
+
 test("view scroll arrows release their space again when the tabs fit", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 900 });
   await mountComposerViews(page);

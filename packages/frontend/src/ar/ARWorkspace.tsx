@@ -1,5 +1,5 @@
 import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
-import { CubeScan, Download, MoreHoriz, Refresh } from "iconoir-react";
+import { CubeScan, Download, MoreHoriz, Refresh, Xmark } from "iconoir-react";
 import { ModelViewButton } from "./ModelViewButton";
 import { Button } from "../components/Button";
 import { Input } from "../components/Input";
@@ -135,7 +135,7 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
         <span className="pointer-events-none absolute bottom-3 left-3 max-w-[calc(100%-5rem)] rounded-full bg-white/90 px-3 py-1.5 text-xs tabular-nums text-slate-700 shadow-sm">
           {dimensions} mm
         </span>}
-      {pickable && <div className="absolute left-3 top-3 max-w-[calc(100%-5rem)]">
+      {pickable && <div className="absolute left-3 top-3 flex max-w-[calc(100%-5rem)] items-center gap-1.5">
         <Select native size="sm" radius="full" fullWidth={false}
           className="max-w-full" selectClassName="truncate shadow-sm" aria-label="Model part" aria-describedby={updateStatus ? undefined : hintId}
           value={partIndex ?? prompt ?? ""} disabled={busy}
@@ -148,6 +148,10 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
           {(!required || partIndex !== null) && <option value="">{required ? "Clear selection" : "Whole model"}</option>}
           {scene.parts.choices.map(part => <option key={part.nodeIndex} value={part.nodeIndex}>{part.label}</option>)}
         </Select>
+        {partIndex !== null && !prompt && <ModelViewButton label="Clear selected part"
+          isDisabled={busy} onPress={() => onPick?.(null)}>
+          <Xmark aria-hidden="true" />
+        </ModelViewButton>}
       </div>}
       <div role="group" aria-label="Model tools" className="absolute right-3 top-3 flex flex-col gap-2.5">
         <ModelViewButton label="Reset view" isDisabled={busy || failed} onPress={() => view.current?.reset()}>

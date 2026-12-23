@@ -44,6 +44,7 @@ it.each(["a".repeat(40), null])("binds keyboard and canvas picks to the loaded b
     const select = container.querySelector<HTMLSelectElement>('select[aria-label="Model part"]')!;
     expect([...select.options].map(option => option.label)).toEqual(["Whole model", part.label]);
     expect(select.value).toBe("");
+    expect(container.querySelector('[aria-label="Clear selected part"]')).toBeNull();
     expect(gitBlobOid).toHaveBeenCalledExactlyOnceWith(triangle());
     await act(async () => {
       select.value = "0";
@@ -63,6 +64,10 @@ it.each(["a".repeat(40), null])("binds keyboard and canvas picks to the loaded b
       select.dispatchEvent(new Event("change", { bubbles: true }));
     });
     expect(next).toHaveBeenLastCalledWith(null, oid);
+    next.mockClear();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Clear selected part"]')!.click());
+    expect(next).toHaveBeenCalledExactlyOnceWith(null, oid);
+    expect(mountView).toHaveBeenCalledOnce();
     await act(async () => root.render(<ARWorkspace source={source} />));
     expect(container.querySelector("select")).toBeNull();
     expect(view.setPartPicker).toHaveBeenLastCalledWith(undefined);

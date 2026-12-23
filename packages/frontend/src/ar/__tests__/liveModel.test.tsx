@@ -97,6 +97,7 @@ it("keeps a pick through an unrelated save and restores only the camera when the
   const replacement = vi.mocked(mountView).mock.results[1].value;
   expect(replacement.selectPart).toHaveBeenCalledExactlyOnceWith(null);
   expect(menu.selectedOptions[0].label).toBe("Select again");
+  expect(host.querySelector('[aria-label="Clear selected part"]')).toBeNull();
   expect(menu.selectedOptions[0].disabled).toBe(true);
   oldPick(part);
   expect(onPick).not.toHaveBeenCalled();
@@ -179,6 +180,7 @@ it("keeps the selected option in place for keyboard navigation while verificatio
     partFocus={{ required: true, prompt: "checking" }} onPickPart={onPick}
     selectedPart={{ nodeIndex: 0, label: "Part 1" }} selectedPartBlobOid="a" />));
   const menu = host.querySelector<HTMLSelectElement>('select[aria-label="Model part"]')!;
+  expect(host.querySelector('[aria-label="Clear selected part"]')).toBeNull();
   expect(menu.value).toBe("0");
   expect(document.getElementById(menu.getAttribute("aria-describedby")!)?.textContent).toContain("Checking this part");
   expect([...menu.options].map(option => option.label)).toEqual(["Clear selection", "Part 1"]);
