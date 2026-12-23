@@ -8,7 +8,7 @@
 -- The computer whose turn reached the limit holds the login in memory too
 -- (11.11), where clearing the controller's record changes nothing. While this
 -- is set, the answer to its idle lease poll tells a runtime of the person's
--- that still holds the login to try it again.
+-- that still holds the login to try it again, for an hour after it was set.
 -- Its own file: adding a nullable column with no default holds ACCESS
 -- EXCLUSIVE on claude_code_logins alone, briefly, and rewrites nothing.
 set local lock_timeout = '5s';

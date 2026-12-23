@@ -929,6 +929,9 @@ fn logins_held_at_their_limit(capabilities: &JsonValue) -> Vec<Uuid> {
 /// Only the logins of the runtime's own person count, and none that the
 /// runtime still runs a turn on: one that reached the limit makes its runtime
 /// say so before its completion records it, which ends what the person asked.
+/// What they asked counts for an hour, which a computer that is on answers in
+/// seconds. Without an end, one press would also end any later hold the
+/// controller has no limit for, and each would cost the turns that wait.
 /// A runtime that holds no login costs no query, and a failed read names none:
 /// the next poll asks again.
 pub(crate) async fn logins_to_try_again(
@@ -949,7 +952,7 @@ pub(crate) async fn logins_to_try_again(
                from claude_code_logins login
               where login.user_id = $1
                 and login.id = any($2)
-                and login.limit_cleared_at is not null
+                and login.limit_cleared_at > now() - interval '1 hour'
                 and not exists (
                     select 1 from agent_jobs lane_turn
                      where lane_turn.engine = 'claude-code'

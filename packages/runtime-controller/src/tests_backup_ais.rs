@@ -2893,6 +2893,19 @@ async fn a_computer_that_holds_a_login_is_told_to_try_it_again() -> anyhow::Resu
             assert_eq!(try_again(&lane, &owner, first).await?.0, StatusCode::OK);
             let (body, _) = lane.held_poll(lane.desktop, wait).await?;
             assert_eq!(body["claude_code_try_again"], named, "{body}");
+
+            // What they asked counts for an hour: a hold after that is one
+            // nobody asked about, and lasts until its reset as any other.
+            sql(
+                lane.pool(),
+                "update claude_code_logins
+                    set limit_cleared_at = now() - interval '61 minutes'
+                  where id = $1",
+                &[&first],
+            )
+            .await?;
+            lane.idles(lane.desktop, "asked more than an hour ago")
+                .await?;
             Ok(())
         },
     )
