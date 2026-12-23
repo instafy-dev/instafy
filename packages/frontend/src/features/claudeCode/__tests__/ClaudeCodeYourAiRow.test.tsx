@@ -1826,6 +1826,7 @@ describe("Claude Code in Your AI", () => {
     const TRY = "credentials-claude-code-try-now";
     const HINT =
       "If this login works again, such as after an upgrade, try it now. Its waiting turns will run, and any that still reach the limit will stop and have to be sent again.";
+    const LIMIT_AGAIN = "It was still at its limit when tried. Any other waiting turns run once it resets.";
     const STILL_HELD =
       "This computer hasn't tried it yet. It does once its current work ends, or when Instafy Desktop restarts.";
     const resetsAt = new Date(Date.now() + 4 * 24 * 60 * 60_000).toISOString();
@@ -1879,10 +1880,62 @@ describe("Claude Code in Your AI", () => {
       expect(text("credentials-claude-code-status")).toBe("Ready on this computer.");
       expect(login(LOGIN, "status")).toBe("Ready.");
       expect(text(TRY)).toBeNull();
-      // It reads no longer than it has to.
+      // It reads on for a while, since a waiting turn may reach the limit again, and then no more.
+      const reads = 1 + 1 + CLAUDE_CODE_SETTLE_DELAYS_MS.length;
+      await wait(60_000);
+      expect(fetchRuntimeStatus).toHaveBeenCalledTimes(reads);
+      await wait(60_000);
+      expect(fetchRuntimeStatus).toHaveBeenCalledTimes(reads);
+      expect(text("credentials-claude-code-status")).toBe("Ready on this computer.");
+    });
+
+    // The computer lets go of the login, a waiting turn starts, reaches the same
+    // limit and has it held again, all between two reads.
+    it("says that a turn reached the limit again, though this computer always held the login when it was read", async () => {
+      await render();
+      await press(`${TRY}-press`);
+      await wait(0);
+      expect(text(`${TRY}-press`)).toBe("Trying…");
+      personLogins = [{ ...FIRST, limitResetsAt: resetsAt }];
+      await wait(1_000);
+      expect(text("credentials-claude-code-status")).toBe(LIMITED);
+      expect(text(TRY)).toBe(`${LIMIT_AGAIN}Try now`);
+      expect(bannedWordIn(LIMIT_AGAIN)).toBeNull();
+      expect(button(`${TRY}-press`)?.disabled).toBe(false);
       const reads = fetchRuntimeStatus.mock.calls.length;
       await wait(60_000);
       expect(fetchRuntimeStatus).toHaveBeenCalledTimes(reads);
+      expect(text(TRY)).toBe(`${LIMIT_AGAIN}Try now`);
+    });
+
+    it("says so too when the login was ready for a moment, and forgets that at the next limit", async () => {
+      await render();
+      await press(`${TRY}-press`);
+      fetchRuntimeStatus.mockResolvedValue(statusAnswer(READY));
+      await wait(1_000);
+      expect(text("credentials-claude-code-status")).toBe("Ready on this computer.");
+      expect(text(TRY)).toBeNull();
+      personLogins = [{ ...FIRST, limitResetsAt: resetsAt }];
+      fetchRuntimeStatus.mockResolvedValue(statusAnswer(HELD));
+      await wait(9_000);
+      expect(text("credentials-claude-code-status")).toBe(LIMITED);
+      expect(text(TRY)).toBe(`${LIMIT_AGAIN}Try now`);
+
+      const later = new Date(Date.parse(resetsAt) + 60 * 60_000).toISOString();
+      personLogins = [{ ...FIRST, limitResetsAt: later }];
+      fetchRuntimeStatus.mockResolvedValue(
+        statusAnswer(withLogin({ ready: false, reason: "plan_limit", resetsAt: later })),
+      );
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      expect(text(TRY)).toBe(`${HINT}Try now`);
+    });
+
+    it("never takes logins it couldn't list for a limit reached again", async () => {
+      await render();
+      loginsClient.listClaudeCodeLogins.mockResolvedValue({ success: false, error: "503", code: null });
+      await press(`${TRY}-press`);
+      await wait(1_000);
+      expect(text(`${TRY}-press`)).toBe("Trying…");
     });
 
     it("needs only the controller where this computer has the login ready, as after a restart", async () => {

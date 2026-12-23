@@ -199,6 +199,8 @@ export const CLAUDE_CODE_COPY = {
       tryingNow: "Trying…",
       tryNowHint:
         "If this login works again, such as after an upgrade, try it now. Its waiting turns will run, and any that still reach the limit will stop and have to be sent again.",
+      /** In the hint's place once Try now was pressed and a turn on the login reached the limit again. */
+      limitAgain: "It was still at its limit when tried. Any other waiting turns run once it resets.",
       /** In the hint's place once Try now was pressed, while this computer itself still waits for the reset. */
       stillHeldHere:
         "This computer hasn't tried it yet. It does once its current work ends, or when Instafy Desktop restarts.",

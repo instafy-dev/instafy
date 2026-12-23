@@ -81,6 +81,8 @@ type RuntimeReading = {
   listed: boolean;
   hasCapability: boolean;
   capability: ControllerRuntimeClaudeCode | null;
+  /** The person's logins, when they were listed with it; null when not, or when that failed. */
+  logins: readonly ClaudeCodeLogin[] | null;
 };
 
 /** Desktop's answer to a change, with the words of a step after it that failed, such as a delete. */
@@ -431,6 +433,7 @@ export function ClaudeCodeYourAiRow({
       listedIds.current = ids;
       if (changed) latestRef.current.onSignInsChanged?.();
     }
+    return listed;
   }, []);
 
   const refresh = useCallback(
@@ -476,8 +479,9 @@ export function ClaudeCodeYourAiRow({
       }
       // The person's logins, for a person the lane covers only: nobody else
       // has any to list.
+      let listedLogins: readonly ClaudeCodeLogin[] | null = null;
       if (withLogins) {
-        await listLogins();
+        listedLogins = await listLogins();
         if (generation !== generationRef.current) {
           return undefined;
         }
@@ -495,6 +499,7 @@ export function ClaudeCodeYourAiRow({
         listed: entry !== null,
         hasCapability: Boolean(entry?.claudeCode),
         capability: entry?.claudeCode ?? null,
+        logins: listedLogins,
       };
     },
     [listLogins],
@@ -645,9 +650,10 @@ export function ClaudeCodeYourAiRow({
     [listLogins],
   );
 
+  const readWithLogins = useCallback(() => refresh(undefined, { withLogins: true }), [refresh]);
   const { lastTry, tryNow } = useClaudeCodeLoginTryNow({
     change: runLoginChange,
-    refresh,
+    refresh: readWithLogins,
     delaysMs: CLAUDE_CODE_SETTLE_DELAYS_MS,
   });
 

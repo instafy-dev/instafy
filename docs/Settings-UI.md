@@ -996,10 +996,11 @@ after Instafy Desktop restarted, since no turn runs on it before then on any com
 signed in to another account: it reads "If this login works again, such as after an upgrade, try it
 now. Its waiting turns will run, and any that still reach the limit will stop and have to be sent
 again." The button reads "Trying…" until this computer, which can hold the login itself, has let go
-of it, a few seconds. Where it has not after about 30 s, the row says "This computer hasn't tried it
-yet. It does once its current work ends, or when Instafy Desktop restarts." With one login set up
-here, the connection row says the limit and offers Try now too. A login the
-person added on another computer shows "Not set up on this
+of it, a few seconds. When a turn reaches the limit again in the first 30 s or so, the row says "It
+was still at its limit when tried. Any other waiting turns run once it resets." Where this computer
+has not let go by then, it says "This computer hasn't tried it yet. It does once its current work
+ends, or when Instafy Desktop restarts." With one login set up here, the connection row says the
+limit and offers Try now too. A login the person added on another computer shows "Not set up on this
 computer" with **Set up on this computer**. **Add a login** opens a small form, a name (1-60
 characters, unique among the person's logins) and the folder (Claude Code's usual folder, or **Choose
 a folder…**, Desktop's native picker), and then Desktop's consent dialog for that login, which names

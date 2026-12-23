@@ -3,6 +3,7 @@ import { Button } from "../../components/Button";
 import { Text } from "../../components/Text";
 import type { ControllerRuntimeClaudeCode } from "../../services/runtimeController/runtimes";
 import { CLAUDE_CODE_COPY, claudeCodeLoginRefusalSentence } from "./claudeCodeCopy";
+import { claudeCodeLoginLimitResetsAt, claudeCodeLoginsSnapshot, type ClaudeCodeLogin } from "./claudeCodeLoginsStore";
 import { claudeCodeRuntimeLogin } from "./claudeCodeTurnPresentation";
 
 const COPY = CLAUDE_CODE_COPY.yourAi.logins;
@@ -18,8 +19,18 @@ function heldHere(capability: ControllerRuntimeClaudeCode | null, loginId: strin
   return attested?.reason === "plan_limit" ? { until: attested.resetsAt } : null;
 }
 
-/** The last Try now: under way, or ended with this computer still holding the login, until `until`. */
-type LoginTry = { loginId: string; trying: true } | { loginId: string; trying: false; until: string | null };
+/**
+ * The last Try now: under way, or ended with the login at its limit until
+ * `until`, since a turn reached it again (`limitAgain`) or this computer never
+ * let go of it (`stillHeld`).
+ */
+type LoginTry =
+  | { loginId: string; state: "trying" }
+  | { loginId: string; state: "limitAgain"; until: number }
+  | { loginId: string; state: "stillHeld"; until: string | null };
+
+/** What the row reads after a try: this computer's Claude Code, and the person's logins, null when they couldn't be listed. */
+type TryReading = { capability: ControllerRuntimeClaudeCode | null; logins: readonly ClaudeCodeLogin[] | null };
 
 /**
  * Try now, for a login at its Claude plan's limit whose plan has room again
@@ -28,14 +39,15 @@ type LoginTry = { loginId: string; trying: true } | { loginId: string; trying: f
  * limit it recorded, so the login's waiting turns are leased again. The
  * computer whose turn reached the limit holds the login itself too (11.11).
  * The controller tells it to try the login again with the answer to its next
- * lease poll, and it registers again once it has, within seconds, so the row
- * reads its status until then, for as long as after any change (`delaysMs`).
+ * lease poll, and it registers again once it has, within seconds. The row
+ * reads on for as long as after any change (`delaysMs`), also once it has: a
+ * turn that waited may reach the limit again moments later.
  */
 export function useClaudeCodeLoginTryNow({ change, refresh, delaysMs }: {
   /** Makes a change to the person's logins, as the row does: resolves to whether it was made. */
   change: (key: string, make: () => Promise<string | null>) => Promise<boolean>;
-  /** Reads this computer again: what its Claude Code reported, or undefined when that couldn't be read. */
-  refresh: () => Promise<{ capability: ControllerRuntimeClaudeCode | null } | undefined>;
+  /** Reads this computer and the person's logins again, or undefined when that computer couldn't be read. */
+  refresh: () => Promise<TryReading | undefined>;
   delaysMs: readonly number[];
 }): { lastTry: LoginTry | null; tryNow: (loginId: string) => Promise<void> } {
   const [lastTry, setLastTry] = useState<LoginTry | null>(null);
@@ -48,7 +60,7 @@ export function useClaudeCodeLoginTryNow({ change, refresh, delaysMs }: {
   const tryNow = useCallback(
     async (loginId: string) => {
       const attempt = ++triesRef.current;
-      setLastTry({ loginId, trying: true });
+      setLastTry({ loginId, state: "trying" });
       const cleared = await change(`tryNow:${loginId}`, async () => {
         // Loaded on demand, as the row loads it (docs/Local-Engine-Turns.md 5.1).
         const client = await import("../../services/runtimeController/claudeCodeLogins");
@@ -62,13 +74,23 @@ export function useClaudeCodeLoginTryNow({ change, refresh, delaysMs }: {
           return;
         }
         const reading = await refresh();
+        if (attempt !== triesRef.current) {
+          return;
+        }
+        // The controller had forgotten the limit, so a turn reached it since. This
+        // computer may let go of the login and hold it again between two reads.
+        const limitAgain = claudeCodeLoginLimitResetsAt(reading?.logins ?? null, loginId);
+        if (limitAgain !== null) {
+          setLastTry({ loginId, state: "limitAgain", until: limitAgain });
+          return;
+        }
         held = reading ? heldHere(reading.capability, loginId) : held;
         if (reading && !held) {
-          break;
+          setLastTry(null);
         }
       }
       if (attempt === triesRef.current) {
-        setLastTry(held && { loginId, trying: false, until: held.until });
+        setLastTry(held && { loginId, state: "stillHeld", until: held.until });
       }
     },
     [change, delaysMs, refresh],
@@ -91,13 +113,18 @@ export function ClaudeCodeLoginTryNow({ loginId, capability, lastTry, disabled, 
   onPress: () => void;
 }) {
   const own = lastTry?.loginId === loginId ? lastTry : null;
-  const trying = own?.trying === true;
-  // Only while it is the hold that try left: one from a later turn is a limit reached since.
-  const stillHeld = own?.trying === false && heldHere(capability, loginId)?.until === own.until;
+  const trying = own?.state === "trying";
+  // Only while it is the limit that try left: a later one is another to try.
+  const outcome =
+    own?.state === "limitAgain" && claudeCodeLoginLimitResetsAt(claudeCodeLoginsSnapshot(), loginId) === own.until
+      ? COPY.limitAgain
+      : own?.state === "stillHeld" && heldHere(capability, loginId)?.until === own.until
+        ? COPY.stillHeldHere
+        : null;
   return (
     <div className="space-y-1" data-testid={testId}>
-      <Text as="div" variant="caption" tone="muted" role={stillHeld ? "status" : undefined}>
-        {stillHeld ? COPY.stillHeldHere : COPY.tryNowHint}
+      <Text as="div" variant="caption" tone="muted" role={outcome ? "status" : undefined}>
+        {outcome ?? COPY.tryNowHint}
       </Text>
       <Button
         variant="secondary"
