@@ -37,15 +37,29 @@ type DesktopStatus = {
 let desktopStatus: DesktopStatus;
 let desktopRuntime: { running: boolean; projectId?: string; runtimeId?: string };
 
-function entry(claudeCode: Partial<ControllerRuntimeClaudeCode> | null): ControllerRuntimeStatusEntry {
+/** A runtime of the person's as the controller lists it: up, unless `listed` says otherwise. */
+function entry(
+  claudeCode: Partial<ControllerRuntimeClaudeCode> | null,
+  listed: Partial<ControllerRuntimeStatusEntry> = {},
+): ControllerRuntimeStatusEntry {
   return {
     runtimeId: RUNTIME_ID,
-    status: "online",
+    status: "ready",
+    health: "online",
     claudeCode: claudeCode
       ? { ready: true, reason: null, cli: "2.1.325", verified: true, logins: { [WORK]: READY_LOGIN }, ...claudeCode }
       : null,
+    ...listed,
   } as ControllerRuntimeStatusEntry;
 }
+
+// Another runtime of theirs, stopped: it stays listed with what it last
+// attested, and Desktop leaves one behind whenever it replaces its runtime (4.4).
+const STOPPED: Partial<ControllerRuntimeStatusEntry> = {
+  runtimeId: "88888888-8888-4777-8666-555555555555",
+  status: "stopped",
+  health: "offline",
+};
 
 describe("the note under a waiting Claude Code turn", () => {
   let container: HTMLDivElement;
@@ -178,6 +192,25 @@ describe("the note under a waiting Claude Code turn", () => {
     // isn't what this turn waits for.
     await render({ runtimes: [entry({ logins: { [WORK]: READY_LOGIN, [PERSONAL]: held } })] });
     expect(note()).toContain("Start this space on this computer to run it.");
+  });
+
+  it("leaves the limit to the line also beside a stopped runtime that last said the login was ready", async () => {
+    const resetsAt = new Date(Date.now() + 60 * 60_000).toISOString();
+    const held = { ...READY_LOGIN, ready: false, reason: "plan_limit" as const, resetsAt };
+    // This computer runs the space and holds the login. The runtime it
+    // replaced, last heard from before the limit, takes no turn.
+    desktopRuntime = { running: true, projectId: PROJECT_ID, runtimeId: RUNTIME_ID };
+    await render({ runtimes: [entry({ logins: { [WORK]: held } }), entry({}, STOPPED)] });
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("says what makes the turn run when only a stopped runtime last held its login for a limit", async () => {
+    const resetsAt = new Date(Date.now() + 60 * 60_000).toISOString();
+    const held = { ...READY_LOGIN, ready: false, reason: "plan_limit" as const, resetsAt };
+    // No computer runs the space, and a restart forgets the hold (11.11).
+    await render({ runtimes: [entry({ logins: { [WORK]: held } }, STOPPED)] });
+    expect(note()).toContain("Start this space on this computer to run it.");
+    expect(startButton()).not.toBeNull();
   });
 
   // 11.19: a computer runs a turn only on a login set up there.

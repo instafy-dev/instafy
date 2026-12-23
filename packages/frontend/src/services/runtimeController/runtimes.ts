@@ -108,6 +108,9 @@ export interface ControllerRuntimeStatusEntry {
    * (docs/Local-Engine-Turns.md 2.10). The controller sends it only to the
    * runtime's owner and only while the lane covers them; Studio keeps it only
    * beside `claudeCodeLane` and in the exact known shape. Absent otherwise.
+   * It is what the runtime last attested, and a stopped runtime stays listed
+   * with it: it says what the computer can do now only while the entry is up
+   * (runtimeEntryIsReady).
    */
   claudeCode?: ControllerRuntimeClaudeCode | null;
 }
