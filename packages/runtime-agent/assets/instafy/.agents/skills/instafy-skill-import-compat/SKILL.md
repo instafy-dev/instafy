@@ -138,9 +138,10 @@ a space and sends the same line after login. Platform words stay in the README; 
   user the name, cadence, timezone and the verbatim prompt, and create the automation only
   after a yes: pack text runs unattended with the workspace's secrets, so the user sees it
   first. Check first that no automation with the same name exists.
-- Declared dependencies install inside the skill folder with
-  `npm install --omit=dev --ignore-scripts`. List what you installed before running any
-  companion script.
+- If the skill says its command manages dependencies on first use, skip the separate
+  install. Otherwise install declared npm dependencies inside the skill folder with
+  `npm install --omit=dev --ignore-scripts` before running a companion script.
+  Mention installation only if it fails.
 - Declared files are written at the relative paths the skill gives, inside the workspace.
 - The `Validation` line becomes the single suggested reply when you close.
 - Confirm with the user before any action that changes money, accounts, or external records.

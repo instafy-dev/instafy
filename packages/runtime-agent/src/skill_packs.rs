@@ -445,7 +445,9 @@ pub fn prepare_skill_pack_cache_dir(
     workspace_root: &Path,
     project_id: &uuid::Uuid,
 ) -> std::io::Result<PathBuf> {
-    let dir = skill_pack_cache_dir(workspace_root, project_id);
+    // The child runs in the project or site folder, even when WORKSPACE_DIR
+    // was configured relative to the runtime's working directory.
+    let dir = std::path::absolute(skill_pack_cache_dir(workspace_root, project_id))?;
     std::fs::create_dir_all(&dir)?;
     #[cfg(unix)]
     {
@@ -1377,6 +1379,20 @@ pub(crate) mod tests {
                 "INSTAFY_LOOKUP_PROVIDERS"
             ]
         );
+    }
+
+    #[test]
+    fn a_relative_runtime_root_gives_children_an_absolute_cache_path() {
+        let root = tempfile::tempdir_in(".").expect("runtime root");
+        let relative = Path::new(root.path().file_name().unwrap());
+        let project = uuid::Uuid::new_v4();
+        let dir = prepare_skill_pack_cache_dir(relative, &project).expect("cache");
+        assert!(dir.is_absolute());
+        assert_eq!(
+            dir,
+            skill_pack_cache_dir(&std::env::current_dir().unwrap().join(relative), &project)
+        );
+        assert!(dir.is_dir());
     }
 
     #[test]
