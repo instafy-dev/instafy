@@ -222,6 +222,30 @@ describe("Group controls in a site preview", () => {
     expect(fetchHumanProfile).toHaveBeenCalledOnce();
   });
 
+  it.each(["ended", "joined"])("skips profile reads from a stale roster until the group is checked again (%s)", async status => {
+    await render();
+    await click("share");
+    await fix();
+    await click("manage");
+    expect(control("disclosure")?.querySelector("[data-human-avatar]")).toBeTruthy();
+    await tick(1050);
+    vi.mocked(fetchHumanProfile).mockClear().mockResolvedValueOnce(photo);
+    let resolve!: (snapshot: PreviewSessionSnapshot) => void;
+    vi.mocked(getPreviewSession).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    vi.mocked(updatePreviewSession).mockRejectedValueOnce(new ControllerApiError({ status: 409, code: null, message: "", details: null }));
+    await fix();
+    await tick(10);
+    // Stopping GPS takes the open roster from fullscreen navigation to a dialog.
+    expect(clearWatch).toHaveBeenCalledOnce();
+    expect(control("dialog")).not.toBeNull();
+    expect(fetchHumanProfile).not.toHaveBeenCalled();
+    await act(async () => resolve(status === "ended" ? { session: null, shareId: null, peers: [] } : snapshot("joined")));
+    await tick();
+    expect(fetchHumanProfile).toHaveBeenCalledTimes(status === "ended" ? 0 : 1);
+    if (status === "ended") expect(control("dialog")).toBeNull();
+    else expect(control("dialog")?.querySelector("img")?.src).toBe(photo.avatarUrl);
+  });
+
   it("keeps activity and pause in the existing fullscreen pane, without a second modal", async () => {
     await render();
     const original = frame();

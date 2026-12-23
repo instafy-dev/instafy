@@ -992,13 +992,13 @@ describe("group location in a site preview", () => {
     await tick(10);
     expect(get).toHaveBeenCalledTimes(2);
     expect(g.cancel).toHaveBeenCalledOnce();
-    expect(g.current()).toMatchObject({ watching: false, reconnecting: false, disconnected: false, unavailable: false, error: null });
+    expect(g.current()).toMatchObject({ checked: false, watching: false, reconnecting: false, disconnected: false, unavailable: false, error: null });
     expect(g.positions()).toEqual([]);
     expect(g.onInterrupted).not.toHaveBeenCalled();
     const alone = { ...session, organizerUserId: "my-account", members: session.members.slice(0, 1) };
     respond({ session: alone, shareId: null, peers: [] });
     await tick();
-    expect(g.current()).toMatchObject({ session: alone, viewing: true, error: null });
+    expect(g.current()).toMatchObject({ checked: true, session: alone, viewing: true, error: null });
     expect(g.onInterrupted).toHaveBeenCalledOnce();
     g.fix();
     await tick(5000);

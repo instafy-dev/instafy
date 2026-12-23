@@ -453,7 +453,8 @@ export function connectPreviewGroup(options: Options) {
         // the grant. Read the current roster before explaining the stop.
         rejectedFixFor = action.sessionId;
         refreshNeeded = true;
-        show({ error: null });
+        // Stopping GPS can remount the roster before its refresh returns.
+        show({ checked: false, error: null });
         return;
       }
       if (code === 429 && action?.op === "invite") {
