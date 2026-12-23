@@ -17,7 +17,7 @@ and repository IDs. These IDs stay stable across renames. No token, signing key
 or report text belongs in this record. A project integration label, repository
 URL or job payload cannot create a connection.
 
-The only supported action is `github.repository.metadata.read`. The binding
+The connection covers only `github.repository.metadata.read`. The binding
 does not initiate requests, provision an installation, open PRs or authorize
 model calls. A trusted server provisioner must independently verify the GitHub
 App, installation, account, selected repository and permissions. It records
@@ -49,7 +49,7 @@ cannot manage connections. Keep the automation paused during enrollment.
 While a connection is present, only the interactive owner can edit or
 manually run the automation, subject to its usual restrictions. Revoke
 connections before sharing results with the team or deleting the automation.
-Pausing leaves the binding in place and blocks new actions.
+Pausing leaves the binding in place and blocks ordinary connection actions.
 
 In Studio, open **Automations**, then **Edit** on the paused private
 automation. If you have an offer ID and no current connection, choose
@@ -87,6 +87,41 @@ action. It rejects events from before or at enrollment, mismatched identities,
 paused tasks, expired spaces and concurrent withdrawal. Never reuse an earlier
 positive result for a later request. The predicate alone supplies no external
 authority.
+
+### Allow pull request proposals
+
+Apply `20261223182400_automation_proposal_permissions.sql` after the offer
+migration. Existing connections stay metadata-only. Older controllers
+keep the same connection list and Studio hides the extra controls.
+
+On the paused private automation, open **Repository access** and choose
+**Review permission**. Check the space, automation, repository, account,
+installation and app IDs. **Cancel** leaves access unchanged.
+**Allow proposals** takes effect immediately and leaves the automation
+paused. Only events after both decisions qualify.
+
+For each eligible completed run, a separate protected publisher can create
+one branch and one draft pull request, label it, mark it ready and request
+auto-merge under repository rules. The decision adds no GitHub permissions,
+credentials or deployment access. The publisher needs its own repository
+access and must [check each Support write](#check-each-support-proposal-write).
+
+To stop proposals while keeping metadata access, choose **Revoke proposals**.
+This works even while the automation is active. **Revoke access** stops both.
+Neither action undoes completed writes. Re-enabling proposals requires a
+new connection and fresh consent. Canceling editor changes cannot undo a
+confirmed decision. If the result is uncertain, choose **Refresh permission**
+before taking further action.
+
+The owner endpoint is
+`/automations/{automationId}/connections/{connectionId}/proposal-permission`.
+
+- `GET` returns `state` as `available`, `granted` or `revoked`. Only a grant
+  includes the permission `id` and `grantedAt`.
+- `POST` accepts exactly `{"action":"github.pull_request.propose"}` once
+  while paused and unlocked. It returns the grant.
+- `DELETE` with `/{permissionId}` appended revokes that grant and returns
+  `{"state":"revoked"}`. Read back the decision after a lost response.
 
 ### Issue a GitHub metadata offer on the controller
 
@@ -615,6 +650,40 @@ transaction as the completed assignment check. The result is valid only for
 that observation while the automation is active. It cannot authorize a
 write, extend a lease or verify a later paused handoff.
 
+#### Check each Support proposal write
+
+Obtain [proposal consent](#allow-pull-request-proposals) before the report.
+After the version 1 job finishes, pause the automation, wait for its lock
+to clear and keep the route enabled. Immediately before **each** GitHub
+write, have the trusted controller run
+`runtime-controller --check-support-proposal`. Supply `DATABASE_URL` and
+`INSTAFY_AUTOMATION_GITHUB_APP_PRIVATE_KEY` as for the metadata offer.
+Send one JSON object of at most 8192 bytes on stdin, with no extra fields.
+
+| Field | Required value |
+| --- | --- |
+| `submission` | Exact version 1 input to `--check-support-submission` above |
+| `connectionId`, `permissionId` | Distinct UUIDs of the accepted connection and proposal grant |
+| `github`, `repository` | The `github` object from the [offer command](#issue-a-github-metadata-offer-on-the-controller) with numeric IDs, and the matching `organization/repository` string |
+| `base`, `red`, `head` | Public base, failing regression test and fix commits, each a distinct nonzero 40-digit lowercase hex ID |
+| `action`, `number` | `push` or `draft` with explicit `null`, then `label`, `ready` or `arm` (request protected auto-merge) with the exact PR number from 1 to 9007199254740991 |
+
+The controller checks the paused assignment and both grants before and
+after live verification of the metadata-only installation. Verification
+includes issuing and revoking a temporary metadata token. Proceed only on
+exit zero and exactly `{"current":true}`. A reply, revocation, conflict or
+check taking 30 seconds or more stops publication. Allow verification to
+finish revoking the temporary token even when the observation is stale.
+If interrupted, verify token cleanup independently.
+
+The check neither reserves a write nor verifies public Git contents or PR
+state. The protected publisher must independently verify its own GitHub
+access, sanitized changes, commit chain, branch rules and remote state
+against its operation journal each time. After an uncertain write, reconcile
+the branch and PR before continuing. Never replay a write or reuse a check.
+Revocation blocks subsequent checks. Canceling a pending auto-merge requires
+separate authority on GitHub.
+
 #### Record a verified merge and wait for release
 
 For a single submission, a trusted registrar can link an independently
@@ -626,9 +695,9 @@ active check. It requires an unlocked, paused automation and the original
 unlinked report. These observations confer no provider permission. After
 linkage use only the delivery check below.
 
-Verify the approved repository, proposal,
-publication journal, protected checks and exact squash on the protected
-branch before invoking the controller. The commands make no GitHub calls.
+Verify the approved repository, proposal, publication journal, protected
+checks and exact squash on the protected branch before invoking the
+controller. The merge and delivery commands make no GitHub calls.
 Keep the registrar and its database access separate from workers. Never
 forward a request from a report, workspace file or webhook to these commands.
 

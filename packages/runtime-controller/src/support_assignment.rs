@@ -7,6 +7,8 @@ use uuid::Uuid;
 
 #[path = "support_delivery.rs"]
 pub(crate) mod delivery;
+#[path = "support_proposal.rs"]
+pub(crate) mod proposal;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

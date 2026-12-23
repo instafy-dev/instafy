@@ -6,6 +6,7 @@ import { StudioConfirmDialog } from "../../../components/aria/StudioConfirmDialo
 import { controllerClient, type ControllerAutomation, type ControllerAutomationConnectionOffer } from "../../../sdk/instafy";
 import { useStatus } from "../../../status/useStatus";
 import { AutomationConnectionOffer } from "./AutomationConnectionOffer";
+import { AutomationProposalPermission } from "./AutomationProposalPermission";
 
 export function AutomationConnections({
   automation, disabled, setup,
@@ -141,13 +142,19 @@ export function AutomationConnections({
               >
                 {revoke.isPending && revoke.variables === item.id ? "Revoking…" : "Revoke access"}
               </Button>
+              <AutomationProposalPermission
+                automation={automation}
+                connection={item}
+                setup={setup && (accept.isIdle || Boolean(confirmed))}
+                disabled={disabled || revoke.isPending || connections.isFetching}
+              />
             </div>
           ))}
           <StudioConfirmDialog
             isOpen={Boolean(selected)}
             title="Revoke repository access?"
             detail={selected ? `GitHub repository ${selected.repositoryId}` : null}
-            body="This stops new requests immediately, even if you cancel your edits. The app will stay installed on GitHub."
+            body="This stops metadata access and any pull request proposals immediately, even if you cancel your edits. The app will stay installed on GitHub."
             cancelLabel="Cancel"
             confirmLabel="Revoke access"
             destructive

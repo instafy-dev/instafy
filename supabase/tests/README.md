@@ -33,8 +33,12 @@ The `automation_connections.sql` fixture checks two separate owners,
 spaces and tasks. It rejects the wrong installation, repository or action,
 a second live connection, an expired project and activity from before
 enrollment. Replacing a revoked connection does not authorize an old event.
-To check the owner API too, pass
-`--controller-test automation_connections_owner_status_and_exact_revocation`.
+The proposal fixture checks API role isolation, an accepted metadata offer,
+separate consent while paused, event ordering, exact target, lock state and
+irreversible revocation. Revoking proposals preserves metadata access.
+To exercise the owner API and completed Support checks with a simulated
+provider, add `--controller-test automation_connections_` and
+`--controller-test completed_proposal_` to the command above.
 
 The same run also executes `org_credit_ledger_idempotency.sql`. It posts repeated
 burn and credit keys, with and without `on conflict do nothing`, and checks that a

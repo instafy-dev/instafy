@@ -59,6 +59,18 @@ pub(crate) async fn check_paused_submission() -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(crate) async fn check_proposal() -> anyhow::Result<()> {
+    let proposal = input()?;
+    let key = super::offer::github_app_key()?;
+    let pool = pool().await?;
+    let current = super::assignment::proposal::check(&pool, &proposal, async |g| {
+        crate::automation_github::verify(g, key.as_bytes()).await
+    })
+    .await;
+    println!("{}", serde_json::json!({"current":current}));
+    Ok(())
+}
+
 pub(crate) async fn record_merge() -> anyhow::Result<()> {
     let change = input()?;
     let pool = pool().await?;

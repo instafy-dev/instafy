@@ -161,6 +161,7 @@ fn support_observers_stop_before_service_bootstrap_on_invalid_input() {
         "--check-support-assignment",
         "--check-support-submission",
         "--check-paused-support-submission",
+        "--check-support-proposal",
         "--record-support-merge",
         "--check-support-delivery",
     ] {
