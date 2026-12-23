@@ -107,6 +107,10 @@ function skill(skillName: string, sourceLabel: string, directory: string) {
   };
 }
 
+export const CUSTOM_SKILL_IMPORT: OtherConnector = {
+  id: "other", name: "Import custom skill", mark: Puzzle, kind: "other",
+};
+
 export const CONNECTORS: readonly Connector[] = [
   {
     ...skill("slack", "instafy-dev/skills", "packs/team/.agents/skills"),
@@ -180,7 +184,7 @@ export const CONNECTORS: readonly Connector[] = [
     clientFile: "scripts/ar.mjs",
     secretNames: [],
   },
-  { id: "other", name: "Import custom skill", mark: Puzzle, kind: "other" },
+  CUSTOM_SKILL_IMPORT,
 ];
 
 export function isProductConnector(connector: Connector): connector is ProductConnector {
@@ -189,6 +193,7 @@ export function isProductConnector(connector: Connector): connector is ProductCo
 
 /** Every product connector in list order; the paste link is not one. */
 export const PRODUCT_CONNECTORS: readonly ProductConnector[] = CONNECTORS.filter(isProductConnector);
+export const SKILL_CONNECTORS: readonly SkillConnector[] = PRODUCT_CONNECTORS.filter(entry => entry.kind === "skill");
 
 /**
  * True when the connector can be selected today. The paste link is always
@@ -296,19 +301,8 @@ export function findConnectorForSecret(
     return null;
   }
   const slug = (skillSlug ?? "").trim().toLowerCase();
-  for (const connector of PRODUCT_CONNECTORS) {
-    if (connector.kind !== "skill") {
-      continue;
-    }
-    if (!connector.secretNames.some((name) => name.trim().toUpperCase() === needle)) {
-      continue;
-    }
-    if (slug && slug !== connector.skillName) {
-      return null;
-    }
-    return connector;
-  }
-  return null;
+  const connector = SKILL_CONNECTORS.find(entry => entry.secretNames.some(name => name.trim().toUpperCase() === needle));
+  return connector && (!slug || slug === connector.skillName) ? connector : null;
 }
 
 /**
@@ -319,12 +313,7 @@ export function findConnectorForSecret(
  */
 export function findConnectorForSkillImport(source: string): SkillConnector | null {
   const normalizedSource = source.trim().replace(/\/+$/, "").toLowerCase();
-  for (const connector of PRODUCT_CONNECTORS) {
-    if (connector.kind === "skill" && connector.source.toLowerCase() === normalizedSource) {
-      return connector;
-    }
-  }
-  return null;
+  return SKILL_CONNECTORS.find(entry => entry.source.toLowerCase() === normalizedSource) ?? null;
 }
 
 export function buildConnectorImportMessage(connector: SkillConnector): string {

@@ -19,12 +19,11 @@ import { SettingsShell } from "./SettingsShell";
 import { requestConnectTools } from "./connectToolRequest";
 import { useSkillsImportFlow } from "./useSkillsImportFlow";
 import { skillSetupProgress } from "./skillSetupProgress";
-import { isVersionedFilesMode, LEGACY_FILES_VERSIONING, type FilesVersioning } from "./filesVersioning";
-import { skillsWorkspaceReads, toggleSkillAsVersion, uninstallSkillAsVersion } from "./skillsWorkspaceWrites";
+import {
+  DISABLED_SKILL_FILE_NAME, SKILL_FILE_NAME, SKILLS_ROOT_PATH,
+  toggleSkillAsVersion, uninstallSkillAsVersion, useSkillsWorkspace,
+} from "./skillsWorkspaceWrites";
 
-const SKILLS_ROOT_PATH = ".agents/skills";
-const SKILL_FILE_NAME = "SKILL.md";
-const DISABLED_SKILL_FILE_NAME = "SKILL.disabled.md";
 const INSTAFY_COMPAT_MARKER = "<!-- instafy-compat -->";
 
 type SkillStatus = "enabled" | "disabled";
@@ -483,22 +482,9 @@ export function SkillsPanel() {
   const { issue: workspaceIssue, reportFailure, recoveryVersion } = useWorkspaceAvailability();
   const { effectiveRuntimeId, runtimeStatuses } = useRuntime();
   const { showStatus } = useStatus();
-  // On the stateless gateway and Desktop origins, reads and writes use the
-  // pinned default origin and every change is one version; legacy keeps
-  // today's runtime-first reads and separate writes. The active hook never
-  // pairs this project with the previous project's origin after a switch.
   const versioningState = useActiveWorkspaceVersioning();
-  const filesVersioning = useMemo<FilesVersioning>(
-    () => ({ mode: versioningState.mode, originId: versioningState.originId }),
-    [versioningState.mode, versioningState.originId],
-  );
-  const versioned = isVersionedFilesMode(filesVersioning);
-  // Legacy reads ignore the origin, so they keep one identity when the origin
-  // summary arrives and today's requests are not sent a second time.
-  const readsVersioning = versioned ? filesVersioning : LEGACY_FILES_VERSIONING;
-  const workspaceReads = useMemo(
-    () => skillsWorkspaceReads(readsVersioning, versioned, effectiveRuntimeId ?? null),
-    [effectiveRuntimeId, readsVersioning, versioned],
+  const { scope: skillsScope, workspaceReads, filesVersioning, versioned } = useSkillsWorkspace(
+    activeProjectId, effectiveRuntimeId ?? null, versioningState,
   );
   const { activeConversationId, assistantEnabled, onSubmit, isAssistantTyping, isAssistantDispatching, messages } =
     useConversation();
@@ -507,7 +493,6 @@ export function SkillsPanel() {
   const guardNavigation = useStudioGuardedNavigation();
 
   const [skills, setSkills] = useState<SkillItem[]>([]);
-  const skillsScope = JSON.stringify([activeProjectId, readsVersioning, effectiveRuntimeId]);
   const [loadedSkillsScope, setLoadedSkillsScope] = useState<string | null>(null);
   const visibleSkills = useMemo(
     () => (loadedSkillsScope === skillsScope ? skills : []),
@@ -554,8 +539,8 @@ export function SkillsPanel() {
 
       const content = await workspaceReads.readText(projectId, filePath);
       if (content === null) throw new Error(`Couldn’t read the ${directoryName} skill.`);
-      const managedByRuntime = await isRuntimeManagedSkill(content);
-      const parsed = parseSkillDocumentDetails(managedByRuntime ? withoutRuntimeNote(content) : content);
+      const intactCopy = await isRuntimeManagedSkill(content);
+      const parsed = parseSkillDocumentDetails(intactCopy ? withoutRuntimeNote(content) : content);
       const title = parsed.headingTitle ?? parsed.frontmatterName ?? humanizeSkillName(directoryName);
       const description = parsed.summaryParagraph ?? parsed.frontmatterDescription ?? null;
       const imageSource = parsed.firstImageSource;
@@ -578,7 +563,8 @@ export function SkillsPanel() {
         description,
         iconUrl,
         status,
-        managedByRuntime,
+        // The runtime skips a disabled copy even if only its filename changed.
+        managedByRuntime: status === "enabled" && intactCopy,
         directoryPath,
         filePath,
         enabledPath,
@@ -694,19 +680,7 @@ export function SkillsPanel() {
     setBrokenSkillIcons({});
   }, [skills]);
 
-  const {
-    importSource,
-    setImportSource,
-    importName,
-    setImportName,
-    importOverwrite,
-    setImportOverwrite,
-    importPending,
-    addSkillModalOpen,
-    setAddSkillModalOpen,
-    handleSubmitImport,
-    handleOpenAddSkillModal,
-  } = useSkillsImportFlow({
+  const { modalProps: skillImportModal, handleOpenAddSkillModal } = useSkillsImportFlow({
     activeConversationId,
     assistantEnabled,
     onSubmit,
@@ -976,24 +950,16 @@ export function SkillsPanel() {
         onOpenSkillFile={handleOpenSkillFile}
       />
       <SkillsImportModal
-        isOpen={addSkillModalOpen}
-        onOpenChange={setAddSkillModalOpen}
-        importPending={importPending}
-        importSource={importSource}
-        onImportSourceChange={setImportSource}
-        importName={importName}
-        onImportNameChange={setImportName}
-        importOverwrite={importOverwrite}
-        onImportOverwriteChange={setImportOverwrite}
+        {...skillImportModal}
         hasProject={hasProject}
         workspaceUnavailable={workspaceIssue !== null}
         onBrowseSkills={() => guardNavigation(() => {
-          setAddSkillModalOpen(false);
+          skillImportModal.onOpenChange(false);
           handleConnectTool();
         })}
         onSubmitImport={() => {
           if (workspaceIssue) return;
-          void handleSubmitImport({ closeModalOnSuccess: true });
+          void skillImportModal.onSubmitImport();
         }}
       />
 

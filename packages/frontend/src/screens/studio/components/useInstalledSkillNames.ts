@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ControllerRuntimeSkillPack } from "../../../services/runtimeController/runtimes";
-import { PRODUCT_CONNECTORS, type SkillConnector } from "./connectors";
-import { isVersionedFilesMode, LEGACY_FILES_VERSIONING, type FilesVersioning } from "./filesVersioning";
+import { isConnectorAvailable, SKILL_CONNECTORS, type SkillConnector } from "./connectors";
+import { LEGACY_FILES_VERSIONING, type FilesVersioning } from "./filesVersioning";
 import { isRuntimeManagedSkill } from "./runtimeSkillPacks";
-import { skillsWorkspaceReads } from "./skillsWorkspaceWrites";
+import { DISABLED_SKILL_FILE_NAME, SKILL_FILE_NAME, SKILLS_ROOT_PATH, useSkillsWorkspace } from "./skillsWorkspaceWrites";
 
-const SKILLS_ROOT_PATH = ".agents/skills";
-const CONNECTOR_SKILLS = PRODUCT_CONNECTORS.filter(
-  (entry): entry is SkillConnector => entry.kind === "skill" && entry.availability === "available",
-);
+const AVAILABLE_SKILL_CONNECTORS = SKILL_CONNECTORS.filter(isConnectorAvailable);
 
 export type ConnectorSkillState = "installed" | "disabled" | "incomplete" | "unavailable" | "conflict";
 
@@ -37,8 +34,7 @@ export function useInstalledSkillNames({
   /** Present while Connect is open. An empty list still requests a fresh check. */
   runtimePacks?: readonly ControllerRuntimeSkillPack[];
 }) {
-  const { mode, originId } = isVersionedFilesMode(versioning) ? versioning : LEGACY_FILES_VERSIONING;
-  const scope = JSON.stringify([projectId, runtimeId, mode, originId]);
+  const { scope, workspaceReads } = useSkillsWorkspace(projectId, runtimeId, versioning);
   // Runtime status polls replace the array even when the packs are unchanged.
   // The controller parser restricts names to lowercase letters, digits and hyphens.
   const packNames = runtimePacks?.map(({ name }) => name).sort().join(" ") ?? null;
@@ -54,8 +50,7 @@ export function useInstalledSkillNames({
     }
     const version = ++loadVersionRef.current;
     setRefreshing(true);
-    const source = { mode, originId };
-    const { list, readText } = skillsWorkspaceReads(source, isVersionedFilesMode(source), runtimeId);
+    const { list, readText } = workspaceReads;
     const entries = await list(id, SKILLS_ROOT_PATH).catch(() => null);
     if (loadVersionRef.current !== version) return;
 
@@ -69,8 +64,8 @@ export function useInstalledSkillNames({
       const files = await list(id, directory).catch(() => null);
       if (!files) return "unavailable";
       const hasFile = (name: string) => files.some(item => item.kind === "file" && item.name === name);
-      if (!hasFile("SKILL.md")) {
-        if (hasFile("SKILL.disabled.md")) return "disabled";
+      if (!hasFile(SKILL_FILE_NAME)) {
+        if (hasFile(DISABLED_SKILL_FILE_NAME)) return "disabled";
         // Never merge over an existing directory of unknown user files.
         return files.length ? "conflict" : null;
       }
@@ -84,7 +79,7 @@ export function useInstalledSkillNames({
       return children.some(item => item.kind === "file" && item.name === filename) ? "installed" : "incomplete";
     };
     const names = new Set<string>();
-    const connectorChecks = CONNECTOR_SKILLS.map(async connector => {
+    const connectorChecks = AVAILABLE_SKILL_CONNECTORS.map(async connector => {
       const state = await inspect(connector);
       if (state) states.set(connector.skillName, state);
       if (state === "installed") names.add(connector.skillName);
@@ -99,7 +94,7 @@ export function useInstalledSkillNames({
         return;
       }
       if (roots.get(name) !== "directory") return;
-      const content = await readText(id, `${SKILLS_ROOT_PATH}/${name}/SKILL.md`).catch(() => null);
+      const content = await readText(id, `${SKILLS_ROOT_PATH}/${name}/${SKILL_FILE_NAME}`).catch(() => null);
       if (content && await isRuntimeManagedSkill(content)) included.add(name);
     });
     await Promise.all([...connectorChecks, ...packChecks]);
@@ -107,7 +102,7 @@ export function useInstalledSkillNames({
       setListing({ scope, packNames, included, names, states });
       setRefreshing(false);
     }
-  }, [scope, projectId, runtimeId, mode, originId, packNames]);
+  }, [scope, projectId, workspaceReads, packNames]);
 
   useEffect(() => () => {
     loadVersionRef.current += 1;

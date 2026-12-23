@@ -4725,14 +4725,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     runtimeId: effectiveRuntimeId ?? null,
     versioning: { mode: filesVersioningMode, originId: filesVersioningOriginId },
   });
-  const skillsImport = useSkillsImportFlow({
+  const { modalProps: skillImportModal, handleOpenAddSkillModal: openAddSkillModal, queueSkillImportTask } = useSkillsImportFlow({
     activeConversationId,
     assistantEnabled,
     onSubmit,
     showStatus,
     loadSkills: installedSkills.refresh,
   });
-  const { handleOpenAddSkillModal: openAddSkillModal, queueSkillImportTask } = skillsImport;
   const { openBrowse: openConnectBrowse, openConfirm: openConnectConfirm, back: backConnectSheet, close: closeConnectSheet } = connectSheet;
   useConnectToolsRequest({ projectId: activeProjectId ?? null, conversationId: activeConversationId }, openConnectBrowse);
   const handleSelectConnector = useCallback(
@@ -4746,10 +4745,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     },
     [beginGithubImport, closeConnectSheet, openAddSkillModal, openConnectConfirm],
   );
-  const handleConnectPasteLink = useCallback(() => {
-    closeConnectSheet();
-    openAddSkillModal();
-  }, [closeConnectSheet, openAddSkillModal]);
   const handleConnectConfirm = useCallback(
     async (connector: SkillConnector) => {
       const queued = await queueSkillImportTask({
@@ -6580,7 +6575,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // is offered. The Browser view keeps Escape for the browser.
     escapeStops: !browserVisible,
     escapeBlocked: Boolean(messageMenu || imageLightbox || invitePrompt || connectSheetOpen
-      || addMenuOpen || skillsImport.addSkillModalOpen || agentProfileModal),
+      || addMenuOpen || skillImportModal.isOpen || agentProfileModal),
   });
   const runStopNoticeContext = useChatRunStopContinuation({
     conversationId: stopConversationId,
@@ -7967,10 +7962,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         skillStates={installedSkills.states}
         includedPacks={installedSkills.includedPacks}
         checkingSkills={installedSkills.loading}
-        pending={skillsImport.importPending}
+        pending={skillImportModal.importPending}
         onSelect={handleSelectConnector}
         onBack={backConnectSheet}
-        onPasteLink={handleConnectPasteLink}
         onConnect={(connector) => {
           void handleConnectConfirm(connector);
         }}
@@ -7984,23 +7978,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         onClose={closeConnectSheet}
       />
       <SkillsImportModal
-        isOpen={skillsImport.addSkillModalOpen}
-        onOpenChange={skillsImport.setAddSkillModalOpen}
-        importPending={skillsImport.importPending}
-        importSource={skillsImport.importSource}
-        onImportSourceChange={skillsImport.setImportSource}
-        importName={skillsImport.importName}
-        onImportNameChange={skillsImport.setImportName}
-        importOverwrite={skillsImport.importOverwrite}
-        onImportOverwriteChange={skillsImport.setImportOverwrite}
+        {...skillImportModal}
         hasProject={Boolean(activeProjectId)}
         onBrowseSkills={() => guardNavigation(() => {
-          skillsImport.setAddSkillModalOpen(false);
+          skillImportModal.onOpenChange(false);
           openConnectBrowse();
         })}
-        onSubmitImport={() => {
-          void skillsImport.handleSubmitImport({ closeModalOnSuccess: true });
-        }}
       />
       {measurementDraft && measureScope && measureScope === surfaceScope && <Suspense fallback={null}>
         <MeasureSpaceDialog key={measureScope} onClose={() => setMeasureScope(null)} onUse={canMeasure ? note => {

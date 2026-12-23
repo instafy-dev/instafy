@@ -1,5 +1,5 @@
 import { Capacitor } from "@capacitor/core";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 
 // A native WebView can stay DOM-visible while the app is backgrounded.
 // Deliver stops synchronously, including to pending GPS and network callbacks.
@@ -64,13 +64,7 @@ export function subscribeForeground(listener: (event?: Event) => void) {
 }
 
 export function useAppForeground() {
-  const [visible, setVisible] = useState(isAppForeground);
-  useEffect(() => {
-    const sync = () => setVisible(isAppForeground());
-    sync();
-    return subscribeForeground(sync);
-  }, []);
-  return visible;
+  return useSyncExternalStore(subscribeForeground, isAppForeground, isAppForeground);
 }
 
 // A hidden browser tab retains its transport. A backgrounded native app must

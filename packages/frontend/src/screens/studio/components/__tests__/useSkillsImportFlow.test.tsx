@@ -69,15 +69,15 @@ describe("useSkillsImportFlow", () => {
     const { resultRef } = await renderHook(baseOptions());
     await act(async () => resultRef.current!.handleOpenAddSkillModal());
     expect(draftStore!.getSnapshot().protections).toHaveLength(0);
-    await act(async () => resultRef.current!.setImportSource(SOURCE));
+    await act(async () => resultRef.current!.modalProps.onImportSourceChange(SOURCE));
     expect(draftStore!.getSnapshot().protections).toHaveLength(1);
-    await act(async () => resultRef.current!.setImportSource(""));
+    await act(async () => resultRef.current!.modalProps.onImportSourceChange(""));
     expect(draftStore!.getSnapshot().protections).toHaveLength(0);
-    await act(async () => resultRef.current!.setImportOverwrite(true));
+    await act(async () => resultRef.current!.modalProps.onImportOverwriteChange(true));
     expect(draftStore!.getSnapshot().protections).toHaveLength(1);
     await act(async () => draftStore!.getSnapshot().protections[0].discard!());
-    expect(resultRef.current!.addSkillModalOpen).toBe(false);
-    expect(resultRef.current!.importOverwrite).toBe(false);
+    expect(resultRef.current!.modalProps.isOpen).toBe(false);
+    expect(resultRef.current!.modalProps.importOverwrite).toBe(false);
     expect(draftStore!.getSnapshot().protections).toHaveLength(0);
   });
 
@@ -134,17 +134,24 @@ describe("useSkillsImportFlow", () => {
     });
   });
 
-  it("reads the active conversation at send time, not from a stale closure", async () => {
+  it("keeps a retained import action bound to the current chat, permission and submit handler", async () => {
+    const previousSubmit = vi.fn(async () => undefined);
     const onSubmit = vi.fn(async () => undefined);
-    const { resultRef, rerender } = await renderHook(baseOptions({ onSubmit }));
+    const { resultRef, rerender } = await renderHook(baseOptions({ onSubmit: previousSubmit }));
     const queue = resultRef.current!.queueSkillImportTask;
+    await rerender(baseOptions({ activeConversationId: "conversation-2", onSubmit, assistantEnabled: false }));
+    await act(async () => { expect(await queue({ source: SOURCE, overwrite: false })).toBe(false); });
+    expect(onSubmit).not.toHaveBeenCalled();
     await rerender(baseOptions({ activeConversationId: "conversation-2", onSubmit }));
 
     await act(async () => {
       await queue({ source: SOURCE, overwrite: false });
     });
 
-    expect((onSubmit.mock.calls[0] as unknown[] | undefined)?.[0]).toBe("conversation-2");
+    expect(previousSubmit).not.toHaveBeenCalled();
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith("conversation-2", `/skills import ${SOURCE} --start`, {
+      expectedLaneIdle: true, requireDispatch: true,
+    });
   });
 
   it("refuses to send with AI off and keeps the modal open", async () => {
@@ -155,17 +162,17 @@ describe("useSkillsImportFlow", () => {
     await act(async () => {
       resultRef.current!.handleOpenAddSkillModal({ source: SOURCE, name: "books" });
     });
-    expect(resultRef.current!.addSkillModalOpen).toBe(true);
+    expect(resultRef.current!.modalProps.isOpen).toBe(true);
 
     await act(async () => {
-      await resultRef.current!.handleSubmitImport({ closeModalOnSuccess: true });
+      await resultRef.current!.modalProps.onSubmitImport();
     });
 
     expect(onSubmit).not.toHaveBeenCalled();
     expect(showStatus).toHaveBeenCalledWith("Turn on AI for this chat, then add skills.", "warning", 4000);
-    expect(resultRef.current!.addSkillModalOpen).toBe(true);
-    expect(resultRef.current!.importSource).toBe(SOURCE);
-    expect(resultRef.current!.importName).toBe("books");
+    expect(resultRef.current!.modalProps.isOpen).toBe(true);
+    expect(resultRef.current!.modalProps.importSource).toBe(SOURCE);
+    expect(resultRef.current!.modalProps.importName).toBe("books");
   });
 
   it("carries the Open chat action only when onOpenChat is provided and never calls it on send", async () => {
@@ -239,12 +246,12 @@ describe("useSkillsImportFlow", () => {
 
     await act(async () => {
       resultRef.current!.handleOpenAddSkillModal();
-      resultRef.current!.setImportSource("playwright/skill-import-fixture");
-      resultRef.current!.setImportName("My Skill");
-      resultRef.current!.setImportOverwrite(true);
+      resultRef.current!.modalProps.onImportSourceChange("playwright/skill-import-fixture");
+      resultRef.current!.modalProps.onImportNameChange("My Skill");
+      resultRef.current!.modalProps.onImportOverwriteChange(true);
     });
     await act(async () => {
-      await resultRef.current!.handleSubmitImport({ closeModalOnSuccess: true });
+      await resultRef.current!.modalProps.onSubmitImport();
     });
 
     expect(onSubmit).toHaveBeenCalledWith(
@@ -252,11 +259,11 @@ describe("useSkillsImportFlow", () => {
       "/skills import playwright/skill-import-fixture --name my-skill --overwrite --start",
       { expectedLaneIdle: true, requireDispatch: true },
     );
-    expect(resultRef.current!.addSkillModalOpen).toBe(false);
-    expect(resultRef.current!.importSource).toBe("");
-    expect(resultRef.current!.importName).toBe("");
-    expect(resultRef.current!.importOverwrite).toBe(false);
-    expect(resultRef.current!.importPending).toBe(false);
+    expect(resultRef.current!.modalProps.isOpen).toBe(false);
+    expect(resultRef.current!.modalProps.importSource).toBe("");
+    expect(resultRef.current!.modalProps.importName).toBe("");
+    expect(resultRef.current!.modalProps.importOverwrite).toBe(false);
+    expect(resultRef.current!.modalProps.importPending).toBe(false);
   });
 
   it("keeps the modal open and shows the error toast when the send fails", async () => {
@@ -270,13 +277,13 @@ describe("useSkillsImportFlow", () => {
       resultRef.current!.handleOpenAddSkillModal({ source: SOURCE });
     });
     await act(async () => {
-      await resultRef.current!.handleSubmitImport({ closeModalOnSuccess: true });
+      await resultRef.current!.modalProps.onSubmitImport();
     });
 
     expect(showStatus).toHaveBeenCalledWith("Lane unavailable", "error", 4500);
-    expect(resultRef.current!.addSkillModalOpen).toBe(true);
-    expect(resultRef.current!.importSource).toBe(SOURCE);
-    expect(resultRef.current!.importPending).toBe(false);
+    expect(resultRef.current!.modalProps.isOpen).toBe(true);
+    expect(resultRef.current!.modalProps.importSource).toBe(SOURCE);
+    expect(resultRef.current!.modalProps.importPending).toBe(false);
   });
 
   it("rejects a source with spaces before sending", async () => {
@@ -288,12 +295,12 @@ describe("useSkillsImportFlow", () => {
       resultRef.current!.handleOpenAddSkillModal({ source: "https://github.com/a/b c" });
     });
     await act(async () => {
-      await resultRef.current!.handleSubmitImport({ closeModalOnSuccess: true });
+      await resultRef.current!.modalProps.onSubmitImport();
     });
 
     expect(onSubmit).not.toHaveBeenCalled();
     expect(showStatus).toHaveBeenCalledWith("Skill source cannot contain spaces.", "error", 4500);
-    expect(resultRef.current!.addSkillModalOpen).toBe(true);
+    expect(resultRef.current!.modalProps.isOpen).toBe(true);
   });
 
   it("uses the product label for a tile send", async () => {

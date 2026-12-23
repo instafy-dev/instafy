@@ -13,7 +13,6 @@ import {
   PRODUCT_CONNECTORS,
   isConnectorAvailable,
   type Connector,
-  type ProductConnector,
   type SkillConnector,
 } from "../connectors";
 import { useConnectSheetState, type ConnectSheetState } from "../useConnectSheetState";
@@ -63,7 +62,7 @@ function spies(): HarnessSpies {
 }
 
 // The harness wires the sheet exactly like ChatPanel: one state hook, one
-// router, and the same close-then-hand-off pair for custom imports. `initial` picks the stage the sheet opens in; a new `openKey`
+// router for every choice. `initial` picks the stage the sheet opens in; a new `openKey`
 // opens it again on the same instance (what a chip or menu row does).
 function Harness({
   initial,
@@ -122,12 +121,8 @@ function Harness({
       onManageSkills={s.onManageSkills}
       onRetry={s.onRetry}
       pending={pending}
-      onSelect={(connector: ProductConnector) => route(connector)}
+      onSelect={route}
       onBack={back}
-      onPasteLink={() => {
-        close();
-        s.openImportModal();
-      }}
       onConnect={s.onConnect}
       onSetUpAgain={s.onSetUpAgain}
       onClose={() => {

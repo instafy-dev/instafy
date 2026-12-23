@@ -77,6 +77,13 @@ it("stops a reconnecting GPS watch and browser activity together even if the nat
     expect(vi.mocked(updatePreviewSession).mock.calls.map(call => call[2])).toEqual([
       { op: "share", sessionId }, { op: "pause", sessionId, shareId: "grant" },
     ]);
+    // Hiding the page suspends foreground work without releasing the native
+    // browser driver. Returning must never restart the paused GPS watch.
+    await act(async () => { window.dispatchEvent(new Event("pagehide")); });
+    expect(browser).toHaveBeenLastCalledWith(false, true);
+    await act(async () => { window.dispatchEvent(new Event("pageshow")); });
+    expect(browser).toHaveBeenLastCalledWith(true, true);
+    expect(watchSession).toHaveBeenCalledOnce();
   } finally {
     group.dispose();
     await act(async () => root.unmount());
