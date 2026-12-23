@@ -106,8 +106,13 @@ export type DesktopRuntimeStatus = {
   projectId?: string;
   controllerUrl?: string;
   logFilePath?: string;
-  /** Set when the last runtime, of `projectId`, stopped because its space was deleted. */
-  stoppedReason?: "space_deleted";
+  /**
+   * Set when the last runtime, of `projectId`, stopped without Desktop
+   * stopping it: because its space was deleted, or, as `exited`, because its
+   * process ended by itself, as when it crashed or was killed. `runtimeId`
+   * then names the runtime that exited.
+   */
+  stoppedReason?: "space_deleted" | "exited";
 };
 
 export type DesktopLocalHardwareHostStatus = {

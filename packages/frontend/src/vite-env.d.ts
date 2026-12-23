@@ -94,6 +94,15 @@ type InstafyDesktopRuntimeStatus = {
   controllerUrl?: string;
   logFilePath?: string;
   runtimeId?: string;
+  /**
+   * Set while Desktop runs nothing, when its last runtime, of `projectId`,
+   * stopped without Desktop stopping it: because its space was deleted, or,
+   * as `exited`, because its process ended by itself, as when it crashed or
+   * was killed. `runtimeId` then names the runtime that exited. Absent after
+   * a stop Desktop made, such as the person's Stop, and from a Desktop older
+   * than the field.
+   */
+  stoppedReason?: "space_deleted" | "exited";
 };
 
 type InstafyDesktopLocalHardwareHostStatus = {

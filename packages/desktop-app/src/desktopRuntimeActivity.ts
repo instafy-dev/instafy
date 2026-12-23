@@ -172,6 +172,27 @@ export function desktopRuntimeExitedForDeletedSpace(
 }
 
 /**
+ * The reason Desktop gives the controller when it stops a runtime whose
+ * process already ended. Every other stop is one Desktop asked for.
+ */
+export const DESKTOP_RUNTIME_PROCESS_EXIT_REASON = "desktop_runtime_process_exit";
+
+/**
+ * Whether a runtime's process ended by itself, as when it crashed or was
+ * killed from outside: Desktop had not asked it to stop, and it did not stop
+ * for a deleted space. Only then does Desktop tell Studio that the runtime
+ * `exited`, and Studio may start the space again for a turn that waits
+ * (11.14). The person's Stop, a replaced runtime and a quit are stops Desktop
+ * asked for, also when the process took its time to end.
+ */
+export function desktopRuntimeExitedByItself(exit: {
+  spaceDeleted: boolean;
+  stopAskedFor: boolean;
+}): boolean {
+  return !exit.spaceDeleted && !exit.stopAskedFor;
+}
+
+/**
  * The user a runtime start's launch grants are resolved for (4.3): the
  * visible session's user when the start is bound to it. A Personal Browser
  * runtime never offers a local engine, so its starts are granted nothing.
