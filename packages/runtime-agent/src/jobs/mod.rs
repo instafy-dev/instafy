@@ -22518,13 +22518,7 @@ fn infer_codex_files_from_git_status_delta(
 ) -> Vec<CodexFileDescriptor> {
     let mut paths: Vec<(&String, &GitStatusEntry)> = after
         .iter()
-        .filter(|(path, status)| {
-            before
-                .get(*path)
-                .map(|before_status| before_status == *status)
-                .unwrap_or(false)
-                == false
-        })
+        .filter(|(path, status)| status.changed_for_receipt(before.get(*path)))
         .collect();
     paths.sort_by(|(left, _), (right, _)| left.cmp(right));
 
