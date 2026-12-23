@@ -4,6 +4,7 @@ import { IconButton } from "../components/Button";
 import { ResizablePanels } from "../components/ResizablePanels";
 import { HorizontalTabStrip } from "../components/tabs/HorizontalTabStrip";
 import { TabLabel, TabCloseButton, tabItemStyles, tabTriggerStyles } from "../components/tabs/TabPresentation";
+import { FileViewLabel } from "./FileViewLabel";
 import { useToastClearanceRef } from "../status/toastClearance";
 import { DARK_DIVIDER_BORDER_CLASS, DARK_PANEL_BG_CLASS } from "../theme/darkSurfaces";
 
@@ -84,6 +85,7 @@ export function ConversationSurfaceTabs({
   // multiple views each sibling must occupy at least the two arrow widths and
   // gaps, or truncating a label could make its own scroll controls oscillate.
   const composerItemSize = resources.length > 1 ? "max-w-full min-w-18 pointer-coarse:min-w-24" : "max-w-full";
+  const fileLabels = resources.filter(view => view.id.startsWith("file:")).map(view => view.label);
   const items = views.map((view, index) => (
     <div key={view.id} data-tab-id={view.id} className={`group/view-tab ${tabItemStyles(tabPreset, selected === view.id)} ${pinChat && index > 0 ? composerItemSize : ""}`}>
       <button
@@ -94,7 +96,7 @@ export function ConversationSurfaceTabs({
         aria-describedby={view.description ? `${view.panelId}-${view.id}-description` : undefined}
         title={view.title ?? view.label}
         data-testid={`conversation-subtab-${view.id}`}
-        className={`${tabTriggerStyles(tabPreset)} ${pinChat && index > 0 ? "min-w-11" : ""}`}
+        className={`${tabTriggerStyles(tabPreset)} ${pinChat ? "min-w-11 max-sm:px-1" : ""}`}
         onClick={() => onSelect(view.id)}
         onKeyDown={event => {
           if (event.key === "Delete" && view.onClose) { event.preventDefault(); close(view); return; }
@@ -104,7 +106,9 @@ export function ConversationSurfaceTabs({
           onSelect(views[next].id);
           tabs.current.get(views[next].id)?.focus();
         }}
-      ><span className={besideComposer ? "inline-flex min-w-0 max-w-full items-center gap-1.5" : "contents"}><TabLabel label={view.label} icon={besideComposer ? undefined : view.icon} dirty={view.dirty}>
+      ><span className={besideComposer ? "inline-flex min-w-0 max-w-full items-center gap-1.5" : "contents"}><TabLabel
+        label={view.id.startsWith("file:") ? <FileViewLabel label={view.label} siblings={fileLabels} /> : view.label}
+        icon={besideComposer ? undefined : view.icon} dirty={view.dirty}>
         {view.busyLabel ? <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-violet-500 dark:bg-violet-400" data-testid={`conversation-subtab-${view.id}-busy`} /> : null}
         {view.attention}
       </TabLabel></span>{view.description ? <span hidden id={`${view.panelId}-${view.id}-description`}>{view.description}</span> : null}</button>
@@ -117,10 +121,10 @@ export function ConversationSurfaceTabs({
       {split || !resources.length ? <div data-testid="conversation-chat-toolbar" className="flex min-w-0 shrink-0 items-center gap-1.5 px-4 text-xs text-slate-500 dark:text-slate-400" style={{ width: split ? `calc((1 - var(--conversation-resource-ratio, ${ratio})) * 100%)` : "100%" }}>
         <ChatBubble className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>Chat</span><div className="ml-auto">{chatActions}</div>
       </div> : null}
-      <div hidden={!resources.length} className={`flex min-w-0 flex-1 items-center ${pinChat ? "gap-1" : ""}`} role="tablist" aria-label="Conversation views">
+      <div hidden={!resources.length} className={`flex min-w-0 flex-1 items-center ${pinChat ? "sm:gap-1" : ""}`} role="tablist" aria-label="Conversation views">
         {pinChat ? items[0] : null}
         <HorizontalTabStrip
-          activeItemId={revealId} className="min-w-0 flex-1" contentClassName={`flex items-center ${pinChat ? "" : "w-max"} ${besideComposer ? "gap-1" : ""}`} testId="conversation-resource-tabs"
+          activeItemId={revealId} className={pinChat ? "min-w-0 flex-1 max-sm:gap-0" : "min-w-0 flex-1"} contentClassName={`flex items-center ${pinChat ? "" : "w-max"} ${besideComposer ? "gap-1" : ""}`} testId="conversation-resource-tabs"
           renderScrollControl={({ direction, canScroll, scrollByDirection }) => (
             <IconButton aria-label={direction === -1 ? "Scroll views left" : "Scroll views right"} variant="ghost" size="sm" radius="none" isDisabled={!canScroll} onPress={() => scrollByDirection(direction)} className="h-9 w-8 max-[540px]:h-10">
               {direction === -1 ? <NavArrowLeft className="h-4 w-4" /> : <NavArrowRight className="h-4 w-4" />}
