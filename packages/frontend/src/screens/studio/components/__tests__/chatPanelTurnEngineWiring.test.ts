@@ -144,6 +144,25 @@ describe("ChatPanel's turn-engine wiring", () => {
     );
   });
 
+  // 11.6: the switch turns on @octo, whose turns take no AI connection while
+  // its own AI is a turn engine. It read "Connect AI first." and opened the
+  // connect prompt for a person who has no connection and needs none.
+  it("turns Assistant replies here on with no AI connection while @octo runs on a turn engine", () => {
+    const assistantSwitch = between(chatPanel, "const participantsAssistant = useMemo(", "publishChatParticipants({");
+    // @octo alone decides it, on top of what decided it before.
+    expect(assistantSwitch).toMatch(
+      /const aiControlsReady =\s*credentialsReady \|\| aiSetupState === "ready" \|\| targetsRunOnTurnEngines\(\[getDefaultAssistantHandle\(\)\]\);/,
+    );
+    expect(assistantSwitch).toMatch(/targetsRunOnTurnEngines,\s*\]\);/);
+    // The line under the switch and a press of it go by that one answer.
+    expect(assistantSwitch).toMatch(
+      /hint: aiControlsReady\s*\? null\s*: aiSetupState === "needs_default"\s*\? "Pick a default AI to resume replies\."\s*: "Connect AI first\.",/,
+    );
+    expect(assistantSwitch).toMatch(
+      /if \(!aiControlsReady\) \{\s*openAiOnboarding\(\);\s*return;\s*\}\s*onAssistantEnabledChange\(conversationId, true\);/,
+    );
+  });
+
   // 11.3: an agent whose AI is a turn engine shows it by name in the
   // participants drawer, with no model, effort or credential of Instafy's.
   it("names a turn engine agent's AI in the participants drawer", () => {

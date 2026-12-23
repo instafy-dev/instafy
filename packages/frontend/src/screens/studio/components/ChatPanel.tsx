@@ -6146,7 +6146,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   );
   // The conversation's assistant switch, published for the participants panel:
   // same semantics as the composer chip's toggle: enabling with no AI connected
-  // routes through onboarding first; disabling also clears invited agents.
+  // routes through onboarding first, unless @octo needs none; disabling also
+  // clears invited agents.
   const participantsAssistant = useMemo(() => {
     const conversationId = activeConversationId;
     if (!conversationId) return null;
@@ -6156,7 +6157,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         : !defaultAiCredential
           ? "needs_default"
           : "ready";
-    const aiControlsReady = credentialsReady || aiSetupState === "ready";
+    // Enabling turns on @octo. While its own AI is a turn engine (Claude Code)
+    // it replies on the person's computer, on no AI connection of theirs
+    // (docs/Local-Engine-Turns.md 11.6), so there is nothing to connect first.
+    const aiControlsReady =
+      credentialsReady || aiSetupState === "ready" || targetsRunOnTurnEngines([getDefaultAssistantHandle()]);
     const enabled = assistantEnabled || extraAgentHandles.length > 0;
     return {
       enabled,
@@ -6192,6 +6197,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     onAssistantEnabledChange,
     onRemoveAgentHandle,
     openAiOnboarding,
+    targetsRunOnTurnEngines,
   ]);
   useEffect(() => {
     publishChatParticipants({
