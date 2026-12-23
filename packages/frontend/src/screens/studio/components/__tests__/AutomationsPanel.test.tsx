@@ -290,6 +290,7 @@ describe("automation activity and thread navigation", () => {
     await press("automation-offer-accept");
     await vi.waitFor(() => expect(byTestId("automation-offer-result")?.textContent).toContain("Access granted"));
     await press("automation-revoke-connection");
+    expect(byTestId("automation-revoke-dialog-confirm")!.closest('[role="dialog"]')?.textContent).toContain("GitHub can still complete a pending auto-merge");
     await press("automation-revoke-dialog-confirm");
     if (lost) {
       await vi.waitFor(() => expect(byTestId("automation-connections-refresh")).not.toBeNull());
@@ -391,6 +392,7 @@ describe("automation activity and thread navigation", () => {
     await editConnection(true);
     await vi.waitFor(() => expect(byTestId("automation-proposal-revoke")).not.toBeNull());
     await press("automation-proposal-revoke");
+    expect(byTestId("automation-proposal-dialog-confirm")!.closest('[role="dialog"]')?.textContent).toContain("GitHub can still complete a pending auto-merge");
     expect(mocks.revokeProposal).not.toHaveBeenCalled();
     await press("automation-proposal-dialog-confirm");
     await vi.waitFor(() => expect(byTestId("automation-proposal-revoked")).not.toBeNull());

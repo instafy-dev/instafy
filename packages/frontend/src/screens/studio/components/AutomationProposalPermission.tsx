@@ -99,7 +99,7 @@ export function AutomationProposalPermission({
         title={granted ? "Revoke pull request permission?" : "Allow pull request proposals?"}
         detail={`${automation.name} · GitHub repository ${connection.repositoryId}`}
         body={granted
-          ? "This stops new proposals immediately. Metadata access stays on. Allowing proposals again requires a new connection."
+          ? "This blocks future proposal requests. GitHub can still complete a pending auto-merge. Metadata access stays on. Allowing proposals again requires a new connection."
           : "For each eligible run that finishes, an independent publisher can create one branch and one pull request, label it, mark it ready and request auto-merge under repository rules. The automation gets no credentials or deployment access."}
         cancelLabel="Cancel"
         confirmLabel={granted ? "Revoke proposals" : "Allow proposals"}

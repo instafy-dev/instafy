@@ -254,6 +254,10 @@ updating the controller.
 3. `20261213163000_support_automation_reproductions.sql`
 4. `20261214091412_support_automation_account_scope.sql`
 5. `20261222191250_support_automation_route_retirement.sql`
+6. `20261222191412_automation_connections.sql`
+7. `20261222195010_automation_connection_offers.sql`
+8. `20261223171700_support_automation_deliveries.sql`
+9. `20261223182400_automation_proposal_permissions.sql`
 
 Wait until all old controllers and schedulers have retired before adding or
 broadening a route. Existing routes retain their exact source scope on upgrade.
@@ -413,9 +417,11 @@ commit leaves the event pending. A worker can renew its own active lease.
 
 Verify the current controller and scheduler versions and the credential
 before enabling the route. An older scheduler expecting a UUID string cannot
-dispatch with the object. Leave a used destination paused and disable its
-route. Removing the restriction or changing it back to a UUID can release
-other pending events.
+dispatch with the object. Pause the destination once the job finishes.
+Keep the restricted route enabled during publication and delivery checks.
+Disable it after reconciliation, or immediately to stop the handoff.
+Removing the restriction or changing it back to a UUID can release other
+pending events.
 
 ### Run on each new submission with shared steps
 

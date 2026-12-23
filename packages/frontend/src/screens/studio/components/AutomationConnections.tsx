@@ -154,7 +154,7 @@ export function AutomationConnections({
             isOpen={Boolean(selected)}
             title="Revoke repository access?"
             detail={selected ? `GitHub repository ${selected.repositoryId}` : null}
-            body="This stops metadata access and any pull request proposals immediately, even if you cancel your edits. The app will stay installed on GitHub."
+            body="This revokes metadata access and blocks future proposal requests, even if you cancel your edits. GitHub can still complete a pending auto-merge. The app stays installed."
             cancelLabel="Cancel"
             confirmLabel="Revoke access"
             destructive
