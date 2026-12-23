@@ -179,6 +179,48 @@ pub(crate) async fn check_single_submission(pool: &PgPool, input: &SingleSubmiss
         .unwrap_or(false)
 }
 
+// Only an acknowledged commit counts. Never retry a failed or uncertain
+// transition, even if an independent paused observation is now positive.
+pub(crate) async fn pause_single_submission(pool: &PgPool, input: &SingleSubmission) -> bool {
+    pause_if_current(pool, input).await.unwrap_or(false)
+}
+
+async fn pause_if_current(pool: &PgPool, input: &SingleSubmission) -> anyhow::Result<bool> {
+    let mut client = pool.get().await?;
+    let tx = client.transaction().await?;
+    prepare(&tx).await?;
+    tx.batch_execute("set transaction isolation level serializable")
+        .await?;
+    let a = input.resolve(&tx).await?;
+    if !locked_assignment(&tx, &a, Phase::Active).await? {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    // Support dispatch sets both timestamps to the same transaction time.
+    // Any later owner edit, including a resume, advances only updated_at.
+    let changed = tx
+        .execute(
+            "update automations set status='paused'
+             where id=$1 and user_id=$2 and project_id=$3 and conversation_id=$4
+               and metadata->'supportSubscription'=$5::jsonb and status='active'
+               and locked_until is null and next_run_at is null and updated_at=last_run_at",
+            &[
+                &a.automation_id,
+                &a.owner_id,
+                &a.binding.project_id,
+                &a.binding.conversation_id,
+                &a.enrollment,
+            ],
+        )
+        .await?;
+    if changed != 1 || !locked_assignment(&tx, &a, Phase::Paused).await? {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
 // This observes only the assignment. Never turn its response into a grant
 // or a reusable authorization for an external action. A user reply, role
 // change or revocation can invalidate the observation immediately.
