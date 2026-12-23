@@ -33,6 +33,7 @@ import {
   useClaudeCodeLoginsSnapshot,
   type ClaudeCodeLogin,
 } from "./claudeCodeLoginsStore";
+import { effectiveClaudeCodeLoginId } from "./claudeCodeSignIns";
 import { claudeCodeRuntimeLogin } from "./claudeCodeTurnPresentation";
 
 const COPY = CLAUDE_CODE_COPY.yourAi;
@@ -93,9 +94,7 @@ class ClaudeCodeLoginChangeError extends Error {
 
 /** The one small form the row shows at a time. */
 type LoginForm =
-  /** Name the first login of this computer, for a person who already has logins elsewhere. */
-  | { kind: "enable"; name: string }
-  /** Name and folder of another login. */
+  /** Name and folder of another login; the first one set up here has no folder to choose. */
   | { kind: "add"; name: string; folder: ClaudeCodeDesktopFolderChoice }
   /** The folder of a login the person has, set up on this computer. */
   | { kind: "setUp"; loginId: string; folder: ClaudeCodeDesktopFolderChoice }
@@ -315,6 +314,23 @@ function candidateReadings(desktop: ClaudeCodeDesktopStatus): {
 }
 
 /**
+ * Asks Desktop to set up a login on this computer, through its own consent
+ * dialog: the first one here (`folder` null) in the folder the login shell
+ * names, or the usual one, and another in the folder chosen.
+ */
+function setUpHere(
+  login: ClaudeCodeLogin,
+  folder: ClaudeCodeDesktopFolderChoice | null,
+  controllerUrl: string | null,
+): Promise<ClaudeCodeDesktopStatus> {
+  const consent = { loginId: login.id, label: login.label };
+  return invokeClaudeCodeDesktopAction(
+    folder ? { action: "addLogin", login: consent, folder } : { action: "enable", login: consent },
+    controllerUrl,
+  );
+}
+
+/**
  * Creates a login, has Desktop set it up on this computer, and deletes it
  * again when Desktop didn't (the person cancelled its dialog, or Desktop
  * refused): a login no computer has set up would only be in the way.
@@ -364,6 +380,11 @@ export function ClaudeCodeYourAiRow({
   const [actionError, setActionError] = useState<string | null>(null);
   const [loginsFailed, setLoginsFailed] = useState(false);
   const [form, setForm] = useState<LoginForm | null>(null);
+  /**
+   * Which of several logins Use Claude Code on this computer sets up: the one
+   * chosen, or the one set up here until it was turned off; null for the first.
+   */
+  const [loginToSetUp, setLoginToSetUp] = useState<string | null>(null);
   const [firstUseNoteRead, setFirstUseNoteRead] = useState(readFirstUseNoteRead);
   const [settling, setSettling] = useState(false);
   const logins = useClaudeCodeLoginsSnapshot();
@@ -417,6 +438,9 @@ export function ClaudeCodeYourAiRow({
       if (!desktop?.supported) {
         setReadings(null);
         return undefined;
+      }
+      if (desktop.logins[0]) {
+        setLoginToSetUp(desktop.logins[0].id);
       }
       const runtime = await readThisComputerRuntime();
       const projectId = runtime?.projectId ?? openSpaceId();
@@ -611,35 +635,30 @@ export function ClaudeCodeYourAiRow({
   );
 
   /**
-   * Use Claude Code on this computer, with nothing set up here yet: a new
-   * login first, named "Claude Code" unless the person names it, then
-   * Desktop's dialog for it (11.19).
-   */
-  const enableWithNewLogin = useCallback(
-    (label: string) =>
-      runDesktopChange("enable", (controllerUrl) =>
-        createAndSetUpLogin(label, (login) =>
-          invokeClaudeCodeDesktopAction(
-            { action: "enable", login: { loginId: login.id, label: login.label } },
-            controllerUrl,
-          ),
-        ),
-      ),
-    [runDesktopChange],
-  );
-
-  /**
    * Use Claude Code on this computer while it is off, for a copy Desktop can
-   * use: the new login is named "Claude Code", or by the person when they
-   * have logins already, which another name may be taken by.
+   * use: Desktop's dialog for the login the person has, as that login's own
+   * Set up on this computer asks for it (11.19). With several it is the one
+   * the row's Login choice shows. Only a person who has none gets one made
+   * first, named "Claude Code", and only by a list read now when the last one
+   * named none: a second login would leave their agents waiting for the one
+   * they have.
    */
-  const turnOn = useCallback(() => {
-    if ((claudeCodeLoginsSnapshot()?.length ?? 0) > 0) {
-      setForm({ kind: "enable", name: LOGINS.defaultLabel });
-      return;
-    }
-    void enableWithNewLogin(LOGINS.defaultLabel);
-  }, [enableWithNewLogin]);
+  const turnOn = useCallback(
+    () =>
+      runDesktopChange("enable", async (controllerUrl) => {
+        const known = claudeCodeLoginsSnapshot();
+        const listed = known?.length ? known : await loadClaudeCodeLogins();
+        if (!listed) {
+          throw new ClaudeCodeLoginChangeError(LOGINS.errors.listFailed);
+        }
+        const id = effectiveClaudeCodeLoginId(listed, loginToSetUp);
+        const theirs = listed.find((login) => login.id === id);
+        return theirs
+          ? { answer: await setUpHere(theirs, null, controllerUrl) }
+          : createAndSetUpLogin(LOGINS.defaultLabel, (login) => setUpHere(login, null, controllerUrl));
+      }),
+    [loginToSetUp, runDesktopChange],
+  );
 
   /**
    * Use Claude Code on this computer before Desktop has a copy to offer: it
@@ -655,7 +674,7 @@ export function ClaudeCodeYourAiRow({
       return { answer: find.answer };
     });
     if (shownRef.current && find.answer?.found && !find.answer.consented) {
-      turnOn();
+      await turnOn();
     }
   }, [runDesktopChange, turnOn]);
 
@@ -697,15 +716,11 @@ export function ClaudeCodeYourAiRow({
     [readUntilReplaced, refresh, showStatus],
   );
 
+  /** A new login, named by the person: with `folder` null, as the first one set up on this computer. */
   const addLogin = useCallback(
-    (label: string, folder: ClaudeCodeDesktopFolderChoice) =>
+    (label: string, folder: ClaudeCodeDesktopFolderChoice | null) =>
       runDesktopChange("add", (controllerUrl) =>
-        createAndSetUpLogin(label, (login) =>
-          invokeClaudeCodeDesktopAction(
-            { action: "addLogin", login: { loginId: login.id, label: login.label }, folder },
-            controllerUrl,
-          ),
-        ),
+        createAndSetUpLogin(label, (login) => setUpHere(login, folder, controllerUrl)),
       ),
     [runDesktopChange],
   );
@@ -719,12 +734,7 @@ export function ClaudeCodeYourAiRow({
   const setUpLogin = useCallback(
     (login: ClaudeCodeLogin, folder: ClaudeCodeDesktopFolderChoice | null) =>
       runDesktopChange(`setUp:${login.id}`, async (controllerUrl) => ({
-        answer: await invokeClaudeCodeDesktopAction(
-          folder
-            ? { action: "addLogin", login: { loginId: login.id, label: login.label }, folder }
-            : { action: "enable", login: { loginId: login.id, label: login.label } },
-          controllerUrl,
-        ),
+        answer: await setUpHere(login, folder, controllerUrl),
       })),
     [runDesktopChange],
   );
@@ -836,14 +846,10 @@ export function ClaudeCodeYourAiRow({
       isDisabled={disabledFor(action, unavailable)}
       data-testid={`credentials-claude-code-${action}`}
       onPress={() => {
-        // Off, it turns Claude Code on with a new login, and looks for the
-        // program first while Desktop has no copy to offer.
+        // Off, it turns Claude Code on with the person's login, and looks for
+        // the program first while Desktop has no copy to offer.
         if (action === "enable" && !desktop.consented) {
-          if (looksFirst) {
-            void findThenTurnOn();
-          } else {
-            turnOn();
-          }
+          void (looksFirst ? findThenTurnOn() : turnOn());
           return;
         }
         void runAction(action);
@@ -1059,7 +1065,6 @@ export function ClaudeCodeYourAiRow({
   };
 
   const addForm = form?.kind === "add" ? form : null;
-  const enableForm = form?.kind === "enable" ? form : null;
   const showLogins = desktop.consented || personHasLogins || loginsFailed;
 
   return (
@@ -1158,26 +1163,34 @@ export function ClaudeCodeYourAiRow({
                 </Button>
               </div>
             ) : null}
-            {enableForm && !desktop.consented
-              ? smallForm({
-                  testId: "credentials-claude-code-enable-form",
-                  key: "enable",
-                  canSubmit: enableForm.name.trim().length > 0 && desktop.found,
-                  submit: () => enableWithNewLogin(enableForm.name),
-                  submitLabel: COPY.enable,
-                  children: nameField("credentials-claude-code-enable-name", enableForm.name, (name) =>
-                    setForm({ ...enableForm, name }),
-                  ),
-                })
-              : null}
+            {/* Each login is a sign-in and a folder of its own, and each computer
+                may have its own: with several, the person says which one this
+                is, from the one it had, or else their first, which agents that
+                name none run on. */}
+            {!desktop.consented && logins && logins.length > 1 ? (
+              <Field label={CLAUDE_CODE_COPY.agentAi.login} htmlFor={`${formId}-enable-login`}>
+                <Select
+                  id={`${formId}-enable-login`}
+                  size="sm"
+                  value={effectiveClaudeCodeLoginId(logins, loginToSetUp) ?? ""}
+                  disabled={busy}
+                  data-testid="credentials-claude-code-enable-login"
+                  onChange={(event) => setLoginToSetUp(event.target.value)}
+                >
+                  {logins.map((login, index) => (
+                    <option key={login.id} value={login.id}>
+                      {index === 0 ? `${login.label} ${CLAUDE_CODE_COPY.agentAi.firstLogin}` : login.label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            ) : null}
             {/* Only the explicit consent action can turn Claude Code on or
                 adopt a different program that Find or Locate turned up. */}
             {desktop.consented
               ? candidate?.usable ? actionButton("enable", COPY.enable, { variant: "secondary" }) : null
-              : !enableForm
-                ? // It waits only while Desktop names a copy it won't use, whose reason the row gives.
-                  actionButton("enable", COPY.enable, { variant: "secondary", unavailable: !desktop.found && !looksFirst })
-                : null}
+              : // It waits only while Desktop names a copy it won't use, whose reason the row gives.
+                actionButton("enable", COPY.enable, { variant: "secondary", unavailable: !desktop.found && !looksFirst })}
             {logins?.length === 1 ? loginAgents(logins[0]) : null}
             <details className="space-y-1.5" data-testid="credentials-claude-code-manage">
               <summary className="w-fit cursor-pointer rounded-lg py-1 text-xs font-medium">
@@ -1202,23 +1215,26 @@ export function ClaudeCodeYourAiRow({
                     </Text>
                   ) : null}
                   {rows.length > 0 ? <ul className="min-w-0">{rows.map(loginItem)}</ul> : null}
-                  {/* Another login needs Claude Code on here: the first one turns it on. */}
-                  {desktop.consented && logins ? (
+                  {/* While it is off, a person who has a login can still make a new one for
+                      this computer: it is then the first here, whose folder Desktop reads. */}
+                  {logins && (desktop.consented || personHasLogins) ? (
                     addForm ? (
                       smallForm({
                         testId: "credentials-claude-code-login-add-form",
                         key: "add",
-                        canSubmit: addForm.name.trim().length > 0,
-                        submit: () => addLogin(addForm.name, addForm.folder),
+                        canSubmit: addForm.name.trim().length > 0 && (desktop.consented || desktop.found),
+                        submit: () => addLogin(addForm.name, desktop.consented ? addForm.folder : null),
                         submitLabel: LOGINS.addSubmit,
                         children: (
                           <>
                             {nameField("credentials-claude-code-login-add-name", addForm.name, (name) =>
                               setForm({ ...addForm, name }),
                             )}
-                            {folderChoice("credentials-claude-code-login-add-folder", addForm.folder, (folder) =>
-                              setForm({ ...addForm, folder }),
-                            )}
+                            {desktop.consented
+                              ? folderChoice("credentials-claude-code-login-add-folder", addForm.folder, (folder) =>
+                                  setForm({ ...addForm, folder }),
+                                )
+                              : null}
                           </>
                         ),
                       })
@@ -1228,8 +1244,12 @@ export function ClaudeCodeYourAiRow({
                       </Text>
                     ) : (
                       <div className="pt-1">
-                        {loginButton("add", "credentials-claude-code-login-add", LOGINS.add, () =>
-                          setForm({ kind: "add", name: "", folder: defaultFolder }),
+                        {loginButton(
+                          "add",
+                          "credentials-claude-code-login-add",
+                          LOGINS.add,
+                          () => setForm({ kind: "add", name: "", folder: defaultFolder }),
+                          { unavailable: !desktop.consented && !desktop.found },
                         )}
                       </div>
                     )

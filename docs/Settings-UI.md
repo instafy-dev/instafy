@@ -965,8 +965,12 @@ under the login you want. Creating an agent there preselects that login.
 
 **Manage** lists the person's **Claude Code logins**
 ([Local-engine turns](Local-Engine-Turns.md) 11.19): each a Claude Code folder they signed in to
-themselves with Claude Code's own `/login`, one subscription each. The first login is made by
-**Use Claude Code on this computer**, named "Claude Code" unless the person names it, with the folder
+themselves with Claude Code's own `/login`, one subscription each. **Use Claude Code on this
+computer** sets up the login the person has, as after Turn off, when Desktop asks for consent again
+or on another computer. With several, a **Login** choice above it says which one, since each
+computer may have its own. It starts from the one in use here until Turn off, or from their first.
+The button makes a login, named "Claude Code", only for a person who has none; when Studio can't
+load their logins it says so and asks nothing. The first login set up on a computer gets the folder
 the login shell's `CLAUDE_CONFIG_DIR` names or Claude Code's usual folder. Each login shows its name,
 its folder on this computer ("Claude Code's usual folder" for the usual one) and what this
 computer's runtime says of it: "Ready.", "Not signed in yet. In a terminal, run claude with
@@ -977,12 +981,13 @@ computer" with **Set up on this computer**. **Add a login** opens a small form, 
 characters, unique among the person's logins) and the folder (Claude Code's usual folder, or **Choose
 a folder…**, Desktop's native picker), and then Desktop's consent dialog for that login, which names
 it, its folder, the program and the login-shell values. Desktop refuses a folder another login on
-this computer already uses. Each login has **Rename**, **Remove from this computer**, which removes
-its consent here and leaves it on other computers, and **Delete**, which removes it everywhere after
-"Agents that use it switch to your first login." A person has at most 10 logins; the row says so
-in place of Add a login once they have them. Removing the last login on this computer turns Claude
-Code off here, as **Turn off** does. The row never shows a login's folder anywhere but on its own
-computer, and never shows another person's logins.
+this computer already uses. While Claude Code is off here, a person who has a login can still add a
+new one for this computer: the form then asks for its name alone. Each login has **Rename**, **Remove
+from this computer**, which removes its consent here and leaves it on other computers, and
+**Delete**, which removes it everywhere after "Agents that use it switch to your first login." A
+person has at most 10 logins; the row says so in place of Add a login once they have them. Removing
+the last login on this computer turns Claude Code off here, as **Turn off** does. The row never shows
+a login's folder anywhere but on its own computer, and never shows another person's logins.
 
 Show the supported sign-in methods under **Connect an account**. After the first saved login,
 collapse the list under **Connect another account**. The page and connection chooser share
