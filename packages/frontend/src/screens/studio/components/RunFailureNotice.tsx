@@ -22,6 +22,7 @@ import {
   runFailureRecovery,
   runFailureSentenceForViewer,
   runtimeEntryOfTurn,
+  signInAgainForViewer,
   type RunFailurePresentation,
   type TurnEngineTurnOwner,
 } from "../../../conversations/runFailurePresentation";
@@ -370,6 +371,11 @@ export function RunFailureMessageBody({
   const turnOwner = retryContext?.turnEngineOwnerOf?.(message) ?? null;
   const sender = turnOwner?.isViewer === true;
   const loginIssue = sender && presentation.turnEngine?.loginUnavailable ? presentation.turnEngine : null;
+  // A turn whose sign-in has to be made again names it for its owner once
+  // they have more than one, from the stamp of the sign-in it ran on, so they
+  // renew that one and not another (D51). Nobody else reads the name.
+  const signInAgainStamp =
+    sender && presentation.signInAgain ? readAiSignInStamp(message.metadata)?.signIn ?? null : null;
   // A turn that stopped at its sign-in's plan's limit, while the agent's next
   // turns use another of its owner's sign-ins (docs/Local-Engine-Turns.md
   // 11.20): its owner reads which, by their own names for them, and may send
@@ -377,11 +383,12 @@ export function RunFailureMessageBody({
   const signIns = useViewerSignIns(
     loginIssue ? "all" : nextSignInStamp && sender
       ? viewerSignInsScopeFor([nextSignInStamp.stopped, nextSignInStamp.next], { count: false })
-      : "off",
+      : viewerSignInsScopeFor([signInAgainStamp], { count: true }),
   );
   const nextSignIn = nextSignInForViewer(presentation, { owner: turnOwner, signIns });
   const friendlyText =
     nextSignIn?.sentence ??
+    signInAgainForViewer(presentation, message.metadata, { owner: turnOwner, signIns }) ??
     runFailureSentenceForViewer(presentation, {
       owner: turnOwner,
       managed: readAiAccessMode(message) === "managed",

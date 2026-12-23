@@ -10,6 +10,8 @@ import {
   AI_SIGN_IN_NEXT_KEY,
   readAiSignInStamp,
   sameSignIn,
+  viewerHasSeveralSignIns,
+  viewerListedConnectionLabel,
   viewerSignInLabel,
   type ViewerSignIns,
 } from "./aiSignIns";
@@ -55,6 +57,12 @@ export type RunFailurePresentation = {
   rawText: string;
   /** The failure block offers "Manage AI": the person's own AI connection can fix it. */
   manageAi?: boolean;
+  /**
+   * The AI refused the sign-in or key the turn ran on, so it has to be made
+   * again: its owner reads which of their sign-ins that is, once they have
+   * more than one ({@link signInAgainForViewer}).
+   */
+  signInAgain?: boolean;
   /** Resending to this sign-in cannot work until its plan resets. */
   planLimit?: boolean;
   /**
@@ -686,6 +694,38 @@ export function nextSignInForViewer(
   const agent = nextSignIn.agentName ? `${nextSignIn.agentName}'s` : "This agent's";
   const sentence = `${stopped} reached its plan's limit, so this turn stopped. ${agent} next turns use ${next}.`;
   return { sentence: readsPlainlyForChatActivity(sentence) ? sentence : null };
+}
+
+/**
+ * What a failure on a sign-in that has to be made again shows the turn's own
+ * person once they have more than one sign-in: "{Sign-in} needs you to sign in
+ * again.", naming the connection the controller stamped the failure with
+ * (`aiSignIn`) as Your AI lists it, so they renew that one and not another.
+ * Null, and the failure's own sentence shows, for anyone else and whenever
+ * that would name nothing to renew: the chat must know the turn to be theirs
+ * (`owner`), the stamp must name one of their own connections that Your AI
+ * still lists (`signIns`; not one removed or replaced since, such as by a
+ * Sign in again already made), they must have several sign-ins, and the name
+ * must read plainly in a failure (docs/Chat-Activity.md).
+ */
+export function signInAgainForViewer(
+  presentation: Pick<RunFailurePresentation, "signInAgain">,
+  metadata: unknown,
+  viewer: { owner: TurnEngineTurnOwner | null; signIns: ViewerSignIns | null },
+): string | null {
+  if (!presentation.signInAgain || !viewer.signIns || viewer.owner?.isViewer !== true) {
+    return null;
+  }
+  const stamp = readAiSignInStamp(metadata);
+  if (!stamp || viewerHasSeveralSignIns(viewer.signIns) !== true) {
+    return null;
+  }
+  const label = viewerListedConnectionLabel(stamp.signIn, viewer.signIns);
+  if (!label) {
+    return null;
+  }
+  const sentence = `${label} needs you to sign in again.`;
+  return readsPlainlyForChatActivity(sentence) ? sentence : null;
 }
 
 export const RETRYING_STATUS_DISPLAY_TEXT = "Trying again…";
@@ -1366,8 +1406,10 @@ const PROXY_DIAGNOSTIC_ADDRESS = /,\s*url:\s*[^\s,]+/giu;
  * "unexpected status …" diagnostic, read by proxyError. On Instafy AI the
  * person has nothing to fix, so it names no sign-in or account. On their own
  * AI it says what to do, in plain words, with "Manage AI" when settings can
- * fix it. Every proxy failure keeps "Try again", and its Details keep the
- * status and what the service said, without the proxy's address.
+ * fix it, and marks a sign-in that has to be made again, which the block
+ * names for its owner ({@link signInAgainForViewer}). Every proxy failure
+ * keeps "Try again", and its Details keep the status and what the service
+ * said, without the proxy's address.
  */
 function aiUnavailablePresentation(
   rawText: string,
@@ -1386,6 +1428,7 @@ function aiUnavailablePresentation(
     friendlyText: guidance.summary,
     rawText: details,
     manageAi: guidance.actionKind === "open_ai_settings",
+    ...(guidance.signInAgain ? { signInAgain: true } : {}),
   };
 }
 

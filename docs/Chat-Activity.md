@@ -235,7 +235,10 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   read by `proxyError.ts`), the sentence never names the plumbing. On Instafy AI
   (`aiAccessMode: managed` on the run's final message) it reads "Instafy AI isn't answering right
   now."; on the person's own AI it says what happened ("Your AI connection needs you to sign in
-  again.") and adds "Manage AI" when AI settings can fix it. A Persistent turn that reached
+  again.") and adds "Manage AI" when AI settings can fix it. A sign-in to make again is named for
+  the turn's own person once they have more than one sign-in ("Work needs you to sign in again.",
+  from the failure's `aiSignIn` stamp, while Your AI still lists that connection), so they renew
+  that one and not another. Nobody else reads the name. A Persistent turn that reached
   its cap names the 50 model requests and suggests a fresh message. An
   unclassified failure has a short fallback when the raw error is unsuitable for the chat. The
   raw text behind Details keeps them all (`runFailurePresentation.ts`), except the proxy's own
