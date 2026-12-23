@@ -154,7 +154,7 @@ export function GroupDialog({ group, candidates = [], isPrivateChat, title, stop
       {session && me?.status === "joined" && <>
         {others.length > 0 && <ul role="list" aria-label="Other participants" className="flex shrink-0 flex-col gap-1.5">
           {others.map(person => <li key={person.userId} className="flex items-center gap-2">
-            {person.status === "joined" && <ParticipantAvatar key={session.sessionId} projectId={group.projectId}
+            {group.checked && person.status === "joined" && <ParticipantAvatar key={session.sessionId} projectId={group.projectId}
               viewerId={me.userId} userId={person.userId} name={person.name} />}
             <div className="min-w-0 flex-1">
               <div className="truncate font-medium">{person.name}</div>

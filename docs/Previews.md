@@ -626,8 +626,10 @@ see your position while the preview is visible. If you start sharing from anothe
 that device can send new positions to the group.
 
 When you open **Group** after joining, Studio can show the profile photos of other joined
-participants. Studio checks that both people can still access the space. If a photo is
-missing or unavailable, you’ll see initials or a placeholder. Photos stay inside Studio.
+participants. Studio checks that both people can still access the space. If the controller
+rejects a location update because the group or sharing device may have changed, Studio
+checks the participant list again before requesting photos. Unavailable photos show
+initials or a placeholder. Photos stay inside Studio.
 The site receives no profile data from this lookup. A live position includes only a
 local alias, a short display label and movement details. Joining never turns on GPS.
 
