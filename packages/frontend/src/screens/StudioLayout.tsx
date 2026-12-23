@@ -378,7 +378,7 @@ function StudioLayoutInner() {
     userId: currentUserId, orgKey: navigationScope.orgKey, projects: projectList, projectId: activeProjectId,
     ready: conversationTabsRestored && projectReadyForWorkspace && !controllerProjectMissing && conversationsProjectKey === activeProjectId
       && (!new URLSearchParams(location.search).get("projectId") || new URLSearchParams(location.search).get("projectId") === activeProjectId),
-    tabs: workspaceTabs, conversations, activeTab: activeWorkspaceTab,
+    tabs: workspaceTabs, conversations, runs, activeTab: activeWorkspaceTab,
   });
   const activeWorkspaceTabId = activeWorkspaceTab?.id ?? null;
   const activeWorkspaceTabKind = activeWorkspaceTab?.kind ?? null;

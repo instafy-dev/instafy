@@ -5,15 +5,16 @@ import { expect, it, vi } from "vitest";
 import { ConversationQuickTabs } from "../ConversationQuickTabs";
 import type { WorkspaceConversationTabState } from "../workspaceTabFactories";
 
-it("shows unsent drafts only on inactive chats", async () => {
+it("shows draft and reply cues only on inactive chats", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const node = document.createElement("div");
   const root = createRoot(node);
-  const tabs = ["One", "Two"].map(title => ({ id: title, title, dirty: true }));
+  const tabs = ["One", "Two"].map(title => ({ id: title, title, dirty: true, running: true }));
   try {
     await act(async () => root.render(<ConversationQuickTabs tabs={tabs} activeId="Two" scopeName="Workshop" onSelect={vi.fn()} onKeep={vi.fn()} onClose={vi.fn()} />));
+    expect(node.querySelectorAll('[title="Reply in progress"]')).toHaveLength(1);
     expect(node.querySelectorAll('[title="Unsent draft"]')).toHaveLength(1);
-    expect(node.querySelector('[data-tab-id="One"] button')?.getAttribute("aria-label")).toBe("One, unsent draft");
+    expect(node.querySelector('[data-tab-id="One"] button')?.getAttribute("aria-label")).toBe("One, reply in progress, unsent draft");
     expect(node.querySelector('[data-tab-id="Two"] button')?.getAttribute("aria-label")).toBe("Two");
   } finally {
     await act(async () => root.unmount());

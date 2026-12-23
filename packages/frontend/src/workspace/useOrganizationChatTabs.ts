@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ConversationState } from "../conversations/conversationState";
+import { isRunActivelyProgressing } from "../conversations/runLiveness";
+import type { RunRecord } from "../types";
 import type { ProjectListItem } from "../projects/useProjects";
 import type { WorkspaceTabState } from "./workspaceTabFactories";
 
@@ -17,6 +19,7 @@ export type OrganizationChatReference = {
 export type OrganizationChatTab = OrganizationChatReference & {
   spaceName: string;
   dirty?: boolean;
+  running?: boolean;
   /** A browser prompt of the person's waits in this chat (never kept). */
   attention?: boolean;
 };
@@ -50,7 +53,7 @@ function read(userId: string | null): State {
 }
 
 /** Navigation references only. Chat content, drafts and resource views retain their existing owners. */
-export function useOrganizationChatTabs({ userId, orgKey, projects, projectId, ready, tabs, conversations, activeTab }: {
+export function useOrganizationChatTabs({ userId, orgKey, projects, projectId, ready, tabs, conversations, runs, activeTab }: {
   userId: string | null;
   orgKey: string;
   projects: readonly Pick<ProjectListItem, "id" | "name" | "orgId">[];
@@ -58,6 +61,7 @@ export function useOrganizationChatTabs({ userId, orgKey, projects, projectId, r
   ready: boolean;
   tabs: readonly WorkspaceTabState[];
   conversations: readonly ConversationState[];
+  runs?: Readonly<Record<string, RunRecord>> | null;
   activeTab: WorkspaceTabState | null;
 }) {
   const [snapshot, setSnapshot] = useState(() => ({ userId, state: read(userId) }));
@@ -98,13 +102,22 @@ export function useOrganizationChatTabs({ userId, orgKey, projects, projectId, r
   const visible = useMemo(() => {
     const space = projects.find(item => item.id === projectId && (item.orgId ?? "personal") === orgKey);
     if (!space || !projectId) return [];
+    const running = new Set<string>();
+    const now = Date.now();
+    for (const run of Object.values(runs ?? {})) {
+      if (run.conversationId && (!run.projectId || run.projectId === projectId) && run.runType === "prompt" &&
+          run.status !== "awaiting_approval" && isRunActivelyProgressing(run, now, runs)) {
+        running.add(run.conversationId);
+      }
+    }
     return (currentState[projectId] ?? [])
       .filter(tab => tab.orgKey === orgKey)
       .map(tab => {
         // Keep draft status out of saved references and scope it to the loaded space.
         const chat = ready ? known.get(tab.conversationId) : undefined;
-        return { ...tab, spaceName: space.name, dirty: Boolean(chat?.draft.trim() || chat?.nextDraft?.trim()) };
+        return { ...tab, spaceName: space.name, running: Boolean(chat?.controllerId && running.has(chat.controllerId)),
+          dirty: Boolean(chat?.draft.trim() || chat?.nextDraft?.trim()) };
       });
-  }, [currentState, known, orgKey, projectId, projects, ready]);
+  }, [currentState, known, orgKey, projectId, projects, ready, runs]);
   return { tabs: visible };
 }

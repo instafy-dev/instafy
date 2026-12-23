@@ -90,3 +90,21 @@ it("recovers from malformed session storage without trusting stored IDs or extra
   props.ready = false; await render();
   expect(ids()).toEqual([organizationChatId("a", "same")]); expect(JSON.stringify(result.tabs)).not.toContain("content");
 });
+
+it("derives tab activity from live runs in the current space without saving it", async () => {
+  const run = { id: "job", conversationId: "remote", projectId: "a", status: "in_progress", runType: "prompt",
+    sessionId: null, promptId: null, progress: 0, progressStage: null, previewUrl: null, lastMessage: null,
+    metadata: null, createdAt: null, updatedAt: new Date().toISOString() } as const;
+  props.runs = { job: run };
+  await render();
+  expect(result.tabs[0].running).toBe(true);
+  expect(sessionStorage.getItem("instafy:organization-chat-tabs:v1:user")).not.toContain("running");
+  await visit("b");
+  expect(result.tabs[0].running).toBe(false);
+  await visit("a");
+  for (const status of ["success", "awaiting_approval", "failed"] as const) {
+    props.runs = { job: { ...run, status } };
+    await render();
+    expect(result.tabs[0].running).toBe(false);
+  }
+});
