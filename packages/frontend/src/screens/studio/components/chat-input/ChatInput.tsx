@@ -419,6 +419,13 @@ function ChatInputEditor(
               }
               onKeyDown?.(event);
             }}
+            onBlur={({ relatedTarget }) => {
+              // Lexical can restore its last caret on a later agent refresh,
+              // which reopens the iOS keyboard after a tap in the transcript.
+              if (relatedTarget instanceof Element && relatedTarget.closest(".chat-transcript-scroll")) {
+                editor.update(() => $setSelection(null));
+              }
+            }}
             onScroll={showGhostSuggestion ? syncGhostViewport : undefined}
             onPaste={onPaste}
             // The editor is a single line at rest and auto-grows with content
@@ -434,7 +441,7 @@ function ChatInputEditor(
         }
         ErrorBoundary={({ children }) => <>{children}</>}
       />
-      <OnChangePlugin onChange={handleChange} />
+      <OnChangePlugin ignoreSelectionChange onChange={handleChange} />
       <HistoryPlugin />
       <AssistantMentionsPlugin
         agentHandles={agentHandles}

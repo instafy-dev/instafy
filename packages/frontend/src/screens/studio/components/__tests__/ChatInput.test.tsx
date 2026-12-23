@@ -262,6 +262,42 @@ describe("ChatInput", () => {
     expect(editor.isComposing()).toBe(false);
   });
 
+  it.each(["", "!"])("keeps the transcript focused after a mention refresh with final edit %j", async edit => {
+    const onChange = vi.fn();
+    const render = (agentHandles: string[]) => act(async () => root.render(
+      <ChatInput value="Plan a trip" editorState={null} placeholder="Write"
+        agentHandles={agentHandles} onChange={onChange} onKeyDown={vi.fn()} />,
+    ));
+    await render([]);
+    const input = container.querySelector<HTMLElement>('[data-testid="chat-input"]')!;
+    const editor = getNearestEditorFromDOMNode(input)!;
+    const transcript = document.createElement("div");
+    transcript.className = "chat-transcript-scroll";
+    transcript.tabIndex = -1;
+    container.appendChild(transcript);
+    const text = input.querySelector("[data-lexical-text]")!.firstChild!;
+    const selection = window.getSelection()!;
+    await act(async () => {
+      input.focus();
+      selection.collapse(text, text.textContent!.length);
+      editor.update(() => { $getRoot().selectEnd(); });
+    });
+    onChange.mockClear();
+    await act(async () => {
+      if (edit) editor.update(() => { $getRoot().selectEnd().insertText(edit); });
+      transcript.focus();
+    });
+    selection.collapse(transcript, 0);
+
+    // Writing the old selection back into the editor reopens the iOS keyboard.
+    await render(["guide"]);
+    expect(selection.anchorNode).toBe(transcript);
+    expect(document.activeElement).toBe(transcript);
+    expect(input.textContent).toBe("Plan a trip" + edit);
+    if (edit) expect(onChange).toHaveBeenCalledWith("Plan a trip!", expect.any(String));
+    else expect(onChange).not.toHaveBeenCalled();
+  });
+
   it("does not bring focus back when sending after dismissing the keyboard", async () => {
     const ref = createRef<ChatInputHandle>();
     await act(async () => root.render(
