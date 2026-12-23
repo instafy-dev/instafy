@@ -262,7 +262,10 @@ export function placeReplyDrafts(messages: ChatMessage[], drafts: readonly ChatM
   return ownRows.length > 0 ? [...placed, ...ownRows] : placed;
 }
 
+// Spread a snapshot over at most five steps, within the agent’s 200 ms
+// cadence. A saved reply still takes over immediately.
 const DRAFT_STEP_MS = 32;
+const DRAFT_WINDOW_MS = 5 * DRAFT_STEP_MS;
 type DraftBurst = { length: number; deadline: number };
 type DisplayedDraft = ReplyDraft & { due?: DraftBurst };
 
@@ -282,13 +285,13 @@ function useDisplayedDrafts(conversationId: string | null, drafts: ReplyDraft[])
       const prior = last.drafts.find((entry) => entry.jobId === draft.jobId);
       const before = prior?.text ?? "";
       const remaining = draft.text.length - before.length;
-      if (remaining <= 96 || !draft.text.startsWith(before)) return draft;
+      if (remaining <= 16 || !draft.text.startsWith(before)) return draft;
       // Finish the earlier text on time without flushing a new burst on its deadline.
-      const latest = { length: draft.text.length, deadline: draft.updatedAt + 384 };
+      const latest = { length: draft.text.length, deadline: draft.updatedAt + DRAFT_WINDOW_MS };
       const due = prior?.due ?? latest;
       const step = ({ length, deadline }: DraftBurst) =>
         Math.ceil((length - before.length) / Math.max(1, Math.ceil((deadline - now) / DRAFT_STEP_MS)));
-      const target = before.length + Math.max(32, step(due), step(latest));
+      const target = before.length + Math.max(8, step(due), step(latest));
       if (target >= draft.text.length) return draft;
       // Leave URLs whole and skip spaces inside Markdown link labels.
       const boundary = draft.text.slice(target).search(draft.text.includes("://") ? /\s/u : /[\s。！？]/u);
