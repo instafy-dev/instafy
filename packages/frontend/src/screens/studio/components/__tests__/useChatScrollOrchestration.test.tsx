@@ -594,7 +594,11 @@ describe("useChatScrollController", () => {
       await render(false);
       await render(true);
       expect(filling()).toBe("true");
-      if (reason === "timeout") await act(async () => vi.advanceTimersByTime(3000));
+      if (reason === "timeout") {
+        await act(async () => vi.advanceTimersByTime(4_000));
+        expect(filling()).toBe("true");
+        await act(async () => vi.advanceTimersByTime(6_000));
+      }
       if (reason === "send") await render(true, true);
       if (reason === "failure") {
         await render(false);
