@@ -175,6 +175,13 @@ export function ClaudeCodeAutoStartBridge() {
       if (cancelled) {
         return;
       }
+      // Desktop answers that one only once a start or stop under way has
+      // finished, so the person may have started or stopped the space since:
+      // then the exit is over, and nothing is started for it.
+      const still = runtimeThatExitedByItself(await readDesktopRuntime(), projectId);
+      if (cancelled || still !== exited) {
+        return;
+      }
       visit.answeredExit = exited;
       if (!setUpHere) {
         return;

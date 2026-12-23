@@ -272,6 +272,32 @@ describe("Studio's start of a space where a Claude Code turn waits", () => {
       expect(mocks.startSpaceOnThisComputer).toHaveBeenCalledTimes(1);
     });
 
+    it("starts the space again once the runtime Desktop already ran when the person opened it exits", async () => {
+      desktopRuntime = runsHere("runtime-1");
+      await renderAndWait(1);
+      expect(mocks.startSpaceOnThisComputer).not.toHaveBeenCalled();
+
+      desktopRuntime = exited("runtime-1");
+      await renderAndWait(1);
+      expect(mocks.startSpaceOnThisComputer).toHaveBeenCalledTimes(1);
+    });
+
+    it("starts nothing for an exit the person's own Start or Stop settled while Studio was checking", async () => {
+      await startedOnOpening();
+      const invoke = vi.mocked(window.instafyDesktop!.invokeDesktopExtension!);
+      for (const settled of [runsHere("runtime-2"), { running: false }]) {
+        desktopRuntime = exited("runtime-1");
+        // Desktop answers whether Claude Code is set up only once that start or stop is done.
+        invoke.mockImplementationOnce(async () => {
+          desktopRuntime = settled;
+          return desktopStatus;
+        });
+        await renderAndWait(1);
+        await renderAndWait(1);
+      }
+      expect(mocks.startSpaceOnThisComputer).toHaveBeenCalledTimes(1);
+    });
+
     it("answers each exit once: a start that fails says why, as Start does, and is left to the person", async () => {
       await startedOnOpening();
       mocks.showStatus.mockClear();
