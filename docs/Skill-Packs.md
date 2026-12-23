@@ -53,6 +53,12 @@ version from one overall dimension and keeps its base on the ground. Open the ne
 and choose **View in AR** on a supported device. Hidden details and other dimensions
 remain estimates. Check physical fit on site.
 
+On a car with separate tires, rims and hubs, tap one tire and ask “Make this wheel
+20% larger in diameter.” Open the new model and ask “Do the same to the other three.”
+The plugin checks the two saved versions and resizes only the remaining wheels. Keep the
+preview, scene and edit record together so another machine can verify the change.
+“Undo that last change” returns to the version with one enlarged wheel.
+
 For a fitted bookshelf, give the opening width and clearance on each side. A 1,000 mm gap
 with 10 mm on each side leaves 980 mm for the entire model. The agent should ask for missing
 height and depth limits before building. For a rough concept, you can let it suggest sizes.
@@ -60,7 +66,7 @@ height and depth limits before building. For a rough concept, you can let it sug
 The pack includes the commands and recipes. On supported Linux x64 and ARM64 workers the first
 model can take a few minutes while the plugin prepares Blender. Later requests reuse verified
 packages when the same cache is available. If you run a local machine, see the
-[compatible Blender versions and setup options](https://github.com/instafy-dev/ar-skill-pack/blob/v0.5.0/README.md#editable-blender-models).
+[compatible Blender versions and setup options](https://github.com/instafy-dev/ar-skill-pack/blob/v0.6.0/README.md#editable-blender-models).
 
 ## Pinning
 
