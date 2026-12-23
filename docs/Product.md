@@ -413,6 +413,11 @@ The least recently visited entries are released first. The active transcript can
 pages while being read; leaving it applies the inactive budget. This is a payload budget, not a
 cap on total browser memory, and histories are not persisted to disk by this cache.
 
+When hidden activity leaves too few messages to fill the first screen of a saved chat,
+Studio keeps showing the loading pill while it fetches earlier messages and positions the
+view. It shows the available messages if the request stalls for three seconds, fails, or a
+new turn starts. Loading earlier history never hides a chat that is already open.
+
 Rapid revisits reuse cached data immediately. While visible, the selected chat refreshes its
 newest page every 10 seconds. When a full page of messages has arrived, Studio reads one more
 page before updating the transcript to keep the reader’s place. If there is still a gap, earlier

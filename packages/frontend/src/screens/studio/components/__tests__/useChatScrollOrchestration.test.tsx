@@ -43,6 +43,7 @@ function createCommandExecutionMessage(id: string): ChatMessage {
 }
 
 type HarnessProps = {
+  hasLiveActivity?: boolean;
   autoScrollSuspended?: boolean;
   clientHeight?: number;
   hasMoreHistory?: boolean;
@@ -67,6 +68,7 @@ function defineScrollMetrics(
 }
 
 function ScrollHarness({
+  hasLiveActivity,
   autoScrollSuspended = false,
   clientHeight = 200,
   hasMoreHistory = true,
@@ -80,6 +82,7 @@ function ScrollHarness({
   const {
     handleScrollContentRef,
     historyWindowUnderfilled,
+    fillingFirstScreen,
     requestOlderMessages,
     scrollContainerRef,
     scrollToBottom,
@@ -87,6 +90,7 @@ function ScrollHarness({
     showHistoryLoadButton,
   } = useChatScrollController({
     activeConversationId: "conv-test",
+    hasLiveActivity,
     historyVisit: visit("conv-test"),
     hasMoreHistory,
     isHistoryLoading,
@@ -101,6 +105,7 @@ function ScrollHarness({
     <div>
       <div
         data-testid="scroll-container"
+        data-filling={fillingFirstScreen}
         ref={(node) => {
           scrollContainerRef.current = node;
           if (node) {
@@ -527,6 +532,7 @@ describe("useChatScrollController", () => {
 
   it("auto-loads older history while the loaded transcript underfills the viewport", async () => {
     const loadOlderMessages = vi.fn();
+    const filling = () => container.querySelector<HTMLElement>('[data-testid="scroll-container"]')!.dataset.filling;
 
     await act(async () => {
       root.render(
@@ -539,6 +545,7 @@ describe("useChatScrollController", () => {
     });
 
     expect(loadOlderMessages).toHaveBeenCalledTimes(1);
+    expect(filling()).toBe("true");
     expect(container.querySelector('[data-testid="history-underfilled"]')?.textContent).toBe("underfilled");
 
     await act(async () => {
@@ -552,6 +559,7 @@ describe("useChatScrollController", () => {
     });
 
     expect(loadOlderMessages).toHaveBeenCalledTimes(2);
+    expect(filling()).toBe("true");
 
     await act(async () => {
       root.render(
@@ -565,6 +573,39 @@ describe("useChatScrollController", () => {
 
     expect(loadOlderMessages).toHaveBeenCalledTimes(2);
     expect(container.querySelector('[data-testid="history-underfilled"]')?.textContent).toBe("filled");
+    expect(filling()).toBe("false");
+
+    // A taller window can want another page, but the conversation is already open.
+    await act(async () => root.render(<ScrollHarness loadOlderMessages={loadOlderMessages}
+      messages={[createMessage("newest")]} scrollHeight={500} clientHeight={500} />));
+    expect(filling()).toBe("false");
+  });
+
+  it.each(["send", "timeout", "failure"])("releases the first screen on %s and keeps it visible", async reason => {
+    const messages = [createMessage("newest")];
+    const loadOlderMessages = vi.fn();
+    const render = (loading: boolean, live = false) => act(async () => root.render(
+      <ScrollHarness messages={messages} scrollHeight={200} loadOlderMessages={loadOlderMessages}
+        isHistoryLoading={loading} hasLiveActivity={live} />,
+    ));
+    const filling = () => container.querySelector<HTMLElement>('[data-testid="scroll-container"]')!.dataset.filling;
+    vi.useFakeTimers();
+    try {
+      await render(false);
+      await render(true);
+      expect(filling()).toBe("true");
+      if (reason === "timeout") await act(async () => vi.advanceTimersByTime(3000));
+      if (reason === "send") await render(true, true);
+      if (reason === "failure") {
+        await render(false);
+        expect(container.textContent).toContain("Load older messages");
+      }
+      expect(filling()).toBe("false");
+      await render(true);
+      expect(filling()).toBe("false");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps following new content if the reader returned to the bottom before older history landed", async () => {

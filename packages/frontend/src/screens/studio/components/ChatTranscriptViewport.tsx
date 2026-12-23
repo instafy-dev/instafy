@@ -33,6 +33,7 @@ export function ChatTranscriptViewport({
   scrollContainerRef,
   scrollPaddingBottom,
   waitingForSpeakers,
+  fillingFirstScreen,
 }: {
   ariaLabel: string;
   children: ReactNode;
@@ -43,6 +44,7 @@ export function ChatTranscriptViewport({
   onScrollbarWidthChange?: (width: number) => void;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   waitingForSpeakers?: boolean;
+  fillingFirstScreen?: boolean;
   scrollPaddingBottom?: CSSProperties["paddingBottom"] | null;
 }) {
   const [scrollbarWidth, setScrollbarWidth] = useState(0);
@@ -69,6 +71,7 @@ export function ChatTranscriptViewport({
     scrollStyle.paddingTop = CHAT_TRANSCRIPT_HEADER_INSET_PX;
     scrollStyle.scrollPaddingTop = CHAT_TRANSCRIPT_HEADER_INSET_PX;
   }
+  if (fillingFirstScreen) scrollStyle.visibility = "hidden";
   if (scrollPaddingBottom) {
     scrollStyle.paddingBottom = scrollPaddingBottom;
   }
@@ -85,6 +88,7 @@ export function ChatTranscriptViewport({
         data-testid="chat-message-scroll"
         aria-label={ariaLabel}
         role="log"
+        inert={fillingFirstScreen}
         tabIndex={-1}
         onScroll={onScroll}
         onContextMenu={onContextMenu}
@@ -97,6 +101,11 @@ export function ChatTranscriptViewport({
           </div>
         ) : children}
       </div>
+      {fillingFirstScreen ? (
+        <div className="pointer-events-none absolute inset-x-0" style={{ bottom: scrollPaddingBottom ?? 0 }}>
+          <ChatLoadingPill>Loading messages…</ChatLoadingPill>
+        </div>
+      ) : null}
     </div>
   );
 }
