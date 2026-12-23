@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FrontendTurnEngineAgentAiNoteProps } from "../../frontendFeatureModule";
 import type { ControllerRuntimeClaudeCodeLogin, ControllerRuntimeStatusEntry } from "../../../services/runtimeController/runtimes";
 import { ClaudeCodeAgentAiNote } from "../ClaudeCodeAgentAiNote";
-import { forgetClaudeCodeDesktopRefusalForTests } from "../claudeCodeDesktop";
+import { forgetClaudeCodeDesktopRefusalForTests, forgetClaudeCodeRuntimesHereForTests } from "../claudeCodeDesktop";
 import { bannedWordIn } from "./claudeCodeBannedWords";
 
 // docs/Local-Engine-Turns.md 11.14: in Desktop, on a computer where Claude
@@ -40,6 +40,7 @@ describe("the agent editor's note under Claude Code", () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     forgetClaudeCodeDesktopRefusalForTests();
+    forgetClaudeCodeRuntimesHereForTests();
     invokeDesktopExtension = vi.fn(async () => ({ supported: true, found: false, consented: false }));
     Object.assign(window, { instafyDesktop: { invokeDesktopExtension } });
     container = document.createElement("div");
@@ -146,6 +147,34 @@ describe("the agent editor's note under Claude Code", () => {
     runtimeStatus.runtimes = [computer("Laptop", { signedIn: null })];
     await render({ runtimeStatus, signInId });
     expect(note()).toBeNull();
+  });
+
+  // Studio names every runtime Desktop starts "Instafy Desktop"
+  // (runtime/desktopSpaceStart.ts): the app, never a computer to sign in on.
+  it("names this computer to a person at it, and never Instafy Desktop as a computer", async () => {
+    const mac = computer("Instafy Desktop", { signedIn: false });
+    const runtimeStatus = { preferredRuntimeId: null, runtimes: [mac], claudeCodeLane: true as const };
+    invokeDesktopExtension.mockResolvedValue({ supported: true, found: true, consented: true });
+    Object.assign(window, {
+      instafyDesktop: {
+        invokeDesktopExtension,
+        desktopRuntimeStatus: async () => ({ running: true, projectId: "project-1", runtimeId: mac.runtimeId }),
+      },
+    });
+    await render({ runtimeStatus, signInId });
+    expect(note()).toBe("Sign in to Claude Code on this computer to use this login.");
+    expect(container.querySelector("details")?.textContent).toContain(
+      "Open Your AI → Connections → Claude Code on this computer → Manage.",
+    );
+    expect(container.textContent).not.toMatch(/that Mac|Instafy Desktop/);
+
+    // On a phone, or at another computer.
+    forgetClaudeCodeRuntimesHereForTests();
+    delete (window as { instafyDesktop?: unknown }).instafyDesktop;
+    await render({ runtimeStatus, signInId });
+    expect(note()).toBe("Sign in to Claude Code on your computer to use this login.");
+    expect(container.querySelector("details")?.textContent).toContain("On that Mac, open Instafy Desktop");
+    expect(bannedWordIn(container.textContent ?? "")).toBeNull();
   });
 
   // Claude Code runs only in Instafy Desktop on a Mac (docs/Local-Engine-Turns.md

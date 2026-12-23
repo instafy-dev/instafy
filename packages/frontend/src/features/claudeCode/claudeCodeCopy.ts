@@ -50,6 +50,9 @@ export const CLAUDE_CODE_COPY = {
       "In Instafy Desktop on your Mac, open Your AI → Connections → Claude Code on this computer → Manage. Check this login and choose Set up on this computer if needed.",
     signInSteps:
       "On that Mac, open Instafy Desktop → Your AI → Connections → Claude Code on this computer → Manage. Follow the sign-in instructions for this login.",
+    /** The same, in Instafy Desktop on that very Mac. */
+    signInStepsHere:
+      "Open Your AI → Connections → Claude Code on this computer → Manage. Follow the sign-in instructions for this login.",
     /** A save the controller refused because the switch doesn't cover the person (11.3). */
     notAllowed: "Claude Code turns aren't on for your account.",
     /** A save naming a login that is no longer the person's, such as one just deleted (11.19). */

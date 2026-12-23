@@ -173,9 +173,10 @@ export interface FrontendTurnEnginePresentation {
   ): string;
   /**
    * For words that read what the engine loads for the viewer, such as their
-   * own sign-ins: called while a line of the engine's shows, with `onChange`
-   * for when its lines may read differently. Returns the call that stops it.
-   * Without it, a line reads the same until what it is given changes.
+   * own sign-ins: called while a line of the engine's, or a failed turn's
+   * sentence to its own person, shows, with `onChange` for when its words may
+   * read differently. Returns the call that stops it. Without it, they read
+   * the same until what they are given changes.
    */
   subscribe?(onChange: () => void): () => void;
 }

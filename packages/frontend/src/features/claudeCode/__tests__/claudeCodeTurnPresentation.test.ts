@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TurnEngineFailureInput } from "../../../conversations/runFailurePresentation";
 import { formatUsageLimitResetTime } from "../../../conversations/usageLimitReset";
 import type {
@@ -24,6 +24,8 @@ import {
   readClaudeCodeStampLoginId,
   type ClaudeCodeFailureCode,
 } from "../claudeCodeTurnPresentation";
+import { CLAUDE_CODE_COPY } from "../claudeCodeCopy";
+import { forgetClaudeCodeRuntimesHereForTests, readThisComputerRuntime } from "../claudeCodeDesktop";
 import { setClaudeCodeLogins, setClaudeCodeLoginsLoaderForTests } from "../claudeCodeLoginsStore";
 import { bannedWordIn } from "./claudeCodeBannedWords";
 
@@ -97,7 +99,7 @@ function computer(logins: Record<string, ControllerRuntimeClaudeCodeLogin>, runt
 // docs/Local-Engine-Turns.md 5.5, one row per code.
 const EXPECTED: Record<ClaudeCodeFailureCode, string> = {
   not_signed_in:
-    "Claude Code isn't signed in on the computer running this space. Open a terminal there, run claude and sign in, then send your message again.",
+    "Claude Code isn't signed in on the computer running this space. In a terminal there, run claude and sign in with /login, then send your message again.",
   plan_limit:
     "Your Claude plan's usage limit was reached, so this turn stopped. Send your message again after it resets.",
   subscription_unusable:
@@ -130,6 +132,29 @@ const EXPECTED: Record<ClaudeCodeFailureCode, string> = {
     "This Claude Code turn stopped because Instafy on your computer stopped, and it won't run again. Send it again to start over.",
 };
 
+/** The person's logins, the first one first. */
+const TWO_LOGINS = [
+  { id: PERSONAL, label: "Personal", createdAt: "" },
+  { id: WORK, label: "Work", createdAt: "" },
+];
+
+/** A turn that failed because the login its lease took isn't signed in, or, with null, a stamp that names none. */
+function notSignedIn(loginId: string | null, overrides: Partial<TurnEngineFailureInput> = {}): TurnEngineFailureInput {
+  return failure("not_signed_in", {
+    metadata: {
+      aiAccessMode: "claude-code",
+      claudeCode: loginId ? { version: 1, loginId } : { version: 1 },
+      claudeCodeFailure: "not_signed_in",
+    },
+    ...overrides,
+  });
+}
+
+/** A runtime of the person's, by the name it goes by. */
+function named(displayName: string, runtimeId = "runtime-1"): ControllerRuntimeStatusEntry {
+  return { ...computer({}, runtimeId), displayName };
+}
+
 /** Every sentence a Claude Code turn can show, from the module's own functions. */
 function everyTurnSentence(): string[] {
   const sentences = Object.keys(EXPECTED).map((code) => describeClaudeCodeTurnFailure(failure(code)));
@@ -137,6 +162,10 @@ function everyTurnSentence(): string[] {
     describeClaudeCodeTurnFailure(
       failure("not_signed_in", { runtime: runtimeEntry({ ready: true, reason: null, cli: "2.1.400", verified: false }) }),
     ),
+    describeClaudeCodeTurnFailure(notSignedIn(WORK), TWO_LOGINS),
+    describeClaudeCodeTurnFailure(notSignedIn(WORK), TWO_LOGINS, true),
+    describeClaudeCodeTurnFailure(notSignedIn(null), null, true),
+    describeClaudeCodeTurnFailure(failure("binary_missing"), null, true),
     describeClaudeCodeTurnFailure(failure("plan_limit", { rawText: "5-hour limit reached ∙ resets 2pm" })),
     describeClaudeCodeTurnFailure(
       failure("subscription_unusable", {
@@ -207,6 +236,111 @@ describe("Claude Code turn wording", () => {
     expect(describeClaudeCodeTurnFailure(failure("not_signed_in", { runtime: unknown }))).toBe(EXPECTED.not_signed_in);
     // The flag belongs to not_signed_in alone.
     expect(describeClaudeCodeTurnFailure(failure("crashed", { runtime: unverified }))).toBe(EXPECTED.crashed);
+  });
+
+  // A plain `claude` in a terminal opens one login's folder: with several, the
+  // person may have nothing to sign in to there (docs/Local-Engine-Turns.md 11.19).
+  it("names the login that isn't signed in, and where its folder is, once the person has more than one", () => {
+    const manage = "Your AI → Connections → Claude Code on this computer → Manage";
+    expect(manage).toContain(`${CLAUDE_CODE_COPY.yourAi.title} → ${CLAUDE_CODE_COPY.yourAi.manage}`);
+    const there =
+      `Claude Code isn't signed in to your “Work” login on the computer running this space. In Instafy Desktop there, open ${manage} to see this login's folder, sign in to it in a terminal with /login, then send your message again.`;
+    expect(describeClaudeCodeTurnFailure(notSignedIn(WORK), TWO_LOGINS)).toBe(there);
+    expect(describeClaudeCodeTurnFailure(notSignedIn(WORK, { runtime: named("Studio Mac") }), TWO_LOGINS)).toBe(
+      there.replace("the computer running this space", "Studio Mac"),
+    );
+    // At that very computer, Your AI is in the app they are in.
+    expect(describeClaudeCodeTurnFailure(notSignedIn(WORK), TWO_LOGINS, true)).toBe(
+      `Claude Code isn't signed in to your “Work” login on this computer. Open ${manage} to see this login's folder, sign in to it in a terminal with /login, then send your message again.`,
+    );
+    const unverified = runtimeEntry({ ready: true, reason: null, cli: "2.1.400", verified: false });
+    expect(describeClaudeCodeTurnFailure(notSignedIn(WORK, { runtime: unverified }), TWO_LOGINS)).toBe(
+      `${there} If you're signed in, this newer Claude Code may no longer let other apps use your sign-in.`,
+    );
+    // One login, none listed yet, a stamp that names none, or a login that isn't theirs: no name.
+    expect(describeClaudeCodeTurnFailure(notSignedIn(WORK), TWO_LOGINS.slice(1))).toBe(EXPECTED.not_signed_in);
+    expect(describeClaudeCodeTurnFailure(notSignedIn(WORK), null)).toBe(EXPECTED.not_signed_in);
+    expect(describeClaudeCodeTurnFailure(notSignedIn(null), TWO_LOGINS)).toBe(EXPECTED.not_signed_in);
+    expect(describeClaudeCodeTurnFailure(notSignedIn("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"), TWO_LOGINS)).toBe(
+      EXPECTED.not_signed_in,
+    );
+  });
+
+  it("gives one remedy for a login that isn't signed in, in the chat and in Your AI", () => {
+    const logins = CLAUDE_CODE_COPY.yourAi.logins;
+    const remedy = "run claude and sign in with /login";
+    for (const sentence of [
+      logins.notSignedInUsualFolder,
+      EXPECTED.not_signed_in,
+      describeClaudeCodeTurnFailure(notSignedIn(null), null, true),
+    ]) {
+      expect(sentence).toMatch(new RegExp(`In a terminal(?: there)?, ${remedy}[.,]`, "u"));
+    }
+    // A login with a folder of its own: the same, in that folder.
+    for (const sentence of [logins.notSignedIn, describeClaudeCodeTurnFailure(notSignedIn(WORK), TWO_LOGINS)]) {
+      expect(sentence).toMatch(/\bin a terminal\b/iu);
+      expect(sentence).toMatch(/\bthis (?:login's )?folder\b/u);
+      expect(sentence).toContain("with /login");
+    }
+  });
+
+  // Studio names every runtime Desktop starts "Instafy Desktop"
+  // (runtime/desktopSpaceStart.ts), which names no computer.
+  describe("the computer a failed turn ran on", () => {
+    const HERE = "99999999-8888-4777-8666-555555555555";
+
+    beforeEach(() => {
+      forgetClaudeCodeRuntimesHereForTests();
+      vi.stubGlobal("window", {
+        instafyDesktop: { desktopRuntimeStatus: async () => ({ running: true, projectId: "project-1", runtimeId: HERE }) },
+      });
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      forgetClaudeCodeRuntimesHereForTests();
+    });
+
+    const ranOn = (code: ClaudeCodeFailureCode, entry: ControllerRuntimeStatusEntry) =>
+      describeClaudeCodeTurnFailure(failure(code, { runtime: entry }));
+
+    it("is this computer to the person at it, once Instafy Desktop says it ran the turn here", async () => {
+      const desktop = named("Instafy Desktop", HERE);
+      // Until Desktop answers, and on every other computer, never the app's name.
+      expect(ranOn("not_signed_in", desktop)).toBe(EXPECTED.not_signed_in);
+      await readThisComputerRuntime();
+      expect(ranOn("not_signed_in", desktop)).toBe(
+        "Claude Code isn't signed in on this computer. In a terminal, run claude and sign in with /login, then send your message again.",
+      );
+      expect(ranOn("binary_missing", desktop)).toBe(
+        "Instafy Desktop can't find Claude Code on this computer. Set it up again in Your AI, then send your message again.",
+      );
+      // Another of their computers is not this one, whatever both go by.
+      expect(ranOn("not_signed_in", named("Instafy Desktop", "another-runtime"))).toBe(EXPECTED.not_signed_in);
+      expect(ranOn("not_signed_in", named("Studio Mac", "another-runtime"))).toContain("isn't signed in on Studio Mac.");
+    });
+
+    it("stays this computer once Desktop replaced the runtime that ran it", async () => {
+      await readThisComputerRuntime();
+      vi.stubGlobal("window", {
+        instafyDesktop: { desktopRuntimeStatus: async () => ({ running: true, projectId: "project-1", runtimeId: "replacement" }) },
+      });
+      await readThisComputerRuntime();
+      expect(ranOn("not_signed_in", named("Instafy Desktop", HERE))).toContain("isn't signed in on this computer.");
+    });
+
+    it("is asked of Desktop while a line of the engine's shows, and told to it", async () => {
+      setClaudeCodeLoginsLoaderForTests(async () => ({ success: true, logins: [] }));
+      const changed = vi.fn();
+      const stop = CLAUDE_CODE_TURN_PRESENTATION.subscribe?.(changed);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(changed).toHaveBeenCalled();
+      expect(CLAUDE_CODE_TURN_PRESENTATION.describeTurnFailure(notSignedIn(null, { runtime: named("Instafy Desktop", HERE) }))).toContain(
+        "on this computer.",
+      );
+      stop?.();
+      setClaudeCodeLoginsLoaderForTests(null);
+    });
   });
 
   it("adds the reset time to plan_limit when the failure's text gives one", () => {

@@ -1180,10 +1180,11 @@ reasoning.
 
 The agent can be saved before Claude Code is ready. With no logins, **Show setup steps** explains
 how to enable Claude Code and start the space on Desktop. If the selected login is signed out,
-show the name of the user's computer only when the controller reports it for that login. A ready
-login on another computer takes precedence. When no Mac is running the space with the saved login,
-a phone, the web and Instafy Desktop on Windows or Linux, which can't run Claude Code, say to start
-it in Instafy Desktop on the Mac. To add the existing login to that Mac, open
+show the name of the user's computer only when the controller reports it for that login: "this
+computer" in Instafy Desktop on that computer, and never "Instafy Desktop", which names the app. A
+ready login on another computer takes precedence. When no Mac is running the space with the saved
+login, a phone, the web and Instafy Desktop on Windows or Linux, which can't run Claude Code, say to
+start it in Instafy Desktop on the Mac. To add the existing login to that Mac, open
 **Your AI → Connections → Claude Code on this computer → Manage → Set up on this computer**.
 A pending list is distinct from an empty one.
 

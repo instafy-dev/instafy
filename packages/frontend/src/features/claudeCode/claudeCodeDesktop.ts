@@ -342,6 +342,49 @@ export async function invokeClaudeCodeDesktopAction(
   return status;
 }
 
+// The runtimes Desktop has run on this computer, by id, as far as this page
+// has read them. An id is one runtime's for good, so one Desktop replaced
+// since (4.3) still tells that what it ran, ran here.
+const runtimesHere = new Set<string>();
+const runtimesHereListeners = new Set<() => void>();
+let runtimeHereRead: Promise<unknown> | null = null;
+
+function noteRuntimeHere(runtimeId: string): void {
+  if (!runtimeId || runtimesHere.has(runtimeId)) {
+    return;
+  }
+  runtimesHere.add(runtimeId);
+  for (const listener of [...runtimesHereListeners]) {
+    listener();
+  }
+}
+
+/** Whether Desktop has said that this runtime runs, or ran, on this computer. */
+export function claudeCodeRuntimeIsHere(runtimeId: string | null | undefined): boolean {
+  return runtimesHere.has(runtimeId ?? "");
+}
+
+/**
+ * Asks Desktop which runtime it runs now, and calls `listener` when that one
+ * was not known to be here: what names the computer a turn ran on subscribes
+ * while it shows. Outside Desktop there is nothing to ask.
+ */
+export function subscribeClaudeCodeRuntimesHere(listener: () => void): () => void {
+  runtimesHereListeners.add(listener);
+  runtimeHereRead ??= readThisComputerRuntime().finally(() => {
+    runtimeHereRead = null;
+  });
+  return () => {
+    runtimesHereListeners.delete(listener);
+  };
+}
+
+export function forgetClaudeCodeRuntimesHereForTests(): void {
+  runtimesHere.clear();
+  runtimesHereListeners.clear();
+  runtimeHereRead = null;
+}
+
 /** The space Desktop runs a runtime for on this computer, and that runtime, or null. */
 export async function readThisComputerRuntime(): Promise<{ projectId: string; runtimeId: string } | null> {
   const bridge = desktopBridge();
@@ -355,6 +398,7 @@ export async function readThisComputerRuntime(): Promise<{ projectId: string; ru
     }
     const projectId = typeof status.projectId === "string" ? status.projectId.trim() : "";
     const runtimeId = typeof status.runtimeId === "string" ? status.runtimeId.trim() : "";
+    noteRuntimeHere(runtimeId);
     return projectId && runtimeId ? { projectId, runtimeId } : null;
   } catch {
     return null;
