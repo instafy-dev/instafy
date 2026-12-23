@@ -83,8 +83,9 @@ export function ClaudeCodeWaitingNote({
   // this note read the same login.
   const loginId = readClaudeCodeStampLoginId(runMetadata);
   // Desktop starts and stops its runtime without telling Studio; the space's
-  // runtimes change when it does, and a start from here ends.
-  const runtimeIdsKey = runtimes.map((entry) => entry.runtimeId).join("\u0000");
+  // runtimes change when it does, and a start from here ends. A start adds a
+  // runtime, and a stop, or an exit, only changes the status of one that stays.
+  const runtimesKey = runtimes.map((entry) => `${entry.runtimeId}\u0001${entry.status}`).join("\u0000");
 
   useEffect(() => {
     const read = () => {
@@ -106,7 +107,7 @@ export function ClaudeCodeWaitingNote({
       generationRef.current += 1;
       window.removeEventListener("focus", read);
     };
-  }, [projectId, loginId, runtimeIdsKey, starting]);
+  }, [projectId, loginId, runtimesKey, starting]);
 
   if (!thisComputer || claudeCodePlanLimitResetsAt(runtimes, Date.now(), loginId) !== null) {
     return null;
