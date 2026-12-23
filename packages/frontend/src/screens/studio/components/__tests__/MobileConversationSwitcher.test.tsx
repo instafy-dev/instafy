@@ -75,6 +75,20 @@ describe("MobileConversationSwitcher", () => {
     expect(row.querySelector("span[aria-label]")?.getAttribute("aria-label")).toBe(label);
   });
 
+  it("shows reply and draft cues only for inactive chats and prioritizes approval", async () => {
+    props.tabs = props.tabs.map(tab => ({ ...tab, running: true, dirty: true }));
+    await render();
+    await click("trigger");
+    expect(query("tab-gateway")?.getAttribute("aria-label")).toContain("reply in progress, unsent draft, 3 unread messages");
+    expect(query("")?.querySelectorAll('[title="Reply in progress"]')).toHaveLength(1);
+    expect(query("")?.querySelectorAll('[title="Unsent draft"]')).toHaveLength(1);
+    expect(query("tab-current")?.getAttribute("aria-label")).toBe("Conversation 2, FrontendQA, Current");
+    props.tabs[0] = { ...props.tabs[0], attention: true, dirty: false };
+    await render();
+    expect(query("tab-gateway")?.getAttribute("aria-label")).toContain("approval needed, 3 unread messages");
+    expect(query("")?.querySelector('[title="Reply in progress"], [title="Unsent draft"]')).toBeNull();
+  });
+
   it("distinguishes organization open tabs from the current space's full chat directory", async () => {
     await render();
     await click("trigger");
