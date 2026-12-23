@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::time::UNIX_EPOCH;
 
+use origin_http_server::publish_policy::{RejectReason, unpublishable_reason};
 use origin_http_server::untrusted_git::list_untrusted_worktree_status;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
@@ -32,6 +33,28 @@ impl GitStatusEntry {
             code: code.into(),
             fingerprint,
         }
+    }
+
+    // A changed sampling budget, including on resume, is not evidence that
+    // this turn edited the file. Compare the detail common to both samples.
+    // Keep exact equality for operations such as restoring read-only pages.
+    pub(super) fn changed_for_receipt(&self, before: Option<&Self>) -> bool {
+        let Some(before) = before else { return true };
+        if self.code != before.code {
+            return true;
+        }
+        let (Some(a), Some(b)) = (&self.fingerprint, &before.fingerprint) else {
+            return self.fingerprint != before.fingerprint;
+        };
+        let mixed_match = |meta: &str, full: &str| {
+            let Some(fields) = meta.strip_prefix("file-meta:") else {
+                return false;
+            };
+            full.strip_prefix("file:")
+                .and_then(|f| f.rsplit_once(':'))
+                .is_some_and(|(metadata, _)| metadata == fields)
+        };
+        a != b && !mixed_match(a, b) && !mixed_match(b, a)
     }
 }
 
@@ -85,13 +108,21 @@ pub(super) async fn collect_git_status_porcelain(
     expand_embedded_repo_statuses(workspace_dir, &mut statuses).await;
 
     let fingerprint_root = workspace_dir.to_path_buf();
-    let mut fingerprint_paths = statuses.keys().cloned().collect::<Vec<_>>();
-    fingerprint_paths.sort();
+    let mut fingerprint_paths = statuses
+        .iter()
+        .map(|(path, status)| (status.code == "??", path.clone()))
+        .collect::<Vec<_>>();
     let fingerprints = tokio::task::spawn_blocking(move || {
+        // Put untracked build output and dependency trees last so they
+        // cannot displace an authored file from the bounded content sample.
+        for (deferred, path) in &mut fingerprint_paths {
+            *deferred = *deferred && unpublishable_reason(path) == Some(RejectReason::Excluded);
+        }
+        fingerprint_paths.sort_unstable();
         let mut budget = FingerprintBudget::default();
         fingerprint_paths
             .into_iter()
-            .map(|path| {
+            .map(|(_, path)| {
                 let fingerprint = workspace_path_fingerprint(&fingerprint_root, &path, &mut budget);
                 (path, fingerprint)
             })
@@ -321,6 +352,81 @@ mod tests {
         run_git(repo, &["init", "-b", "main"])?;
         run_git(repo, &["config", "user.name", "Instafy Test"])?;
         run_git(repo, &["config", "user.email", "test@instafy.dev"])?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_resumed_turn_compares_the_available_file_metadata() {
+        let meta = GitStatusEntry::new("??", Some("file-meta:100:42".into()));
+        let full = GitStatusEntry::new("??", Some("file:100:42:aa".into()));
+        assert!(!full.changed_for_receipt(Some(&meta)));
+        assert!(!meta.changed_for_receipt(Some(&full)));
+        assert!(full.changed_for_receipt(None));
+        for other in [
+            GitStatusEntry::new(" M", Some("file-meta:100:42".into())),
+            GitStatusEntry::new("??", Some("file-meta:101:42".into())),
+            GitStatusEntry::new("??", Some("file-meta:100:43".into())),
+            GitStatusEntry::new("??", Some("file:100:42:bb".into())),
+            GitStatusEntry::new("??", Some("link:100:42".into())),
+        ] {
+            assert!(full.changed_for_receipt(Some(&other)));
+        }
+    }
+
+    #[tokio::test]
+    async fn dependency_install_preserves_dirty_file_fingerprints() -> Result<()> {
+        use super::super::{collect_git_status_porcelain as snapshot, git_status_delta_paths};
+
+        let temp = tempfile::tempdir()?;
+        let workspace = temp.path();
+        init_repo(workspace)?;
+        run_git(
+            workspace,
+            &["config", "core.excludesFile", ".git/info/exclude"],
+        )?;
+        let dependencies = workspace.join("node_modules");
+        std::fs::create_dir_all(&dependencies)?;
+        let tracked = "node_modules/z-tracked.txt";
+        std::fs::write(workspace.join(tracked), "base\n")?;
+        run_git(workspace, &["add", "-f", tracked])?;
+        std::fs::write(workspace.join("z-untouched.md"), "unrelated\n")?;
+
+        // Both edits keep their Git status, length and mtime. Only the content hash changes.
+        let rewrite = |text: &str| -> Result<()> {
+            for name in [tracked, "z-notes.md"] {
+                let path = workspace.join(name);
+                std::fs::write(&path, text)?;
+                File::options()
+                    .write(true)
+                    .open(path)?
+                    .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000))?;
+            }
+            Ok(())
+        };
+        rewrite("alpha\n")?;
+        let before = snapshot(workspace).await.context("before install")?;
+        for i in 0..MAX_FINGERPRINT_FILES {
+            std::fs::write(dependencies.join(format!("{i}.js")), "x")?;
+        }
+        let installed = snapshot(workspace).await.context("after install")?;
+        assert_eq!(installed.len(), before.len() + MAX_FINGERPRINT_FILES);
+        assert_eq!(before["z-untouched.md"], installed["z-untouched.md"]);
+
+        // One new file costs one dependency its hash. The dependency
+        // is still on disk, unmodified, and should not count as an edit.
+        std::fs::write(workspace.join("z-new.md"), "new\n")?;
+        let added = snapshot(workspace).await.context("after addition")?;
+        let files =
+            super::super::infer_codex_files_from_git_status_delta(workspace, &installed, &added);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].workspace_path, "z-new.md");
+
+        rewrite("bravo\n")?;
+        let edited = snapshot(workspace).await.context("after edits")?;
+        assert_eq!(
+            git_status_delta_paths(&added, &edited),
+            [tracked, "z-notes.md"]
+        );
         Ok(())
     }
 
