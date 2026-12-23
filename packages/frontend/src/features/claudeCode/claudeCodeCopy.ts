@@ -79,6 +79,8 @@ export const CLAUDE_CODE_COPY = {
     title: "Claude Code on this computer",
     foundAt: "Found at",
     notFound: "Not found",
+    /** Under Manage, off, before any Find or Locate: nothing was looked for, so nothing is "not found". */
+    notLookedFor: "Not looked for yet",
     find: "Find",
     locate: "Locate…",
     enable: "Use Claude Code on this computer",
@@ -90,10 +92,15 @@ export const CLAUDE_CODE_COPY = {
     off: "Claude Code found. Allow your agents to use it here.",
     /**
      * Off, while Desktop has no find to offer and no problem to report: before
-     * any Find or Locate, or after Turn off when it holds none. After one that
-     * turned up nothing it can use, the row gives Desktop's reason instead.
+     * any Find or Locate, or after Turn off when it holds none. Nothing was
+     * looked for, so the row says what its button does, which looks first as
+     * Find does. After a Find or Locate that turned up nothing Desktop can
+     * use, the row gives Desktop's reason instead.
      */
-    offNotFound: "Claude Code not found. Open Manage to find or locate it.",
+    notSetUp:
+      "Not set up yet. Choose Use Claude Code on this computer to find the claude program and allow your agents to use it.",
+    /** Off, under Desktop's reason for a Find or Locate that turned up nothing it can use: where the actions it names are. */
+    underManage: "Find and Locate… are under Manage.",
     /** While Desktop replaces this computer's runtime after a change that leaves it on (4.3). */
     checking: "Checking this computer…",
     ready: "Ready on this computer.",
@@ -149,9 +156,12 @@ export const CLAUDE_CODE_COPY = {
     /**
      * The one-time note once it is on (5.3). It is left out while this
      * computer's runtime reports a Claude plan sign-in, the one kind of
-     * sign-in a runtime reports, and while the row checks a new runtime.
+     * sign-in a runtime reports, and while the row checks a new runtime. It
+     * shows before this computer has said whether the person is signed in,
+     * so it is a tip for someone who has never run claude, never a claim
+     * that they are not signed in.
      */
-    firstUse: "Sign in to Claude Code on this computer first: run claude in a terminal once.",
+    firstUse: "If you've never run claude on this computer, run it in a terminal once and sign in.",
     firstUseDismiss: "Got it",
     /**
      * The person's Claude Code logins (11.19): each a Claude Code folder they
