@@ -5,15 +5,14 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import { BOUND_FILE, executorOf, intentCatalog, loadBound, resolveIntent } from "./bound.mjs";
-import { applyDefaults, formatErrors, validate } from "./schema-lite.mjs";
+import { BOUND_FILE, executorOf, intentCatalog, loadBound, prepareIntentParams, resolveIntent } from "./bound.mjs";
 import { checkRecords, collectRecords } from "./apply.mjs";
 import { ownSiteWrites, releaseSiteWrites } from "./save-owner.mjs";
 import { AgentBudget, DEFAULT_AGENT_BUDGET_PER_HOUR } from "./budget.mjs";
 import { EventHub } from "./sse.mjs";
 import { JobManager } from "./jobs.mjs";
 import {
-  COMMAND_NAMES, MAX_COMMAND_BYTES, MAX_INTENT_BYTES, MAX_PARAMS_BYTES, PROTOCOL_VERSION, checkIntentEnvelope, hostMessage, safeText,
+  COMMAND_NAMES, MAX_COMMAND_BYTES, MAX_INTENT_BYTES, PROTOCOL_VERSION, checkIntentEnvelope, hostMessage, safeText,
 } from "./protocol.mjs";
 import { adminToken, bindDir, tokensEqual, viewerToken } from "./tokens.mjs";
 import { agentExecutorRefusal, agentUnavailableReason, agentUsesOwnerConversation, resolveControllerConfig } from "./config.mjs";
@@ -635,10 +634,8 @@ export function createBinder(options) {
       return json(res, 409, { status: "rejected", id: msg.id, reason: "ask_via_host" });
     }
     if (!runnableFor(site, req).has(msg.name)) return json(res, 404, { status: "rejected", id: msg.id, reason: site.unavailable[msg.name] || "not available" });
-    const params = applyDefaults(def.params, msg.params);
-    if (Buffer.byteLength(JSON.stringify(params)) > MAX_PARAMS_BYTES) return json(res, 400, { status: "rejected", id: msg.id, reason: "params_too_large" });
-    const errors = validate(def.params, params);
-    if (errors.length) return json(res, 400, { status: "rejected", id: msg.id, reason: formatErrors(errors) });
+    const { params, reason } = prepareIntentParams(def, msg.params);
+    if (reason) return json(res, 400, { status: "rejected", id: msg.id, reason });
     // URL params: public addresses only, and inside agent.allowed_origins for agent intents (the page a viewer
     // points Octo's browser at is part of the prompt's attack surface).
     const allowedOrigins = executorOf(def) === "agent" ? def.agent?.allowed_origins || null : null;
