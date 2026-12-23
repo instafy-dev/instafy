@@ -619,7 +619,14 @@ write, extend a lease or verify a later paused handoff.
 
 For a single submission, a trusted registrar can link an independently
 verified GitHub pull request after the job finishes. Pause the automation
-and leave the route enabled. Verify the approved repository, proposal,
+and leave the route enabled. Use `runtime-controller --check-paused-support-submission`
+to recheck the original claim before each external action. It accepts the
+same single-submission input and returns the same boolean shape as the
+active check. It requires an unlocked, paused automation and the original
+unlinked report. These observations confer no provider permission. After
+linkage use only the delivery check below.
+
+Verify the approved repository, proposal,
 publication journal, protected checks and exact squash on the protected
 branch before invoking the controller. The commands make no GitHub calls.
 Keep the registrar and its database access separate from workers. Never

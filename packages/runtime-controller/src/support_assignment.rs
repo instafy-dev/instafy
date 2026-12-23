@@ -172,7 +172,7 @@ enum Evidence<'a> {
 }
 
 pub(crate) async fn check_single_submission(pool: &PgPool, input: &SingleSubmission) -> bool {
-    observe(pool, Evidence::Single(input))
+    observe(pool, Evidence::Single(input), Phase::Active)
         .await
         .unwrap_or(false)
 }
@@ -181,10 +181,20 @@ pub(crate) async fn check_single_submission(pool: &PgPool, input: &SingleSubmiss
 // or a reusable authorization for an external action. A user reply, role
 // change or revocation can invalidate the observation immediately.
 pub(crate) async fn check_completed_assignment(pool: &PgPool, input: &Assignment) -> bool {
-    observe(pool, Evidence::Full(input)).await.unwrap_or(false)
+    observe(pool, Evidence::Full(input), Phase::Active)
+        .await
+        .unwrap_or(false)
 }
 
-async fn observe(pool: &PgPool, input: Evidence<'_>) -> anyhow::Result<bool> {
+// A registrar needs the original claim after the owner has paused the job.
+// This separate operation cannot treat an active job as paused or vice versa.
+pub(crate) async fn check_paused_submission(pool: &PgPool, input: &SingleSubmission) -> bool {
+    observe(pool, Evidence::Single(input), Phase::Paused)
+        .await
+        .unwrap_or(false)
+}
+
+async fn observe(pool: &PgPool, input: Evidence<'_>, phase: Phase) -> anyhow::Result<bool> {
     let mut client = pool.get().await?;
     let tx = client.transaction().await?;
     prepare(&tx).await?;
@@ -196,7 +206,7 @@ async fn observe(pool: &PgPool, input: Evidence<'_>) -> anyhow::Result<bool> {
             &resolved
         }
     };
-    let current = locked_assignment(&tx, a, Phase::Active).await?;
+    let current = locked_assignment(&tx, a, phase).await?;
     tx.rollback().await?;
     Ok(current)
 }

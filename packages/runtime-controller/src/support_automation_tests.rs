@@ -3185,9 +3185,13 @@ async fn verify_pending_delivery(case: &SupportAutomation) -> anyhow::Result<()>
     let assignment = finish_support_assignment(case, false).await?;
     let report: Uuid = serde_json::from_value(assignment["reportId"].clone())?;
     let merge = merge_input(&assignment);
+    use crate::automations::assignment::{check_paused_submission, SingleSubmission};
+    let request: SingleSubmission = serde_json::from_value(merge["submission"].clone())?;
+    assert!(!check_paused_submission(&case.pool, &request).await);
     assert!(merge_observation(case, &merge, true).await?.is_none());
     assert!(merge_observation(case, &merge, false).await?.is_none());
     case.set_status("paused").await?;
+    assert!(check_paused_submission(&case.pool, &request).await);
     assert!(!single_current(case, &merge["submission"]).await?);
     for (key, value) in [
         ("repository", json!("example/../bad")),
@@ -3216,6 +3220,7 @@ async fn verify_pending_delivery(case: &SupportAutomation) -> anyhow::Result<()>
         )
         .await?;
     assert!(merge_observation(case, &merge, true).await?.is_none());
+    assert!(!check_paused_submission(&case.pool, &request).await);
     reply.rollback().await?;
     drop(conn);
     // SKIP LOCKED denies the competing writer. A concurrent commit can also
@@ -3237,6 +3242,7 @@ async fn verify_pending_delivery(case: &SupportAutomation) -> anyhow::Result<()>
     let (one, two) = (result(one)?, result(two)?);
     assert_ne!(one.is_some(), two.is_some());
     let version = one.or(two).expect("one link");
+    assert!(!check_paused_submission(&case.pool, &request).await);
     assert_eq!(version.len(), 27);
     let same = merge_observation(case, &merge, false).await?;
     assert_eq!(same.as_ref(), Some(&version));
@@ -3317,6 +3323,7 @@ async fn verify_pending_delivery(case: &SupportAutomation) -> anyhow::Result<()>
         StatusCode::CREATED
     );
     progress("received").await?;
+    assert!(!check_paused_submission(&case.pool, &request).await);
     assert_eq!(case.jobs().await?, 1);
     let actionable: bool = sql_one(
         &case.pool,

@@ -51,6 +51,14 @@ pub(crate) async fn check_submission() -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(crate) async fn check_paused_submission() -> anyhow::Result<()> {
+    let submission = input()?;
+    let pool = pool().await?;
+    let current = super::assignment::check_paused_submission(&pool, &submission).await;
+    println!("{}", serde_json::json!({"current":current}));
+    Ok(())
+}
+
 pub(crate) async fn record_merge() -> anyhow::Result<()> {
     let change = input()?;
     let pool = pool().await?;
