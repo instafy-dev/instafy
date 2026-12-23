@@ -2925,6 +2925,7 @@ async fn completed_assignment_fails_closed_during_withdrawal_and_after_a_reply(
             )
             .await??;
             assert!(!current, "{statement}");
+            assert!(!single_current(case, &single_submission(&input)).await?);
             edit.rollback().await?;
         }
         assert!(assignment_current(case, &input).await?);
@@ -2933,6 +2934,7 @@ async fn completed_assignment_fails_closed_during_withdrawal_and_after_a_reply(
             StatusCode::CREATED
         );
         assert!(!assignment_current(case, &input).await?);
+        assert!(!single_current(case, &single_submission(&input)).await?);
         Ok(())
     })
     .await
@@ -2943,6 +2945,10 @@ async fn completed_assignment_requires_the_exact_private_subscription_and_save(
 ) -> anyhow::Result<()> {
     with_fixture("support-assignment-recurring", async |case| {
         let input = finish_support_assignment(case, true).await?;
+        use sha2::{Digest, Sha256};
+        let mut one = single_submission(&input);
+        one["oneSubmissionSha256"] = json!(hex::encode(Sha256::digest(SHARED_STEPS)));
+        assert!(!single_current(case, &one).await?);
         let job: Uuid = serde_json::from_value(input["binding"]["jobId"].clone())?;
         let credential: Uuid = serde_json::from_value(input["credentialId"].clone())?;
         for field in [
@@ -3042,6 +3048,104 @@ async fn completed_assignment_requires_the_exact_private_subscription_and_save(
         )
         .await?;
         assert!(!assignment_current(case, &input).await?);
+        Ok(())
+    })
+    .await
+}
+
+// The handoff has the original approved selection and an independent
+// controller run result, but no direct access to the claim or runtime.
+fn single_submission(input: &Value) -> Value {
+    let mut request = input.clone();
+    let fields = request.as_object_mut().unwrap();
+    fields.remove("eventId");
+    fields.remove("claimedVersion");
+    fields.remove("activityAt");
+    fields.remove("runtimeId");
+    let enrollment = fields.remove("enrollment").unwrap();
+    fields.insert(
+        "oneSubmissionSha256".into(),
+        enrollment["oneSubmissionSha256"].clone(),
+    );
+    request
+}
+
+async fn single_current(case: &SupportAutomation, request: &Value) -> anyhow::Result<bool> {
+    use crate::automations::assignment::{check_single_submission, SingleSubmission};
+    let selection: SingleSubmission = serde_json::from_value(request.clone())?;
+    Ok(check_single_submission(&case.pool, &selection).await)
+}
+
+#[tokio::test]
+async fn completed_assignment_uses_the_stored_claim_for_one_submission() -> anyhow::Result<()> {
+    with_fixture("support-one-submission", async |case| {
+        let input = finish_support_assignment(case, false).await?;
+        let request = single_submission(&input);
+        assert!(single_current(case, &request).await?);
+        for key in [
+            "reportId",
+            "routeId",
+            "reporterId",
+            "ownerId",
+            "automationId",
+            "credentialId",
+        ] {
+            let mut other = request.clone();
+            other[key] = json!(Uuid::new_v4());
+            assert!(!single_current(case, &other).await?, "{key}");
+        }
+        for key in [
+            "projectId",
+            "conversationId",
+            "runId",
+            "jobId",
+            "originId",
+            "leaseId",
+        ] {
+            let mut other = request.clone();
+            other["binding"][key] = json!(Uuid::new_v4());
+            assert!(!single_current(case, &other).await?, "{key}");
+        }
+        for (key, wrong) in [
+            ("oneSubmissionSha256", "9".repeat(64)),
+            ("checkpoint", "8".repeat(64)),
+            ("privateBase", "7".repeat(40)),
+            ("savedRevision", "6".repeat(40)),
+            ("proposalPath", "another.json".to_string()),
+        ] {
+            let mut other = request.clone();
+            other[key] = json!(wrong);
+            assert!(!single_current(case, &other).await?, "{key}");
+        }
+        for field in [
+            "claimedVersion",
+            "activityAt",
+            "runtimeId",
+            "eventId",
+            "enrollment",
+        ] {
+            let mut injected = request.clone();
+            injected[field] = input[field].clone();
+            assert!(single_current(case, &injected).await.is_err(), "{field}");
+        }
+        let event: Uuid = serde_json::from_value(input["eventId"].clone())?;
+        let mut connection = case.pool.get().await?;
+        let edit = connection.transaction().await?;
+        edit.query_one(
+            "select id from support_automation_events where id=$1 for update",
+            &[&event],
+        )
+        .await?;
+        assert!(!single_current(case, &request).await?);
+        edit.rollback().await?;
+        assert!(single_current(case, &request).await?);
+        sql(
+            &case.pool,
+            "update automations set status='paused' where id=$1",
+            &[&case.automation_id],
+        )
+        .await?;
+        assert!(!single_current(case, &request).await?);
         Ok(())
     })
     .await

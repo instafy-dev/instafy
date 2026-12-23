@@ -590,6 +590,31 @@ prove model usage, grant repository access or authorize publication. Check
 the actual Git objects, provider permission and current case independently
 when admitting any external action. Never cache a positive result.
 
+#### Verify a single submission without a database login on the observer
+
+For a version 1 enrollment, the trusted controller can recover the original
+event ID, activity timestamp, database claim version and leasing runtime
+internally. The observer never needs those values from the worker. Use
+`runtime-controller --check-support-submission` with the same controller
+environment, size limit and exact boolean response as above.
+
+Supply `reportId` from the authorized submission, the selected `routeId`,
+`reporterId`, `ownerId`, `automationId` and `credentialId`, and the approved
+`oneSubmissionSha256` from the original enrollment. Include the same
+`binding`, `privateBase`, `savedRevision`, `proposalPath` and `checkpoint`
+as in the table. Omit `eventId`, `activityAt`, `claimedVersion`, `runtimeId`
+and `enrollment`. Extra fields fail the request.
+
+Take the job and run from the controller and verify the workspace lease,
+origin and Git objects independently. Treat a checkpoint in the saved file
+as an untrusted digest to compare. Never let the file select the report,
+route, enrollment, job or save. The controller checks the checkpoint against
+the stored submission using the original receipt's UTC spelling and separately
+matches the shared steps to the approved digest. It does this in the same
+transaction as the completed assignment check. The result is valid only for
+that observation while the automation is active. It cannot authorize a
+write, extend a lease or verify a later paused handoff.
+
 ### Test the job binding locally
 
 From the repository root, use a disposable, migrated PostgreSQL database
