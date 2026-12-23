@@ -154,6 +154,34 @@ describe("transcript padding under the composer", () => {
     expect(reported).toBe("70px");
   });
 
+  it("applies a late safe-area inset before the first transcript paint", async () => {
+    const resizeOverlay: Array<() => void> = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        if (target.matches('[data-testid="overlay"]')) {
+          resizeOverlay.push(() => this.callback([{ target } as ResizeObserverEntry], this));
+        }
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+
+    overlayTop = FRAME_BOTTOM - 66;
+    await act(async () => root.render(<Harness mountScroller />));
+    const scroller = container.querySelector<HTMLElement>('[data-testid="scroller"]')!;
+    expect(scroller.style.paddingBottom).toBe("78px");
+
+    // iOS replaces the 8px minimum with a 34px inset before paint.
+    overlayTop = FRAME_BOTTOM - 92;
+    act(() => {
+      for (const notify of resizeOverlay) notify();
+      expect(scroller.style.paddingBottom).toBe("104px");
+    });
+    await flushFrames();
+    expect(scroller.style.paddingBottom).toBe("104px");
+  });
+
   it("keeps keyboard reveals above the latest row without changing the scroll range", async () => {
     await act(async () => root.render(<Harness mountScroller />));
     const scroller = container.querySelector<HTMLElement>('[data-testid="scroller"]')!;
