@@ -870,7 +870,9 @@ and the old one stays, which Studio says. One whose old sign-in was removed mean
 second Sign in again of the same row, is a new sign-in like any other. Studio retires nothing on
 this path, takes the default for none of these, and only reports the new sign-in's test: closing the
 dialog before the sign-in finishes cancels it, and one that finishes after Studio has gone is
-settled all the same. Every device sign-in stores its ChatGPT account in its metadata, which the
+settled all the same. A dialog that comes back after the code has expired, as on a phone that froze
+its page, asks the controller before it says the code timed out, so a sign-in approved meanwhile
+still finishes there. Every device sign-in stores its ChatGPT account in its metadata, which the
 row's account hint shows.
 
 **Reconnect** is on every ChatGPT sign-in's row (Reconnect auth.json… in its menu). The upload says

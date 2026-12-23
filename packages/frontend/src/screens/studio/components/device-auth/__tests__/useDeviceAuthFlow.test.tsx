@@ -163,8 +163,14 @@ describe("useDeviceAuthFlow", () => {
     });
   });
 
-  it("turns an expired session into an actionable failure without polling", async () => {
-    sdkMock.startDeviceAuth.mockResolvedValue({
+  // The controller settles a sign-in by itself and keeps its answer after the
+  // code has expired. A phone tab frozen while its person approves the code in
+  // another app, or a laptop asleep, comes back past the expiry with the
+  // sign-in saved: Studio asks, and finishes it, before it calls the code
+  // timed out.
+  describe("a session past its code's expiry", () => {
+    const TIMED_OUT = "Device login timed out. Generate a new code and try again.";
+    const expiredStart = () => ({
       success: true,
       sessionId: "expired-session",
       verificationUrl: "https://auth.openai.com/codex/device",
@@ -173,13 +179,154 @@ describe("useDeviceAuthFlow", () => {
       pollIntervalSeconds: 5,
     });
 
-    await act(async () => {
-      await captured?.begin({ provider: "codex" });
+    it("finishes a sign-in the controller completed while the page was suspended", async () => {
+      sdkMock.startDeviceAuth.mockResolvedValue(expiredStart());
+      sdkMock.getDeviceAuthStatus.mockResolvedValue({
+        success: true,
+        status: "completed",
+        credentialId: "late-chatgpt",
+        replaced: true,
+      });
+
+      await act(async () => captured?.begin({ provider: "codex", replacesCredentialId: "old-chatgpt" }));
+      await flushEffects();
+
+      expect(sdkMock.getDeviceAuthStatus).toHaveBeenCalledExactlyOnceWith("expired-session");
+      expect(completionMock).toHaveBeenCalledExactlyOnceWith({
+        provider: "codex",
+        sessionId: "expired-session",
+        credentialId: "late-chatgpt",
+        replaced: true,
+        notReplacedReason: null,
+      });
+      expect(captured?.session?.status).toBe("completed");
+      expect(captured?.error).toBeNull();
     });
 
-    expect(captured?.session?.status).toBe("failed");
-    expect(captured?.error).toContain("timed out");
-    expect(sdkMock.getDeviceAuthStatus).not.toHaveBeenCalled();
+    it("says the code timed out once the controller answers that nobody approved it", async () => {
+      sdkMock.startDeviceAuth.mockResolvedValue(expiredStart());
+      sdkMock.getDeviceAuthStatus.mockResolvedValue({ success: true, status: "pending" });
+
+      await act(async () => captured?.begin({ provider: "codex" }));
+      await flushEffects();
+
+      expect(sdkMock.getDeviceAuthStatus).toHaveBeenCalledOnce();
+      expect(captured?.session?.status).toBe("failed");
+      expect(captured?.error).toBe(TIMED_OUT);
+      expect(completionMock).not.toHaveBeenCalled();
+    });
+
+    it("keeps the controller's own reason for a sign-in that failed meanwhile", async () => {
+      sdkMock.startDeviceAuth.mockResolvedValue(expiredStart());
+      sdkMock.getDeviceAuthStatus.mockResolvedValue({
+        success: true,
+        status: "failed",
+        error: "Authorization was denied.",
+      });
+
+      await act(async () => captured?.begin({ provider: "codex" }));
+      await flushEffects();
+
+      expect(captured?.session?.status).toBe("failed");
+      expect(captured?.error).toBe("Authorization was denied.");
+    });
+
+    // A page that just woke can fail its first request while the network
+    // comes back. That is no answer, so it asks again as for any lost contact.
+    it("asks again after a request that failed, and finishes the sign-in the next one reports", async () => {
+      vi.useFakeTimers();
+      try {
+        sdkMock.startDeviceAuth.mockResolvedValue(expiredStart());
+        sdkMock.getDeviceAuthStatus
+          .mockRejectedValueOnce(new Error("Failed to fetch"))
+          .mockResolvedValue({ success: true, status: "completed", credentialId: "late-chatgpt" });
+
+        await act(async () => captured?.begin({ provider: "codex" }));
+        expect(sdkMock.getDeviceAuthStatus).toHaveBeenCalledOnce();
+        expect(captured?.session?.status).toBe("pending");
+        expect(captured?.error).toBeNull();
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5000);
+        });
+        expect(completionMock).toHaveBeenCalledOnce();
+        expect(captured?.session?.status).toBe("completed");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("says the code timed out after three requests the controller did not answer", async () => {
+      vi.useFakeTimers();
+      try {
+        sdkMock.startDeviceAuth.mockResolvedValue(expiredStart());
+        sdkMock.getDeviceAuthStatus.mockResolvedValue({
+          success: false,
+          error: "Unable to check device login: Failed to fetch",
+        });
+
+        await act(async () => captured?.begin({ provider: "codex" }));
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5000);
+        });
+        expect(sdkMock.getDeviceAuthStatus).toHaveBeenCalledTimes(2);
+        expect(captured?.session?.status).toBe("pending");
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5000);
+        });
+        expect(sdkMock.getDeviceAuthStatus).toHaveBeenCalledTimes(3);
+        expect(captured?.session?.status).toBe("failed");
+        expect(captured?.error).toBe(TIMED_OUT);
+
+        // A failed session is not asked about again.
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(15000);
+        });
+        expect(sdkMock.getDeviceAuthStatus).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it.each(["Device login timed out.", "GitHub device login timed out."])(
+    "reads the controller's own \"%s\" as the sentence that says what to do next",
+    async (error) => {
+      sdkMock.startDeviceAuth.mockResolvedValue({
+        success: true,
+        sessionId: "timed-out-session",
+        verificationUrl: "https://auth.openai.com/codex/device",
+        userCode: "ABCD-EFGH",
+        // The controller's clock decides: its deadline can pass before this one's.
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        pollIntervalSeconds: 5,
+      });
+      sdkMock.getDeviceAuthStatus.mockResolvedValue({ success: true, status: "failed", error });
+
+      await act(async () => captured?.begin({ provider: "codex" }));
+      await flushEffects();
+
+      expect(captured?.session?.status).toBe("failed");
+      expect(captured?.error).toBe("Device login timed out. Generate a new code and try again.");
+    },
+  );
+
+  it("keeps waiting on a code whose expiry it cannot read", async () => {
+    sdkMock.startDeviceAuth.mockResolvedValue({
+      success: true,
+      sessionId: "no-expiry-session",
+      verificationUrl: "https://auth.openai.com/codex/device",
+      userCode: "ABCD-EFGH",
+      pollIntervalSeconds: 5,
+    });
+
+    await act(async () => captured?.begin({ provider: "codex" }));
+    await flushEffects();
+
+    expect(sdkMock.getDeviceAuthStatus).toHaveBeenCalledOnce();
+    expect(captured?.session?.status).toBe("pending");
+    expect(captured?.error).toBeNull();
   });
 
   it("fails immediately when the controller no longer knows the session", async () => {

@@ -36,6 +36,9 @@ const controller = vi.hoisted(() => ({
   older: false,
   // Another session of Sign in again for the same row finished first.
   retiredMeanwhile: false,
+  // Studio was suspended while the person approved the code, and first asks
+  // about the sign-in after the code's time is up.
+  askedAfterExpiry: false,
   calls: [] as string[],
 }));
 const desktop = vi.hoisted(() => ({ available: false }));
@@ -156,6 +159,7 @@ describe("Sign in again", () => {
     controller.savedAccounts = {};
     controller.older = false;
     controller.retiredMeanwhile = false;
+    controller.askedAfterExpiry = false;
     controller.calls = [];
     desktop.available = false;
     showStatus.mockReset();
@@ -179,7 +183,7 @@ describe("Sign in again", () => {
           provider: "codex",
           verificationUrl: "https://auth.example.test/codex/device",
           userCode: "INERT-CODE",
-          expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+          expiresAt: new Date(Date.now() + (controller.askedAfterExpiry ? -1000 : 10 * 60_000)).toISOString(),
           pollIntervalSeconds: 5,
         };
       },
@@ -304,6 +308,25 @@ describe("Sign in again", () => {
     await signInAgainOn("cred-stale");
     await until("the list to reload", () => liveRows().length === 1);
     expect(controller.calls).toEqual(["save", "test cred-fresh"]);
+  });
+
+  // On a phone the person leaves Studio to approve the code, which freezes its
+  // page, and comes back after the code's 15 minutes. The controller saved the
+  // sign-in meanwhile, so Studio asks it before it calls the code timed out:
+  // "Try again" would be refused, the old row being retired already.
+  it("that finished while Studio was suspended past the code's expiry still takes the old one's place", async () => {
+    controller.rows = [signInRow("cred-stale", "ChatGPT", true, "acct_person")];
+    controller.askedAfterExpiry = true;
+    await signInAgainOn("cred-stale");
+    await until("the list to reload", () => liveRows().length === 1 && liveRows()[0].dataset.testid === "credentials-connection-row-cred-fresh");
+
+    expect(credentials.startDeviceAuth).toHaveBeenCalledExactlyOnceWith("codex", { replacesCredentialId: "cred-stale" });
+    expect(controller.calls).toEqual(["save", "test cred-fresh"]);
+    expect(controller.rows.filter((row) => !row.revokedAt).map((row) => [row.id, row.label, row.isDefault])).toEqual([
+      ["cred-fresh", "ChatGPT", true],
+    ]);
+    expect(document.body.textContent).not.toContain("timed out");
+    expect(showStatus).toHaveBeenCalledWith("Signed in again.", "success", 3500);
   });
 
   it("against a controller that does not replace, says the old one is still there and takes no default", async () => {
