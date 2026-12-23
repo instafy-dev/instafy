@@ -6,7 +6,6 @@ import { Field } from "../../components/Field";
 import { Input } from "../../components/Input";
 import { Select } from "../../components/Select";
 import { Text } from "../../components/Text";
-import { formatUsageLimitResetTime } from "../../conversations/usageLimitReset";
 import type { FrontendTurnEngineYourAiRowProps } from "../frontendFeatureModule";
 import type { ControllerRuntimeClaudeCode } from "../../services/runtimeController/runtimes";
 import { useStatus } from "../../status/useStatus";
@@ -27,6 +26,7 @@ import {
   type ClaudeCodeDesktopLogin,
   type ClaudeCodeDesktopStatus,
 } from "./claudeCodeDesktop";
+import { claudeCodeLoginLimitSentence } from "./claudeCodeLoginLimit";
 import {
   claudeCodeLoginsSnapshot,
   loadClaudeCodeLogins,
@@ -173,7 +173,8 @@ function readinessSentence(readings: Readings, settling: boolean, now: number): 
   }
   const ready = logins.filter((login) => {
     const attested = claudeCodeRuntimeLogin(capability, login.id);
-    return !login.problem && attested?.ready && attested.signedIn !== false;
+    return !login.problem && attested?.ready && attested.signedIn !== false &&
+      claudeCodeLoginLimitSentence(login.id, attested, now) === null;
   });
   return COPY.loginsReady(ready.length, logins.length);
 }
@@ -181,8 +182,9 @@ function readinessSentence(readings: Readings, settling: boolean, now: number): 
 /**
  * What this computer says of one login set up here (11.19): ready, not signed
  * in yet, at its plan's limit until a time, or a folder Desktop or the
- * runtime refuses. Null while the row's own line says why the program can't
- * be checked or can't take turns, which holds for every login alike.
+ * runtime refuses. While the row's own line says why the program can't be
+ * checked or can't take turns, which holds for every login alike, only a
+ * limit the controller holds the login for, on every computer; null without.
  */
 function loginReadinessSentence(
   here: ClaudeCodeDesktopLogin,
@@ -196,11 +198,12 @@ function loginReadinessSentence(
   }
   const capability = readings.capability;
   if (!readings.runtimeListed || !capability || !capability.ready) {
-    return null;
+    return claudeCodeLoginLimitSentence(here.id, null, now);
   }
   const attested = claudeCodeRuntimeLogin(capability, here.id);
+  const limited = claudeCodeLoginLimitSentence(here.id, attested, now);
   if (!attested) {
-    return settling ? COPY.checking : LOGINS.notCheckedYet;
+    return limited ?? (settling ? COPY.checking : LOGINS.notCheckedYet);
   }
   if (attested.ready) {
     // A sign-out never makes a login not ready (3.2): its turn would fail as
@@ -209,13 +212,10 @@ function loginReadinessSentence(
       if (!here.folder) return LOGINS.notSignedInUsualFolder;
       return display === "summary" ? COPY.signInFolder : LOGINS.notSignedIn;
     }
-    return display === "summary" ? COPY.ready : LOGINS.ready;
+    return limited ?? (display === "summary" ? COPY.ready : LOGINS.ready);
   }
   if (attested.reason === "plan_limit") {
-    const resetsAt = attested.resetsAt ? Date.parse(attested.resetsAt) : Number.NaN;
-    return Number.isFinite(resetsAt) && resetsAt > now
-      ? `${LOGINS.planLimitBefore} ${formatUsageLimitResetTime(resetsAt, now)}.`
-      : LOGINS.planLimitNoTime;
+    return limited;
   }
   if (attested.reason === "binary_unsafe") {
     return LOGINS.folderUnusable;

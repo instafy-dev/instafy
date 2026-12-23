@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 // Registers the application's turn engines, as the application does when it
 // builds its feature composition at startup (features/turnEngineRegistry.ts).
 import "../../features/applicationFrontendFeatureComposition";
+import { registeredTurnEngines } from "../../features/turnEngineRegistry";
 import type { ChatMessage } from "../../screens/studio/types";
 import type {
   ControllerRuntimeClaudeCode,
   ControllerRuntimeClaudeCodeLogin,
   ControllerRuntimeStatusEntry,
 } from "../../services/runtimeController/runtimes";
+import type { ViewerSignIns } from "../aiSignIns";
 import {
   describeTurnEngineSendRefusal,
   describeTurnEngineSteerRefusal,
@@ -392,6 +394,38 @@ describe("a turn-engine turn's start", () => {
     expect(
       waiting({ runMetadata: { ...stamped(OTHER_LOGIN), jobId: "job-1" }, promptMetadata: stamped(WORK_LOGIN) }),
     ).toBe("Waiting for your computer…");
+  });
+
+  // 11.20: what the controller holds, only the engine's own sign-ins say.
+  it("waits for the limit the controller recorded on the turn's sign-in, by the engine's own list", () => {
+    const limitResetsAt = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
+    const ready: ControllerRuntimeClaudeCodeLogin = { ready: true, reason: null, resetsAt: null, planSignIn: true, signedIn: true };
+    const engine = registeredTurnEngines().find((entry) => entry.id === "claude-code")!;
+    const listed = (limited: boolean): ViewerSignIns => ({
+      connections: null,
+      engines: [{ engine, signIns: [{ id: WORK_LOGIN, label: "Work", ...(limited ? { limitResetsAt } : {}) }] }],
+    });
+    const run = { ...STAMP, claudeCode: { version: 1, loginId: WORK_LOGIN }, jobId: "job-1", initiatingUserId: "user-sam" };
+    const waiting = (signIns: ViewerSignIns | null, owner = PERSON) =>
+      turnEngineStartingLine({
+        runMetadata: run,
+        runStatus: "queued",
+        owner,
+        runtimes: [computerWith({ [WORK_LOGIN]: ready })],
+        signIns,
+      });
+    expect(waiting(listed(true))).toMatch(/^Waiting for your Claude plan's limit to reset at .+…$/u);
+    expect(waiting(listed(false))).toBe("Waiting for your computer…");
+    expect(waiting(null)).toBe("Waiting for your computer…");
+    expect(waiting(listed(true), TEAMMATE_VIEWS)).toBe("Waiting for Sam's computer…");
+    // The typing row reads them from the viewer it is worded for.
+    expect(
+      newestTurnEngineStartingLine({
+        conversationMessages: [],
+        run: { id: "run-1", status: "queued", metadata: run },
+        viewer: { currentUserId: "user-sam", signIns: listed(true) },
+      }),
+    ).toMatch(/^Waiting for your Claude plan's limit to reset at .+…$/u);
   });
 
   it("is worded by its prompt until the page has the run's metadata", () => {

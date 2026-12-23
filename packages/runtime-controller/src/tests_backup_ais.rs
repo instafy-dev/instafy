@@ -2520,6 +2520,127 @@ async fn the_latest_word_on_a_limit_stands() -> anyhow::Result<()> {
     .await
 }
 
+/// `runtime`'s turn `job` fails at its Claude plan's limit, which resets at
+/// `reset`.
+async fn reaches_its_limit(
+    lane: &Lane,
+    runtime: Uuid,
+    job: Uuid,
+    reset: DateTime<Utc>,
+) -> anyhow::Result<()> {
+    lane.harness
+        .complete(
+            runtime,
+            job,
+            json!({
+                "outcome": "failed",
+                "error_message": "Claude Code reached its plan's limit.",
+                "artifacts": [{
+                    "kind": "claude-code/failure",
+                    "code": "plan_limit",
+                    "resetsAt": reset.timestamp(),
+                }],
+            }),
+        )
+        .await?;
+    Ok(())
+}
+
+/// The owner's Claude Code logins as their list gives them: each one's name,
+/// and its `limitResetsAt` to the second.
+async fn listed_logins(lane: &Lane) -> anyhow::Result<Vec<(String, Option<i64>)>> {
+    let (status, body) = lane
+        .harness
+        .call("GET", "/me/claude-code-logins", Some(&lane.owner()), None)
+        .await?;
+    anyhow::ensure!(status == StatusCode::OK, "list: {status} {body}");
+    Ok(body["logins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|login| {
+            let reset = login.get("limitResetsAt").map(|at| {
+                DateTime::parse_from_rfc3339(at.as_str().expect("a time"))
+                    .expect("an RFC 3339 time")
+                    .timestamp()
+            });
+            (
+                login["label"].as_str().unwrap_or_default().to_string(),
+                reset,
+            )
+        })
+        .collect())
+}
+
+/// The entry of [`listed_logins`] for a login named `label` whose limit resets
+/// at `reset`, or that has room.
+fn listed_as(label: &str, reset: Option<DateTime<Utc>>) -> (String, Option<i64>) {
+    (label.to_string(), reset.map(|at| at.timestamp()))
+}
+
+/// A person reads until when the controller holds each of their Claude Code
+/// logins at its plan's limit (docs/Local-Engine-Turns.md 11.19, 11.20), only
+/// while that is ahead: their computers may not know it, as one that restarted
+/// since does not. A rename answers with it too, and a new login has none.
+#[tokio::test]
+async fn a_persons_logins_say_until_when_each_is_at_its_limit() -> anyhow::Result<()> {
+    with_lane(
+        "backup-ais-login-limit",
+        |_, _| {},
+        |lane| async move {
+            let first = first_login_of(lane.space().owner);
+            assert_eq!(
+                listed_logins(&lane).await?,
+                [listed_as("Claude Code", None)]
+            );
+            let (_, job) = lane.lane_turn().await?;
+            lane.lease_one(lane.desktop, job).await?;
+            let reset = Utc::now() + Duration::days(4);
+            reaches_its_limit(&lane, lane.desktop, job, reset).await?;
+            assert_eq!(
+                listed_logins(&lane).await?,
+                [listed_as("Claude Code", Some(reset))]
+            );
+
+            let (status, renamed) = lane
+                .harness
+                .call(
+                    "PATCH",
+                    format!("/me/claude-code-logins/{first}"),
+                    Some(&lane.owner()),
+                    Some(json!({ "label": "Personal" })),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{renamed}");
+            assert!(renamed["limitResetsAt"].is_string(), "{renamed}");
+            let (status, added) = lane
+                .harness
+                .call(
+                    "POST",
+                    "/me/claude-code-logins",
+                    Some(&lane.owner()),
+                    Some(json!({ "label": "Work" })),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::CREATED, "{added}");
+            assert!(added.get("limitResetsAt").is_none(), "{added}");
+            assert_eq!(
+                listed_logins(&lane).await?,
+                [listed_as("Personal", Some(reset)), listed_as("Work", None)]
+            );
+
+            // A limit that has reset holds nothing, and is not listed.
+            limit(&lane, SignIn::Login(first), Some(-1)).await?;
+            assert_eq!(
+                listed_logins(&lane).await?,
+                [listed_as("Personal", None), listed_as("Work", None)]
+            );
+            Ok(())
+        },
+    )
+    .await
+}
+
 /// Where a turn reaches a Claude Code login only as a backup, a login the
 /// lane would refuse the turn on is passed over, and the turn goes on to the
 /// next AI (docs/Local-Engine-Turns.md 11.20): here a `/` command, which

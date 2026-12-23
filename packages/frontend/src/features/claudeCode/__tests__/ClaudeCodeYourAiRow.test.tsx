@@ -107,7 +107,7 @@ let desktopRuntime: { running: boolean; projectId?: string; runtimeId?: string }
 let invokeDesktopExtension: ReturnType<typeof vi.fn>;
 let fetchRuntimeStatus: ReturnType<typeof vi.fn>;
 /** The person's logins as the controller lists them, oldest first. */
-let personLogins: Array<{ id: string; label: string; createdAt: string }>;
+let personLogins: Array<{ id: string; label: string; createdAt: string; limitResetsAt?: string }>;
 
 function statusAnswer(
   claudeCode: ControllerRuntimeClaudeCode | null,
@@ -321,6 +321,56 @@ describe("Claude Code in Your AI", () => {
     expect(text("credentials-claude-code-status")).toBe(
       "Claude Code isn't ready on this computer yet. It's checked again when this space starts.",
     );
+  });
+
+  // docs/Local-Engine-Turns.md 11.20: the controller holds a login at its
+  // limit on every computer. This one forgets its own hold when Instafy
+  // Desktop restarts, and another of the person's never had it.
+  it("says a login is at its plan's limit while the controller holds it, also where this computer has it ready", async () => {
+    const at = Date.now() + 2 * 60 * 60_000;
+    const until = (resetsAt: number) =>
+      `Reached its Claude plan's limit. Ready again at ${formatUsageLimitResetTime(resetsAt)}.`;
+    personLogins = [{ ...FIRST, limitResetsAt: new Date(at).toISOString() }];
+    await render();
+    expect(text("credentials-claude-code-status")).toBe(until(at));
+    expect(login(LOGIN, "status")).toBe(until(at));
+
+    // This computer holds it too, for longer: no turn runs on it here before then.
+    const later = at + 30 * 60_000;
+    fetchRuntimeStatus.mockResolvedValue(
+      statusAnswer(withLogin({ ready: false, reason: "plan_limit", resetsAt: new Date(later).toISOString() })),
+    );
+    const focus = () => act(async () => { window.dispatchEvent(new Event("focus")); });
+    await focus();
+    expect(text("credentials-claude-code-status")).toBe(until(later));
+
+    // What the person has to do first comes first: sign in, or fix the folder.
+    fetchRuntimeStatus.mockResolvedValue(statusAnswer(withLogin({ signedIn: false })));
+    await focus();
+    expect(text("credentials-claude-code-status")).toBe(
+      "Not signed in yet. In a terminal, run claude and sign in with /login.",
+    );
+    fetchRuntimeStatus.mockResolvedValue(statusAnswer(withLogin({ ready: false, reason: "binary_unsafe" })));
+    await focus();
+    expect(login(LOGIN, "status")).toContain("Instafy Desktop can't use this folder.");
+
+    // Where this computer can say nothing of the login, the limit still holds it.
+    desktopRuntime = { running: false };
+    Object.assign(window, { __INSTAFY_ACTIVE_PROJECT_ID__: PROJECT_ID });
+    fetchRuntimeStatus.mockResolvedValue(statusAnswer(null, { listed: false }));
+    await focus();
+    expect(text("credentials-claude-code-status")).toBe("Start this space on this computer to check it here.");
+    expect(login(LOGIN, "status")).toBe(until(at));
+
+    // Reset, or listed by an older controller, it reads as this computer says.
+    desktopRuntime = { running: true, projectId: PROJECT_ID, runtimeId: RUNTIME_ID };
+    fetchRuntimeStatus.mockResolvedValue(statusAnswer(READY));
+    personLogins = [{ ...FIRST, limitResetsAt: new Date(Date.now() - 1_000).toISOString() }];
+    await focus();
+    expect(login(LOGIN, "status")).toBe("Ready.");
+    personLogins = [FIRST];
+    await focus();
+    expect(text("credentials-claude-code-status")).toBe("Ready on this computer.");
   });
 
   it("asks to start the open space here when this computer runs none", async () => {
@@ -1238,6 +1288,19 @@ describe("Claude Code in Your AI", () => {
       expect(login(LOGIN, "status")).toBe("Not signed in yet. In a terminal, run claude and sign in with /login.");
       expect(login(WORK, "label")).toBe("Work");
       expect(login(WORK, "folder")).toBe(WORK_FOLDER);
+      expect(login(WORK, "status")).toBe(
+        `Reached its Claude plan's limit. Ready again at ${formatUsageLimitResetTime(resetsAt.getTime())}.`,
+      );
+      // One the controller holds is not ready either, whatever this computer attests.
+      fetchRuntimeStatus.mockResolvedValue(
+        statusAnswer({ ...READY, logins: { [LOGIN]: SIGNED_IN, [WORK]: SIGNED_IN } }),
+      );
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      expect(text("credentials-claude-code-status")).toBe("2 of 2 logins ready on this computer.");
+      personLogins = [FIRST, { ...WORK_LOGIN, limitResetsAt: resetsAt.toISOString() }, LAPTOP_LOGIN];
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      expect(text("credentials-claude-code-status")).toBe("1 of 2 logins ready on this computer.");
+      expect(login(LOGIN, "status")).toBe("Ready.");
       expect(login(WORK, "status")).toBe(
         `Reached its Claude plan's limit. Ready again at ${formatUsageLimitResetTime(resetsAt.getTime())}.`,
       );

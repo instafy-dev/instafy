@@ -14,6 +14,10 @@ import type {
  *
  * The list loads on demand, when something that names a login shows, so a
  * person who never sees a Claude Code turn never asks for it.
+ *
+ * It also says until when the controller holds a login at its Claude plan's
+ * limit (11.20), which a waiting turn's line and Your AI's row read: a
+ * computer that restarted since, or another one, attests such a login ready.
  */
 export type ClaudeCodeLogin = ControllerClaudeCodeLogin;
 
@@ -44,10 +48,32 @@ let inFlight: Promise<readonly ClaudeCodeLogin[] | null> | null = null;
 /** Bumped whenever the list is set or forgotten, so an older load never overwrites a newer list. */
 let generation = 0;
 const listeners = new Set<() => void>();
+/** Runs when the next of the listed limits resets. */
+let resetTimer: ReturnType<typeof setTimeout> | undefined;
+/** The longest delay a timer takes; a longer one would run at once. */
+const LONGEST_TIMEOUT_MS = 2_147_483_647;
 
 function emit(): void {
   for (const listener of [...listeners]) {
     listener();
+  }
+}
+
+/**
+ * Keeps `next` as the list, as a new one, and does so again each time a limit
+ * in it resets, so that what shows a limit then reads again.
+ */
+function keep(next: readonly ClaudeCodeLogin[] | null): void {
+  const list = next && Object.freeze([...next]);
+  logins = list;
+  clearTimeout(resetTimer);
+  const now = Date.now();
+  const resets = (list ?? []).flatMap((login) => claudeCodeLoginLimitResetsAt(list, login.id, now) ?? []);
+  if (resets.length > 0) {
+    resetTimer = setTimeout(() => {
+      keep(list);
+      emit();
+    }, Math.min(LONGEST_TIMEOUT_MS, Math.min(...resets) - now));
   }
 }
 
@@ -59,7 +85,7 @@ export function claudeCodeLoginsSnapshot(): readonly ClaudeCodeLogin[] | null {
 /** Puts in a list the viewer's own action just read or left, such as Your AI's row after a change. */
 export function setClaudeCodeLogins(next: readonly ClaudeCodeLogin[]): void {
   generation += 1;
-  logins = Object.freeze([...next]);
+  keep(next);
   settledAt = Date.now();
   inFlight = null;
   emit();
@@ -68,7 +94,7 @@ export function setClaudeCodeLogins(next: readonly ClaudeCodeLogin[]): void {
 /** Forgets the list, as when the person signed in to Studio changes. */
 export function forgetClaudeCodeLogins(): void {
   generation += 1;
-  logins = null;
+  keep(null);
   settledAt = 0;
   inFlight = null;
   emit();
@@ -161,6 +187,42 @@ export function claudeCodeLoginLabel(
   }
   const id = loginId.toLowerCase();
   return list.find((login) => login.id === id)?.label ?? null;
+}
+
+/** What says until when the controller holds a login: one of the viewer's, as last listed. */
+type LimitedLogins = readonly Pick<ClaudeCodeLogin, "id" | "limitResetsAt">[] | null;
+
+/**
+ * Until when the controller runs no turn on one of the viewer's logins, on any
+ * computer, since it reached its Claude plan's limit
+ * (docs/Local-Engine-Turns.md 11.20), as epoch ms. Null when no such reset is
+ * ahead of `now`, and for a login that isn't in the list.
+ */
+export function claudeCodeLoginLimitResetsAt(
+  list: LimitedLogins,
+  loginId: string | null,
+  now: number = Date.now(),
+): number | null {
+  const resetsAt = Date.parse(list?.find((login) => login.id === loginId)?.limitResetsAt ?? "");
+  return resetsAt > now ? resetsAt : null;
+}
+
+/**
+ * {@link claudeCodeLoginLimitResetsAt} for a waiting turn whose stamp names
+ * `loginId`. One that names none of the viewer's logins takes whichever of
+ * them has room, so only once every one is at its limit does it wait for a
+ * reset, the first of them.
+ */
+export function claudeCodeTurnLimitResetsAt(
+  list: LimitedLogins,
+  loginId: string | null,
+  now: number = Date.now(),
+): number | null {
+  if (!list || list.some((login) => login.id === loginId)) {
+    return claudeCodeLoginLimitResetsAt(list, loginId, now);
+  }
+  const resets = list.flatMap((login) => claudeCodeLoginLimitResetsAt(list, login.id, now) ?? []);
+  return resets.length > 0 && resets.length === list.length ? Math.min(...resets) : null;
 }
 
 /** For tests: lists with `next` instead of the controller, and starts with no list. */

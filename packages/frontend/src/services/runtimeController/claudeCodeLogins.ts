@@ -14,6 +14,12 @@ export interface ControllerClaudeCodeLogin {
   /** The name the person gave it: 1-60 characters, on one line, with no double quote or invisible character. */
   label: string;
   createdAt: string;
+  /**
+   * Until when the controller runs no turn on it, on any computer, since one
+   * reached its Claude plan's limit (docs/Local-Engine-Turns.md 11.20). Absent
+   * while no such reset is ahead, and from a controller older than the field.
+   */
+  limitResetsAt?: string;
 }
 
 export type ClaudeCodeLoginsFailure = {
@@ -73,7 +79,16 @@ function mapLogin(value: unknown): ControllerClaudeCodeLogin | null {
   if (!id || !label) {
     return null;
   }
-  return { id, label, createdAt: typeof record.createdAt === "string" ? record.createdAt : "" };
+  const limitResetsAt =
+    typeof record.limitResetsAt === "string" && Number.isFinite(Date.parse(record.limitResetsAt))
+      ? record.limitResetsAt
+      : null;
+  return {
+    id,
+    label,
+    createdAt: typeof record.createdAt === "string" ? record.createdAt : "",
+    ...(limitResetsAt ? { limitResetsAt } : {}),
+  };
 }
 
 function failure(response: { error: string; code?: string }): ClaudeCodeLoginsFailure {

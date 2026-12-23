@@ -13,7 +13,9 @@
 //!
 //! The routes serve a person's own session only (`require_user_session`),
 //! never the service role or a job token:
-//! - `GET /me/claude-code-logins` lists them, oldest first;
+//! - `GET /me/claude-code-logins` lists them, oldest first, each with
+//!   `limitResetsAt` while the controller holds it at its Claude plan's limit
+//!   (11.20);
 //! - `POST /me/claude-code-logins` adds one, only while the rollout switch
 //!   covers the person (403 `claude_code_turn_not_allowed`);
 //! - `PATCH /me/claude-code-logins/:id` renames one;
@@ -37,6 +39,7 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use crate::auth::{authenticate_request, require_user_session};
+use crate::sign_in_room::login_limit;
 use crate::{bad_request, internal_error, not_found, ApiError, AppState};
 
 type Refusal = (StatusCode, Json<ApiError>);
@@ -58,6 +61,14 @@ pub(crate) const LIMIT: &str = "claude_code_login_limit";
 /// The unique index that keeps a person's labels apart ignoring case.
 const LABEL_INDEX: &str = "claude_code_logins_user_label_idx";
 
+/// The columns of a `claude_code_logins` row that [`ClaudeCodeLogin::of`]
+/// reads, with the database's clock, the one the lease reads room by.
+macro_rules! login_columns {
+    () => {
+        "id, label, created_at, limit_resets_at, statement_timestamp() as now"
+    };
+}
+
 /// One login as the routes answer it.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +76,12 @@ struct ClaudeCodeLogin {
     id: Uuid,
     label: String,
     created_at: String,
+    /// Until when the controller leases no turn on it, on any computer, since
+    /// a turn on it reached its Claude plan's limit (11.20,
+    /// crate::sign_in_room); left out while no such reset is ahead. Plan
+    /// information, which only its owner's session reads here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit_resets_at: Option<String>,
 }
 
 impl ClaudeCodeLogin {
@@ -73,6 +90,8 @@ impl ClaudeCodeLogin {
             id: row.get("id"),
             label: row.get("label"),
             created_at: row.get::<_, DateTime<Utc>>("created_at").to_rfc3339(),
+            limit_resets_at: login_limit(row.get("limit_resets_at"), row.get("now"))
+                .map(|reset| reset.to_rfc3339()),
         }
     }
 }
@@ -202,10 +221,13 @@ async fn list_logins(
         .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
     let rows = connection
         .query(
-            "select id, label, created_at
-               from claude_code_logins
-              where user_id = $1
-              order by created_at, id",
+            concat!(
+                "select ",
+                login_columns!(),
+                " from claude_code_logins
+                  where user_id = $1
+                  order by created_at, id"
+            ),
             &[&user_id],
         )
         .await
@@ -267,9 +289,12 @@ async fn add_login(
     }
     let row = transaction
         .query_one(
-            "insert into claude_code_logins (user_id, label)
-             values ($1, $2)
-             returning id, label, created_at",
+            concat!(
+                "insert into claude_code_logins (user_id, label)
+                 values ($1, $2)
+                 returning ",
+                login_columns!()
+            ),
             &[&user_id, &label],
         )
         .await
@@ -298,10 +323,13 @@ async fn rename_login(
         .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
     let row = connection
         .query_opt(
-            "update claude_code_logins
-                set label = $3
-              where id = $1 and user_id = $2
-              returning id, label, created_at",
+            concat!(
+                "update claude_code_logins
+                    set label = $3
+                  where id = $1 and user_id = $2
+                  returning ",
+                login_columns!()
+            ),
             &[&login_id, &user_id, &label],
         )
         .await

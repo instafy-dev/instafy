@@ -300,6 +300,7 @@ import { useWorkspaceStartAlerts } from "./useWorkspaceStartAlerts";
 import { useStalledWorkspaceStart } from "./useStalledWorkspaceStart";
 import { useStoppedTurnNotice } from "./useStoppedTurnNotice";
 import { useWaitingForAnotherChat } from "./useWaitingForAnotherChat";
+import { useWaitingTurnSignIns } from "./useWaitingTurnSignIns";
 import {
   isServerQueuedChatSendItem,
   useChatServerSendQueue,
@@ -3904,9 +3905,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     () => new Set(runtimeLimitRunKey ? runtimeLimitRunKey.split(" ") : []),
     [runtimeLimitRunKey],
   );
+  // For every turn the typing row words, also one that waits for an earlier turn.
+  const waitingTurnSignIns = useWaitingTurnSignIns({ activeRuns: typingRowRuns, runs, currentUserId });
   const chatRuntimeActivityValue = useMemo(
-    () => ({ workspaceStarting: workspaceStarting && !startupAlerts.suppressTyping, workspaceStartingSince, runtimeLimitRunIds }),
-    [runtimeLimitRunIds, startupAlerts.suppressTyping, workspaceStarting, workspaceStartingSince],
+    () => ({
+      workspaceStarting: workspaceStarting && !startupAlerts.suppressTyping,
+      workspaceStartingSince,
+      runtimeLimitRunIds,
+      waitingTurnSignIns,
+    }),
+    [runtimeLimitRunIds, startupAlerts.suppressTyping, waitingTurnSignIns, workspaceStarting, workspaceStartingSince],
   );
   // After five minutes a stalled workspace start offers Try again.
   const workspaceStartStall = useStalledWorkspaceStart({
@@ -3947,7 +3955,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             runs,
             runtimes: runtimeStatuses,
             severalAgents: hasMultipleTypingAgents,
-            viewer: { currentUserId, nameOf: (userId) => humanLabelByUserId.get(userId) },
+            viewer: { currentUserId, nameOf: (userId) => humanLabelByUserId.get(userId), signIns: waitingTurnSignIns },
           })
         : [],
     [
@@ -3959,6 +3967,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       runtimeStatuses,
       typingRowPending,
       typingRowRuns,
+      waitingTurnSignIns,
     ],
   );
   // Under that line, while the turn waits for a computer and is the viewer's

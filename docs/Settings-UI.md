@@ -990,7 +990,9 @@ its name, its folder on this computer ("Claude Code's usual folder" for the usua
 computer's runtime says of it: "Ready.", "Not signed in yet. In a terminal, run claude with
 CLAUDE_CONFIG_DIR set to this folder and sign in with /login." ("run claude and sign in with /login"
 for the usual folder), "Reached its Claude plan's limit. Ready again at {time}.", or the row's own
-sentence for the program. A login the person added on another computer shows "Not set up on this
+sentence for the program. The limit shows also while only the controller holds the login for it, as
+after Instafy Desktop restarted, since no turn runs on it before then on any computer. A login the
+person added on another computer shows "Not set up on this
 computer" with **Set up on this computer**. **Add a login** opens a small form, a name (1-60
 characters, unique among the person's logins) and the folder (Claude Code's usual folder, or **Choose
 a folder…**, Desktop's native picker), and then Desktop's consent dialog for that login, which names

@@ -83,6 +83,35 @@ describe("the person's Claude Code logins", () => {
     });
   });
 
+  // 11.20: while the controller holds a login at its Claude plan's limit, on every computer.
+  it("keeps until when the controller holds a login, and nothing that is no time", async () => {
+    const login = { label: "Work", createdAt: "2026-11-02T09:00:00Z" };
+    const limitResetsAt = "2026-12-23T18:00:00+00:00";
+    answer(200, {
+      logins: [
+        { ...login, id: WORK, limitResetsAt },
+        { ...login, id: PERSONAL, label: "Personal" },
+        { ...login, id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", label: "Odd", limitResetsAt: "soon" },
+        { ...login, id: "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee", label: "None", limitResetsAt: null },
+      ],
+    });
+    await expect(listClaudeCodeLogins()).resolves.toEqual({
+      success: true,
+      logins: [
+        { ...login, id: WORK, limitResetsAt },
+        { ...login, id: PERSONAL, label: "Personal" },
+        { ...login, id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", label: "Odd" },
+        { ...login, id: "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee", label: "None" },
+      ],
+    });
+    // Your AI's row lists again after a rename, and reads its answer meanwhile.
+    answer(200, { ...login, id: WORK, limitResetsAt });
+    await expect(renameClaudeCodeLogin(WORK, "Work")).resolves.toEqual({
+      success: true,
+      login: { ...login, id: WORK, limitResetsAt },
+    });
+  });
+
   it("reads an answer without a list as a failure", async () => {
     answer(200, { items: [] });
     await expect(listClaudeCodeLogins()).resolves.toMatchObject({ success: false, code: null });

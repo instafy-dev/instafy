@@ -197,6 +197,8 @@ export type TurnEngineViewer = {
   currentUserId: string | null;
   /** The name the chat shows for a person, when it knows one. */
   nameOf?: (userId: string) => string | null | undefined;
+  /** Their own sign-ins while a turn of theirs waits, which the engine words its wait by too (useWaitingTurnSignIns). */
+  signIns?: ViewerSignIns | null;
 };
 
 /** The person a run names as its turn's own: the controller's `initiatingUserId`, its job's person. */
@@ -239,18 +241,18 @@ export function turnEngineTurnOwner(
 function turnEngineOfTurn(turn: {
   runMetadata?: unknown;
   promptMetadata?: unknown;
-}): { presentation: FrontendTurnEnginePresentation; stamped: Record<string, unknown> } | null {
+}): { engineId: string; presentation: FrontendTurnEnginePresentation; stamped: Record<string, unknown> } | null {
   const run = isRecord(turn.runMetadata) ? turn.runMetadata : null;
   const stampedRun = readControllerStampedTurnEngine(run);
   if (stampedRun && run) {
-    return { presentation: stampedRun.presentation, stamped: run };
+    return { ...stampedRun, stamped: run };
   }
   if (typeof run?.["aiAccessMode"] === "string") {
     return null;
   }
   const prompt = isRecord(turn.promptMetadata) ? turn.promptMetadata : null;
   const stampedPrompt = readControllerStampedTurnEngine(prompt);
-  return stampedPrompt && prompt ? { presentation: stampedPrompt.presentation, stamped: prompt } : null;
+  return stampedPrompt && prompt ? { ...stampedPrompt, stamped: prompt } : null;
 }
 
 /**
@@ -259,7 +261,8 @@ function turnEngineOfTurn(turn: {
  * its run is queued it waits for a computer to take it, and once one did, it
  * is starting there. The engine words it for whoever views it, by the turn's
  * `owner` ({@link turnEngineTurnOwner}); without one, it names nobody's
- * computer. `runtimes` are the space's status entries the viewer has.
+ * computer. `runtimes` are the space's status entries the viewer has, and
+ * `signIns` their own sign-ins ({@link TurnEngineViewer}).
  */
 export function turnEngineStartingLine(turn: {
   runMetadata?: unknown;
@@ -267,13 +270,15 @@ export function turnEngineStartingLine(turn: {
   promptMetadata?: unknown;
   owner?: TurnEngineTurnOwner | null;
   runtimes?: readonly ControllerRuntimeStatusEntry[] | null;
+  signIns?: ViewerSignIns | null;
 }): string | null {
   const engine = turnEngineOfTurn(turn);
   if (!engine) {
     return null;
   }
+  const signIns = turn.signIns?.engines.find((entry) => entry.engine.id === engine.engineId)?.signIns;
   return turn.runStatus === "queued"
-    ? engine.presentation.describeWaiting(turn.owner ?? null, turn.runtimes ?? [], engine.stamped)
+    ? engine.presentation.describeWaiting(turn.owner ?? null, turn.runtimes ?? [], engine.stamped, signIns)
     : engine.presentation.describeStart(turn.owner ?? null);
 }
 
@@ -297,6 +302,7 @@ export function newestTurnEngineStartingLine(chat: {
     promptMetadata: prompt?.metadata ?? null,
     owner: turnEngineTurnOwner({ runMetadata: chat.run?.metadata, prompt }, chat.viewer),
     runtimes: chat.runtimes,
+    signIns: chat.viewer.signIns,
   });
 }
 
