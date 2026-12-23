@@ -2460,6 +2460,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     showHistoryLoadButton,
   } = useChatScrollController({
     activeConversationId,
+    activeConversationControllerId,
     historyVisit: artifactScrollVisit(chatScrollHistoryVisit, filterId),
     pendingTab: openingTab && !chatScrollHistoryVisit && !jobThread && !messageTargetActive && currentUserId && activeProjectId &&
       conversationsProjectKey === activeProjectId && activeConversationId

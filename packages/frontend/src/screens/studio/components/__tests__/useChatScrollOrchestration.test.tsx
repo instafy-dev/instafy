@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { persistWorkspaceTabsState } from "../../../../workspace/workspaceTabPersistence";
 import type { ChatMessage } from "../../types";
 import {
   getConversationScrollAnchorMessageId,
@@ -132,6 +133,7 @@ type AnchorRow = { id: string; top: number; height: number };
 
 function AnchorHarness({
   conversationId,
+  controllerId = conversationId,
   rows,
   historyMessages,
   scrollHeight,
@@ -147,6 +149,7 @@ function AnchorHarness({
   onController,
 }: {
   conversationId: string;
+  controllerId?: string;
   rows: AnchorRow[];
   historyMessages?: ChatMessage[];
   scrollHeight: number;
@@ -165,6 +168,7 @@ function AnchorHarness({
   const messages = historyMessages ?? displayedMessages;
   const controller = useChatScrollController({
     activeConversationId: conversationId,
+    activeConversationControllerId: controllerId,
     historyVisit,
     pendingTab,
     hasMoreHistory,
@@ -208,7 +212,7 @@ function AnchorHarness({
         Object.defineProperty(node, "clientHeight", { get: height, configurable: true });
         node.getBoundingClientRect = () => ({ top: 0, bottom: height(), height: height() } as DOMRect);
       }
-    }} data-testid="anchor-scroll" data-above-latest={controller.aboveLatest} data-highlighted-message={controller.highlightedMessageId ?? undefined}>
+    }} data-testid="anchor-scroll" data-filling={controller.fillingFirstScreen} data-above-latest={controller.aboveLatest} data-highlighted-message={controller.highlightedMessageId ?? undefined}>
       <div ref={controller.handleScrollContentRef}>
         {rows.map((row) => (
           <div key={row.id} tabIndex={historyVisit?.messageId === row.id ? -1 : undefined} data-chat-scroll-message-id={row.id} ref={(node) => {
@@ -700,6 +704,125 @@ describe("useChatScrollController", () => {
     await render("answer");
     expect(scroller.scrollTop).toBe(top);
     expect(savedAnchor(conversationId)).toBe(position === "inside" ? "answer" : "question");
+  });
+
+  describe("Desktop relaunch", () => {
+    const id = "f48485ca-bec2-416e-9f35-4d5179773aef";
+    const bottom = { id: "latest", top: 1000, height: 200 };
+    const node = () => container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+
+    async function quitReading(conversationId: string) {
+      vi.stubGlobal("instafyDesktop", {});
+      persistWorkspaceTabsState({ projects: { "test-project": { conversations: [conversationId], activeConversationId: conversationId } } });
+      await act(async () => root.render(<AnchorHarness conversationId={conversationId}
+        rows={[{ id, top: 350, height: 300 }, bottom]} scrollHeight={1200} />));
+      node().scrollTop = 426;
+      await act(async () => window.dispatchEvent(new Event("pagehide")));
+      expect(localStorage.getItem("instafy.workspace.chat-positions.v1")).toContain(id);
+      await act(async () => root.render(null));
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      localStorage.clear();
+    });
+
+    it("restores a direct controller link when the retained tab hydrates under its local ID", async () => {
+      const controllerId = "desktop-direct";
+      await quitReading(controllerId);
+      const localId = "conv-" + controllerId;
+      await act(async () => root.render(<AnchorHarness conversationId={localId} controllerId={controllerId}
+        historyVisit={visit(localId, "cold-direct")} rows={[{ id, top: 350, height: 300 }, bottom]}
+        scrollHeight={1200} hasMoreHistory />));
+      expect(node().dataset.filling).toBe("false");
+      expect(node().scrollTop).toBe(426);
+    });
+
+    it("waits for the saved row across pages, restores its offset and forgets it at the bottom", async () => {
+      const chat = "desktop-reopen";
+      await quitReading(chat);
+      const older = vi.fn();
+      const render = (rows: AnchorRow[], key = "cold") => act(async () => root.render(
+        <AnchorHarness conversationId={chat} historyVisit={visit(chat, key)} rows={rows}
+          scrollHeight={1200} hasMoreHistory loadOlderMessages={older} />,
+      ));
+      await render([bottom]);
+      expect(node().dataset.filling).toBe("true");
+      expect(older).toHaveBeenCalledTimes(1);
+      const mid = { id: "middle", top: 800, height: 200 };
+      await render([mid, bottom]);
+      expect(node().dataset.filling).toBe("true");
+      expect(older).toHaveBeenCalledTimes(2);
+      await render([{ id, top: 100, height: 300 }, mid, bottom]);
+      expect(node().dataset.filling).toBe("false");
+      expect(node().scrollTop).toBe(176);
+      expect(node().dataset.aboveLatest).toBe("true");
+      expect(older).toHaveBeenCalledTimes(2);
+      node().scrollTop = 1000;
+      await act(async () => window.dispatchEvent(new Event("pagehide")));
+      await act(async () => root.render(null));
+      await render([bottom], "at-bottom");
+      expect(node().scrollTop).toBe(1000);
+      expect(older).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps explicit targets and other accounts separate, and falls back when a saved message is gone", async () => {
+      const chat = "desktop-missing";
+      await quitReading(chat);
+      const older = vi.fn();
+      const render = (historyVisit: ChatScrollHistoryVisit, deleted = false) => act(async () => root.render(
+        <AnchorHarness conversationId={chat} historyVisit={historyVisit} hasMoreHistory loadOlderMessages={older}
+          historyMessages={deleted ? [{ ...createMessage("earlier"), timestamp: -1 }, createMessage("latest")] : undefined}
+          rows={[{ id: deleted ? "earlier" : id, top: 100, height: 300 }, { id: "matched", top: 400, height: 200 }, bottom]}
+          scrollHeight={1200} />,
+      ));
+      await render({ ...visit(chat, "link"), messageId: "matched" });
+      expect(node().scrollTop).toBe(376);
+      await render(visit(chat, "other-account", "another-user"));
+      expect(node().scrollTop).toBe(1000);
+      await render(visit(chat, "cold-missing"), true);
+      expect(node().dataset.filling).toBe("false");
+      expect(node().scrollTop).toBe(1000);
+      expect(older).not.toHaveBeenCalled();
+    });
+
+    it("releases the transcript when an older page finishes without making progress", async () => {
+      const chat = "desktop-failed-page";
+      await quitReading(chat);
+      const older = vi.fn();
+      const render = (fetching: boolean) => act(async () => root.render(
+        <AnchorHarness conversationId={chat} historyVisit={visit(chat, "cold-error")} rows={[bottom]}
+          scrollHeight={1200} hasMoreHistory isHistoryLoading={fetching} loadOlderMessages={older} />,
+      ));
+      await render(false);
+      await render(true);
+      expect(node().dataset.filling).toBe("true");
+      await render(false);
+      expect(node().dataset.filling).toBe("false");
+      expect(node().scrollTop).toBe(1000);
+      expect(older).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not refetch a stalled page or jump back to a late result", async () => {
+      const chat = "desktop-timeout";
+      await quitReading(chat);
+      vi.useFakeTimers();
+      try {
+        const older = vi.fn();
+        const render = (rows: AnchorRow[]) => act(async () => root.render(
+          <AnchorHarness conversationId={chat} historyVisit={visit(chat, "cold-stalled")} rows={rows}
+            scrollHeight={1200} hasMoreHistory loadOlderMessages={older} />,
+        ));
+        await render([bottom]);
+        await render([bottom]);
+        expect(older).toHaveBeenCalledTimes(1);
+        await act(async () => vi.advanceTimersByTime(8001));
+        expect(node().dataset.filling).toBe("false");
+        expect(node().scrollTop).toBe(1000);
+        await render([{ id, top: 100, height: 300 }, bottom]);
+        expect(node().scrollTop).toBe(1000);
+      } finally { vi.useRealTimers(); }
+    });
   });
 
   it("starts at the oldest retained row when the saved anchor was evicted", async () => {

@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type MutableRefObject,
@@ -12,6 +13,7 @@ import { CONTROLLER_READ_BUDGET_MS } from "../../../services/runtimeController/r
 import type { ChatMessage } from "../types";
 import type { AiCredentialsGateState } from "./AiCredentialsStatusBubble";
 import { chatScrollSnapshotKey, chatTranscriptPrefix, type ChatArrivalHistory, type ChatScrollHistoryVisit } from "./chatScrollHistory";
+import { desktopChatPosition } from "./desktopChatPosition";
 
 const AUTO_SCROLL_BOTTOM_THRESHOLD_PX = 24;
 const SCROLL_SNAPSHOT_INTERVAL_MS = 250;
@@ -99,6 +101,7 @@ type ScrollToBottomOptions = {
 
 type UseChatScrollControllerOptions = {
   activeConversationId: string | null;
+  activeConversationControllerId?: string | null;
   historyVisit: ChatScrollHistoryVisit | null;
   pendingTab?: Omit<ChatScrollHistoryVisit, "key">;
   hasMoreHistory: boolean;
@@ -172,6 +175,7 @@ export function getConversationScrollAnchorMessageId(snapshotKey: string | null)
 
 export function useChatScrollController({
   activeConversationId,
+  activeConversationControllerId,
   historyVisit,
   pendingTab,
   hasMoreHistory,
@@ -194,6 +198,44 @@ export function useChatScrollController({
     const prefix = chatTranscriptPrefix(resume);
     anchorSnapshotKey = [...conversationScrollSnapshots.keys()].findLast(key => key.startsWith(prefix)) ?? scrollSnapshotKey;
   }
+  const tab = pending ? pendingTab : scrollSnapshotKey ? historyVisit : null;
+  const userId = tab && !tab.messageId && !tab.artifactId && !tab.jobId ? tab.userId : null;
+  const projectId = tab?.projectId;
+  const desktop = useMemo(() => userId && projectId && activeConversationId && activeConversationControllerId
+    ? desktopChatPosition(userId, projectId, activeConversationId, activeConversationControllerId)
+    : null, [userId, projectId, activeConversationId, activeConversationControllerId]);
+  const [abandoned, setAbandoned] = useState<typeof desktop>(null);
+  const position = desktop && desktop !== abandoned && !hasLiveActivity &&
+    !(anchorSnapshotKey && conversationScrollSnapshots.has(anchorSnapshotKey)) ? desktop.initial : undefined;
+  const oldest = messages[0];
+  const restoringPosition = !!position && !isInitialHistoryLoading && (pending ||
+    (hasMoreHistory && oldest && oldest.timestamp >= position.timestamp &&
+      !messages.some(message => message.id === position.anchor.messageId)));
+
+  // Fetch only until the saved row is present. A missing row, a stalled
+  // cursor or a failed request must not leave the chat obscured.
+  const recovery = useRef<{ position: typeof position; requested: Set<string>; fetching: boolean } | null>(null);
+  useEffect(() => {
+    if (!restoringPosition) return;
+    const timeout = window.setTimeout(() => setAbandoned(desktop), 8_000);
+    return () => window.clearTimeout(timeout);
+  }, [desktop, restoringPosition]);
+  useEffect(() => {
+    if (!restoringPosition || pending || !oldest) return;
+    if (!recovery.current || recovery.current.position !== position) {
+      recovery.current = { position, requested: new Set(), fetching: false };
+    }
+    const { requested, fetching } = recovery.current;
+    recovery.current.fetching = isHistoryLoading;
+    if (isHistoryLoading || (!fetching && requested.has(oldest.id))) return;
+    if (requested.has(oldest.id) || requested.size >= HISTORY_AUTO_FILL_SAFETY_CAP_PAGES) {
+      setAbandoned(desktop);
+      return;
+    }
+    requested.add(oldest.id);
+    void Promise.resolve(loadOlderMessages(() => null)).catch(() => setAbandoned(desktop));
+  }, [desktop, isHistoryLoading, loadOlderMessages, oldest, pending, position, restoringPosition]);
+
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [scrollContentNode, setScrollContentNode] = useState<HTMLDivElement | null>(null);
   const [layoutRevision, setLayoutRevision] = useState(0);
@@ -532,7 +574,10 @@ export function useChatScrollController({
       setHighlightedMessageId(null);
     }
     const node = scrollContainerRef.current;
-    const snapshot = anchorSnapshotKey ? conversationScrollSnapshots.get(anchorSnapshotKey) : null;
+    let snapshot = anchorSnapshotKey ? conversationScrollSnapshots.get(anchorSnapshotKey) : null;
+    if (!snapshot && position && node && findMessageAnchorRow(node, position.anchor)) {
+      snapshot = { ...position, wasAtBottom: false, scrollTop: 0, arrivals: {}, revealedMessageId: null };
+    }
     if (conversationChanged) {
       arrivalHistoryRef.current = snapshot && !snapshot.wasAtBottom ? snapshot.arrivals : {};
     }
@@ -552,7 +597,7 @@ export function useChatScrollController({
       return;
     }
 
-    if (isInitialHistoryLoading || node.clientHeight <= 0) {
+    if (isInitialHistoryLoading || restoringPosition || node.clientHeight <= 0) {
       cancelScrollAnimation();
       shouldAutoScrollRef.current = false;
       // Neither hydration placeholders nor hidden panels are a reading position.
@@ -638,7 +683,7 @@ export function useChatScrollController({
     }
     if (anchorSnapshotKey === scrollSnapshotKey) snapshot.clientWidth = node.clientWidth;
     saveCurrentConversationScrollSnapshot();
-  }, [scrollSnapshotKey, anchorSnapshotKey, historyVisit?.messageId, applyHistoryScrollAnchor, cancelScrollAnimation, clearHistoryScrollAnchor, hasMoreHistory, isInitialHistoryLoading, layoutRevision, measureHistoryWindowUnderfill, messages, saveCurrentConversationScrollSnapshot, scrollToBottom, startHistoryScrollAnchor]);
+  }, [scrollSnapshotKey, anchorSnapshotKey, position, restoringPosition, historyVisit?.messageId, applyHistoryScrollAnchor, cancelScrollAnimation, clearHistoryScrollAnchor, hasMoreHistory, isInitialHistoryLoading, layoutRevision, measureHistoryWindowUnderfill, messages, saveCurrentConversationScrollSnapshot, scrollToBottom, startHistoryScrollAnchor]);
 
   useEffect(() => () => { if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current); }, []);
 
@@ -755,18 +800,27 @@ export function useChatScrollController({
     };
   }, [saveCurrentConversationScrollSnapshot]);
 
+  const latestMessages = useRef(messages);
+  useEffect(() => { latestMessages.current = messages; }, [messages]);
   useEffect(() => {
     if (typeof window === "undefined" || !scrollSnapshotKey) {
       return;
     }
-    const intervalId = window.setInterval(
-      saveCurrentConversationScrollSnapshot,
-      SCROLL_SNAPSHOT_INTERVAL_MS,
-    );
+    const persist = () => {
+      const snapshot = conversationScrollSnapshots.get(scrollSnapshotKey);
+      if (snapshot) desktop?.save(snapshot, latestMessages.current);
+    };
+    const intervalId = window.setInterval(() => {
+      saveCurrentConversationScrollSnapshot();
+      persist();
+    }, SCROLL_SNAPSHOT_INTERVAL_MS);
+    window.addEventListener("pagehide", persist);
     return () => {
       window.clearInterval(intervalId);
+      window.removeEventListener("pagehide", persist);
+      persist();
     };
-  }, [scrollSnapshotKey, saveCurrentConversationScrollSnapshot]);
+  }, [desktop, scrollSnapshotKey, saveCurrentConversationScrollSnapshot]);
 
   useLayoutEffect(() => {
     if (!scrollContentNode || typeof ResizeObserver === "undefined") {
@@ -995,7 +1049,7 @@ export function useChatScrollController({
     isHistoryReadingReady,
     followLatest: !historyVisit?.messageId,
     historyWindowUnderfilled,
-    fillingFirstScreen,
+    fillingFirstScreen: fillingFirstScreen || restoringPosition,
     lastComposerScrollTopRef,
     lastScrollHeightRef,
     pinnedScrollTopRef,
