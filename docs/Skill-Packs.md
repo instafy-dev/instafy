@@ -254,6 +254,10 @@ caches, rate-limit holds and service health there, not in HOME or TMPDIR, which 
 fresh every turn. An isolated worker may write the folder only when the runtime names it in the job's
 request, never when the job's environment does. A folder that cannot be created leaves the variable unset.
 
+When a preview restarts, the runtime prepares the same project cache for its site command.
+The folder may be empty on a new machine. Keep manifests and lockfiles in the space so
+the skill can rebuild its dependencies.
+
 ## Activity labels
 
 A pack may give its commands plain words for a chat turn's activity line

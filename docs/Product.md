@@ -909,8 +909,10 @@ The runtime copies every folder in the
 source that contains a `SKILL.md` into `.agents/skills/`, reports what it wrote in one
 message, and then continues the same turn by following each skill's `## Getting started`
 section: questions are asked in chat, secrets are requested by name through the secrets card
-and never pasted into the conversation, dependencies are installed inside the skill folder,
-and schedules are created through the normal automation flow. When a skill declares the
+and never pasted into the conversation, and schedules use the normal automation flow.
+Setup skips a separate install when a skill says its command manages dependencies on first
+use. Otherwise it installs declared npm dependencies inside the skill folder before running
+a companion script. A plain import only copies the skill. When a skill declares the
 address where the person signs in to the provider, the setup also offers once, beside the
 secret cards, the **Open browser and continue** card: pressing it opens Instafy's browser for
 that address, and the agent goes there and walks to the screen that lists the value. Studio
