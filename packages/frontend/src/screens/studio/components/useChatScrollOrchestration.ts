@@ -103,6 +103,7 @@ type UseChatScrollControllerOptions = {
   hasMoreHistory: boolean;
   isHistoryLoading: boolean;
   isInitialHistoryLoading?: boolean;
+  hasLiveActivity?: boolean;
   loadOlderMessages: (beforePrepend: BeforePrepend) => void | Promise<unknown>;
   messages: ChatMessage[];
 };
@@ -175,6 +176,7 @@ export function useChatScrollController({
   hasMoreHistory,
   isHistoryLoading,
   isInitialHistoryLoading = false,
+  hasLiveActivity = false,
   loadOlderMessages,
   messages,
 }: UseChatScrollControllerOptions) {
@@ -196,6 +198,7 @@ export function useChatScrollController({
   const [layoutRevision, setLayoutRevision] = useState(0);
   const [historyWindowUnderfilled, setHistoryWindowUnderfilled] = useState(false);
   const [historyAutoFillExhausted, setHistoryAutoFillExhausted] = useState(false);
+  const [openingFill, setOpeningFill] = useState(false);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoScrollSuspendedRef = useRef(false);
@@ -539,7 +542,7 @@ export function useChatScrollController({
       restoringInitialHistoryRef.current = true;
       return;
     }
-    measureHistoryWindowUnderfill();
+    const underfilled = measureHistoryWindowUnderfill();
 
     if (autoScrollSuspendedRef.current) {
       cancelScrollAnimation();
@@ -555,6 +558,11 @@ export function useChatScrollController({
       autoScrollPendingRef.current = true;
       restoringInitialHistoryRef.current = true;
       return;
+    }
+    // A page of hidden events can leave just a few visible rows. Only the
+    // opening layout waits for auto-fill. Resizing an open chat never does.
+    if (conversationChanged || restoringInitialHistoryRef.current) {
+      setOpeningFill(underfilled && hasMoreHistory && !activeMessageTargetRef.current);
     }
     const targetMessageId = pendingMessageTargetRef.current;
     if (targetMessageId) {
@@ -629,7 +637,7 @@ export function useChatScrollController({
     }
     if (anchorSnapshotKey === scrollSnapshotKey) snapshot.clientWidth = node.clientWidth;
     saveCurrentConversationScrollSnapshot();
-  }, [scrollSnapshotKey, anchorSnapshotKey, historyVisit?.messageId, applyHistoryScrollAnchor, cancelScrollAnimation, clearHistoryScrollAnchor, isInitialHistoryLoading, layoutRevision, measureHistoryWindowUnderfill, messages, saveCurrentConversationScrollSnapshot, scrollToBottom, startHistoryScrollAnchor]);
+  }, [scrollSnapshotKey, anchorSnapshotKey, historyVisit?.messageId, applyHistoryScrollAnchor, cancelScrollAnimation, clearHistoryScrollAnchor, hasMoreHistory, isInitialHistoryLoading, layoutRevision, measureHistoryWindowUnderfill, messages, saveCurrentConversationScrollSnapshot, scrollToBottom, startHistoryScrollAnchor]);
 
   useEffect(() => () => { if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current); }, []);
 
@@ -657,6 +665,7 @@ export function useChatScrollController({
       (result as Promise<unknown>).catch(() => {
         if (historyPaginationRef.current === request) {
           historyPaginationRef.current = { pending: false, scrollHeight: 0 };
+          setHistoryAutoFillExhausted(true);
         }
       });
     }
@@ -853,6 +862,11 @@ export function useChatScrollController({
     }
     const { scrollHeight } = historyPaginationRef.current;
     historyPaginationRef.current = { pending: false, scrollHeight: 0 };
+    // A failed fetchNextPage can resolve without integrating a page. Keep
+    // the saved rows readable and offer the existing manual retry.
+    if (historyAutoFillRef.current.pendingPage?.messages === messages) {
+      setHistoryAutoFillExhausted(true);
+    }
     // The boundary captured the reader's position just before React inserted
     // the page. Only correct what the browser hasn't already anchored, even
     // if a reply below the reader grew while the request was in flight.
@@ -953,6 +967,18 @@ export function useChatScrollController({
   const showHistoryLoadButton =
     hasMoreHistory && (!historyWindowUnderfilled || historyAutoFillExhausted);
 
+  const fillingFirstScreen = openingFill && !hasLiveActivity && hasMoreHistory && !showHistoryLoadButton;
+  useEffect(() => {
+    if (!openingFill) return;
+    if (!fillingFirstScreen) {
+      setOpeningFill(false);
+      return;
+    }
+    // A stalled older-page request must not keep saved messages hidden.
+    const timer = window.setTimeout(() => setOpeningFill(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [fillingFirstScreen, openingFill, scrollSnapshotKey]);
+
   const isHistoryReadingReady = useCallback((purpose: "measure" | "display" = "measure") => Boolean(scrollSnapshotKey
     && activeSnapshotKeyRef.current === scrollSnapshotKey && !pendingMessageTargetRef.current
     && !restoringInitialHistoryRef.current && !autoScrollPendingRef.current && !autoScrollSuspendedRef.current
@@ -967,6 +993,7 @@ export function useChatScrollController({
     isHistoryReadingReady,
     followLatest: !historyVisit?.messageId,
     historyWindowUnderfilled,
+    fillingFirstScreen,
     lastComposerScrollTopRef,
     lastScrollHeightRef,
     pinnedScrollTopRef,

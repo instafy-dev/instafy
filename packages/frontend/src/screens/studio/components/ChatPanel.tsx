@@ -2440,6 +2440,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     autoScrollSuspendedRef,
     autoScrollPendingRef,
     arrivalHistoryRef,
+    fillingFirstScreen,
     handleScrollContentRef,
     highlightedMessageId,
     isHistoryReadingReady,
@@ -2466,6 +2467,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     hasMoreHistory: hasMoreHistory && !waitingForSpeakers,
     isHistoryLoading,
     isInitialHistoryLoading: isInitialHistoryLoading || waitingForSpeakers,
+    hasLiveActivity: Boolean(activeConversationEntry?.messages.length || isAssistantTyping || isAssistantDispatching),
     loadOlderMessages,
     messages,
   });
@@ -7093,6 +7095,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       <ChatTranscriptViewport
         ariaLabel={conversationLabel}
         waitingForSpeakers={waitingForSpeakers}
+        fillingFirstScreen={fillingFirstScreen && !jobThread && !messageTargetActive && !filterId &&
+          !waitingForSpeakers && !isInitialHistoryLoading && !displayedHistoryError && !remoteConversationHistoryError &&
+          !showingSend && !replyDrafts.messages.length}
         identityLayout={chatTranscriptIdentityLayout}
         onScrollbarWidthChange={setChatScrollbarWidth}
         onScroll={handleScroll}
