@@ -79,6 +79,74 @@ export async function testFormViews(browser) {
     await b.reload();
     await b.locator("#approved").filter({ hasText: "Ginger tofu + lime" }).waitFor();
     await b.locator("#table").getByText("Skip lunch", { exact: true }).waitFor();
+
+    // Mix generated fields with an edited input, a named button and a custom live region.
+    await a.evaluate(async () => {
+      const area = document.createElement("section");
+      area.innerHTML = `
+        <form id="quick" method="dialog" data-instafy-action="choose">
+          <div data-instafy-field="seat"></div>
+          <div data-instafy-field="lime"><input name="lime" type="hidden" value="true"></div>
+          <div data-instafy-field="bowl"></div>
+          <button name="bowl" value="Ginger tofu">Choose tofu</button>
+          <output data-instafy-status>Choose a seat</output>
+        </form>
+        <form id="draft" method="dialog" data-instafy-action="review">
+          <div data-instafy-field="order"></div><button>Send draft</button><output data-instafy-status></output>
+        </form>
+        <form id="invalid" method="dialog" data-instafy-action="review">
+          <div data-instafy-field="unknown"></div><button>Send draft</button>
+        </form>`;
+      document.querySelector("main").append(area);
+      await instafyBind.forms(area);
+    });
+    const invalid = a.locator("#invalid");
+    assert.match(await invalid.getByRole("status").textContent(), /unknown/);
+    assert.equal(await invalid.evaluate(form => {
+      let sent = false;
+      const off = instafyBind.on("intent", () => { sent = true; });
+      form.requestSubmit();
+      off();
+      return sent;
+    }), false);
+    const quick = a.locator("#quick");
+    const seat = quick.getByRole("combobox", { name: "Seat" });
+    assert.equal(await quick.locator("select").count(), 1);
+    assert.equal(await quick.locator("input").count(), 1);
+    assert.equal(await quick.getByRole("status").textContent(), "Choose a seat");
+    await quick.getByRole("button").press("Enter");
+    assert.equal(await seat.evaluate(el => el.validity.valueMissing && document.activeElement === el), true);
+    await seat.selectOption("4");
+    await quick.evaluate(form => instafyBind.forms(form));
+    await quick.getByRole("button").press("Enter");
+    await quick.getByText("Seat 4 saved").waitFor();
+    assert.equal(await seat.inputValue(), "4");
+    await b.locator("#table li").last().getByText("Ginger tofu + lime").waitFor();
+
+    // A rejected value and a declined job both keep the draft editable.
+    const draft = a.locator("#draft");
+    const order = draft.getByRole("textbox", { name: "order" });
+    assert.equal(await order.evaluate(el => el.maxLength), 200);
+    await order.fill("?");
+    await order.press("Enter");
+    await draft.getByRole("status").filter({ hasText: /order/i }).waitFor();
+    assert.equal(await order.inputValue(), "?");
+    await order.fill("Soup");
+    await order.press("Enter");
+    await draft.getByText("Waiting for confirmation…").waitFor();
+    assert.equal(await draft.getAttribute("aria-busy"), "true");
+    await draft.evaluate(form => instafyBind.forms(form));
+    await confirm(false);
+    await draft.getByText("Declined by the site owner").waitFor();
+    assert.equal(await order.inputValue(), "Soup");
+    assert.equal(await draft.getAttribute("aria-busy"), null);
+    await order.press("Enter");
+    await draft.getByText("Waiting for confirmation…").waitFor();
+    await confirm(true);
+    await draft.getByText("Sample approved. Nothing was ordered.").waitFor();
+    assert.equal(await order.inputValue(), "Soup");
+    await b.locator("#approved").filter({ hasText: "Soup" }).waitFor();
+
     // A failed optional download reports the problem and never navigates
     // with an order in the URL or starts a permission request.
     await a.route("**/__bind/*.mjs", route => route.abort());
