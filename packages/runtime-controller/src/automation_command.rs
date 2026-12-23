@@ -1,0 +1,44 @@
+//! One-shot commands run before AppConfig, tracing, listeners and background
+//! tasks. Only the trusted deployment supplies stdin and the database URL.
+//! Neither operation accepts a connection string or credentials from stdin.
+use crate::config::{database_tls, PgConnectionManager, PgPool};
+use std::io::Read;
+
+fn invalid() -> anyhow::Error {
+    anyhow::anyhow!("invalid automation command configuration")
+}
+
+pub(super) fn input<T: serde::de::DeserializeOwned>() -> anyhow::Result<T> {
+    if std::env::args_os().count() != 2 {
+        return Err(invalid());
+    }
+    let mut input = Vec::new();
+    std::io::stdin()
+        .take(8193)
+        .read_to_end(&mut input)
+        .map_err(|_| invalid())?;
+    if input.len() > 8192 {
+        return Err(invalid());
+    }
+    serde_json::from_slice(&input).map_err(|_| invalid())
+}
+
+pub(super) async fn pool() -> anyhow::Result<PgPool> {
+    let database = std::env::var("DATABASE_URL").map_err(|_| invalid())?;
+    let manager = PgConnectionManager::new_from_stringlike(&database, database_tls())
+        .map_err(|_| invalid())?;
+    PgPool::builder()
+        .max_size(1)
+        .connection_timeout(std::time::Duration::from_secs(10))
+        .build(manager)
+        .await
+        .map_err(|_| invalid())
+}
+
+pub(crate) async fn check_assignment() -> anyhow::Result<()> {
+    let assignment = input()?;
+    let pool = pool().await?;
+    let current = super::assignment::check_completed_assignment(&pool, &assignment).await;
+    println!("{}", serde_json::json!({"current":current}));
+    Ok(())
+}

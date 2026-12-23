@@ -221,9 +221,11 @@ async fn lookup_service_runtime_user_id(
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    if std::env::args_os().nth(1).as_deref()
-        == Some(std::ffi::OsStr::new("--issue-github-metadata-offer"))
-    {
+    let command = std::env::args_os().nth(1);
+    if command.as_deref() == Some(std::ffi::OsStr::new("--check-support-assignment")) {
+        return automations::command::check_assignment().await;
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new("--issue-github-metadata-offer")) {
         return automations::offer::command().await;
     }
     tracing_subscriber::fmt()

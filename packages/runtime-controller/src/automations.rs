@@ -24,6 +24,10 @@ use crate::{
     unauthorized, ApiError, AppState,
 };
 
+#[path = "support_assignment.rs"]
+pub(crate) mod assignment;
+#[path = "automation_command.rs"]
+pub(crate) mod command;
 #[path = "automation_connections.rs"]
 mod connections;
 #[path = "automation_offer.rs"]
