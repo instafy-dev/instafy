@@ -290,7 +290,7 @@ menus contain actions only, including Replace. Selecting Test closes the menu an
 returns focus to its trigger. Testing progress and results stay in the connection row;
 failure guidance wraps instead of relying on a hover tooltip. A sign-in or key that no
 longer works reads "Needs reconnect" and says what the row's own button does about it
-(sign in again, reconnect or replace), never the server's text. Any other failure of the
+(sign in again or replace), never the server's text. Any other failure of the
 AI service reads as it does in a chat (`describeFailedCredentialTest`), also when a new
 key fails its check. The Default badge also belongs to the row, rather than a disabled
 menu item.
@@ -856,7 +856,7 @@ changes, since people mention agents by them (`PATCH /me/credentials/:id`).
 A new ChatGPT sign-in is named "ChatGPT", or the lowest free number ("ChatGPT 2", then "ChatGPT 3")
 while a live connection or an agent of the person's that is not deleted is named that, so two plans
 read apart. A device sign-in takes no typed name: its name is that, or the one it replaces below.
-The row of a ChatGPT sign-in made with a device code also has **Sign in again** (Sign in again… in
+The row of any ChatGPT or Codex login, an imported one too, has **Sign in again** (Sign in again… in
 its menu), which opens the ChatGPT step to replace it with the device sign-in alone, with no
 Desktop import, auth.json or name there; **Reconnect**, which uploads an auth.json in its place,
 stays, as below. The sign-in says which one it replaces (`replacesCredentialId`), and the controller
@@ -888,6 +888,11 @@ Their backups were cleared.", or "Credential reconnected with a different ChatGP
 that is why. A row that is no longer one of the person's live ChatGPT sign-ins, such as one removed
 in another tab, is none to replace: the controller saves nothing (422 `credential_replace_unknown`),
 and Studio shows its sentence, retires nothing and reloads the list.
+
+An imported or uploaded login is the one Codex goes on using on the computer it came from, and
+either of the two can stop working when the other renews it. Reconnect uploads that shared login
+again, while Sign in again gives Instafy a sign-in of its own, so the row of a login that no longer
+works says to sign in again.
 
 When saved connections share a name, the agent editor and the default connection
 picker put a short account hint first so it stays visible on narrow screens.
@@ -990,13 +995,14 @@ collapse the list under **Connect another account**. The page and connection cho
 to the same page.
 
 On computers, the ChatGPT or Codex step offers **Import auth.json** alongside login and explains
-that Instafy stores the imported login with the person's account on this server for hosted runs.
+that Instafy stores the imported login with the person's account on this server for hosted runs,
+and that Codex keeps using the same login, so either one may need signing in again.
 For a first import, find the optional label in **Advanced options**. When adding another
 ChatGPT login, the label appears beside the import action so you can distinguish the accounts.
 Choose a name you can share, as teammates may see it on the new agent.
 Desktop can also import the detected local login
 through its native bridge. Phones offer device-code login and **Set up on your computer**.
-**Sign in again** stays restricted to device-code login.
+**Sign in again** offers device-code login alone, on the row of an imported login too.
 Both the link and device code have a **Copy** button. If the browser blocks copying, the card
 selects the value when possible and shows how to copy it by keyboard or touch. **Selected** means
 you still need to copy it. **Copied** means the browser reported a successful copy.

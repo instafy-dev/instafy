@@ -29,6 +29,9 @@ const controller = vi.hoisted(() => ({
   replaces: null as string | null,
   // The ChatGPT account the person signs in to.
   account: "acct_person",
+  // The ChatGPT account a row's saved login names, by row id, for a row whose
+  // metadata names none. Only the controller reads it.
+  savedAccounts: {} as Record<string, string>,
   // A controller from before Sign in again, which replaces nothing and says nothing.
   older: false,
   // Another session of Sign in again for the same row finished first.
@@ -48,6 +51,15 @@ function signInRow(id: string, label: string, isDefault: boolean, account: strin
     revokedAt: null,
     createdAt: "2026-11-01T00:00:00.000Z",
     updatedAt: "2026-11-01T00:00:00.000Z",
+  };
+}
+
+// A Codex login imported from this computer, or an uploaded auth.json. Its
+// row names its ChatGPT account only when the import could read one.
+function importedRow(id: string, label: string, isDefault: boolean, account: string | null): Row {
+  return {
+    ...signInRow(id, label, isDefault, ""),
+    metadata: account ? { source: "codex_cli", account_id: account } : { source: "codex_cli" },
   };
 }
 
@@ -141,6 +153,7 @@ describe("Sign in again", () => {
     controller.rows = [];
     controller.replaces = null;
     controller.account = "acct_person";
+    controller.savedAccounts = {};
     controller.older = false;
     controller.retiredMeanwhile = false;
     controller.calls = [];
@@ -173,8 +186,9 @@ describe("Sign in again", () => {
     );
     // The person approved the code, and the controller saved the sign-in in
     // one transaction: in the old one's place when it is live and of the same
-    // account, otherwise as a new one beside it.
-    let outcome: { replaced?: boolean; notReplacedReason?: "different_account" | "gone" } = {};
+    // account, otherwise as a new one beside it. The old one's account is the
+    // one its metadata names, else the one its saved login names.
+    let outcome: { replaced?: boolean; notReplacedReason?: "different_account" | "account_unknown" | "gone" } = {};
     credentials.getDeviceAuthStatus.mockImplementation(async () => {
       if (!controller.rows.some((row) => row.id === "cred-fresh")) {
         if (controller.retiredMeanwhile) {
@@ -184,10 +198,11 @@ describe("Sign in again", () => {
           controller.rows.push(signInRow("cred-first", "ChatGPT", true, controller.account));
         }
         const old = controller.rows.find((row) => row.id === controller.replaces && !row.revokedAt);
+        const oldAccount = old ? old.metadata.account_id ?? controller.savedAccounts[old.id] ?? null : null;
         if (controller.older) {
           controller.rows.push(signInRow("cred-fresh", "ChatGPT", false, controller.account));
           outcome = {};
-        } else if (old && old.metadata.account_id === controller.account) {
+        } else if (old && oldAccount === controller.account) {
           controller.rows.push(signInRow("cred-fresh", old.label ?? "ChatGPT", old.isDefault, controller.account));
           old.isDefault = false;
           old.revokedAt = "2026-11-22T12:00:00.000Z";
@@ -195,7 +210,7 @@ describe("Sign in again", () => {
         } else {
           controller.rows.push(signInRow("cred-fresh", "ChatGPT 2", false, controller.account));
           outcome = controller.replaces
-            ? { replaced: false, notReplacedReason: old ? "different_account" : "gone" }
+            ? { replaced: false, notReplacedReason: !old ? "gone" : oldAccount ? "different_account" : "account_unknown" }
             : {};
         }
         controller.calls.push("save");
@@ -335,6 +350,48 @@ describe("Sign in again", () => {
     ]);
     expect(showStatus).toHaveBeenCalledWith(
       "That signed in to a different ChatGPT account, so it was added as a new connection. The old one is still here.",
+      "warning",
+      6500,
+      undefined,
+    );
+  });
+
+  // A login imported from this computer is shared with Codex there, and
+  // Reconnect would only upload that login again. Sign in again gives Instafy
+  // a sign-in of its own in the row's place.
+  it.each([
+    ["whose row names its ChatGPT account", "acct_person"],
+    ["whose ChatGPT account only its saved login names", null],
+  ])("on an imported Codex login %s replaces it in place with a device sign-in", async (_case, listedAccount) => {
+    desktop.available = true;
+    controller.rows = [importedRow("cred-imported", "Codex on this computer", true, listedAccount)];
+    controller.savedAccounts = { "cred-imported": "acct_person" };
+    await signInAgainOn("cred-imported");
+    await until("the list to reload", () => liveRows().length === 1 && liveRows()[0].dataset.testid === "credentials-connection-row-cred-fresh");
+
+    expect(credentials.startDeviceAuth).toHaveBeenCalledExactlyOnceWith("codex", { replacesCredentialId: "cred-imported" });
+    // Nothing was imported or uploaded again, so the login is no longer shared.
+    expect(credentials.createCodex).not.toHaveBeenCalled();
+    expect(controller.calls).toEqual(["save", "test cred-fresh"]);
+    const live = controller.rows.filter((row) => !row.revokedAt);
+    expect(live.map((row) => [row.id, row.label, row.isDefault, row.metadata.source])).toEqual([
+      ["cred-fresh", "Codex on this computer", true, "device_code"],
+    ]);
+    expect(liveRows()[0].textContent).toContain("Browser login (device code)");
+    expect(showStatus).toHaveBeenCalledWith("Signed in again.", "success", 3500);
+  });
+
+  it("on an imported login whose ChatGPT account nothing names adds a connection and says the old one is still here", async () => {
+    controller.rows = [importedRow("cred-imported", "Codex on this computer", true, null)];
+    await signInAgainOn("cred-imported");
+    await until("the list to reload", () => liveRows().length === 2);
+    expect(controller.calls).toEqual(["save", "test cred-fresh"]);
+    expect(controller.rows.map((row) => [row.id, row.isDefault, row.revokedAt])).toEqual([
+      ["cred-imported", true, null],
+      ["cred-fresh", false, null],
+    ]);
+    expect(showStatus).toHaveBeenCalledWith(
+      "That sign-in was added as a new connection. The old one is still here.",
       "warning",
       6500,
       undefined,

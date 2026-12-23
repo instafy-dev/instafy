@@ -1243,11 +1243,11 @@ describe("CredentialsSettingsCard", () => {
     expect(mocks.openConnectModalToReplace).toHaveBeenCalledOnce();
   });
 
-  it("keeps auth.json reconnect in the mobile menu without offering API-key replacement", async () => {
+  it("keeps auth.json reconnect in the mobile menu, after Sign in again, without offering API-key replacement", async () => {
     await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="credentials-connection-menu-cred-old"]')!.click());
     const labels = Array.from(document.querySelectorAll('[role="menuitem"]')).map(item => item.textContent);
-    expect(labels).toEqual(["Test", "Rename…", "Reconnect auth.json…", "Remove…"]);
+    expect(labels).toEqual(["Test", "Rename…", "Sign in again…", "Reconnect auth.json…", "Remove…"]);
   });
 
   describe("Rename", () => {
@@ -1489,10 +1489,28 @@ describe("CredentialsSettingsCard", () => {
       );
     });
 
-    it("is not offered on an uploaded auth.json, which reconnects in place", async () => {
+    // An uploaded or imported auth.json shares its login with Codex on the
+    // computer it came from, and Reconnect only uploads that login again. The
+    // device sign-in is the repair that lasts, so its row offers it too.
+    const importedLogin = { ...oldCredential, label: "Codex on this computer" };
+    it.each([
+      ["an uploaded auth.json", oldCredential],
+      ["a Codex login imported from this computer",
+        { ...importedLogin, metadata: { source: "codex_cli", account_id: "acct_1234567890" } }],
+      ["an imported login whose row names no ChatGPT account", { ...importedLogin, metadata: { source: "codex_cli" } }],
+    ])("replaces %s the same way, and keeps Reconnect beside it", async (_name, credential) => {
+      mocks.listCredentials.mockResolvedValue({ success: true, credentials: [credential] });
       await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
-      expect(container.querySelector('[data-testid="credentials-connection-sign-in-again-cred-old"]')).toBeNull();
+      const button = container.querySelector<HTMLButtonElement>(
+        '[data-testid="credentials-connection-sign-in-again-cred-old"]',
+      )!;
+      expect(button.textContent).toBe("Sign in again");
       expect(container.querySelector('[data-testid="credentials-connection-reconnect-cred-old"]')).not.toBeNull();
+      await act(async () => button.click());
+      expect(mocks.openConnectModalToReplace).toHaveBeenCalledExactlyOnceWith(
+        { id: "cred-old", label: credential.label, savedLabel: credential.label },
+        "codex",
+      );
     });
   });
 
@@ -1519,7 +1537,8 @@ describe("CredentialsSettingsCard", () => {
 
     expect(mocks.testCredential).toHaveBeenCalledWith("cred-old");
     expect(container.textContent).toContain("Needs reconnect");
-    expect(container.textContent).toContain("This sign-in no longer works. Reconnect it, then test it.");
+    expect(container.textContent).toContain("This sign-in no longer works. Sign in again, then test it.");
+    expect(container.querySelector('[data-testid="credentials-connection-sign-in-again-cred-old"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="credentials-connection-reconnect-cred-old"]')).not.toBeNull();
   });
 
@@ -1529,7 +1548,10 @@ describe("CredentialsSettingsCard", () => {
     'controller credential lease failed: controller credentials returned 500 Internal Server Error: {"message":"Codex OAuth refresh failed: Could not validate your refresh token. Please try signing in again."}';
   it.each([
     ["an uploaded auth.json", { ...oldCredential }, refusedSignIn,
-      "This sign-in no longer works. Reconnect it, then test it.", "reconnect"],
+      "This sign-in no longer works. Sign in again, then test it.", "sign-in-again"],
+    ["a Codex login imported from this computer",
+      { ...oldCredential, label: "Codex on this computer", metadata: { source: "codex_cli" } }, refusedSignIn,
+      "This sign-in no longer works. Sign in again, then test it.", "sign-in-again"],
     ["a ChatGPT sign-in", { ...oldCredential, label: "ChatGPT", metadata: { source: "device_code" } }, refusedSignIn,
       "This sign-in no longer works. Sign in again, then test it.", "sign-in-again"],
     ["an API key", { ...oldCredential, kind: "openai_api_key", label: "OpenAI", metadata: { provider: "openai" } },

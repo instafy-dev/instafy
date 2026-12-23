@@ -37,7 +37,6 @@ import { defaultAgentFace, hatchlingSeed, resolveAiFace, type Hatchling } from "
 import { isReservedBuiltInAgentHandle, normalizeCustomAgentHandle } from "../../../assistants/localBuiltInAssistantCatalog";
 import {
   formatCredentialKind,
-  isChatGptDeviceSignIn,
   resolveCredentialAccountHint,
   resolveCredentialLabel,
 } from "../../../utils/credentialFormatting";
@@ -324,11 +323,13 @@ function connectStepForCredential(
 }
 
 /**
- * A ChatGPT sign-in made with a device code is made again the same way,
- * replacing this one; an uploaded auth.json reconnects in place.
+ * Any live ChatGPT or Codex login is made again with a device code, which
+ * replaces it in place. That is the lasting repair of an imported or uploaded
+ * auth.json: it shares its login with Codex on the computer it came from, and
+ * the device sign-in is Instafy's own. Reconnect stays beside it.
  */
 function canSignInAgainWithDevice(credential: ControllerCredentialListItem): boolean {
-  return !credential.revokedAt && isChatGptDeviceSignIn(credential);
+  return !credential.revokedAt && credential.kind === "codex_auth_json";
 }
 
 function canReplaceCredential(
