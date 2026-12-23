@@ -1,4 +1,4 @@
-import { activeConversationId, selectConversation } from "../utils/conversationNavigation.js";
+import { activeConversationId, conversationRow, openChats, selectConversation } from "../utils/conversationNavigation.js";
 import { closeFileExplorer, openFileExplorerMenu } from "../utils/filesExplorer.js";
 import { test, expect, type Page } from "@playwright/test";
 import { openTeamDirectory } from "../utils/sidebar.js";
@@ -554,6 +554,27 @@ test.describe("Mobile sidebar drawer", () => {
     await expect(page.getByTestId("conversation-history-search")).toBeFocused();
     await page.getByTestId("conversation-history-search-toggle").click();
     await expect(page.getByTestId("conversation-history-search")).toHaveCount(0);
+  });
+
+  test("keeps the first chat reachable while a notice is visible", async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await emulateTouchFirst(page);
+    await prepareStudio(page, { waitForHostedRuntime: false });
+
+    const chat = await activeConversationId(page);
+    await openChats(page);
+    await page.getByTestId(`conversation-history-menu-${chat}`).click();
+    await page.getByTestId("conversation-history-menu-rename").click();
+    const name = page.getByTestId("conversation-history-rename-input");
+    await name.fill("");
+    await name.press("Enter");
+    await name.press("Escape");
+
+    const notice = page.getByTestId("mobile-left-drawer-overlay").getByTestId("status-toast");
+    await expect(notice).toContainText("Conversation name can't be empty.");
+    await conversationRow(page, chat).click({ trial: true });
+    await expect(notice).toBeVisible();
   });
 
   test("folds secondary tools into More into a short mobile navigation drawer", async ({ page }) => {

@@ -108,6 +108,7 @@ import { HomePanel } from "./studio/components/HomePanel";
 import { useStudioBugReportController } from "./studio/components/useStudioBugReportController";
 import { StudioDiagnostics } from "./studio/components/StudioDiagnostics";
 import { Status } from "../status/Status";
+import { StatusDock } from "../status/StatusDock";
 import { useToastAreaRef } from "../status/toastClearance";
 import type { SettingsTab, StudioNavItem, StudioPanel } from "./studio/types";
 import { useAuth } from "../providers/AuthProvider";
@@ -2112,6 +2113,9 @@ function StudioLayoutInner() {
                   />
                 ) : null}
               </div>
+              {leftDrawer === "history" ? (
+                <StatusDock active={!search.open && !mobileSidebarOpen} ownerKey="mobile-chat-history" />
+              ) : null}
               {mobileOverviewDock}
             </div>
           ) : null}
