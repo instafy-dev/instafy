@@ -1,4 +1,4 @@
-import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Clock, Map as MapIcon } from "iconoir-react";
 import { useModelComparisonState } from "../../../features/artifactReviews/modelChangeReview";
 import { FileHistoryOpenContext } from "./fileHistoryOpen";
@@ -16,19 +16,12 @@ import type { ArtifactVersion } from "../../../workspace/conversationSurfaces";
 import { isFileBufferDirty, sameSavedBufferIds, savedBufferIds } from "./filesVersioning";
 import type { ModelEditorState } from "../../../ar/ARWorkspace";
 import type { RestoreFileRequest, RestoreModelRequest } from "./useFilesPanelSave";
-import { readModelVersion, readSavedModelSnapshot, type FileVersionModel } from "./modelVersionHistory";
-import { readMapVersion, type FileVersionMap } from "./mapVersionHistory";
+import { readSavedModelSnapshot, type FileVersionModel } from "./modelVersionHistory";
+import type { FileVersionMap } from "./mapVersionHistory";
 import { mapRestoreProblem, restoreMap } from "./mapRestore";
-import {
-  listFileVersions, readFileVersion, type FileHistoryScope, type FileVersion, type FileVersionText,
-} from "./fileVersionHistory";
+import { listFileVersions, type FileHistoryScope, type FileVersion } from "./fileVersionHistory";
+import { SavedVersionComparison, useComparison } from "./SavedVersionPreview";
 
-const ModelComparison = lazy(() => import("../../../features/artifactReviews/ModelChangeComparison")
-  .then(module => ({ default: module.ModelComparison })));
-const MapComparison = lazy(() => import("../../../features/artifactReviews/MapChangeComparison")
-  .then(module => ({ default: module.MapComparison })));
-const DocumentComparison = lazy(() => import("../../../features/artifactReviews/DocumentChangeComparison")
-  .then(module => ({ default: module.DocumentComparison })));
 const historyLabels = ["Selected version", "Compare with"] as const;
 
 export type UseFileVersion = (path: string, version: ArtifactVersion) => void;
@@ -106,49 +99,6 @@ function useFileVersions(scope: FileHistoryScope) {
     return () => controller.abort();
   }, [scope, page]);
   return { versions, loading, error, next, load: () => setPage({ skip: error ? page.skip : next ?? 0 }) };
-}
-
-type SavedVersion = FileVersionText | FileVersionModel | FileVersionMap;
-type Comparison = { source: SavedVersion; other: SavedVersion | null; mapBase?: FileVersionMap };
-
-function useComparison(scope: FileHistoryScope, kind: FileHistoryProps["kind"], source?: string, other?: string, latest?: string) {
-  const [comparison, setComparison] = useState<Comparison | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    if (!source) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    const get = (commit: string) => {
-      if (kind === "map") return readMapVersion(scope, commit, signal);
-      if (kind === "model") return readModelVersion(scope, commit, signal);
-      return readFileVersion(scope, commit);
-    };
-    setComparison(null);
-    setFailure(null);
-    async function read(commit: string) {
-      const first = await get(commit);
-      if (signal.aborted) return;
-      const second = other ? await get(other) : null;
-      if (signal.aborted) return;
-      // Pin the latest map in this dialog, even when comparing two older
-      // versions. Never substitute a newer, unseen base at confirmation.
-      let mapBase: FileVersionMap | undefined;
-      if (kind === "map" && latest) {
-        if ("features" in first && first.rev === latest) mapBase = first;
-        else if (second && "features" in second && second.rev === latest) mapBase = second;
-        else mapBase = await readMapVersion(scope, latest, signal).catch(() => undefined);
-      }
-      if (!signal.aborted) setComparison({ source: first, other: second, mapBase });
-    }
-    void read(source).catch(error => {
-      if (!signal.aborted) setFailure(error instanceof Error ? error.message : "Couldn’t open this version.");
-    });
-    return () => controller.abort();
-  }, [scope, kind, source, other, latest, attempt]);
-  // Never show or restore the previous response under a newly selected label.
-  const current = comparison?.source.rev === source && comparison?.other?.rev === other ? comparison : null;
-  return { current, failure, retry: () => setAttempt(n => n + 1) };
 }
 
 function versionLabel(version: FileVersion) {
@@ -347,25 +297,6 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
     );
   }
 
-  // The dialog already owns the verified versions needed for its actions.
-  // Pass those exact objects to the same renderers chat uses after its reads.
-  function comparison() {
-    const before = current?.source;
-    const after = current?.other;
-    if (props.kind === "model" && (before || copy)) {
-      return <ModelComparison labels={historyLabels} state={models}
-        beforePath={snapshot.path} before={before && "bytes" in before ? before : null}
-        afterPath={otherPath ?? snapshot.path} after={copy?.file ?? (after && "bytes" in after ? after : null)}
-        placeholder={copy?.placeholder} />;
-    }
-    if (!before) return null;
-    if ("features" in before) return <MapComparison labels={historyLabels}
-      before={before} after={after && "features" in after ? after : null} />;
-    if ("text" in before) return <DocumentComparison labels={historyLabels} path={snapshot.path}
-      before={before.text} after={after && "text" in after ? after.text : null} />;
-    return null;
-  }
-
   return (
     <StudioDialogModal isOpen size="media" layout="editor" isDismissable={!restoring}
       isKeyboardDismissDisabled={restoring} onOpenChange={open => { if (!open && !restoring) close(); }}
@@ -382,7 +313,8 @@ function FileHistoryDialog(props: FileHistoryProps & { close: () => void }) {
           </div>
         )}
         <Suspense fallback={<LoadingStatus>Opening preview…</LoadingStatus>}>
-          {comparison()}
+          <SavedVersionComparison path={snapshot.path} labels={historyLabels} current={current}
+            models={models} copy={copy} otherPath={otherPath} />
         </Suspense>
         {failure ? (
           <InlineNotice role="alert" tone="danger" actions={<Button variant="ghost" size="sm" onPress={retry}>Try again</Button>}>

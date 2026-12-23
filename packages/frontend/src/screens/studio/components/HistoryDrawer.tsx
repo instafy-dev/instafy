@@ -504,6 +504,7 @@ export function HistoryDrawer({
       openReview({
         kind: "savedVersion",
         commit: entry.commit,
+        firstParent: entry.firstParent ?? null,
         shortCommit: entry.shortCommit,
         title: parsed.summary,
         committedAt: entry.committedAt,
