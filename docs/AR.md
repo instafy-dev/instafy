@@ -25,9 +25,10 @@ The phone handles permission prompts. Chat cannot confirm placement, see the cam
 ## Make a model fit a gap
 
 1. In a writable chat, choose **+ → Measure a space**. Type the width in millimetres or, on a supported phone, choose **Measure with camera**. Place the two points directly across the opening at the same height and depth. A diagonal overestimates the available width.
-2. Review or correct the width and set the gap to leave on **each** side. A 1000 mm opening with a 10 mm gap on each side leaves 980 mm. Camera measurements are estimates. Check the narrowest point with a tape measure before relying on a close fit.
-3. Choose **Add to draft**. This inserts just the dimensions into your current message. You can edit or remove them before sending. Camera images stay on the phone.
-4. Ask for a model, for example “Design an editable bookshelf 1800 mm high and 300 mm deep for this opening.” Check the width of the returned preview. On a supported phone choose **View in AR** to inspect it in place. After closing AR, try “Add another shelf and keep the outer dimensions.”
+2. The camera reports an estimated **Point-to-point distance**. Choose **Use as width** only if the two points line up. Otherwise choose **Measure again**, enter the width manually or keep the width you already entered.
+3. Review or correct the width and set the gap to leave on **each** side. A 1000 mm opening with a 10 mm gap on each side leaves 980 mm. Check the narrowest point with a tape measure before relying on a close fit.
+4. Choose **Add to draft**. This inserts just the dimensions into your current message. You can edit or remove them before sending. Camera images stay on the phone.
+5. Ask for a model, for example “Design an editable bookshelf 1800 mm high and 300 mm deep for this opening.” Check the width of the returned preview. On a supported phone choose **View in AR** to inspect it in place. After closing AR, try “Add another shelf and keep the outer dimensions.”
 
 ## Edit and save a model
 
