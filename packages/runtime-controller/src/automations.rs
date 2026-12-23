@@ -26,6 +26,8 @@ use crate::{
 
 #[path = "automation_connections.rs"]
 mod connections;
+#[path = "automation_offer.rs"]
+pub(crate) mod offer;
 #[path = "support_subscription.rs"]
 pub(crate) mod subscription;
 #[path = "support_automation.rs"]

@@ -19,6 +19,7 @@ mod ai_agents;
 mod ai_metering;
 mod auth;
 mod author_identity;
+mod automation_github;
 mod automations;
 mod background_loops;
 mod billing;
@@ -220,6 +221,11 @@ async fn lookup_service_runtime_user_id(
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--issue-github-metadata-offer"))
+    {
+        return automations::offer::command().await;
+    }
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_target(false)

@@ -2599,3 +2599,165 @@ async fn automation_connections_offer_requires_exact_owner_consent() -> anyhow::
         Ok(())
     }).await
 }
+
+#[tokio::test]
+async fn automation_connections_verified_offer_is_owner_bound_and_single_use() -> anyhow::Result<()>
+{
+    use crate::automations::offer::{issue, Selection};
+    with_fixture("verified-offer", async |case| {
+        with_fixture("different-owner", async |other| {
+            let input = |project: Uuid| -> Selection {
+                serde_json::from_value(json!({
+                    "requestId":Uuid::new_v4(), "ownerId":case.owner_id,
+                    "projectId":project, "automationId":case.automation_id,
+                    "github":{"organization":"example","repository":"demo","appId":11,
+                    "installationId":12,"accountId":13,"repositoryId":9007199254740993_i64}
+                }))
+                .unwrap()
+            };
+            let never = async |_: &crate::automation_github::GithubTarget| -> Result<(), ()> {
+                panic!("unexpected provider request")
+            };
+            let verified = async |g: &crate::automation_github::GithubTarget| {
+                assert_eq!(g.repository_id, 9007199254740993_i64);
+                Ok(())
+            };
+            let selection = input(case.project_id);
+            assert!(issue(&case.pool, &selection, never).await.is_err());
+            case.set_status("paused").await?;
+            sql(
+                &case.pool,
+                "update support_automation_routes set enabled=false where id=$1",
+                &[&case.route_id],
+            )
+            .await?;
+            assert!(issue(&case.pool, &input(other.project_id), never)
+                .await
+                .is_err());
+            assert!(issue(&case.pool, &selection, async |_| Err(()))
+                .await
+                .is_err());
+            // Different requests must serialize on the automation, even
+            // when the primary key would allow both offers.
+            let peer = input(case.project_id);
+            let (one, two) = tokio::join!(
+                issue(&case.pool, &selection, verified),
+                issue(&case.pool, &peer, verified)
+            );
+            assert_ne!(one.is_ok(), two.is_ok(), "one verified offer must commit");
+            let id = one.or(two).unwrap();
+            let selection = if id == selection.request_id {
+                selection
+            } else {
+                peer
+            };
+            assert_eq!(id, selection.request_id);
+            assert!(issue(&case.pool, &selection, never).await.is_err());
+            let base = format!("/automations/{}/connections", case.automation_id);
+            let url = format!("{base}/offers/{id}");
+            let call = async |method: &str, path: &str, token: &str| {
+                automation_json_request(&case.app, method, path, token, json!({})).await
+            };
+            let owner = &case.owner_token;
+            assert_eq!(
+                call("GET", &url, &other.owner_token).await?.0,
+                StatusCode::NOT_FOUND
+            );
+            assert_eq!(call("GET", &base, owner).await?.1, json!([]));
+            let (status, preview) = call("GET", &url, owner).await?;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(preview["repositoryId"], "9007199254740993");
+            assert_eq!(preview["action"], "github.repository.metadata.read");
+            let accept = format!("{url}/accept");
+            let (status, receipt) = call("POST", &accept, owner).await?;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(call("POST", &accept, owner).await?.0, StatusCode::NOT_FOUND);
+            assert!(issue(&case.pool, &input(case.project_id), never)
+                .await
+                .is_err());
+            let binding = receipt["id"].as_str().context("missing binding")?;
+            assert_eq!(
+                call("DELETE", &format!("{base}/{binding}"), owner).await?.0,
+                StatusCode::OK
+            );
+            assert!(issue(&case.pool, &selection, never).await.is_err());
+            assert_eq!(call("GET", &base, owner).await?.1, json!([]));
+            assert_eq!(case.jobs().await?, 0);
+            assert_eq!(other.jobs().await?, 0);
+            Ok(())
+        })
+        .await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn automation_connections_verified_offer_rechecks_during_github_request() -> anyhow::Result<()>
+{
+    use crate::automations::offer::{issue, Selection};
+    with_fixture("connection-recheck", async |case| {
+        case.set_status("paused").await?;
+        sql(
+            &case.pool,
+            "update support_automation_routes set enabled=false where id=$1",
+            &[&case.route_id],
+        )
+        .await?;
+        let selection: Selection = serde_json::from_value(json!({
+            "requestId":Uuid::new_v4(), "ownerId":case.owner_id,
+            "projectId":case.project_id, "automationId":case.automation_id,
+            "github":{"organization":"example","repository":"demo","appId":11,
+            "installationId":12,"accountId":13,"repositoryId":14}
+        }))?;
+        // A separate offer can be issued and withdrawn between our reads.
+        // Its revocation wins even though the destination is unchanged.
+        let mut concurrent = selection.clone();
+        concurrent.request_id = Uuid::new_v4();
+        assert!(issue(&case.pool, &selection, async |_| {
+            let other = issue(&case.pool, &concurrent, async |_| Ok(())).await.unwrap();
+            sql(&case.pool, "update automation_connection_offers set revoked_at=clock_timestamp() where id=$1", &[&other]).await.unwrap();
+            Ok(())
+        }).await.is_err());
+        // Simulate a state transition while the provider is being read.
+        // This would deadlock if the controller kept an automation lock.
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            issue(&case.pool, &selection, async |_| {
+                case.set_status("active").await.unwrap();
+                case.set_status("paused").await.unwrap();
+                Ok(())
+            }),
+        )
+        .await?;
+        assert!(result.is_err());
+        assert!(issue(&case.pool, &selection, async |_| {
+            sql(
+                &case.pool,
+                "update support_automation_routes set retired_at=now() where id=$1",
+                &[&case.route_id],
+            )
+            .await
+            .unwrap();
+            Ok(())
+        })
+        .await
+        .is_err());
+        assert!(issue(&case.pool, &selection, async |_| {
+            panic!("retired destination must not contact GitHub")
+        })
+        .await
+        .is_err());
+        assert_eq!(
+            sql_one::<i64>(
+                &case.pool,
+                "select count(*) from automation_connection_offers where automation_id=$1 and revoked_at is null",
+                &[&case.automation_id]
+            )
+            .await?,
+            0
+        );
+        assert_eq!(case.jobs().await?, 0);
+        Ok(())
+    })
+    .await
+}
