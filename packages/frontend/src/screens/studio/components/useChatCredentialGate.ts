@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usesTurnEngine, type TurnEngineTurnOwner } from "../../../conversations/runFailurePresentation";
+import { useManagedAiAllowanceRefresh } from "../../../conversations/managedAiAllowanceRefresh";
 import { setViewerConnections, setViewerConnectionsOwner } from "../../../conversations/aiSignIns";
 import type { ControllerCredentialListItem } from "../../../sdk/instafy";
 import { controllerClient } from "../../../sdk/instafy";
 import type { StatusIntent } from "../../../status/useStatus";
 import type { ChatMessage } from "../types";
 import type { AiCredentialsGateState } from "./AiCredentialsStatusBubble";
+import { isManagedAiAllowanceUsedUp } from "./managedAiAllowance";
 import { AI_CONFIG_CHANGED_EVENT } from "./aiConfigEvents";
 import {
   defaultAiConnectWizardState,
@@ -39,13 +41,6 @@ const CREDENTIAL_GATE_CACHE_TTL_MS = 5 * 60 * 1000;
 const CREDENTIAL_GATE_CHECKING_RECHECK_MS = 5_000;
 const CREDENTIAL_GATE_REQUEST_TIMEOUT_MS = 8_000;
 const CREDENTIAL_GATE_CHECKING_TIMEOUT_MS = 20_000;
-// The controller frees a hosted AI prompt at managedAi.nextAvailableAt. Ask
-// again just after it, and keep asking now and then while the controller still
-// reports a time that has passed (a clock ahead of the controller's).
-const MANAGED_AI_NEXT_AVAILABLE_GRACE_MS = 2_000;
-const MANAGED_AI_NEXT_AVAILABLE_PASSED_RECHECK_MS = 60_000;
-// setTimeout fires at once for anything above a signed 32-bit delay.
-const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 type CredentialRequirementState = {
   requiresUserCredentials: boolean | null;
@@ -436,7 +431,10 @@ export function useChatCredentialGate({
     openAiOnboarding();
   }, [messages, openAiOnboarding, turnEngineOwnerOf]);
 
-  const refreshCredentialRequirements = useCallback(async () => {
+  const requirementsRequest = useRef(0);
+  const credentialsRequest = useRef(0);
+  const refreshCredentialRequirements = useCallback(async (refused = false) => {
+    const request = ++requirementsRequest.current;
     if (!runtimeControllerEnabled) {
       setCredentialRequirements({
         requiresUserCredentials: false,
@@ -446,6 +444,18 @@ export function useChatCredentialGate({
         error: null,
       });
       return;
+    }
+    if (refused) {
+      // The send itself confirmed exhaustion. Keep that explanation even
+      // if the follow-up read for the next available time fails.
+      setCredentialRequirements(previous => {
+        const ai = previous.managedAi;
+        if (previous.hasDefaultCredential || !ai?.enabled || ai.dailyPromptLimit <= 0) return previous;
+        return {
+          ...previous, requiresUserCredentials: true, error: null,
+          managedAi: { ...ai, available: false, dailyPromptsUsed: ai.dailyPromptLimit, remainingPrompts: 0 },
+        };
+      });
     }
     const result = await withCredentialGateTimeout(
       getCredentialRequirements(),
@@ -461,14 +471,18 @@ export function useChatCredentialGate({
         error: message,
       };
     });
+    if (request !== requirementsRequest.current) return;
     if (!result.success) {
-      setCredentialRequirements({
-        requiresUserCredentials: true,
-        proxyBackend: null,
-        hasDefaultCredential: false,
-        managedAi: null,
-        error: result.error ?? "Unable to check credential requirements.",
-      });
+      setCredentialRequirements(previous =>
+        !previous.hasDefaultCredential && isManagedAiAllowanceUsedUp(previous.managedAi)
+          ? { ...previous }
+          : {
+              requiresUserCredentials: true,
+              proxyBackend: null,
+              hasDefaultCredential: false,
+              managedAi: null,
+              error: result.error ?? "Unable to check credential requirements.",
+            });
       return;
     }
     setCredentialRequirements({
@@ -485,44 +499,24 @@ export function useChatCredentialGate({
     if (!runtimeControllerEnabled || !hasUser) {
       return;
     }
-    // Cached requirements make the first paint fast; always refresh in the
-    // background so the included allowance and selected default stay live.
+    // A cached answer is a seed. Neither a previous account nor an older
+    // refresh may overwrite the latest result for this signed-in user.
     void refreshCredentialRequirements();
-  }, [
-    hasUser,
-    refreshCredentialRequirements,
-    runtimeControllerEnabled,
-  ]);
+    return () => {
+      requirementsRequest.current += 1;
+      credentialsRequest.current += 1;
+    };
+  }, [credentialGateCacheKey, currentUserId, hasUser, refreshCredentialRequirements, runtimeControllerEnabled]);
 
-  // Nothing else re-asks when the stated time arrives, so a gate that says
-  // "More are available at 3:40 PM" would otherwise stay up past 3:40 PM.
-  // Each answer is a new object, so every re-check schedules the next one.
-  const managedAiNextAvailableAt = credentialRequirements.managedAi?.nextAvailableAt ?? null;
-  useEffect(() => {
-    if (!runtimeControllerEnabled || !hasUser || credentialsReady || !managedAiNextAvailableAt) {
-      return;
-    }
-    const at = Date.parse(managedAiNextAvailableAt);
-    if (!Number.isFinite(at)) {
-      return;
-    }
-    const untilAt = at - Date.now();
-    const delay =
-      untilAt > 0
-        ? Math.min(untilAt + MANAGED_AI_NEXT_AVAILABLE_GRACE_MS, MAX_TIMER_DELAY_MS)
-        : MANAGED_AI_NEXT_AVAILABLE_PASSED_RECHECK_MS;
-    const timeoutId = window.setTimeout(() => void refreshCredentialRequirements(), delay);
-    return () => window.clearTimeout(timeoutId);
-  }, [
+  useManagedAiAllowanceRefresh(
+    runtimeControllerEnabled && hasUser ? currentUserId : null,
     credentialRequirements,
-    credentialsReady,
-    hasUser,
-    managedAiNextAvailableAt,
     refreshCredentialRequirements,
-    runtimeControllerEnabled,
-  ]);
+    !credentialsReady,
+  );
 
   const refreshCredentials = useCallback(async (options?: { silent?: boolean }) => {
+    const request = ++credentialsRequest.current;
     const silent = options?.silent ?? false;
     if (!runtimeControllerEnabled) {
       setCredentialGateStatus({ status: "ready", error: null });
@@ -547,6 +541,7 @@ export function useChatCredentialGate({
       const message = error instanceof Error ? error.message : String(error);
       return { success: false as const, credentials: [], error: message };
     });
+    if (request !== credentialsRequest.current) return;
     if (!result.success) {
       setCredentialGateStatus({
         status: "error",
@@ -578,6 +573,7 @@ export function useChatCredentialGate({
 
   useEffect(() => {
     // Whose connections the chat may name: a list kept for anyone else goes.
+    setAvailableCredentials([]);
     setViewerConnectionsOwner(currentUserId);
   }, [currentUserId]);
 

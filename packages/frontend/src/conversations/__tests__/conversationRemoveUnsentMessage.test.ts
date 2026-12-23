@@ -53,6 +53,22 @@ describe("REMOVE_UNSENT_MESSAGE", () => {
     expect(next.conversations[1]?.messages.map((entry) => entry.id)).toEqual(["local-2"]);
   });
 
+  it("clears an accepted image draft in its own tab only if both text and editor still match", () => {
+    const state = stateWith([]);
+    state.activeId = "other";
+    const expected = { draft: "Size", draftEditorState: "rich" };
+    Object.assign(state.conversations[0], expected);
+    Object.assign(state.conversations[1], expected);
+    const clear = { type: "SET_DRAFT", id: "chat", draft: "", editorState: null, expected } as const;
+    const result = conversationsReducer(state, clear);
+    expect(result.conversations[0]).toMatchObject({ draft: "", draftEditorState: null });
+    expect(result.conversations[1]).toBe(state.conversations[1]);
+    Object.assign(state.conversations[0], { draft: "Size " });
+    expect(conversationsReducer(state, clear)).toBe(state);
+    Object.assign(state.conversations[0], { draft: "Size", draftEditorState: "new" });
+    expect(conversationsReducer(state, clear)).toBe(state);
+  });
+
   it("restores the draft to its own chat without changing a newer message", () => {
     const state = stateWith([UNSENT]);
     const recover = { draft: UNSENT.content, draftEditorState: "editor" };

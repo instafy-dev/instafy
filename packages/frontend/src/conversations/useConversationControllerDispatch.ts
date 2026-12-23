@@ -11,6 +11,7 @@ import { createControllerRequestBudget } from "../services/runtimeController/rea
 import { generateUUID, isUUID } from "../utils/uuid";
 import { readPromptAgentReview } from "./agentReview";
 import { mapControllerMessageToChat, resolveClientMessageIdFromMetadata } from "./conversationMessageUtils";
+import { notifyManagedAiDispatch } from "./managedAiAllowanceRefresh";
 import { watchConversationDelivery } from "./conversationSendConfirmation";
 import { STALE_DISPATCHING_SEND_TIMEOUT_MS } from "./runLiveness";
 import { createConversationTaskQueue } from "./conversationTaskQueue";
@@ -337,6 +338,8 @@ export function useConversationControllerDispatch({
         assertCurrent?: () => void;
         /** The caller says what became of a refused send: no error row. */
         callerReportsErrors?: boolean;
+        /** The chat gate explains a refused prompt while the composer restores its draft. */
+        recoverManagedAiDraft?: boolean;
       },
     ) => {
       const projectId = resolveProjectId();
@@ -475,7 +478,11 @@ export function useConversationControllerDispatch({
             : "Your request did not start or enter the queue. Try again.");
         }
         const isAgentEvaluationDispatch = isSkillModeAmbientDispatchMetadata(metadata);
-        resolveRunIds(response).forEach((runId) => {
+        const runIds = resolveRunIds(response);
+        if (intent !== "terminal_command" && runIds.length > 0) {
+          notifyManagedAiDispatch(currentUserId, "started");
+        }
+        runIds.forEach((runId) => {
           if (isAgentEvaluationDispatch) {
             markPendingAgentEvaluationRun(
               pendingAgentEvaluationRunIdsRef.current,
@@ -489,7 +496,7 @@ export function useConversationControllerDispatch({
         // them to tell which prompt a failure belongs to.
         return {
           ok: true,
-          runIds: resolveRunIds(response),
+          runIds,
           jobIds: resolveIds(response.jobIds, response.jobId),
         };
       } catch (error) {
@@ -506,6 +513,16 @@ export function useConversationControllerDispatch({
               ? "Couldn’t confirm a different provider. Select the @tag to choose another agent or turn off the check."
               : "Choose one agent for this request, then try again.",
           };
+        }
+        // dispatch.rs returns this uncoded 400 before accepting the message.
+        // Never treat provider limits, busy lanes or lost replies as proof
+        // that an upload has no stored message referring to it.
+        if (error instanceof ControllerApiError && error.status === 400 && error.code === null &&
+            /^Connect your own AI to continue\. You have used all [1-9]\d* Instafy AI prompts available today\.$/.test(error.message)) {
+          notifyManagedAiDispatch(currentUserId, "refused");
+          if (requirements?.recoverManagedAiDraft) {
+            return { ok: false, errorMessage: error.message, managedAiRefused: true };
+          }
         }
         const turnEngineRefusal = readTurnEngineSendRefusal(error);
         if (metadata?.agentReview && !turnEngineRefusal && !budget.signal.aborted) {

@@ -489,7 +489,9 @@ describe("useChatSubmitDispatch", () => {
     function Composer({
       onSubmit,
       resultRef,
+      draft,
     }: {
+      draft?: MutableRefObject<string>;
       onSubmit: HookOptions["onSubmit"];
       resultRef: MutableRefObject<{
         attachments: ReturnType<typeof useChatComposerAttachments>;
@@ -507,9 +509,9 @@ describe("useChatSubmitDispatch", () => {
         removeSentImageAttachments: attachments.removeSentImageAttachments,
         focusInput: vi.fn(),
         isChatInputFocused: () => false,
-        latestInputValueRef: { current: "" },
+        latestInputValueRef: draft ?? { current: "" },
         mentionableAgentHandles: [],
-        onInputChange: vi.fn(),
+        onInputChange: (_id, value) => { if (draft) draft.current = value; },
         onSubmit,
         scrollToBottom: vi.fn(),
         setSendingAttachment: vi.fn(),
@@ -519,7 +521,7 @@ describe("useChatSubmitDispatch", () => {
       return null;
     }
 
-    async function mountComposer(onSubmit: HookOptions["onSubmit"]) {
+    async function mountComposer(onSubmit: HookOptions["onSubmit"], draft?: MutableRefObject<string>) {
       vi.stubGlobal("URL", class extends URL {
         static createObjectURL(file: File) { return `blob:${file.name}`; }
         static revokeObjectURL() {}
@@ -529,7 +531,7 @@ describe("useChatSubmitDispatch", () => {
         dispatch: HookResult;
       } | null> = { current: null };
       await act(async () => {
-        root.render(<Composer onSubmit={onSubmit} resultRef={resultRef} />);
+        root.render(<Composer onSubmit={onSubmit} resultRef={resultRef} draft={draft} />);
       });
       return resultRef;
     }
@@ -574,6 +576,79 @@ describe("useChatSubmitDispatch", () => {
       });
       expect(composer.current!.attachments.imageAttachments.map((item) => [item.file.name, item.sending ?? false]))
         .toEqual([["second.png", false]]);
+    });
+
+    it.each([true, false])("keeps one visible draft through a slow send and respects edits and later images (refused %s)", async refused => {
+      const draft = { current: "Make the table wider" };
+      let finish!: () => void;
+      const composer = await mountComposer((_id, _text, options) => new Promise(resolve => {
+        finish = () => {
+          if (refused) options?.onDispatchFailed?.();
+          resolve();
+        };
+      }), draft);
+      await act(async () => composer.current!.attachments.attachImageFiles([first]));
+      let pending!: Promise<boolean>;
+      act(() => {
+        pending = composer.current!.dispatch.performSubmit({
+          message: draft.current, editorState: null, imageFiles: [first], recoverDraft: true,
+        });
+      });
+      expect(draft.current).toBe("Make the table wider");
+      const second = new File(["b"], "second.png", { type: "image/png" });
+      draft.current = "Make the table wider and taller";
+      await act(async () => composer.current!.attachments.attachImageFiles([second]));
+      await act(async () => { finish(); await expect(pending).resolves.toBe(!refused); });
+      expect(draft.current).toBe("Make the table wider and taller");
+      expect(composer.current!.attachments.imageAttachments.map(item => item.file.name))
+        .toEqual(refused ? ["first.png", "second.png"] : ["second.png"]);
+      expect(composer.current!.attachments.hasSendingAttachments).toBe(false);
+    });
+
+    it.each([true, false])("settles only the original image draft after a tab switch (refused %s)", async refused => {
+      let finish!: () => void;
+      const original: HookOptions = {
+        activeConversationId: "chat-a", latestInputValueRef: { current: "Resize" }, onInputChange: vi.fn(),
+        clearAcceptedImageDraft: vi.fn(), removeSentImageAttachments: vi.fn(), focusInput: vi.fn(),
+        isChatInputFocused: () => false, mentionableAgentHandles: [], scrollToBottom: vi.fn(),
+        setSendingAttachment: vi.fn(), shouldAutoScrollRef: { current: false },
+        onSubmit: (_id, _text, options) => new Promise(resolve => {
+          finish = () => { if (refused) options?.onDispatchFailed?.(); resolve(); };
+        }),
+      };
+      const other = { ...original, activeConversationId: "chat-b", latestInputValueRef: { current: "Resize" },
+        onInputChange: vi.fn(), clearAcceptedImageDraft: vi.fn(), removeSentImageAttachments: vi.fn() };
+      const resultRef: MutableRefObject<HookResult | null> = { current: null };
+      await act(async () => root.render(<Harness options={original} resultRef={resultRef} />));
+      let pending!: Promise<boolean>;
+      act(() => {
+        pending = resultRef.current!.performSubmit({ message: "Resize", editorState: "rich", imageFiles: [first], recoverDraft: true });
+      });
+      await act(async () => root.render(<Harness options={other} resultRef={resultRef} />));
+      await act(async () => { finish(); await expect(pending).resolves.toBe(!refused); });
+      expect(original.onInputChange).not.toHaveBeenCalled();
+      expect(original.clearAcceptedImageDraft).toHaveBeenCalledTimes(refused ? 0 : 1);
+      if (!refused) expect(original.clearAcceptedImageDraft).toHaveBeenCalledWith("chat-a", "Resize", "rich");
+      expect(original.removeSentImageAttachments).toHaveBeenCalledTimes(refused ? 0 : 1);
+      expect(other.onInputChange).not.toHaveBeenCalled();
+      expect(other.clearAcceptedImageDraft).not.toHaveBeenCalled();
+      expect(other.removeSentImageAttachments).not.toHaveBeenCalled();
+      expect(other.latestInputValueRef.current).toBe("Resize");
+    });
+
+    it("keeps a stored image staged for a composer send refused at the managed AI limit", async () => {
+      const composer = await mountComposer(async (_id, _text, options) => {
+        options?.onAttachmentsStored?.();
+        options?.onDispatchFailed?.();
+      });
+      await act(async () => composer.current!.attachments.attachImageFiles([first]));
+      const preview = composer.current!.attachments.imageAttachments[0];
+      await act(async () => {
+        await expect(composer.current!.dispatch.performSubmit({
+          message: "Look", editorState: null, imageFiles: [first], recoverDraft: true,
+        })).resolves.toBe(false);
+      });
+      expect(composer.current!.attachments.imageAttachments).toEqual([{ ...preview, sending: false }]);
     });
 
     it("can be removed again once a send has failed", async () => {

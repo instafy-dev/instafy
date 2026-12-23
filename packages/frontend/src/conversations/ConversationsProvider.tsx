@@ -99,7 +99,7 @@ interface ConversationsContextValue {
   selectConversation: (conversationId: string) => void;
   closeConversation: (conversationId: string) => void;
   setConversationLifecycleStatus: (conversationId: string, status: ConversationLifecycleStatus) => void;
-  setConversationDraft: (conversationId: string, draft: string, editorState?: string | null) => void;
+  setConversationDraft: (conversationId: string, draft: string, editorState?: string | null, expected?: RecoveredDraft) => void;
   setReviewDraft: (conversationId: string, reviewDraft?: import("./agentReview").AgentReview) => void;
   setNextDraft: (conversationId: string, nextDraft?: string) => void;
   setConversationAssistantEnabled: (conversationId: string, enabled: boolean) => void;
@@ -382,8 +382,10 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
     dispatch({ type: "SET_NEXT_DRAFT", id, nextDraft });
   }, []);
 
-  const setConversationDraft = useCallback((conversationId: string, draft: string, editorState: string | null = null) => {
-    dispatch({ type: "SET_DRAFT", id: conversationId, draft, editorState });
+  const setConversationDraft = useCallback((
+    conversationId: string, draft: string, editorState: string | null = null, expected?: RecoveredDraft,
+  ) => {
+    dispatch({ type: "SET_DRAFT", id: conversationId, draft, editorState, expected });
   }, []);
 
   const setConversationAssistantEnabled = useCallback((conversationId: string, enabled: boolean) => {

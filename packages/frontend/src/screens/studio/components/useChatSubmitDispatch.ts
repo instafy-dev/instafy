@@ -44,13 +44,15 @@ type UseChatSubmitDispatchOptions = {
   reviewDraft?: AgentReview;
   inputValue?: string;
   clearInputEditor?: () => void;
+  /** Compare against the originating draft even if the person left this tab. */
+  clearAcceptedImageDraft?: (id: string, text: string, editorState: string | null) => void;
   /**
    * Marks the staged images a send carries while they upload, and unmarks
    * them when the send fails, so the tray shows they are on their way.
    */
   markImageAttachmentsSending?: (files: File[], sending: boolean) => void;
   /**
-   * Takes the images a send carried out of the tray once they are stored.
+   * Takes the images a send carried out of the tray after the send.
    * Images staged after the send began stay for the next message.
    */
   removeSentImageAttachments: (files: File[]) => void;
@@ -71,6 +73,7 @@ export function useChatSubmitDispatch({
   reviewDraft,
   inputValue,
   clearInputEditor,
+  clearAcceptedImageDraft,
   markImageAttachmentsSending,
   removeSentImageAttachments,
   focusInput,
@@ -98,8 +101,7 @@ export function useChatSubmitDispatch({
   // Nothing was sent (an attachment upload failed, or the controller refused
   // it because a turn engine can't take it): the draft goes back into the
   // composer it came from. Text the person has typed since is kept below it.
-  // Staged attachments stay in the tray until they are stored, so a refused
-  // send's draft comes back without the ones it carried.
+  // A recoverable composer send keeps its images staged until acceptance.
   const restoreUnsentDraft = useCallback(
     (conversationId: string, draft: string, editorState: string | null) => {
       if (activeConversationIdRef.current !== conversationId) {
@@ -160,6 +162,10 @@ export function useChatSubmitDispatch({
       const carriedImages = touchComposer ? payload.imageFiles : [];
       // Keep both the draft and its routing requirement until acceptance.
       const review = !!payload.metadata?.agentReview;
+      // Do not invite a second, unrelated draft while its predecessor's
+      // photos are still in the tray. Edits belong to the visible draft.
+      const holdImageDraft = !review && payload.recoverDraft && carriedImages.length > 0;
+      const holdDraft = review || holdImageDraft;
       const reviewAttempt = touchComposer && review ? ++attempt.current : undefined;
       if (reviewAttempt) setRefusal(undefined);
       if (touchComposer && !payload.preserveReadingPosition) {
@@ -171,7 +177,7 @@ export function useChatSubmitDispatch({
           });
         }
       }
-      if (touchComposer && !payload.composerReleased && !review && activeConversationId) {
+      if (touchComposer && !payload.composerReleased && !holdDraft && activeConversationId) {
         clearComposerIfUnchanged(activeConversationId, composerMessage);
       }
       setSendingAttachment(true);
@@ -184,7 +190,8 @@ export function useChatSubmitDispatch({
             dispatchInput: payload.message !== composerMessage ? payload.message : null,
             imageFiles: payload.imageFiles,
             onAttachmentsStored:
-              !review && carriedImages.length > 0 ? () => removeSentImageAttachments(carriedImages) : undefined,
+              !holdDraft && carriedImages.length > 0
+                ? () => removeSentImageAttachments(carriedImages) : undefined,
             editorState: payload.editorState,
             agentHandles: mentionableAgentHandles,
             metadata: payload.metadata ?? null,
@@ -205,13 +212,17 @@ export function useChatSubmitDispatch({
           if (!isChatAttachmentUploadError(error) && !isTurnEngineSendRefusedError(error)) {
             throw error;
           }
-          if (!review && touchComposer && activeConversationId) {
+          if (!holdDraft && touchComposer && activeConversationId) {
             restoreUnsentDraft(activeConversationId, composerMessage, payload.editorState);
           }
           return false;
         }
         if (touchComposer) {
-          if (review && activeConversationId) clearComposerIfUnchanged(activeConversationId, composerMessage);
+          if (holdImageDraft && activeConversationId && clearAcceptedImageDraft) {
+            clearAcceptedImageDraft(activeConversationId, composerMessage, payload.editorState);
+          } else if (holdDraft && activeConversationId) {
+            clearComposerIfUnchanged(activeConversationId, composerMessage);
+          }
           removeSentImageAttachments(carriedImages);
           if (stillFollowing()) {
             if (shouldRefocus && !Capacitor.isNativePlatform()) focusInput({ force: true });
@@ -227,6 +238,7 @@ export function useChatSubmitDispatch({
     },
     [
       activeConversationId,
+      clearAcceptedImageDraft,
       clearComposerIfUnchanged,
       focusInput,
       isChatInputFocused,

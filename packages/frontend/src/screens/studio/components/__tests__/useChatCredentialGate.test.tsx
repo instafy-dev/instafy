@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { notifyManagedAiDispatch } from "../../../../conversations/managedAiAllowanceRefresh";
 import { useChatCredentialGate } from "../useChatCredentialGate";
 
 const controllerMocks = vi.hoisted(() => ({
@@ -347,6 +348,77 @@ describe("useChatCredentialGate once today's hosted AI messages are used up", ()
       await vi.advanceTimersByTimeAsync(ms);
     });
   }
+
+  it("ignores an earlier account's slow answer and checks again on return", async () => {
+    let finish!: (value: typeof availableAgain) => void;
+    const initial = new Promise<typeof availableAgain>(done => { finish = done; });
+    const first = baseOptions({ currentUserId: "user-previous", inputRequiresAi: true });
+    const second = { ...first, currentUserId: "user-current" };
+    controllerMocks.getRequirements.mockReturnValueOnce(initial)
+      .mockResolvedValueOnce(usedUpRequirements(new Date(start + 60_000).toISOString()))
+      .mockResolvedValue(availableAgain);
+    await act(async () => root.render(<Harness options={first} />));
+    await act(async () => root.render(<Harness options={second} />));
+    await act(async () => finish(availableAgain));
+    expect(captured?.credentialGateState).toBe("missing");
+    expect(captured?.credentialRequirements.managedAi?.remainingPrompts).toBe(0);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(captured?.credentialsReady).toBe(true);
+    expect(captured?.credentialRequirements.managedAi?.remainingPrompts).toBe(1);
+  });
+
+  it("recovers from a failed refresh when the tab becomes visible again", async () => {
+    controllerMocks.getRequirements.mockResolvedValueOnce(availableAgain)
+      .mockRejectedValueOnce(new Error("Service unavailable"))
+      .mockResolvedValue(usedUpRequirements(new Date(start + 60_000).toISOString()));
+    await act(async () => root.render(<Harness options={baseOptions({ currentUserId: "user-returning" })} />));
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(captured?.credentialRequirements.error).toBe("Service unavailable");
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(captured?.credentialRequirements.managedAi?.remainingPrompts).toBe(0);
+    expect(controllerMocks.getRequirements).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the send refusal visible if the next-available lookup fails", async () => {
+    const user = "user-refused";
+    controllerMocks.getRequirements.mockResolvedValueOnce(availableAgain)
+      .mockRejectedValueOnce(new Error("Service unavailable"))
+      .mockResolvedValue(availableAgain);
+    await act(async () => root.render(<Harness options={baseOptions({ currentUserId: user, inputRequiresAi: true })} />));
+    await act(async () => notifyManagedAiDispatch(user, "refused"));
+    expect(captured?.credentialGateStateForBubble).toBe("missing");
+    expect(captured?.credentialRequirements.managedAi).toMatchObject({ remainingPrompts: 0, available: false });
+    expect(captured?.credentialRequirements.managedAi?.nextAvailableAt).toBeFalsy();
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(captured?.credentialsReady).toBe(true);
+    expect(captured?.credentialGateStateForBubble).toBeNull();
+  });
+
+  it("rechecks the sender's allowance after a run and prioritizes a refusal over a slow earlier count", async () => {
+    const user = "user-sending";
+    const next = new Date(start + 60_000).toISOString();
+    let finish!: (value: typeof availableAgain) => void;
+    const pending = new Promise<typeof availableAgain>(done => { finish = done; });
+    controllerMocks.getRequirements.mockResolvedValueOnce(availableAgain)
+      .mockReturnValueOnce(pending)
+      .mockResolvedValueOnce(usedUpRequirements(next))
+      .mockResolvedValue(availableAgain);
+    await act(async () => root.render(<Harness options={baseOptions({ currentUserId: user, inputRequiresAi: true })} />));
+    await act(async () => notifyManagedAiDispatch("someone-else", "refused"));
+    expect(controllerMocks.getRequirements).toHaveBeenCalledTimes(1);
+    await act(async () => notifyManagedAiDispatch(user, "started"));
+    expect(controllerMocks.getRequirements).toHaveBeenCalledTimes(2);
+    await act(async () => notifyManagedAiDispatch(user, "refused"));
+    await act(async () => finish(availableAgain));
+    expect(captured?.credentialGateState).toBe("missing");
+    expect(captured?.credentialRequirements.managedAi).toMatchObject({ remainingPrompts: 0, nextAvailableAt: next });
+    await advance(63_000);
+    expect(captured?.credentialsReady).toBe(true);
+    expect(controllerMocks.getRequirements).toHaveBeenCalledTimes(4);
+  });
 
   it("asks again when the stated time arrives and lifts the gate", async () => {
     controllerMocks.getRequirements
