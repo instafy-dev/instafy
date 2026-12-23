@@ -302,6 +302,12 @@ once the cause is known.
 
 ## Structured file results
 
+When a turn reports no files, the runtime infers changes from Git. It omits newly
+appearing untracked files under `node_modules/` at any depth so dependency installs
+do not crowd out the person's edits in chat or produce bulk save warnings. The
+files stay on the machine. Lockfiles, edits to tracked or previously present files,
+and paths the turn reports explicitly still go through the usual save policy.
+
 Structured responses may include workspace files as read references using `change: "read"`,
 `change: { "type": "read" }`, or `type: "read"`. Read markers are case-insensitive and allow
 surrounding whitespace. An explicit read marker takes precedence over a conflicting write marker.

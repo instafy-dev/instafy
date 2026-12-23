@@ -13983,8 +13983,16 @@ async fn collect_workspace_change_receipts(
     if tracks_changes
         && files.is_empty()
         && let Some(before) = before
-        && let Some(after) = collect_git_status_porcelain(workspace_dir).await
+        && let Some(mut after) = collect_git_status_porcelain(workspace_dir).await
     {
+        // An install can crowd out every authored change with files the
+        // checkpoint already excludes. Skip only new, untracked dependencies
+        // before building descriptors. Keep edits to existing files.
+        after.retain(|path, entry| {
+            entry.code != "??"
+                || before.contains_key(path)
+                || !(path.starts_with("node_modules/") || path.contains("/node_modules/"))
+        });
         *files = status_change_receipts(
             workspace_dir,
             infer_codex_files_from_git_status_delta(workspace_dir, before, &after)
@@ -36192,6 +36200,81 @@ pub(crate) mod tests {
                 (file.workspace_path.as_str(), kind)
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn an_install_keeps_untracked_dependencies_out_of_inferred_receipts() {
+        let workspace = own_repository(&[
+            (".agents/skills/viewer/package.json", "{}\n"),
+            (
+                ".agents/skills/viewer/node_modules/pinned/index.js",
+                "old\n",
+            ),
+        ]);
+        let ws = workspace.path();
+        let skill = ws.join(".agents/skills/viewer");
+        fs::write(
+            skill.join("node_modules/pinned/notes.txt"),
+            "already here\n",
+        )
+        .unwrap();
+        let before = collect_git_status_porcelain(ws).await.unwrap();
+        fs::create_dir_all(skill.join("node_modules/installed")).unwrap();
+        for i in 0..1_001 {
+            fs::write(skill.join(format!("node_modules/installed/{i}.js")), "data").unwrap();
+        }
+        fs::write(skill.join("node_modules/pinned/index.js"), "edited\n").unwrap();
+        fs::write(
+            skill.join("node_modules/pinned/notes.txt"),
+            "changed my notes\n",
+        )
+        .unwrap();
+        fs::write(skill.join("package-lock.json"), "{}\n").unwrap();
+        fs::write(ws.join("node_modules.ts"), "source\n").unwrap();
+        fs::write(ws.join("page.html"), "a page\n").unwrap();
+        fs::write(ws.join(".env"), "EXAMPLE=local\n").unwrap();
+
+        let files = status_receipts(ws, &before).await;
+        // Keep authored, tracked and sensitive changes visible. The save
+        // policy still decides which ones a checkpoint can publish.
+        let expected = [
+            (
+                ".agents/skills/viewer/node_modules/pinned/index.js",
+                "changed",
+            ),
+            (
+                ".agents/skills/viewer/node_modules/pinned/notes.txt",
+                "created",
+            ),
+            (".agents/skills/viewer/package-lock.json", "created"),
+            (".env", "created"),
+            ("node_modules.ts", "created"),
+            ("page.html", "created"),
+        ];
+        assert_eq!(files.len(), expected.len());
+        assert_eq!(listed_changes(&files), expected);
+        let checkpoint = checkpoint_files_with_status_delta(ws, Some(&before), &files).await;
+        assert_eq!(listed_changes(&checkpoint), expected);
+        assert!(skill.join("node_modules/installed/1000.js").is_file());
+
+        // A specific file the turn reports still goes through save policy.
+        let reported = ".agents/skills/viewer/node_modules/installed/0.js";
+        let mut explicit = vec![CodexFileDescriptor {
+            path: reported.to_string(),
+            workspace_path: reported.to_string(),
+            ..files[0].clone()
+        }];
+        collect_workspace_change_receipts(
+            ws,
+            &mut explicit,
+            true,
+            Some(&before),
+            None,
+            &space_pages::HeldPages::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(explicit[0].workspace_path, reported);
     }
 
     /// Stop tracking `.env`: `git rm --cached .env`, with `.env` in `.gitignore`, leaves the
