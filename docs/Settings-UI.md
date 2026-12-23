@@ -924,7 +924,9 @@ program.", with "Find and Locate… are under Manage." below it.
 After a search that turned up nothing, the button looks again when pressed. While Desktop names a
 copy it won't use, the button waits. Under Manage, a login's **Set up on this computer** and **Add a
 login** look first and wait the same way. Once a copy is found, the row reads "Claude Code found.
-Allow your agents to use it here." and the button opens the dialog at once.
+Allow your agents to use it here." and the button opens the dialog at once. The program in use until
+Turn off, or until Desktop asks for consent again, still counts as found while Desktop can use it, so
+nobody looks for it or locates it again (after Turn off, until Desktop quits).
 
 Under **Manage**, the person can see the local program path ("Not looked for yet" before any Find
 or Locate), turn Claude Code off or manage logins. **Find** searches the login shell and usual
@@ -975,8 +977,9 @@ or on another computer. With several, a **Login** choice above it says which one
 computer may have its own. It starts from the one in use here until Turn off, or from their first.
 The button makes a login, named "Claude Code", only for a person who has none; when Studio can't
 load their logins it says so and asks nothing. The first login set up on a computer gets the folder
-the login shell's `CLAUDE_CONFIG_DIR` names or Claude Code's usual folder. Each login shows its name,
-its folder on this computer ("Claude Code's usual folder" for the usual one) and what this
+the login shell's `CLAUDE_CONFIG_DIR` names or Claude Code's usual folder, and one that was set up
+here until Turn off, or until Desktop asked for consent again, the folder it had. Each login shows
+its name, its folder on this computer ("Claude Code's usual folder" for the usual one) and what this
 computer's runtime says of it: "Ready.", "Not signed in yet. In a terminal, run claude with
 CLAUDE_CONFIG_DIR set to this folder and sign in with /login." ("run claude and sign in with /login"
 for the usual folder), "Reached its Claude plan's limit. Ready again at {time}.", or the row's own

@@ -94,6 +94,15 @@ export type ClaudeCodeConsentRecord = Readonly<{
   logins: readonly ClaudeCodeConsentLogin[];
 }>;
 
+/**
+ * What a stored record says this account confirmed on this computer before,
+ * whatever words its logins agreed to: the program, and which folder each
+ * login had. It is no consent, and holds too little to be granted.
+ */
+export type ClaudeCodeEarlierRecord = Readonly<
+  Pick<ClaudeCodeConsentRecord, "binaryPath" | "osUser" | "logins">
+>;
+
 // As the record keeps a login id: lower case, as the controller writes it.
 const LOGIN_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 // As the page may pass one: either case, ASCII hex only.
@@ -149,12 +158,12 @@ export function parseClaudeCodeLoginLabel(value: unknown): string | null {
     : null;
 }
 
-function parseConsentLogin(value: unknown): ClaudeCodeConsentLogin | null | "malformed" {
+function parseConsentLogin(value: unknown, anyWords: boolean): ClaudeCodeConsentLogin | null | "malformed" {
   if (!isRecord(value)) {
     return "malformed";
   }
   const { id, configDir, consentedAt, consentVersion } = value;
-  if (consentVersion !== CLAUDE_CODE_CONSENT_VERSION) {
+  if (typeof consentVersion !== "number" || (consentVersion !== CLAUDE_CODE_CONSENT_VERSION && !anyWords)) {
     // Given for other words: not consent, but no reason to doubt the rest.
     return null;
   }
@@ -167,7 +176,7 @@ function parseConsentLogin(value: unknown): ClaudeCodeConsentLogin | null | "mal
   ) {
     return "malformed";
   }
-  return Object.freeze({ id, configDir, consentedAt, consentVersion: CLAUDE_CODE_CONSENT_VERSION });
+  return Object.freeze({ id, configDir, consentedAt, consentVersion });
 }
 
 /**
@@ -179,6 +188,20 @@ function parseConsentLogin(value: unknown): ClaudeCodeConsentLogin | null | "mal
  * among the shared values.
  */
 export function parseClaudeCodeConsentRecord(value: unknown): ClaudeCodeConsentRecord | null {
+  return parseRecord(value, false);
+}
+
+/**
+ * Read a stored record as {@link parseClaudeCodeConsentRecord} does, held to
+ * the same shape, but with the logins that agreed to other words: a change of
+ * the words ends the consent, not what Desktop knows of the program and of
+ * each login's folder. Null for a malformed record and for version 2's.
+ */
+export function parseClaudeCodeEarlierRecord(value: unknown): ClaudeCodeEarlierRecord | null {
+  return parseRecord(value, true);
+}
+
+function parseRecord(value: unknown, anyWords: boolean): ClaudeCodeConsentRecord | null {
   if (!isRecord(value)) {
     return null;
   }
@@ -208,7 +231,7 @@ export function parseClaudeCodeConsentRecord(value: unknown): ClaudeCodeConsentR
   }
   const consented: ClaudeCodeConsentLogin[] = [];
   for (const entry of logins) {
-    const login = parseConsentLogin(entry);
+    const login = parseConsentLogin(entry, anyWords);
     if (login === "malformed") {
       return null;
     }

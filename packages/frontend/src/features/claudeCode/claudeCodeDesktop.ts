@@ -13,7 +13,8 @@ export interface ClaudeCodeDesktopStatus {
   found: boolean;
   /**
    * While it is on, the binary its turns use; otherwise the one Find or
-   * Locate turned up. Shown only on this computer and never sent anywhere.
+   * Locate turned up or, without that, the one this account used here
+   * before. Shown only on this computer and never sent anywhere.
    */
   path: string | null;
   /**
