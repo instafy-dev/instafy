@@ -52,6 +52,7 @@ vi.mock("../useConversationAutoTitle", () => ({ useConversationAutoTitle: () => 
 }) }));
 
 import { ChatAttachmentUploadError } from "../../lib/chatAttachments";
+import { ControllerApiError } from "../../services/runtimeController/core";
 import { useConversationSubmitFlow } from "../useConversationSubmitFlow";
 
 const PROJECT_ID = "11111111-2222-4333-8444-555555555555";
@@ -66,7 +67,7 @@ describe("chat attachments through the real submit flow", () => {
   let root: Root;
   let container: HTMLDivElement;
   let flow: Flow;
-  let args: Pick<FlowArgs, "appendMessages" | "showStatus" | "setConversationControllerId">;
+  let args: Pick<FlowArgs, "appendMessages" | "showStatus" | "setConversationControllerId" | "removeUnsentMessage">;
 
   async function render(conversation: ConversationState) {
     function Harness() {
@@ -75,7 +76,7 @@ describe("chat attachments through the real submit flow", () => {
         currentUserId: "user-1", preferredRuntimeId: null, runtimeStatuses: [], effectiveRuntimeId: null,
         effectiveRuntimeSource: "auto", createConversation: vi.fn(), selectConversation: vi.fn(),
         markConversationRead: vi.fn(), setConversationDraft: vi.fn(),
-        setConversationTitle: vi.fn(), setConversationGoal: vi.fn(), removeUnsentMessage: vi.fn(),
+        setConversationTitle: vi.fn(), setConversationGoal: vi.fn(),
         updateMessage: vi.fn(), linkRunToConversation: vi.fn(), ...args,
       });
       return null;
@@ -108,7 +109,7 @@ describe("chat attachments through the real submit flow", () => {
     mocks.remove.mockReset().mockResolvedValue({ data: [], error: null });
     mocks.recordMessage.mockReset();
     mocks.resolveParticipation.mockReset().mockResolvedValue("unsupported");
-    args = { appendMessages: vi.fn(), showStatus: vi.fn(), setConversationControllerId: vi.fn() };
+    args = { removeUnsentMessage: vi.fn(), appendMessages: vi.fn(), showStatus: vi.fn(), setConversationControllerId: vi.fn() };
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
   });
@@ -259,6 +260,48 @@ describe("chat attachments through the real submit flow", () => {
     });
     expect(onAttachmentsStored).toHaveBeenCalledTimes(1);
     expect(mocks.calls.slice(-2)).toEqual(["stored", "send"]);
+  });
+
+  it("restores a refused draft and releases only this send's uploads without adding quota rows", async () => {
+    await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
+    mocks.sendMessage.mockRejectedValue(new ControllerApiError({
+      status: 400, code: null, details: null,
+      message: "Connect your own AI to continue. You have used all 20 Instafy AI prompts available today.",
+    }));
+    const draft = "  Round these edges\nplease  ";
+    const editorState = '{"root":{}}';
+    const onDispatchFailed = vi.fn();
+    for (const imageFiles of [[image()], []]) {
+      await act(async () => {
+        await flow.handleSubmit("conversation-local", draft, sendOptions({ imageFiles, editorState, onDispatchFailed }));
+      });
+    }
+    expect(onDispatchFailed).toHaveBeenCalledTimes(2);
+    expect(appendedMessages().filter(row => row.role === "assistant")).toHaveLength(0);
+    expect(args.removeUnsentMessage).toHaveBeenNthCalledWith(
+      1, "conversation-local", mocks.sendMessage.mock.calls[0][0].metadata.clientMessageId,
+    );
+    expect(args.removeUnsentMessage).toHaveBeenNthCalledWith(
+      2, "conversation-local", mocks.sendMessage.mock.calls[1][0].metadata.clientMessageId, { draft, draftEditorState: editorState },
+    );
+    expect(mocks.remove).toHaveBeenCalledExactlyOnceWith([mocks.upload.mock.calls[0][0]]);
+  });
+
+  it.each([
+    { status: 409, code: "dispatch_lane_busy", message: "Octo is busy in this chat." },
+    { status: 400, code: null, message: "This request needs a personal AI connection." },
+    { status: 429, code: null, message: "Your provider has reached its limit." },
+  ])("keeps a stored image on its transcript row for other failures ($status)", async (error) => {
+    await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
+    mocks.sendMessage.mockRejectedValue(new ControllerApiError({ ...error, details: null }));
+    const onDispatchFailed = vi.fn();
+    await act(async () => {
+      await flow.handleSubmit("conversation-local", "Look", sendOptions({ imageFiles: [image()], onDispatchFailed }));
+    });
+    expect(args.removeUnsentMessage).not.toHaveBeenCalled();
+    expect(onDispatchFailed).not.toHaveBeenCalled();
+    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(appendedMessages().at(-1)?.content).toBe(error.message);
   });
 
   it("leaves a failed upload's copy to a caller that shows it itself", async () => {

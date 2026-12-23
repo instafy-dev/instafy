@@ -254,6 +254,7 @@ import {
   resolveOpenedAgentIdentity,
   type OpenAgentProfileDetail,
 } from "./agentProfileOpen";
+import { describeManagedAiNextAvailable, isManagedAiAllowanceUsedUp } from "./managedAiAllowance";
 import { emitAiConfigChanged } from "./aiConfigEvents";
 import { useCredentialsConnectFlow } from "./useCredentialsConnectFlow";
 import { useAgentProfileCards, useChatAgentRoster } from "./useChatAgentRoster";
@@ -4866,6 +4867,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     reviewDraft: activeConversation?.reviewDraft,
     inputValue,
     clearInputEditor,
+    clearAcceptedImageDraft: (id, draft, draftEditorState) =>
+      setConversationDraft(id, "", null, { draft, draftEditorState }),
     markImageAttachmentsSending,
     removeSentImageAttachments,
     focusInput,
@@ -7662,6 +7665,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           {sendingIntent && (
             <div role="status" className="px-2 text-xs text-slate-600 dark:text-slate-300">
               {sendingIntent === "queue" ? "Queuing message…" : "Sending to the current reply…"}
+            </div>
+          )}
+          {!chatVisible && credentialGateState && isManagedAiAllowanceUsedUp(credentialRequirements.managedAi) && (
+            <div role="status" className="px-2 text-xs text-slate-600 dark:text-slate-300" data-testid="composer-allowance-notice">
+              No Instafy AI prompts left. {describeManagedAiNextAvailable(credentialRequirements.managedAi?.nextAvailableAt)}
             </div>
           )}
           <WorkerQuestionReplyStrip reply={workerQuestionReply} />

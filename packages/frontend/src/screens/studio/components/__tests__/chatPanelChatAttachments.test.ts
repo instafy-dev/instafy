@@ -57,6 +57,12 @@ describe("ChatPanel chat attachments", () => {
     expect(chatPanel).not.toContain("clearImageAttachments");
   });
 
+  it("places the allowance notice by the composer only when the transcript gate is hidden", () => {
+    const composer = jsxProps(chatPanel, "ChatComposerSurface");
+    expect(composer).toMatch(/!chatVisible && credentialGateState && isManagedAiAllowanceUsedUp[^}]+composer-allowance-notice/);
+    expect(composer).toContain("No Instafy AI prompts left. {describeManagedAiNextAvailable(");
+  });
+
   it("sends a merge through the attachment-aware helper with the space's answer and the files it builds", () => {
     // Resolve the current draft at submission time, even when it needs attachments.
     expect(chatPanel).toContain("const merge = conflictForMerge(notice, current.activeProjectId, filesVersioningOriginId, file);");

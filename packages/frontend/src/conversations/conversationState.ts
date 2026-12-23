@@ -129,7 +129,7 @@ export type ConversationsAction =
   | { type: "CLOSE"; id: string }
   | { type: "SET_LIFECYCLE"; id: string; status: ConversationLifecycleStatus }
   | { type: "RETIRE_INTERNAL"; id: string }
-  | { type: "SET_DRAFT"; id: string; draft: string; editorState: string | null }
+  | { type: "SET_DRAFT"; id: string; draft: string; editorState: string | null; expected?: RecoveredDraft }
   | { type: "SET_REVIEW_DRAFT"; id: string; reviewDraft?: ConversationState["reviewDraft"] }
   | { type: "SET_NEXT_DRAFT"; id: string; nextDraft: string | undefined }
   | { type: "SET_ASSISTANT_ENABLED"; id: string; enabled: boolean }
@@ -545,6 +545,13 @@ export function conversationsReducer(
           conversation.localId === action.id ? { ...conversation, nextDraft: action.nextDraft } : conversation),
       };
     case "SET_DRAFT": {
+      // A slow image send can finish after an edit or a tab switch.
+      if (action.expected) {
+        const chat = state.conversations.find(entry => entry.localId === action.id);
+        if (!chat || chat.draft !== action.expected.draft || chat.draftEditorState !== action.expected.draftEditorState) {
+          return state;
+        }
+      }
       const trimmed = action.draft.trim();
       return {
         ...state,

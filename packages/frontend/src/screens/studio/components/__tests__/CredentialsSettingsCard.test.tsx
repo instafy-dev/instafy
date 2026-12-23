@@ -258,6 +258,55 @@ describe("CredentialsSettingsCard", () => {
     expect(mocks.listCredentials).toHaveBeenCalledTimes(1);
   });
 
+  it("refreshes the allowance on return and discards an earlier account's late count", async () => {
+    const row = () => container.querySelector('[data-testid="credentials-connection-row-managed-ai"]')?.textContent;
+    mocks.listCredentials.mockResolvedValue({ success: true, credentials: [] });
+    mocks.getCredentialRequirements.mockResolvedValue(managedRequirements);
+    await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+    expect(row()).toContain("17 of 20");
+    const next = new Date(Date.now() + 10 * 60_000).toISOString();
+    mocks.getCredentialRequirements.mockResolvedValue({
+      ...managedRequirements, requiresUserCredentials: true,
+      managedAi: { ...managedRequirements.managedAi, available: false, remainingPrompts: 0, nextAvailableAt: next },
+    });
+    await act(async () => { window.dispatchEvent(new Event("focus")); await flush(); });
+    expect(row()).toContain("0 of 20");
+    expect(row()).toContain("More are available");
+    expect(mocks.listCredentials).toHaveBeenCalledTimes(1);
+
+    let finish!: (result: typeof managedRequirements) => void;
+    mocks.getCredentialRequirements.mockReturnValueOnce(new Promise(done => { finish = done; }));
+    await act(async () => { window.dispatchEvent(new Event("focus")); await flush(); });
+    mocks.userId = "user-2";
+    mocks.getCredentialRequirements.mockResolvedValue({
+      ...managedRequirements, managedAi: { ...managedRequirements.managedAi, remainingPrompts: 9 },
+    });
+    await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+    await act(async () => { finish(managedRequirements); await flush(); });
+    expect(row()).toContain("9 of 20");
+  });
+
+  it("refreshes the stated next opportunity while Connections stays open", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.listCredentials.mockResolvedValue({ success: true, credentials: [] });
+      mocks.getCredentialRequirements.mockResolvedValueOnce({
+        ...managedRequirements, requiresUserCredentials: true,
+        managedAi: { ...managedRequirements.managedAi, available: false, remainingPrompts: 0,
+          nextAvailableAt: new Date(Date.now() + 10_000).toISOString() },
+      }).mockResolvedValue(managedRequirements);
+      await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
+      expect(mocks.getCredentialRequirements).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+      expect(mocks.getCredentialRequirements).toHaveBeenCalledTimes(2);
+      expect(container.textContent).toContain("17 of 20");
+      expect(mocks.listCredentials).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("switches the default to managed AI without removing saved connections", async () => {
     mocks.getCredentialRequirements.mockResolvedValue({ ...managedRequirements, hasDefaultCredential: true });
     mocks.clearDefaultCredential.mockResolvedValue({ success: true });

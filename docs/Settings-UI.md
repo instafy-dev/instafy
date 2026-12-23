@@ -820,6 +820,14 @@ the row says why in plain words (today's prompts are used and when more come, th
 set up to run it, or it cannot be reached). Make default is offered while it can run turns or only
 today's prompts are used.
 
+Chat and Connections check the allowance again when the person returns, after a run starts
+on the included plan and at the controller's next available time. If another tab used the last
+prompt before Send, the chat keeps the draft and its images for the person to send again.
+The text of an image send stays editable alongside its images until the controller answers.
+Only an unchanged draft clears on acceptance. An uncertain delivery keeps its uploaded
+images on the original message. When a full-width artifact hides chat, the composer shows
+the next available time in place of the transcript notice.
+
 When Instafy AI is available and the controller confirms there have been no personal
 connections, **Use ChatGPT as my default AI** starts checked in ChatGPT setup from
 Connections or chat. Uncheck it to keep Instafy AI. The choice applies to new prompts

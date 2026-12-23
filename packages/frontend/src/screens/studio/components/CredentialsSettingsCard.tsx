@@ -78,6 +78,7 @@ import { CredentialsConnectionChoices } from "./CredentialsConnectionChoices";
 import { useCredentialsConnectFlow } from "./useCredentialsConnectFlow";
 import { CredentialNameField } from "./CredentialNameField";
 import { AI_SERVICE_UNREACHABLE, describeFailedCredentialTest, isRefusedCredentialTest } from "./proxyError";
+import { useManagedAiAllowanceRefresh } from "../../../conversations/managedAiAllowanceRefresh";
 import { canChooseManagedAi, describeManagedAiUnavailable } from "./managedAiAllowance";
 import { APPLICATION_FRONTEND_FEATURES } from "../../../features/applicationFrontendFeatureComposition";
 import {
@@ -396,6 +397,20 @@ async function readCredentialJsonFile(file: File): Promise<unknown> {
   return JSON.parse(contents) as unknown;
 }
 
+function readRequirements(): Promise<CredentialRequirementsResult> {
+  return getCredentialRequirements().catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      success: false as const,
+      requiresUserCredentials: false,
+      proxyBackend: null,
+      hasDefaultCredential: false,
+      managedAi: null,
+      error: message,
+    };
+  });
+}
+
 export type AiSettingsSection = "connections" | "agents";
 interface CredentialsSettingsCardProps {
   section?: AiSettingsSection;
@@ -513,6 +528,18 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   const octoListedAiLabel =
     octoAiLabel ?? (octoBackupsLabel && octoPinnedCredential ? resolveCredentialLabel(octoPinnedCredential) : null);
 
+  const requirementsRequest = useRef(0);
+  const refreshRequirements = useCallback(async () => {
+    const request = ++requirementsRequest.current;
+    const result = await readRequirements();
+    if (mounted.current && request === requirementsRequest.current) setCredentialRequirements(result);
+  }, []);
+  useManagedAiAllowanceRefresh(
+    runtimeControllerEnabled && controllerBaseUrl ? user?.id ?? null : null,
+    credentialRequirements,
+    refreshRequirements,
+  );
+
   const loadCredentials = useCallback(
     async (options?: { silent?: boolean }) => {
       if (!runtimeControllerEnabled || !controllerBaseUrl) {
@@ -530,6 +557,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
       if (!options?.silent) {
         setLoading(true);
       }
+      const request = ++requirementsRequest.current;
       const [result, agentsResult, requirementsResult] = await Promise.all([
         listMyCredentials().catch((error: unknown) => {
           const message = error instanceof Error ? error.message : String(error);
@@ -539,17 +567,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
           const message = error instanceof Error ? error.message : String(error);
           return { success: false as const, agents: [], error: message };
         }),
-        getCredentialRequirements().catch((error: unknown) => {
-          const message = error instanceof Error ? error.message : String(error);
-          return {
-            success: false as const,
-            requiresUserCredentials: false,
-            proxyBackend: null,
-            hasDefaultCredential: false,
-            managedAi: null,
-            error: message,
-          };
-        }),
+        readRequirements(),
       ]);
       if (result.success) {
         setCredentials(result.credentials);
@@ -564,7 +582,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
       } else if (!options?.silent) {
         showStatus(agentsResult.error ?? "Unable to load bots.", "error", 4500);
       }
-      setCredentialRequirements(requirementsResult);
+      if (request === requirementsRequest.current) setCredentialRequirements(requirementsResult);
       if (!options?.silent) {
         setLoading(false);
       }

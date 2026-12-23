@@ -724,8 +724,19 @@ describe("useChatSubmitFlow and the images in the tray", () => {
       await expect(resultRef.current?.submitMessage(RESTORED_STASH, FROM_COMPOSER)).resolves.toBe(true);
     });
 
-    expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0].imageFiles).toEqual([IMAGE]);
-    expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0].recoverDraft).toBeFalsy();
+    expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0]).toMatchObject({
+      imageFiles: [IMAGE], recoverDraft: true, composerMessage: TYPED_DRAFT,
+    });
+  });
+
+  it("preserves the exact composer input for recovery while sending the trimmed prompt", async () => {
+    const inputValue = "  Round the corners\nplease   ";
+    const options = createOptions({ imageFiles: [IMAGE], isAssistantTyping: false, inputValue });
+    const resultRef = await mount(options);
+    await act(async () => { await resultRef.current?.submitMessage(); });
+    expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0]).toMatchObject({
+      message: inputValue.trim(), composerMessage: inputValue, imageFiles: [IMAGE], recoverDraft: true,
+    });
   });
 
   it("holds a restored stash with an image back while Octo is replying, draft and image kept", async () => {

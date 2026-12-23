@@ -46,6 +46,7 @@ import {
   ChatAttachmentUploadError,
   describeChatAttachmentUploadError,
   isChatAttachmentUploadError,
+  removeChatAttachments,
 } from "../lib/chatAttachments";
 import { withRuntimeExpectations } from "./conversationRuntimeExpectations";
 import {
@@ -589,6 +590,7 @@ export function useConversationSubmitFlow({
         ...(options?.textFiles ?? []).filter((file): file is File => file instanceof File),
       ];
 
+      let uploadedPaths: string[] = [];
       if (attachmentFiles.length > 0) {
         // Attachments are stored in the conversation's own Storage folder, and
         // Storage refuses a folder whose conversation does not exist yet, so a
@@ -631,6 +633,7 @@ export function useConversationSubmitFlow({
               : new ChatAttachmentUploadError(describeChatAttachmentUploadError(error)),
           );
         }
+        uploadedPaths = attachments.map(attachment => attachment.storagePath);
         promptMetadata = {
           ...(promptMetadata ?? {}),
           attachments,
@@ -957,6 +960,7 @@ export function useConversationSubmitFlow({
           sourceConversation,
           terminalRequest ? "terminal_command" : undefined,
           options?.expectedLaneIdle ?? false,
+          options?.onDispatchFailed ? { recoverManagedAiDraft: true } : undefined,
         );
         if (!dispatched.ok && submittedMetadata.agentReview) {
           const message = dispatched.errorMessage || "Couldn’t send this request. Check your connection and try again.";
@@ -974,10 +978,19 @@ export function useConversationSubmitFlow({
           removeUnsentMessage(sourceConversationId, clientMessageId);
           throw new TurnEngineSendRefusedError(dispatched.turnEngineRefusal);
         }
-        if (!dispatched.ok && options?.onDispatchFailed) {
-          removeUnsentMessage(sourceConversationId, clientMessageId, {
-            draft: rawInput, draftEditorState: options.editorState ?? null,
-          });
+        // An unconfirmed upload stays on the transcript row. Only a
+        // definite allowance refusal lets the composer take it back.
+        if (!dispatched.ok && options?.onDispatchFailed && (!uploadedPaths.length || dispatched.managedAiRefused)) {
+          if (uploadedPaths.length) {
+            // Images and text stayed together in the composer. Never put a
+            // stale copy of the original text in the next draft after an edit.
+            void removeChatAttachments(uploadedPaths);
+            removeUnsentMessage(sourceConversationId, clientMessageId);
+          } else {
+            removeUnsentMessage(sourceConversationId, clientMessageId, {
+              draft: rawInput, draftEditorState: options.editorState ?? null,
+            });
+          }
           options.onDispatchFailed();
         }
       } else {
