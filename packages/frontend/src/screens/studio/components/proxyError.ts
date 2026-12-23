@@ -17,6 +17,11 @@ export interface ProxyUpstreamErrorGuidance {
   detail: string | null;
   actionLabel: string | null;
   actionKind: "open_ai_settings" | null;
+  /**
+   * The sign-in or key the request ran on has to be made again. A limit
+   * offers the same "Manage AI", so the action does not tell the two apart.
+   */
+  signInAgain?: true;
 }
 
 // What a person reads for a proxy failure. Plain words only: never "upstream",
@@ -385,6 +390,7 @@ function buildSignInGuidance(): ProxyUpstreamErrorGuidance {
     detail: "Sign in again under Manage AI, then send your message again.",
     actionLabel: "Manage AI",
     actionKind: "open_ai_settings",
+    signInAgain: true,
   };
 }
 

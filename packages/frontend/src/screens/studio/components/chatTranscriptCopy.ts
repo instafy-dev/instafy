@@ -4,6 +4,7 @@ import {
   resolveRunFailurePresentation,
   runFailureSentenceForViewer,
   runtimeEntryOfTurn,
+  signInAgainForViewer,
   type TurnEngineTurnOwner,
 } from "../../../conversations/runFailurePresentation";
 import { viewerSignInsSnapshot } from "../../../conversations/aiSignIns";
@@ -63,8 +64,12 @@ function chatWords(message: ChatMessage, reader: ChatCopyReader | undefined): st
     const nextSignIn = failure?.nextSignIn
       ? nextSignInForViewer(failure, { owner, signIns: viewerSignInsSnapshot() })
       : null;
+    // So does one whose sign-in has to be made again name that sign-in (D51).
+    const signInAgain = failure?.signInAgain
+      ? signInAgainForViewer(failure, message.metadata, { owner, signIns: viewerSignInsSnapshot() })
+      : null;
     const sentence = failure
-      ? normalizeText(nextSignIn?.sentence ?? runFailureSentenceForViewer(failure, {
+      ? normalizeText(nextSignIn?.sentence ?? signInAgain ?? runFailureSentenceForViewer(failure, {
         owner,
         managed: message.metadata?.aiAccessMode === "managed",
         runtime: runtimeEntryOfTurn(message, reader?.runtimeStatuses),

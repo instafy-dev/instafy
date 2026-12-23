@@ -281,6 +281,30 @@ describe("proxyError", () => {
     }
   });
 
+  // A limit offers the same "Manage AI" as a sign-in to make again, so the
+  // guidance says which it is: a chat names the sign-in only for the latter.
+  it("marks only a sign-in to make again as one", () => {
+    for (const content of [
+      TOKEN_EXPIRED_ERROR,
+      REFRESH_TOKEN_REUSED_ERROR,
+      plainProxyError("424 Failed Dependency", "Upstream credentials could not be refreshed."),
+      SIGN_IN,
+    ]) {
+      expect(resolveProxyUpstreamErrorGuidance(content)?.signInAgain, content).toBe(true);
+    }
+    for (const content of [
+      INSUFFICIENT_QUOTA_ERROR,
+      RATE_LIMIT_ERROR,
+      plainProxyError("402 Payment Required", "The upstream provider has no available quota."),
+      plainProxyError("403 Forbidden", "The upstream provider denied access."),
+      plainProxyError("502 Bad Gateway", "The upstream request failed."),
+    ]) {
+      const guidance = resolveProxyUpstreamErrorGuidance(content);
+      expect(guidance, content).not.toBeNull();
+      expect(guidance, content).not.toHaveProperty("signInAgain");
+    }
+  });
+
   it("never names the plumbing in what a person reads", () => {
     for (const diagnostic of [
       TOKEN_EXPIRED_ERROR,

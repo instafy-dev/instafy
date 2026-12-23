@@ -460,6 +460,31 @@ describe("CredentialsConnectModal", () => {
     expect(upload!.disabled).toBe(true);
   });
 
+  // An import copies one login, which Codex goes on renewing by itself, so
+  // either of the two can be signed out when the other renews it.
+  const SHARED_LOGIN_NOTE = "Codex keeps using the same login, so if either one stops working, sign in again there.";
+  it.each([
+    ["Desktop found the local Codex login", true, { exists: true }],
+    ["Desktop found no local Codex login", true, { exists: false }],
+    ["Desktop has not said whether there is one", true, null],
+    ["a browser on a computer imports auth.json", false, null],
+  ] as const)("says before an import that Codex keeps using the same login, when %s", async (_case, canUseDesktopConnect, desktopCodexAuthJsonStatus) => {
+    mockDesktopWidth(true, true);
+    const props = createProps({ connectModalStep: "codex", canUseDesktopConnect, desktopCodexAuthJsonStatus });
+    await act(async () => root.render(<CredentialsConnectModal {...props} />));
+    expect(document.body.textContent).toContain(SHARED_LOGIN_NOTE);
+    // Sign in again offers no import, so nothing there is shared.
+    await act(async () => root.render(<CredentialsConnectModal {...props} signInAgainOf="Codex on this computer" />));
+    expect(document.body.textContent).not.toContain(SHARED_LOGIN_NOTE);
+  });
+
+  it("says nothing of a shared login on a phone, which offers no import", async () => {
+    mockDesktopWidth(false);
+    const props = createProps({ connectModalStep: "codex", canUseDesktopConnect: false, showAdvanced: true });
+    await act(async () => root.render(<CredentialsConnectModal {...props} />));
+    expect(document.body.textContent).not.toContain(SHARED_LOGIN_NOTE);
+  });
+
   it("offers a name directly for another import but never on a device-only replacement", async () => {
     mockDesktopWidth(true, true);
     const props = createProps({ canUseDesktopConnect: false, connectModalStep: "codex", hasCodexLogin: true });

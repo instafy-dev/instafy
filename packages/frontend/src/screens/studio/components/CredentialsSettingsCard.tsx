@@ -37,7 +37,6 @@ import { defaultAgentFace, hatchlingSeed, resolveAiFace, type Hatchling } from "
 import { isReservedBuiltInAgentHandle, normalizeCustomAgentHandle } from "../../../assistants/localBuiltInAssistantCatalog";
 import {
   formatCredentialKind,
-  isChatGptDeviceSignIn,
   resolveCredentialAccountHint,
   resolveCredentialLabel,
 } from "../../../utils/credentialFormatting";
@@ -324,11 +323,13 @@ function connectStepForCredential(
 }
 
 /**
- * A ChatGPT sign-in made with a device code is made again the same way,
- * replacing this one; an uploaded auth.json reconnects in place.
+ * Any live ChatGPT or Codex login is made again with a device code, which
+ * replaces it in place. That is the lasting repair of an imported or uploaded
+ * auth.json: it shares its login with Codex on the computer it came from, and
+ * the device sign-in is Instafy's own. Reconnect stays beside it.
  */
 function canSignInAgainWithDevice(credential: ControllerCredentialListItem): boolean {
-  return !credential.revokedAt && isChatGptDeviceSignIn(credential);
+  return !credential.revokedAt && credential.kind === "codex_auth_json";
 }
 
 function canReplaceCredential(
@@ -1205,6 +1206,19 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     : null;
   const personalOpenAi = !agentEngineDraft && agentProviderDraft === "openai" && isPersonalOpenAiCredential(pinnedCredential);
   const inheritedCredential = !agentOwnAi && agentCredentialDraft ? credentialsById.get(agentCredentialDraft) : null;
+  // An agent with no AI of its own runs on Instafy AI while that is the
+  // person's default (agentRunsOnInstafyAi), whatever connection the picker
+  // shows. The editor's header, hint and model all say so from this one flag.
+  const followsInstafyAi = !agentOwnAi && !agentEngineDraft && managedAiSelected;
+  const instafyAiLabel = managedAi?.label?.trim() || "Instafy AI";
+  // The connection the picker then shows is one the agent could use, not one
+  // it follows. The hint stays, since its button is the way to that
+  // connection and to Backups.
+  const followsInstafyAiHint = followsInstafyAi && inheritedCredential
+    ? isPersonalOpenAiCredential(inheritedCredential)
+      ? `Following ${instafyAiLabel}, your default. Use this connection to give this agent its own AI, add backups or choose ${PERSISTENT_MODEL_ID} explicitly for Persistent reasoning.`
+      : `Following ${instafyAiLabel}, your default. Use this connection to give this agent its own AI and add backups.`
+    : null;
   const pinnedModel = agentProfileModal?.mode === "create" || agentModelDirty ? agentModelDraft : editingAgent?.model ?? null;
   const agentReasoningOptions = reasoningOptions(personalOpenAi, pinnedModel);
   const agentReasoning = agentReasoningOptions.find(option => option.id === chosenReasoning)?.id ?? null;
@@ -1559,7 +1573,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
             const credential = credentialId ? credentialsById.get(credentialId) ?? null : null;
             const label = chosenAgentAiEngine
               ? chosenAgentAiEngine.agentAi.label
-              : credential ? resolveCredentialLabel(credential) : null;
+              : credential ? followsInstafyAi ? instafyAiLabel : resolveCredentialLabel(credential) : null;
             return label
               ? `Powered by ${label}.`
               : "Your agent’s public profile and response preferences.";
@@ -1603,7 +1617,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   const agentDefaultModel = modelCredential && !modelCredential.revokedAt
     ? modelCredential.defaultModel ?? agentModelOptions[0]?.id
     : null;
-  const managedModelLabel = !agentOwnAi && managedAiSelected && !agentEngineDraft
+  const managedModelLabel = followsInstafyAi
     ? managedAi?.modelLabel ?? managedAi?.modelId ?? managedAi?.label
     : null;
 
@@ -1797,11 +1811,11 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         // A turn engine as the agent's AI takes no connection, model or
         // effort: it runs on the person's own defaults (11.3).
         credentials={chosenAgentAiEngine ? [] : agentCredentialOptions}
-        credentialHint={inheritedCredential
+        credentialHint={followsInstafyAiHint ?? (inheritedCredential
           ? isPersonalOpenAiCredential(inheritedCredential)
             ? `Following your default connection. Pin it to add backups or choose ${PERSISTENT_MODEL_ID} explicitly for Persistent reasoning.`
             : "Following your default connection. Pin it to add backups."
-          : undefined}
+          : undefined)}
         onCredentialChange={handleAgentCredentialChange}
         onConnectCredential={handleConnectCredentialFromModal}
         providerId={agentAiChoice}
