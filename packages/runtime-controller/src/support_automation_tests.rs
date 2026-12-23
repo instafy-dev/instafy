@@ -2761,3 +2761,288 @@ async fn automation_connections_verified_offer_rechecks_during_github_request() 
     })
     .await
 }
+
+async fn assignment_current(case: &SupportAutomation, value: &Value) -> anyhow::Result<bool> {
+    use crate::automations::assignment::{check_completed_assignment, Assignment};
+    let input: Assignment = serde_json::from_value(value.clone())?;
+    Ok(check_completed_assignment(&case.pool, &input).await)
+}
+
+// Dispatch, lease, claim and complete through the controller. Only the workspace
+// save is synthetic. Its lease is distinct from the runtime's generation lease.
+async fn finish_support_assignment(
+    case: &SupportAutomation,
+    recurring: bool,
+) -> anyhow::Result<Value> {
+    use sha2::{Digest, Sha256};
+
+    sql(
+        &case.pool,
+        "delete from project_memberships where project_id=$1 and user_id=$2",
+        &[&case.project_id, &case.operator_id],
+    )
+    .await?;
+    sql(
+        &case.pool,
+        "delete from org_memberships where org_id=$1 and user_id=$2",
+        &[&case.org_id, &case.operator_id],
+    )
+    .await?;
+    case.set_all_sources(true).await?;
+    let credential = case.pin_for_shared_steps().await?;
+    if recurring {
+        sql(
+            &case.pool,
+            "update automations set metadata=jsonb_build_object('supportSubscription',
+                jsonb_build_object('schemaVersion',2,'credentialId',$2::uuid,'reporterId',$3::uuid,
+                'routeId',$4::uuid,'requireSharedSteps',true,
+                'enrolledAtMicros',(extract(epoch from clock_timestamp())*1000000)::bigint))
+             where id=$1",
+            &[
+                &case.automation_id,
+                &credential,
+                &case.reporter_id,
+                &case.route_id,
+            ],
+        )
+        .await?;
+    }
+    let enrollment: Value = sql_one(
+        &case.pool,
+        "select metadata->'supportSubscription' from automations where id=$1",
+        &[&case.automation_id],
+    )
+    .await?;
+    let report = case.report_with_shared_steps().await?;
+    case.tick().await?;
+    let worker = lease_subscription_job(case, credential).await?;
+    let job = &worker.lease["jobs"][0];
+    let token = job["controller_token"]
+        .as_str()
+        .context("missing event token")?;
+    let claim = format!("/support/automation-events/{}/claim", worker.event);
+    let (status, receipt) =
+        automation_json_request(&case.app, "POST", &claim, token, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    assert_eq!(receipt["claimed"], true);
+    let claimed: chrono::DateTime<chrono::Utc> = sql_one(
+        &case.pool,
+        "select claimed_version from support_automation_events where id=$1",
+        &[&worker.event],
+    )
+    .await?;
+    let checkpoint = hex::encode(Sha256::digest(serde_json::to_vec(&json!([
+        worker.event,
+        "submitted",
+        "investigate",
+        receipt["activityAt"],
+        SHARED_STEPS
+    ]))?));
+
+    let origin: Uuid = sql_one(
+        &case.pool,
+        "insert into workspace_origins(project_id,mode,endpoint)
+         values ($1,'hosted','https://origin.invalid') returning id",
+        &[&case.project_id],
+    )
+    .await?;
+    let lease: Uuid = sql_one(&case.pool,
+        "insert into workspace_leases(project_id,user_id,runtime_id,status,expires_at,released_at,metadata)
+         values ($1,$2,$3,'released',now()+interval '1 minute',now(),$4) returning id",
+        &[&case.project_id, &case.owner_id, &worker.runtime,
+          &json!({"source":"runtime-agent","runtimeId":worker.runtime,"jobId":worker.job,"runId":job["run_id"]})]).await?;
+    sql(&case.pool,
+        "insert into origin_access_grants(jti,project_id,origin_id,user_id,lease_id,scopes,token_type,issued_at,expires_at)
+         select gen_random_uuid(),project_id,$2,user_id,id,array['fs.write'],'http',acquired_at,expires_at
+         from workspace_leases where id=$1",&[&lease,&origin]).await?;
+    let input = json!({
+        "eventId":worker.event, "reportId":report, "routeId":case.route_id,
+        "reporterId":case.reporter_id, "ownerId":case.owner_id, "automationId":case.automation_id,
+        "credentialId":credential, "runtimeId":worker.runtime,
+        "binding":{"projectId":case.project_id, "conversationId":case.conversation_id,
+                   "runId":job["run_id"], "jobId":worker.job, "leaseId":lease, "originId":origin},
+        "activityAt":receipt["activityAt"], "claimedVersion":claimed, "checkpoint":checkpoint,
+        "enrollment":enrollment, "privateBase":"a".repeat(40), "savedRevision":"b".repeat(40),
+        "proposalPath":"changes/proposal.json"
+    });
+    assert!(
+        !assignment_current(case, &input).await?,
+        "job is still leased"
+    );
+    let save = json!({"kind":"origin/apply","metadata":{
+        "originId":origin, "leaseId":lease, "paths":[input["proposalPath"]],
+        "gitSyncStatus":"synced", "gitSyncAttempted":true, "gitSyncError":null,
+        "recoveryRef":null, "conflictedPaths":[], "rejectedPaths":[],
+        "gitBaseRev":input["privateBase"], "gitRev":input["savedRevision"]
+    }});
+    let (status, body) = automation_json_request(
+        &case.app,
+        "POST",
+        "/agent/complete",
+        &worker.machine,
+        json!({"job_id":worker.job,"outcome":"succeeded","artifacts":[save]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(assignment_current(case, &input).await?);
+    // Observing a finished case cannot revive the old worker's lease.
+    assert_eq!(
+        automation_json_request(&case.app, "POST", &claim, token, json!({}))
+            .await?
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    Ok(input)
+}
+
+#[tokio::test]
+async fn completed_assignment_fails_closed_during_withdrawal_and_after_a_reply(
+) -> anyhow::Result<()> {
+    with_fixture("support-assignment", async |case| {
+        let input = finish_support_assignment(case, false).await?;
+        let report: Uuid = serde_json::from_value(input["reportId"].clone())?;
+        let credential: Uuid = serde_json::from_value(input["credentialId"].clone())?;
+        for (statement, id) in [
+            (
+                "update bug_reports set customer_last_message_at=now() where id=$1",
+                report,
+            ),
+            (
+                "update user_credentials set revoked_at=now() where id=$1",
+                credential,
+            ),
+            (
+                "update support_automation_routes set enabled=false where id=$1",
+                case.route_id,
+            ),
+        ] {
+            let mut connection = case.pool.get().await?;
+            let edit = connection.transaction().await?;
+            assert_eq!(edit.execute(statement, &[&id]).await?, 1);
+            let current = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                assignment_current(case, &input),
+            )
+            .await??;
+            assert!(!current, "{statement}");
+            edit.rollback().await?;
+        }
+        assert!(assignment_current(case, &input).await?);
+        assert_eq!(
+            case.follow_up(report, Uuid::new_v4()).await?.0,
+            StatusCode::CREATED
+        );
+        assert!(!assignment_current(case, &input).await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn completed_assignment_requires_the_exact_private_subscription_and_save(
+) -> anyhow::Result<()> {
+    with_fixture("support-assignment-recurring", async |case| {
+        let input = finish_support_assignment(case, true).await?;
+        let job: Uuid = serde_json::from_value(input["binding"]["jobId"].clone())?;
+        let credential: Uuid = serde_json::from_value(input["credentialId"].clone())?;
+        for field in [
+            "projectId",
+            "conversationId",
+            "runId",
+            "jobId",
+            "leaseId",
+            "originId",
+        ] {
+            let mut crossed = input.clone();
+            crossed["binding"][field] = json!(Uuid::new_v4());
+            assert!(!assignment_current(case, &crossed).await?, "{field}");
+        }
+        for (field, wrong) in [
+            ("checkpoint", json!("c".repeat(64))),
+            ("claimedVersion", json!("2020-01-01T00:00:00Z")),
+            ("savedRevision", json!("d".repeat(40))),
+            ("proposalPath", json!("changes/different.json")),
+        ] {
+            let mut changed = input.clone();
+            changed[field] = wrong;
+            assert!(!assignment_current(case, &changed).await?, "{field}");
+        }
+        let lease: Uuid = serde_json::from_value(input["binding"]["leaseId"].clone())?;
+        let acquired: chrono::DateTime<chrono::Utc> = sql_one(
+            &case.pool,"select acquired_at from workspace_leases where id=$1",&[&lease]).await?;
+        // Commit each change to distinguish evidence failures from a busy lock.
+        sql(&case.pool,"update workspace_leases set acquired_at=acquired_at-interval '1 day' where id=$1",&[&lease]).await?;
+        assert!(!assignment_current(case,&input).await?);
+        sql(&case.pool,"update workspace_leases set acquired_at=$2, expires_at=released_at-interval '1 second' where id=$1",&[&lease,&acquired]).await?;
+        assert!(!assignment_current(case,&input).await?);
+        sql(&case.pool,"update workspace_leases set expires_at=released_at+interval '1 minute' where id=$1",&[&lease]).await?;
+        assert!(assignment_current(case,&input).await?);
+        sql(&case.pool,"update origin_access_grants set scopes=array['fs.read'] where lease_id=$1",&[&lease]).await?;
+        assert!(!assignment_current(case,&input).await?);
+        sql(&case.pool,"update origin_access_grants set scopes=array['fs.write'] where lease_id=$1",&[&lease]).await?;
+        assert!(assignment_current(case,&input).await?);
+        let artifacts: Value = sql_one(
+            &case.pool,
+            "select artifacts from agent_jobs where id=$1",
+            &[&job],
+        )
+        .await?;
+        let mut wrong = artifacts.clone();
+        wrong[0]["metadata"]["gitSyncStatus"] = json!("failed");
+        for bad in [wrong, json!([artifacts[0], artifacts[0]])] {
+            sql(
+                &case.pool,
+                "update agent_jobs set artifacts=$2 where id=$1",
+                &[&job, &bad],
+            )
+            .await?;
+            assert!(!assignment_current(case, &input).await?);
+        }
+        sql(
+            &case.pool,
+            "update agent_jobs set artifacts=$2 where id=$1",
+            &[&job, &artifacts],
+        )
+        .await?;
+        assert!(assignment_current(case, &input).await?);
+        sql(
+            &case.pool,
+            "insert into org_memberships(org_id,user_id,role) values($1,$2,'builder')",
+            &[&case.org_id, &case.operator_id],
+        )
+        .await?;
+        assert!(!assignment_current(case, &input).await?);
+        sql(
+            &case.pool,
+            "delete from org_memberships where org_id=$1 and user_id=$2",
+            &[&case.org_id, &case.operator_id],
+        )
+        .await?;
+        assert!(assignment_current(case, &input).await?);
+        sql(
+            &case.pool,
+            "update runs set metadata=metadata || '{\"managedAiUsed\":true}'::jsonb
+            where id=(select run_id from agent_jobs where id=$1)",
+            &[&job],
+        )
+        .await?;
+        assert!(!assignment_current(case, &input).await?);
+        sql(
+            &case.pool,
+            "update runs set metadata=metadata || '{\"managedAiUsed\":false}'::jsonb
+            where id=(select run_id from agent_jobs where id=$1)",
+            &[&job],
+        )
+        .await?;
+        assert!(assignment_current(case, &input).await?);
+        sql(
+            &case.pool,
+            "update user_credentials set revoked_at=now() where id=$1",
+            &[&credential],
+        )
+        .await?;
+        assert!(!assignment_current(case, &input).await?);
+        Ok(())
+    })
+    .await
+}

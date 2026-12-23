@@ -2,10 +2,9 @@
 //! route for issuing offers. The runtime cannot select a provider or a target.
 use super::support;
 use crate::automation_github::{self, GithubTarget};
-use crate::config::{database_tls, PgConnectionManager, PgPool};
+use crate::config::PgPool;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use std::io::Read;
 use tokio_postgres::Transaction;
 use uuid::Uuid;
 
@@ -138,36 +137,14 @@ pub(crate) async fn issue(
     Ok(s.request_id)
 }
 
-// This runs before AppConfig (which can bootstrap a service user), tracing,
-// listeners or background tasks. Only the trusted deployment supplies stdin,
-// the database connection and the app key. Never pass them as process arguments.
 pub(crate) async fn command() -> anyhow::Result<()> {
+    let selection: Selection = super::command::input()?;
     let invalid = || anyhow::anyhow!("invalid GitHub metadata offer configuration");
-    if std::env::args_os().count() != 2 {
-        return Err(invalid());
-    }
-    let mut input = Vec::new();
-    std::io::stdin()
-        .take(8193)
-        .read_to_end(&mut input)
-        .map_err(|_| invalid())?;
-    if input.len() > 8192 {
-        return Err(invalid());
-    }
-    let selection: Selection = serde_json::from_slice(&input).map_err(|_| invalid())?;
     let key = std::env::var("INSTAFY_AUTOMATION_GITHUB_APP_PRIVATE_KEY").map_err(|_| invalid())?;
     if key.is_empty() || key.len() > 16384 {
         return Err(invalid());
     }
-    let database = std::env::var("DATABASE_URL").map_err(|_| invalid())?;
-    let manager = PgConnectionManager::new_from_stringlike(&database, database_tls())
-        .map_err(|_| invalid())?;
-    let pool = PgPool::builder()
-        .max_size(1)
-        .connection_timeout(std::time::Duration::from_secs(10))
-        .build(manager)
-        .await
-        .map_err(|_| invalid())?;
+    let pool = super::command::pool().await?;
     let id = issue(&pool, &selection, async |g| {
         automation_github::verify(g, key.as_bytes()).await
     })

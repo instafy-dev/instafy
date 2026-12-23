@@ -46,7 +46,8 @@ pub(super) const PIN_MATCH: &str = "(
 
 // A downgrade to a UUID would otherwise still match an existing version 2
 // lease. Keep only a fingerprint of its policy in the controller job.
-const ENROLLMENT: &str = "case when a.metadata#>'{supportSubscription,schemaVersion}'='2'::jsonb
+pub(super) const ENROLLMENT: &str =
+    "case when a.metadata#>'{supportSubscription,schemaVersion}'='2'::jsonb
     then encode(sha256(convert_to((a.metadata->'supportSubscription')::text,'UTF8')),'hex') end";
 
 fn unavailable() -> (StatusCode, Json<ApiError>) {

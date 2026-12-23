@@ -555,6 +555,41 @@ Deleting an automation still removes its route, event receipts and shared
 steps. Preserve required audit evidence first. Remove reserved automations
 before reverting to a controller without event support.
 
+### Check a completed Support assignment
+
+A worker must lose access when its lease ends. A trusted controller process
+can still check whether the original assignment and its saved proposal
+match the current case. The command starts no listener, scheduler or AI job.
+It reads the primary database in a short transaction, taking row locks and
+rolling back before it returns.
+
+Run `runtime-controller --check-support-assignment` on the controller with
+its direct `DATABASE_URL`. Pipe one JSON object of at most 8192 bytes to
+standard input. Keep this command and its inputs outside the worker. Use
+the protected route, controller receipts and independent origin evidence
+for the following fields. Never take the selection from the proposed change.
+
+| Field | Required evidence |
+| --- | --- |
+| `eventId`, `reportId`, `routeId`, `reporterId` | Original submission and exact reporter on an enabled all-spaces route |
+| `ownerId`, `automationId`, `credentialId`, `runtimeId` | Private destination owner, active automation, pinned personal login and leasing runtime |
+| `binding` | An object containing `projectId`, `conversationId`, `runId`, `jobId`, `originId` and the released workspace `leaseId`. All IDs are UUIDs. The runtime generation lease is a different record. |
+| `activityAt`, `claimedVersion` | Exact UTC timestamp string from the event receipt and the database version recorded on the claim, preserving up to six fractional digits |
+| `enrollment` | The approved version 1 or 2 `supportSubscription` object, including its original fields |
+| `checkpoint` | Lowercase SHA-256 of the UTF-8 bytes of `JSON.stringify([eventId, "submitted", "investigate", activityAt, sharedSteps])`. Keep the original timestamp spelling. Do not send the steps. |
+| `privateBase`, `savedRevision`, `proposalPath` | Full lowercase Git IDs of the parent and saved commit, plus the single expected relative file path |
+
+Only an exit status of zero and exactly `{"current":true}` indicate a match.
+Treat a false result, an error, missing history or a busy case as unavailable.
+A reply, changed enrollment, pause or withdrawal invalidates the check. The
+controller requires the original workspace write grant record. Check promptly
+after completion, before old records are pruned. No GitHub key is needed.
+
+This is a point-in-time observation. It does not validate the proposed file,
+prove model usage, grant repository access or authorize publication. Check
+the actual Git objects, provider permission and current case independently
+when admitting any external action. Never cache a positive result.
+
 ### Test the job binding locally
 
 From the repository root, use a disposable, migrated PostgreSQL database
