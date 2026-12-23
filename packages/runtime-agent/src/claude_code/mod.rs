@@ -2217,7 +2217,9 @@ impl Lane {
     ///
     /// Each change registers again. A held login is probed for nothing until its reset, whatever
     /// its sign-in, and the other ready ones are left to their turns' probes. A hold that starts
-    /// while it waits wakes it to wait for that reset too. Runs until dropped.
+    /// while it waits wakes it to wait for that reset too, and one that the login's person had
+    /// ended before its reset ([`Lane::end_plan_limit_holds`]) wakes it to probe that login now.
+    /// Runs until dropped.
     pub async fn reprobe_while_not_ready(&self, interval: Duration) {
         loop {
             let wait = self
