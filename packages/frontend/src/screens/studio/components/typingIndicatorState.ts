@@ -278,14 +278,30 @@ function readJobThreadRunPhase(row: ChatMessage, threadMessages: ChatMessage[]) 
 }
 
 /**
- * The runs the typing row speaks for: the same set isAssistantTyping counts,
- * which leaves out a silent skill-mode evaluation until it says something.
- * Counted here, such a run kept a reply from covering its own turn.
+ * The runs the typing row speaks for: as isAssistantTyping does, they leave
+ * out a silent skill-mode evaluation until it says something. Counted here,
+ * such a run kept a reply from covering its own turn.
  */
 function resolveTypingRuns(activeRuns: readonly RunRecord[], messages: readonly ChatMessage[]): RunRecord[] {
   return activeRuns.filter(
     (run) => !shouldSuppressAgentEvaluationRunPresence({ runId: run.id, runMetadata: run.metadata, messages }),
   );
+}
+
+/**
+ * Whether the typing row speaks for a turn that only it still counts: one
+ * queued for over five minutes that waits for an earlier turn, or waited for
+ * one until under five minutes ago (runLiveness, docs/Local-Engine-Turns.md
+ * 11.22). `rowRuns` are the row's, and `liveRuns` those of them that count for
+ * everything that waits for a running reply. The row shows for such a turn
+ * with nothing else of the chat running, and holds up none of that.
+ */
+export function hasTypingRowOnlyTurn(
+  rowRuns: readonly RunRecord[],
+  liveRuns: readonly RunRecord[],
+  messages: readonly ChatMessage[],
+): boolean {
+  return resolveTypingRuns(rowRuns, messages).some((run) => !liveRuns.includes(run));
 }
 
 /**

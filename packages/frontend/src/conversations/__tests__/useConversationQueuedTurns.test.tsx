@@ -58,9 +58,11 @@ import { useConversation } from "../useConversation";
 
 const CONTROLLER_ID = "0c1d2e3f-4a5b-4c6d-8e9f-a0b1c2d3e4f5";
 
-/** A turn of the chat, queued six minutes ago with "@claudy …, @codey …" and not started since. */
-function queuedTurn(id: string, metadata: Record<string, unknown>, overrides: Partial<RunRecord> = {}): RunRecord {
-  const at = new Date(Date.now() - STALE_QUEUED_RUN_TIMEOUT_MS - 60_000).toISOString();
+const SIX_MINUTES_MS = STALE_QUEUED_RUN_TIMEOUT_MS + 60_000;
+
+/** A turn of the chat, queued with "@claudy …, @codey …" and not started since. */
+function queuedTurn(id: string, metadata: Record<string, unknown>, ageMs: number): RunRecord {
+  const at = new Date(Date.now() - ageMs).toISOString();
   return {
     id,
     projectId: "space-1",
@@ -76,17 +78,20 @@ function queuedTurn(id: string, metadata: Record<string, unknown>, overrides: Pa
     metadata,
     createdAt: at,
     updatedAt: at,
-    ...overrides,
   };
 }
 
-const claudy = () => queuedTurn("run-claudy", { aiAccessMode: "claude-code", claudeCode: { version: 1 } });
-const CODEY_WAITS = { takesTurns: { version: 1, after: [{ runId: "run-claudy", agent: "claudy" }] } };
+const claudy = (ageMs: number) =>
+  queuedTurn("run-claudy", { aiAccessMode: "claude-code", claudeCode: { version: 1 } }, ageMs);
+const codey = (ageMs: number) =>
+  queuedTurn("run-codey", { takesTurns: { version: 1, after: [{ runId: "run-claudy", agent: "claudy" }] } }, ageMs);
 
-// docs/Local-Engine-Turns.md 11.22: a turn that waits for an earlier one is not
-// stuck, however long that one takes. The chat dropped it after five minutes,
-// so its typing row went while both turns were still queued.
-describe("the typing row's turns after five minutes in the queue", () => {
+// isAssistantTyping holds up an image, a browser card, a hand-back to Octo and
+// an automatic retry, for everyone in the chat. A turn that waits for an earlier
+// one can wait for days, as while a teammate's computer is off
+// (docs/Local-Engine-Turns.md 11.22), so only the typing row goes on counting it
+// (typingRowQueuedTurns.test.ts).
+describe("whether a reply is on its way while a turn waits for an earlier one", () => {
   let container: HTMLDivElement;
   let root: Root;
   let isAssistantTyping: boolean | null;
@@ -126,20 +131,17 @@ describe("the typing row's turns after five minutes in the queue", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  it("keeps the turn that waits for an earlier one, also after a reload or on a teammate's page", async () => {
-    expect(await typingWith([claudy(), queuedTurn("run-codey", CODEY_WAITS)])).toBe(true);
+  it("lets go of that turn after five minutes, so an image can go out", async () => {
+    const turns = [claudy(SIX_MINUTES_MS), codey(SIX_MINUTES_MS)];
+    // On its sender's page, and after a reload or on a teammate's.
+    for (const pendingRunIds of [["run-claudy", "run-codey"], []]) {
+      expect(await typingWith(turns, { pendingRunIds })).toBe(false);
+    }
   });
 
-  it("keeps it on its sender's page before its run names the chat", async () => {
-    const codey = queuedTurn("run-codey", CODEY_WAITS, { conversationId: null });
-    expect(await typingWith([claudy(), codey], { pendingRunIds: ["run-codey"] })).toBe(true);
-  });
-
-  it("lets go of one that waits for no earlier turn, as before", async () => {
-    expect(await typingWith([claudy()])).toBe(false);
-    expect(await typingWith([claudy()], { pendingRunIds: ["run-claudy"] })).toBe(false);
-    // The earlier turn ended six minutes ago, so this one's own wait is over too.
-    const ended = { ...claudy(), status: "success" as const };
-    expect(await typingWith([ended, queuedTurn("run-codey", CODEY_WAITS)])).toBe(false);
+  it("counts it until then, and the earlier turn for as long as that one works", async () => {
+    expect(await typingWith([claudy(60_000), codey(60_000)])).toBe(true);
+    const atWork = { ...claudy(SIX_MINUTES_MS), status: "in_progress" as const };
+    expect(await typingWith([atWork, codey(SIX_MINUTES_MS)])).toBe(true);
   });
 });

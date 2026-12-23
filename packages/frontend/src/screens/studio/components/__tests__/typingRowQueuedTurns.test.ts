@@ -10,6 +10,7 @@ import type { ChatMessage } from "../../types";
 import { resolveTypingAgentLanes } from "../chatAssistantIdentity";
 import { resolveAgentWaitingActivityCopy, type AgentWaitingRuntimeLimit } from "../runtimeAlertPresentation";
 import {
+  hasTypingRowOnlyTurn,
   resolveMultiAgentTypingStatus,
   resolveSingleAgentTypingStatus,
   resolveTypingTurnLines,
@@ -108,7 +109,8 @@ function computerWith(held: Record<string, string>): ControllerRuntimeStatusEntr
 /**
  * What ChatPanel's typing row reads for the chat's runs, and whose turn's note
  * it puts under it, with the inputs ChatPanel gives each piece
- * (chatPanelTurnEngineWiring.test.ts, chatPanelTypingRowWiring.test.ts).
+ * (chatPanelTurnEngineWiring.test.ts, chatPanelTypingRowWiring.test.ts). Null
+ * while the row doesn't show.
  */
 function typingRow(
   turns: readonly RunRecord[],
@@ -125,9 +127,14 @@ function typingRow(
   } = {},
 ) {
   const runs = Object.fromEntries(turns.map((run) => [run.id, run]));
+  // The row's runs, and those that count for the chat's other waits, as isAssistantTyping does.
   const activeRuns = turns
     .filter((run) => isRunActivelyProgressing(run, NOW, runs))
     .sort((left, right) => Date.parse(right.updatedAt ?? "") - Date.parse(left.updatedAt ?? ""));
+  const liveRuns = activeRuns.filter((run) => isRunActivelyProgressing(run, NOW));
+  if (liveRuns.length === 0 && !hasTypingRowOnlyTurn(activeRuns, liveRuns, [PROMPT])) {
+    return null;
+  }
   const lanes = resolveTypingAgentLanes(activeRuns, new Map());
   const severalAgents = lanes.agents.length > 1;
   const nameOf = (run: RunRecord | null) => lanes.agentByRunId.get(run?.id ?? "")?.displayName ?? "Agent";
@@ -183,7 +190,7 @@ describe("the typing row with several agents' turns in the chat", () => {
   it("says the same in place of Starting workspace…, which neither turn waits for", () => {
     const row = typingRow([claudy, codey], { workspaceStarting: true });
     expect(row).toEqual(typingRow([claudy, codey]));
-    expect(row.label).not.toContain("Starting workspace…");
+    expect(row?.label).not.toContain("Starting workspace…");
   });
 
   it("names its person's computer to a teammate, who gets no note", () => {
@@ -196,7 +203,7 @@ describe("the typing row with several agents' turns in the chat", () => {
   it("says when a Claude plan's limit that holds the turn resets", () => {
     const resetsAt = new Date(NOW + 45 * 60_000).toISOString();
     const held = claudeCodeTurn("run-claudy", "claudy", { login: WORK });
-    expect(typingRow([held, codey], { runtimes: [computerWith({ [WORK]: resetsAt })] }).label).toBe(
+    expect(typingRow([held, codey], { runtimes: [computerWith({ [WORK]: resetsAt })] })?.label).toBe(
       `2 queued · Waiting for your Claude plan's limit to reset at ${formatUsageLimitResetTime(Date.parse(resetsAt), NOW)}… · Waiting for @claudy to finish…`,
     );
   });
@@ -224,7 +231,7 @@ describe("the typing row with several agents' turns in the chat", () => {
     const second = codexTurn("run-second", "b", { after: [["run-first", "a"]] });
     const third = codexTurn("run-last", "c", { after: [["run-first", "a"], ["run-second", "b"]] });
     for (const turns of [[first, second, third], [third, second, first]]) {
-      expect(typingRow(turns).label).toBe("1 working · 2 queued · Waiting for @a to finish…");
+      expect(typingRow(turns)?.label).toBe("1 working · 2 queued · Waiting for @a to finish…");
     }
   });
 
@@ -258,7 +265,7 @@ describe("the typing row with several agents' turns in the chat", () => {
       }),
     ];
     const row = typingRow([claudys, claras], { runtimes });
-    expect(row.label).toMatch(/^2 queued · Waiting for your Claude plan's limit to reset at .+…$/);
+    expect(row?.label).toMatch(/^2 queued · Waiting for your Claude plan's limit to reset at .+…$/);
     expect(typingRow([claras, claudys], { runtimes })).toEqual({ ...row, ariaLabel: expect.any(String) });
   });
 
@@ -267,7 +274,7 @@ describe("the typing row with several agents' turns in the chat", () => {
     const octo = turn("run-octo", "octo", { metadata: { aiAccessMode: "managed" } });
     expect(typingRow([atWork, codey, octo])).toMatchObject({ label: "1 working · 2 queued", note: null });
     // With nothing worded, a start of the space's machine is still what the row says.
-    expect(typingRow([codexTurn("run-codey", "codey"), octo], { workspaceStarting: true }).label).toBe(
+    expect(typingRow([codexTurn("run-codey", "codey"), octo], { workspaceStarting: true })?.label).toBe(
       "Starting workspace…",
     );
   });
@@ -301,21 +308,6 @@ describe("the typing row with one agent's turns in the chat", () => {
     });
   });
 
-  // Past five minutes @claudy's own turn leaves the row, a known limit of
-  // 11.22. The turn behind it stays, and says who it waits for.
-  it("says who a turn waits for after the earlier one has waited five minutes for its computer", () => {
-    const ageMs = STALE_QUEUED_RUN_TIMEOUT_MS + 60_000;
-    const claudy = claudeCodeTurn("run-claudy", "claudy", { ageMs });
-    const codey = codexTurn("run-codey", "codey", { ageMs, after: [["run-claudy", "claudy"]] });
-    for (const workspaceStarting of [false, true]) {
-      expect(typingRow([claudy, codey], { workspaceStarting })).toEqual({
-        label: "Waiting for @claudy to finish…",
-        ariaLabel: "@codey: Waiting for @claudy to finish…",
-        note: null,
-      });
-    }
-  });
-
   // The part of a later message that found @claudy busy (D61): the computer
   // is at work on the turn before it, so it is not what this one waits for.
   it("says a busy agent's part waits for that agent's earlier turn, not for the computer", () => {
@@ -342,7 +334,7 @@ describe("the typing row with one agent's turns in the chat", () => {
       });
       // The limit that holds the first turn's login, not the second's.
       const resetsAt = new Date(NOW + 45 * 60_000).toISOString();
-      expect(typingRow([first, second], { runtimes: [computerWith({ [WORK]: resetsAt })] }).label).toBe(
+      expect(typingRow([first, second], { runtimes: [computerWith({ [WORK]: resetsAt })] })?.label).toBe(
         `Waiting for your Claude plan's limit to reset at ${formatUsageLimitResetTime(Date.parse(resetsAt), NOW)}…`,
       );
     }
@@ -357,8 +349,55 @@ describe("the typing row with one agent's turns in the chat", () => {
     });
     // The runtime limit's notice says which machine to stop.
     const runtimeLimit = { limitReached: true, blockerProjectLabel: "Demo", blockerRuntimeLabel: null };
-    expect(typingRow([first, second], { runtimeLimit }).label).toMatch(
+    expect(typingRow([first, second], { runtimeLimit })?.label).toMatch(
       /^Waiting for a free hosted machine\. Stop one in "Demo"/,
     );
+  });
+});
+
+// The chat's other waits, such as an image's, let go of every queued turn after
+// five minutes (useConversationQueuedTurns.test.tsx). The row went with them
+// while @codey's turn still waited behind @claudy's.
+describe("the typing row after five minutes in the queue", () => {
+  const ageMs = STALE_QUEUED_RUN_TIMEOUT_MS + 60_000;
+  const claudy = claudeCodeTurn("run-claudy", "claudy", { ageMs });
+  const codey = codexTurn("run-codey", "codey", { ageMs, after: [["run-claudy", "claudy"]] });
+
+  it("still shows for a turn that waits for an earlier one, and says whose", () => {
+    for (const workspaceStarting of [false, true]) {
+      expect(typingRow([claudy, codey], { workspaceStarting })).toEqual({
+        label: "Waiting for @claudy to finish…",
+        ariaLabel: "@codey: Waiting for @claudy to finish…",
+        note: null,
+      });
+    }
+    // Also beside a turn that is at work.
+    const octo = turn("run-octo", "octo", { status: "in_progress" });
+    expect(typingRow([claudy, codey, octo])?.label).toBe("1 working · 1 queued · Waiting for @claudy to finish…");
+  });
+
+  it("goes with a turn that waits for none, a known limit of 11.22", () => {
+    expect(typingRow([claudy])).toBeNull();
+  });
+
+  // Its own wait starts only then (runLiveness): @claudy's turn needs the
+  // computer once @codey's long one is done.
+  it("gives a turn five minutes of its own once the earlier one has ended", () => {
+    const then = claudeCodeTurn("run-claudy", "claudy", { ageMs, after: [["run-codey", "codey"]] });
+    const endedAgo = (endedMs: number): RunRecord => ({
+      ...codexTurn("run-codey", "codey", { status: "success", ageMs }),
+      updatedAt: new Date(NOW - endedMs).toISOString(),
+    });
+    expect(typingRow([endedAgo(60_000), then])).toMatchObject({ label: "Waiting for your computer…", note: "run-claudy" });
+    expect(typingRow([endedAgo(ageMs), then])).toBeNull();
+  });
+
+  it("doesn't show for a group evaluation, which stays silent until it speaks", () => {
+    const evaluation = codexTurn("run-codey", "codey", {
+      ageMs,
+      after: [["run-claudy", "claudy"]],
+      metadata: { groupParticipation: { decision: "agent_evaluation" } },
+    });
+    expect(typingRow([claudy, evaluation])).toBeNull();
   });
 });

@@ -78,7 +78,7 @@ describe("ChatPanel's turn-engine wiring", () => {
     const lines = between(chatPanel, "const typingTurnLines = useMemo(", "const waitingTurn = ");
     // From the press of Send, as the typing row it words (chatPanelTypingRowWiring.test.ts).
     expect(lines).toMatch(
-      /assistantTurnPending\s*\? resolveTypingTurnLines\(\{\s*activeRuns: activeConversationRuns,\s*conversationMessages: messages,\s*runs,\s*runtimes: runtimeStatuses,\s*severalAgents: hasMultipleTypingAgents,\s*viewer: \{ currentUserId, nameOf: \(userId\) => humanLabelByUserId\.get\(userId\) \},\s*\}\)\s*: \[\],/,
+      /typingRowPending\s*\? resolveTypingTurnLines\(\{\s*activeRuns: typingRowRuns,\s*conversationMessages: messages,\s*runs,\s*runtimes: runtimeStatuses,\s*severalAgents: hasMultipleTypingAgents,\s*viewer: \{ currentUserId, nameOf: \(userId\) => humanLabelByUserId\.get\(userId\) \},\s*\}\)\s*: \[\],/,
     );
     expect(callArguments(chatPanel, "resolveAgentWaitingActivityCopy")).toContain(
       "turnEngineStartingLine: hasMultipleTypingAgents ? null : typingTurnLines[0]?.line ?? null,",
