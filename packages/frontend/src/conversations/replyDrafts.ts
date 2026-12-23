@@ -262,12 +262,12 @@ export function placeReplyDrafts(messages: ChatMessage[], drafts: readonly ChatM
   return ownRows.length > 0 ? [...placed, ...ownRows] : placed;
 }
 
-// Spread a snapshot over at most five steps, within the agent’s 200 ms
-// cadence. A saved reply still takes over immediately.
+// Ordinary batches finish within the agent’s 200 ms cadence. Only give
+// multi-screen bursts extra time, with a fixed deadline for each snapshot.
+export const LARGE_REPLY_BURST_CHARS = 1024;
 const DRAFT_STEP_MS = 32;
-const DRAFT_WINDOW_MS = 5 * DRAFT_STEP_MS;
 type DraftBurst = { length: number; deadline: number };
-type DisplayedDraft = ReplyDraft & { due?: DraftBurst };
+type DisplayedDraft = ReplyDraft & { due?: DraftBurst; latest?: DraftBurst };
 
 // One snapshot can contain several screens of text. Pace only the live
 // transcript, leaving the full draft available to Stop. A newly opened chat
@@ -287,7 +287,9 @@ function useDisplayedDrafts(conversationId: string | null, drafts: ReplyDraft[])
       const remaining = draft.text.length - before.length;
       if (remaining <= 16 || !draft.text.startsWith(before)) return draft;
       // Finish the earlier text on time without flushing a new burst on its deadline.
-      const latest = { length: draft.text.length, deadline: draft.updatedAt + DRAFT_WINDOW_MS };
+      const latest = prior?.latest && prior.seq === draft.seq && prior.attempt === draft.attempt
+        ? prior.latest
+        : { length: draft.text.length, deadline: draft.updatedAt + DRAFT_STEP_MS * (remaining >= LARGE_REPLY_BURST_CHARS ? 12 : 5) };
       const due = prior?.due ?? latest;
       const step = ({ length, deadline }: DraftBurst) =>
         Math.ceil((length - before.length) / Math.max(1, Math.ceil((deadline - now) / DRAFT_STEP_MS)));
@@ -299,7 +301,7 @@ function useDisplayedDrafts(conversationId: string | null, drafts: ReplyDraft[])
       let end = target + boundary + 1;
       const link = draft.text.slice(end).match(/^[^\][\n]*\]\(\S+/u);
       if (link) end += link[0].length;
-      return end < draft.text.length ? { ...draft, text: draft.text.slice(0, end), due: end >= due.length ? latest : due } : draft;
+      return end < draft.text.length ? { ...draft, text: draft.text.slice(0, end), latest, due: end >= due.length ? latest : due } : draft;
     });
   }, [conversationId, drafts, reducedMotion, tick]);
 
