@@ -110,9 +110,31 @@ describe("Claude Code wording outside a turn's own row", () => {
   it("keeps the design's Your AI words", () => {
     expect(CLAUDE_CODE_COPY.yourAi.title).toBe("Claude Code on this computer");
     expect(CLAUDE_CODE_COPY.yourAi.enable).toBe("Use Claude Code on this computer");
+    // The note shows before this computer has said whether the person is
+    // signed in: a tip for someone who never ran claude, with no claim about them.
     expect(CLAUDE_CODE_COPY.yourAi.firstUse).toBe(
-      "Sign in to Claude Code on this computer first: run claude in a terminal once.",
+      "If you've never run claude on this computer, run it in a terminal once and sign in.",
     );
+    expect(CLAUDE_CODE_COPY.yourAi.firstUse).not.toMatch(/^sign in|not signed in|first:/i);
+    expect(CLAUDE_CODE_COPY.yourAi.firstUseDismiss).toBe("Got it");
+  });
+
+  // docs/Settings-UI.md (Your AI): before any Find or Locate nothing was
+  // looked for, so no sentence of that state says Claude Code was not found.
+  it("says what the button does before anything was looked for, never that nothing was found", () => {
+    const yourAi = CLAUDE_CODE_COPY.yourAi;
+    expect(yourAi.notSetUp).toBe(
+      "Not set up yet. Choose Use Claude Code on this computer to find the claude program and allow your agents to use it.",
+    );
+    expect(yourAi.notSetUp).toContain(`Choose ${yourAi.enable}`);
+    expect(yourAi.notLookedFor).toBe("Not looked for yet");
+    for (const sentence of [yourAi.notSetUp, yourAi.notLookedFor]) {
+      expect(sentence, sentence).not.toMatch(/not found|didn't find/i);
+    }
+    // After a Find or Locate that turned up nothing Desktop can use, its
+    // reason names Find or Locate, and this line says where they are.
+    expect(yourAi.underManage).toBe("Find and Locate… are under Manage.");
+    expect(yourAi.underManage).toBe(`${yourAi.find} and ${yourAi.locate} are under ${yourAi.manage}.`);
   });
 
   // D26: the runtime refuses a copy others can change and a login-shell

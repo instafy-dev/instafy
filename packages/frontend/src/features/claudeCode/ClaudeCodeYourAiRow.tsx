@@ -9,6 +9,7 @@ import { Text } from "../../components/Text";
 import { formatUsageLimitResetTime } from "../../conversations/usageLimitReset";
 import type { FrontendTurnEngineYourAiRowProps } from "../frontendFeatureModule";
 import type { ControllerRuntimeClaudeCode } from "../../services/runtimeController/runtimes";
+import { useStatus } from "../../status/useStatus";
 import {
   CLAUDE_CODE_COPY,
   claudeCodeDesktopProblemSentence,
@@ -27,6 +28,7 @@ import {
   type ClaudeCodeDesktopStatus,
 } from "./claudeCodeDesktop";
 import {
+  claudeCodeLoginsSnapshot,
   loadClaudeCodeLogins,
   useClaudeCodeLoginsSnapshot,
   type ClaudeCodeLogin,
@@ -54,6 +56,15 @@ export const CLAUDE_CODE_SETTLE_DELAYS_MS = [1_000, 2_000, 3_000, 4_000, 5_000, 
 // feature composition and so this module: the row loads it when the person
 // changes a login, never while the feature manifest is being evaluated.
 const loginsClient = () => import("../../services/runtimeController/claudeCodeLogins");
+// Starting a space reads the session through that same client: the row loads
+// it when the person presses Start.
+const spaceStart = () => import("../../runtime/desktopSpaceStart");
+
+/**
+ * In place of a replaced runtime's id, after Start: nothing was replaced, so
+ * the row waits for whichever runtime Desktop runs now to be listed.
+ */
+const NO_RUNTIME_BEFORE = "";
 
 type Readings = {
   desktop: ClaudeCodeDesktopStatus;
@@ -356,6 +367,7 @@ export function ClaudeCodeYourAiRow({
   const [firstUseNoteRead, setFirstUseNoteRead] = useState(readFirstUseNoteRead);
   const [settling, setSettling] = useState(false);
   const logins = useClaudeCodeLoginsSnapshot();
+  const { showStatus } = useStatus();
   const formId = useId();
   const generationRef = useRef(0);
   /** Bumped to stop the reads after a change: by the next action, or unmounting. */
@@ -366,6 +378,8 @@ export function ClaudeCodeYourAiRow({
    * Desktop refused, leaves the wait to go on from it.
    */
   const waitingPastRef = useRef<string | null>(null);
+  /** Whether the row is still on the page: once it has gone, it asks the person nothing more. */
+  const shownRef = useRef(false);
   const latestRef = useRef({ fetchRuntimeStatus, resolveControllerUrl, onSignInsChanged });
   latestRef.current = { fetchRuntimeStatus, resolveControllerUrl, onSignInsChanged };
   const listedIds = useRef<string | null>(null);
@@ -444,8 +458,10 @@ export function ClaudeCodeYourAiRow({
   );
 
   useEffect(() => {
+    shownRef.current = true;
     void refresh(undefined, { withLogins: true });
     return () => {
+      shownRef.current = false;
       generationRef.current += 1;
       settleTokenRef.current += 1;
     };
@@ -612,6 +628,75 @@ export function ClaudeCodeYourAiRow({
     [runDesktopChange],
   );
 
+  /**
+   * Use Claude Code on this computer while it is off, for a copy Desktop can
+   * use: the new login is named "Claude Code", or by the person when they
+   * have logins already, which another name may be taken by.
+   */
+  const turnOn = useCallback(() => {
+    if ((claudeCodeLoginsSnapshot()?.length ?? 0) > 0) {
+      setForm({ kind: "enable", name: LOGINS.defaultLabel });
+      return;
+    }
+    void enableWithNewLogin(LOGINS.defaultLabel);
+  }, [enableWithNewLogin]);
+
+  /**
+   * Use Claude Code on this computer before Desktop has a copy to offer: it
+   * looks first, as Find does, and goes on only with a copy Desktop can use.
+   * Otherwise nothing is asked or made, and the row gives Desktop's reason.
+   * Nothing is asked either of a person who left the row while it looked.
+   */
+  const findThenTurnOn = useCallback(async () => {
+    const find: { answer: ClaudeCodeDesktopStatus | null } = { answer: null };
+    // Keyed as the button the person pressed, which waits through the search too.
+    await runDesktopChange("enable", async (controllerUrl) => {
+      find.answer = await invokeClaudeCodeDesktopAction("detect", controllerUrl);
+      return { answer: find.answer };
+    });
+    if (shownRef.current && find.answer?.found && !find.answer.consented) {
+      turnOn();
+    }
+  }, [runDesktopChange, turnOn]);
+
+  /**
+   * Start, beside "Start this space on this computer to check it here.": it
+   * starts the space Studio has open on this computer, as a waiting turn's
+   * Start does, and says how that went the same way. Desktop answers once the
+   * runtime runs, and the controller lists it only once it has registered, so
+   * the row then reads until it is listed with what it reported.
+   */
+  const startSpaceHere = useCallback(
+    async (projectId: string) => {
+      setPendingAction("start");
+      setActionError(null);
+      // Stops the reads of an earlier change, as any action does.
+      const token = ++settleTokenRef.current;
+      try {
+        const { describeDesktopSpaceStartOutcome, startSpaceOnThisComputer } = await spaceStart();
+        const outcome = await startSpaceOnThisComputer(projectId);
+        const said = describeDesktopSpaceStartOutcome(outcome);
+        showStatus(said.message, said.intent, said.durationMs);
+        const started = outcome.kind === "started";
+        waitingPastRef.current = started ? NO_RUNTIME_BEFORE : null;
+        setSettling(started);
+        const reading = await refresh(undefined, { withLogins: true });
+        if (started) {
+          void readUntilReplaced(token, NO_RUNTIME_BEFORE, reading);
+        }
+      } catch {
+        // A start that fails still answers, with its reason: only the page
+        // itself failing gets here, and then nothing is being checked.
+        waitingPastRef.current = null;
+        setSettling(false);
+        setActionError(COPY.actionFailed);
+      } finally {
+        setPendingAction(null);
+      }
+    },
+    [readUntilReplaced, refresh, showStatus],
+  );
+
   const addLogin = useCallback(
     (label: string, folder: ClaudeCodeDesktopFolderChoice) =>
       runDesktopChange("add", (controllerUrl) =>
@@ -703,6 +788,14 @@ export function ClaudeCodeYourAiRow({
   // sentence ("Your login shell sets … Fix it, then choose Find.") no longer
   // describes the shell, and its step is done: the candidate says what is left.
   const problem = candidate?.renewsInUse ? null : inUseProblemSentence(desktop);
+  // Off, while Desktop has no copy to name, one it can use or one it won't:
+  // nothing was looked for yet, or the last Find turned up nothing. Use Claude
+  // Code on this computer then looks first, as Find does.
+  const looksFirst =
+    !desktop.consented && !desktop.found && (!desktop.problem || desktop.problem === "not_found");
+  // Before any Find or Locate, or after Turn off when Desktop holds no find:
+  // nothing was looked for, which the row never words as nothing found.
+  const notLookedFor = looksFirst && !desktop.problem;
   const planSignIn = planSignInHere(readings);
   // The active login's status already gives the exact next step after
   // sign-out. A non-plan login can also be signed in.
@@ -712,6 +805,12 @@ export function ClaudeCodeYourAiRow({
   const personHasLogins = (logins?.length ?? 0) > 0;
   const atLoginLimit = (logins?.length ?? 0) >= MAX_LOGINS;
   const now = Date.now();
+  const statusLine =
+    problem ??
+    (desktop.consented ? readinessSentence(readings, settling, now) : desktop.found ? COPY.off : COPY.notSetUp);
+  // The sentence that asks for a start comes with the action that makes one,
+  // for the space Studio has open; with none open it stays words alone.
+  const startSpaceId = statusLine === COPY.notRunning ? openSpaceId() : null;
   // Desktop refuses a folder another login here already uses, the usual one
   // included: once one uses it, another login's folder is one to choose.
   const defaultFolder: ClaudeCodeDesktopFolderChoice = desktop.logins.some((login) => login.folder === null)
@@ -737,14 +836,14 @@ export function ClaudeCodeYourAiRow({
       isDisabled={disabledFor(action, unavailable)}
       data-testid={`credentials-claude-code-${action}`}
       onPress={() => {
-        // Off, it sets up a new login: named "Claude Code", or by the person
-        // when they have logins already, which another name may be taken by.
+        // Off, it turns Claude Code on with a new login, and looks for the
+        // program first while Desktop has no copy to offer.
         if (action === "enable" && !desktop.consented) {
-          if (personHasLogins) {
-            setForm({ kind: "enable", name: LOGINS.defaultLabel });
-            return;
+          if (looksFirst) {
+            void findThenTurnOn();
+          } else {
+            turnOn();
           }
-          void enableWithNewLogin(LOGINS.defaultLabel);
           return;
         }
         void runAction(action);
@@ -984,15 +1083,38 @@ export function ClaudeCodeYourAiRow({
             <Text as="div" variant="caption" tone="muted" data-testid="credentials-claude-code-sign-in">
               {claudeCodeSignInLine(planSignIn)}
             </Text>
-            <Text as="div" variant="caption" tone="muted" data-testid="credentials-claude-code-status" role="status">
-              {problem ??
-                (desktop.consented
-                  ? readinessSentence(readings, settling, now)
-                  : // Use Claude Code on this computer consents to a program found: before one is, it can't be chosen.
-                    desktop.found
-                    ? COPY.off
-                    : COPY.offNotFound)}
-            </Text>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <Text
+                as="div"
+                variant="caption"
+                tone="muted"
+                className="min-w-0"
+                data-testid="credentials-claude-code-status"
+                role="status"
+              >
+                {statusLine}
+              </Text>
+              {startSpaceId ? (
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  radius="full"
+                  isPending={pendingKey("start")}
+                  isDisabled={disabledFor("start")}
+                  data-testid="credentials-claude-code-start"
+                  onPress={() => void startSpaceHere(startSpaceId)}
+                >
+                  {CLAUDE_CODE_COPY.waiting.startAction}
+                </Button>
+              ) : null}
+            </div>
+            {/* Desktop's reason names Find or Locate, which a person who has
+                not opened Manage has not seen. */}
+            {!desktop.consented && problem ? (
+              <Text as="div" variant="caption" tone="muted" data-testid="credentials-claude-code-manage-hint">
+                {COPY.underManage}
+              </Text>
+            ) : null}
             {candidate ? (
               <div data-testid="credentials-claude-code-candidate" className="space-y-0.5">
                 {candidate.path ? (
@@ -1052,14 +1174,17 @@ export function ClaudeCodeYourAiRow({
                 adopt a different program that Find or Locate turned up. */}
             {desktop.consented
               ? candidate?.usable ? actionButton("enable", COPY.enable, { variant: "secondary" }) : null
-              : !enableForm ? actionButton("enable", COPY.enable, { variant: "secondary", unavailable: !desktop.found }) : null}
+              : !enableForm
+                ? // It waits only while Desktop names a copy it won't use, whose reason the row gives.
+                  actionButton("enable", COPY.enable, { variant: "secondary", unavailable: !desktop.found && !looksFirst })
+                : null}
             {logins?.length === 1 ? loginAgents(logins[0]) : null}
             <details className="space-y-1.5" data-testid="credentials-claude-code-manage">
               <summary className="w-fit cursor-pointer rounded-lg py-1 text-xs font-medium">
                 {COPY.manage}
               </summary>
               <Text as="div" variant="caption" tone="muted" className="break-all" data-testid="credentials-claude-code-path">
-                {path ? `${COPY.foundAt} ${path}` : COPY.notFound}
+                {path ? `${COPY.foundAt} ${path}` : notLookedFor ? COPY.notLookedFor : COPY.notFound}
               </Text>
               <div className="flex flex-wrap items-center gap-2">
                 {actionButton("detect", COPY.find)}

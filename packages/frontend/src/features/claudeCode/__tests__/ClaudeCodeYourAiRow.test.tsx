@@ -13,6 +13,7 @@ import { CLAUDE_CODE_COPY } from "../claudeCodeCopy";
 import { forgetClaudeCodeDesktopRefusalForTests } from "../claudeCodeDesktop";
 import { claudeCodeLoginsSnapshot, setClaudeCodeLoginsLoaderForTests } from "../claudeCodeLoginsStore";
 import { formatUsageLimitResetTime } from "../../../conversations/usageLimitReset";
+import { describeDesktopSpaceStartOutcome } from "../../../runtime/desktopSpaceStart";
 import { bannedWordIn } from "./claudeCodeBannedWords";
 
 // The person's logins, as GET/POST/PATCH/DELETE /me/claude-code-logins
@@ -31,6 +32,21 @@ vi.mock("../../../services/runtimeController/claudeCodeLogins", () => ({
   },
 }));
 vi.mock("../claudeCodeLoginsViewer", () => ({ watchClaudeCodeLoginsViewer: () => {} }));
+
+// Start on the row starts a space as every other Start does
+// (runtime/desktopSpaceStart.ts): only the start itself is replaced, and how
+// its outcome reads stays that module's own. Nothing reaches Desktop or a controller.
+const spaceStart = vi.hoisted(() => ({ startSpaceOnThisComputer: vi.fn(), showStatus: vi.fn() }));
+vi.mock("../../../runtime/desktopSpaceStart", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../runtime/desktopSpaceStart")>()),
+  startSpaceOnThisComputer: spaceStart.startSpaceOnThisComputer,
+}));
+vi.mock("../../../sdk/instafy", () => ({
+  controllerClient: {
+    core: { resolveRequestContext: async () => ({ baseUrl: "https://controller.example.test", accessToken: "inert" }) },
+  },
+}));
+vi.mock("../../../status/useStatus", () => ({ useStatus: () => ({ showStatus: spaceStart.showStatus }) }));
 
 const CONTROLLER_URL = "https://controller.example.test";
 const PROJECT_ID = "11111111-2222-4333-8444-555555555555";
@@ -130,6 +146,8 @@ describe("Claude Code in Your AI", () => {
       personLogins = personLogins.filter((login) => login.id !== id);
       return { success: true };
     });
+    spaceStart.startSpaceOnThisComputer.mockReset();
+    spaceStart.showStatus.mockReset();
     desktopStatus = ON;
     desktopRuntime = { running: true, projectId: PROJECT_ID, runtimeId: RUNTIME_ID };
     invokeDesktopExtension = vi.fn(async (options: { method: string }) => {
@@ -323,14 +341,13 @@ describe("Claude Code in Your AI", () => {
       throw new Error("unexpected");
     });
     await render();
-    expect(text("credentials-claude-code-path")).toBe("Not found");
-    // Nothing to consent to before a program is found, so the row doesn't ask for it.
-    expect(text("credentials-claude-code-status")).toBe(
-      "Claude Code not found. Open Manage to find or locate it.",
-    );
-    expect(button("credentials-claude-code-enable")?.disabled).toBe(true);
+    // Nothing was looked for yet, which is not the same as nothing found.
+    expect(text("credentials-claude-code-path")).toBe("Not looked for yet");
 
+    // Find under Manage still finds it by itself, and asks nothing.
     await press("credentials-claude-code-detect");
+    expect(desktopCalls("enable")).toEqual([]);
+    expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
     expect(invokeDesktopExtension).toHaveBeenCalledWith(
       expect.objectContaining({ extensionId: "claude-code", method: "detect", controllerUrl: CONTROLLER_URL }),
     );
@@ -364,6 +381,391 @@ describe("Claude Code in Your AI", () => {
     expect(login(LOGIN, "status")).toBe("Ready.");
   });
 
+  // docs/Settings-UI.md (Your AI): a first-time person sets it up with one
+  // press. Desktop looks for claude only when the person asks
+  // (docs/Local-Engine-Turns.md 4.1), so before that nothing is "not found".
+  describe("setting it up for the first time", () => {
+    /** Desktop before any Find or Locate: no copy to offer, and no reason to give. */
+    const NEVER_LOOKED: DesktopStatus = { supported: true, found: false, consented: false };
+    const FOUND: DesktopStatus = { supported: true, found: true, consented: false, path: CLAUDE };
+    const USE = "credentials-claude-code-enable";
+    const STATUS = "credentials-claude-code-status";
+    const HINT = "credentials-claude-code-manage-hint";
+    const methods = () => invokeDesktopExtension.mock.calls.map(([request]) => request.method);
+
+    /** Desktop answering Find with `found`, and the consent dialog as OK or Cancel. */
+    function desktopFinds(found: DesktopStatus, { cancel = false }: { cancel?: boolean } = {}) {
+      invokeDesktopExtension.mockImplementation(async (options: { method: string; payload?: { loginId?: string } }) => {
+        switch (options.method) {
+          case "status":
+            return desktopStatus;
+          case "detect":
+            desktopStatus = found;
+            return desktopStatus;
+          case "enable":
+            if (!cancel) {
+              desktopStatus = { ...ON, logins: [{ id: options.payload?.loginId ?? "", folder: null }] };
+            }
+            return desktopStatus;
+          default:
+            throw new Error(`unexpected ${options.method}`);
+        }
+      });
+    }
+
+    beforeEach(() => {
+      desktopStatus = NEVER_LOOKED;
+      personLogins = [];
+    });
+
+    it("says it isn't set up yet and what its button does, never that Claude Code was not found", async () => {
+      await render();
+      expect(text(STATUS)).toBe(
+        "Not set up yet. Choose Use Claude Code on this computer to find the claude program and allow your agents to use it.",
+      );
+      expect(text("credentials-claude-code-path")).toBe("Not looked for yet");
+      expect(text("credentials-claude-code-row")).not.toMatch(/not found|didn't find/i);
+      expect(text(HINT)).toBeNull();
+      expect(button(USE)?.textContent).toBe("Use Claude Code on this computer");
+      expect(button(USE)?.disabled).toBe(false);
+      // Nothing looks until the person asks.
+      expect(methods()).toEqual(["status"]);
+      expect(bannedWordIn(text("credentials-claude-code-row") ?? "")).toBeNull();
+
+      // Turn off in a Desktop that holds no find leaves the same state.
+      desktopStatus = ON;
+      invokeDesktopExtension.mockImplementation(async (options: { method: string }) => {
+        if (options.method === "disable") desktopStatus = NEVER_LOOKED;
+        return desktopStatus;
+      });
+      await render();
+      await press("credentials-claude-code-disable");
+      expect(text(STATUS)).toContain("Not set up yet.");
+      expect(button(USE)?.disabled).toBe(false);
+    });
+
+    it("looks for Claude Code on one press, as Find does, and goes straight on to Desktop's consent dialog", async () => {
+      desktopFinds(FOUND);
+      await render();
+      await press(USE);
+      // The same Find, then the same Use: nothing was made before a copy was found.
+      expect(methods()).toEqual(["status", "detect", "enable"]);
+      expect(desktopCalls("detect")).toEqual([
+        expect.objectContaining({ extensionId: "claude-code", controllerUrl: CONTROLLER_URL }),
+      ]);
+      expect(desktopCalls("detect")[0]).not.toHaveProperty("payload");
+      expect(loginsClient.createClaudeCodeLogin).toHaveBeenCalledExactlyOnceWith("Claude Code");
+      expect(loginsClient.createClaudeCodeLogin.mock.invocationCallOrder[0]).toBeGreaterThan(
+        invokeDesktopExtension.mock.invocationCallOrder[1] ?? Infinity,
+      );
+      // Desktop's own dialog for that login, by its id and name only (11.19).
+      expect(desktopCalls("enable")).toEqual([
+        expect.objectContaining({ extensionId: "claude-code", payload: { loginId: LOGIN, label: "Claude Code" } }),
+      ]);
+      expect(loginsClient.deleteClaudeCodeLogin).not.toHaveBeenCalled();
+      expect(text("credentials-claude-code-error")).toBeNull();
+      expect(text("credentials-claude-code-path")).toBe(`Found at ${CLAUDE}`);
+      expect(text(STATUS)).toBe("Ready on this computer.");
+      expect(login(LOGIN, "label")).toBe("Claude Code");
+    });
+
+    it("leaves a copy it found ready to use when the person cancels Desktop's dialog", async () => {
+      desktopFinds(FOUND, { cancel: true });
+      await render();
+      await press(USE);
+      expect(methods()).toEqual(["status", "detect", "enable"]);
+      // The login made for the dialog was set up nowhere: it is deleted again.
+      expect(loginsClient.deleteClaudeCodeLogin).toHaveBeenCalledExactlyOnceWith(LOGIN);
+      expect(text("credentials-claude-code-error")).toBeNull();
+      expect(text(STATUS)).toBe("Claude Code found. Allow your agents to use it here.");
+      expect(text("credentials-claude-code-path")).toBe(`Found at ${CLAUDE}`);
+
+      // The next press asks again without looking again.
+      await press(USE);
+      expect(methods()).toEqual(["status", "detect", "enable", "enable"]);
+    });
+
+    it("asks nothing when Find turns up nothing, and says so with where Find and Locate… are", async () => {
+      desktopFinds({ supported: true, found: false, consented: false, problem: "not_found" });
+      await render();
+      await press(USE);
+      expect(methods()).toEqual(["status", "detect"]);
+      expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
+      expect(text(STATUS)).toBe("Instafy Desktop didn't find Claude Code. Install it, or Locate the claude program.");
+      expect(text(HINT)).toBe("Find and Locate… are under Manage.");
+      expect(text("credentials-claude-code-path")).toBe("Not found");
+      expect(text("credentials-claude-code-error")).toBeNull();
+      expect(text("credentials-claude-code-enable-form")).toBeNull();
+      expect(button("credentials-claude-code-disable")).toBeNull();
+      expect(bannedWordIn(text("credentials-claude-code-row") ?? "")).toBeNull();
+
+      // Once Claude Code is installed, the same press looks again and goes on.
+      expect(button(USE)?.disabled).toBe(false);
+      desktopFinds(FOUND);
+      await press(USE);
+      expect(methods()).toEqual(["status", "detect", "detect", "enable"]);
+      expect(text(HINT)).toBeNull();
+      expect(text(STATUS)).toBe("Ready on this computer.");
+    });
+
+    it("asks nothing for a copy Desktop won't use, and gives Desktop's reason for it", async () => {
+      desktopFinds({ supported: true, found: false, consented: false, path: CLAUDE, problem: "writable_by_others" });
+      await render();
+      await press(USE);
+      expect(methods()).toEqual(["status", "detect"]);
+      expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
+      expect(text(STATUS)).toBe(
+        "Other accounts on this computer can change this file, so Instafy Desktop won't use it. Locate a copy only you can change.",
+      );
+      expect(text(HINT)).toBe("Find and Locate… are under Manage.");
+      expect(text("credentials-claude-code-error")).toBeNull();
+      // Desktop names a copy it won't use: the button waits, as it did before.
+      expect(button(USE)?.disabled).toBe(true);
+
+      // A login-shell setting Desktop can't use is named the same way (D26).
+      desktopStatus = NEVER_LOOKED;
+      desktopFinds({
+        supported: true,
+        found: false,
+        consented: false,
+        path: CLAUDE,
+        problem: "shell_setting_unusable",
+        shellSetting: "CLAUDE_CONFIG_DIR",
+      });
+      await render();
+      await press(USE);
+      expect(desktopCalls("enable")).toEqual([]);
+      expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
+      expect(text(STATUS)).toBe(
+        "Your login shell sets CLAUDE_CONFIG_DIR to something Instafy Desktop can't use. It must be the full path of a folder that only you can change. Fix it, then choose Find.",
+      );
+      expect(text(HINT)).toBe("Find and Locate… are under Manage.");
+      expect(button(USE)?.disabled).toBe(true);
+      // Find and Locate… are there, as the line says.
+      const manage = container.querySelector<HTMLDetailsElement>('[data-testid="credentials-claude-code-manage"]')!;
+      expect(manage.contains(button("credentials-claude-code-detect"))).toBe(true);
+      expect(manage.contains(button("credentials-claude-code-locate"))).toBe(true);
+    });
+
+    it("says what Desktop refused when it couldn't look, and asks nothing", async () => {
+      invokeDesktopExtension.mockImplementation(async (options: { method: string }) => {
+        if (options.method === "status") return desktopStatus;
+        throw new Error(
+          "Error invoking remote method 'instafy:desktopExtensionInvoke': Error: Sign in to Instafy in this window, then try again.",
+        );
+      });
+      await render();
+      await press(USE);
+      expect(text("credentials-claude-code-error")).toBe("Sign in to Instafy in this window, then try again.");
+      expect(desktopCalls("enable")).toEqual([]);
+      expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
+      expect(text(STATUS)).toContain("Not set up yet.");
+    });
+
+    it("asks nothing more of a person who left the row while it looked", async () => {
+      let answerFind = null as ((status: DesktopStatus) => void) | null;
+      invokeDesktopExtension.mockImplementation((options: { method: string }) => {
+        if (options.method === "status") return Promise.resolve(desktopStatus);
+        if (options.method === "detect") {
+          return new Promise<DesktopStatus>((resolve) => {
+            answerFind = resolve;
+          });
+        }
+        return Promise.reject(new Error(`unexpected ${options.method}`));
+      });
+      await render();
+      await press(USE);
+      expect(methods()).toEqual(["status", "detect"]);
+
+      // Your AI closes while Desktop looks, and then Desktop finds a copy.
+      await act(async () => root.unmount());
+      await act(async () => {
+        answerFind?.(FOUND);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(methods()).toEqual(["status", "detect"]);
+      expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
+      root = createRoot(container);
+    });
+
+    it("asks for the new login's name once a copy is found, for a person with logins elsewhere", async () => {
+      personLogins = [{ id: ELSEWHERE, label: "Laptop", createdAt: "2026-11-03T09:00:00Z" }];
+      desktopFinds(FOUND);
+      await render();
+      await press(USE);
+      // Found, and nothing made or asked until the person names the login.
+      expect(methods()).toEqual(["status", "detect"]);
+      expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
+      expect(container.querySelector<HTMLInputElement>('[data-testid="credentials-claude-code-enable-name"]')?.value).toBe(
+        "Claude Code",
+      );
+      await type("credentials-claude-code-enable-name", "Desk");
+      await press("credentials-claude-code-enable-form-submit");
+      expect(loginsClient.createClaudeCodeLogin).toHaveBeenCalledExactlyOnceWith("Desk");
+      expect(desktopCalls("enable")).toEqual([expect.objectContaining({ payload: { loginId: WORK, label: "Desk" } })]);
+
+      // With nothing found there is no name to ask for.
+      desktopStatus = NEVER_LOOKED;
+      desktopFinds({ supported: true, found: false, consented: false, problem: "not_found" });
+      await render();
+      await press(USE);
+      expect(text("credentials-claude-code-enable-form")).toBeNull();
+    });
+  });
+
+  // Once it is on with no space running here, the row's own sentence asks for
+  // a start: it comes with the Start a waiting turn has
+  // (docs/Local-Engine-Turns.md 11.14, runtime/desktopSpaceStart.ts).
+  describe("where it asks to start this space on this computer", () => {
+    const STATUS = "credentials-claude-code-status";
+    const START = "credentials-claude-code-start";
+    const KEPT = "Instafy kept the work on this computer running, so it did not start again.";
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      // It is on, this computer runs nothing, and Studio has this space open.
+      desktopRuntime = { running: false };
+      Object.assign(window, { __INSTAFY_ACTIVE_PROJECT_ID__: PROJECT_ID });
+      fetchRuntimeStatus.mockResolvedValue(statusAnswer(null, { listed: false }));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    async function wait(ms: number) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+        // Let the read the last timer started finish before the test looks.
+        for (let i = 0; i < 5; i += 1) {
+          await vi.advanceTimersByTimeAsync(0);
+        }
+      });
+    }
+
+    it("offers Start, which starts the open space here as a waiting turn's Start does, then checks it", async () => {
+      spaceStart.startSpaceOnThisComputer.mockImplementation(async () => {
+        desktopRuntime = { running: true, projectId: PROJECT_ID, runtimeId: RUNTIME_ID };
+        return { kind: "started", status: desktopRuntime };
+      });
+      await render();
+      expect(text(STATUS)).toBe("Start this space on this computer to check it here.");
+      expect(button(START)?.textContent).toBe("Start");
+      expect(spaceStart.startSpaceOnThisComputer).not.toHaveBeenCalled();
+
+      await press(START);
+      expect(spaceStart.startSpaceOnThisComputer).toHaveBeenCalledExactlyOnceWith(PROJECT_ID);
+      expect(spaceStart.showStatus).toHaveBeenCalledExactlyOnceWith("Started this space on this computer.", "success", 3200);
+      // Desktop runs it now, and the controller lists it once it has registered.
+      expect(text(STATUS)).toBe("Checking this computer…");
+      expect(button(START)).toBeNull();
+      expect(text("credentials-claude-code-error")).toBeNull();
+
+      fetchRuntimeStatus.mockResolvedValue(statusAnswer(READY));
+      await wait(1_000);
+      expect(text(STATUS)).toBe("Ready on this computer.");
+      expect(button(START)).toBeNull();
+      const reads = fetchRuntimeStatus.mock.calls.length;
+      await wait(60_000);
+      expect(fetchRuntimeStatus.mock.calls.length).toBe(reads);
+    });
+
+    it("says why the space didn't start, as that Start does, and offers Start again", async () => {
+      spaceStart.startSpaceOnThisComputer.mockResolvedValue({ kind: "failed", message: KEPT });
+      await render();
+      await press(START);
+      expect(spaceStart.startSpaceOnThisComputer).toHaveBeenCalledExactlyOnceWith(PROJECT_ID);
+      const failed = describeDesktopSpaceStartOutcome({ kind: "failed", message: KEPT });
+      expect(failed.message).toBe(`Couldn't start this space on this computer: ${KEPT}`);
+      expect(spaceStart.showStatus).toHaveBeenCalledExactlyOnceWith(failed.message, failed.intent, failed.durationMs);
+      // Nothing started, so nothing is checked.
+      expect(text(STATUS)).toBe("Start this space on this computer to check it here.");
+      expect(button(START)?.disabled).toBe(false);
+      const reads = fetchRuntimeStatus.mock.calls.length;
+      await wait(60_000);
+      expect(fetchRuntimeStatus.mock.calls.length).toBe(reads);
+
+      // A session that ended reads as it does for that Start too.
+      spaceStart.startSpaceOnThisComputer.mockResolvedValue({ kind: "signed_out" });
+      await press(START);
+      expect(spaceStart.showStatus).toHaveBeenLastCalledWith("Sign in again to start this space on this computer.", "error", 4500);
+      expect(text("credentials-claude-code-error")).toBeNull();
+
+      // The page itself failing reads as any action that failed, and checks nothing.
+      spaceStart.startSpaceOnThisComputer.mockRejectedValue(new Error("unexpected"));
+      await press(START);
+      expect(text("credentials-claude-code-error")).toBe("Instafy Desktop couldn't do that. Try again.");
+      expect(text(STATUS)).toBe("Start this space on this computer to check it here.");
+      expect(button(START)?.disabled).toBe(false);
+    });
+
+    it("goes on checking the space it started through a later action, as after any change", async () => {
+      spaceStart.startSpaceOnThisComputer.mockImplementation(async () => {
+        desktopRuntime = { running: true, projectId: PROJECT_ID, runtimeId: RUNTIME_ID };
+        return { kind: "started", status: desktopRuntime };
+      });
+      invokeDesktopExtension.mockImplementation(async (options: { method: string }) => {
+        if (options.method === "status" || options.method === "detect") return desktopStatus;
+        throw new Error(`unexpected ${options.method}`);
+      });
+      await render();
+      await press(START);
+      expect(text(STATUS)).toBe("Checking this computer…");
+
+      // Find while it checks: Desktop keeps the runtime Start just started.
+      await press("credentials-claude-code-detect");
+      expect(text(STATUS)).toBe("Checking this computer…");
+      expect(button(START)).toBeNull();
+
+      fetchRuntimeStatus.mockResolvedValue(statusAnswer(READY));
+      await wait(1_000);
+      expect(text(STATUS)).toBe("Ready on this computer.");
+    });
+
+    it("goes back to asking when the space it started isn't listed after about 30 seconds", async () => {
+      spaceStart.startSpaceOnThisComputer.mockImplementation(async () => {
+        desktopRuntime = { running: true, projectId: PROJECT_ID, runtimeId: RUNTIME_ID };
+        return { kind: "started", status: desktopRuntime };
+      });
+      await render();
+      await press(START);
+      await wait(29_000);
+      expect(text(STATUS)).toBe("Checking this computer…");
+      await wait(1_000);
+      expect(text(STATUS)).toBe("Start this space on this computer to check it here.");
+      expect(button(START)?.disabled).toBe(false);
+    });
+
+    it("offers Start only for a space Studio has open, and only beside that sentence", async () => {
+      // Desktop runs a space the controller doesn't list, and Studio shows none:
+      // the words stay, with nothing to start.
+      delete (window as { __INSTAFY_ACTIVE_PROJECT_ID__?: unknown }).__INSTAFY_ACTIVE_PROJECT_ID__;
+      desktopRuntime = { running: true, projectId: PROJECT_ID, runtimeId: RUNTIME_ID };
+      await render();
+      expect(text(STATUS)).toBe("Start this space on this computer to check it here.");
+      expect(button(START)).toBeNull();
+
+      // With a space open, the same words come with Start.
+      Object.assign(window, { __INSTAFY_ACTIVE_PROJECT_ID__: PROJECT_ID });
+      await render();
+      expect(text(STATUS)).toBe("Start this space on this computer to check it here.");
+      expect(button(START)?.textContent).toBe("Start");
+
+      // On, with this computer's runtime listed: its readiness, and no Start.
+      fetchRuntimeStatus.mockResolvedValue(statusAnswer(null));
+      await render();
+      expect(text(STATUS)).toBe("Claude Code isn't ready on this computer yet. It's checked again when this space starts.");
+      expect(button(START)).toBeNull();
+
+      // Off: the row asks to allow it, not to start anything.
+      desktopStatus = { supported: true, found: true, consented: false, path: CLAUDE };
+      await render();
+      expect(text(STATUS)).toBe("Claude Code found. Allow your agents to use it here.");
+      expect(button(START)).toBeNull();
+      expect(spaceStart.startSpaceOnThisComputer).not.toHaveBeenCalled();
+    });
+  });
+
   it("shows the login's remedy instead of Ready for a signed-out login on a working installation", async () => {
     fetchRuntimeStatus.mockResolvedValue(statusAnswer(withLogin({ signedIn: false, planSignIn: false })));
     await render();
@@ -390,9 +792,13 @@ describe("Claude Code in Your AI", () => {
     // No status has been reported for this computer yet.
     fetchRuntimeStatus.mockResolvedValue(statusAnswer(null));
     await render();
-    expect(text("credentials-claude-code-first-use")).toContain(
-      "Sign in to Claude Code on this computer first: run claude in a terminal once.",
+    // The row can't tell yet whether the person is signed in, so the note is
+    // a tip for someone who never ran claude, and never says they aren't.
+    expect(text("credentials-claude-code-first-use")).toBe(
+      "If you've never run claude on this computer, run it in a terminal once and sign in.Got it",
     );
+    expect(text("credentials-claude-code-first-use")).not.toMatch(/^sign in|not signed in|first:/i);
+    expect(button("credentials-claude-code-first-use-dismiss")?.textContent).toBe("Got it");
     await press("credentials-claude-code-first-use-dismiss");
     expect(text("credentials-claude-code-first-use")).toBeNull();
     expect(window.localStorage.getItem(CLAUDE_CODE_FIRST_USE_NOTE_STORAGE_KEY)).toBe("1");

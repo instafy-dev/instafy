@@ -893,10 +893,23 @@ In Instafy Desktop on macOS, Connections shows **Claude Code on this computer** 
 `CLAUDE_CODE_LANE_USER_IDS` covers the viewer and the space reports `claudeCodeLane`.
 It appears after saved connections. Claude Code runs locally for agents whose owner chooses it
 ([Local-engine turns](Local-Engine-Turns.md)). It has no Make default action and stays out of
-the hosted connection chooser. **Use Claude Code on this computer** opens Desktop's consent
-dialog. Under **Manage**, the person can see the local program path, turn Claude Code off or
-manage logins. **Find** searches the login shell and usual install folders. **Locate…** opens
-a file picker. While Claude Code is on, Manage shows the active path. A separate line shows
+the hosted connection chooser.
+
+Setting it up takes one press. Before anything has looked for Claude Code on this computer, the row
+reads "Not set up yet. Choose Use Claude Code on this computer to find the claude program and allow
+your agents to use it.", and never that Claude Code was not found. **Use Claude Code on this
+computer** then looks for it as **Find** does and, with a copy Desktop can use, goes straight on to
+Desktop's consent dialog. When that search turns up nothing, or only a copy Desktop won't use,
+nothing is asked: the row gives Desktop's reason, such as "Instafy Desktop didn't find Claude Code.
+Install it, or Locate the claude program.", with "Find and Locate… are under Manage." below it.
+After a search that turned up nothing, the button looks again when pressed. While Desktop names a
+copy it won't use, the button waits. Once a copy is found, the row reads "Claude Code found. Allow
+your agents to use it here." and the button opens the dialog at once.
+
+Under **Manage**, the person can see the local program path ("Not looked for yet" before any Find
+or Locate), turn Claude Code off or manage logins. **Find** searches the login shell and usual
+install folders. **Locate…** opens a file picker. While Claude Code is on, Manage shows the active
+path. A separate line shows
 what Find or Locate… found, such as "Also found at …" with "Choose Use Claude Code on
 this computer to use it instead." or why Desktop won't use that copy; "Find didn't turn up any other
 copy, so this one stays in use."; or, when the settings in use no longer pass and Find read ones
@@ -919,9 +932,15 @@ Anthropic's current terms." only when this computer's Claude Code reports a Clau
 otherwise "Uses your own Claude Code sign-in, under Anthropic's current terms."; nothing on the row
 says included, free or unlimited, or mentions credits.
 
-The collapsed row reports a single status. A working program with a signed-out login shows how
+The collapsed row reports a single status. Once Claude Code is on and this computer runs no space,
+it reads "Start this space on this computer to check it here." with **Start**, which starts the
+space open in Studio on this computer as a waiting turn's Start does and reports how that went the
+same way. With no space open, the sentence shows without the action. A working program with a
+signed-out login shows how
 to sign in. With multiple local logins, it shows the number ready. **Manage** gives each login's
-status and actions. Until Desktop can verify a login, a one-time note can explain how to sign in.
+status and actions. Until this computer has checked a login, a one-time note reads "If you've never
+run claude on this computer, run it in a terminal once and sign in." with **Got it**. It is a tip
+for a person who has never run Claude Code, and never says they are not signed in.
 The web, phones and Desktop on other systems omit this local management row.
 
 When Claude Code is enabled, a single login shows its agent handles and **New agent**
