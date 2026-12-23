@@ -1085,13 +1085,20 @@ fn notice_agent_identity(target: &AgentTarget) -> JsonValue {
 /// A mixed message can permit edits while a single recipient may only read.
 /// Keep that agent's run and job on the direct plan-only lease contract.
 /// The shared prompt and the other recipients keep their own permissions.
+/// A Claude Code agent's turn sent without write intent may change nothing
+/// either, alone or under any scope, so it runs read-only too: without that
+/// intent only a plan-only turn's lease carries the internal workspace token
+/// (`agent::job_requires_internal_workspace_token`), which the person's
+/// computer starts no Claude Code turn without.
 fn apply_target_write_scope(
     request: &mut DispatchPromptNormalized,
     target: &AgentTarget,
     scope: Option<&AgentWriteScopeAssignment>,
 ) {
     apply_agent_write_scope_metadata(&mut request.metadata, scope);
-    if target.claude_code && scope.is_some_and(AgentWriteScopeAssignment::is_read_only) {
+    let reads_only = scope.is_some_and(AgentWriteScopeAssignment::is_read_only)
+        || request.metadata["writeIntent"] != true;
+    if target.claude_code && reads_only {
         request.execution_mode = EXECUTION_MODE_PLAN_ONLY.to_string();
         request.workspace_mode = WORKSPACE_MODE_SHARED_READ.to_string();
         request.metadata["execution_mode"] = json!(EXECUTION_MODE_PLAN_ONLY);

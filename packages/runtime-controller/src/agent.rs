@@ -9898,9 +9898,13 @@ mod tests {
             });
             job
         };
-        let mut claude_plans = [claude_plan(), claude_plan(), claude_plan()];
+        let mut claude_plans = [claude_plan(), claude_plan(), claude_plan(), claude_plan()];
         claude_plans[1].leased_by_runtime_id = Some(Uuid::new_v4());
         claude_plans[2].claude_code_login_id = None;
+        // An `apply` turn that may change nothing gets no token either, so
+        // dispatch makes a Claude Code turn without write intent `plan_only`.
+        claude_plans[3].payload["executionMode"] = json!("shared_write");
+        claude_plans[3].payload["metadata"] = json!({});
         attach_controller_tokens(
             &config,
             Some(&runtime_id),
@@ -9922,6 +9926,7 @@ mod tests {
         ));
         assert!(claude_plans[1].workspace_token.is_none());
         assert!(claude_plans[2].workspace_token.is_none());
+        assert!(claude_plans[3].workspace_token.is_none());
 
         let mut shared_browser_job = build_job();
         shared_browser_job.payload["writeIntent"] = json!(false);
