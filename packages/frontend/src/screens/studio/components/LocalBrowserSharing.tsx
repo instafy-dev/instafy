@@ -73,7 +73,9 @@ function ShareParticipants({ projectId, share, controlState, exploreState, onSto
   exploreState: LocalExploreState | null;
 }) {
   const [viewers, setViewers] = useState<BrowserShareViewer[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [audience, setAudience] = useState<"loading" | "ready" | "stale">("loading");
+  const [actionError, setActionError] = useState<string | null>(null);
+  const error = actionError ?? (audience === "stale" ? AUDIENCE_REFRESH_ERROR : null);
   const [busy, setBusy] = useState<string | null>(null);
   const removed = useRef(new Set<string>());
   // One audience snapshot supplies both the People panel and approval labels.
@@ -86,31 +88,31 @@ function ShareParticipants({ projectId, share, controlState, exploreState, onSto
       try {
         const result = await (await browserShareClient(projectId)).viewers(share.id);
         if (disposed) return;
-        setError(message => message === AUDIENCE_REFRESH_ERROR ? null : message);
+        setAudience("ready");
         setViewers(result.map(viewer => removed.current.has(viewer.userId) ? { ...viewer, removed: true, active: false } : viewer)
           .sort((a, b) => personLabel(a).localeCompare(personLabel(b)) || a.userId.localeCompare(b.userId)));
-      } catch { if (!disposed) setError(AUDIENCE_REFRESH_ERROR); }
+      } catch { if (!disposed) setAudience("stale"); }
       if (!disposed) timer = window.setTimeout(() => void refresh(), 3000);
     }
     void refresh();
     return () => { disposed = true; window.clearTimeout(timer); };
   }, [projectId, share.id, requestIds, controlUserId]);
   async function remove(userId: string) {
-    setBusy(userId); setError(null);
+    setBusy(userId); setActionError(null);
     try {
       await (await browserShareClient(projectId)).removeViewer(share.id, userId);
       removed.current.add(userId);
       setViewers(current => current.map(viewer => viewer.userId === userId ? { ...viewer, removed: true, active: false } : viewer));
-    } catch { setError("Could not remove this person. Try again or stop sharing."); }
+    } catch { setActionError("Could not remove this person. Try again or stop sharing."); }
     finally { setBusy(null); }
   }
   async function endBrowsing(userId: string) {
-    setBusy(userId); setError(null);
+    setBusy(userId); setActionError(null);
     try {
       for (const view of exploreState?.views ?? []) {
         if (view.userId === userId) await share.explore?.close(view.viewId);
       }
-    } catch { setError("Could not end browsing. Try again or stop sharing."); }
+    } catch { setActionError("Could not end browsing. Try again or stop sharing."); }
     finally { setBusy(null); }
   }
   // Keep active participants manageable even if the audience lookup is delayed.
@@ -135,7 +137,7 @@ function ShareParticipants({ projectId, share, controlState, exploreState, onSto
       <div className="max-h-64 overflow-y-auto">{participants.map((viewer, index) => <div key={viewer.userId} data-testid="local-browser-share-person">
         {index ? <StudioMenuSeparator /> : null}
         <div className="flex items-center gap-2">
-          {viewer.active && !viewer.removed && error !== AUDIENCE_REFRESH_ERROR && <ParticipantAvatar projectId={projectId}
+          {viewer.active && !viewer.removed && audience === "ready" && <ParticipantAvatar projectId={projectId}
             viewerId={share.ownerUserId} userId={viewer.userId} name={personLabel(viewer)} />}
           <Text variant="bodyCompact" tone="primary" className="min-w-0 break-words">{personLabel(viewer)} · {viewer.removed ? "Removed from this share" : controlUserId === viewer.userId ? "Controlling your tab" : exploreState?.views?.some(view => view.userId === viewer.userId) ? "Browsing independently" : viewer.active ? "Following" : "Can view"}{viewer.fullName && viewer.email ? <Text as="span" variant="caption" tone="muted" className="block">{viewer.email}</Text> : null}</Text>
         </div>
@@ -211,7 +213,7 @@ export function LocalBrowserTabPublisher({ projectId, userId, ownerId, canShare,
     {sharing ? <>
       {activeShare ? <ShareParticipants key={activeShare.id} projectId={projectId} share={activeShare} controlState={controlState} exploreState={exploreState} onStop={() => publisher.current?.abort()} /> : <Text as="span" variant="caption" tone="muted" role="status">Sharing…</Text>}
       {activeShare?.control && controlState?.grant ? <Button preset="inline" data-testid="local-tab-take-back" aria-label="Take back control" onPress={() => void activeShare.control!.revoke().catch(() => setError("Could not take back control. Try again or stop sharing."))}>Take back</Button> : null}
-      {activeShare?.control ? <ParticipantTakeBack key={activeShare.id} requestId={takeoverRequestId} controlId={canShare ? controlState?.grant?.id ?? null : null} revoke={activeShare.control.revoke} /> : null}
+      {activeShare?.control ? <ParticipantTakeBack key={`take-back:${activeShare.id}`} requestId={takeoverRequestId} controlId={canShare ? controlState?.grant?.id ?? null : null} revoke={activeShare.control.revoke} /> : null}
       {!activeShare ? <Button preset="inline" variant="ghost" onPress={() => publisher.current?.abort()}>Cancel</Button> : null}
     </> : canShare ? <BrowserToolsPopover label="Share this tab" isOpen={choosing} onOpenChange={setChoosing} trigger={
       <Button data-testid="local-browser-share-start" preset="toolbar" variant="ghost" aria-label="Private tab — change who can view" title="Only you can see this tab"><Lock className="h-3.5 w-3.5" aria-hidden="true" />Private</Button>
