@@ -8,6 +8,7 @@ import {
   useState,
   type MutableRefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import { getChatScrollObstructionPaddingPx } from "./browserSessionLayout";
 import { hasNotScrolledUpFromPin } from "./useChatScrollOrchestration";
 import { isNativeKeyboardViewportOpen } from "../../../utils/keyboardViewport";
@@ -384,6 +385,7 @@ export function useChatComposerLayoutState({
     overlay: HTMLDivElement | null;
     scroller: HTMLDivElement | null;
   }>({ overlay: null, scroller: null });
+  const committedOverlapRef = useRef(0);
   const detachOverlapRef = useRef<(() => void) | null>(null);
   const overlapRef = useRef<{ sync: () => void; schedule: () => void } | null>(null);
   const syncComposerOverlap = useCallback(() => overlapRef.current?.sync(), []);
@@ -397,6 +399,7 @@ export function useChatComposerLayoutState({
     }
     const overlay = composerOverlayRef.current;
     const scrollContainer = scrollContainerRef.current;
+    committedOverlapRef.current = composerScrollOverlapPaddingPx;
     const observed = observedOverlapNodesRef.current;
     if (observed.overlay === overlay && observed.scroller === scrollContainer) {
       // Same nodes: one deduplicated re-measure per render, so a first frame
@@ -422,7 +425,7 @@ export function useChatComposerLayoutState({
     // needs to exceed the frame.
     const frame = scrollContainer.parentElement ?? scrollContainer;
     let frameId: number | null = null;
-    const syncOverlap = () => {
+    const syncOverlap = (beforePaint = false) => {
       // A pane can finish resizing without scrolling. The next wheel event
       // belongs to the reader, even if the previous scroll was at another size.
       const previous = lastScrollViewportSizeRef.current;
@@ -453,7 +456,13 @@ export function useChatComposerLayoutState({
       const bar = overlay.firstElementChild;
       scrollContainer.style.scrollPaddingBottom = bar instanceof HTMLElement && bar.classList.contains("chat-latest-bar")
         ? `${overlapPx + bar.offsetHeight}px` : "";
-      setComposerScrollOverlapPaddingPx((current) => (current === overlapPx ? current : overlapPx));
+      // iOS can resolve the safe area just before paint. Commit changed
+      // padding and the bottom pin together, without waiting another frame.
+      if (beforePaint && overlapPx !== committedOverlapRef.current) {
+        flushSync(() => setComposerScrollOverlapPaddingPx(overlapPx));
+      } else {
+        setComposerScrollOverlapPaddingPx(overlapPx);
+      }
     };
     const scheduleSync = () => {
       if (frameId !== null) {
@@ -471,8 +480,12 @@ export function useChatComposerLayoutState({
     window.addEventListener("resize", scheduleSync);
     window.visualViewport?.addEventListener("resize", scheduleSync);
     window.visualViewport?.addEventListener("scroll", scheduleSync);
-    const observer =
-      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => scheduleSync());
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((entries) => {
+      // While typing, the editor can reflow again as its controls wrap.
+      // Let those resize notifications settle together.
+      if (entries.some(entry => entry.target === overlay) && !isChatInputFocused()) syncOverlap(true);
+      else scheduleSync();
+    });
     observer?.observe(overlay);
     observer?.observe(scrollContainer);
     if (frame !== scrollContainer) {
