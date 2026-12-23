@@ -156,6 +156,8 @@ struct StandIn {
     stopped: Arc<AtomicBool>,
     /// What `/runtime/register` answers.
     registered: Arc<Mutex<Value>>,
+    /// The login ids `/agent/lease` answers as ones to try again, with no job.
+    try_again: Arc<Mutex<Vec<String>>>,
     /// What `/lease/acquire` answers instead of a lease: a status and its body.
     lease_refusal: Arc<Mutex<Option<(u16, String)>>>,
 }
@@ -187,6 +189,11 @@ async fn controller(
         }))
         .into_response(),
         "/runtime/register" => Json(stand_in.registered.lock().clone()).into_response(),
+        "/agent/lease" => Json(json!({
+            "jobs": [],
+            "claude_code_try_again": stand_in.try_again.lock().clone(),
+        }))
+        .into_response(),
         "/agent/secrets" => Json(json!({ "env": {}, "inventory": [] })).into_response(),
         _ => Json(json!({ "ok": true })).into_response(),
     }
@@ -1327,6 +1334,112 @@ fn a_plan_limit_holds_its_login_until_it_resets_and_the_other_login_takes_turns(
             space.print_config_dirs().last(),
             Some(&Some(space.work_folder().display().to_string()))
         );
+        renewal.abort().await;
+        assert!(!LATCH.load(Ordering::SeqCst));
+    });
+}
+
+/// A login held at its Claude plan's limit is tried again before the limit resets once its person
+/// asked for it (11.11, 11.20): the controller names it in the answer to a lease poll, and this
+/// runtime ends that hold, probes the login, and registers again with what it finds, so its turns
+/// run again. The person's other held login keeps its hold, and a login nothing holds, or that this
+/// computer does not have, starts nothing. If the limit still stands, the next turn fails at it and
+/// holds the login again.
+#[test]
+fn a_held_login_is_tried_again_before_its_limit_resets_once_its_person_asks() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    on_a_worker_stack(async {
+        let space = Space::new(&LATCH).await;
+        space.answer_registrations();
+        assert!(space.lane.probe_and_publish_all().await);
+        let ready = space.lane.capability().expect("published");
+        let resets_at = chrono::Utc::now().timestamp() + 4 * 24 * 3_600;
+        for id in [WORK, USUAL] {
+            space
+                .lane
+                .hold_for_plan_limit(login(id), Some(resets_at))
+                .expect("a hold");
+        }
+        let held = space.lane.capability().expect("published");
+        let mut registration = space.registration.clone();
+        registration.agent_token_expires_at =
+            Some((chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339());
+        let (renewal, mut renewed) = space.renewal_task(Registered {
+            registration: registration.clone(),
+            claude_code: Some(held.clone()),
+        });
+        let reprobe = tokio::spawn(space.lane.reprobe_while_not_ready(Duration::from_secs(600)));
+
+        // The lease loop polls with nothing to take until a renewal, or its stop.
+        let poll = async |renewal: &mut watch::Receiver<Option<Registered>>,
+                          stop: ShutdownSignal| {
+            tokio::time::timeout(
+                Duration::from_secs(30),
+                RuntimeAgent::lease_loop(
+                    space.client.clone(),
+                    space.executor.clone(),
+                    &registration,
+                    stop,
+                    None,
+                    renewal,
+                    Arc::new(Mutex::new(HashSet::new())),
+                    Some(space.lane),
+                ),
+            )
+            .await
+            .expect("the lease loop ended")
+            .expect("no error")
+        };
+
+        // Nobody asked, or the answer names only a login this computer does not have: the holds stay.
+        for named in [vec![], vec![Uuid::new_v4().to_string()]] {
+            *space.stand_in.try_again.lock() = named;
+            let polls = space.requests_to("/agent/lease").len();
+            let stop = ShutdownSignal::new();
+            let (stopped, ()) = tokio::join!(poll(&mut renewed, stop.clone()), async {
+                eventually("two polls", || {
+                    space.requests_to("/agent/lease").len() >= polls + 2
+                })
+                .await;
+                stop.cancel();
+            });
+            assert!(stopped, "it ran until its stop");
+            assert_eq!(space.lane.capability(), Some(held.clone()));
+        }
+        assert!(space.requests_to("/runtime/register").is_empty());
+
+        // The person asked for the work login: the loop ends with the registration that says it
+        // is ready, though its limit resets in four days. The usual login stays held.
+        *space.stand_in.try_again.lock() = vec![WORK.to_string()];
+        assert!(!poll(&mut renewed, ShutdownSignal::new()).await);
+        let mut work_ready = held.clone();
+        work_ready["logins"][WORK] = ready["logins"][WORK].clone();
+        assert_eq!(space.registered_capability(), work_ready);
+        assert_eq!(space.lane.plan_limit_hold(login(WORK)), None);
+        assert!(space.lane.plan_limit_hold(login(USUAL)).is_some());
+
+        // Its turns run again. Named once more, a login nothing holds is left to them: it is not
+        // probed again.
+        let next = space.job_on(WORK);
+        space.scenario("success");
+        space.handle(next.clone(), 0).await;
+        assert_eq!(space.completion(next.id)["outcome"], "succeeded");
+        let commands = space.calls().len();
+        space.lane.end_plan_limit_holds(&[login(WORK)]);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(space.calls().len(), commands);
+
+        // The limit stands after all: the turn that reaches it holds the login again.
+        space.set("FAKE_CLAUDE_RESETS_AT", &resets_at.to_string());
+        space.scenario("plan-limit-resets");
+        let limited = space.job_on(WORK);
+        space.handle(limited.clone(), 0).await;
+        assert_eq!(
+            failure_code(&space.completion(limited.id)),
+            Some("plan_limit")
+        );
+        assert_eq!(space.lane.capability(), Some(held));
+        reprobe.abort();
         renewal.abort().await;
         assert!(!LATCH.load(Ordering::SeqCst));
     });

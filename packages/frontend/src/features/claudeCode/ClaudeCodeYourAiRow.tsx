@@ -9,6 +9,7 @@ import { Text } from "../../components/Text";
 import type { FrontendTurnEngineYourAiRowProps } from "../frontendFeatureModule";
 import type { ControllerRuntimeClaudeCode } from "../../services/runtimeController/runtimes";
 import { useStatus } from "../../status/useStatus";
+import { ClaudeCodeLoginTryNow, saysClaudeCodeLoginLimit, useClaudeCodeLoginTryNow } from "./ClaudeCodeLoginTryNow";
 import {
   CLAUDE_CODE_COPY,
   claudeCodeDesktopProblemSentence,
@@ -79,6 +80,7 @@ type RuntimeReading = {
   runtimeId: string | null;
   listed: boolean;
   hasCapability: boolean;
+  capability: ControllerRuntimeClaudeCode | null;
 };
 
 /** Desktop's answer to a change, with the words of a step after it that failed, such as a delete. */
@@ -422,8 +424,9 @@ export function ClaudeCodeYourAiRow({
     setLoginsFailed(listed === null);
     if (listed) {
       // Adding the first login or removing a backup changes the controller's
-      // route preview. Renames already flow through the sign-in store.
-      const ids = listed.map((login) => login.id).join(",");
+      // route preview, and so does a login's limit, which Try now ends.
+      // Renames already flow through the sign-in store.
+      const ids = listed.map((login) => `${login.id} ${login.limitResetsAt ?? ""}`).join(",");
       const changed = listedIds.current !== null && ids !== listedIds.current;
       listedIds.current = ids;
       if (changed) latestRef.current.onSignInsChanged?.();
@@ -487,7 +490,12 @@ export function ClaudeCodeYourAiRow({
         runtimeListed: entry !== null,
         capability: entry?.claudeCode ?? null,
       });
-      return { runtimeId: runtime?.runtimeId ?? null, listed: entry !== null, hasCapability: Boolean(entry?.claudeCode) };
+      return {
+        runtimeId: runtime?.runtimeId ?? null,
+        listed: entry !== null,
+        hasCapability: Boolean(entry?.claudeCode),
+        capability: entry?.claudeCode ?? null,
+      };
     },
     [listLogins],
   );
@@ -636,6 +644,12 @@ export function ClaudeCodeYourAiRow({
     },
     [listLogins],
   );
+
+  const { lastTry, tryNow } = useClaudeCodeLoginTryNow({
+    change: runLoginChange,
+    refresh,
+    delaysMs: CLAUDE_CODE_SETTLE_DELAYS_MS,
+  });
 
   const runAction = useCallback(
     (action: "detect" | "locate" | "disable" | "enable") =>
@@ -844,6 +858,18 @@ export function ClaudeCodeYourAiRow({
     ? "choose"
     : "usual";
   const pendingKey = (key: string) => pendingAction === key;
+  /** Try now, wherever the row says that one of the person's logins is at its plan's limit. */
+  const tryNowBeside = (sentence: string | null, loginId: string | undefined, testId: string) =>
+    loginId && saysClaudeCodeLoginLimit(sentence) && logins?.some((login) => login.id === loginId) ? (
+      <ClaudeCodeLoginTryNow
+        loginId={loginId}
+        capability={readings.capability}
+        lastTry={lastTry}
+        disabled={busy}
+        testId={testId}
+        onPress={() => void tryNow(loginId)}
+      />
+    ) : null;
   const loginAgents = (login: ClaudeCodeLogin) => desktop.consented && !busy && !form
     ? renderLoginAgents?.(login, { claudeCodeLoginId: login.id })
     : null;
@@ -1031,6 +1057,7 @@ export function ClaudeCodeYourAiRow({
             {status}
           </Text>
         ) : null}
+        {tryNowBeside(status, row.id, `${testId}-try-now`)}
         {login && logins && logins.length > 1 ? loginAgents(login) : null}
         {settingUp && login
           ? smallForm({
@@ -1128,6 +1155,8 @@ export function ClaudeCodeYourAiRow({
                 </Button>
               ) : null}
             </div>
+            {/* The line speaks for a login only while one is set up here. */}
+            {tryNowBeside(statusLine, desktop.logins[0]?.id, "credentials-claude-code-try-now")}
             {/* Desktop's reason names Find or Locate, which a person who has
                 not opened Manage has not seen. */}
             {!desktop.consented && problem ? (

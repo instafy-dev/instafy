@@ -1102,6 +1102,7 @@ impl RuntimeAgent {
             tunnel_refresh,
             &mut renewal_receiver,
             secret_env_keys,
+            lane,
         )
         .await;
 
@@ -1211,7 +1212,10 @@ impl RuntimeAgent {
     /// the controller hands this runtime more of them while it holds fewer than
     /// its capability attests, and no other work (docs/Local-Engine-Turns.md
     /// 11.23, D54). Other work, a re-registration and a stop each wait for the
-    /// running Claude Code turns first.
+    /// running Claude Code turns first. An answer that names Claude Code logins
+    /// to try again ends their holds on `lane` (11.11), which registers again
+    /// once it probed them.
+    #[allow(clippy::too_many_arguments)]
     async fn lease_loop(
         client: Arc<ControllerClient>,
         executor: Arc<AgentExecutor>,
@@ -1220,6 +1224,7 @@ impl RuntimeAgent {
         refresh: Option<Arc<Notify>>,
         renewal: &mut watch::Receiver<Option<Registered>>,
         secret_env_keys: Arc<Mutex<HashSet<String>>>,
+        lane: Option<&crate::claude_code::Lane>,
     ) -> Result<bool> {
         let poll_interval = client.poll_interval();
         let heartbeat_seconds = client.heartbeat_seconds().max(30);
@@ -1260,7 +1265,12 @@ impl RuntimeAgent {
             };
 
             let (jobs, waited) = match jobs {
-                Ok(leased) => (leased.jobs, leased.waited),
+                Ok(leased) => {
+                    if let Some(lane) = lane {
+                        lane.end_plan_limit_holds(&leased.claude_code_try_again);
+                    }
+                    (leased.jobs, leased.waited)
+                }
                 Err(LeaseError::Unauthorized) => {
                     warn!("lease request returned 401; agent token expired. Re-registering.");
                     leave!(Err(anyhow!("agent token expired")));

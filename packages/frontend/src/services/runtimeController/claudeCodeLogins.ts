@@ -172,6 +172,33 @@ export async function renameClaudeCodeLogin(
 }
 
 /**
+ * Has one of the person's logins tried again before the reset its plan's limit
+ * gave (docs/Local-Engine-Turns.md 11.20): the controller forgets that limit,
+ * so the turns that wait on the login run, and the next one that reaches the
+ * limit records it again. 404 when it is not theirs.
+ */
+export async function clearClaudeCodeLoginLimit(
+  loginId: string,
+  params?: { accessToken?: string | null },
+): Promise<ClaudeCodeLoginResult> {
+  const id = loginId.trim();
+  if (!LOGIN_ID.test(id)) {
+    return { success: false, error: "Missing login id.", code: null };
+  }
+  const response = await controllerJsonRequest<unknown>({
+    path: `/me/claude-code-logins/${encodeURIComponent(id)}/clear-limit`,
+    method: "POST",
+    accessToken: params?.accessToken ?? null,
+    fallbackError: "Unable to try the Claude Code login again",
+  });
+  if (!response.success) {
+    return failure(response);
+  }
+  const login = mapLogin(response.value);
+  return login ? { success: true, login } : { success: false, error: "Controller response missing login.", code: null };
+}
+
+/**
  * Deletes one of the person's logins everywhere: agents that name it go back
  * to the person's first login. 404 when it is not theirs.
  */

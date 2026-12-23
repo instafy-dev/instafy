@@ -194,6 +194,14 @@ export const CLAUDE_CODE_COPY = {
       notSignedInUsualFolder: "Not signed in yet. In a terminal, run claude and sign in with /login.",
       planLimitBefore: "Reached its Claude plan's limit. Ready again at",
       planLimitNoTime: "Reached its Claude plan's limit. Ready again once it resets.",
+      /** Beside a login at its limit, for a person whose plan has room again before the reset (11.20). */
+      tryNow: "Try now",
+      tryingNow: "Trying…",
+      tryNowHint:
+        "If this login works again, such as after an upgrade, try it now. Its waiting turns will run, and any that still reach the limit will stop and have to be sent again.",
+      /** In the hint's place once Try now was pressed, while this computer itself still waits for the reset. */
+      stillHeldHere:
+        "This computer hasn't tried it yet. It does once its current work ends, or when Instafy Desktop restarts.",
       /** Desktop or this computer's checks refuse the folder (its owner, its mode, where it is). */
       folderUnusable:
         "Instafy Desktop can't use this folder. It must be a folder that only you can change, outside the folders Instafy uses. Fix it, or remove this login from this computer and set it up again.",

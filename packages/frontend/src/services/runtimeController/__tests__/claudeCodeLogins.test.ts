@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  clearClaudeCodeLoginLimit,
   createClaudeCodeLogin,
   deleteClaudeCodeLogin,
   listClaudeCodeLogins,
@@ -158,6 +159,26 @@ describe("the person's Claude Code logins", () => {
     await expect(renameClaudeCodeLogin("../agents", "Work")).resolves.toMatchObject({ success: false });
     await expect(deleteClaudeCodeLogin("work")).resolves.toMatchObject({ success: false });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  // 11.20: Try now in Your AI, once the login's plan has room before its reset.
+  it("has one tried again before its limit resets, by its id alone", async () => {
+    answer(200, { id: WORK, label: "Work", createdAt: "2026-11-22T10:00:00Z" });
+    await expect(clearClaudeCodeLoginLimit(WORK)).resolves.toEqual({
+      success: true,
+      login: { id: WORK, label: "Work", createdAt: "2026-11-22T10:00:00Z" },
+    });
+    expect(sent()).toEqual({
+      url: `https://controller.test/me/claude-code-logins/${WORK}/clear-limit`,
+      method: "POST",
+      body: undefined,
+      authorization: "Bearer inert-session",
+    });
+
+    answer(404, { message: "Claude Code login not found", code: "not_found" });
+    await expect(clearClaudeCodeLoginLimit(PERSONAL)).resolves.toMatchObject({ success: false, code: "not_found" });
+    await expect(clearClaudeCodeLoginLimit("../agents")).resolves.toMatchObject({ success: false });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("takes a name as the controller does: trimmed, 1 to 60 characters, on one line", () => {

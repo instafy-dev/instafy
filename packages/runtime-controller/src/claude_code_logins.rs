@@ -12,7 +12,7 @@
 //! (`claude_code_lane`).
 //!
 //! The routes serve a person's own session only (`require_user_session`),
-//! never the service role or a job token:
+//! never the service role, a job token or a runtime's:
 //! - `GET /me/claude-code-logins` lists them, oldest first, each with
 //!   `limitResetsAt` while the controller holds it at its Claude plan's limit
 //!   (11.20);
@@ -21,7 +21,9 @@
 //! - `PATCH /me/claude-code-logins/:id` renames one;
 //! - `DELETE /me/claude-code-logins/:id` removes one, and the agents that
 //!   named it run on the person's first login from then on (`on delete set
-//!   null`).
+//!   null`);
+//! - `POST /me/claude-code-logins/:id/clear-limit` clears the limit recorded
+//!   on one, so that it is tried again before its reset ([`clear_limit`]).
 //!
 //! Another person's login is never found (404).
 
@@ -29,7 +31,7 @@ use std::str::FromStr;
 
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{get, patch};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -114,6 +116,10 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/me/claude-code-logins/:login_id",
             patch(rename_login).delete(delete_login),
+        )
+        .route(
+            "/me/claude-code-logins/:login_id/clear-limit",
+            post(clear_limit),
         )
 }
 
@@ -368,6 +374,54 @@ async fn delete_login(
         return Err(login_not_found());
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Clears the limit recorded on a login of the person's before it resets
+/// (11.20), when they say its plan has room again: they upgraded, say, or
+/// signed that login's folder in to another account. No turn is leased on a
+/// login while its limit is ahead, so nothing else could tell the controller.
+/// The turns that wait on the login are leased again, and each runs once: if
+/// the limit still holds, the first that reaches it fails and records it
+/// again.
+///
+/// The computer whose turn reached the limit holds the login itself, in
+/// memory. `limit_cleared_at` tells it to try the login again, with the
+/// answer to its lease poll (`claude_code_lane::logins_to_try_again`), so it
+/// is set also where the controller has no limit recorded.
+async fn clear_limit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(login_id_raw): AxumPath<String>,
+) -> Result<Json<ClaudeCodeLogin>, Refusal> {
+    let context = authenticate_request(&state.config, &headers).await?;
+    let user_id = require_user_session(&context)?;
+    let login_id = parse_login_id(&login_id_raw)?;
+    let connection = state
+        .pool
+        .get()
+        .await
+        .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
+    let row = connection
+        .query_opt(
+            concat!(
+                "update claude_code_logins
+                    set limit_resets_at = null,
+                        limit_recorded_at = null,
+                        limit_cleared_at = now()
+                  where id = $1 and user_id = $2
+                  returning ",
+                login_columns!()
+            ),
+            &[&login_id, &user_id],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to clear the Claude Code login's limit: {error}"
+            ))
+        })?
+        .ok_or_else(login_not_found)?;
+    Ok(Json(ClaudeCodeLogin::of(&row)))
 }
 
 #[cfg(test)]

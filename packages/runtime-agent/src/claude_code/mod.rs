@@ -1412,7 +1412,9 @@ impl Readiness {
 /// runtime no lane job on it and the person's other waiting turns on it wait for the reset instead
 /// of each starting and failing in turn. The person's other logins keep taking turns. A turn
 /// leased on it all the same fails as `plan_limit` at its probe. The hold lives only in memory: a
-/// restart forgets it, and the next turn that reaches the limit sets it again.
+/// restart forgets it, and the next turn that reaches the limit sets it again. The controller keeps
+/// a record of the limit too (11.20), and when the person has that record cleared before the reset,
+/// it tells this runtime to end the hold ([`Lane::end_plan_limit_holds`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlanLimitHold {
     resets_at: chrono::DateTime<chrono::Utc>,
@@ -1739,8 +1741,8 @@ pub struct Lane {
     state: parking_lot::Mutex<LaneState>,
     capability: watch::Sender<Option<Value>>,
     /// Wakes the timed re-probe when a hold starts, so it probes that login again at its reset
-    /// time.
-    hold_started: tokio::sync::Notify,
+    /// time, and when one is ended before that, so it does now.
+    hold_changed: tokio::sync::Notify,
 }
 
 impl Lane {
@@ -1767,7 +1769,7 @@ impl Lane {
                 turns_at_once: 1,
             }),
             capability: watch::channel(None).0,
-            hold_started: tokio::sync::Notify::new(),
+            hold_changed: tokio::sync::Notify::new(),
         }
     }
 
@@ -2074,8 +2076,33 @@ impl Lane {
                 "a Claude Code login reached its Claude plan's limit; this runtime takes no Claude Code turn on it until it resets"
             );
         }
-        self.hold_started.notify_one();
+        self.hold_changed.notify_one();
         Some(hold)
+    }
+
+    /// Ends the plan limit's hold of each of `logins` now, before its reset time (11.11): the
+    /// person asked for them to be tried again, since they upgraded or signed that login's folder
+    /// in to another account, say, and the controller told this runtime with its lease answer
+    /// (11.20). Each ends as at its reset: the login keeps saying `plan_limit` until the timed
+    /// re-probe, which this wakes, has probed it and published what it found. If the limit still
+    /// stands, the login's next turn fails at it and holds it again. Running turns, and a login
+    /// that no limit holds or that the grant does not have, are left as they are.
+    pub fn end_plan_limit_holds(&self, logins: &[Uuid]) {
+        let now = chrono::Utc::now();
+        let mut ended = false;
+        for login in &mut self.state.lock().logins {
+            if logins.contains(&login.id) && login.hold.is_some_and(|hold| hold.holds_at(now)) {
+                login.hold = Some(PlanLimitHold { resets_at: now });
+                ended = true;
+                info!(
+                    login = %login.id,
+                    "a Claude Code login held at its Claude plan's limit is tried again before the limit resets, as its person asked"
+                );
+            }
+        }
+        if ended {
+            self.hold_changed.notify_one();
+        }
     }
 
     /// The plan limit that holds `login` now, if one does. A hold whose reset time has passed
@@ -2198,7 +2225,7 @@ impl Lane {
                 .map_or(interval, |left| left.min(interval));
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
-                () = self.hold_started.notified() => continue,
+                () = self.hold_changed.notified() => continue,
             }
             let due = self.state.lock().reprobe_due(chrono::Utc::now());
             match due {
