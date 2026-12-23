@@ -13,6 +13,7 @@ import {
   formatUsageLimitResetTime,
   usageLimitResetTimeForReader,
 } from "../../conversations/usageLimitReset";
+import { runtimeEntryIsReady } from "../../runtime/utils/runtimeEntry";
 import {
   claudeCodeLoginLabel,
   claudeCodeLoginsSnapshot,
@@ -223,11 +224,16 @@ export function claudeCodeRuntimeLogin(
 /**
  * When the viewer's own Claude Code holds their waiting turn until a Claude
  * plan's limit resets (11.11), as epoch ms: the earliest reset still ahead
- * that one of their computers in this space reports for the turn's login
- * (`loginId`, from the run's stamp, 11.19), or, for a turn whose stamp names
- * none, for any of their logins. Null when none does, or when one of their
- * computers here has that login (or, without one, any login) ready, so the
+ * that one of their computers running this space reports for the turn's
+ * login (`loginId`, from the run's stamp, 11.19), or, for a turn whose stamp
+ * names none, for any of their logins. Null when none does, or when one of
+ * those computers has that login (or, without one, any login) ready, so the
  * turn waits only for its lease.
+ *
+ * Only a runtime that is up counts, since only one that is up takes a turn.
+ * A stopped one stays in the space's status with what it last attested: a
+ * login ready from before the limit, or a hold its restart forgot. Desktop
+ * leaves one behind whenever it replaces its runtime (4.4).
  */
 export function claudeCodePlanLimitResetsAt(
   runtimes: readonly ControllerRuntimeStatusEntry[],
@@ -236,7 +242,7 @@ export function claudeCodePlanLimitResetsAt(
 ): number | null {
   let earliest: number | null = null;
   for (const entry of runtimes) {
-    const capability = entry.claudeCode;
+    const capability = runtimeEntryIsReady(entry) ? entry.claudeCode : null;
     if (!capability) {
       continue;
     }
@@ -261,8 +267,8 @@ export function claudeCodePlanLimitResetsAt(
  * What a Claude Code turn reads while it waits for a computer to take it
  * (its run is queued, 11.14), by viewer: its person waits for their own
  * computer, or for their Claude plan's limit while one of their computers
- * holds the turn's login (`loginId`, from the run's stamp) for it (11.11,
- * 11.19), and everyone else for that person's computer.
+ * running the space holds the turn's login (`loginId`, from the run's stamp)
+ * for it (11.11, 11.19), and everyone else for that person's computer.
  */
 export function claudeCodeWaitingLine(
   owner: TurnEngineTurnOwner | null,

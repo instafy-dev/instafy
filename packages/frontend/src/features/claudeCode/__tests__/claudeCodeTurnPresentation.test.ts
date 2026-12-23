@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import type { TurnEngineFailureInput } from "../../../conversations/runFailurePresentation";
+import { formatUsageLimitResetTime } from "../../../conversations/usageLimitReset";
 import type {
   ControllerRuntimeClaudeCodeLogin,
   ControllerRuntimeStatusEntry,
@@ -58,13 +59,24 @@ function failure(
 const WORK = "6f1c2a43-7b7e-4c51-9a0e-2d4b1f6a8c01";
 const PERSONAL = "0b8e5d27-91a4-4f6c-b3d2-5e7a9c1f4e02";
 
+/** A runtime that is up, as the controller lists one that runs the space, with what it attests. */
 function runtimeEntry(
   claudeCode: Omit<NonNullable<ControllerRuntimeStatusEntry["claudeCode"]>, "logins"> & {
     logins?: Record<string, ControllerRuntimeClaudeCodeLogin>;
   },
   runtimeId = "runtime-1",
 ): ControllerRuntimeStatusEntry {
-  return { runtimeId, claudeCode: { logins: {}, ...claudeCode } } as ControllerRuntimeStatusEntry;
+  return {
+    runtimeId,
+    status: "ready",
+    health: "online",
+    claudeCode: { logins: {}, ...claudeCode },
+  } as ControllerRuntimeStatusEntry;
+}
+
+/** The same runtime once it stopped: the controller keeps listing it, with what it last attested. */
+function stopped(entry: ControllerRuntimeStatusEntry): ControllerRuntimeStatusEntry {
+  return { ...entry, status: "stopped", health: "offline" };
 }
 
 /** A login as a runtime attests it: ready and signed in, unless said otherwise. */
@@ -401,6 +413,50 @@ describe("Claude Code turn wording", () => {
     // A login not ready for another reason holds nothing until a reset.
     const unsafe = computer({ [WORK]: login({ ready: false, reason: "binary_unsafe" }) });
     expect(claudeCodePlanLimitResetsAt([unsafe], now, WORK)).toBeNull();
+  });
+
+  // A stopped runtime stays in the space's status with what it last attested,
+  // and Desktop leaves one behind whenever it replaces its runtime (4.4):
+  // after a consent change, a restart, another claude program.
+  it("reads only the computers that are up, never what a stopped one last attested", () => {
+    const now = Date.UTC(2026, 10, 19, 12, 0);
+    const at = Date.UTC(2026, 10, 19, 12, 30);
+    const owner = { isViewer: true, name: null };
+    const limitLine = `Waiting for your Claude plan's limit to reset at ${formatUsageLimitResetTime(at, now)}…`;
+    const holding = computer({ [WORK]: heldLogin("2026-11-19T12:30:00Z") }, "current");
+
+    // The runtime it replaced was last heard from before the limit, so its
+    // login still reads ready: that takes no turn, and hides no limit.
+    const replaced = stopped(computer({ [WORK]: login() }, "replaced"));
+    for (const runtimes of [
+      [holding, replaced],
+      [replaced, holding],
+    ]) {
+      expect(claudeCodePlanLimitResetsAt(runtimes, now, WORK)).toBe(at);
+      expect(claudeCodeWaitingLine(owner, runtimes, now, WORK)).toBe(limitLine);
+      // Also for a turn whose stamp names no login.
+      expect(claudeCodeWaitingLine(owner, runtimes, now)).toBe(limitLine);
+    }
+
+    // A hold only a stopped runtime attests holds nothing, as its restart
+    // forgets it (11.11): the turn waits for a computer.
+    expect(claudeCodePlanLimitResetsAt([stopped(holding)], now, WORK)).toBeNull();
+    expect(claudeCodeWaitingLine(owner, [stopped(holding)], now, WORK)).toBe("Waiting for your computer…");
+    expect(claudeCodeWaitingLine(owner, [stopped(holding)], now)).toBe("Waiting for your computer…");
+    // Nor does its reset come before the one a computer that is up reports.
+    const stoppedEarlier = stopped(computer({ [WORK]: heldLogin("2026-11-19T12:10:00Z") }, "earlier"));
+    expect(claudeCodePlanLimitResetsAt([stoppedEarlier, holding], now, WORK)).toBe(at);
+
+    // Up is what takes work: `ready` or `running`, and heard from lately. A
+    // runtime that went quiet, or that only finishes its last work before it
+    // quits, says as little as one that stopped.
+    for (const off of [
+      { ...holding, health: "offline" as const },
+      { ...holding, status: "draining" },
+    ]) {
+      expect(claudeCodePlanLimitResetsAt([off], now, WORK), `${off.status}, ${off.health}`).toBeNull();
+    }
+    expect(claudeCodePlanLimitResetsAt([{ ...holding, status: "running", health: "idle" }], now, WORK)).toBe(at);
   });
 
   it("reads the stamp's login through the presentation, only as a UUID", () => {

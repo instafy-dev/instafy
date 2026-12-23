@@ -45,10 +45,10 @@ function laneFailure(code: string | null, extra: Record<string, unknown> = {}) {
 const WORK_LOGIN = "6f1c2a43-7b7e-4c51-9a0e-2d4b1f6a8c01";
 const OTHER_LOGIN = "0b8e5d27-91a4-4f6c-b3d2-5e7a9c1f4e02";
 
-/** One of the person's computers here, its program ready, with these logins. */
+/** One of the person's computers running the space, its program ready, with these logins. */
 function computerWith(logins: Record<string, ControllerRuntimeClaudeCodeLogin>): ControllerRuntimeStatusEntry {
   const claudeCode: ControllerRuntimeClaudeCode = { ready: true, reason: null, cli: "2.1.325", verified: true, logins };
-  return { runtimeId: "runtime-1", claudeCode } as ControllerRuntimeStatusEntry;
+  return { runtimeId: "runtime-1", status: "ready", health: "online", claudeCode } as ControllerRuntimeStatusEntry;
 }
 
 const NOT_SIGNED_IN =
@@ -347,6 +347,21 @@ describe("a turn-engine turn's start", () => {
     });
     expect(line).toMatch(/^Waiting for your Claude plan's limit to reset at .+…$/u);
     expect(line).toContain(new Intl.DateTimeFormat(undefined, { minute: "2-digit" }).format(resetsAt));
+
+    // A runtime that stopped stays listed with what it last attested. The one
+    // Desktop replaced still says the login is ready, from before the limit:
+    // it takes no turn, so the limit holds this one all the same.
+    const replaced: ControllerRuntimeStatusEntry = {
+      ...computerWith({ [WORK_LOGIN]: { ...held, ready: true, reason: null, resetsAt: null } }),
+      runtimeId: "runtime-0",
+      status: "stopped",
+      health: "offline",
+    };
+    const waiting = (runtimes: ControllerRuntimeStatusEntry[]) =>
+      turnEngineStartingLine({ runMetadata: { ...STAMP, jobId: "job-1" }, runStatus: "queued", owner: PERSON, runtimes });
+    expect(waiting([replaced, holding])).toBe(line);
+    // And a hold only a stopped one attests holds nothing: the turn waits for a computer.
+    expect(waiting([{ ...holding, status: "stopped", health: "offline" }])).toBe("Waiting for your computer…");
   });
 
   // docs/Local-Engine-Turns.md 11.19: the line reads by the login the run's
