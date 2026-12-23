@@ -153,6 +153,19 @@ fn assert_normal_error(result: &StartupExit, diagnostic: &str) {
     assert!(!result.output.contains("Cannot drop a runtime"));
 }
 
+#[test]
+fn support_observers_stop_before_service_bootstrap_on_invalid_input() {
+    let server = MockServer::start();
+    let jwks = jwks_fixture(&server);
+    for mode in ["--check-support-assignment", "--check-support-submission"] {
+        let result = run_controller(&server, |command| {
+            command.arg(mode);
+        });
+        assert_normal_error(&result, "invalid automation command configuration");
+    }
+    jwks.assert_hits(0);
+}
+
 fn jwks_fixture(server: &MockServer) -> Mock<'_> {
     server.mock(|when, then| {
         when.method(GET).path(JWKS_PATH);

@@ -1,6 +1,6 @@
 //! One-shot commands run before AppConfig, tracing, listeners and background
 //! tasks. Only the trusted deployment supplies stdin and the database URL.
-//! Neither operation accepts a connection string or credentials from stdin.
+//! No operation accepts a connection string or credentials from stdin.
 use crate::config::{database_tls, PgConnectionManager, PgPool};
 use std::io::Read;
 
@@ -39,6 +39,14 @@ pub(crate) async fn check_assignment() -> anyhow::Result<()> {
     let assignment = input()?;
     let pool = pool().await?;
     let current = super::assignment::check_completed_assignment(&pool, &assignment).await;
+    println!("{}", serde_json::json!({"current":current}));
+    Ok(())
+}
+
+pub(crate) async fn check_submission() -> anyhow::Result<()> {
+    let submission = input()?;
+    let pool = pool().await?;
+    let current = super::assignment::check_single_submission(&pool, &submission).await;
     println!("{}", serde_json::json!({"current":current}));
     Ok(())
 }

@@ -26,7 +26,7 @@ pub(crate) struct Assignment {
     proposal_path: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Binding {
     project_id: Uuid,
@@ -89,21 +89,99 @@ fn valid_input(a: &Assignment) -> bool {
             .all(|c| !matches!(c, "" | "." | ".."))
 }
 
+/// An exact version 1 submission. Only the controller can resolve the stored
+/// claim and leasing runtime. The caller still pins the run and its Git save.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SingleSubmission {
+    report_id: Uuid,
+    route_id: Uuid,
+    reporter_id: Uuid,
+    owner_id: Uuid,
+    automation_id: Uuid,
+    credential_id: Uuid,
+    one_submission_sha256: String,
+    binding: Binding,
+    checkpoint: String,
+    private_base: String,
+    saved_revision: String,
+    proposal_path: String,
+}
+
+impl SingleSubmission {
+    async fn resolve(&self, tx: &tokio_postgres::Transaction<'_>) -> anyhow::Result<Assignment> {
+        // This read is only a locator. The locked observation below must
+        // independently match every field, including the original checkpoint.
+        let b = &self.binding;
+        let row = tx
+            .query_one(
+                "select e.id, e.activity_at, e.claimed_version, j.leased_by_runtime_id
+               from support_automation_events e
+               join agent_jobs j on j.id=e.job_id and j.run_id=e.run_id
+              where e.route_id=$1 and e.report_id=$2 and e.source_id=e.report_id
+                and e.kind='submitted' and e.claim_action='investigate'
+                and j.project_id=$3 and j.conversation_id=$4 and j.run_id=$5 and j.id=$6",
+                &[
+                    &self.route_id,
+                    &self.report_id,
+                    &b.project_id,
+                    &b.conversation_id,
+                    &b.run_id,
+                    &b.job_id,
+                ],
+            )
+            .await?;
+        // Match the exact UTC spelling used by the job's JSON receipt.
+        let timestamp = |key: &str| -> Result<_, tokio_postgres::Error> {
+            Ok(row
+                .try_get::<_, chrono::DateTime<chrono::Utc>>(key)?
+                .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
+        };
+        Ok(Assignment {
+            event_id: row.try_get("id")?,
+            activity_at: timestamp("activity_at")?,
+            claimed_version: timestamp("claimed_version")?,
+            runtime_id: row.try_get("leased_by_runtime_id")?,
+            report_id: self.report_id,
+            route_id: self.route_id,
+            reporter_id: self.reporter_id,
+            owner_id: self.owner_id,
+            automation_id: self.automation_id,
+            credential_id: self.credential_id,
+            binding: self.binding.clone(),
+            enrollment: serde_json::json!({
+                "schemaVersion": 1,
+                "credentialId": self.credential_id,
+                "reporterId": self.reporter_id,
+                "oneSubmissionSha256": self.one_submission_sha256,
+            }),
+            checkpoint: self.checkpoint.clone(),
+            private_base: self.private_base.clone(),
+            saved_revision: self.saved_revision.clone(),
+            proposal_path: self.proposal_path.clone(),
+        })
+    }
+}
+
+enum Evidence<'a> {
+    Full(&'a Assignment),
+    Single(&'a SingleSubmission),
+}
+
+pub(crate) async fn check_single_submission(pool: &PgPool, input: &SingleSubmission) -> bool {
+    observe(pool, Evidence::Single(input))
+        .await
+        .unwrap_or(false)
+}
+
 // This observes only the assignment. Never turn its response into a grant
 // or a reusable authorization for an external action. A user reply, role
 // change or revocation can invalidate the observation immediately.
 pub(crate) async fn check_completed_assignment(pool: &PgPool, input: &Assignment) -> bool {
-    observe(pool, input).await.unwrap_or(false)
+    observe(pool, Evidence::Full(input)).await.unwrap_or(false)
 }
 
-async fn observe(pool: &PgPool, a: &Assignment) -> anyhow::Result<bool> {
-    let (Some(activity), Some(version)) = (instant(&a.activity_at), instant(&a.claimed_version))
-    else {
-        return Ok(false);
-    };
-    if !valid_input(a) {
-        return Ok(false);
-    }
+async fn observe(pool: &PgPool, input: Evidence<'_>) -> anyhow::Result<bool> {
     let mut client = pool.get().await?;
     let tx = client.transaction().await?;
     tx.batch_execute(
@@ -114,6 +192,21 @@ async fn observe(pool: &PgPool, a: &Assignment) -> anyhow::Result<bool> {
          set local lock_timeout = '500ms'",
     )
     .await?;
+    let resolved;
+    let a = match input {
+        Evidence::Full(assignment) => assignment,
+        Evidence::Single(case) => {
+            resolved = case.resolve(&tx).await?;
+            &resolved
+        }
+    };
+    let (Some(activity), Some(version)) = (instant(&a.activity_at), instant(&a.claimed_version))
+    else {
+        return Ok(false);
+    };
+    if !valid_input(a) {
+        return Ok(false);
+    }
     let b = &a.binding;
     // Serialize with the report writer and with inserts referencing these
     // parents. Take a new snapshot for the membership checks after locking.
