@@ -35,7 +35,7 @@ If someone moves or removes an open document in a versioned space, Studio keeps 
 
 If a saved GLB moves or disappears, Studio keeps the model, camera view and note in the open viewer. **Save copy** writes a separate file when you have write access. **Download GLB** keeps a local copy. **Retry** checks the original location again. If a different model returns while you have a local note, open **More model options**, save a copy to keep your note and choose **Clear note** to load the new version. After recovery, select the part again before asking for a change.
 
-While the path is unavailable, Studio leaves the live file out of **Automatic**, the picker and other open views sent with a message. An earlier version you deliberately chose in History stays selected. For a restored message that needs the live file, retry in the viewer or choose **Remove file reference** to keep the wording without that file.
+While the path is unavailable, Studio leaves the live file out of **Automatic**, the picker and other open views sent with a message. An earlier version you deliberately chose in History stays selected. If you had a part selected, Studio holds your draft so the agent cannot mistake “this” for a different part. Retry in the viewer and select the part again, or choose **Remove file reference** to keep the wording without that file. These options also apply to a restored draft that needs the live file.
 
 ## Point to a place
 

@@ -3541,6 +3541,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const restoredLabel = isArtifactVersion(restoredArtifact) ? artifactVersionLabel(restoredArtifact)
     : !editingQueuedItem && restoredContext.label;
   const composerArtifact = canUseChatArtifact && surfaces.artifactId !== undefined ? artifacts.target : null;
+  const blockedArtifact = composerArtifact?.kind === "none" ? composerArtifact.blockedReason : undefined;
   const mapStatus = composerArtifact?.kind === "preview" && "mapSelection" in composerArtifact && composerArtifact.mapSelection
     ? mapChatStatus(composerArtifact.previewId, mapFeature)
     : restoredMessageStash && !editingQueuedItem && selectedPreview && acceptsDraftPick(restoredMetadata, "preview", selectedPreview.previewId)
@@ -5723,6 +5724,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [browserHandoff, chatViewPageIds, chooseChatBrowserTab, declineBrowserAutoStart, sharedBrowserChromePages]);
 
   const handleStashDraft = useCallback(async (): Promise<boolean> => {
+    if (blockedArtifact) {
+      showStatus(blockedArtifact, "warning");
+      return false;
+    }
     if (guardedReview(activeConversation?.reviewDraft)) {
       showStatus("Clear the message options before stashing this draft.", "info", 4500);
       return false;
@@ -5819,6 +5824,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     activeConversationEntry?.controllerId,
     activeConversationId,
     activeConversation?.reviewDraft,
+    blockedArtifact,
     browserComposerActive,
     composerArtifact,
     composerAwareness,
@@ -7702,12 +7708,15 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           scope: surfaceScope, choices: artifacts.choices, selected: artifacts.selected,
           awareness: composerAwareness, onChoose: chooseArtifact,
         } : undefined}
-        restoredArtifactNotice={restoredLabel && restoredContext.blocked ? (
+        restoredArtifactNotice={restoredLabel && restoredContext.blocked || blockedArtifact ? (
             <div className="flex items-center gap-2 text-xs" role="status">
-              {restoredLabel}
-              <Button size="xs" variant="outline" onPress={() => setRestoredMessageStash(stash => stash && ({
-                ...stash, composerEnvelope: { ...stash.composerEnvelope, metadata: restoredContext.metadata },
-              }))}>Remove file reference</Button>
+              {blockedArtifact ? "Model unavailable" : restoredLabel}
+              <Button size="xs" variant="outline" onPress={() => {
+                if (blockedArtifact) chooseArtifact(null);
+                else setRestoredMessageStash(stash => stash && ({
+                  ...stash, composerEnvelope: { ...stash.composerEnvelope, metadata: restoredContext.metadata },
+                }));
+              }}>Remove file reference</Button>
             </div>
           ) : restoredLabel ? (
             <span role="status" className="min-w-0 truncate rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-medium tabular-nums text-slate-700 dark:bg-[var(--color-studio-dark-active)] dark:text-slate-200">

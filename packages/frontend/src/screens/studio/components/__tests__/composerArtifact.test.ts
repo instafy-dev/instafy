@@ -59,6 +59,21 @@ describe("conversation artifact context", () => {
     expect(stale.target).toEqual({ ...live, modelSelection: { state: "reselect" } });
   });
 
+  it("withholds an unavailable selected model without blocking unrelated views or a pinned version", () => {
+    const unavailable = new Set([cube.path]);
+    const selection = { state: "verified" as const, ...version, nodeIndex: 2 };
+    const part = { path: cube.path, details: { selection, label: "Tire" } };
+    const current = context(choose(files, cube.id), browser, null, undefined, part, unavailable);
+    expect(current.target).toMatchObject({ kind: "none", blockedReason: expect.any(String) });
+    expect(workspaceArtifactMetadata(current.target, current.awareness)).toBeNull();
+    expect(current.choices).toEqual([]);
+    expect(context(files, browser, null, undefined, undefined, unavailable).target).toEqual({ kind: "none" });
+    expect(context(view(files, notes.id), browser, null, undefined, part, unavailable).target)
+      .toEqual({ kind: "file", path: notes.path });
+    expect(context(pin(files, cube.id, version), browser, null, undefined, part, unavailable).target)
+      .toEqual({ kind: "model", path: cube.path, ...version });
+  });
+
   it("uses only the active live map's verified feature, including back in Chat on a phone", () => {
     const id = views.previews[0].id;
     const selection = { state: "verified" as const, mapConfigPath: mapVersion.mapConfigPath, revision: version.revision,
