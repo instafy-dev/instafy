@@ -107,6 +107,19 @@ describe("HorizontalTabStrip active visibility", () => {
     expectActiveVisible();
   });
 
+  it.each(["(pointer: coarse)", "(prefers-reduced-motion: reduce)"])(
+    "moves the strip immediately for %s",
+    async (query) => {
+      vi.stubGlobal("matchMedia", (value: string) => ({ matches: value === query }));
+      availableWidth = 550;
+      await render();
+      const node = viewport();
+      node.scrollBy = vi.fn();
+      await act(async () => container.querySelector<HTMLButtonElement>('[data-scroll-control="-1"]')?.click());
+      expect(node.scrollBy).toHaveBeenCalledWith({ left: -329, behavior: "instant" });
+    },
+  );
+
   it("preserves manual wheel, scroll-control and native scrolling through ordinary rerenders", async () => {
     availableWidth = 550;
     await render();
