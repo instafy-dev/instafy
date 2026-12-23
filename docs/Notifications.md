@@ -177,6 +177,8 @@ viewport and scrolls. When that viewport ends above the device edge, placement
 does not subtract the bottom safe-area inset again. Extremely short viewports
 (for example, landscape Safari with expanded browser chrome and the keyboard)
 may not fit a full control; closing the keyboard restores the notice and draft.
+In the mobile Chats list, notices occupy a separate row below the scrollable list
+so the top chats remain reachable.
 In Electron's active native Personal Browser, notifications occupy a reserved row
 above the live page instead; see [Personal Browser](Personal-Browser.md).
 
@@ -187,7 +189,8 @@ presets for the shared status provider:
 
 - `acknowledgement`: a short, passive confirmation (2.2 seconds by default).
 - `informational`: visible reading time, paused while hovered, focused, clipped,
-  or in a hidden document. Without an explicit duration it allows 5–30 seconds
+  or in a hidden document. Touch-only screens ignore simulated mouse hover.
+  Without an explicit duration it allows 5–30 seconds
   according to message length; existing explicit durations remain supported.
 - `actionRequired`: persists until dismissed, acted on, or hidden by its owner.
   Waiting approvals must be hidden when the request resolves or becomes stale.
