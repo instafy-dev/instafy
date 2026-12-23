@@ -177,6 +177,19 @@ describe("the note under a waiting Claude Code turn", () => {
     expect(container.innerHTML).toBe("");
   });
 
+  it("offers Start again once this computer no longer runs the space, as after its runtime stopped or exited", async () => {
+    desktopRuntime = { running: true, projectId: PROJECT_ID, runtimeId: RUNTIME_ID };
+    await render({ runtimes: [entry({})] });
+    expect(container.innerHTML).toBe("");
+
+    // Desktop tells Studio nothing when its runtime stops: the space's list
+    // of machines, where that runtime stays, now says it is off.
+    desktopRuntime = { running: false };
+    await render({ runtimes: [{ ...entry(null), status: "stopped" }] });
+    expect(note()).toContain("Start this space on this computer to run it.");
+    expect(startButton()?.textContent).toBe("Start");
+  });
+
   it("says what keeps this computer's Claude Code from taking it", async () => {
     desktopRuntime = { running: true, projectId: PROJECT_ID, runtimeId: RUNTIME_ID };
     await render({ runtimes: [entry({ ready: false, reason: "binary_missing" })] });
