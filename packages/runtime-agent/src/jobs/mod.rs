@@ -9404,6 +9404,10 @@ impl JobProcessor {
         let evidence_requirements = routing_evidence_requirements(job, runtime_expectations);
         let mut codex_run_options = CodexRunOptions {
             proxy_auth: crate::job_proxy_auth::current(),
+            discovery_reader: job.payload.pointer("/metadata/parallelDecision/discovery")
+                == Some(&JsonValue::Bool(true))
+                && job.payload.pointer("/metadata/parallelDecision/split")
+                    == Some(&JsonValue::Bool(false)),
             usage_observer: Some(task_usage.call(UsagePhase::Main)),
             // The project's shared defaults, which any member may write, never reach a granted
             // turn.

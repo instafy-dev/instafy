@@ -398,7 +398,8 @@ const TURNS_OF_A_RETRIED_MESSAGE_SQL: &str = concat!(
                  ) then 'failed' else job.status end as status,
             tries.back,
             job.payload #> '{metadata,parallelCheck}' = 'true'::jsonb as parallel_check,
-            job.payload #> '{metadata,researchAgentId}' is not null as research
+            (job.payload #> '{metadata,researchAgentId}' is not null or
+             job.payload #> '{metadata,parallelDecision,evidence}' is not distinct from 'true'::jsonb) as research
        from tries
        join agent_jobs job
          on job.prompt_id = tries.prompt_id
@@ -454,7 +455,8 @@ pub(crate) async fn agents_a_retry_runs(
             ))
         })?;
     // A normal resend can change both the engine and the write permission
-    // on generated research text. Only its coordinator can start a new step.
+    // on research text, including a lead that failed before inviting a helper.
+    // Only its coordinator can start a new step.
     if rows.iter().any(|row| row.get::<_, bool>("research")) {
         return Err(crate::bad_request(
             "Resume this task from the original research request.",

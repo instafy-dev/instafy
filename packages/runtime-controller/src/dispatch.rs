@@ -39,7 +39,7 @@ mod agent_faces;
 #[path = "dispatch_agent_review.rs"]
 mod agent_review;
 #[path = "dispatch_automatic_partner.rs"]
-mod automatic_partner;
+pub(crate) mod automatic_partner;
 #[path = "dispatch_partner_capacity.rs"]
 mod partner_capacity;
 #[path = "dispatch_research.rs"]
@@ -3084,6 +3084,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
                         && project_runtime_preference
                             .as_ref()
                             .is_none_or(|p| !p.chosen_by_a_person()),
+                    None,
                 ),
             )
             .await?

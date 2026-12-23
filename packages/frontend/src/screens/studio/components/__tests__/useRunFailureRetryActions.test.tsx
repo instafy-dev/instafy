@@ -796,6 +796,22 @@ describe("useRunFailureRetryActions", () => {
     expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: PROMPT.content }), expect.anything());
   });
 
+  it("recovers the owner's research question as editable text without sending or inviting again", async () => {
+    const failed = failure("failure-1", "AI busy", 2);
+    failed.promptId = "linked";
+    failed.metadata = { ...failed.metadata, evidenceCheck: "answer", agent: { handle: "build" } };
+    const prompt = { ...PROMPT, promptId: "linked", content: "@build Which offer is worth testing?",
+      metadata: { agentSelection: { mentions: ["build"] } } };
+    const submit = vi.fn<Submit>();
+    await render({ messages: [prompt, failed], submit });
+    expect(latest?.canRetryPrompt?.(failed)).toBe(false);
+    expect(latest?.retryInputOf?.(failed)?.draft).toBe(prompt.content);
+    await act(async () => latest?.requestRetry(failed));
+    expect(submit).not.toHaveBeenCalled();
+    await render({ messages: [{ ...prompt, authorId: "teammate" }, failed], submit });
+    expect(latest?.retryInputOf?.(failed)).toBeNull();
+  });
+
   it("blocks one-tap resend and draft restoration when the original send required runtime placement", async () => {
     const failed = failure("failure-1", "AI busy", 2);
     failed.promptId = "linked";

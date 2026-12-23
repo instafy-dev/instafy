@@ -207,9 +207,11 @@ export function useRunFailureRetryActions({
   const retryPlan = useCallback((failure: ChatMessage, automatic = false) => {
     const prompt = linkedPrompt(failure);
     const presentation = resolveRunFailurePresentation({ ...failure, assumeFailed: true });
+    const recovery = presentation && runFailureRecovery(presentation, failure);
+    const research = failure.metadata?.evidenceCheck === "answer";
     if (!prompt || !turnEngineOwnerOf(failure)?.isViewer ||
         (prompt.authorId && prompt.authorId !== currentUserId) ||
-        (presentation && runFailureRecovery(presentation, failure) !== "retry")) return null;
+        (research ? automatic || recovery !== "draft" : recovery && recovery !== "retry")) return null;
 
     const original = promptTargetAgentHandles(prompt);
     const handle = messageAgentHandle(failure) || (original.size === 1 ? [...original][0] : undefined);
@@ -254,6 +256,9 @@ export function useRunFailureRetryActions({
     const input = missing ? {
       guidance: missing.guidance,
       draft: missing.restoreText && !review ? text : undefined,
+    } : research ? {
+      guidance: "Choose a helper again if you want a second opinion.",
+      draft: text,
     } : null;
     return { prompt, text, handle: automatic ? undefined : handle, input, review: retryReview };
   }, [currentUserId, linkedPrompt, mentionableAgentHandles, messages, resolvePromptAgentTargets, turnEngineOwnerOf]);
