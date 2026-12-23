@@ -985,6 +985,7 @@ describe("SitePreviewPane", () => {
     await render();
     await click("[data-testid=site-preview-open-tab]");
     expect(mocks.createSitePreviewViewer).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
     expect(container.querySelector("[data-testid=site-preview-feedback]")?.textContent).toContain("blocked the new tab");
   });
 

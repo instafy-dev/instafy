@@ -19,7 +19,7 @@ import { useConversationPreviewOpener } from "../../../workspace/ConversationPre
 import { sitePreviewCardTitle, type SitePreviewRequest } from "./sitePreviewRequest";
 import { requestFollow, setFollowPresence, useFollowAccount, useFollowEntry } from "./previewHost/followStore";
 import { getFollowState } from "../../../services/runtimeController/previewFollow";
-import { PreviewWakeError, START_NEEDS_BUILDER_TEXT, wakeUntilLive } from "./sitePreviewWake";
+import { PreviewWakeError, START_FAILED_TEXT, START_NEEDS_BUILDER_TEXT, wakeUntilLive } from "./sitePreviewWake";
 import { isAppForeground, subscribeForeground } from "../../../mobile/appForeground";
 import { PreviewSessionCardControls } from "./PreviewSessionInvitations";
 import { SitePreviewCardView, type SitePreviewCardAction, type SitePreviewCardStatus, type SitePreviewCardViewProps } from "./SitePreviewCardView";
@@ -502,10 +502,12 @@ export function SitePreviewCard({
   // Starting its stopped machine takes someone who may change the space: others see why before they press Open.
   const startBlocked = wakeable && down && server?.canStart === false;
   // Someone else (another member, another tab) is waking it: follow along.
-  const wakingElsewhere = !waking && !replaced && server?.wake?.state === "waking";
+  const wakingElsewhere = !waking && !wakeError && !replaced && server?.wake?.state === "waking";
   const starting = waking || wakingElsewhere || awaitingPage;
   // The site came back some other way (Octo restarted it, someone else woke it): the failure is old news.
-  useEffect(() => { if (state === "live" && wakeError && !waking) setWakeError(null); }, [state, wakeError, waking]);
+  useEffect(() => {
+    if (state === "live" && wakeError && !waking && server?.wake?.state !== "waking") setWakeError(null);
+  }, [state, wakeError, waking, server]);
 
   // While its pane is on screen, the card reads the pane's own checks of the
   // site (shareSitePreviewRecord), so it never reads Live beside a site that
@@ -515,7 +517,9 @@ export function SitePreviewCard({
   // preview asks; the others read its answers. Nothing follows while a failed
   // check is being retried or after the controller said it will not answer.
   const settled = state === "live" || state === "stopped";
-  const wantsToFollow = !failures && !cannotCheck && !gone &&
+  // A confirmed start failure can still recover on a later health check.
+  // A refused request must not restart polling from an older waking record.
+  const wantsToFollow = !waking && (!wakeError || wakeError === START_FAILED_TEXT) && !failures && !cannotCheck && !gone &&
     (wakingElsewhere || (!showing && !settled && !followsSpent));
   useEffect(() => setWantsToFollow(preview.previewId, member, wantsToFollow), [member, preview.previewId, wantsToFollow]);
   const following = leads && wantsToFollow;

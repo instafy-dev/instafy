@@ -40,6 +40,44 @@ describe("wakeUntilLive", () => {
     expect(time.sleep).toHaveBeenCalledWith(2_000, undefined);
   });
 
+  it.each([new TypeError("fetch failed"), apiError(502), apiError(504)])("follows a wake after a lost reply, without a second start (%s)", async cause => {
+    const wake = vi.fn().mockRejectedValue(cause);
+    const get = vi.fn().mockResolvedValueOnce(down({ wake: { state: "waking", startedAt: "t", error: null } }))
+      .mockResolvedValue(record());
+    await expect(wakeUntilLive({ wake, get, ...clock() })).resolves.toEqual(record());
+    expect(wake).toHaveBeenCalledOnce();
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not keep waiting for a lost reply when the controller sees no wake", async () => {
+    const get = vi.fn().mockResolvedValue(down());
+    const wake = vi.fn().mockRejectedValue(new TypeError("fetch failed"));
+    await expect(wakeUntilLive({ wake, get, ...clock() })).rejects.toThrow("Couldn't start it.");
+    expect(get).toHaveBeenCalledOnce();
+    expect(wake).toHaveBeenCalledOnce();
+  });
+
+  it.each([401, 403, 404, 409, 410, 429])("never follows a wake refused with %i", async status => {
+    const get = vi.fn();
+    await expect(wakeUntilLive({ wake: async () => { throw apiError(status); }, get, ...clock() })).rejects.toThrow(PreviewWakeError);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it("respects a rate limit during confirmation", async () => {
+    const get = vi.fn().mockRejectedValue(apiError(429));
+    await expect(wakeUntilLive({ wake: async () => ({ state: "waking" }), get, ...clock() })).rejects.toThrow("Asked too often");
+    expect(get).toHaveBeenCalledOnce();
+  });
+
+  it("discards a late live response after closing the preview", async () => {
+    const controller = new AbortController();
+    const onPreview = vi.fn();
+    const get = async () => { controller.abort(); return record(); };
+    await expect(wakeUntilLive({ wake: async () => ({ state: "waking" }), get, onPreview, signal: controller.signal, ...clock() }))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(onPreview).not.toHaveBeenCalled();
+  });
+
   // Local drive, Oct 28: no port or other internals in the stopped pane. The failure line is the machine's own words
   // (a port, a command, an exit status); the person reads what to do next.
   it.each([
