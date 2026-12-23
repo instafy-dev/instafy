@@ -1,4 +1,6 @@
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 #[cfg(test)]
 #[path = "secrets_initialization_tests.rs"]
@@ -7,7 +9,7 @@ mod initialization_tests;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, patch, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use chrono::{DateTime, Utc};
 use runtime_contracts::proxy_route::is_proxy_route_env_key;
 use serde::{Deserialize, Serialize};
@@ -138,7 +140,15 @@ pub(crate) fn router() -> Router<AppState> {
             patch(update_project_secret).delete(revoke_project_secret),
         )
         .route("/agent/secrets", post(agent_secrets))
+        .layer(Extension(SecretTablesFound::default()))
 }
+
+/// Whether this controller has found the secret tables in the database. The
+/// migrations 20261225153204 to 20261225153208 make them, and for one release a
+/// controller that starts before those ran still makes them itself. Once it has
+/// found them, no request looks again.
+#[derive(Clone, Default)]
+struct SecretTablesFound(Arc<AtomicBool>);
 
 fn normalize_secret_name(input: &str) -> Result<String, (StatusCode, Json<ApiError>)> {
     let trimmed = input.trim();
@@ -376,7 +386,9 @@ async fn ensure_project_secret_handle_grants_table(
     Ok(())
 }
 
-async fn create_secret_tables(transaction: &tokio_postgres::Transaction<'_>) -> anyhow::Result<()> {
+pub(crate) async fn create_secret_tables(
+    transaction: &tokio_postgres::Transaction<'_>,
+) -> anyhow::Result<()> {
     ensure_project_secrets_table(transaction).await?;
     ensure_project_secret_grants_table(transaction).await?;
     ensure_project_secret_handle_grants_table(transaction).await?;
@@ -395,29 +407,22 @@ async fn lock_secret_table_initialization(
     Ok(())
 }
 
-/// Set once this process has created and hardened the secret tables for a
-/// runtime's secrets request. Every job asks for its secrets, and the schema
-/// pass takes a connection, a lock and `ALTER TABLE`'s lock on
-/// `project_secrets`: eight round trips and a moment where no request can read
-/// a secret. Once per process keeps the hardening without that cost on every turn.
-static AGENT_SECRET_TABLES_READY: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-async fn ensure_secret_tables_once_for_agents(pool: &PgPool) -> anyhow::Result<()> {
-    use std::sync::atomic::Ordering;
-    if AGENT_SECRET_TABLES_READY.load(Ordering::Acquire) {
+async fn ensure_secret_tables_once_for_agents(
+    pool: &PgPool,
+    found: &SecretTablesFound,
+) -> anyhow::Result<()> {
+    if found.0.load(Ordering::Acquire) {
         return Ok(());
     }
     ensure_secret_tables(pool).await?;
-    AGENT_SECRET_TABLES_READY.store(true, Ordering::Release);
+    found.0.store(true, Ordering::Release);
     Ok(())
 }
 
 pub(crate) async fn ensure_secret_tables(pool: &PgPool) -> anyhow::Result<()> {
     let mut connection = pool.get().await?;
     let transaction = connection.transaction().await?;
-    lock_secret_table_initialization(&transaction).await?;
-    create_secret_tables(&transaction).await?;
+    create_missing_secret_tables(&transaction).await?;
     transaction.commit().await?;
     Ok(())
 }
@@ -439,25 +444,46 @@ async fn secret_tables_exist(
         .get(0))
 }
 
+/// Makes the secret tables unless they are there. Returns whether they were.
+async fn create_missing_secret_tables(
+    transaction: &tokio_postgres::Transaction<'_>,
+) -> anyhow::Result<bool> {
+    if secret_tables_exist(transaction).await? {
+        return Ok(true);
+    }
+    lock_secret_table_initialization(transaction).await?;
+    // Another first request may have committed the schema while we waited.
+    if secret_tables_exist(transaction).await? {
+        return Ok(true);
+    }
+    tracing::warn!(
+        "the project secrets tables are not migrated yet \
+         (20261225153204 to 20261225153208): making them"
+    );
+    create_secret_tables(transaction).await?;
+    Ok(false)
+}
+
 /// Called after project authorization and before any secret query. An undefined
 /// table aborts PostgreSQL's transaction, so creating it on another connection
 /// cannot make a retry in that transaction work. Initialize atomically here,
-/// without taking DDL locks on every request once the tables exist.
+/// without a look at the catalog on every request once the tables exist.
 async fn ensure_secret_tables_for_request(
     transaction: &tokio_postgres::Transaction<'_>,
+    found: &SecretTablesFound,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
-    async {
-        if !secret_tables_exist(transaction).await? {
-            lock_secret_table_initialization(transaction).await?;
-            // Another first request may have committed the schema while we waited.
-            if !secret_tables_exist(transaction).await? {
-                create_secret_tables(transaction).await?;
-            }
-        }
-        Ok::<_, anyhow::Error>(())
+    if found.0.load(Ordering::Acquire) {
+        return Ok(());
     }
-    .await
-    .map_err(|error| internal_error(format!("failed to initialize secret tables: {error}")))
+    // Tables made here are gone again if this request rolls back, so only ones
+    // that were there already count as found.
+    if create_missing_secret_tables(transaction)
+        .await
+        .map_err(|error| internal_error(format!("failed to initialize secret tables: {error}")))?
+    {
+        found.0.store(true, Ordering::Release);
+    }
+    Ok(())
 }
 
 fn normalize_agent_handles(values: &[String]) -> Result<Vec<String>, (StatusCode, Json<ApiError>)> {
@@ -483,6 +509,7 @@ fn normalize_agent_handles(values: &[String]) -> Result<Vec<String>, (StatusCode
 
 async fn list_project_secrets(
     State(state): State<AppState>,
+    Extension(tables): Extension<SecretTablesFound>,
     headers: HeaderMap,
     AxumPath(project_id_raw): AxumPath<String>,
 ) -> Result<Json<Vec<ProjectSecretListItem>>, (StatusCode, Json<ApiError>)> {
@@ -521,7 +548,7 @@ async fn list_project_secrets(
 
     let project = load_project_record(&transaction, &project_id).await?;
     ensure_project_access(&transaction, &project, &access_context, None).await?;
-    ensure_secret_tables_for_request(&transaction).await?;
+    ensure_secret_tables_for_request(&transaction, &tables).await?;
 
     let rows = transaction
         .query(
@@ -646,6 +673,7 @@ async fn list_project_secrets(
 
 async fn create_project_secret(
     State(state): State<AppState>,
+    Extension(tables): Extension<SecretTablesFound>,
     headers: HeaderMap,
     AxumPath(project_id_raw): AxumPath<String>,
     Json(body): Json<CreateProjectSecretBody>,
@@ -692,7 +720,7 @@ async fn create_project_secret(
 
     let project = load_project_record(&transaction, &project_id).await?;
     ensure_project_write_access(&transaction, &project, &context, None).await?;
-    ensure_secret_tables_for_request(&transaction).await?;
+    ensure_secret_tables_for_request(&transaction, &tables).await?;
 
     let mut agent_handles = normalize_agent_handles(&body.agent_handles)?;
     if agent_handles.is_empty() && !body.agent_ids.is_empty() {
@@ -801,6 +829,7 @@ async fn create_project_secret(
 
 async fn update_project_secret(
     State(state): State<AppState>,
+    Extension(tables): Extension<SecretTablesFound>,
     headers: HeaderMap,
     AxumPath((project_id_raw, secret_id_raw)): AxumPath<(String, String)>,
     Json(body): Json<UpdateProjectSecretBody>,
@@ -856,7 +885,7 @@ async fn update_project_secret(
 
     let project = load_project_record(&transaction, &project_id).await?;
     ensure_project_write_access(&transaction, &project, &context, None).await?;
-    ensure_secret_tables_for_request(&transaction).await?;
+    ensure_secret_tables_for_request(&transaction, &tables).await?;
 
     // An update carries no name, so a new value for a secret stored under the
     // reserved name, or under one of the proxy route's, is refused by the name
@@ -1053,6 +1082,7 @@ async fn update_project_secret(
 
 async fn revoke_project_secret(
     State(state): State<AppState>,
+    Extension(tables): Extension<SecretTablesFound>,
     headers: HeaderMap,
     AxumPath((project_id_raw, secret_id_raw)): AxumPath<(String, String)>,
 ) -> Result<Json<RevokeProjectSecretResponse>, (StatusCode, Json<ApiError>)> {
@@ -1078,7 +1108,7 @@ async fn revoke_project_secret(
 
     let project = load_project_record(&transaction, &project_id).await?;
     ensure_project_write_access(&transaction, &project, &context, None).await?;
-    ensure_secret_tables_for_request(&transaction).await?;
+    ensure_secret_tables_for_request(&transaction, &tables).await?;
 
     let updated = transaction
         .execute(
@@ -1399,6 +1429,7 @@ async fn resolve_effective_agent_model_provider(
 
 async fn agent_secrets(
     State(state): State<AppState>,
+    Extension(tables): Extension<SecretTablesFound>,
     headers: HeaderMap,
     Json(body): Json<AgentSecretsRequest>,
 ) -> Result<Json<AgentSecretsResponse>, (StatusCode, Json<ApiError>)> {
@@ -1418,7 +1449,7 @@ async fn agent_secrets(
         .as_ref()
         .ok_or_else(|| internal_error("credential encryption key missing"))?;
 
-    if let Err(error) = ensure_secret_tables_once_for_agents(&state.pool).await {
+    if let Err(error) = ensure_secret_tables_once_for_agents(&state.pool, &tables).await {
         tracing::warn!(
             ?error,
             "failed to ensure secret tables before agent secrets"

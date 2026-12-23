@@ -582,8 +582,9 @@ test("each table of the list is expected from the migration after the one that c
     const creator = track.find(({ source }) => creates.test(readFileSync(source, "utf8")));
     assert.ok(creator, table);
     if (BOTH_ORDER_TABLES_CREATED_BY.has(table)) {
-      const made =
-        creator.version === RUN_TIME_TABLES.before ? track[track.indexOf(creator) - 1] : creator;
+      const made = RUN_TIME_TABLES.some(({ before }) => before === creator.version)
+        ? track[track.indexOf(creator) - 1]
+        : creator;
       assert.equal(made.version, BOTH_ORDER_TABLES_CREATED_BY.get(table), table);
     } else {
       assert.ok(creator.version <= LANE_BOUNDARY, `${table} ${creator.version}`);
@@ -593,6 +594,16 @@ test("each table of the list is expected from the migration after the one that c
     [...BOTH_ORDER_TABLES_CREATED_BY.keys()].filter((table) => !BOTH_ORDER_TABLES.includes(table)),
     [],
   );
+});
+
+test("each fixture of tables made at run time belongs to a migration", () => {
+  // The empty-database test finds a fixture by its migration's version, and
+  // would run without one whose version no migration has. Whoever renames such
+  // a migration changes its entry in RUN_TIME_TABLES too.
+  const track = validatePublicMigrationTrack().map(({ version }) => version);
+  for (const { before } of RUN_TIME_TABLES) {
+    assert.ok(track.includes(before), `RUN_TIME_TABLES names ${before}, which is no migration`);
+  }
 });
 
 test("a row the migration prints cannot rename a relation the id query listed", () => {

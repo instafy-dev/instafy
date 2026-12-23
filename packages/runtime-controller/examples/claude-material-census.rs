@@ -98,7 +98,7 @@ async fn run() -> anyhow::Result<Census> {
 
     let transaction = client.build_transaction().read_only(true).start().await?;
     let mut census = Census::default();
-    // The controller creates the table on first use.
+    // A database from before migration 20261225153204 may lack the table.
     let stored: bool = transaction
         .query_one("select to_regclass('project_secrets') is not null", &[])
         .await?

@@ -252,7 +252,9 @@ statement matches no rows, so the empty database still shows them. Before `20261
 test makes `project_provider_requests` and `project_provider_devices` with the DDL controllers
 before it ran the first time a route used them
 (`scripts/fixtures/provider-tables-made-at-run-time.sql`), so the migrations meet them, and their
-locks on them count, as in production. The test passes the
+locks on them count, as in production. Before `20261225153200` it does the same with the last
+five tables that controllers made at run time
+(`scripts/fixtures/controller-tables-made-at-run-time.sql`). The test passes the
 migration to psql as one `--command`, which psql sends to the server without reading it, so a
 psql meta-command in it is a syntax error there as in production, and its probe queries resolve
 every name in `pg_catalog`, so a table, view, function or operator the migration creates cannot
