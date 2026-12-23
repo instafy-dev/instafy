@@ -27,15 +27,28 @@ export async function testFormViews(browser) {
     });
     assert.equal(response.status, 200);
   };
+  // Delay the first live stream past a completed action. The submitting page
+  // has an empty snapshot and cannot rely on a previous Last-Event-ID.
+  let resume;
+  const gate = new Promise(resolve => { resume = resolve; });
   try {
+    await a.route("**/__bind/events*", async route => { await gate; await route.continue(); }, { times: 1 });
+    const firstSnapshot = a.waitForResponse("**/__bind/records");
     await Promise.all([a.goto(binder.shareUrl(site)), b.goto(binder.shareUrl(site))]);
+    await firstSnapshot;
     const choose = a.locator('[data-instafy-action="choose"]');
     await choose.getByLabel("Seat").selectOption("1");
     await choose.getByLabel("Rice bowl").selectOption("Ginger tofu");
     await choose.getByLabel("Extra lime").check();
     await choose.getByRole("button").click();
     await b.locator("#table").getByText("Ginger tofu + lime", { exact: true }).waitFor();
+    await b.waitForFunction(() => !instafyBind.active().length);
+    assert.equal(await choose.getAttribute("aria-busy"), "true");
+    resume();
     await choose.getByText("Seat 1 saved").waitFor();
+    await a.locator("#table").getByText("Ginger tofu + lime", { exact: true }).waitFor();
+    assert.equal(await choose.getAttribute("aria-busy"), null);
+    assert.equal(site.jobs.list().length, 1, "catch-up never repeats the submission");
     assert.deepEqual(scripts.sort(), ["/__bind/client.js", "/__bind/forms.mjs"]);
     assert.equal(await a.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 
@@ -150,7 +163,11 @@ export async function testFormViews(browser) {
     // A failed optional download reports the problem and never navigates
     // with an order in the URL or starts a permission request.
     await a.route("**/__bind/*.mjs", route => route.abort());
+    let snapshots = 0;
+    await a.route("**/__bind/records", route => ++snapshots === 1 ? route.fulfill({ status: 503 }) : route.continue());
+    const failed = a.waitForResponse("**/__bind/records");
     await a.reload();
+    assert.equal((await failed).status(), 503);
     await choose.getByRole("alert").waitFor();
     assert.equal(await choose.evaluate(form => form.inert), false);
     await review.evaluate(form => form.requestSubmit());
@@ -158,8 +175,17 @@ export async function testFormViews(browser) {
     assert.deepEqual(await a.evaluate(async () => {
       try { await instafyBind.location(); } catch (e) { return [e.name, e.code]; }
     }), ["LocationError", "unavailable"]);
+    await a.unroute("**/__bind/*.mjs");
+    await a.evaluate(() => instafyBind.forms());
+    assert.equal(await choose.getByRole("alert").count(), 0);
+    await choose.getByLabel("Seat").selectOption("2");
+    assert.equal(await a.evaluate(() => instafyBind.refresh()), true);
+    await a.locator("#approved").filter({ hasText: "Soup" }).waitFor();
+    assert.equal(await a.evaluate(() => instafyBind.refresh({ ifNeeded: true })), true);
+    assert.equal(snapshots, 2, "one retry and no extra successful read");
     assert.deepEqual(errors, []);
   } finally {
+    resume();
     await Promise.all([a.close(), b.close()]);
     await binder.close();
     cleanup(root);

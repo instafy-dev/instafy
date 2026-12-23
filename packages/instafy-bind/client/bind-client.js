@@ -70,7 +70,8 @@
   var parentOrigin = null;
   var parentOrigins = null; // the origins that may host this page in a frame (the binder's list + this origin); null until known
   var parentQueue = [];
-  var lastVersion = 0;
+  var lastVersion = -1;
+  var snapshot;
   var hasToken = false;
   var resolveReady;
   var ready = new Promise(function (resolve) { resolveReady = resolve; });
@@ -499,12 +500,20 @@
   function getJson(url) {
     return fetch(url, { cache: "no-store", headers: authHeaders(), credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; });
   }
-  function loadRecords() {
-    return getJson(base + "records").then(function (body) {
-      if (!body) return;
-      if (typeof body.v === "number") lastVersion = Math.max(lastVersion, body.v);
+  function loadRecords({ ifNeeded = false } = {}) {
+    if (!hostReady) return Promise.resolve(false);
+    // Initial readers share the in-flight or successful snapshot. A refresh
+    // after a completed action must see its writes, even during startup.
+    if (ifNeeded && snapshot) return snapshot;
+    const read = getJson(base + "records").then(function (body) {
+      if (!Array.isArray(body?.records)) return false;
       ingestRecords(body.records, "load");
-    }).catch(function () {});
+      if (snapshot === read) lastVersion = typeof body.v === "number" ? body.v : 0;
+      return true;
+    }).catch(() => false);
+    snapshot = read;
+    read.then(ok => { if (!ok && snapshot === read) snapshot = null; });
+    return read;
   }
   function loadStaticRecords() {
     // No binder (a static snapshot): load the records files bound.json and version.json name.
@@ -525,10 +534,15 @@
       }));
     });
   }
-  function openEvents(queryToken) {
+  function openEvents(queryToken, lastEventId) {
     if (typeof EventSource !== "function") return;
+    // Actions can finish before the first stream connects. Resume from
+    // health on that first request. The browser's Last-Event-ID wins later.
+    const url = new URL(base + "events");
+    if (Number.isSafeInteger(lastEventId)) url.searchParams.set("lastEventId", lastEventId);
     // The session cookie authenticates the stream; ?k= only when the browser refused the cookie.
-    var es = new EventSource(base + "events" + (queryToken ? "?k=" + encodeURIComponent(queryToken) : ""), { withCredentials: false });
+    if (queryToken) url.searchParams.set("k", queryToken);
+    var es = new EventSource(url.href, { withCredentials: false });
     HOST_TYPES.forEach(function (type) {
       es.addEventListener(type, function (e) {
         try { handleHost(JSON.parse(e.data), "sse"); } catch (err) { /* malformed frame */ }
@@ -547,7 +561,11 @@
   function poll() {
     var delay = pending.size ? 3000 : 30000;
     setTimeout(function () {
-      if (sseOpen || document.hidden || !hostReady) return poll();
+      if (document.hidden || !hostReady) return poll();
+      if (sseOpen) {
+        if (!snapshot && hasToken) loadRecords();
+        return poll();
+      }
       getJson(siteRoot + "data/version.json").then(function (v) {
         if (!v) return;
         if (v.jobs) Object.keys(v.jobs).forEach(function (id) {
@@ -555,7 +573,7 @@
             handleHost({ source: "instafy-host", v: 2, type: v.jobs[id], id: id, error: v.jobs[id] === "error" ? { code: "upstream", message: "See the binder log" } : undefined }, "poll");
           }
         });
-        if (typeof v.v === "number" && v.v > lastVersion) { lastVersion = v.v; return loadRecords(); }
+        if (typeof v.v === "number" && v.v > lastVersion) return loadRecords();
       }).catch(function () {}).then(poll);
     }, delay);
   }
@@ -776,6 +794,7 @@
   // controls later can call forms(root) again without wiring a form twice.
   const selector = "form[data-instafy-action]";
   const mounted = new WeakMap();
+  let formAttempt = 0;
   async function forms(root = document) {
     const found = root.matches?.(selector) ? [root] : [...root.querySelectorAll(selector)];
     const pending = found.filter(form => !mounted.has(form));
@@ -783,9 +802,14 @@
     const enabled = pending.filter(form => !form.inert);
     for (const form of enabled) form.inert = true;
     try {
-      const [{ mount }] = await Promise.all([import(base + "forms.mjs"), ready]);
+      // Browsers remember a failed module URL. Give an explicit retry a fresh URL.
+      const attempt = formAttempt;
+      const module = import(base + "forms.mjs" + (attempt ? "?retry=" + attempt : ""))
+        .catch(error => { formAttempt = attempt + 1; throw error; });
+      const [{ mount }] = await Promise.all([module, ready]);
       for (const form of pending) {
         if (mounted.has(form)) continue;
+        form.querySelector("[data-instafy-load-error]")?.remove();
         mounted.set(form, mount(form, api, (name = form.dataset.instafyAction) => catalog?.find(def => def.name === name)));
       }
     } finally {
@@ -802,6 +826,7 @@
     cancel: cancel,
     on: on,
     records: function (ref) { return allRecords(ref); },
+    refresh: loadRecords,
     pending: function () { return Array.from(pending.keys()); },
     pendingInfo: function (id) { var p = pending.get(id) || active.get(id); return p ? Object.assign({}, p, { cancelKey: undefined, timer: undefined, onStatus: undefined }) : null; },
     /** Running intents of every viewer: [{id, name, ref, status, mine}]. */
@@ -847,6 +872,7 @@
       for (const form of document.querySelectorAll(selector)) {
         if (mounted.has(form)) continue;
         const status = document.createElement("output");
+        status.setAttribute("data-instafy-load-error", "");
         status.setAttribute("role", "alert");
         status.textContent = "Could not load this form. Reload to try again.";
         form.append(status);
@@ -876,7 +902,7 @@
         syncAsks();
         hasToken = !health.token || cookieSet || !!health.viewer;
         finishReady({ connected: true, host: health.host, site: health.site, executors: health.executors, tokenRequired: !!health.token, hasToken: hasToken });
-        openEvents(token && !cookieSet ? token : "");
+        openEvents(token && !cookieSet ? token : "", health.lastEventId);
         return loadRecords();
       });
     })
