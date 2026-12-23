@@ -12,6 +12,7 @@ import { StudioDraftsProvider, useStudioDraftStore } from "../../../../workspace
 import { AutomationsPanel } from "../AutomationsPanel";
 
 const mocks = vi.hoisted(() => ({
+  proposal: vi.fn(), allowProposal: vi.fn(), revokeProposal: vi.fn(),
   connections: vi.fn(), revoke: vi.fn(), preview: vi.fn(), accept: vi.fn(),
   list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), stopJobs: vi.fn(), requirements: vi.fn(), agents: vi.fn(),
   openConversationTab: vi.fn(), requestUrlPush: vi.fn(),
@@ -23,7 +24,17 @@ vi.mock("../../../../projects/useProjects", () => ({ useProjects: () => ({ activ
 vi.mock("../../../../runtime/RuntimeStateProvider", () => ({ useOptionalRuntimeState: () => ({ runs: mocks.runs }) }));
 vi.mock("../../../../status/useStatus", () => ({ useStatus: () => ({ showStatus: mocks.showStatus }) }));
 vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({ useWorkspaceTabs: () => ({ openConversationTab: mocks.openConversationTab, requestUrlPush: mocks.requestUrlPush }) }));
-vi.mock("../../../../sdk/instafy", () => ({ controllerClient: { automations: { previewOffer: mocks.preview, acceptOffer: mocks.accept, listConnections: mocks.connections, revokeConnection: mocks.revoke, listForProject: mocks.list, create: mocks.create, update: mocks.update, delete: mocks.remove }, runs: { fetch: mocks.fetchRuns }, agents: { list: mocks.agents } } }));
+vi.mock("../../../../sdk/instafy", () => ({
+  controllerClient: {
+    automations: {
+      previewOffer: mocks.preview, acceptOffer: mocks.accept, listConnections: mocks.connections, revokeConnection: mocks.revoke,
+      getProposalPermission: mocks.proposal, grantProposalPermission: mocks.allowProposal, revokeProposalPermission: mocks.revokeProposal,
+      listForProject: mocks.list, create: mocks.create, update: mocks.update, delete: mocks.remove,
+    },
+    runs: { fetch: mocks.fetchRuns },
+    agents: { list: mocks.agents },
+  },
+}));
 vi.mock("../../../../features/turnEngineRegistry", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../../features/turnEngineRegistry")>()),
   turnEngineAgentAiOf: (provider?: string | null) => (provider === "claude-code" ? { engineId: provider } : null),
@@ -81,6 +92,9 @@ describe("automation activity and thread navigation", () => {
     mocks.runs = {};
     mocks.projectId = "project-a";
     mocks.userId = "user-a";
+    mocks.proposal.mockReset().mockResolvedValue(null);
+    mocks.allowProposal.mockReset();
+    mocks.revokeProposal.mockReset();
     mocks.preview.mockReset();
     mocks.accept.mockReset();
     mocks.connections.mockReset().mockResolvedValue([]);
@@ -276,6 +290,7 @@ describe("automation activity and thread navigation", () => {
     await press("automation-offer-accept");
     await vi.waitFor(() => expect(byTestId("automation-offer-result")?.textContent).toContain("Access granted"));
     await press("automation-revoke-connection");
+    expect(byTestId("automation-revoke-dialog-confirm")!.closest('[role="dialog"]')?.textContent).toContain("GitHub can still complete a pending auto-merge");
     await press("automation-revoke-dialog-confirm");
     if (lost) {
       await vi.waitFor(() => expect(byTestId("automation-connections-refresh")).not.toBeNull());
@@ -337,6 +352,94 @@ describe("automation activity and thread navigation", () => {
     expect(byTestId("automation-offer-open")).toBeNull();
     expect(mocks.preview).not.toHaveBeenCalled();
     expect(mocks.accept).not.toHaveBeenCalled();
+  });
+
+  const permission = { state: "granted", id: "permission-a", grantedAt: "2026-09-09T10:00:00Z" };
+  const proposalTarget = { automationId: privateTask.id, connectionId: binding.id };
+  async function editConnection(active = false) {
+    mocks.list.mockResolvedValue([{ ...privateTask, status: active ? "active" : "paused" }]);
+    mocks.connections.mockResolvedValue([binding]);
+    await render();
+    await choose("Edit");
+    await vi.waitFor(() => expect(mocks.proposal).toHaveBeenCalledWith({ ...proposalTarget, signal: expect.any(AbortSignal) }));
+  }
+
+  it("requires a separate decision for an exact publisher scope and confirms consent by reading it back", async () => {
+    mocks.proposal.mockResolvedValueOnce({ state: "available" }).mockResolvedValueOnce(permission);
+    mocks.allowProposal.mockResolvedValue(permission);
+    await editConnection();
+    await vi.waitFor(() => expect(byTestId("automation-proposal-review")).not.toBeNull());
+    await press("automation-proposal-review");
+    const dialog = byTestId("automation-proposal-dialog-confirm")!.closest('[role="dialog"]')!;
+    for (const value of [privateTask.id, privateTask.name, privateTask.projectId, binding.repositoryId,
+      "Installation 14", "one branch", "pull request", "auto-merge", "credentials", "deploy"]) {
+      expect(dialog.textContent).toContain(value);
+    }
+    await press("automation-proposal-dialog-cancel");
+    expect(mocks.allowProposal).not.toHaveBeenCalled();
+    await press("automation-proposal-review");
+    await press("automation-proposal-dialog-confirm");
+    await vi.waitFor(() => expect(byTestId("automation-proposal-revoke")).not.toBeNull());
+    expect(mocks.allowProposal).toHaveBeenCalledExactlyOnceWith(proposalTarget);
+    expect(mocks.proposal).toHaveBeenCalledTimes(2);
+    expect(mocks.accept).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it("lets an active owner revoke the exact proposal permission without removing metadata access", async () => {
+    mocks.proposal.mockResolvedValueOnce(permission).mockResolvedValueOnce({ state: "revoked" });
+    mocks.revokeProposal.mockResolvedValue({ state: "revoked" });
+    await editConnection(true);
+    await vi.waitFor(() => expect(byTestId("automation-proposal-revoke")).not.toBeNull());
+    await press("automation-proposal-revoke");
+    expect(byTestId("automation-proposal-dialog-confirm")!.closest('[role="dialog"]')?.textContent).toContain("GitHub can still complete a pending auto-merge");
+    expect(mocks.revokeProposal).not.toHaveBeenCalled();
+    await press("automation-proposal-dialog-confirm");
+    await vi.waitFor(() => expect(byTestId("automation-proposal-revoked")).not.toBeNull());
+    expect(mocks.revokeProposal).toHaveBeenCalledExactlyOnceWith({ ...proposalTarget, permissionId: permission.id });
+    expect(mocks.revoke).not.toHaveBeenCalled();
+    expect(byTestId("automation-revoke-connection")).not.toBeNull();
+    expect(byTestId("automation-proposal-review")).toBeNull();
+  });
+
+  it.each(["unsupported", "active", "revoked"])("keeps metadata usable without proposing on %s connections", async (mode) => {
+    mocks.proposal.mockResolvedValue(mode === "unsupported" ? null : { state: mode === "active" ? "available" : "revoked" });
+    await editConnection(mode === "active");
+    await vi.waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(byTestId("automation-revoke-connection")).not.toBeNull();
+    expect(byTestId("automation-proposal-review")).toBeNull();
+    expect(byTestId("automation-proposal-revoke")).toBeNull();
+    expect(mocks.allowProposal).not.toHaveBeenCalled();
+  });
+
+  it.each(["lost", "mismatch"])("refreshes %s proposal consent without retrying the write", async (mode) => {
+    mocks.proposal.mockResolvedValueOnce({ state: "available" })
+      .mockResolvedValueOnce({ ...permission, id: "another" }).mockResolvedValue(permission);
+    if (mode === "lost") mocks.allowProposal.mockRejectedValue(new Error("private diagnostic"));
+    else mocks.allowProposal.mockResolvedValue(permission);
+    await editConnection();
+    await vi.waitFor(() => expect(byTestId("automation-proposal-review")).not.toBeNull());
+    await press("automation-proposal-review");
+    await press("automation-proposal-dialog-confirm");
+    await vi.waitFor(() => expect(byTestId("automation-proposal-refresh")).not.toBeNull());
+    expect(document.body.textContent).not.toContain("private diagnostic");
+    expect(byTestId("automation-proposal-review")).toBeNull();
+    expect(byTestId("automation-proposal-revoke")).toBeNull();
+    await press("automation-proposal-refresh");
+    await vi.waitFor(() => expect(byTestId("automation-proposal-revoke")).not.toBeNull());
+    expect(mocks.allowProposal).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes a pending proposal decision when the connection is replaced", async () => {
+    mocks.proposal.mockResolvedValue({ state: "available" });
+    await editConnection();
+    await vi.waitFor(() => expect(byTestId("automation-proposal-review")).not.toBeNull());
+    await press("automation-proposal-review");
+    mocks.connections.mockResolvedValue([{ ...binding, id: "new", repositoryId: "7890" }]);
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ["automation-connections"] }); });
+    await vi.waitFor(() => expect(byTestId("automation-connections")?.textContent).toContain("7890"));
+    expect(byTestId("automation-proposal-dialog-confirm")).toBeNull();
+    expect(mocks.allowProposal).not.toHaveBeenCalled();
   });
 
   it("shows repository access only in Edit and revokes the exact connection only after confirmation", async () => {

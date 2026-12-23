@@ -50,3 +50,43 @@ pub(crate) async fn check_submission() -> anyhow::Result<()> {
     println!("{}", serde_json::json!({"current":current}));
     Ok(())
 }
+
+pub(crate) async fn check_paused_submission() -> anyhow::Result<()> {
+    let submission = input()?;
+    let pool = pool().await?;
+    let current = super::assignment::check_paused_submission(&pool, &submission).await;
+    println!("{}", serde_json::json!({"current":current}));
+    Ok(())
+}
+
+pub(crate) async fn check_proposal() -> anyhow::Result<()> {
+    let proposal = input()?;
+    let key = super::offer::github_app_key()?;
+    let pool = pool().await?;
+    let current = super::assignment::proposal::check(&pool, &proposal, async |g| {
+        crate::automation_github::verify(g, key.as_bytes()).await
+    })
+    .await;
+    println!("{}", serde_json::json!({"current":current}));
+    Ok(())
+}
+
+pub(crate) async fn record_merge() -> anyhow::Result<()> {
+    let change = input()?;
+    let pool = pool().await?;
+    let version = super::assignment::delivery::record_merge(&pool, &change)
+        .await
+        .map_err(|_| invalid())?;
+    println!("{}", serde_json::json!({"linkedVersion":version}));
+    Ok(())
+}
+
+pub(crate) async fn check_delivery() -> anyhow::Result<()> {
+    let change = input()?;
+    let pool = pool().await?;
+    let version = super::assignment::delivery::check_delivery(&pool, &change)
+        .await
+        .map_err(|_| invalid())?;
+    println!("{}", serde_json::json!({"linkedVersion":version}));
+    Ok(())
+}

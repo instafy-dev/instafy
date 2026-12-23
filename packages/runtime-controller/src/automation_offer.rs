@@ -137,13 +137,18 @@ pub(crate) async fn issue(
     Ok(s.request_id)
 }
 
-pub(crate) async fn command() -> anyhow::Result<()> {
-    let selection: Selection = super::command::input()?;
+pub(super) fn github_app_key() -> anyhow::Result<String> {
     let invalid = || anyhow::anyhow!("invalid GitHub metadata offer configuration");
     let key = std::env::var("INSTAFY_AUTOMATION_GITHUB_APP_PRIVATE_KEY").map_err(|_| invalid())?;
     if key.is_empty() || key.len() > 16384 {
         return Err(invalid());
     }
+    Ok(key)
+}
+
+pub(crate) async fn command() -> anyhow::Result<()> {
+    let selection: Selection = super::command::input()?;
+    let key = github_app_key()?;
     let pool = super::command::pool().await?;
     let id = issue(&pool, &selection, async |g| {
         automation_github::verify(g, key.as_bytes()).await

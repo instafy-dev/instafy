@@ -2600,6 +2600,245 @@ async fn automation_connections_offer_requires_exact_owner_consent() -> anyhow::
     }).await
 }
 
+async fn accept_test_metadata_offer(
+    case: &SupportAutomation,
+    task: Uuid,
+    repository: i64,
+) -> anyhow::Result<Uuid> {
+    let offer: Uuid = sql_one(
+        &case.pool,
+        "insert into automation_connection_offers
+             (automation_id,owner_id,project_id,action,app_id,installation_id,account_id,repository_id)
+         select id,user_id,project_id,'github.repository.metadata.read',11,12,13,$3
+           from automations where id=$1 and user_id=$2 returning id",
+        &[&task, &case.owner_id, &repository],
+    )
+    .await?;
+    let (status, receipt) = automation_json_request(
+        &case.app,
+        "POST",
+        &format!("/automations/{task}/connections/offers/{offer}/accept"),
+        &case.owner_token,
+        json!({}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    Ok(serde_json::from_value(receipt["id"].clone())?)
+}
+
+#[tokio::test]
+async fn automation_connections_proposal_permission_is_explicit_and_revocable() -> anyhow::Result<()>
+{
+    with_fixture("proposal-permission", async |case| {
+        case.set_status("paused").await?;
+        sql(
+            &case.pool,
+            "update support_automation_routes set enabled=false where id=$1",
+            &[&case.route_id],
+        )
+        .await?;
+        let owner = &case.owner_token;
+        let base = format!("/automations/{}/connections", case.automation_id);
+        let id = accept_test_metadata_offer(case, case.automation_id, 17).await?;
+        let target = format!("{base}/{id}/proposal-permission");
+        let body = json!({"action":"github.pull_request.propose"});
+        let call = async |method: &str, path: &str, actor: &str| {
+            automation_json_request(&case.app, method, path, actor, body.clone()).await
+        };
+        let metadata = call("GET", &base, owner).await?;
+        assert_eq!(metadata.1[0]["action"], "github.repository.metadata.read");
+        assert_eq!(
+            call("GET", &target, owner).await?,
+            (StatusCode::OK, json!({"state":"available"}))
+        );
+        for unexpected in [
+            json!({}),
+            json!({"action":"github.repository.metadata.read"}),
+            json!({"action":"github.pull_request.propose","repositoryId":"18"}),
+        ] {
+            assert_eq!(
+                automation_json_request(&case.app, "POST", &target, owner, unexpected)
+                    .await?
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let grant = async || call("POST", &target, owner).await;
+        case.set_status("active").await?;
+        assert_eq!(grant().await?.0, StatusCode::NOT_FOUND);
+        case.set_status("paused").await?;
+        sql(
+            &case.pool,
+            "update automations set locked_until=now()+interval '1 minute' where id=$1",
+            &[&case.automation_id],
+        )
+        .await?;
+        assert_eq!(grant().await?.0, StatusCode::NOT_FOUND);
+        sql(
+            &case.pool,
+            "update automations set locked_until=null where id=$1",
+            &[&case.automation_id],
+        )
+        .await?;
+
+        let (mut first, mut other) = tokio::try_join!(grant(), grant())?;
+        if first.0 != StatusCode::OK {
+            std::mem::swap(&mut first, &mut other);
+        }
+        assert_eq!((first.0, other.0), (StatusCode::OK, StatusCode::NOT_FOUND));
+        let permission: Uuid = serde_json::from_value(first.1["id"].clone())?;
+        let granted = first.1["grantedAt"]
+            .as_str()
+            .context("missing proposal time")?;
+        assert_eq!(
+            first.1,
+            json!({"state":"granted", "id":permission, "grantedAt":granted})
+        );
+        assert_eq!(call("GET", &target, owner).await?, first);
+        let revoke = format!("{target}/{permission}");
+        let runtime = Uuid::new_v4().to_string();
+        let scoped = mint_scoped_token(
+            &case.state.config,
+            ScopedTokenRequest {
+                audience: runtime.clone(),
+                subject: case.owner_id.to_string(),
+                project_id: case.project_id.to_string(),
+                origin_id: None,
+                runtime_id: Some(runtime),
+                protocol: None,
+                scopes: vec!["support.event".into()],
+                lease_id: Some(Uuid::new_v4().to_string()),
+                run_id: Some(Uuid::new_v4().to_string()),
+                prefer_runtime: None,
+                ttl_seconds: Some(300),
+            },
+        )
+        .map_err(|error| controller_error("scoped proposal fixture", error))?;
+        for (method, path) in [("GET", &target), ("POST", &target), ("DELETE", &revoke)] {
+            for user in [&case.reporter_token, &case.operator_token] {
+                assert_eq!(call(method, path, user).await?.0, StatusCode::NOT_FOUND);
+            }
+            for token in ["service-role-token", scoped.token.as_str()] {
+                assert_eq!(call(method, path, token).await?.0, StatusCode::UNAUTHORIZED);
+            }
+        }
+        case.set_status("active").await?;
+        assert_eq!(
+            call("DELETE", &format!("{target}/{id}"), owner).await?.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(call("GET", &target, owner).await?, first);
+        let revoked = (StatusCode::OK, json!({"state":"revoked"}));
+        assert_eq!(call("DELETE", &revoke, owner).await?, revoked);
+        assert_eq!(
+            call("DELETE", &revoke, owner).await?.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(call("GET", &target, owner).await?, revoked);
+        case.set_status("paused").await?;
+        assert_eq!(grant().await?.0, StatusCode::NOT_FOUND);
+        assert_eq!(call("GET", &base, owner).await?, metadata);
+        sql(
+            &case.pool,
+            "insert into conversation_participants (conversation_id,user_id,role,added_by)
+             values ($1,$2,'member',$3)",
+            &[&case.conversation_id, &case.operator_id, &case.owner_id],
+        )
+        .await?;
+        assert_eq!(call("GET", &target, owner).await?.0, StatusCode::FORBIDDEN);
+        assert_eq!(grant().await?.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            call("DELETE", &revoke, owner).await?.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(case.jobs().await?, 0);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn automation_connections_proposal_permission_stays_on_its_original_binding(
+) -> anyhow::Result<()> {
+    with_fixture("proposal-scope", async |case| {
+        case.set_status("paused").await?;
+        let project = Uuid::new_v4();
+        sql(
+            &case.pool,
+            "insert into projects(id, org_id, name, owner_user_id, project_type, status)
+             values ($1,$2,'another space',$3,'customer','active')",
+            &[&project, &case.org_id, &case.owner_id],
+        )
+        .await?;
+        let task: Uuid = sql_one(
+            &case.pool,
+            "insert into automations(project_id,user_id,name,schedule_kind,interval_hours,status)
+             values ($1,$2,'another task','hourly',1,'paused') returning id",
+            &[&project, &case.owner_id],
+        )
+        .await?;
+        let base = format!("/automations/{task}/connections");
+        let call = async |method: &str, path: &str| {
+            automation_json_request(
+                &case.app,
+                method,
+                path,
+                &case.owner_token,
+                json!({"action":"github.pull_request.propose"}),
+            )
+            .await
+        };
+        // A legacy metadata row has no receipt from the offer acceptance path.
+        let legacy: Uuid = sql_one(
+            &case.pool,
+            "insert into automation_connections
+               (automation_id,owner_id,project_id,action,app_id,installation_id,account_id,repository_id)
+             values ($1,$2,$3,'github.repository.metadata.read',11,12,13,18) returning id",
+            &[&task, &case.owner_id, &project],
+        )
+        .await?;
+        let unverified = format!("{base}/{legacy}/proposal-permission");
+        assert_eq!(call("GET", &unverified).await?.0, StatusCode::NOT_FOUND);
+        assert_eq!(call("POST", &unverified).await?.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            call("DELETE", &format!("{base}/{legacy}")).await?.0,
+            StatusCode::OK
+        );
+        let id = accept_test_metadata_offer(case, task, 18).await?;
+        let target = format!("{base}/{id}/proposal-permission");
+        let wrong = format!(
+            "/automations/{}/connections/{id}/proposal-permission",
+            case.automation_id
+        );
+        assert_eq!(call("POST", &wrong).await?.0, StatusCode::NOT_FOUND);
+        let (status, receipt) = call("POST", &target).await?;
+        assert_eq!(status, StatusCode::OK);
+        let permission: Uuid = serde_json::from_value(receipt["id"].clone())?;
+        assert_eq!(
+            call("DELETE", &format!("{base}/{id}")).await?.0,
+            StatusCode::OK
+        );
+        let next = accept_test_metadata_offer(case, task, 19).await?;
+        let current = format!("{base}/{next}/proposal-permission");
+        assert_eq!(call("GET", &target).await?.0, StatusCode::NOT_FOUND);
+        assert_eq!(call("POST", &target).await?.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            call("GET", &current).await?,
+            (StatusCode::OK, json!({"state":"available"}))
+        );
+        assert_eq!(call("POST", &current).await?.0, StatusCode::OK);
+        assert_eq!(
+            call("DELETE", &format!("{current}/{permission}")).await?.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(call("GET", &current).await?.1["state"], "granted");
+        assert_eq!(case.jobs().await?, 0);
+        cleanup_origin_project(&case.pool, &project).await?;
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 async fn automation_connections_verified_offer_is_owner_bound_and_single_use() -> anyhow::Result<()>
 {
@@ -2814,6 +3053,12 @@ async fn finish_support_assignment(
     )
     .await?;
     let report = case.report_with_shared_steps().await?;
+    sql(
+        &case.pool,
+        "update bug_reports set labels='[\"triage\",\"other\"]'::jsonb where id=$1",
+        &[&report],
+    )
+    .await?;
     case.tick().await?;
     let worker = lease_subscription_job(case, credential).await?;
     let job = &worker.lease["jobs"][0];
@@ -3150,3 +3395,227 @@ async fn completed_assignment_uses_the_stored_claim_for_one_submission() -> anyh
     })
     .await
 }
+
+fn merge_input(assignment: &Value) -> Value {
+    json!({"submission":single_submission(assignment),"repository":"example/widgets",
+           "number":42,"head":"e".repeat(40),"mergeCommit":"f".repeat(40)})
+}
+
+async fn merge_observation(
+    case: &SupportAutomation,
+    input: &Value,
+    record: bool,
+) -> anyhow::Result<Option<String>> {
+    use crate::automations::assignment::delivery::{check_delivery, record_merge, MergedChange};
+    let change: MergedChange = serde_json::from_value(input.clone())?;
+    if record {
+        record_merge(&case.pool, &change).await
+    } else {
+        check_delivery(&case.pool, &change).await
+    }
+}
+
+#[tokio::test]
+async fn completed_assignment_waits_for_delivery_once_and_stops_on_reply() -> anyhow::Result<()> {
+    with_fixture("support-delivery", verify_pending_delivery).await
+}
+
+async fn verify_pending_delivery(case: &SupportAutomation) -> anyhow::Result<()> {
+    let assignment = finish_support_assignment(case, false).await?;
+    let report: Uuid = serde_json::from_value(assignment["reportId"].clone())?;
+    let merge = merge_input(&assignment);
+    use crate::automations::assignment::{check_paused_submission, SingleSubmission};
+    let request: SingleSubmission = serde_json::from_value(merge["submission"].clone())?;
+    assert!(!check_paused_submission(&case.pool, &request).await);
+    assert!(merge_observation(case, &merge, true).await?.is_none());
+    assert!(merge_observation(case, &merge, false).await?.is_none());
+    case.set_status("paused").await?;
+    assert!(check_paused_submission(&case.pool, &request).await);
+    assert!(!single_current(case, &merge["submission"]).await?);
+    for (key, value) in [
+        ("repository", json!("example/../bad")),
+        ("number", json!(0)),
+        ("number", json!(9_007_199_254_740_992_u64)),
+        ("head", json!("0".repeat(40))),
+        ("head", json!("F".repeat(40))),
+        ("mergeCommit", merge["head"].clone()),
+    ] {
+        let mut malformed = merge.clone();
+        malformed[key] = value;
+        assert!(
+            merge_observation(case, &malformed, true).await?.is_none(),
+            "{key}"
+        );
+    }
+    let mut bad = merge.clone();
+    bad["submission"]["checkpoint"] = json!("0".repeat(64));
+    assert!(merge_observation(case, &bad, true).await?.is_none());
+    let mut conn = case.pool.get().await?;
+    let reply = conn.transaction().await?;
+    reply
+        .query_one(
+            "select id from bug_reports where id=$1 for update",
+            &[&report],
+        )
+        .await?;
+    assert!(merge_observation(case, &merge, true).await?.is_none());
+    assert!(!check_paused_submission(&case.pool, &request).await);
+    reply.rollback().await?;
+    drop(conn);
+    // SKIP LOCKED denies the competing writer. A concurrent commit can also
+    // force the serializable transaction to abort. Never retry either write.
+    let (one, two) = tokio::join!(
+        merge_observation(case, &merge, true),
+        merge_observation(case, &merge, true)
+    );
+    let result = |observation: anyhow::Result<Option<String>>| match observation {
+        Err(e)
+            if e.downcast_ref::<tokio_postgres::Error>()
+                .and_then(|e| e.code())
+                == Some(&tokio_postgres::error::SqlState::T_R_SERIALIZATION_FAILURE) =>
+        {
+            Ok(None)
+        }
+        other => other,
+    };
+    let (one, two) = (result(one)?, result(two)?);
+    assert_ne!(one.is_some(), two.is_some());
+    let version = one.or(two).expect("one link");
+    assert!(!check_paused_submission(&case.pool, &request).await);
+    assert_eq!(version.len(), 27);
+    let same = merge_observation(case, &merge, false).await?;
+    assert_eq!(same.as_ref(), Some(&version));
+    let linked: bool = sql_one(&case.pool,
+            "select b.status='open' and b.assignee is null and b.updated_at=d.linked_version
+                and b.github_issue_url='https://github.com/example/widgets/pull/42'
+                and b.labels->>0='triage' and b.labels->>1='other' and b.labels ? 'autofix:pending-release' and b.labels ? 'autofix:pr'
+                and b.labels ? ('autofix:head:'||repeat('e',40)) and not (b.labels ? 'autofix:claimed')
+                and (select count(*)=1 from agent_jobs where project_id=$2)
+                and (select count(*)=1 from runs where project_id=$2)
+                and (select count(*)=1 from support_automation_events where report_id=$1)
+             from bug_reports b join support_automation_events e on e.report_id=b.id
+             join support_automation_deliveries d on d.submission_id=e.id where b.id=$1",
+            &[&report, &case.project_id]).await?;
+    assert!(linked);
+    let progress = async |stage: &str| -> anyhow::Result<()> {
+        let (response, body) = automation_json_request(
+            &case.app,
+            "GET",
+            &format!("/support/reports/{report}"),
+            &case.reporter_token,
+            Value::Null,
+        )
+        .await?;
+        assert_eq!(response, StatusCode::OK);
+        assert_eq!(body["automationProgress"], json!({"stage":stage}));
+        assert!(body.get("githubIssueUrl").is_none() && body.get("labels").is_none());
+        Ok(())
+    };
+    progress("awaitingRelease").await?;
+    let restricted: bool = sql_one(&case.pool, "select relrowsecurity and not exists(
+             select from pg_roles where rolname in ('anon','authenticated','service_role')
+             and has_table_privilege(rolname,'public.support_automation_deliveries','SELECT,INSERT,UPDATE,DELETE'))
+             from pg_class where oid='public.support_automation_deliveries'::regclass",&[]).await?;
+    assert!(restricted);
+    assert!(merge_observation(case, &merge, true).await?.is_none());
+    for (key, value) in [
+        ("head", json!("1".repeat(40))),
+        ("mergeCommit", json!("2".repeat(40))),
+        ("number", json!(43)),
+        ("repository", json!("elsewhere/widgets")),
+    ] {
+        let mut other = merge.clone();
+        other[key] = value;
+        assert!(
+            merge_observation(case, &other, false).await?.is_none(),
+            "{key}"
+        );
+        assert!(
+            merge_observation(case, &other, true).await?.is_none(),
+            "{key}"
+        );
+    }
+    // A delivery can outlive the controller's short-lived grant history.
+    sql(
+        &case.pool,
+        "delete from origin_access_grants where project_id=$1",
+        &[&case.project_id],
+    )
+    .await?;
+    assert_eq!(merge_observation(case, &merge, false).await?, same);
+    sql(
+        &case.pool,
+        "update support_automation_routes set enabled=false where id=$1",
+        &[&case.route_id],
+    )
+    .await?;
+    assert!(merge_observation(case, &merge, false).await?.is_none());
+    sql(
+        &case.pool,
+        "update support_automation_routes set enabled=true where id=$1",
+        &[&case.route_id],
+    )
+    .await?;
+    assert_eq!(merge_observation(case, &merge, false).await?, same);
+    assert_eq!(
+        case.follow_up(report, Uuid::new_v4()).await?.0,
+        StatusCode::CREATED
+    );
+    progress("received").await?;
+    assert!(!check_paused_submission(&case.pool, &request).await);
+    assert_eq!(case.jobs().await?, 1);
+    let actionable: bool = sql_one(
+        &case.pool,
+        "select count(*)=1 from support_automation_events e join bug_reports b on b.id=e.report_id
+             where b.id=$1 and b.status='open' and e.kind='follow_up' and e.run_id is null
+               and e.activity_at=b.customer_last_message_at",
+        &[&report],
+    )
+    .await?;
+    assert!(actionable);
+    assert!(merge_observation(case, &merge, false).await?.is_none());
+    assert!(merge_observation(case, &merge, true).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn completed_assignment_preserves_the_claim_on_a_failed_link() -> anyhow::Result<()> {
+    with_fixture("support-link-rollback", verify_failed_link).await
+}
+
+async fn verify_failed_link(case: &SupportAutomation) -> anyhow::Result<()> {
+    let assignment = finish_support_assignment(case, false).await?;
+    let event: Uuid = serde_json::from_value(assignment["eventId"].clone())?;
+    let merge = merge_input(&assignment);
+    case.set_status("paused").await?;
+    sql(
+        &case.pool,
+        "insert into support_automation_deliveries(submission_id,proof,linked_version)
+             values($1,decode(repeat('00',32),'hex'),now())",
+        &[&event],
+    )
+    .await?;
+    assert!(merge_observation(case, &merge, true).await?.is_none());
+    let intact: bool = sql_one(&case.pool,
+            "select b.assignee='autofix' and b.github_issue_url is null and b.updated_at=e.claimed_version
+                    and b.labels ? 'autofix:claimed' from bug_reports b join support_automation_events e
+                    on b.id=e.report_id where e.id=$1",&[&event]).await?;
+    assert!(intact);
+    sql(
+        &case.pool,
+        "delete from support_automation_deliveries where submission_id=$1",
+        &[&event],
+    )
+    .await?;
+    sql(
+        &case.pool,
+        "delete from origin_access_grants where project_id=$1",
+        &[&case.project_id],
+    )
+    .await?;
+    assert!(merge_observation(case, &merge, true).await?.is_none());
+    Ok(())
+}
+
+#[path = "support_proposal_tests.rs"]
+mod proposal;

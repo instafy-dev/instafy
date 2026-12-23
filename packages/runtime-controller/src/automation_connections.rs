@@ -19,6 +19,14 @@ pub(super) fn router() -> Router<AppState> {
             "/automations/:automation_id/connections/:connection_id",
             delete(revoke),
         )
+        .route(
+            "/automations/:automation_id/connections/:connection_id/proposal-permission",
+            get(proposal_permission).post(grant_proposal),
+        )
+        .route(
+            "/automations/:automation_id/connections/:connection_id/proposal-permission/:permission_id",
+            delete(revoke_proposal),
+        )
 }
 
 // Called after the automation's FOR UPDATE lock. Enrollment takes a
@@ -103,12 +111,40 @@ enum Operation {
     Revoke(Uuid),
     Preview(Uuid),
     Accept(Uuid),
+    Proposal(Uuid, ProposalAction),
+}
+
+#[derive(Clone, Copy)]
+enum ProposalAction {
+    Read,
+    Grant,
+    Revoke(Uuid),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", deny_unknown_fields)]
+enum ProposalConsent {
+    #[serde(rename = "github.pull_request.propose")]
+    Propose {},
+}
+
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+enum ProposalPermission {
+    Available,
+    Granted {
+        id: Uuid,
+        #[serde(rename = "grantedAt")]
+        granted_at: DateTime<Utc>,
+    },
+    Revoked,
 }
 
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Receipt {
     Connections(Vec<Binding>),
+    Proposal(ProposalPermission),
     Offer {
         id: Uuid,
         #[serde(flatten)]
@@ -170,6 +206,51 @@ async fn accept(
     manage(&state, &headers, task, Operation::Accept(id)).await
 }
 
+async fn proposal_permission(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath((task, id)): AxumPath<(Uuid, Uuid)>,
+) -> Response {
+    manage(
+        &state,
+        &headers,
+        task,
+        Operation::Proposal(id, ProposalAction::Read),
+    )
+    .await
+}
+
+async fn grant_proposal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath((task, id)): AxumPath<(Uuid, Uuid)>,
+    body: Result<Json<ProposalConsent>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Json(ProposalConsent::Propose {}) =
+        body.map_err(|_| bad_request("explicit proposal consent required"))?;
+    manage(
+        &state,
+        &headers,
+        task,
+        Operation::Proposal(id, ProposalAction::Grant),
+    )
+    .await
+}
+
+async fn revoke_proposal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath((task, id, permission)): AxumPath<(Uuid, Uuid, Uuid)>,
+) -> Response {
+    manage(
+        &state,
+        &headers,
+        task,
+        Operation::Proposal(id, ProposalAction::Revoke(permission)),
+    )
+    .await
+}
+
 async fn manage(
     state: &AppState,
     headers: &HeaderMap,
@@ -188,14 +269,18 @@ async fn manage(
     let tx = client.transaction().await.map_err(storage)?;
     // Serialize acceptance with other offers, revocations and owner edits.
     // Read the latest grants only after acquiring the automation lock.
-    let owner_lock = if matches!(operation, Operation::Accept(_)) {
+    let owner_lock = if matches!(
+        operation,
+        Operation::Accept(_) | Operation::Proposal(_, ProposalAction::Grant)
+    ) {
         "for update of a for share of p"
     } else {
         "for share of a,p"
     };
     let automation = tx
         .query_opt(
-            &format!("select a.project_id, a.conversation_id, a.status, a.metadata ? 'supportSubscription' as pinned
+            &format!("select a.project_id, a.conversation_id, a.status, a.metadata ? 'supportSubscription' as pinned,
+                  a.locked_until is null as unlocked
            from automations a join projects p on p.id=a.project_id and p.owner_user_id=a.user_id
           where a.id=$1 and a.user_id=$2 and a.mode='prompt' and a.result_visibility='private'
             and p.status='active' and (p.expires_at is null or p.expires_at>clock_timestamp())
@@ -275,6 +360,14 @@ async fn manage(
                 expires_at: row.get("expires_at"),
             }
         }
+    } else if let Operation::Proposal(id, action) = operation {
+        if matches!(action, ProposalAction::Grant)
+            && (automation.get::<_, &str>("status") != "paused"
+                || !automation.get::<_, bool>("unlocked"))
+        {
+            return Err(unavailable());
+        }
+        Receipt::Proposal(manage_proposal(&tx, task, owner, space, id, action).await?)
     } else if let Operation::Revoke(id) = operation {
         // Never resolve a stale request to a replacement on the same task.
         let row = tx
@@ -315,4 +408,83 @@ async fn manage(
     };
     tx.commit().await.map_err(storage)?;
     Ok(Json(receipt))
+}
+
+// A proposal permission is separate owner consent attached to the original
+// accepted offer. Never infer it from repository metadata or reassign a grant
+// to a new connection. Publication still needs current provider and case proof.
+async fn manage_proposal(
+    tx: &tokio_postgres::Transaction<'_>,
+    task: Uuid,
+    owner: Uuid,
+    space: Uuid,
+    connection: Uuid,
+    action: ProposalAction,
+) -> Result<ProposalPermission, (StatusCode, Json<ApiError>)> {
+    let unavailable = || not_found("automation proposal permission unavailable");
+    let storage = |_| internal_error("failed to access proposal permission");
+    let row = tx.query_opt(
+        "select to_regclass('public.automation_proposal_permissions') is not null as supported,
+                exists (select from support_automation_routes r
+                         where r.automation_id=c.automation_id and r.retired_at is not null) as retired
+           from automation_connections c
+           join automation_connection_offers o on o.connection_id=c.id
+          where c.id=$1 and c.automation_id=$2 and c.owner_id=$3 and c.project_id=$4
+            and c.revoked_at is null and c.action='github.repository.metadata.read'
+            and o.revoked_at is null
+          for share of c,o skip locked",
+        &[&connection, &task, &owner, &space],
+    ).await.map_err(storage)?.ok_or_else(unavailable)?;
+    if !row.get::<_, bool>("supported")
+        || (matches!(action, ProposalAction::Grant) && row.get::<_, bool>("retired"))
+    {
+        return Err(unavailable());
+    }
+    let row = match action {
+        ProposalAction::Read => {
+            let Some(row) = tx
+                .query_opt(
+                    "select id, granted_at, revoked_at is not null as revoked
+                   from automation_proposal_permissions where connection_id=$1",
+                    &[&connection],
+                )
+                .await
+                .map_err(storage)?
+            else {
+                return Ok(ProposalPermission::Available);
+            };
+            if row.get::<_, bool>("revoked") {
+                return Ok(ProposalPermission::Revoked);
+            }
+            row
+        }
+        ProposalAction::Grant => tx
+            .query_opt(
+                "insert into automation_proposal_permissions (connection_id) values ($1)
+             on conflict (connection_id) do nothing returning id, granted_at",
+                &[&connection],
+            )
+            .await
+            .map_err(storage)?
+            .ok_or_else(unavailable)?,
+        ProposalAction::Revoke(permission) => {
+            if tx
+                .execute(
+                    "update automation_proposal_permissions set revoked_at=clock_timestamp()
+                  where connection_id=$1 and id=$2 and revoked_at is null",
+                    &[&connection, &permission],
+                )
+                .await
+                .map_err(storage)?
+                != 1
+            {
+                return Err(unavailable());
+            }
+            return Ok(ProposalPermission::Revoked);
+        }
+    };
+    Ok(ProposalPermission::Granted {
+        id: row.get("id"),
+        granted_at: row.get("granted_at"),
+    })
 }

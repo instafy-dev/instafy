@@ -148,3 +148,75 @@ begin
   exception when check_violation then null; end;
 end $$;
 rollback;
+
+-- Consent for a completed proposal is separate from the metadata offer.
+begin;
+do $$
+declare
+  owner_id_ uuid := '00000000-0000-0000-0000-000000000001';
+  space uuid := '00000000-0000-0000-0000-000000000020';
+  task uuid := '00000000-0000-0000-0000-000000000080';
+  cap text := 'github.repository.metadata.read';
+  offer uuid;
+  binding uuid;
+  consent uuid;
+  granted timestamptz;
+  activity timestamptz;
+  api_role text;
+begin
+  foreach api_role in array array['anon','authenticated','service_role'] loop
+    assert not has_table_privilege(api_role,'public.automation_proposal_permissions','select,insert,update,delete');
+    assert not has_function_privilege(api_role,
+      'public.automation_proposal_permission_current(uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,bigint,timestamptz)','execute');
+  end loop;
+  assert (select relrowsecurity from pg_class where oid='public.automation_proposal_permissions'::regclass);
+  assert not exists(select from automation_proposal_permissions);
+  update automations set status='paused',locked_until=null where id=task;
+  insert into automation_connection_offers(automation_id,owner_id,project_id,action,app_id,installation_id,account_id,repository_id)
+    values(task,owner_id_,space,cap,11,12,13,14) returning id into offer;
+  insert into automation_connections(automation_id,owner_id,project_id,action,app_id,installation_id,account_id,repository_id)
+    values(task,owner_id_,space,cap,11,12,13,14) returning id into binding;
+  begin
+    insert into automation_proposal_permissions(connection_id) values(binding);
+    raise exception 'unverified metadata binding accepted';
+  exception when check_violation then null; end;
+  update automation_connection_offers set connection_id=binding where id=offer;
+  update automations set status='active' where id=task;
+  assert automation_connection_current(binding,owner_id_,space,task,cap,11,12,13,14,clock_timestamp());
+  assert not automation_connection_current(binding,owner_id_,space,task,'github.pull_request.propose',11,12,13,14,clock_timestamp());
+  begin
+    insert into automation_proposal_permissions(connection_id) values(binding);
+    raise exception 'grant for active automation';
+  exception when check_violation then null; end;
+  update automations set status='paused' where id=task;
+  assert not automation_proposal_permission_current(gen_random_uuid(),binding,owner_id_,space,task,11,12,13,14,clock_timestamp());
+  insert into automation_proposal_permissions(connection_id,granted_at) values(binding,'epoch') returning id,granted_at into consent,granted;
+  assert granted>=now();
+  assert not automation_proposal_permission_current(consent,binding,owner_id_,space,task,11,12,13,14,granted);
+  activity:=clock_timestamp();
+  assert automation_proposal_permission_current(consent,binding,owner_id_,space,task,11,12,13,14,activity);
+  assert not automation_proposal_permission_current(consent,binding,owner_id_,space,task,11,12,13,15,activity);
+  assert not automation_proposal_permission_current(consent,binding,owner_id_,gen_random_uuid(),task,11,12,13,14,activity);
+  assert not automation_proposal_permission_current(consent,binding,owner_id_,space,task,11,12,13,14,'infinity');
+  assert not automation_connection_current(binding,owner_id_,space,task,cap,11,12,13,14,activity);
+  update automations set locked_until=clock_timestamp()+interval '1 minute' where id=task;
+  assert not automation_proposal_permission_current(consent,binding,owner_id_,space,task,11,12,13,14,activity);
+  update automations set locked_until=null where id=task;
+  begin
+    update automation_proposal_permissions set revoked_at=now(),granted_at='epoch' where id=consent;
+    raise exception 'changed consent history';
+  exception when check_violation then null; end;
+  update automation_proposal_permissions set revoked_at=now() where id=consent;
+  assert not automation_proposal_permission_current(consent,binding,owner_id_,space,task,11,12,13,14,activity);
+  begin
+    update automation_proposal_permissions set revoked_at=null where id=consent;
+    raise exception 'restored revoked consent';
+  exception when check_violation then null; end;
+  begin
+    insert into automation_proposal_permissions(connection_id) values(binding);
+    raise exception 'replayed revoked consent';
+  exception when unique_violation then null; end;
+  update automations set status='active' where id=task;
+  assert automation_connection_current(binding,owner_id_,space,task,cap,11,12,13,14,activity);
+end $$;
+rollback;

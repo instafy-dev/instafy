@@ -32,6 +32,18 @@ fn positive_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> 
     }
 }
 
+pub(crate) fn valid_repository(org: &str, repo: &str) -> bool {
+    (1..=39).contains(&org.len())
+        && !org.starts_with('-')
+        && !org.ends_with('-')
+        && org.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        && (1..=100).contains(&repo.len())
+        && !matches!(repo, "." | "..")
+        && repo
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+}
+
 impl GithubTarget {
     fn valid(&self) -> bool {
         let org = &self.organization;
@@ -44,15 +56,7 @@ impl GithubTarget {
         ]
         .iter()
         .all(|n| *n > 0)
-            && (1..=39).contains(&org.len())
-            && !org.starts_with('-')
-            && !org.ends_with('-')
-            && org.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-            && (1..=100).contains(&repo.len())
-            && !matches!(repo.as_str(), "." | "..")
-            && repo
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+            && valid_repository(org, repo)
     }
 
     fn owner(&self, v: &Value) -> bool {

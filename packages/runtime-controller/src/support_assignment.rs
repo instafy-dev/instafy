@@ -5,6 +5,11 @@ use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
+#[path = "support_delivery.rs"]
+pub(crate) mod delivery;
+#[path = "support_proposal.rs"]
+pub(crate) mod proposal;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Assignment {
@@ -169,7 +174,7 @@ enum Evidence<'a> {
 }
 
 pub(crate) async fn check_single_submission(pool: &PgPool, input: &SingleSubmission) -> bool {
-    observe(pool, Evidence::Single(input))
+    observe(pool, Evidence::Single(input), Phase::Active)
         .await
         .unwrap_or(false)
 }
@@ -178,12 +183,37 @@ pub(crate) async fn check_single_submission(pool: &PgPool, input: &SingleSubmiss
 // or a reusable authorization for an external action. A user reply, role
 // change or revocation can invalidate the observation immediately.
 pub(crate) async fn check_completed_assignment(pool: &PgPool, input: &Assignment) -> bool {
-    observe(pool, Evidence::Full(input)).await.unwrap_or(false)
+    observe(pool, Evidence::Full(input), Phase::Active)
+        .await
+        .unwrap_or(false)
 }
 
-async fn observe(pool: &PgPool, input: Evidence<'_>) -> anyhow::Result<bool> {
+// A registrar needs the original claim after the owner has paused the job.
+// This separate operation cannot treat an active job as paused or vice versa.
+pub(crate) async fn check_paused_submission(pool: &PgPool, input: &SingleSubmission) -> bool {
+    observe(pool, Evidence::Single(input), Phase::Paused)
+        .await
+        .unwrap_or(false)
+}
+
+async fn observe(pool: &PgPool, input: Evidence<'_>, phase: Phase) -> anyhow::Result<bool> {
     let mut client = pool.get().await?;
     let tx = client.transaction().await?;
+    prepare(&tx).await?;
+    let resolved;
+    let a = match input {
+        Evidence::Full(assignment) => assignment,
+        Evidence::Single(case) => {
+            resolved = case.resolve(&tx).await?;
+            &resolved
+        }
+    };
+    let current = locked_assignment(&tx, a, phase).await?;
+    tx.rollback().await?;
+    Ok(current)
+}
+
+async fn prepare(tx: &tokio_postgres::Transaction<'_>) -> anyhow::Result<()> {
     tx.batch_execute(
         "set transaction isolation level read committed;
          set local row_security = off;
@@ -192,13 +222,25 @@ async fn observe(pool: &PgPool, input: Evidence<'_>) -> anyhow::Result<bool> {
          set local lock_timeout = '500ms'",
     )
     .await?;
-    let resolved;
-    let a = match input {
-        Evidence::Full(assignment) => assignment,
-        Evidence::Single(case) => {
-            resolved = case.resolve(&tx).await?;
-            &resolved
-        }
+    Ok(())
+}
+
+enum Phase {
+    Active,
+    Paused,
+    // Only issued after locking a matching sealed delivery and report.
+    Linked(chrono::DateTime<chrono::Utc>),
+}
+
+async fn locked_assignment(
+    tx: &tokio_postgres::Transaction<'_>,
+    a: &Assignment,
+    phase: Phase,
+) -> anyhow::Result<bool> {
+    let (paused, linked) = match phase {
+        Phase::Active => (false, None),
+        Phase::Paused => (true, None),
+        Phase::Linked(version) => (true, Some(version)),
     };
     let (Some(activity), Some(version)) = (instant(&a.activity_at), instant(&a.claimed_version))
     else {
@@ -209,7 +251,8 @@ async fn observe(pool: &PgPool, input: Evidence<'_>) -> anyhow::Result<bool> {
     }
     let b = &a.binding;
     // Serialize with the report writer and with inserts referencing these
-    // parents. Take a new snapshot for the membership checks after locking.
+    // parents. Read-committed observers take a fresh snapshot after locking.
+    // The serializable registrar requires a separate post-commit observation.
     // NO KEY UPDATE on the route keeps ordinary report submissions unblocked.
     let parents = tx
         .query_opt(
@@ -267,6 +310,8 @@ async fn observe(pool: &PgPool, input: Evidence<'_>) -> anyhow::Result<bool> {
                     &a.enrollment,
                     &a.activity_at,
                     &a.checkpoint,
+                    &paused,
+                    &linked,
                 ],
             )
             .await?;
@@ -274,7 +319,6 @@ async fn observe(pool: &PgPool, input: Evidence<'_>) -> anyhow::Result<bool> {
             current = valid_save(a, &record.try_get::<_, Value>(0)?);
         }
     }
-    tx.rollback().await?;
     Ok(current)
 }
 
