@@ -648,9 +648,9 @@ Keep account identity in the avatar menu. Personal settings should not repeat an
 their categories. Team and space settings retain their scope because it identifies whose
 configuration is being changed.
 
-On first use, a missing personal profile is initialized from the sign-in provider's
-nonempty name, falling back to its username, plus its photo when supplied. Email addresses
-are not turned into default public names. Initialization inserts without replacing an
+On the first `GET /me/profile`, a missing personal profile is initialized from the sign-in
+provider's nonempty name, falling back to its username, plus its photo when supplied. Email
+addresses are not turned into default public names. Initialization inserts without replacing an
 existing row and rereads the saved result, so another tab's edit wins. Existing profiles,
 including deliberately cleared fields, are never reseeded by login or provider changes.
 Accounts with no supplied name keep an empty, editable Display name field.

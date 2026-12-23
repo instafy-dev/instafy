@@ -71,6 +71,7 @@ mod message_turns;
 mod model_defaults;
 mod multi_agent_plan;
 mod multi_agent_settings;
+mod my_profile;
 mod notification_platform;
 mod notifications;
 mod operator_admin;
@@ -571,6 +572,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(recommendations::router())
         .merge(projects::router())
         .merge(multi_agent_settings::router())
+        .merge(my_profile::router())
         .merge(research_settings::router())
         .merge(research_budget::router())
         .merge(managed_web_search::router())
