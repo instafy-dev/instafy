@@ -1,5 +1,5 @@
 import { ControllerApiError } from "../../../services/runtimeController/core";
-import { sitePreviewShownState, type ControllerSitePreview, type SitePreviewWakeResult } from "../../../services/runtimeController/previews";
+import { isSitePreviewsUnavailable, sitePreviewShownState, type ControllerSitePreview, type SitePreviewWakeResult } from "../../../services/runtimeController/previews";
 
 /**
  * Open on a stopped site that `instafy preview open` knows how to start: ask
@@ -12,11 +12,12 @@ export const WAKE_TIMEOUT_MS = 150_000;
 
 export class PreviewWakeError extends Error {
   /** The preview is gone or this person may no longer see it: waking again will not help. */
-  readonly gone: boolean;
-  constructor(message: string, gone = false) {
+  get gone(): boolean { return this.problem !== null; }
+  readonly problem: "missing" | "no_access" | null;
+  constructor(message: string, problem: "missing" | "no_access" | null = null) {
     super(message);
     this.name = "PreviewWakeError";
-    this.gone = gone;
+    this.problem = problem;
   }
 }
 
@@ -33,6 +34,13 @@ export const RUNTIME_OFFLINE = "runtime_offline";
  * kept in the record and the logs; the person reads what to do next.
  */
 export const START_FAILED_TEXT = "Couldn't start it. Ask Octo to start it again.";
+
+function wakeRefusal(cause: unknown): PreviewWakeError {
+  if (cause instanceof ControllerApiError && GONE_STATUSES.has(cause.status) && cause.code !== START_NEEDS_BUILDER) {
+    return new PreviewWakeError(wakeErrorText(cause), cause.status === 403 ? "no_access" : "missing");
+  }
+  return new PreviewWakeError(wakeErrorText(cause));
+}
 
 /** One short line for the card: what went wrong, never a stack or a URL. */
 export function wakeErrorText(cause: unknown): string {
@@ -82,17 +90,21 @@ export async function wakeUntilLive(deps: {
   const sleep = deps.sleep ?? defaultSleep;
   const now = deps.now ?? Date.now;
   const started = now();
-  let result: SitePreviewWakeResult;
+  if (signal?.aborted) throw abortError();
+  let lostReply = false;
   try {
-    result = await deps.wake(signal);
+    const result = await deps.wake(signal);
+    if (signal?.aborted) throw abortError();
+    if (result.state === "live") return null;
   } catch (cause) {
     if (signal?.aborted) throw abortError();
-    throw new PreviewWakeError(
-      wakeErrorText(cause),
-      cause instanceof ControllerApiError && GONE_STATUSES.has(cause.status) && cause.code !== START_NEEDS_BUILDER,
-    );
+    // A dropped connection or gateway error can hide an accepted start. Check
+    // the record once for evidence before following it. Never repeat the POST.
+    lostReply = cause instanceof TypeError || (cause instanceof ControllerApiError &&
+      [502, 503, 504].includes(cause.status) && !isSitePreviewsUnavailable(cause));
+    if (!lostReply) throw wakeRefusal(cause);
   }
-  if (result.state === "live") return null;
+  let confirmingFailure = false;
   for (;;) {
     await sleep(deps.intervalMs ?? WAKE_POLL_MS, signal);
     if (signal?.aborted) throw abortError();
@@ -101,14 +113,25 @@ export async function wakeUntilLive(deps: {
       preview = await deps.get(signal);
     } catch (cause) {
       if (signal?.aborted) throw abortError();
-      if (cause instanceof ControllerApiError && GONE_STATUSES.has(cause.status)) throw new PreviewWakeError(wakeErrorText(cause), true);
+      if (cause instanceof ControllerApiError) {
+        if (GONE_STATUSES.has(cause.status) || cause.status === 401 || cause.status === 429 || isSitePreviewsUnavailable(cause)) {
+          throw wakeRefusal(cause);
+        }
+      }
       // A passing network or server error: keep following until the deadline.
     }
+    if (signal?.aborted) throw abortError();
     if (preview) {
       deps.onPreview?.(preview);
-      if (preview.wake?.state === "failed") throw new PreviewWakeError(START_FAILED_TEXT);
-      if (preview.wake?.state !== "waking" && sitePreviewShownState(preview) === "live") return preview;
+      const state = preview.wake?.state;
+      if (state !== "failed" && state !== "waking" && sitePreviewShownState(preview) === "live") return preview;
+      if (state === "waking") lostReply = false;
+      // The tunnel can start answering just after the controller's last
+      // probe. Keep the progress indicator through one more fresh reading.
+      if (state === "failed" && confirmingFailure) throw new PreviewWakeError(START_FAILED_TEXT);
+      confirmingFailure = state === "failed";
     }
+    if (lostReply) throw new PreviewWakeError("Couldn't start it.");
     if (now() - started >= (deps.timeoutMs ?? WAKE_TIMEOUT_MS)) throw new PreviewWakeError("It's taking too long to start.");
   }
 }

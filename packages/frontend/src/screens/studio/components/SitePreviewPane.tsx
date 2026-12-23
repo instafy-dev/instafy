@@ -178,7 +178,7 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
   const [loadedFrame, setLoadedFrame] = useState<string | null>(null);
   /** The site's page loaded in this pane once: until then the pane says it is opening the site, from the press on. */
   const [pageLoadedOnce, setPageLoadedOnce] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | PreviewWakeError | null>(null);
   const [openingTab, setOpeningTab] = useState(false);
   /** The record says how to start the site again (`instafy preview open` recorded it); null until a record says. */
   const [restartable, setRestartable] = useState<boolean | null>(null);
@@ -311,7 +311,11 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
         ? current : { title: preview.title, port: preview.port, path: preview.path });
       setRestartable(preview.restartable === true);
       setCanStart(preview.canStart ?? null);
-      setHealth(sitePreviewShownState(preview));
+      const next = sitePreviewShownState(preview);
+      setHealth(next);
+      // The ordinary health poll can reopen the site after a failed start.
+      // Only that start notice is obsolete. Keep tab and page feedback.
+      if (next === "live") setFeedback(current => current instanceof PreviewWakeError ? null : current);
     } catch (cause) {
       if (signal?.aborted || !mounted.current || request !== healthRequest.current) return;
       const problem = sitePreviewProblem(cause);
@@ -328,7 +332,7 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
   useEffect(() => {
     if (!visible || !sessionWaits || healthSettled) return;
     const controller = new AbortController();
-    const tick = () => { if (document.visibilityState !== "hidden") void checkHealth(controller.signal); };
+    const tick = () => { if (!wakeRequest.current && document.visibilityState !== "hidden") void checkHealth(controller.signal); };
     tick();
     const timer = window.setInterval(tick, SITE_PREVIEW_HEALTH_POLL_MS);
     return () => { controller.abort(); window.clearInterval(timer); };
@@ -337,7 +341,7 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
   // the two never read it two ways.
   useEffect(() => {
     if (!visible || !sessionWaits || healthSettled) return;
-    return registerSitePreviewPaneCheck(previewId, () => { void checkHealth(undefined, true); });
+    return registerSitePreviewPaneCheck(previewId, () => { if (!wakeRequest.current) void checkHealth(undefined, true); });
   }, [checkHealth, healthSettled, previewId, sessionWaits, visible]);
 
   // The site answers again while this pane's session was refused as stopped:
@@ -362,6 +366,9 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
     if (waking || wakeRequest.current) return;
     const controller = new AbortController();
     wakeRequest.current = controller;
+    // The wake owns fresh checks until it ends. An older health read must
+    // never reopen the pane over a later refusal.
+    healthRequest.current += 1;
     setWaking(true);
     setFeedback(null);
     try {
@@ -377,7 +384,15 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
       void checkHealth(undefined, true);
     } catch (cause) {
       if (mounted.current && !controller.signal.aborted) {
-        setFeedback(cause instanceof PreviewWakeError ? cause.message : "Couldn't start it.");
+        const error = cause instanceof PreviewWakeError ? cause : new PreviewWakeError("Couldn't start it.");
+        if (error.problem) {
+          setHealth(error.problem);
+          setPage(null);
+        } else if (error.message === START_NEEDS_BUILDER_TEXT) {
+          setCanStart(false);
+        } else {
+          setFeedback(error);
+        }
       }
     } finally {
       if (wakeRequest.current === controller) wakeRequest.current = null;
@@ -392,7 +407,7 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
     wasVisible.current = visible;
   }, [visible]);
 
-  const shown: SitePreviewPaneState = waking ? "starting" : session === "ready" ? health : session === "stopped" && health === "not_responding" ? "stopped" : session;
+  const shown: SitePreviewPaneState = waking ? "starting" : session === "ready" || (session === "stopped" && healthSettled) ? health : session;
   const down = shown === "stopped" || shown === "not_responding";
   // The controller says who may start it: a stopped machine needs someone who may change the space; a site that
   // stopped answering on a running one restarts for anyone who may view it.
@@ -657,7 +672,7 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
             <OpenNewWindow className="h-4 w-4" aria-hidden="true" />
           </IconButton>
         </>}
-        feedback={feedback ?? mapUpdateMessage}
+        feedback={feedback instanceof PreviewWakeError ? feedback.message : feedback ?? mapUpdateMessage}
         feedbackTestId="site-preview-feedback"
         onDismissFeedback={feedback ? () => setFeedback(null) : mapUpdateMessage ? () => setMapUpdateMessage(null) : null}
       />}

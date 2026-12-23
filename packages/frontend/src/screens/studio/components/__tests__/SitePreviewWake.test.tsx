@@ -209,6 +209,23 @@ describe("the card wakes a stopped site on Open", () => {
     expect(disabled()).toBe(false);
   });
 
+  it("keeps starting through a failed probe when the next fresh check answers", async () => {
+    mocks.getSitePreview.mockResolvedValueOnce(stopped())
+      .mockResolvedValueOnce(record({ health: { listening: false, status: null }, wake: { state: "failed", startedAt: "t", error: null } }))
+      .mockResolvedValue(record());
+    mocks.wakeSitePreview.mockResolvedValue({ state: "waking" });
+    await render();
+    await press("[data-testid=preview-ready-open]");
+    await advance(2_000);
+    expect(text("[data-testid=preview-ready-status]")).toBe("Starting…");
+    expect(disabled()).toBe(true);
+    expect(opener.openPreview).not.toHaveBeenCalled();
+    await advance(2_000);
+    expect(mocks.wakeSitePreview).toHaveBeenCalledOnce();
+    expect(mocks.getSitePreview).toHaveBeenLastCalledWith("project-1", PREVIEW_ID, expect.anything(), { fresh: true });
+    expect(opener.openPreview).toHaveBeenCalledOnce();
+  });
+
   it("says a start that failed on the machine in plain words, and a press tries again", async () => {
     mocks.getSitePreview.mockResolvedValueOnce(record({ health: { listening: false, status: null } }))
       .mockResolvedValue(record({ health: { listening: false, status: null },
@@ -216,11 +233,30 @@ describe("the card wakes a stopped site on Open", () => {
     mocks.wakeSitePreview.mockResolvedValue({ state: "waking" });
     await render();
     await press("[data-testid=preview-ready-open]");
-    await advance(2_000);
+    await advance(4_000);
     expect(text("[data-testid=preview-ready-status]")).toBe("Couldn't start · Ask Octo to start it again");
     expect(container.querySelector("[data-testid=preview-ready-card]")!.innerHTML).not.toMatch(/4173|exit status|start command/);
     expect(opener.openPreview).not.toHaveBeenCalled();
     expect(disabled()).toBe(false);
+    mocks.getSitePreview.mockResolvedValue(record());
+    await advance(15_000);
+    expect(text("[data-testid=preview-ready-status]")).toBe("");
+    expect(mocks.wakeSitePreview).toHaveBeenCalledOnce();
+  });
+
+  it("stops following a stale starting record after a rate limit", async () => {
+    mocks.getSitePreview.mockResolvedValueOnce(stopped())
+      .mockResolvedValueOnce(record({ health: null, wake: { state: "waking", startedAt: "t", error: null } }))
+      .mockRejectedValue(apiError(429));
+    mocks.wakeSitePreview.mockResolvedValue({ state: "waking" });
+    await render();
+    await press("[data-testid=preview-ready-open]");
+    await advance(4_000);
+    expect(text("[data-testid=preview-ready-status]")).toContain("Asked too often");
+    expect(disabled()).toBe(false);
+    await advance(20_000);
+    expect(mocks.getSitePreview).toHaveBeenCalledTimes(3);
+    expect(opener.openPreview).not.toHaveBeenCalled();
   });
 
   it("follows a wake someone else started", async () => {
@@ -339,9 +375,50 @@ describe("the pane starts a stopped site again", () => {
     mocks.wakeSitePreview.mockResolvedValue({ state: "waking" });
     await render();
     await press("[data-testid=site-preview-wake]");
-    await advance(2_000);
+    await advance(4_000);
     expect(text("[data-testid=site-preview-feedback]")).toContain("Couldn't start it. Ask Octo to start it again.");
     expect(container.querySelector("[data-testid=site-preview-pane]")!.textContent).not.toContain("4173");
+  });
+
+  it("removes a failed-start notice when a later health check reopens the site", async () => {
+    mocks.createSitePreviewViewer.mockRejectedValueOnce(apiError(409)).mockResolvedValue({ viewerUrl: VIEWER, idleTimeoutSeconds: 1800, expiresAt: null });
+    mocks.getSitePreview.mockResolvedValueOnce(stopped())
+      .mockResolvedValue(stopped({ wake: { state: "failed", startedAt: "t", error: null } }));
+    mocks.wakeSitePreview.mockResolvedValue({ state: "waking" });
+    await render();
+    await press("[data-testid=site-preview-wake]");
+    await advance(4_000);
+    expect(text("[data-testid=site-preview-feedback]")).toContain("Couldn't start it.");
+    mocks.getSitePreview.mockResolvedValue(record());
+    await advance(15_000);
+    expect(frame()).not.toBeNull();
+    expect(text("[data-testid=site-preview-feedback]")).toBe("");
+    await advance(30_000);
+    expect(mocks.createSitePreviewViewer).toHaveBeenCalledTimes(2);
+    expect(mocks.wakeSitePreview).toHaveBeenCalledOnce();
+  });
+
+  it.each([[403, "no_access"], [404, "missing"]] as const)("keeps the pane closed after a wake check returns %i", async (status, state) => {
+    mocks.createSitePreviewViewer.mockRejectedValueOnce(apiError(409)).mockResolvedValue({ viewerUrl: VIEWER, idleTimeoutSeconds: 1800, expiresAt: null });
+    const refusalAt = Date.now() + 16_000;
+    mocks.getSitePreview.mockResolvedValueOnce(stopped())
+      .mockImplementation(async (_project, _id, _signal, options) => {
+        // The 15 s background timer must not supply a stale live reading during the wake.
+        if (!options?.fresh) return record();
+        if (Date.now() >= refusalAt) throw apiError(status);
+        return stopped({ wake: { state: "waking", startedAt: "t", error: null } });
+      });
+    mocks.wakeSitePreview.mockResolvedValue({ state: "waking" });
+    await render();
+    await press("[data-testid=site-preview-wake]");
+    await advance(15_000);
+    await advance(1_000);
+    expect(container.querySelector<HTMLElement>("[data-testid=site-preview-pane]")!.dataset.state).toBe(state);
+    expect(container.querySelector("[data-testid=site-preview-wake]")).toBeNull();
+    expect(frame()).toBeNull();
+    await advance(30_000);
+    expect(mocks.createSitePreviewViewer).toHaveBeenCalledOnce();
+    expect(mocks.getSitePreview).toHaveBeenCalledTimes(9);
   });
 
   it("stops following its wake when it closes", async () => {
@@ -356,6 +433,17 @@ describe("the pane starts a stopped site again", () => {
     await act(async () => root.render(<div />));
     await advance(20_000);
     expect(mocks.getSitePreview.mock.calls.length).toBe(polls);
+  });
+
+  it("removes Start again after the controller says a builder is required", async () => {
+    mocks.createSitePreviewViewer.mockRejectedValue(apiError(409));
+    mocks.getSitePreview.mockResolvedValue(stopped());
+    mocks.wakeSitePreview.mockRejectedValue(apiError(403, "start_needs_builder"));
+    await render();
+    await press("[data-testid=site-preview-wake]");
+    expect(text("[data-testid=site-preview-problem]")).toContain("Only people who can edit this space");
+    expect(container.querySelector("[data-testid=site-preview-wake]")).toBeNull();
+    expect(mocks.getSitePreview).toHaveBeenCalledOnce();
   });
 
   it("says who can start it, with no button, to a member who may not start the machine", async () => {

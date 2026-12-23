@@ -331,7 +331,12 @@ again** in its pane), Studio calls `POST /projects/:id/previews/:pid/wake`, then
   wake done; when the broker cannot be asked, the wake ends on the agent's word but the `preview.wake` event says
   `unverified`, not `live`, and Studio's own `GET` decides what it shows.
 - `GET` on the preview shows the wake as `wake: {state: "idle" | "waking" | "failed", startedAt?, error?}`. Studio
-  follows it until the site answers, then opens it. A failed wake records a fixed line ("the start command exited
+  follows it until the site answers, then opens it. If a network or gateway error hides the start response, Studio
+  checks the record once and follows a wake already in progress or opens a live site. It never repeats the start
+  automatically. After an accepted wake, Studio checks a failed result again on the next poll two seconds later
+  because the tunnel can start answering just after the controller's last probe. If the site comes back later,
+  the pane's ordinary health check clears the start warning when it reopens the site.
+  A failed wake records a fixed line ("the start command exited
   (exit status: 1) before the site answered on port 4173", "the space could not start; try again in a few minutes"),
   never a local path, user name or command line. Studio does not show that line, since it names ports and exit
   statuses: the card reads "Couldn't start · Ask Octo to start it again" (a press tries again) and the pane says
