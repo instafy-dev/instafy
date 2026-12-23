@@ -179,8 +179,11 @@ in the row of the browser turn it went on from, which is its row too. A turn who
 ended its run on the approval lane shows no draft, since the runtime replaces its reply. A draft
 whose turn shows no row yet is a row of its own.
 
-The runtime coalesces snapshots at 200 ms and caps their display text at 128 KiB. These are
-presentation limits: they do not limit model execution or truncate the durable final reply.
+The runtime sends the first snapshot immediately. It can send the next two after 16 ms and
+32 ms respectively, then at most once every 200 ms. Each send takes the newest text available,
+so a fast reply can grow beyond its first few characters before the final message arrives.
+The controller counts those two early updates per job, then requires at least 100 ms between
+publications. The 128 KiB draft cap does not truncate the durable final reply.
 The controller rechecks the runtime scope/generation and exact active job lease attempt on every
 request, then checks lease expiry against the database clock after locking the job. It publishes
 while holding that lock to order drafts before completion or cancellation. Old controllers that

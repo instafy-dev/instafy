@@ -7,7 +7,12 @@ use std::time::{Duration, Instant};
 
 const MAX_REPLY_DRAFT_BYTES: usize = 128 * 1024;
 const MIN_PUBLISH_GAP: Duration = Duration::from_millis(100);
-static LAST_PUBLISHED: Lazy<Mutex<HashMap<Uuid, Instant>>> =
+struct Publication {
+    at: Instant,
+    opening_updates: u8,
+}
+
+static LAST_PUBLISHED: Lazy<Mutex<HashMap<Uuid, Publication>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Debug, Deserialize)]
@@ -19,30 +24,39 @@ pub(crate) struct AgentReplyDraftPayload {
     text: String,
 }
 
-fn claim_publish_slot(job_id: Uuid) -> bool {
+fn claim_publish_slot(job_id: Uuid, now: Instant) -> bool {
     let Ok(mut entries) = LAST_PUBLISHED.lock() else {
         return false;
     };
-    let now = Instant::now();
-    if entries
-        .get(&job_id)
-        .is_some_and(|last| now.duration_since(*last) < MIN_PUBLISH_GAP)
-    {
-        return false;
+    if let Some(last) = entries.get_mut(&job_id) {
+        // Count the two opening updates here. A retry or a client-supplied
+        // sequence number cannot restart the burst allowance.
+        if last.opening_updates == 0 && now.duration_since(last.at) < MIN_PUBLISH_GAP {
+            return false;
+        }
+        last.opening_updates = last.opening_updates.saturating_sub(1);
+        last.at = now;
+        return true;
     }
     if entries.len() >= 1024 {
-        entries.retain(|_, last| now.duration_since(*last) < Duration::from_secs(60));
+        entries.retain(|_, last| now.duration_since(last.at) < Duration::from_secs(60));
         if entries.len() >= 1024 {
             if let Some(oldest) = entries
                 .iter()
-                .min_by_key(|(_, last)| **last)
+                .min_by_key(|(_, last)| last.at)
                 .map(|(id, _)| *id)
             {
                 entries.remove(&oldest);
             }
         }
     }
-    entries.insert(job_id, now);
+    entries.insert(
+        job_id,
+        Publication {
+            at: now,
+            opening_updates: 2,
+        },
+    );
     true
 }
 
@@ -149,7 +163,7 @@ pub(crate) async fn agent_reply_draft(
     {
         return Ok(Json(AgentMessageResponseBody { ok: true }));
     }
-    if claim_publish_slot(job_id) {
+    if claim_publish_slot(job_id, Instant::now()) {
         publish_controller_event_with_conversation(
             &state.events,
             crate::state::REPLY_DRAFT_EVENT,
@@ -167,4 +181,18 @@ pub(crate) async fn agent_reply_draft(
         .await
         .map_err(|error| internal_error(format!("failed to finish draft check: {error}")))?;
     Ok(Json(AgentMessageResponseBody { ok: true }))
+}
+
+#[test]
+fn the_opening_burst_does_not_disable_the_per_job_limit() {
+    let job = Uuid::new_v4();
+    let now = Instant::now();
+    let publish = |ms| claim_publish_slot(job, now + Duration::from_millis(ms));
+    assert!(publish(0));
+    assert!(publish(16));
+    assert!(publish(48));
+    assert!(!publish(49));
+    assert!(!publish(147));
+    assert!(publish(148));
+    assert!(!publish(149));
 }

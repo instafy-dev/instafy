@@ -232,15 +232,12 @@ async fn a_reply_draft_reaches_its_conversation_and_is_stored_nowhere() -> anyho
             })
         );
 
-        // Fast duplicate traffic is not published, but authorization is always
-        // rechecked so cancellation cannot be bypassed by a cached route.
-        let (status, _) = post_draft(&state, &bearer, draft(&job_id, 2, "Hell")).await?;
-        assert_eq!(status, StatusCode::OK);
-        assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
-        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-        let (status, _) = post_draft(&state, &bearer, draft(&job_id, 3, "Hello")).await?;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(events.try_recv()?.data["text"], "Hello");
+        // A short answer can finish inside the usual 100 ms publish gap.
+        for (seq, text) in [(2, "Hell"), (3, "Hello")] {
+            let (status, _) = post_draft(&state, &bearer, draft(&job_id, seq, text)).await?;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(events.try_recv()?.data["text"], text);
+        }
 
         let connection = pool.get().await?;
         let stored: i64 = connection
