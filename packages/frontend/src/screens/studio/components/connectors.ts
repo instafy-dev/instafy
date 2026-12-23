@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import { CubeScan, Discord, Github, Puzzle } from "iconoir-react";
+import { Cube, CubeScan, Discord, Github, Puzzle } from "iconoir-react";
 import { buildSkillImportMessage } from "../../../conversations/skillCommands";
 import { FreeFinanceMark, NotionMark, SlackMark } from "./connectorMarks";
 
@@ -182,6 +182,17 @@ export const CONNECTORS: readonly Connector[] = [
     featured: false,
     keywords: ["ar", "augmented reality", "3d", "glb", "usdz", "model", "scan", "measure"],
     clientFile: "scripts/ar.mjs",
+    secretNames: [],
+  },
+  {
+    ...skill("instafy-spatial", "instafy-dev/skills", "packs/spatial/.agents/skills"),
+    name: "Instafy Spatial",
+    mark: Cube,
+    category: "design",
+    availability: "available",
+    featured: false,
+    keywords: ["room scan", "gaussian splat", "spz", "ply", "furniture", "layout", "3d"],
+    clientFile: "spatial.mjs",
     secretNames: [],
   },
   CUSTOM_SKILL_IMPORT,

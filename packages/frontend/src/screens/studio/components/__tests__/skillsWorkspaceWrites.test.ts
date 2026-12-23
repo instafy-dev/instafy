@@ -37,20 +37,20 @@ describe("skills writes as versions", () => {
   it("turns a skill on with one manifest: write the target, delete the source", async () => {
     vi.mocked(files.readAt).mockResolvedValue(readOk());
     const result = await toggleSkillAsVersion({
-      projectId: "space-a", versioning: stateless, sourcePath: ".agents/skills/x/SKILL.md.disabled",
+      projectId: "space-a", versioning: stateless, sourcePath: ".agents/skills/x/SKILL.disabled.md",
       targetPath: ".agents/skills/x/SKILL.md", enabled: true, slug: "x", title: "X",
     });
     expect(result).toEqual({ ok: true });
     expect(files.readAt).toHaveBeenCalledWith({
-      projectId: "space-a", path: ".agents/skills/x/SKILL.md.disabled", routing: "default", originId: "origin-1",
+      projectId: "space-a", path: ".agents/skills/x/SKILL.disabled.md", routing: "default", originId: "origin-1",
     });
     expect(save.changes).toHaveBeenCalledExactlyOnceWith({
       projectId: "space-a",
       originId: "origin-1",
       files: [{ path: ".agents/skills/x/SKILL.md", content: "# Skill", encoding: "utf8" }],
-      deletes: [".agents/skills/x/SKILL.md.disabled"],
+      deletes: [".agents/skills/x/SKILL.disabled.md"],
       baseRev: REV,
-      expected: { ".agents/skills/x/SKILL.md.disabled": BLOB },
+      expected: { ".agents/skills/x/SKILL.disabled.md": BLOB, ".agents/skills/x/SKILL.md": null },
       commitMessage: "Turn on skill x",
     });
     expect(files.read).not.toHaveBeenCalled();
@@ -62,13 +62,13 @@ describe("skills writes as versions", () => {
       ok: false, stage: "apply", error: { status: 409, code: "main_busy", message: "", routeUnavailable: false },
     } as never);
     const result = await toggleSkillAsVersion({
-      projectId: "space-a", versioning: desktop, sourcePath: "a/SKILL.md", targetPath: "a/SKILL.md.disabled",
+      projectId: "space-a", versioning: desktop, sourcePath: "a/SKILL.md", targetPath: "a/SKILL.disabled.md",
       enabled: false, slug: "a", title: "A",
     });
     expect(save.changes).toHaveBeenCalledExactlyOnceWith({
       projectId: "space-a", originId: "desk-1",
-      files: [{ path: "a/SKILL.md.disabled", content: "# Skill", encoding: "utf8" }],
-      deletes: ["a/SKILL.md"], commitMessage: "Turn off skill a",
+      files: [{ path: "a/SKILL.disabled.md", content: "# Skill", encoding: "utf8" }],
+      deletes: ["a/SKILL.md"], expected: { "a/SKILL.disabled.md": null }, commitMessage: "Turn off skill a",
     });
     expect(result).toEqual({ ok: false, message: "The space is busy saving other changes. Try again in a moment." });
   });

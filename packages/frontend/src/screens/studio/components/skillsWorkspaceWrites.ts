@@ -62,7 +62,7 @@ export function skillsWorkspaceReads(
 /**
  * Turn a skill on or off: write the target file and delete the source in one
  * manifest. On the stateless gateway it carries the read's rev as `baseRev`;
- * the source's blob is sent as `expected` when the origin reports it.
+ * the target must still be absent and the source blob must match when known.
  */
 export async function toggleSkillAsVersion(params: {
   projectId: string;
@@ -93,7 +93,7 @@ export async function toggleSkillAsVersion(params: {
     files: [{ path: targetPath, content: read.file.contentText, encoding: "utf8" }],
     deletes: [sourcePath],
     ...(baseRev ? { baseRev } : {}),
-    ...(read.file.blobOid ? { expected: { [sourcePath]: read.file.blobOid } } : {}),
+    expected: { [targetPath]: null, ...(read.file.blobOid ? { [sourcePath]: read.file.blobOid } : {}) },
     commitMessage: `${enabled ? "Turn on" : "Turn off"} skill ${slug}`,
   });
   if (!result.ok) {

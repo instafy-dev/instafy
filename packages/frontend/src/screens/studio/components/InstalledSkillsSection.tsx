@@ -11,13 +11,13 @@ import { textTones } from "../../../styles/typography";
 import { StudioPopover } from "../../../components/aria/StudioPopover";
 import { useStudioDesktopLayout } from "../useStudioDesktopLayout";
 
-type InstalledSkillsSectionSkill = {
+export type InstalledSkillsSectionSkill = {
   id: string;
   slug: string;
   title: string;
   description: string | null;
   iconUrl: string | null;
-  status: "enabled" | "disabled";
+  status: "enabled" | "disabled" | "conflict";
   directoryPath: string;
   filePath: string;
   enabledPath: string;
@@ -172,6 +172,24 @@ export function InstalledSkillsSection({
       ) : (
         <div className="divide-y divide-slate-200 dark:divide-slate-800" data-testid="skills-list">
           {skills.map((skill) => {
+            if (skill.status === "conflict") {
+              return (
+                <div key={skill.id} className="space-y-2 py-3" data-testid={`skills-item-${skill.slug}`}>
+                  <Text as="p" variant="bodyStrong" className="break-words">{skill.title}</Text>
+                  <Text as="p" variant="bodyCompact" tone="secondary">
+                    Both skill files exist. Review them and move one out of this folder in Files.
+                  </Text>
+                  <div className="flex flex-wrap gap-3">
+                    {[skill.enabledPath, skill.disabledPath].map((filePath) => (
+                      <Button key={filePath} variant="text" preset="inline" isDisabled={workspaceUnavailable}
+                        onPress={() => onOpenSkillFile({ ...skill, filePath })}>
+                        {filePath.split("/").pop()}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              );
+            }
             const isTogglePending = togglePendingSkillId === skill.id;
             const isUninstallPending = uninstallPendingSkillId === skill.id;
             const iconFailed = brokenSkillIcons[skill.id] === true;

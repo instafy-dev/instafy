@@ -30,7 +30,7 @@ describe("CONNECTORS", () => {
     // developer entry follows. The first-run chip row is the first offer in an
     // empty chat, and leading it with a repo import says "this is for
     // programmers" before any copy can say otherwise.
-    expect(ids(CONNECTORS)).toEqual(["slack", "notion", "github", "discord", "freefinance", "instafy-ar", "other"]);
+    expect(ids(CONNECTORS)).toEqual(["slack", "notion", "github", "discord", "freefinance", "instafy-ar", "instafy-spatial", "other"]);
     const last = CONNECTORS[CONNECTORS.length - 1]!;
     expect(last.kind).toBe("other");
     expect(last.name).toBe("Import custom skill");
@@ -71,15 +71,12 @@ describe("CONNECTORS", () => {
   it("declares the secret names as variable names and never as copy", () => {
     // Not a word any customer reads: it is the trusted half of the key
     // findConnectorForSecret resolves on, so it has to be curated here.
+    expect(ids(PRODUCT_CONNECTORS.filter(entry => entry.kind === "skill" && !entry.secretNames.length)))
+      .toEqual(["instafy-ar", "instafy-spatial"]);
     const seen = new Set<string>();
     for (const entry of PRODUCT_CONNECTORS) {
       if (entry.kind !== "skill") {
         continue;
-      }
-      if (entry.id === "instafy-ar") {
-        expect(entry.secretNames).toEqual([]);
-      } else {
-        expect(entry.secretNames.length).toBeGreaterThan(0);
       }
       for (const name of entry.secretNames) {
         expect(name).toMatch(/^[A-Z][A-Z0-9_]*$/);
@@ -95,6 +92,14 @@ describe("CONNECTORS", () => {
     expect(ar.id).toBe("instafy-ar");
     expect(filterConnectors("augmented reality")).toContain(ar);
     expect(buildConnectorImportMessage(ar)).toBe(`/skills import ${source} --name instafy-ar --start`);
+  });
+
+  it("finds the opt-in room editor and imports the complete Spatial folder", () => {
+    const source = "https://github.com/instafy-dev/skills/tree/main/packs/spatial/.agents/skills/instafy-spatial";
+    const spatial = findConnectorForSkillImport(source)!;
+    expect(filterConnectors("room scan")).toContain(spatial);
+    expect(spatial.clientFile).toBe("spatial.mjs");
+    expect(buildConnectorImportMessage(spatial)).toBe(`/skills import ${source} --name instafy-spatial --start`);
   });
 
   it("resolves identity only when the secret name and the skill slug agree", () => {
@@ -157,6 +162,7 @@ describe("CONNECTORS", () => {
       discord: "soon",
       freefinance: "available",
       "instafy-ar": "available",
+      "instafy-spatial": "available",
       github: "available",
     });
     for (const entry of CONNECTORS) {
@@ -165,6 +171,7 @@ describe("CONNECTORS", () => {
           entry.id === "notion" ||
           entry.id === "github" ||
           entry.id === "instafy-ar" ||
+          entry.id === "instafy-spatial" ||
           entry.id === "freefinance",
       );
     }
@@ -273,11 +280,6 @@ describe("CONNECTORS", () => {
       expect(entry.source.split("/").pop()).toBe(entry.skillName);
       expect(entry.sourceLabel.trim().length).toBeGreaterThan(0);
       expect(entry.name.trim().length).toBeGreaterThan(0);
-      if (entry.id === "instafy-ar") {
-        expect(entry.secretNames).toEqual([]);
-      } else {
-        expect(entry.secretNames.length).toBeGreaterThan(0);
-      }
     }
   });
 

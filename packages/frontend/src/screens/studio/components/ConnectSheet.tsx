@@ -389,8 +389,8 @@ function ConfirmStage({
         </Text>
       ) : state === "conflict" ? (
         <Text as="p" variant="body" tone="secondary">
-          The folder <code className={CODE_CLASS}>{skillPath}</code> contains files but has no SKILL.md.
-          Move the folder somewhere safe before installing, then try again.
+          Check <code className={CODE_CLASS}>{skillPath}</code> for a missing or duplicate skill file.
+          Keep just one of SKILL.md or SKILL.disabled.md. Move the folder somewhere safe before a fresh install.
         </Text>
       ) : state === "disabled" ? (
         <Text as="p" variant="body" tone="secondary">

@@ -60,6 +60,7 @@ const IDENTITY_PRODUCT_NAMES: &[&str] = &[
     "discord",
     "freefinance",
     "instafy ar",
+    "instafy spatial",
     "google",
     "apple",
     "microsoft",
@@ -86,6 +87,7 @@ pub const CONNECTOR_IDENTITIES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     ("Instafy AR", "instafy-ar", &[]),
+    ("Instafy Spatial", "instafy-spatial", &[]),
 ];
 
 /// Our own name. A pack may say what the value lets Instafy do, because that is
