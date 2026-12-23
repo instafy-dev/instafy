@@ -265,10 +265,37 @@ pub(crate) fn instafy_git_dir(workspace_root: &Path) -> PathBuf {
     workspace_root.join(".instafy").join(".git")
 }
 
+/// Whether there is a config, even one that cannot be opened.
 fn instafy_git_dir_has_config(workspace_root: &Path) -> bool {
-    WorkspaceDir::open(workspace_root)
-        .and_then(|workspace| workspace.open_file(".instafy/.git/config"))
-        .is_ok()
+    !WorkspaceDir::open(workspace_root)
+        .and_then(|workspace| workspace.entry_kind(".instafy/.git/config"))
+        .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+}
+
+/// Whether `.instafy/.git` may hold commits that exist nowhere else: whether
+/// any file lies below `objects`, but for what Git was still writing (`tmp_`)
+/// and hidden files. A folder that cannot be read is an error, never a no.
+fn instafy_git_dir_holds_objects(workspace_root: &Path) -> std::io::Result<bool> {
+    let workspace = WorkspaceDir::open(workspace_root)?;
+    let mut folders = vec![".instafy/.git/objects".to_string()];
+    while let Some(folder) = folders.pop() {
+        let names = match workspace.open_dir(&folder) {
+            Ok(folder) => folder.list_names(usize::MAX)?,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for name in names.iter().map(|name| name.to_string_lossy()) {
+            if name.starts_with("tmp_") || name.starts_with('.') {
+                continue;
+            }
+            let path = format!("{folder}/{name}");
+            if workspace.entry_kind(&path)? == WorkspaceEntryKind::File {
+                return Ok(true);
+            }
+            folders.push(path);
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn validate_instafy_git_layout(workspace_root: &Path) -> Result<()> {
@@ -532,8 +559,17 @@ pub(crate) fn refresh_instafy_git_worktree_config(workspace_root: &Path) -> Resu
         .with_context(|| format!("failed to open workspace {:?}", workspace_root))?;
     let mut config_file = match workspace.open_file(".instafy/.git/config") {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error).context("protected git config is not safely contained"),
+        // Git opens a repository without its config, too. But that is what a
+        // deletion or a copy that was cut off leaves, and a save would then
+        // delete all files that are missing with the config.
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && !instafy_git_dir_holds_objects(workspace_root)
+                    .context("failed to read .instafy/.git/objects")? =>
+        {
+            return Ok(());
+        }
+        Err(error) => return Err(error).context("cannot open .instafy/.git/config"),
     };
 
     let mut existing = Vec::new();
@@ -634,7 +670,14 @@ fn remove_instafy_git_dir(workspace_root: &Path) -> Result<(), String> {
     match workspace.remove(".instafy/.git") {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("failed to remove protected git dir: {error}")),
+        Err(error) => {
+            // `git init` would take over what cannot be deleted, such as a
+            // folder of another user. The next apply tries again to delete it.
+            let aside = format!(".instafy/origin-staging/{}", Uuid::new_v4());
+            workspace
+                .rename(".instafy/.git", &aside)
+                .map_err(|_| format!("failed to remove protected git dir: {error}"))?;
+        }
     }
 
     Ok(())
@@ -1552,6 +1595,39 @@ pub(crate) fn checkout_for_refresh(
     Ok(fetched)
 }
 
+/// Whether the ref is there. A question that Git does not answer is an error,
+/// never a no.
+fn ref_exists(workspace_root: &Path, name: &str) -> Result<bool, OriginError> {
+    crate::workspace_git::WorkspaceGit::new(workspace_root, None)
+        .test(&["show-ref", "--verify", "--quiet", name])
+        .map_err(|error| OriginError::internal(error.to_string()))
+}
+
+/// Makes the branch from the remote's and checks it out. While the remote has
+/// no commit, the branch has none either, so that `/git/sync` can push the
+/// first one.
+fn make_branch(config: &ServerConfig, bearer_token: Option<&str>) -> Result<(), OriginError> {
+    let root = config.workspace_root.as_path();
+    let branch = config.git_branch.as_str();
+    let remote_branch = format!("{}/{branch}", config.git_remote_name);
+    // The protected config drops branch settings before the next Git command.
+    // Avoid writing an upstream only to remove it again.
+    let mut make = vec!["checkout", "--no-track", "-b", branch];
+    if ref_exists(root, &format!("refs/remotes/{remote_branch}"))? {
+        make.push(&remote_branch);
+    }
+    run_git_ok(root, &make, bearer_token)
+        .or_else(|error| {
+            // Another server on this folder may have made it by now, or may be
+            // making it. It keeps its commits, which `-B` would drop. `switch`
+            // takes only a branch: `checkout` takes a tag of that name too,
+            // which leaves the folder on no branch.
+            run_git_ok(root, &["switch", branch], bearer_token).map_err(|_| error)
+        })
+        .map_err(|error| OriginError::internal(error.to_string()))?;
+    Ok(())
+}
+
 fn ensure_git_checkout_with_fetch(
     config: &ServerConfig,
     bearer_token: Option<&str>,
@@ -1564,21 +1640,32 @@ fn ensure_git_checkout_with_fetch(
     let workspace_root = config.workspace_root.as_path();
     validate_instafy_git_layout(workspace_root)
         .map_err(|error| OriginError::internal(error.to_string()))?;
-    let mut stale_cleanup_error: Option<String> = None;
-    let instafy_git_dir_exists = WorkspaceDir::open(workspace_root)
-        .and_then(|workspace| workspace.entry_kind(".instafy/.git"))
-        .is_ok_and(|kind| kind == WorkspaceEntryKind::Directory);
-    let configured = instafy_git_dir_exists && instafy_git_dir_has_config(workspace_root);
-    if instafy_git_dir_exists && !configured {
-        if let Err(error) = remove_instafy_git_dir(workspace_root) {
-            stale_cleanup_error = Some(error);
-        }
-    }
+    let configured = instafy_git_dir_has_config(workspace_root);
     // Git requires a repository for --local. An exact match from the
     // pinned gitdir also answers the repo probe. A miss or error proves
     // nothing, so still check the repo before choosing repair or init.
     let remote_matches = configured && checkout_remote_matches(config, remote_url);
-    let existing_repo = remote_matches || is_git_repo(workspace_root);
+    let no_files = || {
+        workspace_dir_empty(workspace_root)
+            .map_err(|error| OriginError::internal(error.to_string()))
+    };
+    let holds_objects = || {
+        instafy_git_dir_holds_objects(workspace_root).map_err(|error| {
+            OriginError::internal(format!("failed to read .instafy/.git/objects: {error}"))
+        })
+    };
+    let existing_repo = remote_matches
+        || (configured
+            && match git_status_success(workspace_root, &["rev-parse", "--git-dir"]) {
+                Ok(is_one) => is_one,
+                // A power cut can spoil the config of a first `git init`.
+                Err(_) if no_files()? && !holds_objects()? => false,
+                Err(error) => {
+                    return Err(OriginError::internal(format!(
+                        "failed to open the repository in .instafy/.git: {error:#}"
+                    )))
+                }
+            });
     if existing_repo {
         if !remote_matches {
             repair_checkout_remote(config, remote_url, bearer_token)
@@ -1588,14 +1675,7 @@ fn ensure_git_checkout_with_fetch(
         fetch_existing().map_err(|error| OriginError::internal(error.to_string()))?;
 
         // Ensure the branch is checked out (or created from the remote tracking ref).
-        let local_branch_ref = format!("refs/heads/{}", config.git_branch);
-        let has_local_branch = git_status_success(
-            workspace_root,
-            &["show-ref", "--verify", "--quiet", &local_branch_ref],
-        )
-        .unwrap_or(false);
-
-        if has_local_branch {
+        if ref_exists(workspace_root, &format!("refs/heads/{}", config.git_branch))? {
             run_git_ok(
                 workspace_root,
                 &["checkout", &config.git_branch],
@@ -1607,19 +1687,7 @@ fn ensure_git_checkout_with_fetch(
             let remote_branch_ref = format!("refs/remotes/{}", remote_branch);
             let (head, remote_tip) = checkout_tips(workspace_root, &remote_branch_ref)?;
 
-            // If the branch exists but is still "unborn" (no commits yet), and the remote
-            // branch now has commits, reset to the remote tip so later operations (rebase/push)
-            // have a valid HEAD.
-            if head.is_none() {
-                if remote_tip.is_some() {
-                    run_git_ok(
-                        workspace_root,
-                        &["checkout", "-B", &config.git_branch, &remote_branch],
-                        bearer_token,
-                    )
-                    .map_err(|error| OriginError::internal(error.to_string()))?;
-                }
-            } else if remote_tip.is_some()
+            if remote_tip.is_some()
                 // Equal tips need no merge checks or merge, which would rewrite ORIG_HEAD.
                 && remote_tip != head
                 && !has_tracked_worktree_changes(workspace_root, bearer_token)
@@ -1657,37 +1725,20 @@ fn ensure_git_checkout_with_fetch(
                 }
             }
         } else {
-            let remote_branch = format!("{}/{}", config.git_remote_name, config.git_branch);
-            let remote_branch_ref = format!("refs/remotes/{}", remote_branch);
-            let has_remote_branch = git_status_success(
-                workspace_root,
-                &["show-ref", "--verify", "--quiet", &remote_branch_ref],
-            )
-            .unwrap_or(false);
-
-            if has_remote_branch {
-                run_git_ok(
-                    workspace_root,
-                    &["checkout", "-B", &config.git_branch, &remote_branch],
-                    bearer_token,
-                )
-                .map_err(|error| OriginError::internal(error.to_string()))?;
-            } else {
-                // Empty remotes can report success on fetch but have no branch tips yet.
-                // Keep the local branch "unborn" so /git/sync can push the first commit.
-                run_git_ok(
-                    workspace_root,
-                    &["checkout", "-B", &config.git_branch],
-                    bearer_token,
-                )
-                .map_err(|error| OriginError::internal(error.to_string()))?;
-            }
+            make_branch(config, bearer_token)?;
         }
     } else {
+        // Git also turns down a repository that it cannot read right now, so
+        // one with objects stays. But without a config and without a file, it
+        // is the rest of a deletion that was cut off.
+        if (configured || !no_files()?) && holds_objects()? {
+            return Err(OriginError::internal(
+                "the repository in .instafy/.git is damaged or not complete; it was kept, because it holds objects"
+                    .to_string(),
+            ));
+        }
         // Fresh checkout into an explicit gitdir to avoid a `.git/` directory in the workspace.
-        if !workspace_dir_empty(workspace_root)
-            .map_err(|error| OriginError::internal(error.to_string()))?
-        {
+        if !no_files()? {
             return Err(OriginError::internal(
                 "workspace root is not empty but ORIGIN_GIT_REMOTE_URL is set".to_string(),
             ));
@@ -1697,11 +1748,7 @@ fn ensure_git_checkout_with_fetch(
             .and_then(|workspace| workspace.create_dir_all(".instafy"))
             .with_context(|| format!("failed to create .instafy dir in {:?}", workspace_root))
             .map_err(|error| OriginError::internal(error.to_string()))?;
-        if stale_cleanup_error.is_none() {
-            if let Err(error) = remove_instafy_git_dir(workspace_root) {
-                stale_cleanup_error = Some(error);
-            }
-        }
+        let stale_cleanup_error = remove_instafy_git_dir(workspace_root).err();
 
         run_git_ok(
             workspace_root,
@@ -1742,37 +1789,7 @@ fn ensure_git_checkout_with_fetch(
         fetch_checkout(config, bearer_token)
             .map_err(|error| OriginError::internal(error.to_string()))?;
 
-        let remote_branch = format!("{}/{}", config.git_remote_name, config.git_branch);
-        let remote_branch_ref = format!("refs/remotes/{}", remote_branch);
-        let has_remote_branch = git_status_success(
-            workspace_root,
-            &["show-ref", "--verify", "--quiet", &remote_branch_ref],
-        )
-        .unwrap_or(false);
-        if has_remote_branch {
-            // The protected config drops branch settings before the next Git
-            // command. Avoid writing an upstream only to remove it again.
-            run_git_ok(
-                workspace_root,
-                &[
-                    "checkout",
-                    "--no-track",
-                    "-B",
-                    &config.git_branch,
-                    &remote_branch,
-                ],
-                bearer_token,
-            )
-            .map_err(|error| OriginError::internal(error.to_string()))?;
-        } else {
-            // Fresh + empty remote: leave the local branch unborn until first sync.
-            run_git_ok(
-                workspace_root,
-                &["checkout", "-B", &config.git_branch],
-                bearer_token,
-            )
-            .map_err(|error| OriginError::internal(error.to_string()))?;
-        }
+        make_branch(config, bearer_token)?;
     }
 
     // Rewriting even identical settings invalidates the reduced config and
@@ -5508,6 +5525,7 @@ mod tests {
         let sandbox = tempdir()?;
         // Inspect the checkout itself. The next Git command would already
         // have removed any branch configuration from the protected config.
+        // Only note a change: a checkout that fails is tried once more.
         let _wrapper = crate::test_support::GitWrapper::install(
             sandbox.path(),
             r#"case " $* " in
@@ -5515,11 +5533,12 @@ mod tests {
                     before=$(cat .instafy/.git/config) || exit 1
                     git "$@" || exit $?
                     after=$(cat .instafy/.git/config) || exit 1
-                    test "$before" = "$after" || { echo "unexpected config rewrite" >&2; exit 1; }
+                    test "$before" = "$after" || touch .instafy/.git/config.rewritten
                     exit 0 ;;
             esac"#,
         );
         let (workspace, config) = checked_out_workspace(sandbox.path())?;
+        assert!(!workspace.join(".instafy/.git/config.rewritten").exists());
         assert_eq!(fs::read_to_string(workspace.join("README.md"))?, "hello\n");
         assert_eq!(
             super::git_stdout(&workspace, &["symbolic-ref", "HEAD"], None)?,
@@ -5595,7 +5614,7 @@ mod tests {
             config.git_remote_url.as_deref().unwrap()
         ));
         let error = ensure_git_checkout(&config, None).unwrap_err();
-        assert!(error.to_string().contains("workspace root is not empty"));
+        assert!(error.to_string().contains("it was kept"));
         assert_eq!(fs::read_to_string(workspace.join("README.md"))?, "hello\n");
         Ok(())
     }
@@ -6005,6 +6024,388 @@ mod tests {
             .join("config")
             .exists());
 
+        Ok(())
+    }
+
+    /// A checkout with a commit that exists nowhere else, and that commit.
+    /// Without files, the space is one the server may check out anew.
+    fn workspace_with_an_unpushed_commit(
+        root: &Path,
+        with_files: bool,
+    ) -> anyhow::Result<(PathBuf, ServerConfig, String)> {
+        let (workspace, config) = checked_out_workspace(root)?;
+        fs::write(workspace.join("README.md"), "only here\n")?;
+        run_git_ok(&workspace, &["commit", "-am", "only here"], None)?;
+        if !with_files {
+            fs::remove_file(workspace.join("README.md"))?;
+        }
+        let commit = optional_head_rev(&workspace)?.context("no commit")?;
+        Ok((workspace, config, commit))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_that_cannot_be_opened_never_costs_the_repository() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        for with_files in [true, false] {
+            let sandbox = tempdir()?;
+            let (workspace, config, commit) =
+                workspace_with_an_unpushed_commit(sandbox.path(), with_files)?;
+            let path = workspace.join(".instafy/.git/config");
+            let aside = workspace.join(".instafy/.git/config.aside");
+            for in_its_place in ["nothing", "a folder", "a link", "a file without permission"] {
+                if in_its_place == "nothing" && !with_files {
+                    // `the_rest_of_a_deletion_is_checked_out_anew`
+                    continue;
+                }
+                fs::rename(&path, &aside)?;
+                match in_its_place {
+                    "nothing" => {}
+                    "a folder" => fs::create_dir(&path)?,
+                    "a link" => symlink("config.aside", &path)?,
+                    _ => {
+                        fs::write(&path, "")?;
+                        fs::set_permissions(&path, Permissions::from_mode(0o000))?;
+                        if File::open(&path).is_ok() {
+                            // Permissions do not stop root.
+                            continue;
+                        }
+                    }
+                }
+
+                let answer = ensure_git_checkout(&config, None);
+                assert!(aside.exists(), "{in_its_place}: deleted, {answer:?}");
+                let error = answer.unwrap_err().to_string();
+                let reason = match in_its_place {
+                    "nothing" => "it was kept, because it holds objects",
+                    _ => "cannot open .instafy/.git/config: ",
+                };
+                assert!(error.contains(reason), "{in_its_place}: {error}");
+                // Nor does a save go on: all that is missing would be deleted.
+                let save = run_git_ok(&workspace, &["add", "--all"], None);
+                let error = format!("{:#}", save.unwrap_err());
+                assert!(
+                    error.contains("cannot open .instafy/.git/config: "),
+                    "{in_its_place}: {error}"
+                );
+
+                // Once it opens again, so does everything the repository holds.
+                if path.is_dir() {
+                    fs::remove_dir(&path)?;
+                }
+                fs::rename(&aside, &path)?;
+                ensure_git_checkout(&config, None)?;
+                assert_eq!(optional_head_rev(&workspace)?.as_ref(), Some(&commit));
+            }
+        }
+        Ok(())
+    }
+
+    /// Git still opens what a deletion that was cut off can leave, and so does
+    /// a `git init` on top of it. A save from there would delete every file of
+    /// the space.
+    #[cfg(unix)]
+    #[test]
+    fn the_rest_of_a_deletion_is_checked_out_anew() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        for can_be_deleted in [true, false] {
+            let sandbox = tempdir()?;
+            let (workspace, config) = checked_out_workspace(sandbox.path())?;
+            fs::remove_file(workspace.join("README.md"))?;
+            fs::remove_file(workspace.join(".instafy/.git/config"))?;
+            let folder = workspace.join(".instafy/.git/objects/00");
+            fs::create_dir_all(&folder)?;
+            fs::write(folder.join("of-another-user"), "")?;
+            if !can_be_deleted {
+                // Permissions do not stop root, who deletes it all the same.
+                fs::set_permissions(&folder, Permissions::from_mode(0o555))?;
+            }
+            let answer = ensure_git_checkout(&config, None);
+            // The sandbox has to go, too.
+            for aside in fs::read_dir(workspace.join(".instafy/origin-staging"))
+                .into_iter()
+                .flatten()
+            {
+                let folder = aside?.path().join("objects/00");
+                fs::set_permissions(&folder, Permissions::from_mode(0o755))?;
+            }
+            answer?;
+            assert_eq!(fs::read_to_string(workspace.join("README.md"))?, "hello\n");
+            let status = super::git_stdout(&workspace, &["status", "-s", "-uno"], None)?;
+            assert_eq!(status, "", "can be deleted: {can_be_deleted}");
+        }
+        Ok(())
+    }
+
+    /// That git turns a repository down, or fails, does not prove that no
+    /// commit is in it. Only a space without files is checked out anew.
+    #[cfg(unix)]
+    #[test]
+    fn a_repository_that_git_turns_down_keeps_its_objects() -> anyhow::Result<()> {
+        for (case, packed) in [
+            ("no HEAD", false),
+            ("no HEAD", true),
+            ("objects is a file", false),
+            ("git fails", false),
+        ] {
+            let sandbox = tempdir()?;
+            let root = sandbox.path();
+            let (workspace, config, commit) = workspace_with_an_unpushed_commit(root, false)?;
+            if packed {
+                // Without `-n`, git also writes `objects/info/packs`.
+                run_git_ok(&workspace, &["repack", "-adqn"], None)?;
+            }
+            let a_file = case == "objects is a file";
+            let name = if a_file { "objects" } else { "HEAD" };
+            let path = workspace.join(".instafy/.git").join(name);
+            let aside = path.with_extension("aside");
+            let answer = if case == "git fails" {
+                let _wrapper = crate::test_support::GitWrapper::install(root, "exit 1");
+                ensure_git_checkout(&config, None)
+            } else {
+                fs::rename(&path, &aside)?;
+                if a_file {
+                    fs::write(&path, "")?;
+                }
+                let answer = ensure_git_checkout(&config, None);
+                assert!(
+                    aside.exists(),
+                    "{case}, packed {packed}: deleted, {answer:?}"
+                );
+                if a_file {
+                    fs::remove_file(&path)?;
+                }
+                fs::rename(&aside, &path)?;
+                answer
+            };
+            assert!(answer.is_err(), "{case}, packed {packed}");
+            ensure_git_checkout(&config, None)?;
+            assert_eq!(
+                optional_head_rev(&workspace)?.as_ref(),
+                Some(&commit),
+                "{case}, packed {packed}: {answer:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// A question that git fails to answer is not a no, so the branch keeps
+    /// its commits: they went when the server made the branch once more.
+    #[cfg(unix)]
+    #[test]
+    fn a_branch_that_git_cannot_find_right_now_keeps_its_commits() -> anyhow::Result<()> {
+        for (failing, on_another_branch, refused) in [
+            (
+                "*' show-ref --verify --quiet refs/heads/main '*",
+                false,
+                true,
+            ),
+            ("*' show-ref --verify --quiet '*", true, true),
+            (
+                "*' show-ref --verify HEAD '*|*' rev-parse --verify HEAD '*",
+                false,
+                false,
+            ),
+        ] {
+            let sandbox = tempdir()?;
+            let root = sandbox.path();
+            let (workspace, config, commit) = workspace_with_an_unpushed_commit(root, true)?;
+            if on_another_branch {
+                run_git_ok(
+                    &workspace,
+                    &["checkout", "-b", "other", "origin/main"],
+                    None,
+                )?;
+            }
+            let wrapper = crate::test_support::GitWrapper::install(
+                root,
+                &format!(
+                    r#"case " $* " in
+                        {failing}) echo 'fatal: Needed a single revision' >&2; exit 128 ;;
+                    esac"#
+                ),
+            );
+            let answer = ensure_git_checkout(&config, None);
+            drop(wrapper);
+            let branch = super::git_stdout(&workspace, &["rev-parse", "refs/heads/main"], None)?;
+            assert_eq!(branch.trim(), commit, "{failing}: {answer:?}");
+            assert_eq!(answer.is_err(), refused, "{failing}: {answer:?}");
+
+            ensure_git_checkout(&config, None)?;
+            assert_eq!(optional_head_rev(&workspace)?.as_ref(), Some(&commit));
+            assert_eq!(
+                fs::read_to_string(workspace.join("README.md"))?,
+                "only here\n"
+            );
+        }
+        Ok(())
+    }
+
+    /// `git checkout <name>` takes a tag of that name too. The folder would
+    /// then be on no branch, and what is committed there on none either.
+    #[test]
+    fn a_tag_is_not_checked_out_in_place_of_the_branch() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let (workspace, mut config) = checked_out_workspace(sandbox.path())?;
+        let seed = sandbox.path().join("seed");
+        run_git(&seed, &["tag", "release"])?;
+        run_git(&seed, &["checkout", "-b", "release"])?;
+        fs::write(seed.join("README.md"), "released\n")?;
+        run_git(&seed, &["commit", "-am", "release"])?;
+        run_git(
+            &seed,
+            &["push", "origin", "refs/heads/release", "refs/tags/release"],
+        )?;
+        config.git_branch = "release".to_string();
+        // Work that is not saved stops `checkout -b`.
+        fs::write(workspace.join("README.md"), "not saved\n")?;
+        assert!(ensure_git_checkout(&config, None).is_err());
+        let head = super::git_stdout(&workspace, &["symbolic-ref", "HEAD"], None)?;
+        assert_eq!(head.trim(), "refs/heads/main");
+        assert_eq!(
+            fs::read_to_string(workspace.join("README.md"))?,
+            "not saved\n"
+        );
+        Ok(())
+    }
+
+    /// While git fails to say whether the remote has the branch, none is made:
+    /// the server would start without the remote's files and report success.
+    #[cfg(unix)]
+    #[test]
+    fn a_first_checkout_fails_while_git_cannot_find_the_remote_branch() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let root = sandbox.path();
+        let (remote, workspace) = (root.join("remote.git"), root.join("workspace"));
+        seed_remote_with_readme(root, &remote)?;
+        fs::create_dir_all(&workspace)?;
+        let config = revert_test_config(&workspace, &remote)?;
+        let wrapper = crate::test_support::GitWrapper::install(
+            root,
+            r#"case " $* " in
+                *' show-ref --verify --quiet refs/remotes/origin/main '*) exit 128 ;;
+            esac"#,
+        );
+        let answer = ensure_git_checkout(&config, None);
+        drop(wrapper);
+        assert!(answer.is_err(), "started without the remote's files");
+        ensure_git_checkout(&config, None)?;
+        assert_eq!(fs::read_to_string(workspace.join("README.md"))?, "hello\n");
+        Ok(())
+    }
+
+    /// Two servers can start on one folder. The branch that the other one made,
+    /// and committed to, stays as it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_branch_that_another_server_makes_meanwhile_keeps_its_commits() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let root = sandbox.path();
+        let (workspace, config, commit) = workspace_with_an_unpushed_commit(root, true)?;
+        run_git_ok(&workspace, &["checkout", "--detach", "origin/main"], None)?;
+        run_git_ok(&workspace, &["branch", "-D", "main"], None)?;
+        let wrapper = crate::test_support::GitWrapper::install(
+            root,
+            &format!(
+                r#"case " $* " in
+                    *' checkout --no-track '*) git --git-dir .instafy/.git branch main {commit} ;;
+                esac"#
+            ),
+        );
+        let answer = ensure_git_checkout(&config, None);
+        drop(wrapper);
+        assert_eq!(optional_head_rev(&workspace)?, Some(commit), "{answer:?}");
+        answer?;
+        assert_eq!(
+            fs::read_to_string(workspace.join("README.md"))?,
+            "only here\n"
+        );
+        Ok(())
+    }
+
+    /// While the remote has no commit, every call finds a branch without one.
+    #[test]
+    fn a_branch_without_a_commit_stays_until_the_remote_has_one() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let root = sandbox.path();
+        let remote = root.join("remote.git");
+        run_git(root, &["init", "--bare", "remote.git"])?;
+        let workspace = root.join("workspace");
+        fs::create_dir_all(&workspace)?;
+        let config = revert_test_config(&workspace, &remote)?;
+        for call in 1..=3 {
+            ensure_git_checkout(&config, None)?;
+            assert_eq!(optional_head_rev(&workspace)?, None, "call {call}");
+            fs::write(workspace.join("draft.txt"), "a draft\n")?;
+        }
+        seed_remote_with_readme(root, &remote)?;
+        ensure_git_checkout(&config, None)?;
+        assert!(optional_head_rev(&workspace)?.is_some());
+        assert_eq!(fs::read_to_string(workspace.join("README.md"))?, "hello\n");
+        assert_eq!(
+            fs::read_to_string(workspace.join("draft.txt"))?,
+            "a draft\n"
+        );
+        Ok(())
+    }
+
+    /// A `git init` can stop after each of these steps, and a first fetch or a
+    /// power cut can add to it: a space without files opens all the same.
+    #[test]
+    fn a_git_init_that_never_finished_is_done_again() -> anyhow::Result<()> {
+        let steps = [
+            ("config", "[core]\n\trepositoryformatversion = 0\n"),
+            ("refs/", ""),
+            ("HEAD", "ref: refs/heads/main\n"),
+            ("objects/", ""),
+            ("objects/pack/", ""),
+            ("objects/info/", ""),
+            ("objects/00/", ""),
+            ("objects/pack/tmp_pack_1", "a part of a pack"),
+            ("objects/.DS_Store", "from the Finder"),
+            ("HEAD", ""),
+        ];
+        let sandbox = tempdir()?;
+        let remote_dir = sandbox.path().join("remote.git");
+        seed_remote_with_readme(sandbox.path(), &remote_dir)?;
+        for done in 0..=steps.len() + 3 {
+            // Last, all of it but the config, which Git opens as well. Then with
+            // zeros in the config, as after a power cut, and a folder for it.
+            let made = steps.get(..done).unwrap_or(&steps[1..steps.len() - 1]);
+            let workspace = sandbox.path().join(format!("workspace-{done}"));
+            let git_dir = workspace.join(".instafy/.git");
+            fs::create_dir_all(&git_dir)?;
+            for (step, contents) in made {
+                match step.strip_suffix('/') {
+                    Some(folder) => fs::create_dir(git_dir.join(folder))?,
+                    None => fs::write(git_dir.join(step), contents)?,
+                }
+            }
+            match done.saturating_sub(steps.len()) {
+                2 => fs::write(git_dir.join("config"), [0; 36])?,
+                3 => fs::create_dir(git_dir.join("config"))?,
+                _ => {}
+            }
+            let config = revert_test_config(&workspace, &remote_dir)?;
+            let spoiled = done > steps.len() + 1;
+            if done < 4 || spoiled {
+                // It can also stop while it holds this lock, which no other
+                // `git init` gets past. Next to files, nothing is cleared away.
+                let (lock, file) = (git_dir.join("config.lock"), workspace.join("file"));
+                fs::write(&lock, "")?;
+                fs::write(&file, "")?;
+                let error = ensure_git_checkout(&config, None).unwrap_err().to_string();
+                assert!(lock.exists(), "after {done} steps: deleted next to a file");
+                assert_eq!(error.contains("/config"), spoiled, "{error}");
+                fs::remove_file(&file)?;
+            }
+            ensure_git_checkout(&config, None)
+                .map_err(|error| anyhow::anyhow!("after {done} steps: {error}"))?;
+            assert_eq!(fs::read_to_string(workspace.join("README.md"))?, "hello\n");
+            // What `git init` notes about the disk is there.
+            let config = fs::read_to_string(git_dir.join("config"))?;
+            assert!(config.contains("repositoryformatversion"), "{config}");
+        }
         Ok(())
     }
 
