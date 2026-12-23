@@ -46,34 +46,39 @@ export const COMPACTION_STATUS_LABEL = "Re-organizing my thoughts";
  * Keep queued and approval-blocked lanes distinct from actual execution. What
  * the queued ones wait for (`waits`, resolveTypingTurnLines) follows their
  * count. A start of the space's machine (`starting`, the waiting copy) takes
- * the count's place, but never that of a turn's own words: the machine is not
- * what that turn waits for.
+ * the count's place, unless those lines speak for every queued turn: then none
+ * of them waits for that machine.
  */
 export function resolveMultiAgentTypingStatus(
   agents: readonly { displayName: string; status: RunRecord["status"] }[],
   { waits = [], starting = null }: {
-    waits?: readonly { displayName: string; line: string }[];
+    waits?: readonly { displayName: string; line: string; turns: number }[];
     starting?: { label: string; ariaLabel: string } | null;
   } = {},
 ): { phase: TypingIndicatorPhase; label: string; ariaLabel: string } {
-  if (starting && waits.length === 0) {
-    return { phase: "waiting", label: starting.label, ariaLabel: starting.ariaLabel };
-  }
   const working = agents.filter(agent => agent.status === "in_progress");
   const queued = agents.filter(agent => agent.status === "queued");
   const approval = agents.filter(agent => agent.status === "awaiting_approval");
+  const lines = waits.map(wait => wait.line);
+  const ariaLines = waits.map(wait => `${wait.displayName}: ${wait.line}`);
+  const spokenFor = waits.reduce((turns, wait) => turns + wait.turns, 0);
+  if (starting && (waits.length === 0 || spokenFor < queued.length)) {
+    return {
+      phase: "waiting",
+      label: [starting.label, ...lines].join(" · "),
+      // Its own spoken words name every agent, those with a line too.
+      ariaLabel: waits.length === 0 ? starting.ariaLabel : [starting.label, ...ariaLines].join("; "),
+    };
+  }
   const groups = ([[working, "working"], [queued, "queued"], [approval, "waiting for approval"]] as const)
     .filter(([entries]) => entries.length);
   return {
     phase: working.length ? "thinking" : "waiting",
-    label: [
-      ...groups.map(([entries, label]) => `${entries.length} ${label}`),
-      ...waits.map(wait => wait.line),
-    ].join(" · "),
+    label: [...groups.map(([entries, label]) => `${entries.length} ${label}`), ...lines].join(" · "),
     ariaLabel: [
       ...groups.map(([entries, label]) =>
         `${entries.map(agent => agent.displayName).join(", ")} ${entries.length === 1 ? "is" : "are"} ${label}`),
-      ...waits.map(wait => `${wait.displayName}: ${wait.line}`),
+      ...ariaLines,
     ].join("; "),
   };
 }
@@ -83,6 +88,8 @@ export type TypingTurnLine = {
   /** The turn's run; null until the page has it, while its prompt says what runs the turn. */
   run: RunRecord | null;
   line: string;
+  /** How many of the chat's queued turns the line speaks for: this one, and the others that wait as it does. */
+  turns: number;
   /** While the turn waits for a computer: the turn engine whose note goes under the row, and the turn's person. */
   waitingEngine: ReturnType<typeof newestWaitingTurnEngine>;
 };
@@ -119,14 +126,14 @@ export function resolveTypingTurnLines({ activeRuns, conversationMessages, runs,
   viewer: TurnEngineViewer;
 }): TypingTurnLine[] {
   const waitingEngineOf = (run: RunRecord | null) => newestWaitingTurnEngine({ conversationMessages, run, viewer });
-  const linesOf = (run: RunRecord | null): TypingTurnLine[] => {
+  const linesOf = (run: RunRecord | null, turns = 1): TypingTurnLine[] => {
     const earlierTurn = earlierTurnWaitingLine(run, runs);
     if (earlierTurn) {
       // Whatever runs it, it needs no computer until that turn has ended.
-      return [{ run, line: earlierTurn, waitingEngine: null }];
+      return [{ run, line: earlierTurn, turns, waitingEngine: null }];
     }
     const line = newestTurnEngineStartingLine({ conversationMessages, run, viewer, runtimes });
-    return line ? [{ run, line, waitingEngine: waitingEngineOf(run) }] : [];
+    return line ? [{ run, line, turns, waitingEngine: waitingEngineOf(run) }] : [];
   };
   if (!severalAgents) {
     const newest = activeRuns[0] ?? null;
@@ -143,7 +150,10 @@ export function resolveTypingTurnLines({ activeRuns, conversationMessages, runs,
   const forComputer = queued.filter((run) => !behind.includes(run) && waitingEngineOf(run) !== null);
   const own = forComputer.find((run) => waitingEngineOf(run)?.owner?.isViewer);
   const next = forComputer.length + behind.length === queued.length ? nextWaitingTurn(behind) : null;
-  return [own ?? forComputer[0] ?? null, next].flatMap((run) => (run ? linesOf(run) : []));
+  return [
+    ...(forComputer.length > 0 ? linesOf(own ?? forComputer[0]!, forComputer.length) : []),
+    ...(next ? linesOf(next, behind.length) : []),
+  ];
 }
 
 /**

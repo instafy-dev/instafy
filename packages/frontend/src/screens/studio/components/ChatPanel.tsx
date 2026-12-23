@@ -4018,15 +4018,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const multiTypingStatus = resolveMultiAgentTypingStatus(
     typingRowRuns.map((run) => ({ status: run.status, displayName: typingLaneName(run) })),
     {
-      waits: typingTurnLines.map(({ run, line }) => ({ displayName: typingLaneName(run), line })),
+      waits: typingTurnLines.map(({ run, line, turns }) => ({ displayName: typingLaneName(run), line, turns })),
       starting: workspaceStarting ? waitingActivityCopy : null,
     },
   );
   const typingStatusLabel = hasMultipleTypingAgents ? multiTypingStatus.label : singleTypingStatus.label;
   // Every typing label is one truncated line except the runtime-busy notice,
-  // which carries an instruction and is meant to wrap.
+  // which carries an instruction and is meant to wrap. With several agents,
+  // what another turn waits for can follow it.
   const typingStatusIsRuntimeBusyNotice =
-    waitingActivityCopy.isRuntimeBusyNotice === true && typingStatusLabel === waitingActivityCopy.label;
+    waitingActivityCopy.isRuntimeBusyNotice === true && typingStatusLabel.startsWith(waitingActivityCopy.label);
   const typingStatusAriaLabel = hasMultipleTypingAgents ? multiTypingStatus.ariaLabel : singleTypingStatus.ariaLabel;
   const staleStartingRecoveryKey = useMemo(
     () =>

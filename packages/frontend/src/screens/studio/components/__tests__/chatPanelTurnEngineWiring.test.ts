@@ -83,13 +83,17 @@ describe("ChatPanel's turn-engine wiring", () => {
     expect(callArguments(chatPanel, "resolveAgentWaitingActivityCopy")).toContain(
       "turnEngineStartingLine: hasMultipleTypingAgents ? null : typingTurnLines[0]?.line ?? null,",
     );
-    // With several, the lines follow the count of their turns, also while the
-    // space's machine starts, which is not what those turns wait for.
+    // With several, the lines follow the count of their turns, or a start of the
+    // space's machine while a queued turn they don't speak for waits for it.
     const several = between(chatPanel, "const multiTypingStatus = resolveMultiAgentTypingStatus(", ");\n  const typingStatusLabel");
     expect(several).toContain(
-      "waits: typingTurnLines.map(({ run, line }) => ({ displayName: typingLaneName(run), line })),",
+      "waits: typingTurnLines.map(({ run, line, turns }) => ({ displayName: typingLaneName(run), line, turns })),",
     );
     expect(several).toContain("starting: workspaceStarting ? waitingActivityCopy : null,");
+    // The runtime limit's notice wraps with a line after it too: it says what to stop.
+    expect(chatPanel).toContain(
+      "waitingActivityCopy.isRuntimeBusyNotice === true && typingStatusLabel.startsWith(waitingActivityCopy.label);",
+    );
     expect(chatPanel).toContain(
       "const typingStatusLabel = hasMultipleTypingAgents ? multiTypingStatus.label : singleTypingStatus.label;",
     );

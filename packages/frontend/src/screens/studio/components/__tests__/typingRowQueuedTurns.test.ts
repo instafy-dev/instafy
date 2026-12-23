@@ -157,7 +157,7 @@ function typingRow(
     ? resolveMultiAgentTypingStatus(
         activeRuns.map((run) => ({ status: run.status, displayName: nameOf(run) })),
         {
-          waits: lines.map(({ run, line }) => ({ displayName: nameOf(run), line })),
+          waits: lines.map(({ run, line, turns }) => ({ displayName: nameOf(run), line, turns })),
           starting: workspaceStarting ? waiting : null,
         },
       )
@@ -276,6 +276,27 @@ describe("the typing row with several agents' turns in the chat", () => {
     // With nothing worded, a start of the space's machine is still what the row says.
     expect(typingRow([codexTurn("run-codey", "codey"), octo], { workspaceStarting: true })?.label).toBe(
       "Starting workspace…",
+    );
+  });
+
+  // "@octo …, @claudy …" with nothing to write: both can start at once, @octo's
+  // on the space's machine and @claudy's on the computer. "Waiting for your
+  // computer…" took the place of what @octo's turn waits for.
+  it("says what the space's machine is doing too while another queued turn waits for it", () => {
+    const octo = turn("run-octo", "octo", { metadata: { aiAccessMode: "managed" } });
+    expect(typingRow([octo, claudy], { workspaceStarting: true })).toEqual({
+      label: "Starting workspace… · Waiting for your computer…",
+      ariaLabel: "Starting workspace…; @claudy: Waiting for your computer…",
+      note: "run-claudy",
+    });
+    const runtimeLimit = { limitReached: true, blockerProjectLabel: "Demo", blockerRuntimeLabel: null };
+    expect(typingRow([octo, claudy], { workspaceStarting: true, runtimeLimit })?.label).toMatch(
+      /^Waiting for a free hosted machine\. Stop one in "Demo" .+ · Waiting for your computer…$/,
+    );
+    // Not while its lines speak for every queued turn, however many those are.
+    const clara = codexTurn("run-clara", "clara", { after: [["run-claudy", "claudy"], ["run-codey", "codey"]] });
+    expect(typingRow([claudy, codey, clara], { workspaceStarting: true })?.label).toBe(
+      "3 queued · Waiting for your computer… · Waiting for @claudy to finish…",
     );
   });
 
