@@ -2814,6 +2814,12 @@ async fn finish_support_assignment(
     )
     .await?;
     let report = case.report_with_shared_steps().await?;
+    sql(
+        &case.pool,
+        "update bug_reports set labels='[\"triage\",\"other\"]'::jsonb where id=$1",
+        &[&report],
+    )
+    .await?;
     case.tick().await?;
     let worker = lease_subscription_job(case, credential).await?;
     let job = &worker.lease["jobs"][0];
@@ -3149,4 +3155,218 @@ async fn completed_assignment_uses_the_stored_claim_for_one_submission() -> anyh
         Ok(())
     })
     .await
+}
+
+fn merge_input(assignment: &Value) -> Value {
+    json!({"submission":single_submission(assignment),"repository":"example/widgets",
+           "number":42,"head":"e".repeat(40),"mergeCommit":"f".repeat(40)})
+}
+
+async fn merge_observation(
+    case: &SupportAutomation,
+    input: &Value,
+    record: bool,
+) -> anyhow::Result<Option<String>> {
+    use crate::automations::assignment::delivery::{check_delivery, record_merge, MergedChange};
+    let change: MergedChange = serde_json::from_value(input.clone())?;
+    if record {
+        record_merge(&case.pool, &change).await
+    } else {
+        check_delivery(&case.pool, &change).await
+    }
+}
+
+#[tokio::test]
+async fn completed_assignment_waits_for_delivery_once_and_stops_on_reply() -> anyhow::Result<()> {
+    with_fixture("support-delivery", verify_pending_delivery).await
+}
+
+async fn verify_pending_delivery(case: &SupportAutomation) -> anyhow::Result<()> {
+    let assignment = finish_support_assignment(case, false).await?;
+    let report: Uuid = serde_json::from_value(assignment["reportId"].clone())?;
+    let merge = merge_input(&assignment);
+    assert!(merge_observation(case, &merge, true).await?.is_none());
+    assert!(merge_observation(case, &merge, false).await?.is_none());
+    case.set_status("paused").await?;
+    assert!(!single_current(case, &merge["submission"]).await?);
+    for (key, value) in [
+        ("repository", json!("example/../bad")),
+        ("number", json!(0)),
+        ("number", json!(9_007_199_254_740_992_u64)),
+        ("head", json!("0".repeat(40))),
+        ("head", json!("F".repeat(40))),
+        ("mergeCommit", merge["head"].clone()),
+    ] {
+        let mut malformed = merge.clone();
+        malformed[key] = value;
+        assert!(
+            merge_observation(case, &malformed, true).await?.is_none(),
+            "{key}"
+        );
+    }
+    let mut bad = merge.clone();
+    bad["submission"]["checkpoint"] = json!("0".repeat(64));
+    assert!(merge_observation(case, &bad, true).await?.is_none());
+    let mut conn = case.pool.get().await?;
+    let reply = conn.transaction().await?;
+    reply
+        .query_one(
+            "select id from bug_reports where id=$1 for update",
+            &[&report],
+        )
+        .await?;
+    assert!(merge_observation(case, &merge, true).await?.is_none());
+    reply.rollback().await?;
+    drop(conn);
+    // SKIP LOCKED denies the competing writer. A concurrent commit can also
+    // force the serializable transaction to abort. Never retry either write.
+    let (one, two) = tokio::join!(
+        merge_observation(case, &merge, true),
+        merge_observation(case, &merge, true)
+    );
+    let result = |observation: anyhow::Result<Option<String>>| match observation {
+        Err(e)
+            if e.downcast_ref::<tokio_postgres::Error>()
+                .and_then(|e| e.code())
+                == Some(&tokio_postgres::error::SqlState::T_R_SERIALIZATION_FAILURE) =>
+        {
+            Ok(None)
+        }
+        other => other,
+    };
+    let (one, two) = (result(one)?, result(two)?);
+    assert_ne!(one.is_some(), two.is_some());
+    let version = one.or(two).expect("one link");
+    assert_eq!(version.len(), 27);
+    let same = merge_observation(case, &merge, false).await?;
+    assert_eq!(same.as_ref(), Some(&version));
+    let linked: bool = sql_one(&case.pool,
+            "select b.status='open' and b.assignee is null and b.updated_at=d.linked_version
+                and b.github_issue_url='https://github.com/example/widgets/pull/42'
+                and b.labels->>0='triage' and b.labels->>1='other' and b.labels ? 'autofix:pending-release' and b.labels ? 'autofix:pr'
+                and b.labels ? ('autofix:head:'||repeat('e',40)) and not (b.labels ? 'autofix:claimed')
+                and (select count(*)=1 from agent_jobs where project_id=$2)
+                and (select count(*)=1 from runs where project_id=$2)
+                and (select count(*)=1 from support_automation_events where report_id=$1)
+             from bug_reports b join support_automation_events e on e.report_id=b.id
+             join support_automation_deliveries d on d.submission_id=e.id where b.id=$1",
+            &[&report, &case.project_id]).await?;
+    assert!(linked);
+    let progress = async |stage: &str| -> anyhow::Result<()> {
+        let (response, body) = automation_json_request(
+            &case.app,
+            "GET",
+            &format!("/support/reports/{report}"),
+            &case.reporter_token,
+            Value::Null,
+        )
+        .await?;
+        assert_eq!(response, StatusCode::OK);
+        assert_eq!(body["automationProgress"], json!({"stage":stage}));
+        assert!(body.get("githubIssueUrl").is_none() && body.get("labels").is_none());
+        Ok(())
+    };
+    progress("awaitingRelease").await?;
+    let restricted: bool = sql_one(&case.pool, "select relrowsecurity and not exists(
+             select from pg_roles where rolname in ('anon','authenticated','service_role')
+             and has_table_privilege(rolname,'public.support_automation_deliveries','SELECT,INSERT,UPDATE,DELETE'))
+             from pg_class where oid='public.support_automation_deliveries'::regclass",&[]).await?;
+    assert!(restricted);
+    assert!(merge_observation(case, &merge, true).await?.is_none());
+    for (key, value) in [
+        ("head", json!("1".repeat(40))),
+        ("mergeCommit", json!("2".repeat(40))),
+        ("number", json!(43)),
+        ("repository", json!("elsewhere/widgets")),
+    ] {
+        let mut other = merge.clone();
+        other[key] = value;
+        assert!(
+            merge_observation(case, &other, false).await?.is_none(),
+            "{key}"
+        );
+        assert!(
+            merge_observation(case, &other, true).await?.is_none(),
+            "{key}"
+        );
+    }
+    // A delivery can outlive the controller's short-lived grant history.
+    sql(
+        &case.pool,
+        "delete from origin_access_grants where project_id=$1",
+        &[&case.project_id],
+    )
+    .await?;
+    assert_eq!(merge_observation(case, &merge, false).await?, same);
+    sql(
+        &case.pool,
+        "update support_automation_routes set enabled=false where id=$1",
+        &[&case.route_id],
+    )
+    .await?;
+    assert!(merge_observation(case, &merge, false).await?.is_none());
+    sql(
+        &case.pool,
+        "update support_automation_routes set enabled=true where id=$1",
+        &[&case.route_id],
+    )
+    .await?;
+    assert_eq!(merge_observation(case, &merge, false).await?, same);
+    assert_eq!(
+        case.follow_up(report, Uuid::new_v4()).await?.0,
+        StatusCode::CREATED
+    );
+    progress("received").await?;
+    assert_eq!(case.jobs().await?, 1);
+    let actionable: bool = sql_one(
+        &case.pool,
+        "select count(*)=1 from support_automation_events e join bug_reports b on b.id=e.report_id
+             where b.id=$1 and b.status='open' and e.kind='follow_up' and e.run_id is null
+               and e.activity_at=b.customer_last_message_at",
+        &[&report],
+    )
+    .await?;
+    assert!(actionable);
+    assert!(merge_observation(case, &merge, false).await?.is_none());
+    assert!(merge_observation(case, &merge, true).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn completed_assignment_preserves_the_claim_on_a_failed_link() -> anyhow::Result<()> {
+    with_fixture("support-link-rollback", verify_failed_link).await
+}
+
+async fn verify_failed_link(case: &SupportAutomation) -> anyhow::Result<()> {
+    let assignment = finish_support_assignment(case, false).await?;
+    let event: Uuid = serde_json::from_value(assignment["eventId"].clone())?;
+    let merge = merge_input(&assignment);
+    case.set_status("paused").await?;
+    sql(
+        &case.pool,
+        "insert into support_automation_deliveries(submission_id,proof,linked_version)
+             values($1,decode(repeat('00',32),'hex'),now())",
+        &[&event],
+    )
+    .await?;
+    assert!(merge_observation(case, &merge, true).await?.is_none());
+    let intact: bool = sql_one(&case.pool,
+            "select b.assignee='autofix' and b.github_issue_url is null and b.updated_at=e.claimed_version
+                    and b.labels ? 'autofix:claimed' from bug_reports b join support_automation_events e
+                    on b.id=e.report_id where e.id=$1",&[&event]).await?;
+    assert!(intact);
+    sql(
+        &case.pool,
+        "delete from support_automation_deliveries where submission_id=$1",
+        &[&event],
+    )
+    .await?;
+    sql(
+        &case.pool,
+        "delete from origin_access_grants where project_id=$1",
+        &[&case.project_id],
+    )
+    .await?;
+    assert!(merge_observation(case, &merge, true).await?.is_none());
+    Ok(())
 }

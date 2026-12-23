@@ -222,6 +222,12 @@ async fn lookup_service_runtime_user_id(
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let command = std::env::args_os().nth(1);
+    if command.as_deref() == Some(std::ffi::OsStr::new("--record-support-merge")) {
+        return automations::command::record_merge().await;
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new("--check-support-delivery")) {
+        return automations::command::check_delivery().await;
+    }
     if command.as_deref() == Some(std::ffi::OsStr::new("--check-support-submission")) {
         return automations::command::check_submission().await;
     }

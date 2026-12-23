@@ -615,6 +615,43 @@ transaction as the completed assignment check. The result is valid only for
 that observation while the automation is active. It cannot authorize a
 write, extend a lease or verify a later paused handoff.
 
+#### Record a verified merge and wait for release
+
+For a single submission, a trusted registrar can link an independently
+verified GitHub pull request after the job finishes. Pause the automation
+and leave the route enabled. Verify the approved repository, proposal,
+publication journal, protected checks and exact squash on the protected
+branch before invoking the controller. The commands make no GitHub calls.
+Keep the registrar and its database access separate from workers. Never
+forward a request from a report, workspace file or webhook to these commands.
+
+Run `runtime-controller --record-support-merge` once with the same private
+controller environment and size limit. Send one JSON object on stdin with
+these fields.
+
+| Field | Verified value |
+| --- | --- |
+| `submission` | Exact version 1 input to `--check-support-submission` above |
+| `repository` | GitHub owner and repository in `owner/name` form |
+| `number` | Positive pull request number |
+| `head` | Reviewed pull request head, 40 lowercase hex digits |
+| `mergeCommit` | Distinct protected squash commit, 40 lowercase hex digits |
+
+The controller rechecks the original claim, enrollment and completed save.
+In one serializable transaction it links the change, releases the claim
+and records a private receipt. The report stays open. The reporter sees
+**Awaiting release**. No message is sent and no job starts.
+
+Keep the exact `linkedVersion` from the JSON response, including all six
+fractional digits and the UTC suffix. After commit or a lost response, reconcile in a fresh transaction using
+`runtime-controller --check-support-delivery` with the same input. Never
+repeat the write. A matching version confirms the link only for that
+observation. A null result, error or mismatch must stop further action.
+For example, a new reply, a disabled route or revoked subscription can
+invalidate the check. Pruning expired workspace grant history after linkage
+does not invalidate the receipt. Verify delivery to the reporter's channel
+and recheck the case independently before any follow-up or resolution.
+
 ### Test the job binding locally
 
 From the repository root, use a disposable, migrated PostgreSQL database

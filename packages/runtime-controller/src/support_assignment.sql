@@ -22,7 +22,9 @@ where e.id=$1 and b.id=$2 and r.id=$3 and r.reporter_id=$4 and r.owner_id=$5 and
   -- Private destination and unchanged owner.
   and r.enabled and r.retired_at is null and r.project_id is distinct from b.project_id
   and r.all_source_projects and r.source_project_id is null
-  and a.status='active' and a.mode='prompt' and a.result_visibility='private'
+  and ((not $20::boolean and a.status='active')
+       or ($20 and a.status='paused' and a.locked_until is null))
+  and a.mode='prompt' and a.result_visibility='private'
   and p.status='active' and p.project_type='customer' and (p.expires_at is null or p.expires_at>clock_timestamp())
   and not exists (select from projects x where x.id<>p.id and x.status<>'deleted'
                   and (x.org_id=p.org_id or x.owner_user_id=r.owner_id))
@@ -34,14 +36,18 @@ where e.id=$1 and b.id=$2 and r.id=$3 and r.reporter_id=$4 and r.owner_id=$5 and
   -- A later reply or a new assignment invalidates even a successful run.
   and not e.superseded and e.kind='submitted' and e.source_id=b.id
   and e.claim_action='investigate' and e.claimed_at is not null
-  and b.status='open' and b.assignee='autofix' and b.github_issue_url is null and b.duplicate_of is null
-  and (select count(*)=2 and bool_or(label='autofix:claimed')
+  and b.status='open' and b.duplicate_of is null
+  -- Only a locked delivery receipt can supply a linked report version.
+  and ($21::timestamptz is not null or (
+    b.assignee='autofix' and b.github_issue_url is null
+    and (select count(*)=2 and bool_or(label='autofix:claimed')
        and bool_or(label='autofix:worker:' || e.id::text)
        from jsonb_array_elements_text(b.labels) labels(label)
        where label ~ '^[[:space:]]*autofix:')
+  ))
   and not exists (select from support_automation_events x where x.report_id=b.id and x.id<>e.id)
   and e.activity_at=$15 and b.customer_last_message_at=e.activity_at
-  and e.claimed_version=$16 and b.updated_at=e.claimed_version
+  and e.claimed_version=$16 and b.updated_at=coalesce($21,e.claimed_version)
   -- Reuse the dispatcher's exact opt-in rules. A credential UUID alone cannot match.
   and a.metadata->'supportSubscription'=$17::jsonb and {pin}
   and j.payload->>'support_enrollment' is not distinct from ({enrollment})
@@ -69,13 +75,14 @@ where e.id=$1 and b.id=$2 and r.id=$3 and r.reporter_id=$4 and r.owner_id=$5 and
   and w.metadata->>'jobId'=j.id::text and w.metadata->>'runId'=j.run_id::text
   and w.metadata->>'runtimeId'=w.runtime_id::text
   -- Do not trust a runtime-authored origin ID alone. The server must
-  -- have issued a write grant for this exact lease. Missing history denies.
-  and exists (select from origin_access_grants g
+  -- have issued a write grant for this exact lease before the handoff.
+  -- Grant rows may be pruned after linkage. Never relax the initial check.
+  and ($21 is not null or exists (select from origin_access_grants g
               where g.project_id=p.id and g.origin_id=o.id and g.user_id=r.owner_id
                 and g.lease_id=w.id and g.token_type='http' and 'fs.write'=any(g.scopes)
                 and g.jti is not null and not (coalesce(g.metadata,'{{}}'::jsonb) ? 'personalWrite')
                 and g.issued_at<=w.released_at and g.expires_at>w.acquired_at
-              for share of g skip locked)
+              for share of g skip locked))
   -- The checkpoint binds the exact receipt spelling and the original shared steps.
   and octet_length(s.steps) between 1 and 2048 and btrim(s.steps)<>''
   and encode(sha256(convert_to('[' || to_json(e.id)::text || ',"submitted","investigate",'

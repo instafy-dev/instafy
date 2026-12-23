@@ -157,7 +157,12 @@ fn assert_normal_error(result: &StartupExit, diagnostic: &str) {
 fn support_observers_stop_before_service_bootstrap_on_invalid_input() {
     let server = MockServer::start();
     let jwks = jwks_fixture(&server);
-    for mode in ["--check-support-assignment", "--check-support-submission"] {
+    for mode in [
+        "--check-support-assignment",
+        "--check-support-submission",
+        "--record-support-merge",
+        "--check-support-delivery",
+    ] {
         let result = run_controller(&server, |command| {
             command.arg(mode);
         });

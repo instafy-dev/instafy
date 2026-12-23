@@ -50,3 +50,23 @@ pub(crate) async fn check_submission() -> anyhow::Result<()> {
     println!("{}", serde_json::json!({"current":current}));
     Ok(())
 }
+
+pub(crate) async fn record_merge() -> anyhow::Result<()> {
+    let change = input()?;
+    let pool = pool().await?;
+    let version = super::assignment::delivery::record_merge(&pool, &change)
+        .await
+        .map_err(|_| invalid())?;
+    println!("{}", serde_json::json!({"linkedVersion":version}));
+    Ok(())
+}
+
+pub(crate) async fn check_delivery() -> anyhow::Result<()> {
+    let change = input()?;
+    let pool = pool().await?;
+    let version = super::assignment::delivery::check_delivery(&pool, &change)
+        .await
+        .map_err(|_| invalid())?;
+    println!("{}", serde_json::json!({"linkedVersion":version}));
+    Ok(())
+}
