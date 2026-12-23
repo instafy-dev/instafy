@@ -8,6 +8,7 @@ import {
 } from "react";
 import type { BeforePrepend } from "../../../conversations/useConversationHistoryState";
 import { REPLY_DRAFT_ID_PREFIX } from "../../../conversations/replyDrafts";
+import { CONTROLLER_READ_BUDGET_MS } from "../../../services/runtimeController/readBudget";
 import type { ChatMessage } from "../types";
 import type { AiCredentialsGateState } from "./AiCredentialsStatusBubble";
 import { chatScrollSnapshotKey, chatTranscriptPrefix, type ChatArrivalHistory, type ChatScrollHistoryVisit } from "./chatScrollHistory";
@@ -974,8 +975,9 @@ export function useChatScrollController({
       setOpeningFill(false);
       return;
     }
-    // A stalled older-page request must not keep saved messages hidden.
-    const timer = window.setTimeout(() => setOpeningFill(false), 3000);
+    // Give the opening page request its normal read budget. Keep a single
+    // deadline across pages so a chain of sparse results cannot hide chat forever.
+    const timer = window.setTimeout(() => setOpeningFill(false), CONTROLLER_READ_BUDGET_MS);
     return () => window.clearTimeout(timer);
   }, [fillingFirstScreen, openingFill, scrollSnapshotKey]);
 
