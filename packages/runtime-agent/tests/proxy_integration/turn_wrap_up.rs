@@ -202,7 +202,7 @@ async fn run_case(case: Case) -> Result<()> {
         settings.push(EnvGuard::set(key, value));
     }
     match case {
-        // a 24 s turn, steered 20 s before its end: while `sleep 7` (from ~0 s) still runs
+        // Setup shares the 24 s budget. The steer is due with 20 s left, during `sleep 7`.
         Case::WrapUp => {
             settings.push(EnvGuard::set("CODEX_RUN_TIMEOUT_SECONDS", "24"));
             settings.push(EnvGuard::set("INSTAFY_TURN_WRAP_UP_SECONDS", "20"));
@@ -383,9 +383,16 @@ async fn run_case(case: Case) -> Result<()> {
                 .is_some_and(|text| text.contains("sleep 7"))
         })
         .context("the long step is timed")?;
-    assert!(long["ms"].as_u64().unwrap_or(0) >= 6_500, "{long}");
+    let start = long["startMs"].as_u64().context("long step start")?;
+    let duration = long["ms"].as_u64().context("long step duration")?;
+    assert!(duration >= 6_500, "{long}");
     assert_eq!(timings["wrapUp"]["steered"], true);
-    assert!(timings["wrapUp"]["atMs"].as_u64().unwrap_or(0) >= 3_500);
+    // Both timestamps use the Codex turn clock, which starts after the job's deadline is set.
+    let at = timings["wrapUp"]["atMs"].as_u64().context("wrap-up time")?;
+    assert!(
+        (start..start + duration).contains(&at),
+        "wrap-up at {at} ms, step {long}"
+    );
     assert_eq!(
         timings["steps"][0]["step"], "warm-up",
         "steps the tools reported"
@@ -395,11 +402,17 @@ async fn run_case(case: Case) -> Result<()> {
         .iter()
         .find(|artifact| artifact["kind"] == "codex/run-log")
         .context("run log")?;
+    let events = run_log["events"].as_array().context("run log events")?;
+    let mut steers = events
+        .iter()
+        .filter(|event| event["type"] == "runtime.turn_wrap_up");
+    let steer = steers.next().context("wrap-up event")?;
+    assert!(steers.next().is_none(), "only one wrap-up per turn");
+    assert_eq!(steer["steered"], true);
+    assert_eq!(steer["atMs"], at);
     assert!(
-        run_log["events"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        events
+            .iter()
             .any(|event| event["type"] == "item.completed" && event["atMs"].as_u64().is_some()),
         "run log events carry their time"
     );

@@ -804,6 +804,22 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn lane_setup_spends_time_before_the_wrap_up_timer_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let lane = TurnFiles::in_dir(dir.path().join("lane"), true, true);
+        let due = lane.deadline().unwrap() - Duration::from_secs(DEFAULT_WRAP_UP_SECONDS);
+        let setup = Duration::from_millis(750);
+        let initial = lane.wrap_up().unwrap().after;
+        tokio::time::advance(setup).await;
+
+        let remaining = lane.wrap_up().unwrap().after;
+        assert_eq!(remaining, initial - setup);
+        assert_eq!(tokio::time::Instant::now() + remaining, due);
+        tokio::time::advance(remaining).await;
+        assert!(lane.wrap_up().is_none());
+    }
+
     #[test]
     fn no_implicit_wall_clock_but_an_explicit_team_deadline_still_bounds_work() {
         let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
