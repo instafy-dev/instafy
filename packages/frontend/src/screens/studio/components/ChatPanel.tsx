@@ -47,6 +47,7 @@ import { buildSkillStartMessage } from "../../../conversations/skillCommands";
 import { type ChatInputHandle } from "./chat-input/ChatInput";
 import { formatConversationTranscript, resolveCopyableMessageContent, type ChatCopyReader } from "./chatTranscriptCopy";
 import {
+  messageRunsOnTurnEngines,
   resolveChatInputCanRunAmbientParticipationPreflight,
   resolveChatInputHasBrowserTask,
   resolveChatInputRequiresAi,
@@ -4458,6 +4459,17 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     messages,
     resolvePromptAgentTargets,
   ]);
+  // A message whose every agent runs on a turn engine (Claude Code) runs on
+  // the person's own computer, on no AI connection of theirs and for no
+  // credits (docs/Local-Engine-Turns.md 11.6), so the AI connection and
+  // credit gates let it through. It is an AI turn all the same: the browser's
+  // send blocker still reads inputRequiresAi.
+  const targetsRunOnTurnEngines = useCallback(
+    (targetAgentHandles: readonly string[]) =>
+      messageRunsOnTurnEngines({ targetAgentHandles, agentByHandle }),
+    [agentByHandle],
+  );
+  const inputNeedsAiAccess = inputRequiresAi && !targetsRunOnTurnEngines(composerTargetAgentHandles);
 
   const inputReplyToOcto = useMemo(() => {
     const pendingReplyContext = pendingReplyContextRef.current;
@@ -4556,7 +4568,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     hasUser: Boolean(user),
     // A press on a question's button that found no AI leaves the message box
     // as it is, and the person still has to read why nothing was sent.
-    inputRequiresAi: inputRequiresAi || answerNeedsAi,
+    inputRequiresAi: inputNeedsAiAccess || answerNeedsAi,
     messages,
     pinAiOnboardingToBottom,
     refreshAvailableAgents,
@@ -5263,6 +5275,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     skillSetupConversation,
     submitSendIntent,
     targetsOverlapActiveRuns,
+    targetsRunOnTurnEngines,
     targetsWaitForBusyAgents,
   });
   submitMessageRef.current = submitMessage;
@@ -6635,7 +6648,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
     imageAttachmentCount: imageAttachments.length,
     deferAiGatesForAmbientParticipation,
-    inputRequiresAi,
+    inputRequiresAi: inputNeedsAiAccess,
     inputValue,
     onboardingInputLocked,
     outOfCredits,

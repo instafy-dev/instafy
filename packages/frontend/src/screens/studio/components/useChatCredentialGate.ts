@@ -87,6 +87,11 @@ type UseChatCredentialGateOptions = {
   currentUserId: string | null;
   turnEngineOwnerOf?: (message: ChatMessage) => TurnEngineTurnOwner | null;
   hasUser: boolean;
+  /**
+   * What the person is sending starts an AI turn that needs their AI
+   * connection. Not a message whose agents all run on a turn engine such as
+   * Claude Code, which needs none (chatInputAiIntent messageRunsOnTurnEngines).
+   */
   inputRequiresAi: boolean;
   messages: ChatMessage[];
   pinAiOnboardingToBottom: () => void;

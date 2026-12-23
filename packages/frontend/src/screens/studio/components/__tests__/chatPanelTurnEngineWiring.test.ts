@@ -104,6 +104,31 @@ describe("ChatPanel's turn-engine wiring", () => {
     expect(chatPanel).toContain("typingStatusNote={typingStatusNote}");
   });
 
+  // 11.6: a turn on a turn engine takes no AI connection and no credits, so a
+  // message whose agents all run on one passes the gates on both
+  // (chatInputAiIntentTurnEngine.test.ts, useChatSubmitFlowTurnEngine.test.tsx).
+  it("lets a message whose agents all run on a turn engine past the AI connection and credit gates", () => {
+    expect(chatPanel).toMatch(
+      /const targetsRunOnTurnEngines = useCallback\(\s*\(targetAgentHandles: readonly string\[\]\) =>\s*messageRunsOnTurnEngines\(\{ targetAgentHandles, agentByHandle \}\),\s*\[agentByHandle\],\s*\);/,
+    );
+    // The agents the composer's own message reaches, the sticky one included.
+    expect(chatPanel).toContain(
+      "const inputNeedsAiAccess = inputRequiresAi && !targetsRunOnTurnEngines(composerTargetAgentHandles);",
+    );
+    // The Connect AI bubble, the Send button, and the send itself.
+    expect(callArguments(chatPanel, "useChatCredentialGate")).toContain(
+      "inputRequiresAi: inputNeedsAiAccess || answerNeedsAi,",
+    );
+    expect(callArguments(chatPanel, "resolveChatComposerAffordances")).toContain(
+      "inputRequiresAi: inputNeedsAiAccess,",
+    );
+    expect(callArguments(chatPanel, "useChatSubmitFlow")).toContain("targetsRunOnTurnEngines,");
+    // It is an AI turn all the same: the browser's send blocker reads every one.
+    expect(callArguments(chatPanel, "resolveSharedBrowserSendBlocker")).toContain(
+      "messageRequiresAi: inputRequiresAi && !deferAiGatesForAmbientParticipation,",
+    );
+  });
+
   // 11.3: an agent whose AI is a turn engine shows it by name in the
   // participants drawer, with no model, effort or credential of Instafy's.
   it("names a turn engine agent's AI in the participants drawer", () => {
