@@ -201,6 +201,19 @@ export function useTurnEngineSpeakerLine(
 }
 
 /**
+ * Renders a failed turn's card again once the turn engine says its sentence
+ * may read differently: it can name what the engine loads for the turn's own
+ * person, such as which of their logins ran it. `readSentence` is null for
+ * anyone else, who reads no such words, so nothing is loaded for them.
+ */
+function useTurnEngineFailureUpdates(metadata: unknown, readSentence: (() => string) | null): void {
+  const engine = readSentence ? readControllerStampedTurnEngine(metadata)?.presentation ?? null : null;
+  const subscribe = useCallback((onChange: () => void) => engine?.subscribe?.(onChange) ?? (() => {}), [engine]);
+  const read = () => (engine && readSentence ? readSentence() : null);
+  useSyncExternalStore(subscribe, read, read);
+}
+
+/**
  * Whether a reply shows the line under its header that names the sign-in it
  * ran on (11.20), for rows that lay out by it: a reply that is no turn
  * engine's, whose stamp names one of the viewer's own sign-ins while they
@@ -387,6 +400,11 @@ export function RunFailureMessageBody({
       managed: readAiAccessMode(message) === "managed",
       runtime: runtimeEntryOfTurn(message, runtimeStatuses),
     });
+  const turnEngine = sender ? presentation.turnEngine : undefined;
+  useTurnEngineFailureUpdates(
+    message.metadata,
+    turnEngine ? () => turnEngine.authorText(runtimeEntryOfTurn(message, runtimeStatuses)) : null,
+  );
   const retryPending = retryContext !== null && retryContext.pendingRetryKey === message.id;
   const otherRetryInFlight =
     retryContext !== null && retryContext.pendingRetryKey !== null && !retryPending;

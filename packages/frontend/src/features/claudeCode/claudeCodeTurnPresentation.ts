@@ -14,6 +14,7 @@ import {
   usageLimitResetTimeForReader,
 } from "../../conversations/usageLimitReset";
 import { runtimeEntryIsReady } from "../../runtime/utils/runtimeEntry";
+import { claudeCodeRuntimeIsHere, subscribeClaudeCodeRuntimesHere } from "./claudeCodeDesktop";
 import {
   claudeCodeLoginLabel,
   claudeCodeLoginsSnapshot,
@@ -69,8 +70,22 @@ const SUBSCRIPTION_UNUSABLE_FIX =
   "Check this agent’s login in Your AI, then retry your original message.";
 
 const TURN_COMPUTER = "the computer running this space";
+/** The computer the person reading is at. */
+export const THIS_COMPUTER = "this computer";
+/**
+ * What Studio names every runtime Instafy Desktop starts
+ * (runtime/desktopSpaceStart.ts): the app they are all in, which tells
+ * nobody on which computer to open a terminal.
+ */
+const DESKTOP_RUNTIME_NAME = "Instafy Desktop";
+// The remedy Your AI gives for the same state (claudeCodeCopy.ts), in its
+// words: run claude in a terminal, and sign in with /login.
 const signInOn = (computer: string) =>
-  `Claude Code isn't signed in on ${computer}. Open a terminal there, run claude and sign in, then send your message again.`;
+  `Claude Code isn't signed in on ${computer}. In a terminal${computer === THIS_COMPUTER ? "" : " there"}, run claude and sign in with /login, then send your message again.`;
+// A plain `claude` opens one login's folder, and the failure doesn't say
+// whether it is this one's: Manage shows this one's, and how to sign in there.
+const signInToLoginOn = (label: string, computer: string) =>
+  `Claude Code isn't signed in to your “${label}” login on ${computer}. ${computer === THIS_COMPUTER ? "Open" : "In Instafy Desktop there, open"} Your AI → Connections → Claude Code on this computer → Manage to see this login's folder, sign in to it in a terminal with /login, then send your message again.`;
 const missingOn = (computer: string) =>
   `Instafy Desktop can't find Claude Code on ${computer}. Set it up again in Your AI, then send your message again.`;
 
@@ -355,6 +370,22 @@ export function readClaudeCodeResetTime(
 }
 
 /**
+ * The computer one of the person's runtimes is on, as they read it: this
+ * one, when Desktop says it runs or ran here, else the name it goes by when
+ * that names a computer; null when nothing does.
+ */
+export function claudeCodeComputerName(
+  entry: Pick<ControllerRuntimeStatusEntry, "runtimeId" | "displayName"> | null,
+  onThisComputer: boolean = claudeCodeRuntimeIsHere(entry?.runtimeId),
+): string | null {
+  if (onThisComputer) {
+    return THIS_COMPUTER;
+  }
+  const name = entry?.displayName?.trim();
+  return name && name !== DESKTOP_RUNTIME_NAME ? name : null;
+}
+
+/**
  * The label of the viewer's login a failed turn ran on, by the login its
  * failure's stamp names, once the viewer has more than one login (11.19);
  * null otherwise, and for a login that isn't theirs.
@@ -368,14 +399,16 @@ function claudeCodeFailureLoginLabel(
 
 /**
  * The sentence the person whose turn failed reads (5.5), with their logins
- * as last listed, for the sentences that name one.
+ * as last listed, for the sentences that name one, and whether the turn ran
+ * on the computer they are at, for those that name the computer.
  */
 export function describeClaudeCodeTurnFailure(
   failure: TurnEngineFailureInput,
   logins: readonly ClaudeCodeLogin[] | null = claudeCodeLoginsSnapshot(),
+  onThisComputer: boolean = claudeCodeRuntimeIsHere(failure.runtime?.runtimeId),
 ): string {
   const code = readClaudeCodeFailureCode(failure.metadata);
-  const name = failure.runtime?.displayName?.trim();
+  const name = claudeCodeComputerName(failure.runtime, onThisComputer);
   const computer = name && failure.readsPlainly(name) ? name : TURN_COMPUTER;
   switch (code) {
     case null: {
@@ -385,7 +418,10 @@ export function describeClaudeCodeTurnFailure(
     case "binary_missing":
       return missingOn(computer);
     case "not_signed_in": {
-      const instruction = signInOn(computer);
+      // A person with more than one login reads which one, since the terminal
+      // may open another that is signed in (11.19).
+      const label = claudeCodeFailureLoginLabel(failure.metadata, logins);
+      const instruction = label ? signInToLoginOn(label, computer) : signInOn(computer);
       // Only the runtime's own status entry says the version was not verified.
       return failure.runtime?.claudeCode?.verified === false
         ? `${instruction} ${NOT_SIGNED_IN_UNVERIFIED_VERSION}`
@@ -464,6 +500,14 @@ export const CLAUDE_CODE_TURN_PRESENTATION: FrontendTurnEnginePresentation = Obj
     metadata?: Readonly<Record<string, unknown>> | null,
     signIn?: TurnEngineSpeakerSignIn | null,
   ) => claudeCodeSpeakerLine(owner, metadata ?? null, claudeCodeLoginsSnapshot(), signIn ?? null),
-  // The speaker line names one of the viewer's logins once their list loads.
-  subscribe: subscribeClaudeCodeLogins,
+  // The speaker line and a failure name one of the viewer's logins once their
+  // list loads, and a failure this computer once Desktop says it ran the turn.
+  subscribe: (onChange: () => void) => {
+    const stopLogins = subscribeClaudeCodeLogins(onChange);
+    const stopRuntimes = subscribeClaudeCodeRuntimesHere(onChange);
+    return () => {
+      stopLogins();
+      stopRuntimes();
+    };
+  },
 });

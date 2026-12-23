@@ -45,10 +45,14 @@ export const CLAUDE_CODE_COPY = {
     showSetup: "Show setup steps",
     setupSteps:
       "Sign in to Claude Code on your Mac. In Instafy Desktop, open Your AI → Connections, choose Use Claude Code on this computer and start this space there.",
+    // Also read in Instafy Desktop on Windows or Linux, so it says which one.
     existingLoginSteps:
-      "In Instafy Desktop, open Your AI → Connections → Claude Code on this computer → Manage. Check this login and choose Set up on this computer if needed.",
+      "In Instafy Desktop on your Mac, open Your AI → Connections → Claude Code on this computer → Manage. Check this login and choose Set up on this computer if needed.",
     signInSteps:
       "On that Mac, open Instafy Desktop → Your AI → Connections → Claude Code on this computer → Manage. Follow the sign-in instructions for this login.",
+    /** The same, in Instafy Desktop on that very Mac. */
+    signInStepsHere:
+      "Open Your AI → Connections → Claude Code on this computer → Manage. Follow the sign-in instructions for this login.",
     /** A save the controller refused because the switch doesn't cover the person (11.3). */
     notAllowed: "Claude Code turns aren't on for your account.",
     /** A save naming a login that is no longer the person's, such as one just deleted (11.19). */
@@ -64,7 +68,8 @@ export const CLAUDE_CODE_COPY = {
     startHere: "Start this space on this computer to run it.",
     startAction: "Start",
     startingAction: "Starting…",
-    elsewhere: "It runs when Instafy Desktop runs this space on your computer.",
+    /** Outside Instafy Desktop, and in one that can't run Claude Code: only a Mac's can (D18). */
+    elsewhere: "It runs when Instafy Desktop on your Mac runs this space.",
     setUpHere: "Set up Claude Code on this computer in Your AI to run it here.",
     /** Claude Code is set up here, but not the login the turn runs on (11.19). */
     loginNotHere:
@@ -99,6 +104,13 @@ export const CLAUDE_CODE_COPY = {
      */
     notSetUp:
       "Not set up yet. Choose Use Claude Code on this computer to find the claude program and allow your agents to use it.",
+    /**
+     * The same, to anyone but a person known to have no login: they set it up
+     * once, and turned it off here, are asked for consent again, or are on
+     * another computer. "Not set up yet" would deny that.
+     */
+    offHere:
+      "Off on this computer. Choose Use Claude Code on this computer to find the claude program and allow your agents to use it.",
     /** Off, under Desktop's reason for a Find or Locate that turned up nothing it can use: where the actions it names are. */
     underManage: "Find and Locate… are under Manage.",
     /** While Desktop replaces this computer's runtime after a change that leaves it on (4.3). */

@@ -262,8 +262,9 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
     person's Claude plan's limit holds their turns, they read "Waiting for your Claude plan's
     limit to reset at {time}…", in the reader's own clock. Under the person's own typing row, what
     makes it run: in Instafy Desktop "Start this space on this computer to run it." with a Start
-    button, or "Set up Claude Code on this computer in Your AI to run it here."; anywhere else
-    "It runs when Instafy Desktop runs this space on your computer."
+    button, or "Set up Claude Code on this computer in Your AI to run it here."; anywhere else,
+    Instafy Desktop on Windows and Linux included, "It runs when Instafy Desktop on your Mac runs
+    this space."
   - Once a computer took it, until its first step, they read "Starting Claude Code on this
     computer…" for its person, "Starting Claude Code on {Name}'s computer…" for everyone else,
     and "Starting Claude Code…" when the chat can't tell whose turn it is.
@@ -290,10 +291,14 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
     "This Claude Code turn can't take more words while it runs. Queue your message instead."
   - A failed turn reads "Claude Code couldn't finish this turn on {Name}'s computer." for everyone
     but its person, who reads the sentence for its code:
-    - `not_signed_in`: "Claude Code isn't signed in on this computer. Open a terminal, run claude
-      and sign in, then send your message again." On a Claude Code newer than the versions
-      Instafy has checked, it adds "If you're signed in, this newer Claude Code may no longer let
-      other apps use your sign-in."
+    - `not_signed_in`: "Claude Code isn't signed in on this computer. In a terminal, run claude and
+      sign in with /login, then send your message again." Away from the computer that ran the turn,
+      it names that computer, or says "the computer running this space". A person with several
+      logins reads which one and where to find its folder: "Claude Code isn't signed in to your
+      “Work” login on this computer. Open Your AI → Connections → Claude Code on this computer →
+      Manage to see this login's folder, sign in to it in a terminal with /login, then send your
+      message again." On a Claude Code newer than the versions Instafy has checked, it adds "If
+      you're signed in, this newer Claude Code may no longer let other apps use your sign-in."
     - `plan_limit`: "Your Claude plan's usage limit was reached, so this turn stopped. Send your
       message again after it resets.", with the reset time when Claude Code's text gives one; the
       moment the runtime adds in UTC ("The limit resets at 2026-11-14 23:03 UTC.") reads in the

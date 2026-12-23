@@ -913,14 +913,20 @@ the hosted connection chooser.
 
 Setting it up takes one press. Before anything has looked for Claude Code on this computer, the row
 reads "Not set up yet. Choose Use Claude Code on this computer to find the claude program and allow
-your agents to use it.", and never that Claude Code was not found. **Use Claude Code on this
-computer** then looks for it as **Find** does and, with a copy Desktop can use, goes straight on to
-Desktop's consent dialog. When that search turns up nothing, or only a copy Desktop won't use,
-nothing is asked: the row gives Desktop's reason, such as "Instafy Desktop didn't find Claude Code.
-Install it, or Locate the claude program.", with "Find and Locate… are under Manage." below it.
+your agents to use it.", and never that Claude Code was not found. To a person who has a login it
+reads "Off on this computer. Choose Use Claude Code on this computer to find the claude program and
+allow your agents to use it.": they set it up once, and turned it off here, are asked for consent
+again or are on another computer. **Use Claude Code on this computer** then looks for it as **Find**
+does and, with a copy Desktop can use, goes straight on to Desktop's consent dialog. When that
+search turns up nothing, or only a copy Desktop won't use, nothing is asked: the row gives Desktop's
+reason, such as "Instafy Desktop didn't find Claude Code. Install it, or Locate the claude
+program.", with "Find and Locate… are under Manage." below it.
 After a search that turned up nothing, the button looks again when pressed. While Desktop names a
-copy it won't use, the button waits. Once a copy is found, the row reads "Claude Code found. Allow
-your agents to use it here." and the button opens the dialog at once.
+copy it won't use, the button waits. Under Manage, a login's **Set up on this computer** and **Add a
+login** look first and wait the same way. Once a copy is found, the row reads "Claude Code found.
+Allow your agents to use it here." and the button opens the dialog at once. The program in use until
+Turn off, or until Desktop asks for consent again, still counts as found while Desktop can use it, so
+nobody looks for it or locates it again (after Turn off, until Desktop quits).
 
 Under **Manage**, the person can see the local program path ("Not looked for yet" before any Find
 or Locate), turn Claude Code off or manage logins. **Find** searches the login shell and usual
@@ -965,10 +971,15 @@ under the login you want. Creating an agent there preselects that login.
 
 **Manage** lists the person's **Claude Code logins**
 ([Local-engine turns](Local-Engine-Turns.md) 11.19): each a Claude Code folder they signed in to
-themselves with Claude Code's own `/login`, one subscription each. The first login is made by
-**Use Claude Code on this computer**, named "Claude Code" unless the person names it, with the folder
-the login shell's `CLAUDE_CONFIG_DIR` names or Claude Code's usual folder. Each login shows its name,
-its folder on this computer ("Claude Code's usual folder" for the usual one) and what this
+themselves with Claude Code's own `/login`, one subscription each. **Use Claude Code on this
+computer** sets up the login the person has, as after Turn off, when Desktop asks for consent again
+or on another computer. With several, a **Login** choice above it says which one, since each
+computer may have its own. It starts from the one in use here until Turn off, or from their first.
+The button makes a login, named "Claude Code", only for a person who has none; when Studio can't
+load their logins it says so and asks nothing. The first login set up on a computer gets the folder
+the login shell's `CLAUDE_CONFIG_DIR` names or Claude Code's usual folder, and one that was set up
+here until Turn off, or until Desktop asked for consent again, the folder it had. Each login shows
+its name, its folder on this computer ("Claude Code's usual folder" for the usual one) and what this
 computer's runtime says of it: "Ready.", "Not signed in yet. In a terminal, run claude with
 CLAUDE_CONFIG_DIR set to this folder and sign in with /login." ("run claude and sign in with /login"
 for the usual folder), "Reached its Claude plan's limit. Ready again at {time}.", or the row's own
@@ -977,12 +988,13 @@ computer" with **Set up on this computer**. **Add a login** opens a small form, 
 characters, unique among the person's logins) and the folder (Claude Code's usual folder, or **Choose
 a folder…**, Desktop's native picker), and then Desktop's consent dialog for that login, which names
 it, its folder, the program and the login-shell values. Desktop refuses a folder another login on
-this computer already uses. Each login has **Rename**, **Remove from this computer**, which removes
-its consent here and leaves it on other computers, and **Delete**, which removes it everywhere after
-"Agents that use it switch to your first login." A person has at most 10 logins; the row says so
-in place of Add a login once they have them. Removing the last login on this computer turns Claude
-Code off here, as **Turn off** does. The row never shows a login's folder anywhere but on its own
-computer, and never shows another person's logins.
+this computer already uses. While Claude Code is off here, a person who has a login can still add a
+new one for this computer: the form then asks for its name alone. Each login has **Rename**, **Remove
+from this computer**, which removes its consent here and leaves it on other computers, and
+**Delete**, which removes it everywhere after "Agents that use it switch to your first login." A
+person has at most 10 logins; the row says so in place of Add a login once they have them. Removing
+the last login on this computer turns Claude Code off here, as **Turn off** does. The row never shows
+a login's folder anywhere but on its own computer, and never shows another person's logins.
 
 Show the supported sign-in methods under **Connect an account**. After the first saved login,
 collapse the list under **Connect another account**. The page and connection chooser share
@@ -1168,9 +1180,11 @@ reasoning.
 
 The agent can be saved before Claude Code is ready. With no logins, **Show setup steps** explains
 how to enable Claude Code and start the space on Desktop. If the selected login is signed out,
-show the name of the user's computer only when the controller reports it for that login. A ready
-login on another computer takes precedence. On a phone, if no Mac is running the space with
-the saved login, start it in Instafy Desktop. To add the existing login to that Mac, open
+show the name of the user's computer only when the controller reports it for that login: "this
+computer" in Instafy Desktop on that computer, and never "Instafy Desktop", which names the app. A
+ready login on another computer takes precedence. When no Mac is running the space with the saved
+login, a phone, the web and Instafy Desktop on Windows or Linux, which can't run Claude Code, say to
+start it in Instafy Desktop on the Mac. To add the existing login to that Mac, open
 **Your AI → Connections → Claude Code on this computer → Manage → Set up on this computer**.
 A pending list is distinct from an empty one.
 

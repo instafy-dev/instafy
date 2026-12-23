@@ -155,7 +155,7 @@ describe("the note under a waiting Claude Code turn", () => {
   it("outside Desktop, or on a Desktop that can't run it, says what runs it", async () => {
     delete (window as { instafyDesktop?: unknown }).instafyDesktop;
     await render({ start: null });
-    expect(note()).toBe("It runs when Instafy Desktop runs this space on your computer.");
+    expect(note()).toBe("It runs when Instafy Desktop on your Mac runs this space.");
 
     Object.assign(window, {
       instafyDesktop: {
@@ -166,7 +166,7 @@ describe("the note under a waiting Claude Code turn", () => {
     await act(async () => root.unmount());
     root = createRoot(container);
     await render();
-    expect(note()).toBe("It runs when Instafy Desktop runs this space on your computer.");
+    expect(note()).toBe("It runs when Instafy Desktop on your Mac runs this space.");
   });
 
   it("says nothing more while this computer runs the space and its Claude Code is ready, or still reporting", async () => {

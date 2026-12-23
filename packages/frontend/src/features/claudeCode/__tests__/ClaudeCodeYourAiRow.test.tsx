@@ -495,7 +495,6 @@ describe("Claude Code in Your AI", () => {
       expect(text(HINT)).toBe("Find and Locate… are under Manage.");
       expect(text("credentials-claude-code-path")).toBe("Not found");
       expect(text("credentials-claude-code-error")).toBeNull();
-      expect(text("credentials-claude-code-enable-form")).toBeNull();
       expect(button("credentials-claude-code-disable")).toBeNull();
       expect(bannedWordIn(text("credentials-claude-code-row") ?? "")).toBeNull();
 
@@ -588,28 +587,103 @@ describe("Claude Code in Your AI", () => {
       root = createRoot(container);
     });
 
-    it("asks for the new login's name once a copy is found, for a person with logins elsewhere", async () => {
+    it("goes on to the login the person already has once a copy is found, and makes no other", async () => {
       personLogins = [{ id: ELSEWHERE, label: "Laptop", createdAt: "2026-11-03T09:00:00Z" }];
       desktopFinds(FOUND);
       await render();
       await press(USE);
-      // Found, and nothing made or asked until the person names the login.
-      expect(methods()).toEqual(["status", "detect"]);
+      expect(methods()).toEqual(["status", "detect", "enable"]);
+      expect(desktopCalls("enable")).toEqual([
+        expect.objectContaining({ payload: { loginId: ELSEWHERE, label: "Laptop" } }),
+      ]);
       expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
-      expect(container.querySelector<HTMLInputElement>('[data-testid="credentials-claude-code-enable-name"]')?.value).toBe(
-        "Claude Code",
-      );
-      await type("credentials-claude-code-enable-name", "Desk");
-      await press("credentials-claude-code-enable-form-submit");
-      expect(loginsClient.createClaudeCodeLogin).toHaveBeenCalledExactlyOnceWith("Desk");
-      expect(desktopCalls("enable")).toEqual([expect.objectContaining({ payload: { loginId: WORK, label: "Desk" } })]);
+      expect(text(STATUS)).not.toContain("Not set up yet.");
+      expect(login(ELSEWHERE, "folder")).toBe("Claude Code's usual folder");
 
-      // With nothing found there is no name to ask for.
+      // With nothing found there is no login to ask about.
       desktopStatus = NEVER_LOOKED;
       desktopFinds({ supported: true, found: false, consented: false, problem: "not_found" });
       await render();
       await press(USE);
-      expect(text("credentials-claude-code-enable-form")).toBeNull();
+      expect(desktopCalls("enable")).toHaveLength(1);
+      expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
+    });
+
+    // Turn off removes only what this computer knows, and a new consent text
+    // or another computer starts without it: the person set it up once.
+    it("says it is off, not that it isn't set up yet, to a person who has a login", async () => {
+      personLogins = [FIRST];
+      desktopStatus = ON;
+      invokeDesktopExtension.mockImplementation(async (options: { method: string }) => {
+        if (options.method === "disable") desktopStatus = NEVER_LOOKED;
+        return desktopStatus;
+      });
+      await render();
+      await press("credentials-claude-code-disable");
+      expect(text(STATUS)).toBe(
+        "Off on this computer. Choose Use Claude Code on this computer to find the claude program and allow your agents to use it.",
+      );
+      expect(text("credentials-claude-code-row")).not.toMatch(/not found|didn't find/i);
+      expect(button(USE)?.disabled).toBe(false);
+      expect(bannedWordIn(text("credentials-claude-code-row") ?? "")).toBeNull();
+
+      // Nor when their logins couldn't be read: they may have one.
+      loginsClient.listClaudeCodeLogins.mockResolvedValue({ success: false, error: "503", code: null });
+      setClaudeCodeLoginsLoaderForTests(null);
+      await render();
+      expect(text(STATUS)).toContain("Off on this computer.");
+    });
+
+    it("looks for Claude Code first from a login's own Set up on this computer, as from the row's button", async () => {
+      personLogins = [FIRST, { id: ELSEWHERE, label: "Laptop", createdAt: "2026-11-03T09:00:00Z" }];
+      const setUp = `credentials-claude-code-login-${ELSEWHERE}-set-up`;
+      desktopFinds({ supported: true, found: false, consented: false, problem: "not_found" });
+      await render();
+      expect(button(setUp)?.disabled).toBe(false);
+      await press(setUp);
+      // Nothing found: nothing asked, and the row says why. Pressed again, it looks again.
+      expect(methods()).toEqual(["status", "detect"]);
+      expect(text(STATUS)).toBe("Instafy Desktop didn't find Claude Code. Install it, or Locate the claude program.");
+      expect(button(setUp)?.disabled).toBe(false);
+
+      desktopFinds(FOUND);
+      await press(setUp);
+      expect(methods()).toEqual(["status", "detect", "detect", "enable"]);
+      // The login whose button it is, and no other.
+      expect(desktopCalls("enable")).toEqual([
+        expect.objectContaining({ payload: { loginId: ELSEWHERE, label: "Laptop" } }),
+      ]);
+      expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
+      expect(login(ELSEWHERE, "folder")).toBe("Claude Code's usual folder");
+      expect(login(LOGIN, "status")).toBe("Not set up on this computer");
+    });
+
+    it("looks for Claude Code first for a new login too, and makes none without a copy to use", async () => {
+      personLogins = [FIRST];
+      desktopFinds({ supported: true, found: false, consented: false, problem: "not_found" });
+      await render();
+      await press("credentials-claude-code-login-add");
+      await type("credentials-claude-code-login-add-name", "Desk");
+      await press("credentials-claude-code-login-add-form-submit");
+      expect(methods()).toEqual(["status", "detect"]);
+      expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
+      // The name they typed stays for the next try.
+      expect(container.querySelector<HTMLInputElement>('[data-testid="credentials-claude-code-login-add-name"]')?.value).toBe("Desk");
+
+      desktopFinds(FOUND);
+      await press("credentials-claude-code-login-add-form-submit");
+      expect(loginsClient.createClaudeCodeLogin).toHaveBeenCalledExactlyOnceWith("Desk");
+      expect(desktopCalls("enable")).toEqual([expect.objectContaining({ payload: { loginId: WORK, label: "Desk" } })]);
+      expect(text("credentials-claude-code-login-add-form")).toBeNull();
+    });
+
+    it("holds a login's Set up and Add a login only while Desktop names a copy it won't use", async () => {
+      personLogins = [FIRST];
+      desktopStatus = { supported: true, found: false, consented: false, path: CLAUDE, problem: "writable_by_others" };
+      await render();
+      for (const control of [USE, `credentials-claude-code-login-${LOGIN}-set-up`, "credentials-claude-code-login-add"]) {
+        expect(button(control)?.disabled, control).toBe(true);
+      }
     });
   });
 
@@ -1127,6 +1201,9 @@ describe("Claude Code in Your AI", () => {
                 desktopStatus = { ...desktopStatus, logins: [...(desktopStatus.logins ?? []), { id: loginId, folder }] };
               }
               return desktopStatus;
+            case "disable":
+              desktopStatus = { ...desktopStatus, consented: false, logins: [] };
+              return desktopStatus;
             case "removeLogin": {
               const logins = (desktopStatus.logins ?? []).filter((entry) => entry.id !== loginId);
               desktopStatus = logins.length > 0 ? { ...desktopStatus, logins } : { ...desktopStatus, consented: false, logins };
@@ -1260,22 +1337,176 @@ describe("Claude Code in Your AI", () => {
       expect(button("credentials-claude-code-disable")?.textContent).toBe("Turn off");
     });
 
-    it("asks for the new first login's name when the person has logins elsewhere already", async () => {
-      personLogins = [LAPTOP_LOGIN];
-      desktopStatus = { supported: true, found: true, consented: false, path: CLAUDE };
-      desktopSetsUp();
-      await render();
-      await press("credentials-claude-code-enable");
-      expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
-      expect(container.querySelector<HTMLInputElement>('[data-testid="credentials-claude-code-enable-name"]')?.value).toBe(
-        "Claude Code",
-      );
-      await type("credentials-claude-code-enable-name", "  Desk ");
-      await press("credentials-claude-code-enable-form-submit");
-      expect(loginsClient.createClaudeCodeLogin).toHaveBeenCalledWith("Desk");
-      expect(desktopCalls("enable")).toEqual([expect.objectContaining({ payload: { loginId: WORK, label: "Desk" } })]);
-      expect(text("credentials-claude-code-enable-form")).toBeNull();
-      expect(login(WORK, "label")).toBe("Desk");
+    // A second login would leave the person's agents waiting for the first,
+    // which they run on (docs/Local-Engine-Turns.md 11.19).
+    describe("Use Claude Code on this computer, for a person who has a login", () => {
+      const USE = "credentials-claude-code-enable";
+      const STATUS = "credentials-claude-code-status";
+      const FOUND: DesktopStatus = { supported: true, found: true, consented: false, path: CLAUDE };
+
+      it("sets up the login they have again after Turn off, and makes no other", async () => {
+        desktopSetsUp();
+        await render();
+        expect(text(STATUS)).toBe("Ready on this computer.");
+        await press("credentials-claude-code-disable");
+        expect(text(STATUS)).toBe("Claude Code found. Allow your agents to use it here.");
+        expect(login(LOGIN, "status")).toBe("Not set up on this computer");
+
+        await press(USE);
+        // Desktop's own dialog for that login, by its id and name, and no name to type first.
+        expect(desktopCalls("enable")).toEqual([
+          expect.objectContaining({ extensionId: "claude-code", payload: { loginId: LOGIN, label: "Claude Code" } }),
+        ]);
+        expect(desktopCalls("addLogin")).toEqual([]);
+        expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
+        expect(text("credentials-claude-code-error")).toBeNull();
+        expect(text(STATUS)).toBe("Ready on this computer.");
+        expect(claudeCodeLoginsSnapshot()).toEqual([FIRST]);
+      });
+
+      it("leaves the login as it is when they cancel Desktop's dialog", async () => {
+        desktopStatus = FOUND;
+        desktopSetsUp({ cancel: true });
+        await render();
+        await press(USE);
+        expect(desktopCalls("enable")).toHaveLength(1);
+        expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
+        // Only a login made for the dialog is deleted again: their agents run on this one.
+        expect(loginsClient.deleteClaudeCodeLogin).not.toHaveBeenCalled();
+        expect(text("credentials-claude-code-error")).toBeNull();
+        expect(text(STATUS)).toBe("Claude Code found. Allow your agents to use it here.");
+        expect(button(USE)?.disabled).toBe(false);
+      });
+
+      it("lets them say which login this computer is, when they have several, their first one unless they choose", async () => {
+        const CHOICE = "credentials-claude-code-enable-login";
+        personLogins = [FIRST, WORK_LOGIN, LAPTOP_LOGIN];
+        desktopStatus = FOUND;
+        desktopSetsUp({ cancel: true });
+        await render();
+        // Beside the button, not under Manage: it says what the button asks about.
+        expect(button(CHOICE)?.closest("details")).toBeNull();
+        expect(text(CHOICE)).toContain("Claude Code (first login)");
+        await press(USE);
+        expect(desktopCalls("enable")).toEqual([
+          expect.objectContaining({ payload: { loginId: LOGIN, label: "Claude Code" } }),
+        ]);
+
+        // Another computer may have the first one, and this one the person's Work login.
+        desktopSetsUp();
+        await choose(CHOICE, "Work");
+        await press(USE);
+        expect(desktopCalls("enable")[1]).toEqual(
+          expect.objectContaining({ payload: { loginId: WORK, label: "Work" } }),
+        );
+        expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
+        expect(login(WORK, "folder")).toBe("Claude Code's usual folder");
+        expect(login(LOGIN, "status")).toBe("Not set up on this computer");
+        // On: the others are set up under Manage, each with its folder.
+        expect(button(CHOICE)).toBeNull();
+        expect(button(`credentials-claude-code-login-${LOGIN}-set-up`)?.disabled).toBe(false);
+        expect(bannedWordIn(text("credentials-claude-code-row") ?? "")).toBeNull();
+
+        // With one login there is nothing to choose.
+        personLogins = [FIRST];
+        desktopStatus = FOUND;
+        await render();
+        expect(button(CHOICE)).toBeNull();
+      });
+
+      it("starts that choice from the login this computer had until Turn off, which may not be their first", async () => {
+        personLogins = [FIRST, WORK_LOGIN];
+        desktopStatus = { ...ON, logins: [{ id: WORK, folder: null }] };
+        desktopSetsUp();
+        await render();
+        await press("credentials-claude-code-disable");
+        expect(text("credentials-claude-code-enable-login")).toContain("Work");
+        await press(USE);
+        expect(desktopCalls("enable")).toEqual([
+          expect.objectContaining({ payload: { loginId: WORK, label: "Work" } }),
+        ]);
+      });
+
+      it("waits on its own button while Desktop asks, and on no other", async () => {
+        desktopStatus = FOUND;
+        let answer = null as ((status: DesktopStatus) => void) | null;
+        invokeDesktopExtension.mockImplementation((options: { method: string }) => {
+          if (options.method === "status") return Promise.resolve(desktopStatus);
+          return new Promise<DesktopStatus>((resolve) => {
+            answer = resolve;
+          });
+        });
+        await render();
+        await press(USE);
+        expect(button(USE)?.hasAttribute("data-pending")).toBe(true);
+        expect(button(`credentials-claude-code-login-${LOGIN}-set-up`)?.hasAttribute("data-pending")).toBe(false);
+        expect(button(`credentials-claude-code-login-${LOGIN}-set-up`)?.disabled).toBe(true);
+        desktopStatus = ON;
+        await act(async () => answer?.(ON));
+        expect(text(STATUS)).toBe("Ready on this computer.");
+      });
+
+      it("reads their logins again before it makes one, when the list never loaded or was read empty", async () => {
+        desktopStatus = FOUND;
+        desktopSetsUp();
+        // The list never loaded: the row can't tell whether they have a login.
+        loginsClient.listClaudeCodeLogins.mockResolvedValue({ success: false, error: "503", code: null });
+        await render();
+        await press(USE);
+        expect(text("credentials-claude-code-error")).toBe("Instafy couldn't load your Claude Code logins. Try again.");
+        expect(desktopCalls("enable")).toEqual([]);
+        expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
+        // Once it loads, the same press sets up the one they have.
+        loginsClient.listClaudeCodeLogins.mockImplementation(async () => ({ success: true, logins: [...personLogins] }));
+        await press(USE);
+        expect(desktopCalls("enable")).toEqual([
+          expect.objectContaining({ payload: { loginId: LOGIN, label: "Claude Code" } }),
+        ]);
+        expect(text("credentials-claude-code-error")).toBeNull();
+
+        // Read empty, and since then they added one on another computer.
+        personLogins = [];
+        desktopStatus = FOUND;
+        await render();
+        personLogins = [LAPTOP_LOGIN];
+        await press(USE);
+        expect(desktopCalls("enable")[1]).toEqual(
+          expect.objectContaining({ payload: { loginId: ELSEWHERE, label: "Laptop" } }),
+        );
+        expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
+      });
+
+      it("makes a new login here only when they add one under Manage, by a name of their own", async () => {
+        personLogins = [LAPTOP_LOGIN];
+        desktopStatus = FOUND;
+        desktopSetsUp({ cancel: true });
+        await render();
+        const manage = container.querySelector<HTMLDetailsElement>('[data-testid="credentials-claude-code-manage"]')!;
+        expect(manage.contains(button("credentials-claude-code-login-add"))).toBe(true);
+        await press("credentials-claude-code-login-add");
+        // Never a name another login may have, and no folder to choose: the
+        // first login here takes the one Desktop reads, or the usual one.
+        expect(container.querySelector<HTMLInputElement>('[data-testid="credentials-claude-code-login-add-name"]')?.value).toBe("");
+        expect(button("credentials-claude-code-login-add-folder")).toBeNull();
+        expect(button("credentials-claude-code-login-add-form-submit")?.disabled).toBe(true);
+        await type("credentials-claude-code-login-add-name", "  Desk ");
+        await press("credentials-claude-code-login-add-form-submit");
+        expect(loginsClient.createClaudeCodeLogin).toHaveBeenCalledExactlyOnceWith("Desk");
+        expect(desktopCalls("enable")).toEqual([expect.objectContaining({ payload: { loginId: WORK, label: "Desk" } })]);
+        expect(desktopCalls("addLogin")).toEqual([]);
+        // Cancelled: the login made for the dialog goes, and the one they had stays.
+        expect(loginsClient.deleteClaudeCodeLogin).toHaveBeenCalledExactlyOnceWith(WORK);
+        expect(login(ELSEWHERE, "status")).toBe("Not set up on this computer");
+
+        desktopSetsUp();
+        await press("credentials-claude-code-login-add");
+        await type("credentials-claude-code-login-add-name", "Desk");
+        await press("credentials-claude-code-login-add-form-submit");
+        expect(text("credentials-claude-code-login-add-form")).toBeNull();
+        expect(login(WORK, "label")).toBe("Desk");
+        expect(login(WORK, "folder")).toBe("Claude Code's usual folder");
+        expect(login(ELSEWHERE, "status")).toBe("Not set up on this computer");
+      });
     });
 
     it("adds a login with its name and folder through Desktop's dialog, and deletes it again when the person cancels", async () => {
