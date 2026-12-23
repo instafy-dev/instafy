@@ -275,7 +275,9 @@ export function useChatScrollController({
     // Not scrolled up from our own pin while following: the transcript grew
     // below the reader, who never left the bottom. Saving that as a reading
     // position made the next render restore it and stop following.
-    const stillPinned = shouldAutoScrollRef.current && hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current);
+    const stillPinned = shouldAutoScrollRef.current && pinnedScrollTopRef.current !== null &&
+      (hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current) ||
+        (node.scrollTop > 0 && node.scrollTop === lastComposerScrollTopRef.current));
     const followsBottom = !activeMessageTargetRef.current
       && (distanceFromBottom <= AUTO_SCROLL_BOTTOM_THRESHOLD_PX || stillPinned);
     setAboveLatest(!followsBottom && !activeMessageTargetRef.current);
@@ -293,15 +295,6 @@ export function useChatScrollController({
       if (oldest) conversationScrollSnapshots.delete(oldest);
     }
   }, [awaitingReflow]);
-
-  // A fast reply can reach the bottom again before React commits the jump
-  // button. Refresh that snapshot before paint, ahead of the next scroll event.
-  useLayoutEffect(() => {
-    const node = scrollContainerRef.current;
-    if (aboveLatest && shouldAutoScrollRef.current && node && hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current)) {
-      saveCurrentConversationScrollSnapshot();
-    }
-  }, [aboveLatest, saveCurrentConversationScrollSnapshot]);
 
   const cancelScrollAnimation = useCallback(() => {
     if (scrollAnimationFrameRef.current !== null && typeof window !== "undefined") {
@@ -424,6 +417,15 @@ export function useChatScrollController({
 
     const targetTop = Math.max(0, node.scrollHeight - node.clientHeight);
     const currentTop = node.scrollTop;
+    // WebKit can report an earlier pin after the next one. Remember that
+    // bottom for the scroll handler even if removing a draft briefly clamped
+    // the transcript to a smaller offset before the saved reply arrived.
+    const pin = pinnedScrollTopRef.current;
+    // A taller viewport already has its own keyboard-clamped bottom.
+    if (shouldAutoScrollRef.current && pin !== null && pin > lastComposerScrollTopRef.current &&
+        pin !== targetTop && Math.abs(pin + node.clientHeight - lastScrollHeightRef.current) < 1) {
+      lastComposerScrollTopRef.current = pin;
+    }
     if (Math.abs(targetTop - currentTop) < 1) {
       node.scrollTop = targetTop;
       pinnedScrollTopRef.current = node.scrollTop;

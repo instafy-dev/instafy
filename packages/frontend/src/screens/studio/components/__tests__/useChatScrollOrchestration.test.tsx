@@ -720,28 +720,53 @@ describe("useChatScrollController", () => {
     expect(node.scrollTop).toBe(740);
   });
 
-  it("does not flash the jump button if WebKit restores the bottom before the scroll update commits", async () => {
-    const conversationId = "reply-pin-echo";
+  it.each([false, true])("recognizes an earlier bottom pin echoed by WebKit (draft removed: %s)", async (clamp) => {
+    const conversationId = "delayed-pin-" + clamp;
     let controller: ReturnType<typeof useChatScrollController>;
-    const rows = [{ id: "reply", top: 0, height: 1528 }];
+    const rows = [{ id: "reply", top: 0, height: 2000 }];
     await act(async () => root.render(<AnchorHarness conversationId={conversationId} rows={rows}
-      scrollHeight={1528} historyMessages={[createMessage("reply")]} onController={value => { controller = value; }} />));
+      scrollHeight={1000} historyMessages={[createMessage("reply")]} onController={value => { controller = value; }} />));
     const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
-    const bottom = node.scrollTop;
+    const pin = (top: number) => {
+      Object.defineProperty(node, "scrollHeight", { get: () => top + 200, configurable: true });
+      controller.scrollToBottom();
+    };
+    controller!.lastComposerScrollTopRef.current = node.scrollTop;
+    pin(980);
+    if (clamp) {
+      node.scrollTop = 300; // WebKit clamps when the draft disappears.
+      pin(300);
+    }
+    pin(1700);
+    expect(controller!.lastComposerScrollTopRef.current).toBe(980);
 
-    await act(async () => {
-      node.scrollTop = bottom - 528;
-      node.dispatchEvent(new Event("scroll"));
-      node.scrollTop = bottom; // The correction lands before its own scroll event.
-    });
-    expect(node.dataset.aboveLatest).toBe("false");
+    node.scrollTop = 980;
+    await act(async () => { node.dispatchEvent(new Event("scroll")); });
     expect(savedAnchor(conversationId)).toBeNull();
+    expect(node.dataset.aboveLatest).toBe("false");
 
     controller!.shouldAutoScrollRef.current = false;
-    node.scrollTop = bottom - 528;
+    node.scrollTop = 970;
     await act(async () => { node.dispatchEvent(new Event("scroll")); });
-    expect(node.dataset.aboveLatest).toBe("true");
     expect(savedAnchor(conversationId)).toBe("reply");
+    expect(node.dataset.aboveLatest).toBe("true");
+  });
+
+  it("keeps the keyboard clamp as the previous bottom when the viewport gets taller", async () => {
+    let height = 200;
+    let controller: ReturnType<typeof useChatScrollController>;
+    await act(async () => root.render(<AnchorHarness conversationId="keyboard-clamp-echo"
+      rows={[{ id: "reply", top: 0, height: 930 }]} clientHeight={() => height}
+      scrollHeight={930} onController={value => { controller = value; }} />));
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    expect(node.scrollTop).toBe(730);
+    height += 335;
+    node.scrollTop = 395;
+    controller!.lastComposerScrollTopRef.current = node.scrollTop;
+    Object.defineProperty(node, "scrollHeight", { get: () => 956, configurable: true });
+    controller!.scrollToBottom();
+    expect(node.scrollTop).toBe(421);
+    expect(controller!.lastComposerScrollTopRef.current).toBe(395);
   });
 
   it("keeps following the bottom when a row grows between the pin and its scroll event", async () => {
