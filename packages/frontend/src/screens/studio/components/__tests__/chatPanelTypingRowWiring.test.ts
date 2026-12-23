@@ -36,6 +36,18 @@ describe("ChatPanel's typing row before a turn's first step", () => {
     );
   });
 
+  // Such a turn is not stuck, however long the earlier one takes
+  // (docs/Local-Engine-Turns.md 11.22): after five minutes the row dropped it
+  // while it was still queued. useConversationQueuedTurns.test.tsx covers
+  // whether the row shows at all.
+  it("keeps a turn that waits for an earlier one among the chat's live turns, by every run the page has", () => {
+    const live = between(chatPanel, "const activeConversationRuns = useMemo<RunRecord[]>(() => {", "}, [");
+    expect(live.match(/isRunActivelyProgressing\([^)]*\)/g)).toEqual([
+      "isRunActivelyProgressing(run, nowMs, runs)",
+      "isRunActivelyProgressing(run, nowMs, runs)",
+    ]);
+  });
+
   it("leaves everything that waits on a running turn on the run itself", () => {
     // The stale-start check and the job thread's cover read the turn's run, not a send on its way.
     expect(between(chatPanel, "resolveStaleStartingRecoveryKey({", "})")).toMatch(/\bisAssistantTyping,/);

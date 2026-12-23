@@ -253,8 +253,9 @@ export function resolveAgentWaitingActivityCopy(input: {
   runtimeLimit?: AgentWaitingRuntimeLimit | null;
   /**
    * The turn runs on a turn engine, which words its start itself
-   * (turnEngineStartingLine). Such a turn never waits on a cloud runtime, so
-   * this line also stands in for the runtime-busy notice.
+   * (turnEngineStartingLine), or waits for an earlier turn, whatever runs it
+   * (earlierTurnWaitingLine). Such a turn is not waiting on a cloud runtime,
+   * so this line also stands in for the runtime-busy notice.
    */
   turnEngineStartingLine?: string | null;
   /**

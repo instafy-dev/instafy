@@ -313,7 +313,7 @@ export function useConversation(): UseConversationResult {
           continue;
         }
         if (
-          isRunActivelyProgressing(run, nowMs) &&
+          isRunActivelyProgressing(run, nowMs, runs) &&
           !hasNonRecoverableErrorForPendingRun(run.id) &&
           !isSilencedAgentEvaluationRun(run.id, run.metadata)
         ) {
@@ -329,7 +329,7 @@ export function useConversation(): UseConversationResult {
     return Object.values(runs ?? {}).some((run) => {
       if (
         run.conversationId !== controllerId ||
-        !isRunActivelyProgressing(run, nowMs) ||
+        !isRunActivelyProgressing(run, nowMs, runs) ||
         hasNonRecoverableErrorForPendingRun(run.id) ||
         isSilencedAgentEvaluationRun(run.id, run.metadata)
       ) {

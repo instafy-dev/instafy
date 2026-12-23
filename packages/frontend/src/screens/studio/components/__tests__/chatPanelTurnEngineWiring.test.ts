@@ -9,8 +9,9 @@ import { describe, expect, it } from "vitest";
  * 5.5-5.7, 11.14). ChatPanel is wired to a dozen providers, so mounting it in
  * jsdom is not practical (see chatPanelRunTraceAutoRetry.test.ts). These
  * assertions read the source; useRunFailureRetryActionsTurnEngine.test.tsx,
- * runFailurePresentationTurnEngine.test.ts, ChatTypingRows.test.tsx and
- * runtimeAlertPresentation.test.ts cover what each piece does.
+ * runFailurePresentationTurnEngine.test.ts, typingRowQueuedTurns.test.ts,
+ * ChatTypingRows.test.tsx and runtimeAlertPresentation.test.ts cover what each
+ * piece does.
  */
 const componentsDir = path.dirname(fileURLToPath(import.meta.url)) + "/..";
 const chatPanel = fs.readFileSync(path.resolve(componentsDir, "ChatPanel.tsx"), "utf8");
@@ -70,34 +71,48 @@ describe("ChatPanel's turn-engine wiring", () => {
     );
   });
 
-  // newestTurnEngineStartingLine (runFailurePresentationTurnEngine.test.ts)
-  // words it for the turn's person and for a teammate, while it waits and once it starts.
-  it("words a turn-engine turn's wait and start in the typing row, for one agent and for whoever views it", () => {
-    expect(callArguments(chatPanel, "resolveAgentWaitingActivityCopy")).toContain(
-      "turnEngineStartingLine: typingTurnEngineStartingLine",
-    );
-    const startingLine = between(chatPanel, "const typingTurnEngineStartingLine = useMemo(", "const waitingTurnEngine");
+  // resolveTypingTurnLines (typingRowQueuedTurns.test.ts) words it for the
+  // turn's person and for a teammate, while it waits and once it starts, and
+  // with several agents' turns in the chat, what each queued one waits for.
+  it("words a turn's wait and start in the typing row, for one agent or several and for whoever views it", () => {
+    const lines = between(chatPanel, "const typingTurnLines = useMemo(", "const waitingTurn = ");
     // From the press of Send, as the typing row it words (chatPanelTypingRowWiring.test.ts).
-    expect(startingLine).toContain("assistantTurnPending && !hasMultipleTypingAgents");
-    expect(startingLine).toMatch(
-      /newestTurnEngineStartingLine\(\{\s*conversationMessages: messages,\s*run: activeConversationRun,\s*viewer: \{ currentUserId, nameOf: \(userId\) => humanLabelByUserId\.get\(userId\) \},\s*runtimes: runtimeStatuses,\s*\}\)/,
+    expect(lines).toMatch(
+      /assistantTurnPending\s*\? resolveTypingTurnLines\(\{\s*activeRuns: activeConversationRuns,\s*conversationMessages: messages,\s*runs,\s*runtimes: runtimeStatuses,\s*severalAgents: hasMultipleTypingAgents,\s*viewer: \{ currentUserId, nameOf: \(userId\) => humanLabelByUserId\.get\(userId\) \},\s*\}\)\s*: \[\],/,
+    );
+    expect(callArguments(chatPanel, "resolveAgentWaitingActivityCopy")).toContain(
+      "turnEngineStartingLine: hasMultipleTypingAgents ? null : typingTurnLines[0]?.line ?? null,",
+    );
+    // With several, the lines follow the count of their turns, also while the
+    // space's machine starts, which is not what those turns wait for.
+    const several = between(chatPanel, "const multiTypingStatus = resolveMultiAgentTypingStatus(", ");\n  const typingStatusLabel");
+    expect(several).toContain(
+      "waits: typingTurnLines.map(({ run, line }) => ({ displayName: typingLaneName(run), line })),",
+    );
+    expect(several).toContain("starting: workspaceStarting ? waitingActivityCopy : null,");
+    expect(chatPanel).toContain(
+      "const typingStatusLabel = hasMultipleTypingAgents ? multiTypingStatus.label : singleTypingStatus.label;",
+    );
+    expect(chatPanel).toContain(
+      "const typingStatusAriaLabel = hasMultipleTypingAgents ? multiTypingStatus.ariaLabel : singleTypingStatus.ariaLabel;",
     );
     // The viewer and the names are worked out before the typing row reads them.
-    expect(chatPanel.indexOf("const currentUserId = ")).toBeLessThan(chatPanel.indexOf("const typingTurnEngineStartingLine"));
-    expect(chatPanel.indexOf("const humanLabelByUserId = useMemo")).toBeLessThan(
-      chatPanel.indexOf("const typingTurnEngineStartingLine"),
-    );
+    for (const name of ["const currentUserId = ", "const humanLabelByUserId = useMemo"]) {
+      expect(chatPanel.indexOf(name)).toBeGreaterThan(-1);
+      expect(chatPanel.indexOf(name)).toBeLessThan(chatPanel.indexOf("const typingTurnLines"));
+    }
   });
 
   // 11.14: under a waiting turn of the viewer's own, what makes it run, as
   // its engine words it, with the same Start as the connect dialog's.
   it("puts the engine's note under the typing row of the viewer's own waiting turn, with the space's Start", () => {
-    const note = between(chatPanel, "const waitingTurnEngine = useMemo(", "const waitingActivityCopy");
-    expect(note).toMatch(/newestWaitingTurnEngine\(\{\s*conversationMessages: messages,\s*run: activeConversationRun,/);
-    expect(note).toContain("waitingTurnEngine?.owner?.isViewer");
+    const note = between(chatPanel, "const waitingTurn = ", "const waitingActivityCopy");
+    expect(note).toContain("typingTurnLines.find((turn) => turn.waitingEngine?.owner?.isViewer) ?? null;");
     expect(note).toContain(
-      "registeredTurnEngines().find((engine) => engine.id === waitingTurnEngine.engineId)?.WaitingNote",
+      "registeredTurnEngines().find((engine) => engine.id === waitingTurn.waitingEngine?.engineId)?.WaitingNote",
     );
+    // It reads the login of the turn its line is about, not of the chat's newest turn.
+    expect(note).toContain("runMetadata={waitingTurn?.run?.metadata ?? null}");
     expect(note).toContain("const spaceStartOnThisComputer = useStartSpaceOnThisComputer();");
     expect(note).toContain("startOnThisComputer={startWaitingTurnSpaceHere}");
     expect(note).toContain("runtimes={runtimeStatuses}");

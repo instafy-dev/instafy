@@ -4,6 +4,7 @@ import {
   earlierTurnEndedAtMs,
   earlierTurnWaitingLine,
   MESSAGE_TURNS_KEY,
+  nextWaitingTurn,
   waitsForEarlierTurn,
 } from "../messageTurns";
 
@@ -102,5 +103,30 @@ describe("waitsForEarlierTurn and earlierTurnEndedAtMs", () => {
     expect(earlierTurnEndedAtMs(run, ended)).toBe(Date.parse("2026-11-24T22:05:00.000Z"));
     expect(earlierTurnEndedAtMs(run, {})).toBe(0);
     expect(earlierTurnEndedAtMs({ status: "queued", metadata: {} }, ended)).toBe(0);
+  });
+});
+
+describe("nextWaitingTurn", () => {
+  const waiting = (id: string, after: Array<{ runId: string; agent: string }>) => ({
+    id,
+    ...waitingRun({ version: 1, after }),
+  });
+  // "@a …, @b …, @c …" while @a works: each waits for every agent before it.
+  const second = waiting(SECOND, [{ runId: FIRST, agent: "a" }]);
+  const third = waiting("9d1f0b6e-2c3a-4b5c-8d7e-0f1a2b3c4d5e", twoEarlier.after);
+
+  it("is the turn that waits for none of the others, so its line names the agent at work", () => {
+    for (const turns of [[second, third], [third, second]]) {
+      expect(nextWaitingTurn(turns)).toBe(second);
+    }
+    const runs = { [FIRST]: { status: "in_progress" as const }, [SECOND]: { status: "queued" as const } };
+    expect(earlierTurnWaitingLine(second, runs)).toBe("Waiting for @a to finish…");
+    expect(earlierTurnWaitingLine(third, runs)).toBe("Waiting for @b to finish…");
+  });
+
+  it("is the first given of turns that don't wait for each other, and null of none", () => {
+    const other = waiting("1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", [{ runId: "another-run", agent: "d" }]);
+    expect(nextWaitingTurn([other, second])).toBe(other);
+    expect(nextWaitingTurn([])).toBeNull();
   });
 });

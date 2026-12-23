@@ -281,7 +281,8 @@ export function turnEngineStartingLine(turn: {
  * What the chat's typing row reads before its newest turn's first step when
  * a turn engine runs that turn (5.7, 11.14), or null: by that turn's run, or
  * until the page has it, by its prompt ({@link resolveNewestTurnPrompt}),
- * worded for whoever views it.
+ * worded for whoever views it. With several agents' turns in the chat, `run`
+ * is the queued one the row words (typingIndicatorState resolveTypingTurnLines).
  */
 export function newestTurnEngineStartingLine(chat: {
   conversationMessages: readonly ChatMessage[];
@@ -300,9 +301,10 @@ export function newestTurnEngineStartingLine(chat: {
 }
 
 /**
- * The turn engine of the chat's newest turn while that turn waits for a
- * computer to take it (its run is queued and stamped as the engine's), with
- * whose turn it is; null for any other turn (11.14).
+ * The turn engine of the chat's newest turn, or of the queued one given with
+ * several agents' turns in the chat, while that turn waits for a computer to
+ * take it (its run is queued and stamped as the engine's), with whose turn it
+ * is; null for any other turn (11.14).
  */
 export function newestWaitingTurnEngine(chat: {
   conversationMessages: readonly ChatMessage[];

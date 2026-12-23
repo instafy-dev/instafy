@@ -1,5 +1,16 @@
 import { shouldSuppressAgentEvaluationRunPresence } from "../../../conversations/groupParticipation";
-import { resolveRetryingStatusPresentation } from "../../../conversations/runFailurePresentation";
+import {
+  earlierTurnWaitingLine,
+  nextWaitingTurn,
+  waitsForEarlierTurn,
+} from "../../../conversations/messageTurns";
+import {
+  newestTurnEngineStartingLine,
+  newestWaitingTurnEngine,
+  resolveRetryingStatusPresentation,
+  type TurnEngineViewer,
+} from "../../../conversations/runFailurePresentation";
+import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
 import type { ChatMessage } from "../types";
 import type { RunRecord } from "../../../types";
 import { extractRunIdFromMetadata } from "./chatAssistantIdentity";
@@ -30,21 +41,104 @@ export type TypingIndicatorState = { phase: TypingIndicatorPhase; label: string 
 
 export const COMPACTION_STATUS_LABEL = "Re-organizing my thoughts";
 
-/** Keep queued and approval-blocked lanes distinct from actual execution. */
+/**
+ * Keep queued and approval-blocked lanes distinct from actual execution. What
+ * the queued ones wait for (`waits`, resolveTypingTurnLines) follows their
+ * count. A start of the space's machine (`starting`, the waiting copy) takes
+ * the count's place, but never that of a turn's own words: the machine is not
+ * what that turn waits for.
+ */
 export function resolveMultiAgentTypingStatus(
   agents: readonly { displayName: string; status: RunRecord["status"] }[],
+  { waits = [], starting = null }: {
+    waits?: readonly { displayName: string; line: string }[];
+    starting?: { label: string; ariaLabel: string } | null;
+  } = {},
 ): { phase: TypingIndicatorPhase; label: string; ariaLabel: string } {
+  if (starting && waits.length === 0) {
+    return { phase: "waiting", label: starting.label, ariaLabel: starting.ariaLabel };
+  }
   const working = agents.filter(agent => agent.status === "in_progress");
   const queued = agents.filter(agent => agent.status === "queued");
   const approval = agents.filter(agent => agent.status === "awaiting_approval");
-  const groups = [[working, "working"], [queued, "queued"], [approval, "waiting for approval"]] as const;
+  const groups = ([[working, "working"], [queued, "queued"], [approval, "waiting for approval"]] as const)
+    .filter(([entries]) => entries.length);
   return {
     phase: working.length ? "thinking" : "waiting",
-    label: groups.filter(([entries]) => entries.length).map(([entries, label]) => `${entries.length} ${label}`).join(" · "),
-    ariaLabel: groups.filter(([entries]) => entries.length).map(([entries, label]) =>
-      `${entries.map(agent => agent.displayName).join(", ")} ${entries.length === 1 ? "is" : "are"} ${label}`,
-    ).join("; "),
+    label: [
+      ...groups.map(([entries, label]) => `${entries.length} ${label}`),
+      ...waits.map(wait => wait.line),
+    ].join(" · "),
+    ariaLabel: [
+      ...groups.map(([entries, label]) =>
+        `${entries.map(agent => agent.displayName).join(", ")} ${entries.length === 1 ? "is" : "are"} ${label}`),
+      ...waits.map(wait => `${wait.displayName}: ${wait.line}`),
+    ].join("; "),
   };
+}
+
+/** What one of the chat's turns says in the typing row before its first step. */
+export type TypingTurnLine = {
+  /** The turn's run; null until the page has it, while its prompt says what runs the turn. */
+  run: RunRecord | null;
+  line: string;
+  /** While the turn waits for a computer: the turn engine whose note goes under the row, and the turn's person. */
+  waitingEngine: ReturnType<typeof newestWaitingTurnEngine>;
+};
+
+/**
+ * What the chat's turns say in the typing row before their first step: the
+ * earlier turn one waits for, whatever its AI (docs/Local-Engine-Turns.md
+ * 11.22), or, for a turn a turn engine runs, its wait for a computer and its
+ * start there (5.3, 5.7), worded for whoever views it. A turn no machine has
+ * taken yet has no row of its own, so nothing else says what it waits for.
+ *
+ * With one agent it is the chat's newest turn. With several, the row counts
+ * every turn (resolveMultiAgentTypingStatus) and at most two queued ones add
+ * their line. A turn at work is only counted: its start, on one computer,
+ * would seem to speak for every agent.
+ * - A turn that waits for a computer, by its own run's stamp. Each names its
+ *   own person's computer, so one of them is worded: the viewer's own first,
+ *   which they can do something for, then the newest.
+ * - The next turn to start behind an earlier one, unless a turn is queued for
+ *   any other reason, which this line would seem to give as well.
+ */
+export function resolveTypingTurnLines({ activeRuns, conversationMessages, runs, runtimes, severalAgents, viewer }: {
+  /** The chat's live runs, newest first. */
+  activeRuns: readonly RunRecord[];
+  conversationMessages: readonly ChatMessage[];
+  /** Every run the page has, which tells whether an earlier turn has ended. */
+  runs: Readonly<Record<string, RunRecord>> | null | undefined;
+  runtimes: readonly ControllerRuntimeStatusEntry[];
+  /** The row speaks for more than one agent (resolveTypingAgentLanes). */
+  severalAgents: boolean;
+  viewer: TurnEngineViewer;
+}): TypingTurnLine[] {
+  const waitingEngineOf = (run: RunRecord | null) => newestWaitingTurnEngine({ conversationMessages, run, viewer });
+  const linesOf = (run: RunRecord | null): TypingTurnLine[] => {
+    const earlierTurn = earlierTurnWaitingLine(run, runs);
+    if (earlierTurn) {
+      // Whatever runs it, it needs no computer until that turn has ended.
+      return [{ run, line: earlierTurn, waitingEngine: null }];
+    }
+    const line = newestTurnEngineStartingLine({ conversationMessages, run, viewer, runtimes });
+    return line ? [{ run, line, waitingEngine: waitingEngineOf(run) }] : [];
+  };
+  if (!severalAgents) {
+    return linesOf(activeRuns[0] ?? null);
+  }
+  // The newest first. A message queues its turns at one moment, so between
+  // those their ids decide: a refresh, which can list them in another order,
+  // never changes which one is worded.
+  const queuedAtMs = (run: RunRecord) => Date.parse(run.createdAt ?? "") || 0;
+  const queued = resolveTypingRuns(activeRuns, conversationMessages)
+    .filter((run) => run.status === "queued")
+    .sort((left, right) => queuedAtMs(right) - queuedAtMs(left) || left.id.localeCompare(right.id));
+  const behind = queued.filter((run) => waitsForEarlierTurn(run, runs));
+  const forComputer = queued.filter((run) => !behind.includes(run) && waitingEngineOf(run) !== null);
+  const own = forComputer.find((run) => waitingEngineOf(run)?.owner?.isViewer);
+  const next = forComputer.length + behind.length === queued.length ? nextWaitingTurn(behind) : null;
+  return [own ?? forComputer[0] ?? null, next].flatMap((run) => (run ? linesOf(run) : []));
 }
 
 /**

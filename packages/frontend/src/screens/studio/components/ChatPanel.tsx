@@ -79,8 +79,6 @@ import {
 } from "../../../conversations/conversationGoals";
 import { isRunActivelyProgressing } from "../../../conversations/runLiveness";
 import {
-  newestTurnEngineStartingLine,
-  newestWaitingTurnEngine,
   readRunFailureRetryOf,
   showsTurnEngineSpeakerLine,
 } from "../../../conversations/runFailurePresentation";
@@ -208,6 +206,7 @@ import {
   resolveSingleAgentTypingStatus,
   resolveTranscriptTailKey,
   resolveTypingIndicatorState,
+  resolveTypingTurnLines,
   type TypingIndicatorPhase,
 } from "./typingIndicatorState";
 import {
@@ -2362,7 +2361,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       if (
         !run ||
         run.conversationId !== controllerId ||
-        !isRunActivelyProgressing(run, nowMs) ||
+        !isRunActivelyProgressing(run, nowMs, runs) ||
         hasNonRecoverableErrorForRun(run.id)
       ) {
         continue;
@@ -2373,7 +2372,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     for (const run of Object.values(runs ?? {})) {
       if (
         run.conversationId !== controllerId ||
-        !isRunActivelyProgressing(run, nowMs) ||
+        !isRunActivelyProgressing(run, nowMs, runs) ||
         hasNonRecoverableErrorForRun(run.id)
       ) {
         continue;
@@ -3818,10 +3817,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }];
   }, [typingAgentAvatarSeed, typingAgentDisplayName, typingAgentHandle, typingAgentId, typingLanes]);
   const hasMultipleTypingAgents = typingAgents.length > 1;
-  const multiTypingStatus = useMemo(() => resolveMultiAgentTypingStatus(activeConversationRuns.map(run => ({
-    status: run.status,
-    displayName: typingLanes.agentByRunId.get(run.id)?.displayName ?? "Agent",
-  }))), [activeConversationRuns, typingLanes]);
   // What the row says of the turn goes by the turn's machine. With the viewer's
   // own computer up, a turn on Instafy AI still waits for a hosted machine, and
   // while the picked machine is off, another one that is up can have the turn.
@@ -3902,45 +3897,41 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     messages,
     agentDisplayName: hasMultipleTypingAgents ? null : typingAgentDisplayName,
   });
-  // A turn a turn engine runs words its own wait for a computer and its start
-  // (docs/Local-Engine-Turns.md 5.7, 11.14), as its run or, until the page has
-  // that run, its prompt says, for whoever views it: it waits for, and starts
-  // on, its person's computer, not a teammate's.
-  const typingTurnEngineStartingLine = useMemo(
+  // A turn that waits for an earlier one says so (docs/Local-Engine-Turns.md
+  // 11.22), and a turn a turn engine runs words its own wait for a computer and
+  // its start (5.7, 11.14), as its run or, until the page has that run, its
+  // prompt says, for whoever views it: it waits for, and starts on, its
+  // person's computer, not a teammate's. With several agents, the row says it
+  // of the queued turns, which have no row of their own to say it in.
+  const typingTurnLines = useMemo(
     () =>
-      assistantTurnPending && !hasMultipleTypingAgents
-        ? newestTurnEngineStartingLine({
+      assistantTurnPending
+        ? resolveTypingTurnLines({
+            activeRuns: activeConversationRuns,
             conversationMessages: messages,
-            run: activeConversationRun,
-            viewer: { currentUserId, nameOf: (userId) => humanLabelByUserId.get(userId) },
+            runs,
             runtimes: runtimeStatuses,
+            severalAgents: hasMultipleTypingAgents,
+            viewer: { currentUserId, nameOf: (userId) => humanLabelByUserId.get(userId) },
           })
-        : null,
+        : [],
     [
-      activeConversationRun,
+      activeConversationRuns,
       assistantTurnPending,
       currentUserId,
       hasMultipleTypingAgents,
       humanLabelByUserId,
       messages,
+      runs,
       runtimeStatuses,
     ],
   );
-  // Under that line, while the turn waits and is the viewer's own: what makes
-  // it run, as its engine words it, such as starting this space here (11.14).
-  const waitingTurnEngine = useMemo(
-    () =>
-      assistantTurnPending && !hasMultipleTypingAgents
-        ? newestWaitingTurnEngine({
-            conversationMessages: messages,
-            run: activeConversationRun,
-            viewer: { currentUserId },
-          })
-        : null,
-    [activeConversationRun, assistantTurnPending, currentUserId, hasMultipleTypingAgents, messages],
-  );
-  const WaitingTurnNote = waitingTurnEngine?.owner?.isViewer
-    ? registeredTurnEngines().find((engine) => engine.id === waitingTurnEngine.engineId)?.WaitingNote ?? null
+  // Under that line, while the turn waits for a computer and is the viewer's
+  // own: what makes it run, as its engine words it, such as starting this
+  // space here (11.14).
+  const waitingTurn = typingTurnLines.find((turn) => turn.waitingEngine?.owner?.isViewer) ?? null;
+  const WaitingTurnNote = waitingTurn
+    ? registeredTurnEngines().find((engine) => engine.id === waitingTurn.waitingEngine?.engineId)?.WaitingNote ?? null
     : null;
   const spaceStartOnThisComputer = useStartSpaceOnThisComputer();
   const startSpaceHere = spaceStartOnThisComputer.start;
@@ -3959,7 +3950,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         startOnThisComputer={startWaitingTurnSpaceHere}
         starting={spaceStartOnThisComputer.starting}
         resolveControllerUrl={resolveTurnEngineControllerUrl}
-        runMetadata={activeConversationRun?.metadata ?? null}
+        runMetadata={waitingTurn?.run?.metadata ?? null}
       />
     ) : null;
   // A turn queued for a few seconds while another chat's turn is at work says
@@ -3977,7 +3968,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       activeRuns: activeConversationRuns,
       waitingRunIds: runtimeLimitRunIds,
     }),
-    turnEngineStartingLine: typingTurnEngineStartingLine,
+    turnEngineStartingLine: hasMultipleTypingAgents ? null : typingTurnLines[0]?.line ?? null,
     waitingForAnotherChat,
   });
   const setupLabel = useMemo(
@@ -3992,18 +3983,21 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     waiting: waitingActivityCopy,
     setupLabel,
   });
-  const typingStatusLabel = hasMultipleTypingAgents
-    ? (workspaceStarting ? waitingActivityCopy.label : multiTypingStatus.label)
-    : singleTypingStatus.label;
+  const typingLaneName = (run: RunRecord | null) =>
+    typingLanes.agentByRunId.get(run?.id ?? "")?.displayName ?? "Agent";
+  const multiTypingStatus = resolveMultiAgentTypingStatus(
+    activeConversationRuns.map((run) => ({ status: run.status, displayName: typingLaneName(run) })),
+    {
+      waits: typingTurnLines.map(({ run, line }) => ({ displayName: typingLaneName(run), line })),
+      starting: workspaceStarting ? waitingActivityCopy : null,
+    },
+  );
+  const typingStatusLabel = hasMultipleTypingAgents ? multiTypingStatus.label : singleTypingStatus.label;
   // Every typing label is one truncated line except the runtime-busy notice,
   // which carries an instruction and is meant to wrap.
   const typingStatusIsRuntimeBusyNotice =
     waitingActivityCopy.isRuntimeBusyNotice === true && typingStatusLabel === waitingActivityCopy.label;
-  const typingStatusAriaLabel = hasMultipleTypingAgents
-    ? workspaceStarting
-      ? waitingActivityCopy.ariaLabel
-      : multiTypingStatus.ariaLabel
-    : singleTypingStatus.ariaLabel;
+  const typingStatusAriaLabel = hasMultipleTypingAgents ? multiTypingStatus.ariaLabel : singleTypingStatus.ariaLabel;
   const staleStartingRecoveryKey = useMemo(
     () =>
       resolveStaleStartingRecoveryKey({
@@ -7344,7 +7338,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             <ChatTypingRows
               identityLayout={chatTranscriptIdentityLayout}
               peerTypingLabel={peerTypingLabel}
-              sendingMessage={showingSend && !typingStatusIsRuntimeBusyNotice && !typingTurnEngineStartingLine}
+              sendingMessage={showingSend && !typingStatusIsRuntimeBusyNotice && typingTurnLines.length === 0}
               isAssistantTyping={assistantTurnPending}
               isAssistantTypingCoveredByJobThreadPreview={isAssistantTypingCoveredByJobThreadPreview}
               typingAgents={typingAgents}
@@ -7353,7 +7347,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               typingAgentAvatarSeed={typingAgentAvatarSeed}
               typingAgentId={typingAgentId}
               typingIndicatorState={hasMultipleTypingAgents
-                ? { phase: workspaceStarting ? "waiting" : multiTypingStatus.phase, label: null }
+                ? { phase: multiTypingStatus.phase, label: null }
                 : typingIndicatorState}
               typingStatusLabel={typingStatusLabel}
               typingStatusAriaLabel={typingStatusAriaLabel}

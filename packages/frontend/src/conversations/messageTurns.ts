@@ -102,6 +102,19 @@ export function waitsForEarlierTurn(
   return earlierTurnAgent(run, runs) !== null;
 }
 
+/**
+ * Of queued turns that wait for earlier ones ({@link waitsForEarlierTurn}),
+ * the next to start: one that waits for none of the others. Each of a
+ * message's turns can wait for every one before it, so the line of a later one
+ * ({@link earlierTurnWaitingLine}) names an agent that is itself still waiting.
+ */
+export function nextWaitingTurn<Run extends Pick<RunRecord, "id" | "status" | "metadata">>(
+  waiting: readonly Run[],
+): Run | null {
+  const waitingIds = new Set(waiting.map((run) => run.id));
+  return waiting.find((run) => !earlierTurns(run).some((turn) => waitingIds.has(turn.runId))) ?? null;
+}
+
 /** The handle of the agent whose turn a run is, as the controller stamps it. */
 function runAgentHandle(run: Pick<RunRecord, "metadata"> | null | undefined): string | null {
   const agent = isRecord(run?.metadata) ? run.metadata["agent"] : null;

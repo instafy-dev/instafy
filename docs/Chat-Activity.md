@@ -267,7 +267,9 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
     makes it run: in Instafy Desktop "Start this space on this computer to run it." with a Start
     button, or "Set up Claude Code on this computer in Your AI to run it here."; anywhere else,
     Instafy Desktop on Windows and Linux included, "It runs when Instafy Desktop on your Mac runs
-    this space."
+    this space." With several agents' turns in the chat, the typing row counts them and adds what
+    the queued ones wait for, whatever their AI:
+    "2 queued · Waiting for your computer… · Waiting for @claudy to finish…".
   - Once a computer took it, until its first step, they read "Starting Claude Code on this
     computer…" for its person, "Starting Claude Code on {Name}'s computer…" for everyone else,
     and "Starting Claude Code…" when the chat can't tell whose turn it is.
