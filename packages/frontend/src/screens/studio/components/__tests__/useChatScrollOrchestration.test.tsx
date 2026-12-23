@@ -720,6 +720,30 @@ describe("useChatScrollController", () => {
     expect(node.scrollTop).toBe(740);
   });
 
+  it("does not flash the jump button if WebKit restores the bottom before the scroll update commits", async () => {
+    const conversationId = "reply-pin-echo";
+    let controller: ReturnType<typeof useChatScrollController>;
+    const rows = [{ id: "reply", top: 0, height: 1528 }];
+    await act(async () => root.render(<AnchorHarness conversationId={conversationId} rows={rows}
+      scrollHeight={1528} historyMessages={[createMessage("reply")]} onController={value => { controller = value; }} />));
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    const bottom = node.scrollTop;
+
+    await act(async () => {
+      node.scrollTop = bottom - 528;
+      node.dispatchEvent(new Event("scroll"));
+      node.scrollTop = bottom; // The correction lands before its own scroll event.
+    });
+    expect(node.dataset.aboveLatest).toBe("false");
+    expect(savedAnchor(conversationId)).toBeNull();
+
+    controller!.shouldAutoScrollRef.current = false;
+    node.scrollTop = bottom - 528;
+    await act(async () => { node.dispatchEvent(new Event("scroll")); });
+    expect(node.dataset.aboveLatest).toBe("true");
+    expect(savedAnchor(conversationId)).toBe("reply");
+  });
+
   it("keeps following the bottom when a row grows between the pin and its scroll event", async () => {
     // Measured on a cold load: the history pin landed at the bottom, a late row
     // grew the transcript by 31px before the browser reported the pin as a

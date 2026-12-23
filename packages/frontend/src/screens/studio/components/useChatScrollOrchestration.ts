@@ -294,6 +294,15 @@ export function useChatScrollController({
     }
   }, [awaitingReflow]);
 
+  // A fast reply can reach the bottom again before React commits the jump
+  // button. Refresh that snapshot before paint, ahead of the next scroll event.
+  useLayoutEffect(() => {
+    const node = scrollContainerRef.current;
+    if (aboveLatest && shouldAutoScrollRef.current && node && hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current)) {
+      saveCurrentConversationScrollSnapshot();
+    }
+  }, [aboveLatest, saveCurrentConversationScrollSnapshot]);
+
   const cancelScrollAnimation = useCallback(() => {
     if (scrollAnimationFrameRef.current !== null && typeof window !== "undefined") {
       window.cancelAnimationFrame(scrollAnimationFrameRef.current);
