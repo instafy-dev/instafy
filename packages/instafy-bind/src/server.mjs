@@ -689,20 +689,23 @@ export function createBinder(options) {
       return false;
     };
     switch (endpoint) {
-      case "health":
+      case "health": {
         if (!allow("GET")) return;
+        const viewer = viewerOk(site, req, url);
         return json(res, 200, {
           ok: true, host: "instafy-bind", v: PROTOCOL_VERSION, intents: [...runnableFor(site, req)],
           catalog: intentCatalog(site.bound, runnableFor(site, req)),
           asks: intentCatalog(site.bound, asksFor(site, req)).map((def) => ({ ...def, via: "host" })),
           site: { title: site.title }, token: tokenNeeded(site, req),
-          viewer: viewerOk(site, req, url), parentOrigins: parentOriginsFor(site, req),
+          viewer, parentOrigins: parentOriginsFor(site, req),
+          ...(viewer ? { lastEventId: site.hub.nextId - 1 } : {}),
           executors: { script: "ready", agent: agentState },
           // Which folder this binder serves and its process, told only to this machine (a loopback socket and name, no
           // proxy; a tunnel's client connects from here but keeps the viewer's host): `serve --detach` checks that the
           // answer on the port is its own binder's, not another server's.
           ...(adminLocal(req) ? { binder: { root, pid: process.pid } } : {}),
         });
+      }
       case "session": {
         // The client trades #k= for an HttpOnly cookie once, so EventSource, polling and the page's own fetches
         // carry the token without it sitting in URLs or in page-readable storage.

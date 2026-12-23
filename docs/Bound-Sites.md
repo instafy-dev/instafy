@@ -139,6 +139,10 @@ if (names.includes("choose")) {
 
 Forms support flat strings, numbers, integers, booleans, choices and constant fields. Optional blank fields are omitted. An unchecked boolean checkbox sends false. Controls with undeclared names are ignored. Unsupported complex inputs need the JavaScript path. The server remains the authority for validation, defaults, permissions and confirmation. A `ref` is a public record key, visible to other viewers. Sites declaring `ref` in `private_params` must rename that input before upgrading. For action names like `map` or `length`, use `(await instafyBind.ready).byName` to look them up. After inserting forms dynamically, call `await instafyBind.forms(container)`. A submit button may select another declared action with `data-instafy-action`.
 
+A page can show its read-only content while the action forms load. If the optional module fails to load, call `await instafyBind.forms()` again from a retry button. Controls already attached to actions keep their values.
+
+For a live binder, use `await instafyBind.refresh({ ifNeeded: true })` after `ready` to wait for the initial records. This shares the initial request or its successful result. A false result means the snapshot is unavailable. Show a retry option instead of an empty list. An explicit `await instafyBind.refresh()` reads again, merges records using the usual rules and reports whether the read succeeded. Retrying a read never resubmits the action. Older binders lack this method. Check for it when a site must also run on an older CLI.
+
 Studio-routed Ask Octo requests are chat messages. The binder does not run its script checks, apply defaults or enforce owner approvals on that route. Studio checks chat access and handles the request as the person who clicked. Never use a chat message as authorization to purchase or disclose private data.
 
 For a safe local script, `instafy bind try <dir> <name> '<params>'` exercises the handler. Add `--save` to write the records. The command refuses agent actions and scripts marked `confirm: true`. Test those through their actual approval flow. A site-owner confirmation in the binder controls only its local job. Service access, purchases, identity, presentation and each person's GPS consent are separate decisions.
@@ -178,7 +182,9 @@ Every endpoint is under `__bind/`, relative to the site (a gallery's site at `/<
     `cancel` intent needs it;
   - `GET events` → SSE, all viewers get all events (one event per intent id, also for coalesced jobs),
     `Last-Event-ID` replay from a ring buffer. It also takes the token as `?k=`, because EventSource cannot send a
-    header and a page framed by another site may not get its cookie;
+    header and a page framed by another site may not get its cookie.
+    The authenticated health reply includes `lastEventId`. The client sends that cursor on its first stream
+    to catch actions completed during startup. The browser's `Last-Event-ID` takes precedence on reconnect.
   - `GET jobs`, `GET records` (viewer token);
   - `POST session` (trades the header token for the HttpOnly site cookie);
   - `POST command`, `POST confirm` (admin token);
