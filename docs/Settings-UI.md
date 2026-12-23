@@ -1158,6 +1158,10 @@ Style guidance in a separate Bot behavior section. Changing a public profile mus
 change inherited runtime defaults. While an agent follows the default connection, show
 **Use this connection for Octo** or **Use this connection for this agent** next to its credential.
 Choosing it pins the displayed login in the draft and reveals Backups. The pin takes effect on Save.
+While Instafy AI is the default and a connection is saved, an agent with no AI of its own follows
+Instafy AI, not the connection its picker shows: the hint reads "Following Instafy AI, your
+default.", Octo's header "Powered by Instafy AI." and Model shows Instafy AI's model. The same
+button gives the agent that connection.
 
 For a person `CLAUDE_CODE_LANE_USER_IDS` covers (the open space's runtime status carries
 `claudeCodeLane`), the Provider choice of every agent, @octo included, also offers **Claude Code**

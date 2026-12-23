@@ -1013,6 +1013,80 @@ describe("CredentialsSettingsCard", () => {
     expect(mocks.updateAgent.mock.lastCall?.[1]).not.toHaveProperty("model");
   });
 
+  // Instafy AI is the default and the person also has a connection that is
+  // not, as adding a key or unchecking "Use ChatGPT as my default AI" leaves
+  // it. An agent with no AI of its own then runs on Instafy AI, whatever
+  // connection its picker shows. The editor read "Following your default
+  // connection." and "Powered by Browser upload." beside Instafy AI's model.
+  describe("an agent that follows Instafy AI while a connection is saved", () => {
+    const login = { ...oldCredential, isDefault: false };
+    const props = () => mocks.agentProfileProps!;
+    beforeEach(() => {
+      mocks.getCredentialRequirements.mockResolvedValue({
+        ...managedRequirements, managedAi: { ...managedRequirements.managedAi, modelLabel: "GPT-6 Luna" },
+      });
+      mocks.listCredentials.mockResolvedValue({ success: true, credentials: [login] });
+    });
+
+    it.each(["helper", "octo"])("says @%s follows Instafy AI, not the connection its picker shows", async handle => {
+      await renderAgent({ ...inheritedAgent, handle });
+      await openAgent(handle);
+      expect(props().credentialId).toBe(login.id);
+      expect(props().credentialHint).toBe(
+        "Following Instafy AI, your default. Use this connection to give this agent its own AI, " +
+          "add backups or choose gpt-6.3-astra explicitly for Persistent reasoning.",
+      );
+      expect(props().managedModelLabel).toBe("GPT-6 Luna");
+      // Octo's header names its AI. Another agent's editor has no such line.
+      expect(props().subtitle).toBe(handle === "octo" ? "Powered by Instafy AI." : undefined);
+      // Saved as it is, the agent goes on following Instafy AI.
+      await act(async () => props().onBioChange!("A new bio"));
+      await saveProfile();
+      expect(mocks.updateAgent.mock.lastCall?.[1]).not.toHaveProperty("credentialId");
+    });
+
+    it.each(["helper", "octo"])("says @%s uses the connection once its button gives it that one", async handle => {
+      await renderAgent({ ...inheritedAgent, handle });
+      await openAgent(handle);
+      await act(async () => props().onCredentialChange!(login.id));
+      expect(props().credentialHint).toBeUndefined();
+      expect(props().managedModelLabel).toBeNull();
+      expect(props().subtitle).toBe(handle === "octo" ? "Powered by Browser upload." : undefined);
+      await saveProfile();
+      expect(mocks.updateAgent.mock.lastCall?.[1]).toMatchObject({ credentialId: login.id });
+    });
+
+    it("leaves Persistent out of the hint for a connection that cannot use it", async () => {
+      const key = { ...login, kind: "openai_api_key", label: "DeepSeek", metadata: { provider: "deepseek" } };
+      mocks.listCredentials.mockResolvedValue({ success: true, credentials: [key] });
+      await renderAgent();
+      await openAgent();
+      expect(props().credentialHint).toBe(
+        "Following Instafy AI, your default. Use this connection to give this agent its own AI and add backups.",
+      );
+    });
+
+    it("goes by the name the server gives its own AI", async () => {
+      mocks.getCredentialRequirements.mockResolvedValue({
+        ...managedRequirements, managedAi: { ...managedRequirements.managedAi, label: "Team AI" },
+      });
+      await renderAgent({ ...inheritedAgent, handle: "octo" });
+      await openAgent("octo");
+      expect(props().credentialHint).toContain("Following Team AI, your default.");
+      expect(props().subtitle).toBe("Powered by Team AI.");
+    });
+
+    it("still says an agent follows the default connection once the person has one", async () => {
+      mocks.getCredentialRequirements.mockResolvedValue({ ...managedRequirements, hasDefaultCredential: true });
+      mocks.listCredentials.mockResolvedValue({ success: true, credentials: [oldCredential] });
+      await renderAgent({ ...inheritedAgent, handle: "octo" });
+      await openAgent("octo");
+      expect(props().credentialHint).toContain("Following your default connection.");
+      expect(props().managedModelLabel).toBeNull();
+      expect(props().subtitle).toBe("Powered by Browser upload.");
+    });
+  });
+
   it("never offers Persistent or Astra for managed AI, even if Astra is the managed model", async () => {
     mocks.listCredentials.mockResolvedValue({ success: true, credentials: [] });
     mocks.getCredentialRequirements.mockResolvedValue({
