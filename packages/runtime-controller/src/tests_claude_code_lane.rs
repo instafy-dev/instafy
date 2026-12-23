@@ -901,6 +901,46 @@ impl Lane {
         Ok(leased[0].clone())
     }
 
+    /// `job` is a read-only turn of the owner's own @claude that their
+    /// desktop can start: its payload and its run name the `plan_only` mode
+    /// and the read-only workspace mode, and neither says it may change
+    /// files. The desktop leases it with the internal workspace token, which
+    /// that computer starts no Claude Code turn without, and with no
+    /// controller token.
+    async fn assert_runs_read_only(&self, job: Uuid, what: &str) -> anyhow::Result<()> {
+        let queued = self.job(job).await?;
+        assert_lane_job(&queued, self.space().owner, self.owner_claude, what);
+        let payload = &queued.payload;
+        assert_eq!(payload["executionMode"], json!("shared_read"), "{what}");
+        assert_eq!(
+            payload["metadata"]["execution_mode"],
+            json!("plan_only"),
+            "{what}"
+        );
+        assert_eq!(payload["writeIntent"], json!(false), "{what}");
+        assert_eq!(payload["metadata"]["writeIntent"], json!(false), "{what}");
+        let run = self
+            .metadata_of(
+                "select metadata from runs where id = $1",
+                queued.run_id.expect("run"),
+            )
+            .await?;
+        assert_eq!(run["execution_mode"], json!("plan_only"), "{what}");
+        assert_eq!(run["executionMode"], json!("shared_read"), "{what}");
+        assert_eq!(run["workspaceMode"], json!("shared_read"), "{what}");
+        assert_eq!(run["writeIntent"], json!(false), "{what}");
+        let leased = self.lease_one(self.desktop, job).await?;
+        assert!(
+            leased["workspace_token"]
+                .as_str()
+                .is_some_and(|token| !token.is_empty()),
+            "{what}: {}",
+            leased["payload"]
+        );
+        assert!(leased.get("controller_token").is_none(), "{what}");
+        Ok(())
+    }
+
     /// `runtime`, asking for up to five jobs each time, gets one of `jobs` a
     /// lease until it has them all, in whichever order it takes them. Jobs
     /// one send made tie on everything the lease orders by, so where the
@@ -7717,6 +7757,135 @@ async fn a_read_only_turn_names_its_mode_where_the_runtime_reads_it() -> anyhow:
             );
             assert_eq!(job.payload["writeIntent"], json!(false));
             Ok(())
+        },
+    )
+    .await
+}
+
+/// A Claude Code agent's turn sent without write intent runs read-only
+/// (docs/Local-Engine-Turns.md 11.12), as the same message to two agents
+/// does. The bind agent executor sends `writeIntent: false`, and an API
+/// client can leave it out, which dispatch reads as false. Such a turn may
+/// change nothing in the space, so the controller makes it a `plan_only`
+/// turn: only then does its lease carry the internal workspace token, which
+/// the person's computer starts no Claude Code turn without. A send that
+/// expects file changes says so without the key, and stays a writing turn.
+#[tokio::test]
+async fn a_claude_code_turn_sent_without_write_intent_runs_read_only() -> anyhow::Result<()> {
+    with_lane(
+        "lane-no-write-intent",
+        |_, _| {},
+        |lane| async move {
+            let unsaid = || without(lane_metadata(json!({})), &["writeIntent"]);
+            for (what, metadata) in [
+                ("write intent left out", unsaid()),
+                (
+                    "write intent false",
+                    lane_metadata(json!({ "writeIntent": false })),
+                ),
+            ] {
+                let job = lane
+                    .admitted(lane.chat().await?, &lane_send(metadata))
+                    .await?;
+                lane.assert_runs_read_only(job, what).await?;
+                // The desktop runs one turn at a time.
+                lane.end_job(job).await?;
+            }
+            let writes = lane
+                .job(
+                    lane.admitted(
+                        lane.chat().await?,
+                        &lane_send(with(
+                            unsaid(),
+                            json!({ "runtimeExpectations": { "workspaceFileChanges": true } }),
+                        )),
+                    )
+                    .await?,
+                )
+                .await?;
+            assert_eq!(
+                (
+                    writes.payload["executionMode"].clone(),
+                    writes.payload["metadata"].get("execution_mode").cloned(),
+                    writes.payload["writeIntent"].clone(),
+                ),
+                (json!("shared_write"), None, json!(true)),
+                "{}",
+                writes.payload
+            );
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// Try again on one failed turn of a message to two agents sent without
+/// write intent runs that agent alone (docs/Local-Engine-Turns.md 11.24),
+/// and read-only as before (11.12): alone it no longer gets the read-only
+/// scope a message to several agents gives each of them, and its turn still
+/// may change nothing. Here @helper's turn finishes and @claude's fails.
+#[tokio::test]
+async fn trying_again_on_a_turn_sent_without_write_intent_runs_it_read_only() -> anyhow::Result<()>
+{
+    with_lane(
+        "lane-try-again-read-only",
+        |_, _| {},
+        |lane| async move {
+            let chat = lane.chat().await?;
+            let send = |extra: JsonValue| {
+                json!({
+                    "promptText": "@claude read the build log, @helper read the docs",
+                    "intent": "feature",
+                    "metadata": metadata_for(
+                        &[CLAUDE, "helper"],
+                        with(json!({ "writeIntent": false }), extra),
+                    ),
+                })
+            };
+            let (status, response) = lane.send(&lane.owner(), chat, &send(json!({}))).await?;
+            anyhow::ensure!(status == StatusCode::OK, "{status} {response}");
+            let (lane_jobs, other_jobs) = lane.jobs_of(&response).await?;
+            assert_eq!((lane_jobs.len(), other_jobs.len()), (1, 1), "{response}");
+            let (helper_job, _) = lane.turn_of(other_jobs[0].run_id.expect("run")).await?;
+            lane.end_job(helper_job).await?;
+            // @claude's turn fails, and its failure is the message's that Try
+            // again names.
+            let (failed, _) = lane.turn_of(lane_jobs[0].run_id.expect("run")).await?;
+            sql(
+                lane.pool(),
+                "update agent_jobs set status = 'failed', completed_at = now() where id = $1",
+                &[&failed],
+            )
+            .await?;
+            let failure = Uuid::new_v4();
+            sql(
+                lane.pool(),
+                "insert into conversation_messages (
+                     id, conversation_id, project_id, prompt_id, run_id, role, content
+                 )
+                 select $2, conversation_id, project_id, prompt_id, run_id, 'assistant',
+                        'Claude Code stopped with an error.'
+                   from agent_jobs where id = $1",
+                &[&failed, &failure],
+            )
+            .await?;
+
+            let (status, response) = lane
+                .send(
+                    &lane.owner(),
+                    chat,
+                    &send(json!({ "retryOfMessageId": failure.to_string() })),
+                )
+                .await?;
+            anyhow::ensure!(status == StatusCode::OK, "{status} {response}");
+            let (lane_jobs, other_jobs) = lane.jobs_of(&response).await?;
+            assert_eq!((lane_jobs.len(), other_jobs.len()), (1, 0), "{response}");
+            assert_eq!(
+                lane_jobs[0].payload["prompt_text"],
+                json!("read the build log")
+            );
+            let (again, _) = lane.turn_of(lane_jobs[0].run_id.expect("run")).await?;
+            lane.assert_runs_read_only(again, "Try again").await
         },
     )
     .await
