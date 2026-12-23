@@ -433,9 +433,11 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   view, under the reply: what the turn says comes first, then what it made or asks for, also for a
   card the turn posted before it was done with its site. While the reply is written, its draft
   grows in the reply's place, above the cards, in the turn's own row. Batches of text fill in
-  at word boundaries over up to 160 ms. The last few words fade in one after another and
-  shimmer through pauses.
-  Returning to a chat shows all text received so far. The saved reply appears immediately.
+  at word boundaries over up to 160 ms, or 384 ms when at least 1,024 characters are
+  waiting. The last few words fade in one after another and shimmer through pauses.
+  Returning to a chat shows all text received so far. The saved reply is immediately
+  available to copy. If it adds several hundred words at once while you follow the bottom,
+  the row opens to its full height over 320 ms. Reading earlier messages skips this motion.
   Reduced motion shows each update in full and keeps the text still. When the runtime asks for
   the answer again (a retry), the answer shown stays until the retry's first words replace it
   there; it is not taken away first. Only an answer the runtime found untrue goes as its retry

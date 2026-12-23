@@ -1,3 +1,4 @@
+import { useReplyBurst } from "./useReplyBurst";
 import { placeReplyDrafts, useReplyDraftMessages } from "../../../conversations/replyDrafts";
 import {
   FormEvent,
@@ -2507,6 +2508,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const waitingForSavedHistory = !messageTargetActive && Boolean(isInitialRecentHistoryLoading || recentHistoryError);
   const replyDrafts = useReplyDraftMessages(
     activeConversationEntry?.controllerId ?? null, messages, activeReplyRunIds, waitingForSavedHistory,
+  );
+  useReplyBurst(
+    chatVisible && !messageTargetActive && !filterId && !jobThread ? scrollSnapshotKey : null,
+    replyDrafts.messages, messages, scrollContainerRef, shouldAutoScrollRef,
   );
   const { hasNewMessages, replyInProgress, jumpToLatest: jumpToNewMessages } = useChatNewMessages({
     visitKey: chatScrollSnapshotKey(chatScrollHistoryVisit),

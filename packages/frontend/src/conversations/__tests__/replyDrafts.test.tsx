@@ -274,6 +274,8 @@ describe("useReplyDraftMessages", () => {
       const next = text + "More advice. ".repeat(150);
       await act(async () => applyReplyDraftEvent(draftEvent({ seq: 2, text: next })));
       await act(async () => vi.advanceTimersByTime(64));
+      expect(current().length).toBeLessThan(text.length);
+      await act(async () => vi.advanceTimersByTime(224));
       expect(current().startsWith(text)).toBe(true);
       expect(current().length).toBeLessThan(next.length);
       await act(async () => vi.advanceTimersByTime(96));

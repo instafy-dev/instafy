@@ -12,6 +12,7 @@ import {
   useChatAutoScrollSync,
   useChatScrollController,
 } from "../useChatScrollOrchestration";
+import { useReplyBurst } from "../useReplyBurst";
 import { ChatScrollSnapshotBoundary } from "../ChatScrollSnapshotBoundary";
 import { artifactScrollVisit, chatScrollSnapshotKey, resolveChatScrollHistoryVisit, type ChatScrollHistoryVisit } from "../chatScrollHistory";
 
@@ -294,6 +295,57 @@ describe("useChatScrollController", () => {
     vi.restoreAllMocks();
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it.each([
+    ["plain", true], ["grouped", true], ["terminal first", true], ["late", false], ["small", false], ["other tab", false],
+    ["read above", false], ["reduced motion", false], ["rewritten", false], ["failed", false],
+  ] as const)("reveals new height only when following a large matching draft (%s)", async (kind, reveal) => {
+    const animate = vi.fn();
+    const prefix = "Start of the answer. ";
+    const saved = {
+      ...createMessage("saved"),
+      content: (kind === "rewritten" ? "" : prefix) + "Next sentence. ".repeat(kind === "small" ? 1 : 100),
+      metadata: { jobId: "job", outcome: kind === "failed" ? "failed" : "succeeded" },
+    };
+    const draft = { ...saved, id: "reply-draft:job", content: prefix };
+    function Burst({ done, gap = false }: { done: boolean; gap?: boolean }) {
+      const ref = useRef<HTMLDivElement>(null);
+      useReplyBurst(done && kind === "other tab" ? "other" : "here",
+        done || gap ? [] : [draft], done ? [saved] : [], ref, { current: kind !== "read above" });
+      return <div ref={node => {
+        ref.current = node;
+        if (node) Object.defineProperty(node, "scrollHeight", { configurable: true, value: done ? 2000 : 800 });
+      }}>
+        <div data-chat-message-ids={kind === "grouped" ? `another ${saved.id}` : undefined}>
+          <div className="chat-thread-reply" data-chat-message-id={kind === "grouped" ? undefined : saved.id}
+            ref={node => { if (node) node.animate = animate; }}>{done ? saved.content : draft.content}</div>
+        </div>
+      </div>;
+    }
+    vi.stubGlobal("CSS", { escape: (id: string) => id });
+    vi.stubGlobal("matchMedia", () => ({ matches: kind === "reduced motion" }));
+    try {
+      await act(async () => root.render(<Burst done={false} />));
+      const node = container.firstElementChild as HTMLDivElement;
+      const body = node.querySelector(".chat-thread-reply")!;
+      Object.defineProperty(node, "clientHeight", { value: 600 });
+      Object.defineProperty(body, "offsetHeight", { value: 1300 });
+      if (kind === "terminal first" || kind === "late") {
+        vi.spyOn(Date, "now").mockReturnValue(1000);
+        await act(async () => root.render(<Burst done={false} gap />));
+        vi.mocked(Date.now).mockReturnValue(kind === "late" ? 1600 : 1040);
+      }
+      await act(async () => root.render(<Burst done />));
+      expect(body.textContent).toBe(saved.content);
+      expect(animate).toHaveBeenCalledTimes(reveal ? 1 : 0);
+      if (reveal) {
+        expect(animate.mock.calls[0][0].map((frame: Keyframe) => frame.maxHeight)).toEqual(["100px", "1300px"]);
+        expect(animate.mock.calls[0][1].duration).toBeLessThanOrEqual(350);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it.each([0, 48])("reveals the exact target below a %ipx header and clears its highlight without moving it", async (scrollPaddingTop) => {
