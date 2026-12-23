@@ -481,7 +481,9 @@ export function useChatComposerLayoutState({
     window.visualViewport?.addEventListener("resize", scheduleSync);
     window.visualViewport?.addEventListener("scroll", scheduleSync);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((entries) => {
-      if (entries.some(entry => entry.target === overlay)) syncOverlap(true);
+      // While typing, the editor can reflow again as its controls wrap.
+      // Let those resize notifications settle together.
+      if (entries.some(entry => entry.target === overlay) && !isChatInputFocused()) syncOverlap(true);
       else scheduleSync();
     });
     observer?.observe(overlay);

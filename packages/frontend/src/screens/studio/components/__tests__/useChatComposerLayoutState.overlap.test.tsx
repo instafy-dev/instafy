@@ -21,6 +21,7 @@ const FRAME_TOP = 114;
 const FRAME_BOTTOM = 1132;
 let overlayTop = 1074;
 let translateY = 0;
+let inputFocused = false;
 
 function Harness({ mountScroller, stacked = false }: { mountScroller: boolean; stacked?: boolean }) {
   const composerOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -42,7 +43,7 @@ function Harness({ mountScroller, stacked = false }: { mountScroller: boolean; s
     hasMoreHistory: false,
     imageAttachmentCount: 0,
     inputValue: "",
-    isChatInputFocused: () => false,
+    isChatInputFocused: () => inputFocused,
     isHistoryLoading: false,
     lastComposerScrollTopRef: num,
     lastScrollHeightRef: num,
@@ -116,6 +117,7 @@ describe("transcript padding under the composer", () => {
     reported = undefined;
     overlayTop = 1074;
     translateY = 0;
+    inputFocused = false;
     frames = new Map();
     nextFrameId = 0;
     vi.stubGlobal("requestAnimationFrame", (callback: () => void) => {
@@ -154,7 +156,8 @@ describe("transcript padding under the composer", () => {
     expect(reported).toBe("70px");
   });
 
-  it("applies a late safe-area inset before the first transcript paint", async () => {
+  it.each([false, true])("applies a late inset before paint unless editing (focused=%s)", async focused => {
+    inputFocused = focused;
     const resizeOverlay: Array<() => void> = [];
     vi.stubGlobal("ResizeObserver", class {
       constructor(private callback: ResizeObserverCallback) {}
@@ -176,7 +179,7 @@ describe("transcript padding under the composer", () => {
     overlayTop = FRAME_BOTTOM - 92;
     act(() => {
       for (const notify of resizeOverlay) notify();
-      expect(scroller.style.paddingBottom).toBe("104px");
+      expect(scroller.style.paddingBottom).toBe(focused ? "78px" : "104px");
     });
     await flushFrames();
     expect(scroller.style.paddingBottom).toBe("104px");
