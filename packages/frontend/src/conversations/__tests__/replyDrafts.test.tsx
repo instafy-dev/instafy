@@ -232,29 +232,51 @@ describe("useReplyDraftMessages", () => {
     expect(rendered.at(-1)).toEqual({ messages: [], draftingRunActive: false });
   });
 
+  it("fills a typical snapshot in words and catches up before the next update", async () => {
+    vi.useFakeTimers();
+    try {
+      const current = () => rendered.at(-1)!.messages[0].content;
+      const text = "Pack a sandwich and wrap it in a clean lunch cloth.";
+      await act(async () => root.render(<Transcript messages={[]} activeRunIds={activeRuns} />));
+      await act(async () => applyReplyDraftEvent(draftEvent({ text: "Pack" })));
+      expect(current()).toBe("Pack");
+      await act(async () => applyReplyDraftEvent(draftEvent({ seq: 2, text })));
+      const start = current();
+      expect(start).toMatch(/^Pack .* $/);
+      expect(text.startsWith(start)).toBe(true);
+      await act(async () => vi.advanceTimersByTime(32));
+      expect(current().length).toBeGreaterThan(start.length);
+      expect(current().length).toBeLessThan(text.length);
+      await act(async () => vi.advanceTimersByTime(128));
+      expect(current()).toBe(text);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("paces large snapshots on word boundaries and catches up even when more arrive", async () => {
     vi.useFakeTimers();
     try {
       const current = () => rendered.at(-1)!.messages[0].content;
-      const link = `[${"Useful tips ".repeat(18)}](https://example.com/${"guide/".repeat(12)})`;
+      const link = `[${"Useful tips ".repeat(36)}](https://example.com/${"guide/".repeat(12)})`;
       const text = `${link} ${"Visit https://example.com/this/path for more tips. ".repeat(30)}`;
       await act(async () => root.render(<Transcript messages={[]} activeRunIds={activeRuns} />));
       await act(async () => applyReplyDraftEvent(draftEvent({ text })));
       expect(current().trim()).toBe(link);
       expect(conversationReplyDrafts("conversation-1")[0].text).toBe(text);
 
-      await act(async () => vi.advanceTimersByTime(96));
+      await act(async () => vi.advanceTimersByTime(32));
       expect(current().length).toBeGreaterThan(link.length + 1);
       expect(current().length).toBeLessThan(text.length);
       expect(text.startsWith(current())).toBe(true);
       // A late second burst shouldn't get flushed on the first one's deadline.
-      await act(async () => vi.advanceTimersByTime(160));
+      await act(async () => vi.advanceTimersByTime(64));
       const next = text + "More advice. ".repeat(150);
       await act(async () => applyReplyDraftEvent(draftEvent({ seq: 2, text: next })));
-      await act(async () => vi.advanceTimersByTime(128));
+      await act(async () => vi.advanceTimersByTime(64));
       expect(current().startsWith(text)).toBe(true);
       expect(current().length).toBeLessThan(next.length);
-      await act(async () => vi.advanceTimersByTime(256));
+      await act(async () => vi.advanceTimersByTime(96));
       expect(current()).toBe(next);
 
       await act(async () => applyReplyDraftEvent(draftEvent({ seq: 3, text: next + text })));
