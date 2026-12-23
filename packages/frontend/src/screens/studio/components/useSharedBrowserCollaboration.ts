@@ -37,13 +37,13 @@ export function useSharedBrowserCollaboration({
     INITIAL_SHARED_BROWSER_COLLABORATION_CLIENT_STATE,
   );
   const socketRef = useRef<WebSocket | null>(null);
-  const latest = useRef({ active, connectionKey, sessionId, wsUrl });
+  const rotate = useRef<((url: string) => void) | null>(null);
+  const enabled = Boolean(active && connectionKey && wsUrl && sessionId.trim());
   const pageIdRef = useRef(pageId);
   const pendingCursorRef = useRef<SharedBrowserCollaborationCursor | null>(null);
   const cursorTimerRef = useRef<number | null>(null);
   const lastCursorSentAtRef = useRef(0);
   pageIdRef.current = pageId;
-  latest.current = { active, connectionKey, sessionId, wsUrl };
 
   const send = useCallback((message: SharedBrowserCollaborationClientMessage): boolean => {
     const socket = socketRef.current;
@@ -55,7 +55,7 @@ export function useSharedBrowserCollaboration({
   }, []);
 
   useEffect(() => {
-    if (!active || !connectionKey || !wsUrl || !sessionId.trim()) {
+    if (!enabled) {
       socketRef.current = null;
       dispatch({ type: "reset", status: "idle" });
       return;
@@ -64,13 +64,8 @@ export function useSharedBrowserCollaboration({
     let disposed = false;
     let reconnectAttempt = 0;
     let reconnectTimer: number | null = null;
-    let latestCandidate: WebSocket | null = null;
-    let replacementEstablished = false;
-    const requestedWsUrl = wsUrl;
-    const predecessor =
-      openWebSocket(socketRef.current) && socketRef.current.url !== requestedWsUrl
-        ? socketRef.current
-        : null;
+    let candidate: WebSocket | null = null;
+    let requestedWsUrl = "";
 
     const scheduleReconnect = () => {
       if (disposed || reconnectTimer !== null) {
@@ -88,28 +83,30 @@ export function useSharedBrowserCollaboration({
       if (disposed) {
         return;
       }
-      if (!predecessor) {
+      if (!socketRef.current) {
         dispatch({ type: "reset", status: "connecting" });
       }
       let socket: WebSocket;
       try {
         socket = new WebSocket(requestedWsUrl);
       } catch {
-        if (!predecessor) {
+        if (!socketRef.current) {
           dispatch({ type: "socket-error", message: "Shared Browser collaboration is reconnecting." });
         }
         scheduleReconnect();
         return;
       }
-      latestCandidate = socket;
-      socketRef.current = socket;
+      if (socketRef.current) candidate = socket;
+      else socketRef.current = socket;
+
+      const isCurrent = () => !disposed && (socketRef.current === socket || candidate === socket);
 
       socket.addEventListener("open", () => {
-        if (disposed || socketRef.current !== socket) {
+        if (!isCurrent()) {
           return;
         }
         reconnectAttempt = 0;
-        if (!predecessor) {
+        if (socketRef.current === socket) {
           dispatch({ type: "socket-open" });
         }
         socket.send(
@@ -119,7 +116,7 @@ export function useSharedBrowserCollaboration({
         );
       });
       socket.addEventListener("message", (event) => {
-        if (disposed || socketRef.current !== socket) {
+        if (!isCurrent()) {
           return;
         }
         const message = parseSharedBrowserCollaborationServerMessage(event.data);
@@ -131,47 +128,67 @@ export function useSharedBrowserCollaboration({
             type: "socket-error",
             message: "Shared Browser collaboration received invalid state and is reconnecting.",
           });
-          socket.close(1002, "invalid collaboration state");
+          socket.close(4002, "invalid collaboration state");
           return;
         }
-        if (message.type === "welcome" && predecessor && !replacementEstablished) {
-          replacementEstablished = true;
+        if (candidate === socket) {
+          if (message.type !== "welcome") return;
+          const predecessor = socketRef.current;
+          socketRef.current = socket;
+          candidate = null;
+          dispatch({ type: "socket-open" });
           // The origin has now replaced the old connection for this exact
           // signed participant. Closing it without `leave` preserves the
           // participant and any control/request state.
-          predecessor.close(1000, "collaboration token rotated");
+          predecessor?.close(1000, "collaboration token rotated");
         }
         dispatch({ type: "server-message", message });
       });
       socket.addEventListener("error", () => {
-        if (!disposed && socketRef.current === socket && (!predecessor || replacementEstablished)) {
+        if (!disposed && socketRef.current === socket) {
           dispatch({ type: "socket-error", message: "Shared Browser collaboration is reconnecting." });
         }
       });
       socket.addEventListener("close", () => {
-        if (disposed || socketRef.current !== socket) {
+        if (!isCurrent()) {
           return;
         }
-        if (predecessor && !replacementEstablished && openWebSocket(predecessor)) {
-          socketRef.current = predecessor;
+        if (candidate === socket) {
+          candidate = null;
         } else {
           socketRef.current = null;
           dispatch({ type: "reset", status: "connecting" });
+          if (candidate) return;
         }
         scheduleReconnect();
       });
     };
 
-    connect();
+    // Keep the participant's listeners and control messages alive while a
+    // fresh token is joining. Only a welcome transfers that responsibility.
+    rotate.current = (url) => {
+      requestedWsUrl = url;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+      reconnectAttempt = 0;
+      const superseded = candidate;
+      candidate = null;
+      superseded?.close(1000, "collaboration token rotation superseded");
+      const current = socketRef.current;
+      if (current && current.readyState !== WebSocket.OPEN) {
+        socketRef.current = null;
+        current.close(1000, "collaboration token rotated");
+      }
+      connect();
+    };
 
     // A page that unloads (a reload, or its tab closing) leaves the browser
     // as an unmount does, so control it held is free at once and the same
     // person's reloaded Studio takes it when it joins. A connection that only
     // drops (a short Wi-Fi loss) keeps the origin's grace, and with it the
     // control, until it reconnects.
-    const participant = () => predecessor && !replacementEstablished ? predecessor : socketRef.current;
     const leaveParticipant = () => {
-      const socket = participant();
+      const socket = socketRef.current;
       if (openWebSocket(socket)) socket.send(JSON.stringify({ type: "leave" } satisfies SharedBrowserCollaborationClientMessage));
     };
     window.addEventListener("pagehide", leaveParticipant);
@@ -182,23 +199,20 @@ export function useSharedBrowserCollaboration({
       if (reconnectTimer !== null) {
         window.clearTimeout(reconnectTimer);
       }
-      const next = latest.current;
-      if (next.active && next.connectionKey === connectionKey && next.sessionId === sessionId &&
-          next.wsUrl && next.wsUrl !== requestedWsUrl) {
-        if (predecessor && !replacementEstablished && latestCandidate) {
-          latestCandidate.close(1000, "collaboration token rotation superseded");
-          socketRef.current = predecessor;
-        }
-        return;
-      }
+      rotate.current = null;
       leaveParticipant();
-      for (const socket of new Set([socketRef.current, predecessor])) socket?.close(1000, "collaboration inactive");
+      candidate?.close(1000, "collaboration inactive");
+      socketRef.current?.close(1000, "collaboration inactive");
       socketRef.current = null;
     };
-  }, [active, connectionKey, sessionId, wsUrl]);
+  }, [enabled, connectionKey, sessionId]);
 
   useEffect(() => {
-    if (!active) return;
+    if (wsUrl) rotate.current?.(wsUrl);
+  }, [enabled, connectionKey, sessionId, wsUrl]);
+
+  useEffect(() => {
+    if (!enabled) return;
     const heartbeat = () => send(createSharedBrowserCollaborationHeartbeatMessage(pageId));
     heartbeat();
     const intervalId = window.setInterval(heartbeat, COLLABORATION_HEARTBEAT_INTERVAL_MS);
@@ -208,12 +222,12 @@ export function useSharedBrowserCollaboration({
       if (cursorTimerRef.current !== null) window.clearTimeout(cursorTimerRef.current);
       cursorTimerRef.current = null;
     };
-  }, [active, pageId, send]);
+  }, [enabled, connectionKey, sessionId, pageId, send]);
 
   const publishCursor = useCallback(
     (cursor: SharedBrowserCollaborationCursor) => {
       const normalized = normalizeSharedBrowserCollaborationCursor(cursor);
-      if (!normalized || !active || !pageIdRef.current) {
+      if (!normalized || !enabled || !pageIdRef.current) {
         return;
       }
       pendingCursorRef.current = normalized;
@@ -243,7 +257,7 @@ export function useSharedBrowserCollaboration({
         );
       }
     },
-    [active, send],
+    [enabled, send],
   );
 
   return {

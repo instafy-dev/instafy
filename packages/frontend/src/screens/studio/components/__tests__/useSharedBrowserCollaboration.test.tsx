@@ -32,7 +32,10 @@ class FakeWebSocket {
     this.sent.push(value);
   }
 
-  close() {
+  close(code = 1000) {
+    if (code !== 1000 && (code < 3000 || code > 4999)) {
+      throw new DOMException("Invalid WebSocket close code", "InvalidAccessError");
+    }
     this.readyState = 3;
     this.emit("close");
   }
@@ -58,18 +61,30 @@ describe("useSharedBrowserCollaboration", () => {
   function Harness({
     pageId,
     token = "secret",
+    sessionId = "session-1",
   }: {
     pageId: string;
     token?: string;
+    sessionId?: string;
   }) {
     latest = useSharedBrowserCollaboration({
       active: true,
       connectionKey: "project-1:runtime-1:origin-1",
       pageId,
-      sessionId: "session-1",
+      sessionId,
       wsUrl: `wss://runtime.test/browser/collaboration?token=${token}`,
     });
     return null;
+  }
+
+  function admit(socket: FakeWebSocket, revision: number) {
+    socket.emit("open");
+    socket.emit("message", JSON.stringify({ type: "welcome", participantId: "self" }));
+    socket.emit("message", JSON.stringify({
+      type: "state", revision,
+      participants: [{ id: "self", displayName: "Taylor", color: "#0ea5e9", pageId: "page-1", cursor: null, canControl: true }],
+      controlOwner: { kind: "human", participantId: "self" }, requests: [],
+    }));
   }
 
   beforeEach(() => {
@@ -268,5 +283,81 @@ describe("useSharedBrowserCollaboration", () => {
     expect(replacement.readyState).toBe(3);
     await act(async () => vi.advanceTimersByTime(10_000));
     expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
+  it("discards queued movement when joining a different session on the same page", async () => {
+    vi.useFakeTimers();
+    await act(async () => root.render(<Harness pageId="page-1" />));
+    const previous = FakeWebSocket.instances[0];
+    await act(async () => admit(previous, 1));
+    latest!.publishCursor({ x: 0.1, y: 0.1 });
+    latest!.publishCursor({ x: 0.2, y: 0.3 });
+    await act(async () => root.render(<Harness pageId="page-1" sessionId="session-2" />));
+    expect(previous.sent.map(value => JSON.parse(value))).toContainEqual({ type: "leave" });
+    expect(collaborationSelfOwnsControl(latest!.client)).toBe(false);
+    const next = FakeWebSocket.instances[1];
+    await act(async () => admit(next, 1));
+    await act(async () => vi.advanceTimersByTime(100));
+    expect(next.sent.map(value => JSON.parse(value))).toEqual([
+      { type: "join", sessionId: "session-2", pageId: "page-1" },
+    ]);
+  });
+
+  it("reports restored presence on reconnect after successful token rotation", async () => {
+    vi.useFakeTimers();
+    await act(async () => root.render(<Harness pageId="page-1" token="old" />));
+    await act(async () => admit(FakeWebSocket.instances[0], 1));
+    await act(async () => root.render(<Harness pageId="page-1" token="rotated" />));
+    const replacement = FakeWebSocket.instances[1];
+    await act(async () => admit(replacement, 2));
+    expect(latest!.client.connectionStatus).toBe("connected");
+    await act(async () => replacement.close());
+    expect(latest!.client.connectionStatus).toBe("connecting");
+    await act(async () => vi.advanceTimersByTime(1_000));
+    await act(async () => admit(FakeWebSocket.instances[2], 3));
+    expect(latest!.client.state?.revision).toBe(3);
+    expect(latest!.client.connectionStatus).toBe("connected");
+  });
+
+  it("clears ownership if the current participant disconnects before its successor is welcomed", async () => {
+    await act(async () => root.render(<Harness pageId="page-1" token="old" />));
+    const original = FakeWebSocket.instances[0];
+    await act(async () => admit(original, 1));
+    expect(collaborationSelfOwnsControl(latest!.client)).toBe(true);
+    await act(async () => root.render(<Harness pageId="page-1" token="rotated" />));
+    await act(async () => original.close());
+    expect(collaborationSelfOwnsControl(latest!.client)).toBe(false);
+    expect(latest!.client.connectionStatus).toBe("connecting");
+  });
+
+  it("disposes a superseded socket still connecting during rotation", async () => {
+    await act(async () => root.render(<Harness pageId="page-1" token="old" />));
+    const original = FakeWebSocket.instances[0];
+    await act(async () => root.render(<Harness pageId="page-1" token="rotated" />));
+    expect(original.readyState).toBe(3);
+  });
+
+  it("keeps the active driver responsive if a rotation fails and retries", async () => {
+    vi.useFakeTimers();
+    await act(async () => root.render(<Harness pageId="page-1" token="old" />));
+    const original = FakeWebSocket.instances[0];
+    await act(async () => admit(original, 1));
+    await act(async () => root.render(<Harness pageId="page-1" token="rotated" />));
+    const candidate = FakeWebSocket.instances[1];
+    await act(async () => candidate.emit("open"));
+    expect(latest!.releaseControl()).toBe(true);
+    expect(original.sent.map(value => JSON.parse(value))).toContainEqual({ type: "releaseControl" });
+    await act(async () => candidate.close());
+    await act(async () => original.emit("message", JSON.stringify({
+      type: "state", revision: 2, participants: [], controlOwner: null, requests: [],
+    })));
+    expect(collaborationSelfOwnsControl(latest!.client)).toBe(false);
+    expect(latest!.client.connectionStatus).toBe("connected");
+    await act(async () => vi.advanceTimersByTime(1_000));
+    const retry = FakeWebSocket.instances[2];
+    expect(retry.url).toContain("token=rotated");
+    await act(async () => admit(retry, 3));
+    expect(original.readyState).toBe(3);
+    expect(collaborationSelfOwnsControl(latest!.client)).toBe(true);
   });
 });

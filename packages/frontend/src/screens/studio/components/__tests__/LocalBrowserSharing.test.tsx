@@ -101,6 +101,13 @@ it("requires an explicit choice for space-wide sharing and removes one viewer wi
   viewers.mockRejectedValueOnce(new Error("offline"));
   await act(async () => vi.advanceTimersByTimeAsync(3000));
   expect(photos()).toEqual([]);
+  // A separate action error cannot re-verify a stale audience.
+  const profileReads = vi.mocked(fetchHumanProfile).mock.calls.length;
+  removeViewer.mockRejectedValueOnce(new Error("offline"));
+  await act(async () => (document.querySelector('[aria-label="Remove Bob"]') as HTMLElement).click());
+  expect(document.body.textContent).toContain("Could not remove this person");
+  expect(fetchHumanProfile).toHaveBeenCalledTimes(profileReads);
+  expect(photos()).toEqual([]);
   await act(async () => vi.advanceTimersByTimeAsync(3000));
   expect(photos()).toEqual(["https://images.example.test/bob"]);
   await act(async () => setFollowAccount("other"));
