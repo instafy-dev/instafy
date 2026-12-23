@@ -516,6 +516,11 @@ export function useChatSubmitFlow({
       return false;
     }
 
+    if (messageRequiresAi && !terminalRequest && artifact?.kind === "none" && artifact.blockedReason) {
+      showStatus(artifact.blockedReason, "warning");
+      return false;
+    }
+
     const learnCommand = parseLearnCommand(messageToSend);
     if (learnCommand === "invalid") {
       showStatus("Use /learn to update space memory or /learn collect to show recent messages.", "info", 5000);
