@@ -250,6 +250,17 @@ function loginRows(logins: readonly ClaudeCodeLogin[] | null, here: readonly Cla
   return rows;
 }
 
+/**
+ * What the row says while Claude Code is off here and Desktop gives no
+ * reason of its own. Only a person known to have no login never set it up.
+ */
+function offSentence(desktop: ClaudeCodeDesktopStatus, logins: readonly ClaudeCodeLogin[] | null): string {
+  if (desktop.found) {
+    return COPY.off;
+  }
+  return logins?.length === 0 ? COPY.notSetUp : COPY.offHere;
+}
+
 /** Why Desktop won't use the copy in use, in words, or null. */
 function inUseProblemSentence(desktop: ClaudeCodeDesktopStatus): string | null {
   if (!desktop.problem) {
@@ -661,22 +672,24 @@ export function ClaudeCodeYourAiRow({
   );
 
   /**
-   * Use Claude Code on this computer before Desktop has a copy to offer: it
-   * looks first, as Find does, and goes on only with a copy Desktop can use.
-   * Otherwise nothing is asked or made, and the row gives Desktop's reason.
-   * Nothing is asked either of a person who left the row while it looked.
+   * What sets a login up here before Desktop has a copy to offer: it looks
+   * first, as Find does, and goes on (`setUp`) only with a copy Desktop can
+   * use. Otherwise nothing is asked or made, and the row gives Desktop's
+   * reason. Nothing is asked either of a person who left the row while it
+   * looked. Resolves to whether Desktop answered `setUp`.
    */
-  const findThenTurnOn = useCallback(async () => {
-    const find: { answer: ClaudeCodeDesktopStatus | null } = { answer: null };
-    // Keyed as the button the person pressed, which waits through the search too.
-    await runDesktopChange("enable", async (controllerUrl) => {
-      find.answer = await invokeClaudeCodeDesktopAction("detect", controllerUrl);
-      return { answer: find.answer };
-    });
-    if (shownRef.current && find.answer?.found && !find.answer.consented) {
-      await turnOn();
-    }
-  }, [runDesktopChange, turnOn]);
+  const findThen = useCallback(
+    async (key: string, setUp: () => Promise<boolean>): Promise<boolean> => {
+      const find: { answer: ClaudeCodeDesktopStatus | null } = { answer: null };
+      // Keyed as the button the person pressed, which waits through the search too.
+      await runDesktopChange(key, async (controllerUrl) => {
+        find.answer = await invokeClaudeCodeDesktopAction("detect", controllerUrl);
+        return { answer: find.answer };
+      });
+      return shownRef.current && find.answer?.found && !find.answer.consented ? setUp() : false;
+    },
+    [runDesktopChange],
+  );
 
   /**
    * Start, beside "Start this space on this computer to check it here.": it
@@ -799,10 +812,14 @@ export function ClaudeCodeYourAiRow({
   // describes the shell, and its step is done: the candidate says what is left.
   const problem = candidate?.renewsInUse ? null : inUseProblemSentence(desktop);
   // Off, while Desktop has no copy to name, one it can use or one it won't:
-  // nothing was looked for yet, or the last Find turned up nothing. Use Claude
-  // Code on this computer then looks first, as Find does.
+  // nothing was looked for yet, or the last Find turned up nothing. What sets
+  // a login up here, Use Claude Code on this computer among it, then looks
+  // first, as Find does.
   const looksFirst =
     !desktop.consented && !desktop.found && (!desktop.problem || desktop.problem === "not_found");
+  const onceFound = (key: string, setUp: () => Promise<boolean>) => (looksFirst ? findThen(key, setUp) : setUp());
+  // It waits only while Desktop names a copy it won't use, whose reason the row gives.
+  const copyRefused = !desktop.consented && !desktop.found && !looksFirst;
   // Before any Find or Locate, or after Turn off when Desktop holds no find:
   // nothing was looked for, which the row never words as nothing found.
   const notLookedFor = looksFirst && !desktop.problem;
@@ -817,7 +834,7 @@ export function ClaudeCodeYourAiRow({
   const now = Date.now();
   const statusLine =
     problem ??
-    (desktop.consented ? readinessSentence(readings, settling, now) : desktop.found ? COPY.off : COPY.notSetUp);
+    (desktop.consented ? readinessSentence(readings, settling, now) : offSentence(desktop, logins));
   // The sentence that asks for a start comes with the action that makes one,
   // for the space Studio has open; with none open it stays words alone.
   const startSpaceId = statusLine === COPY.notRunning ? openSpaceId() : null;
@@ -846,10 +863,9 @@ export function ClaudeCodeYourAiRow({
       isDisabled={disabledFor(action, unavailable)}
       data-testid={`credentials-claude-code-${action}`}
       onPress={() => {
-        // Off, it turns Claude Code on with the person's login, and looks for
-        // the program first while Desktop has no copy to offer.
+        // Off, it turns Claude Code on with the person's login.
         if (action === "enable" && !desktop.consented) {
-          void (looksFirst ? findThenTurnOn() : turnOn());
+          void onceFound(action, turnOn);
           return;
         }
         void runAction(action);
@@ -1040,11 +1056,10 @@ export function ClaudeCodeYourAiRow({
                     if (desktop.consented) {
                       setForm({ kind: "setUp", loginId: login.id, folder: defaultFolder });
                     } else {
-                      void setUpLogin(login, null);
+                      void onceFound(`setUp:${login.id}`, () => setUpLogin(login, null));
                     }
                   },
-                  // Desktop's consent dialog names the program it found or was shown.
-                  { variant: "secondary", unavailable: !desktop.consented && !desktop.found },
+                  { variant: "secondary", unavailable: copyRefused },
                 )
               : null}
             {login
@@ -1189,8 +1204,7 @@ export function ClaudeCodeYourAiRow({
                 adopt a different program that Find or Locate turned up. */}
             {desktop.consented
               ? candidate?.usable ? actionButton("enable", COPY.enable, { variant: "secondary" }) : null
-              : // It waits only while Desktop names a copy it won't use, whose reason the row gives.
-                actionButton("enable", COPY.enable, { variant: "secondary", unavailable: !desktop.found && !looksFirst })}
+              : actionButton("enable", COPY.enable, { variant: "secondary", unavailable: copyRefused })}
             {logins?.length === 1 ? loginAgents(logins[0]) : null}
             <details className="space-y-1.5" data-testid="credentials-claude-code-manage">
               <summary className="w-fit cursor-pointer rounded-lg py-1 text-xs font-medium">
@@ -1222,8 +1236,9 @@ export function ClaudeCodeYourAiRow({
                       smallForm({
                         testId: "credentials-claude-code-login-add-form",
                         key: "add",
-                        canSubmit: addForm.name.trim().length > 0 && (desktop.consented || desktop.found),
-                        submit: () => addLogin(addForm.name, desktop.consented ? addForm.folder : null),
+                        canSubmit: addForm.name.trim().length > 0 && !copyRefused,
+                        submit: () =>
+                          onceFound("add", () => addLogin(addForm.name, desktop.consented ? addForm.folder : null)),
                         submitLabel: LOGINS.addSubmit,
                         children: (
                           <>
@@ -1249,7 +1264,7 @@ export function ClaudeCodeYourAiRow({
                           "credentials-claude-code-login-add",
                           LOGINS.add,
                           () => setForm({ kind: "add", name: "", folder: defaultFolder }),
-                          { unavailable: !desktop.consented && !desktop.found },
+                          { unavailable: copyRefused },
                         )}
                       </div>
                     )

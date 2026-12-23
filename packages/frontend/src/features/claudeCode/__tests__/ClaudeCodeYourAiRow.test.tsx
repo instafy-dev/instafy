@@ -608,6 +608,83 @@ describe("Claude Code in Your AI", () => {
       expect(desktopCalls("enable")).toHaveLength(1);
       expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
     });
+
+    // Turn off removes only what this computer knows, and a new consent text
+    // or another computer starts without it: the person set it up once.
+    it("says it is off, not that it isn't set up yet, to a person who has a login", async () => {
+      personLogins = [FIRST];
+      desktopStatus = ON;
+      invokeDesktopExtension.mockImplementation(async (options: { method: string }) => {
+        if (options.method === "disable") desktopStatus = NEVER_LOOKED;
+        return desktopStatus;
+      });
+      await render();
+      await press("credentials-claude-code-disable");
+      expect(text(STATUS)).toBe(
+        "Off on this computer. Choose Use Claude Code on this computer to find the claude program and allow your agents to use it.",
+      );
+      expect(text("credentials-claude-code-row")).not.toMatch(/not found|didn't find/i);
+      expect(button(USE)?.disabled).toBe(false);
+      expect(bannedWordIn(text("credentials-claude-code-row") ?? "")).toBeNull();
+
+      // Nor when their logins couldn't be read: they may have one.
+      loginsClient.listClaudeCodeLogins.mockResolvedValue({ success: false, error: "503", code: null });
+      setClaudeCodeLoginsLoaderForTests(null);
+      await render();
+      expect(text(STATUS)).toContain("Off on this computer.");
+    });
+
+    it("looks for Claude Code first from a login's own Set up on this computer, as from the row's button", async () => {
+      personLogins = [FIRST, { id: ELSEWHERE, label: "Laptop", createdAt: "2026-11-03T09:00:00Z" }];
+      const setUp = `credentials-claude-code-login-${ELSEWHERE}-set-up`;
+      desktopFinds({ supported: true, found: false, consented: false, problem: "not_found" });
+      await render();
+      expect(button(setUp)?.disabled).toBe(false);
+      await press(setUp);
+      // Nothing found: nothing asked, and the row says why. Pressed again, it looks again.
+      expect(methods()).toEqual(["status", "detect"]);
+      expect(text(STATUS)).toBe("Instafy Desktop didn't find Claude Code. Install it, or Locate the claude program.");
+      expect(button(setUp)?.disabled).toBe(false);
+
+      desktopFinds(FOUND);
+      await press(setUp);
+      expect(methods()).toEqual(["status", "detect", "detect", "enable"]);
+      // The login whose button it is, and no other.
+      expect(desktopCalls("enable")).toEqual([
+        expect.objectContaining({ payload: { loginId: ELSEWHERE, label: "Laptop" } }),
+      ]);
+      expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
+      expect(login(ELSEWHERE, "folder")).toBe("Claude Code's usual folder");
+      expect(login(LOGIN, "status")).toBe("Not set up on this computer");
+    });
+
+    it("looks for Claude Code first for a new login too, and makes none without a copy to use", async () => {
+      personLogins = [FIRST];
+      desktopFinds({ supported: true, found: false, consented: false, problem: "not_found" });
+      await render();
+      await press("credentials-claude-code-login-add");
+      await type("credentials-claude-code-login-add-name", "Desk");
+      await press("credentials-claude-code-login-add-form-submit");
+      expect(methods()).toEqual(["status", "detect"]);
+      expect(loginsClient.createClaudeCodeLogin).not.toHaveBeenCalled();
+      // The name they typed stays for the next try.
+      expect(container.querySelector<HTMLInputElement>('[data-testid="credentials-claude-code-login-add-name"]')?.value).toBe("Desk");
+
+      desktopFinds(FOUND);
+      await press("credentials-claude-code-login-add-form-submit");
+      expect(loginsClient.createClaudeCodeLogin).toHaveBeenCalledExactlyOnceWith("Desk");
+      expect(desktopCalls("enable")).toEqual([expect.objectContaining({ payload: { loginId: WORK, label: "Desk" } })]);
+      expect(text("credentials-claude-code-login-add-form")).toBeNull();
+    });
+
+    it("holds a login's Set up and Add a login only while Desktop names a copy it won't use", async () => {
+      personLogins = [FIRST];
+      desktopStatus = { supported: true, found: false, consented: false, path: CLAUDE, problem: "writable_by_others" };
+      await render();
+      for (const control of [USE, `credentials-claude-code-login-${LOGIN}-set-up`, "credentials-claude-code-login-add"]) {
+        expect(button(control)?.disabled, control).toBe(true);
+      }
+    });
   });
 
   // Once it is on with no space running here, the row's own sentence asks for

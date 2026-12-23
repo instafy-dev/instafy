@@ -99,6 +99,13 @@ export const CLAUDE_CODE_COPY = {
      */
     notSetUp:
       "Not set up yet. Choose Use Claude Code on this computer to find the claude program and allow your agents to use it.",
+    /**
+     * The same, to anyone but a person known to have no login: they set it up
+     * once, and turned it off here, are asked for consent again, or are on
+     * another computer. "Not set up yet" would deny that.
+     */
+    offHere:
+      "Off on this computer. Choose Use Claude Code on this computer to find the claude program and allow your agents to use it.",
     /** Off, under Desktop's reason for a Find or Locate that turned up nothing it can use: where the actions it names are. */
     underManage: "Find and Locate… are under Manage.",
     /** While Desktop replaces this computer's runtime after a change that leaves it on (4.3). */

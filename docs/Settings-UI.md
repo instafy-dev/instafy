@@ -913,14 +913,18 @@ the hosted connection chooser.
 
 Setting it up takes one press. Before anything has looked for Claude Code on this computer, the row
 reads "Not set up yet. Choose Use Claude Code on this computer to find the claude program and allow
-your agents to use it.", and never that Claude Code was not found. **Use Claude Code on this
-computer** then looks for it as **Find** does and, with a copy Desktop can use, goes straight on to
-Desktop's consent dialog. When that search turns up nothing, or only a copy Desktop won't use,
-nothing is asked: the row gives Desktop's reason, such as "Instafy Desktop didn't find Claude Code.
-Install it, or Locate the claude program.", with "Find and Locate… are under Manage." below it.
+your agents to use it.", and never that Claude Code was not found. To a person who has a login it
+reads "Off on this computer. Choose Use Claude Code on this computer to find the claude program and
+allow your agents to use it.": they set it up once, and turned it off here, are asked for consent
+again or are on another computer. **Use Claude Code on this computer** then looks for it as **Find**
+does and, with a copy Desktop can use, goes straight on to Desktop's consent dialog. When that
+search turns up nothing, or only a copy Desktop won't use, nothing is asked: the row gives Desktop's
+reason, such as "Instafy Desktop didn't find Claude Code. Install it, or Locate the claude
+program.", with "Find and Locate… are under Manage." below it.
 After a search that turned up nothing, the button looks again when pressed. While Desktop names a
-copy it won't use, the button waits. Once a copy is found, the row reads "Claude Code found. Allow
-your agents to use it here." and the button opens the dialog at once.
+copy it won't use, the button waits. Under Manage, a login's **Set up on this computer** and **Add a
+login** look first and wait the same way. Once a copy is found, the row reads "Claude Code found.
+Allow your agents to use it here." and the button opens the dialog at once.
 
 Under **Manage**, the person can see the local program path ("Not looked for yet" before any Find
 or Locate), turn Claude Code off or manage logins. **Find** searches the login shell and usual
