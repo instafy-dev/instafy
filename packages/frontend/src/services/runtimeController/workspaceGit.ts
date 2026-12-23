@@ -703,6 +703,12 @@ export async function fetchWorkspaceGitHistoryReviewFromController(params: {
 
     const payload = (await response.json()) as Record<string, unknown>;
     const supported = payload.supported === true;
+    // A pinned review uses these paths to select and read an artifact.
+    // Never label entries from another revision with the requested commit.
+    if (supported && params.routing === "default" && params.originId && /^[a-f0-9]{40}$/i.test(commit) &&
+        payload.commit !== commit.toLowerCase()) {
+      return { supported, commit, entries: [], error: "Couldn’t verify this saved version. Try Refresh." };
+    }
     const entriesRaw = Array.isArray(payload.entries) ? payload.entries : [];
     const entries = entriesRaw.reduce<WorkspaceGitDirtyPath[]>((acc, entry) => {
       const record =

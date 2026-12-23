@@ -52,9 +52,18 @@ const GATED_FILES = [
   resolve(src, "components/DrawerHeader.tsx"),
   // Diff and review panels.
   resolve(components, "GitReviewView.tsx"),
+  resolve(components, "HistoryArtifact.tsx"),
+  resolve(src, "ar/ModelVersionPreview.tsx"),
+  resolve(components, "FileHistory.tsx"),
+  resolve(components, "SavedVersionPreview.tsx"),
+  resolve(components, "ArtifactReviewActions.tsx"),
+  resolve(components, "savedArtifactReview.ts"),
+  resolve(components, "useArtifactBeforePath.ts"),
+  resolve(components, "__tests__/GitReviewView.artifact.test.tsx"),
   resolve(components, "WorkspaceGitDiffPanel.tsx"),
   resolve(components, "WorkspaceGitRollingDiffPanel.tsx"),
   resolve(src, "services/runtimeController/workspaceGit.ts"),
+  resolve(src, "services/__tests__/workspaceGit.test.ts"),
   // The origin answers the copy is chosen by (the gateway's 503 codes).
   resolve(src, "services/runtimeController/originErrors.ts"),
   // Studio chrome: the History or Changes label and its badge, unsaved
@@ -92,6 +101,7 @@ const GATED_FILES = [
   resolve(components, "SettingsPanel.tsx"),
   resolve(src, "conversations/useConversationSubmitFlow.ts"),
   resolve(repo, "docs/Git-Service.md"),
+  resolve(repo, "docs/Artifact-Context.md"),
   resolve(repo, "docs/Notifications.md"),
   resolve(repo, "docs/Settings-UI.md"),
   resolve(repo, "docs/Testing.md"),

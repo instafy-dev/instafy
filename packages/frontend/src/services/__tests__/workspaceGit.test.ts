@@ -235,6 +235,19 @@ describe("default routing", () => {
     expect((await fetchWorkspaceGitHistoryFromController({ projectId: "p", limit: 20, routing: "default" }))?.hasMore).toBe(true);
   });
 
+  it("never relabels a different revision as a pinned saved version", async () => {
+    const query = { projectId: "p", originId: "origin", commit: "a".repeat(40), routing: "default" } as const;
+    const entries = [{ path: "shelf.glb", code: "M" }];
+    for (const commit of ["b".repeat(40), undefined]) {
+      fetchMock().mockResolvedValueOnce(json(200, { supported: true, entries, commit }));
+      expect(await fetchWorkspaceGitHistoryReviewFromController(query)).toMatchObject({
+        entries: [], error: expect.stringContaining("verify"),
+      });
+    }
+    fetchMock().mockResolvedValueOnce(json(200, { supported: true, entries, commit: query.commit }));
+    expect(await fetchWorkspaceGitHistoryReviewFromController(query)).toMatchObject({ entries, error: null });
+  });
+
   it("diff and review read from a recovery ref", async () => {
     fetchMock().mockResolvedValue(json(200, { supported: true, diff: "", entries: [] }));
     await fetchWorkspaceGitDiffFromController({ projectId: "p", path: "a", base: "b", commit: "c", ref: "refs/instafy/recovery/o/n", routing: "default" });

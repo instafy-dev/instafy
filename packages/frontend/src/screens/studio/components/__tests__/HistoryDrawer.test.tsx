@@ -757,6 +757,7 @@ describe("HistoryDrawer", () => {
       expect.objectContaining({
         kind: "savedVersion",
         commit: hex(1),
+        firstParent: hex(1001),
         title: "Update file-1.txt",
         routing: "default",
         originId: "origin-1",

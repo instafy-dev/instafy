@@ -88,6 +88,12 @@ choose a particular saved version for the next message.
 
 Chat and History use the same built-in comparison views. Drag linked models together, inspect the added, removed and changed features on a map, or switch between highlighted edits and full text in a document. CSV and TSV files show cell changes. History supplies its own verified revisions to these views, so changing a selector never changes the saved pair shown on a chat turn. **Use in chat** and restore apply to the selected version.
 
+Opening a saved change from space **History** also starts with the artifact when
+Studio can identify a model, map or document. A first save shows the saved
+output. An edit compares it with its parent, including a copy when the plugin
+verifies the source. Select the file count to inspect all technical changes,
+then **Preview** to return. Unsaved work and ordinary files keep their file view.
+
 Studio accepts `artifactChangeReviews` from trusted, compiled `FrontendFeatureModule`
 contributions. Each provider has a unique ID, a synchronous `resolve(files)` and
 a React `Comparison`. The first valid match in manifest order wins, followed by

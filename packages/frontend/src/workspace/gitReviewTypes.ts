@@ -29,6 +29,8 @@ export type WorkspaceGitReviewSource =
   | {
       kind: "savedVersion";
       commit: string;
+      /** Exact previous revision supplied by History, absent on older origins. */
+      firstParent?: string | null;
       shortCommit: string;
       title: string;
       committedAt: string;
