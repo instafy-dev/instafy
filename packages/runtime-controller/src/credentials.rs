@@ -73,6 +73,10 @@ struct CreateCodexCredentialBody {
     make_default: Option<bool>,
     #[serde(default)]
     provider: Option<String>,
+    /// The connection the upload replaces (Studio's Reconnect): one of the
+    /// person's live ChatGPT sign-ins.
+    #[serde(default)]
+    replaces_credential_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,6 +95,13 @@ struct CreateCredentialResponse {
     agent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     agent_handle: Option<String>,
+    /// For an upload sent with `replacesCredentialId`: whether it took that
+    /// sign-in's place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replaced: Option<bool>,
+    /// Why it did not: `different_account` or `account_unknown`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -107,6 +118,15 @@ pub(crate) enum NewCredentialLabel {
     /// (`device_auth::chatgpt_sign_in`): the name of the sign-in it replaces
     /// when it takes that one's place, else the numbered "ChatGPT" default.
     ChatGptSignIn { replaces: Option<Uuid> },
+    /// An upload's that names the ChatGPT sign-in it replaces (Studio's
+    /// Reconnect), which the same transaction decides the same way: the name
+    /// the person gave it, whether or not it takes that one's place. Given
+    /// none, it keeps that one's name when it does, as a device sign-in keeps
+    /// it, and has none otherwise.
+    Reconnected {
+        label: Option<CredentialLabel>,
+        replaces: Uuid,
+    },
 }
 
 #[derive(Debug)]
@@ -117,8 +137,8 @@ pub(crate) struct CreatedCredential {
     /// The agent made for it, by id and handle. None when it took a sign-in's
     /// place, whose agents it took instead.
     pub(crate) agent: Option<(Uuid, String)>,
-    /// For a ChatGPT sign-in started to replace another, what became of that
-    /// one.
+    /// For a ChatGPT sign-in that named another to replace, what became of
+    /// that one.
     pub(crate) replacement: Option<crate::device_auth::SignInReplacement>,
 }
 
@@ -352,6 +372,35 @@ pub(crate) async fn insert_user_credential(
             )
             .await?;
             (Some(sign_in.label), sign_in.replacement)
+        }
+        NewCredentialLabel::Reconnected { label, replaces } => {
+            // Only a ChatGPT sign-in is of a ChatGPT account. The upload's is
+            // read as a saved sign-in's own is, so an API key, or an auth.json
+            // that names no account, never takes a sign-in's place.
+            let account_id = (kind == CREDENTIAL_KIND_CODEX_AUTH_JSON)
+                .then(|| crate::device_auth::auth_json_chatgpt_account_id(&auth_json))
+                .flatten();
+            let sign_in = crate::device_auth::chatgpt_sign_in(
+                &transaction,
+                keys,
+                user_id,
+                Some(replaces),
+                account_id.as_deref(),
+            )
+            .await?;
+            match sign_in.replacement {
+                // The upload names the sign-in in the request that saves it,
+                // so one that is not there to replace (removed, another
+                // person's, not a ChatGPT sign-in) is refused and nothing is
+                // saved. A device sign-in, already made by then, is kept.
+                Some(crate::device_auth::SignInReplacement::Gone) => {
+                    return Err(crate::device_auth::credential_replace_unknown());
+                }
+                Some(crate::device_auth::SignInReplacement::Replaced { .. }) => {
+                    (Some(label.unwrap_or(sign_in.label)), sign_in.replacement)
+                }
+                replacement => (label, replacement),
+            }
         }
     };
     let label = label.as_ref().map(CredentialLabel::as_str);
@@ -2661,17 +2710,30 @@ async fn create_my_codex_credential(
     let (kind, metadata) = classify_auth_json(auth_object)?;
     let metadata = augment_metadata_with_provider(&kind, metadata, body.provider.as_deref());
 
+    // Reconnect names the ChatGPT sign-in the upload replaces. Whether it
+    // does is settled in the transaction that saves it, as Sign in again is,
+    // so the agents and their backups move with it or not at all.
+    let label = match body.replaces_credential_id.as_deref() {
+        Some(raw) => NewCredentialLabel::Reconnected {
+            label,
+            replaces: Uuid::parse_str(raw.trim())
+                .map_err(|_| crate::device_auth::credential_replace_unknown())?,
+        },
+        None => NewCredentialLabel::Given(label),
+    };
+
     let created = insert_user_credential(
         &state,
         user_id,
         kind,
         metadata,
         body.auth_json,
-        NewCredentialLabel::Given(label),
+        label,
         body.make_default,
     )
     .await?;
 
+    let (replaced, reason) = crate::device_auth::SignInReplacement::answer(created.replacement);
     Ok(Json(CreateCredentialResponse {
         credential_id: created.credential_id.to_string(),
         kind: created.kind,
@@ -2681,6 +2743,8 @@ async fn create_my_codex_credential(
             .as_ref()
             .map(|(agent_id, _)| agent_id.to_string()),
         agent_handle: created.agent.map(|(_, handle)| handle),
+        replaced,
+        reason,
     }))
 }
 
@@ -2748,6 +2812,8 @@ async fn default_first_chatgpt_login(
         is_default: selected || eligible,
         agent_id: None,
         agent_handle: None,
+        replaced: None,
+        reason: None,
     }))
 }
 
@@ -2857,6 +2923,8 @@ async fn set_my_default_credential(
         is_default: true,
         agent_id: None,
         agent_handle: None,
+        replaced: None,
+        reason: None,
     }))
 }
 
@@ -5304,6 +5372,10 @@ mod default_choice_tests;
 #[cfg(test)]
 #[path = "credentials_rename_tests.rs"]
 mod rename_tests;
+
+#[cfg(test)]
+#[path = "credentials_reconnect_tests.rs"]
+mod reconnect_tests;
 
 #[cfg(test)]
 #[path = "credentials_proxy_wait_tests.rs"]

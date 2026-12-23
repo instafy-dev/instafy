@@ -279,12 +279,13 @@ struct DeviceAuthStartBody {
 }
 
 /// The 422 for a `replacesCredentialId` that names no connection the sign-in
-/// can replace.
-const CREDENTIAL_REPLACE_UNKNOWN_CODE: &str = "credential_replace_unknown";
+/// can replace, at a device sign-in's start and when an uploaded sign-in is
+/// saved (`credentials::insert_user_credential`).
+pub(crate) const CREDENTIAL_REPLACE_UNKNOWN_CODE: &str = "credential_replace_unknown";
 const CREDENTIAL_REPLACE_UNKNOWN_MESSAGE: &str =
     "The connection this sign-in would replace isn't one of your ChatGPT sign-ins.";
 
-fn credential_replace_unknown() -> (HttpStatusCode, Json<ApiError>) {
+pub(crate) fn credential_replace_unknown() -> (HttpStatusCode, Json<ApiError>) {
     (
         HttpStatusCode::UNPROCESSABLE_ENTITY,
         Json(ApiError {
@@ -328,8 +329,9 @@ async fn replaced_chatgpt_sign_in(
     }
 }
 
-/// What saving a finished ChatGPT sign-in did with the sign-in it was started
-/// to replace (`replacesCredentialId`).
+/// What saving a ChatGPT sign-in did with the sign-in it named to replace
+/// (`replacesCredentialId`): a device sign-in when it was started, an
+/// uploaded one (Reconnect) in the request that saves it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SignInReplacement {
     /// It took that sign-in's place, which was still one of the person's live
@@ -345,7 +347,24 @@ pub(crate) enum SignInReplacement {
     /// that one, which stays.
     AccountUnknown,
     /// That sign-in was removed meanwhile, so this one was saved as a new one.
+    /// Only a device sign-in ends so: an upload that names a sign-in which is
+    /// not there is refused instead.
     Gone,
+}
+
+impl SignInReplacement {
+    /// How a route's answer says what became of the sign-in a new one named
+    /// to replace: whether it took that one's place (`replaced`), and why not
+    /// (`reason`). Neither when it named none.
+    pub(crate) fn answer(replacement: Option<Self>) -> (Option<bool>, Option<&'static str>) {
+        match replacement {
+            None => (None, None),
+            Some(Self::Replaced { .. }) => (Some(true), None),
+            Some(Self::DifferentAccount) => (Some(false), Some("different_account")),
+            Some(Self::AccountUnknown) => (Some(false), Some("account_unknown")),
+            Some(Self::Gone) => (Some(false), Some("gone")),
+        }
+    }
 }
 
 /// The name a finished ChatGPT sign-in is saved with, and what became of the
@@ -393,6 +412,14 @@ fn saved_chatgpt_account_id(
     let auth_json =
         credentials::decode_authoritative_credential_payload(keys, nonce_b64, ciphertext_b64)
             .ok()?;
+    auth_json_chatgpt_account_id(&auth_json)
+}
+
+/// The ChatGPT account an auth.json names: `tokens.account_id`, else its ID
+/// token's claim. A saved sign-in's own is read so, and an uploaded one's
+/// before it is saved, so the two are compared by one rule. None when neither
+/// says.
+pub(crate) fn auth_json_chatgpt_account_id(auth_json: &JsonValue) -> Option<String> {
     let tokens = auth_json.get("tokens")?;
     known_account_id(tokens.get("account_id").and_then(JsonValue::as_str))
         .map(str::to_string)
@@ -406,7 +433,9 @@ fn saved_chatgpt_account_id(
 
 /// Decides, in the transaction that saves a finished ChatGPT device sign-in
 /// (`credentials::insert_user_credential`), what it is called and whether it
-/// takes the place of the sign-in it was started to replace.
+/// takes the place of the sign-in it was started to replace. An uploaded
+/// sign-in that names the one it replaces (Reconnect) is decided here too,
+/// and keeps the name the person gave it.
 ///
 /// It does when that sign-in is still one of the person's live ChatGPT
 /// sign-ins and both name the same ChatGPT account: `account_id`, the new
@@ -1748,13 +1777,7 @@ fn local_device_auth_status_response(session: DeviceAuthSession) -> DeviceAuthSt
         }
         DeviceAuthStatus::Failed { error } => ("failed".to_string(), None, Some(error), false),
     };
-    let (replaced, reason) = match replacement {
-        None => (None, None),
-        Some(SignInReplacement::Replaced { .. }) => (Some(true), None),
-        Some(SignInReplacement::DifferentAccount) => (Some(false), Some("different_account")),
-        Some(SignInReplacement::AccountUnknown) => (Some(false), Some("account_unknown")),
-        Some(SignInReplacement::Gone) => (Some(false), Some("gone")),
-    };
+    let (replaced, reason) = SignInReplacement::answer(replacement);
 
     DeviceAuthStatusResponse {
         session_id: session.session_id.to_string(),

@@ -21,6 +21,7 @@ vi.mock("../core", () => ({
 }));
 
 import {
+  createCodexCredential,
   getCredentialRequirements,
   getDeviceAuthStatus,
   listMyCredentials,
@@ -216,6 +217,46 @@ describe("first ChatGPT connection", () => {
     expect((await setDefaultCredential("cred-1", { onlyIfFirstChatGpt: true })).success).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(sent(fetchMock).url).toBe("http://controller.test/me/credentials/cred-1/default-if-first");
+  });
+});
+
+describe("createCodexCredential", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const authJson = { tokens: { access_token: "inert-access" } };
+  const created = { credentialId: "cred-new", kind: "codex_auth_json", isDefault: false };
+
+  it("names the sign-in an upload replaces only when Reconnect gives one", async () => {
+    const fetchMock = vi.fn(answer(200, created));
+    vi.stubGlobal("fetch", fetchMock);
+    await createCodexCredential({ authJson, label: "Work plan", makeDefault: false, replacesCredentialId: " cred-old " });
+    expect(sent(fetchMock)).toMatchObject({
+      url: "http://controller.test/me/credentials/codex",
+      method: "POST",
+      body: { authJson, label: "Work plan", makeDefault: false, replacesCredentialId: "cred-old" },
+    });
+
+    // An upload or import that adds a connection sends what it sent before.
+    await createCodexCredential({ authJson, label: "Browser upload" });
+    expect(sent(fetchMock, 1).body).toEqual({ authJson, label: "Browser upload" });
+    await createCodexCredential({ authJson, label: "Browser upload", replacesCredentialId: null });
+    expect(sent(fetchMock, 2).body).toEqual({ authJson, label: "Browser upload" });
+  });
+
+  it("reads whether the upload took the place of the sign-in it named", async () => {
+    const read = async (extra: Record<string, unknown>) => {
+      vi.stubGlobal("fetch", vi.fn(answer(200, { ...created, ...extra })));
+      const result = await createCodexCredential({ authJson, replacesCredentialId: "cred-old" });
+      return [result.success, result.replaced, result.notReplacedReason];
+    };
+    expect(await read({ replaced: true })).toEqual([true, true, null]);
+    expect(await read({ replaced: false, reason: "different_account" })).toEqual([true, false, "different_account"]);
+    expect(await read({ replaced: false, reason: "account_unknown" })).toEqual([true, false, "account_unknown"]);
+    // An older controller, which says nothing, or a reason it does not know.
+    expect(await read({})).toEqual([true, null, null]);
+    expect(await read({ replaced: false, reason: "solar_flare" })).toEqual([true, false, null]);
   });
 });
 

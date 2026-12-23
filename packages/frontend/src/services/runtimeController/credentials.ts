@@ -10,6 +10,12 @@ export interface CreateCodexCredentialParams {
   label?: string;
   makeDefault?: boolean;
   provider?: string;
+  /**
+   * The ChatGPT sign-in this uploaded one replaces (Reconnect). When both are
+   * of the same ChatGPT account, the controller gives it that sign-in's place
+   * (default, agents and their backups) and retires that one as it saves it.
+   */
+  replacesCredentialId?: string | null;
   accessToken?: string | null;
 }
 
@@ -18,6 +24,17 @@ export interface CreateCodexCredentialResult {
   credentialId?: string;
   kind?: string;
   isDefault?: boolean;
+  /**
+   * For an upload sent with `replacesCredentialId`: whether it took that
+   * sign-in's place. Null when it named none, or from an older controller,
+   * which saves it as a new connection and says nothing.
+   */
+  replaced?: boolean | null;
+  /**
+   * Why it did not, and was saved as a new connection beside that one:
+   * another ChatGPT account, or an account that could not be read.
+   */
+  notReplacedReason?: "different_account" | "account_unknown" | null;
   error?: string;
 }
 
@@ -155,6 +172,7 @@ export async function createCodexCredential(
         // This prevents new connections from unexpectedly overriding an existing default credential.
         makeDefault: params.makeDefault,
         provider: params.provider,
+        replacesCredentialId: params.replacesCredentialId?.trim() || undefined,
       }),
     });
 
@@ -181,7 +199,17 @@ export async function createCodexCredential(
       };
     }
 
-    return { success: true, credentialId, kind, isDefault };
+    return {
+      success: true,
+      credentialId,
+      kind,
+      isDefault,
+      replaced: typeof payload.replaced === "boolean" ? payload.replaced : null,
+      notReplacedReason:
+        payload.reason === "different_account" || payload.reason === "account_unknown"
+          ? payload.reason
+          : null,
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { success: false, error: `Unable to save credentials: ${message}` };
