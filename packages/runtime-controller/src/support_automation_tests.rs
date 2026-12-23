@@ -1,5 +1,6 @@
 //! The reporter has no membership in the automation's private workspace.
 use super::*;
+use crate::automations::assignment::pause_single_submission;
 use serde_json::Value;
 
 const SCREEN: &str =
@@ -3319,6 +3320,152 @@ async fn single_current(case: &SupportAutomation, request: &Value) -> anyhow::Re
     use crate::automations::assignment::{check_single_submission, SingleSubmission};
     let selection: SingleSubmission = serde_json::from_value(request.clone())?;
     Ok(check_single_submission(&case.pool, &selection).await)
+}
+
+async fn pause_state(case: &SupportAutomation) -> anyhow::Result<Value> {
+    sql_one(
+        &case.pool,
+        "select jsonb_build_array(to_jsonb(a)-'status'-'updated_at',to_jsonb(r))
+           from automations a join support_automation_routes r on r.automation_id=a.id
+          where a.id=$1 and r.id=$2",
+        &[&case.automation_id, &case.route_id],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn completed_assignment_pause_commits_once_and_respects_resume() -> anyhow::Result<()> {
+    use crate::automations::assignment::{check_paused_submission, SingleSubmission};
+    with_fixture("support-pause", async |case| {
+        let input = finish_support_assignment(case, false).await?;
+        let request = single_submission(&input);
+        let selection: SingleSubmission = serde_json::from_value(request.clone())?;
+        let before = pause_state(case).await?;
+        // The real dispatch, lease, claim and completion leave this revision intact.
+        let fresh: bool = sql_one(
+            &case.pool,
+            "select updated_at=last_run_at and locked_until is null and next_run_at is null
+               from automations where id=$1",
+            &[&case.automation_id],
+        )
+        .await?;
+        assert!(fresh);
+        assert!(single_current(case, &request).await?);
+        let (first, second) = tokio::join!(
+            pause_single_submission(&case.pool, &selection),
+            pause_single_submission(&case.pool, &selection)
+        );
+        assert_ne!(first, second, "exactly one pause must commit");
+        assert!(check_paused_submission(&case.pool, &selection).await);
+        assert!(!pause_single_submission(&case.pool, &selection).await);
+        assert!(!single_current(case, &request).await?);
+        assert!(pause_state(case).await? == before);
+        assert_eq!(case.jobs().await?, 1);
+
+        case.set_status("active").await?;
+        let edited: bool = sql_one(
+            &case.pool,
+            "select updated_at > last_run_at from automations where id=$1",
+            &[&case.automation_id],
+        )
+        .await?;
+        assert!(edited);
+        assert!(single_current(case, &request).await?);
+        assert!(!pause_single_submission(&case.pool, &selection).await);
+        assert!(single_current(case, &request).await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn completed_assignment_pause_rejects_mismatch_withdrawal_and_reply() -> anyhow::Result<()> {
+    with_fixture("support-pause-guards", async |case| {
+        let input = finish_support_assignment(case, false).await?;
+        let request = single_submission(&input);
+        let selection = serde_json::from_value(request.clone())?;
+        let report: Uuid = serde_json::from_value(input["reportId"].clone())?;
+        for key in [
+            "automationId",
+            "routeId",
+            "ownerId",
+            "reportId",
+            "credentialId",
+        ] {
+            let mut other = request.clone();
+            other[key] = json!(Uuid::new_v4());
+            assert!(!pause_single_submission(&case.pool, &serde_json::from_value(other)?).await);
+        }
+        let mut other = request.clone();
+        other["oneSubmissionSha256"] = json!("9".repeat(64));
+        assert!(!pause_single_submission(&case.pool, &serde_json::from_value(other)?).await);
+        let mut connection = case.pool.get().await?;
+        let edit = connection.transaction().await?;
+        assert_eq!(
+            edit.execute(
+                "update support_automation_routes set enabled=false where id=$1",
+                &[&case.route_id],
+            )
+            .await?,
+            1
+        );
+        assert!(!pause_single_submission(&case.pool, &selection).await);
+        edit.rollback().await?;
+        assert!(single_current(case, &request).await?);
+        assert_eq!(
+            case.follow_up(report, Uuid::new_v4()).await?.0,
+            StatusCode::CREATED
+        );
+        assert!(!pause_single_submission(&case.pool, &selection).await);
+        let active: bool = sql_one(
+            &case.pool,
+            "select status='active' from automations where id=$1",
+            &[&case.automation_id],
+        )
+        .await?;
+        assert!(active);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn completed_assignment_pause_preserves_a_scheduler_lock() -> anyhow::Result<()> {
+    with_fixture("support-pause-lock", async |case| {
+        let input = finish_support_assignment(case, false).await?;
+        let request = single_submission(&input);
+        let selection = serde_json::from_value(request.clone())?;
+        // Keep the revision equal so this specifically tests the lock guard.
+        sql(
+            &case.pool,
+            "update automations set locked_until=now()+interval '1 minute',last_run_at=now()
+              where id=$1",
+            &[&case.automation_id],
+        )
+        .await?;
+        assert!(single_current(case, &request).await?);
+        let before = pause_state(case).await?;
+        assert!(!pause_single_submission(&case.pool, &selection).await);
+        assert!(single_current(case, &request).await?);
+        assert!(pause_state(case).await? == before);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn completed_assignment_pause_rejects_recurring_enrollment() -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    with_fixture("support-pause-recurring", async |case| {
+        let input = finish_support_assignment(case, true).await?;
+        let mut request = single_submission(&input);
+        request["oneSubmissionSha256"] = json!(hex::encode(Sha256::digest(SHARED_STEPS)));
+        let selection = serde_json::from_value(request)?;
+        assert!(!pause_single_submission(&case.pool, &selection).await);
+        assert!(assignment_current(case, &input).await?);
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

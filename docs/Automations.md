@@ -46,8 +46,10 @@ cannot manage connections. Keep the automation paused during enrollment.
   outstanding ones. The owner can still inspect or revoke an existing grant.
   If the response is lost, check the owner's list before taking further action.
 
-While a connection is present, only the interactive owner can edit or
-manually run the automation, subject to its usual restrictions. Revoke
+In Studio and the API, only the interactive owner can edit or manually
+run an automation with a connection, subject to its usual restrictions.
+A [controller pause after completion](#pause-a-completed-single-submission)
+requires the owner's separate authorization for that submission. Revoke
 connections before sharing results with the team or deleting the automation.
 Pausing leaves the binding in place and blocks ordinary connection actions.
 
@@ -655,6 +657,27 @@ matches the shared steps to the approved digest. It does this in the same
 transaction as the completed assignment check. The result is valid only for
 that observation while the automation is active. It cannot authorize a
 write, extend a lease or verify a later paused handoff.
+
+#### Pause a completed single submission
+
+When the owner authorizes a pause for one completed version 1 submission,
+the trusted controller can run `runtime-controller --pause-support-submission`
+once. Use the same private controller environment and exact single-submission
+input as above. Keep the command outside the worker. It needs no GitHub key.
+
+The controller locks and verifies the active assignment and workspace save.
+It requires an unlocked automation with no scheduled run and no edits since
+dispatch. A later owner edit, including a resume, prevents a stale pause.
+It changes only the automation status to `paused`, keeps the route enabled
+and rechecks the paused assignment before committing. A second request or a
+recurring enrollment cannot perform this transition.
+
+Only exit zero and exactly `{"current":true}` followed by a newline confirm
+the commit. On false, error or uncertain output, stop and never repeat the
+write. Reconcile the state independently with
+`runtime-controller --check-paused-support-submission` using the original
+input. Recheck before any handoff. The pause leaves the owner's connection
+and any proposal permission unchanged. It grants no permission to publish.
 
 #### Check each Support proposal write
 
