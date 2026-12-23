@@ -123,6 +123,26 @@ function runAgentHandle(run: Pick<RunRecord, "metadata"> | null | undefined): st
 }
 
 /**
+ * The first of its own agent's turns that a busy agent's later turn (D61)
+ * waits for, while the agent has started none of them: what that one waits
+ * for, such as its person's computer, is what holds up both. Null once the
+ * agent is at work on one of them, and for a turn that waits for none of its
+ * agent's.
+ */
+export function firstOwnTurnNotStarted<Run extends Pick<RunRecord, "status">>(
+  run: Pick<RunRecord, "status" | "metadata"> | null | undefined,
+  runs: Readonly<Record<string, Run>> | null | undefined,
+): Run | null {
+  const handle = runAgentHandle(run);
+  // In the order the agent takes them.
+  const own = earlierTurns(run)
+    .filter((turn) => turn.agent.toLowerCase() === handle)
+    .map((turn) => runs?.[turn.runId])
+    .filter((earlier): earlier is Run => Boolean(earlier && ACTIVE_RUN_STATUSES.has(earlier.status)));
+  return own.every((earlier) => earlier.status === "queued") ? own[0] ?? null : null;
+}
+
+/**
  * What a queued turn reads while it waits for an earlier turn
  * ({@link waitsForEarlierTurn}), or null, so the turn then reads what it
  * would otherwise. A turn that waits for its own agent's earlier one, as the

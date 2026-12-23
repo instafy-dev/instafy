@@ -8,7 +8,7 @@ import type { ControllerRuntimeStatusEntry } from "../../../../services/runtimeC
 import type { RunRecord } from "../../../../types";
 import type { ChatMessage } from "../../types";
 import { resolveTypingAgentLanes } from "../chatAssistantIdentity";
-import { resolveAgentWaitingActivityCopy } from "../runtimeAlertPresentation";
+import { resolveAgentWaitingActivityCopy, type AgentWaitingRuntimeLimit } from "../runtimeAlertPresentation";
 import {
   resolveMultiAgentTypingStatus,
   resolveSingleAgentTypingStatus,
@@ -116,10 +116,12 @@ function typingRow(
     viewer = SAM,
     runtimes = [],
     workspaceStarting = false,
+    runtimeLimit = null,
   }: {
     viewer?: string;
     runtimes?: ControllerRuntimeStatusEntry[];
     workspaceStarting?: boolean;
+    runtimeLimit?: AgentWaitingRuntimeLimit | null;
   } = {},
 ) {
   const runs = Object.fromEntries(turns.map((run) => [run.id, run]));
@@ -141,6 +143,7 @@ function typingRow(
     displayNames: lanes.agents.map((agent) => agent.displayName),
     workspaceStarting,
     queued: activeRuns[0]?.status === "queued",
+    runtimeLimit,
     turnEngineStartingLine: severalAgents ? null : lines[0]?.line ?? null,
   });
   const { label, ariaLabel } = severalAgents
@@ -322,5 +325,40 @@ describe("the typing row with one agent's turns in the chat", () => {
       label: "Waiting for @claudy's earlier turn to finish…",
       note: null,
     });
+  });
+
+  // @claudy's first turn waited for the computer when they sent "@codey …,
+  // @claudy …", and @codey is done. The row spoke for the later turn, so
+  // nothing named the computer any more and Start was gone. Five minutes take
+  // the first turn out of the live runs, but it still holds up the second.
+  it("says what a busy agent's first turn waits for, with its note, while the agent hasn't started that one either", () => {
+    for (const ageMs of [60_000, STALE_QUEUED_RUN_TIMEOUT_MS + 60_000]) {
+      const first = claudeCodeTurn("run-first", "claudy", { ageMs, login: WORK });
+      const second = claudeCodeTurn("run-second", "claudy", { login: PERSONAL, after: [["run-first", "claudy"]] });
+      expect(typingRow([first, second])).toEqual({
+        label: "Waiting for your computer…",
+        ariaLabel: "@claudy: Waiting for your computer…",
+        note: "run-first",
+      });
+      // The limit that holds the first turn's login, not the second's.
+      const resetsAt = new Date(NOW + 45 * 60_000).toISOString();
+      expect(typingRow([first, second], { runtimes: [computerWith({ [WORK]: resetsAt })] }).label).toBe(
+        `Waiting for your Claude plan's limit to reset at ${formatUsageLimitResetTime(Date.parse(resetsAt), NOW)}…`,
+      );
+    }
+  });
+
+  it("says what the space's machine is doing while a busy agent's first turn waits for one", () => {
+    const first = codexTurn("run-first", "codey", { ageMs: 60_000 });
+    const second = codexTurn("run-second", "codey", { after: [["run-first", "codey"]] });
+    expect(typingRow([first, second], { workspaceStarting: true })).toMatchObject({
+      label: "Starting workspace…",
+      note: null,
+    });
+    // The runtime limit's notice says which machine to stop.
+    const runtimeLimit = { limitReached: true, blockerProjectLabel: "Demo", blockerRuntimeLabel: null };
+    expect(typingRow([first, second], { runtimeLimit }).label).toMatch(
+      /^Waiting for a free hosted machine\. Stop one in "Demo"/,
+    );
   });
 });

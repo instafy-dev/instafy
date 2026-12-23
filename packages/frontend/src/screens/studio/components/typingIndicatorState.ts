@@ -1,6 +1,7 @@
 import { shouldSuppressAgentEvaluationRunPresence } from "../../../conversations/groupParticipation";
 import {
   earlierTurnWaitingLine,
+  firstOwnTurnNotStarted,
   nextWaitingTurn,
   waitsForEarlierTurn,
 } from "../../../conversations/messageTurns";
@@ -93,10 +94,13 @@ export type TypingTurnLine = {
  * start there (5.3, 5.7), worded for whoever views it. A turn no machine has
  * taken yet has no row of its own, so nothing else says what it waits for.
  *
- * With one agent it is the chat's newest turn. With several, the row counts
- * every turn (resolveMultiAgentTypingStatus) and at most two queued ones add
- * their line. A turn at work is only counted: its start, on one computer,
- * would seem to speak for every agent.
+ * With one agent it is the chat's newest turn. While that one waits for turns
+ * its agent hasn't started either, it is the first of those: what that one
+ * waits for holds up both, also once five minutes have taken it out of the
+ * live runs. With several, the row counts every turn
+ * (resolveMultiAgentTypingStatus) and at most two queued ones add their line.
+ * A turn at work is only counted: its start, on one computer, would seem to
+ * speak for every agent.
  * - A turn that waits for a computer, by its own run's stamp. Each names its
  *   own person's computer, so one of them is worded: the viewer's own first,
  *   which they can do something for, then the newest.
@@ -125,7 +129,8 @@ export function resolveTypingTurnLines({ activeRuns, conversationMessages, runs,
     return line ? [{ run, line, waitingEngine: waitingEngineOf(run) }] : [];
   };
   if (!severalAgents) {
-    return linesOf(activeRuns[0] ?? null);
+    const newest = activeRuns[0] ?? null;
+    return linesOf(firstOwnTurnNotStarted(newest, runs) ?? newest);
   }
   // The newest first. A message queues its turns at one moment, so between
   // those their ids decide: a refresh, which can list them in another order,
