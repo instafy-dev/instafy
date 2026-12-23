@@ -127,7 +127,8 @@ export function mount(form, bind, definition) {
     const current = definition(event.submitter?.dataset.instafyAction);
     if (!current?.params || current.disabled) return report(current?.disabled || "This action is unavailable here.");
     savedStatus = undefined;
-    const checks = new Set([...form.querySelectorAll('input[type="checkbox"][name]:enabled')].map(el => el.name));
+    const checks = new Set([...form.elements]
+      .filter(el => el.matches('input[type="checkbox"][name]:enabled')).map(el => el.name));
     try {
       const params = formParams(current.params, new FormData(form, event.submitter), checks);
       busy = true;

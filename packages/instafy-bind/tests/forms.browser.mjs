@@ -55,13 +55,17 @@ export async function testFormViews(browser) {
     // Handwritten controls and a named submit button use exactly the same schema.
     await b.evaluate(async () => {
       const form = document.createElement("form");
+      form.id = "miso";
       form.dataset.instafyAction = "choose";
       form.innerHTML = '<input name="seat" value="2"><button name="bowl" value="Miso mushroom">Choose miso</button>';
       document.body.append(form);
+      form.insertAdjacentHTML("afterend", '<label>Side of lime<input form="miso" type="checkbox" name="lime"></label>');
       await instafyBind.forms(form);
       await instafyBind.forms(form);
     });
+    const unchecked = b.waitForRequest("**/__bind/intent");
     await b.getByText("Choose miso").click();
+    assert.equal((await unchecked).postDataJSON().params.lime, false, "an associated checkbox sends its unchecked state");
     await a.locator("#table").getByText("Miso mushroom", { exact: true }).waitFor();
     assert.equal(site.jobs.list().length, 2);
 
@@ -72,6 +76,11 @@ export async function testFormViews(browser) {
     await b.locator("form").last().getByRole("status").filter({ hasText: /seat/i }).waitFor();
     assert.equal(site.jobs.list().length, 3, "the server rejected a seat outside the enum");
     assert.equal(new URL(b.url()).search, "");
+
+    await b.locator("#miso [name=seat]").fill("2");
+    await b.getByLabel("Side of lime").press("Space");
+    await b.getByText("Choose miso").press("Enter");
+    await a.locator("#table").getByText("Miso mushroom + lime", { exact: true }).waitFor();
 
     const review = a.locator('[data-instafy-action="review"]');
     await review.getByRole("button").click();

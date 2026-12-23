@@ -137,7 +137,7 @@ if (names.includes("choose")) {
 }
 ```
 
-Forms support flat strings, numbers, integers, booleans, choices and constant fields. Optional blank fields are omitted. An unchecked boolean checkbox sends false. Controls with undeclared names are ignored. Unsupported complex inputs need the JavaScript path. The server remains the authority for validation, defaults, permissions and confirmation. A `ref` is a public record key, visible to other viewers. Sites declaring `ref` in `private_params` must rename that input before upgrading. For action names like `map` or `length`, use `(await instafyBind.ready).byName` to look them up. After inserting forms dynamically, call `await instafyBind.forms(container)`. A submit button may select another declared action with `data-instafy-action`.
+Forms support flat strings, numbers, integers, booleans, choices and constant fields. Optional blank fields are omitted. An unchecked boolean checkbox sends false, including when its `form` attribute links it to a form elsewhere on the page. Controls with undeclared names are ignored. Unsupported complex inputs need the JavaScript path. The server remains the authority for validation, defaults, permissions and confirmation. A `ref` is a public record key, visible to other viewers. Sites declaring `ref` in `private_params` must rename that input before upgrading. For action names like `map` or `length`, use `(await instafyBind.ready).byName` to look them up. After inserting forms dynamically, call `await instafyBind.forms(container)`. A submit button may select another declared action with `data-instafy-action`.
 
 A page can show its read-only content while the action forms load. If the optional module fails to load, call `await instafyBind.forms()` again from a retry button. Controls already attached to actions keep their values.
 
@@ -145,7 +145,7 @@ For a live binder, use `await instafyBind.refresh({ ifNeeded: true })` after `re
 
 Studio-routed Ask Octo requests are chat messages. The binder does not run its script checks, apply defaults or enforce owner approvals on that route. Studio checks chat access and handles the request as the person who clicked. Never use a chat message as authorization to purchase or disclose private data.
 
-For a safe local script, `instafy bind try <dir> <name> '<params>'` exercises the handler. Add `--save` to write the records. The command refuses agent actions and scripts marked `confirm: true`. Test those through their actual approval flow. A site-owner confirmation in the binder controls only its local job. Service access, purchases, identity, presentation and each person's GPS consent are separate decisions.
+For a safe local script, `instafy bind try <dir> <name> '<params>'` exercises the handler. Add `--save` to write the records. Both `try` and the live binder reject parameters over 4,096 bytes of UTF-8 JSON after applying defaults. The command refuses agent actions and scripts marked `confirm: true`. Test those through their actual approval flow. A site-owner confirmation in the binder controls only its local job. Service access, purchases, identity, presentation and each person's GPS consent are separate decisions.
 
 ### Editing and upgrading
 

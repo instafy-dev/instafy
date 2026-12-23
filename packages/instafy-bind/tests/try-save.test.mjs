@@ -7,6 +7,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { pageOffers } from "../src/web.mjs";
+import { MAX_PARAMS_BYTES } from "../src/protocol.mjs";
 import { tryIntent } from "../src/try.mjs";
 import { cleanup, makeSite, simpleParams } from "./helpers.mjs";
 
@@ -68,6 +69,28 @@ test("try --save stores the accepted records like a click, with provenance; a pl
     assert.equal(cli.status, 0, cli.stdout + cli.stderr);
     assert.match(cli.stdout, /saved 1 record\(s\)/);
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "data", "records", "read_offer.json"), "utf8")).records.length, 1);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("try enforces the binder's UTF-8 parameter limit after defaults, before running or saving", async () => {
+  const input = { name: "a", ref: "shoes:guide-19" };
+  const room = MAX_PARAMS_BYTES - Buffer.byteLength(JSON.stringify({ ...input, note: "字" }));
+  const params = simpleParams({ note: { type: "string", default: "字" + "x".repeat(room) } });
+  const dir = makeSite({
+    "bound.json": { version: 1, intents: { read_offer: { label: "Offer", params, handler: "handlers/read.mjs" } } },
+    "handlers/read.mjs": OFFER_HANDLER,
+  });
+  try {
+    const over = await tryIntent(dir, "read_offer", JSON.stringify({ ...input, name: "ab" }), { save: true });
+    assert.equal(over.exit, 64);
+    assert.match(over.lines.join("\n"), /params_too_large/);
+    assert.equal(fs.existsSync(path.join(dir, ".bind", "tried.json")), false);
+    assert.equal(fs.existsSync(path.join(dir, "data", "records")), false);
+
+    const exact = await tryIntent(dir, "read_offer", JSON.stringify(input), { save: true });
+    assert.equal(exact.exit, 0, exact.lines.join("\n"));
   } finally {
     cleanup(dir);
   }

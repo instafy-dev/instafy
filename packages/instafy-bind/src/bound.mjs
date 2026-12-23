@@ -1,9 +1,9 @@
 // bound.json: the per-site manifest of intents and how each one runs.
 import fs from "node:fs";
 import path from "node:path";
-import { checkSchema, validate, formatErrors } from "./schema-lite.mjs";
+import { applyDefaults, checkSchema, validate, formatErrors } from "./schema-lite.mjs";
 import { LANES, RECORDS_PATH_RE } from "./records.mjs";
-import { RESERVED_INTENTS } from "./protocol.mjs";
+import { MAX_PARAMS_BYTES, RESERVED_INTENTS } from "./protocol.mjs";
 
 export const BOUND_FILE = "bound.json";
 export const DEFAULT_SCRIPT_TIMEOUT_S = 90;
@@ -175,6 +175,14 @@ export function resolveIntent(def, { siteDir } = {}) {
     return { executor, ok: false, reason: `handler ${def.handler} is in a hidden folder` };
   }
   return { executor, ok: true, handler: real };
+}
+
+/** Apply the same defaults and input limits to a viewer's click and a local try. */
+export function prepareIntentParams(def, input) {
+  const params = applyDefaults(def.params, input);
+  if (Buffer.byteLength(JSON.stringify(params)) > MAX_PARAMS_BYTES) return { reason: "params_too_large" };
+  const errors = validate(def.params, params);
+  return errors.length ? { reason: formatErrors(errors) } : { params };
 }
 
 /** Records file for an intent: target.records or data/records/<name>.json. */
