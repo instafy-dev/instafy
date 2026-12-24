@@ -209,6 +209,10 @@ const ENTRY_COLUMNS: &str = "id, conversation_id, user_id, client_send_id, statu
                              target_agent_handles, request, error_message, created_at, \
                              dispatched_at, queue_position, updated_at";
 
+/// Whether an entry's message is the turn a `/goal` command starts
+/// (`crate::conversation_goals::state::require_goal_command_snapshot`).
+const IS_A_GOALS_TURN: &str = "request #>> '{metadata,command,type}' = 'goal'";
+
 fn publish_send_queue_event(
     state: &AppState,
     project_id: Uuid,
@@ -859,12 +863,43 @@ pub(crate) async fn cancel_send_queue_entry(
     let entry_id = Uuid::from_str(entry_id_raw.trim())
         .map_err(|_| bad_request("entryId must be a valid UUID"))?;
     let actor_user_id = require_user_session(&context)?;
-    let connection = state
+    let mut connection = state
         .pool
         .get()
         .await
         .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
-    let row = connection
+    let transaction = connection
+        .transaction()
+        .await
+        .map_err(|error| internal_error(format!("failed to start queue removal: {error}")))?;
+    // Without the turn that was to start it, nothing works on a goal.
+    let goal_turn = transaction
+        .query_opt(
+            &format!(
+                "select request -> 'metadata' as metadata from conversation_send_queue
+                 where id = $1
+                   and conversation_id = $2
+                   and status in ('queued','failed')
+                   and user_id = $3
+                   and {IS_A_GOALS_TURN}"
+            ),
+            &[&entry_id, &conversation_id, &actor_user_id],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to load queued message: {error}")))?;
+    let paused_goal = match goal_turn {
+        Some(row) => {
+            crate::conversation_goals::state::pause_for_removed_turn(
+                &transaction,
+                conversation_id,
+                actor_user_id,
+                &row.get::<_, PgJson<JsonValue>>("metadata").0,
+            )
+            .await?
+        }
+        None => None,
+    };
+    let row = transaction
         .query_opt(
             &format!(
                 "update conversation_send_queue
@@ -882,7 +917,15 @@ pub(crate) async fn cancel_send_queue_entry(
     let Some(row) = row else {
         return Err(not_found("queued message not found"));
     };
+    transaction
+        .commit()
+        .await
+        .map_err(|error| internal_error(format!("failed to commit queue removal: {error}")))?;
+    drop(connection);
 
+    if let Some(conversation) = paused_goal.as_ref() {
+        crate::conversation_goals::state::publish_update(&state, conversation);
+    }
     let entry = entry_row_to_json(&row);
     publish_send_queue_event(
         &state,
@@ -1184,29 +1227,7 @@ pub(crate) async fn dispatch_send_queue_entry_now(
             Ok(Json(json!({ "ok": false, "queued": true })))
         }
         Err(error) => {
-            mark_entry_failed(&state, entry_id, &error).await;
-            let connection = state.pool.get().await.ok();
-            if let Some(connection) = connection {
-                if let Ok(Some(row)) = connection
-                    .query_opt(
-                        &format!(
-                            "select {ENTRY_COLUMNS} from conversation_send_queue where id = $1"
-                        ),
-                        &[&entry_id],
-                    )
-                    .await
-                {
-                    publish_send_queue_event(
-                        &state,
-                        access.project_id,
-                        access.session_id,
-                        conversation_id,
-                        Some(actor_user_id),
-                        "failed",
-                        entry_row_to_json(&row),
-                    );
-                }
-            }
+            end_refused_claim(&state, &claim, &error).await;
             Err(error)
         }
     }
@@ -1251,34 +1272,138 @@ async fn record_dispatch_outcome(
     }
 }
 
-async fn mark_entry_failed(state: &AppState, entry_id: Uuid, error: &(StatusCode, Json<ApiError>)) {
-    let Ok(mut connection) = state.pool.get().await else {
-        warn!(entry_id = %entry_id, "failed to get connection to mark send-queue entry failed");
+/// Ends a claim whose dispatch was refused with `error`: its owner sees why
+/// beside the message, and can send it now or remove it. A goal's turn whose
+/// goal has changed leaves the queue instead ([`drop_outdated_goal_turns`]):
+/// nothing went wrong, and it can never go out.
+async fn end_refused_claim(
+    state: &AppState,
+    claim: &ClaimedSendQueueEntry,
+    error: &(StatusCode, Json<ApiError>),
+) {
+    let entry_id = claim.entry_id;
+    let (status, Json(api_error)) = error;
+    let goal_changed =
+        api_error.code.as_deref() == Some(crate::conversation_goals::state::GOAL_CHANGED_CODE);
+    let (outcome, message) = if goal_changed {
+        ("canceled", None)
+    } else {
+        let message = format!("{} ({})", api_error.message, status.as_u16());
+        ("failed", Some(message))
+    };
+    let Ok(connection) = state.pool.get().await else {
+        warn!(entry_id = %entry_id, outcome, "failed to get connection to end a refused queue claim");
         return;
     };
-    mark_entry_failed_with(&mut *connection, entry_id, error).await;
-}
-
-async fn mark_entry_failed_with<C>(
-    connection: &mut C,
-    entry_id: Uuid,
-    error: &(StatusCode, Json<ApiError>),
-) where
-    C: tokio_postgres::GenericClient + Send,
-{
-    let (status, Json(api_error)) = error;
-    let message = format!("{} ({})", api_error.message, status.as_u16());
-    if let Err(db_error) = connection
-        .execute(
-            "update conversation_send_queue
-             set status = 'failed', error_message = $2, updated_at = now()
-             where id = $1",
-            &[&entry_id, &message],
+    match connection
+        .query_opt(
+            &format!(
+                "update conversation_send_queue
+                 set status = $2, error_message = $3, updated_at = now()
+                 where id = $1
+                 returning {ENTRY_COLUMNS}"
+            ),
+            &[&entry_id, &outcome, &message],
         )
         .await
     {
-        warn!(entry_id = %entry_id, error = %db_error, "failed to mark send-queue entry failed");
+        Ok(Some(row)) => publish_send_queue_event(
+            state,
+            claim.project_id,
+            claim.session_id,
+            row.get("conversation_id"),
+            row.get("user_id"),
+            outcome,
+            entry_row_to_json(&row),
+        ),
+        Ok(None) => {}
+        Err(db_error) => {
+            warn!(entry_id = %entry_id, outcome, error = %db_error, "failed to end a refused queue claim");
+        }
     }
+}
+
+/// The turn of a `/goal` command that waits for a busy agent starts the goal
+/// as it was then. Once the chat's goal is another one (paused, cleared, set
+/// anew or stopped), that turn could only be refused, so it leaves the queue
+/// now, as if its owner had removed it. One this misses leaves when it is
+/// refused ([`end_refused_claim`]).
+pub(crate) async fn drop_outdated_goal_turns<C>(
+    state: &AppState,
+    connection: &C,
+    conversation_id: Uuid,
+) where
+    C: tokio_postgres::GenericClient + Sync,
+{
+    if let Err(error) = try_drop_outdated_goal_turns(state, connection, conversation_id).await {
+        warn!(%conversation_id, %error, "failed to take a changed goal's turns out of the queue");
+    }
+}
+
+async fn try_drop_outdated_goal_turns<C>(
+    state: &AppState,
+    connection: &C,
+    conversation_id: Uuid,
+) -> Result<(), tokio_postgres::Error>
+where
+    C: tokio_postgres::GenericClient + Sync,
+{
+    // Read together, so that a newer goal's turn is never held to the goal
+    // before it.
+    let turns = connection
+        .query(
+            &format!(
+                "select queue.id, queue.request -> 'metadata' as asked, chat.metadata,
+                        chat.project_id, chat.session_id
+                 from conversation_send_queue queue
+                 join conversations chat on chat.id = queue.conversation_id
+                 where queue.conversation_id = $1
+                   and queue.status in ('queued','failed')
+                   and {IS_A_GOALS_TURN}"
+            ),
+            &[&conversation_id],
+        )
+        .await?;
+    let outdated: Vec<Uuid> = turns
+        .iter()
+        .filter(|row| {
+            crate::conversation_goals::state::require_goal_command_snapshot(
+                &row.get::<_, PgJson<JsonValue>>("asked").0,
+                row.get::<_, Option<PgJson<JsonValue>>>("metadata")
+                    .map(|metadata| metadata.0)
+                    .as_ref(),
+            )
+            .is_err()
+        })
+        .map(|row| row.get("id"))
+        .collect();
+    let Some(chat) = turns.first().filter(|_| !outdated.is_empty()) else {
+        return Ok(());
+    };
+    let dropped = connection
+        .query(
+            &format!(
+                "update conversation_send_queue
+                 set status = 'canceled', error_message = null, updated_at = now()
+                 where id = any($1)
+                   and status in ('queued','failed')
+                 returning {ENTRY_COLUMNS}"
+            ),
+            &[&outdated],
+        )
+        .await?;
+    for row in &dropped {
+        publish_send_queue_event(
+            state,
+            chat.get("project_id"),
+            chat.get("session_id"),
+            conversation_id,
+            row.get("user_id"),
+            "canceled",
+            entry_row_to_json(row),
+        );
+    }
+    Ok(())
 }
 
 /// Entries [`fail_queued_entries_queued_by`] failed in a caller's transaction,
@@ -1620,31 +1745,7 @@ async fn drain_send_queue_with_reclaim_after(
                 restore_queue_claim_after_busy(state, &claim).await?;
                 return Ok(());
             }
-            Err(error) => {
-                mark_entry_failed(state, claim.entry_id, &error).await;
-                if let Ok(connection) = state.pool.get().await {
-                    if let Ok(Some(updated)) = connection
-                        .query_opt(
-                            &format!(
-                                "select {ENTRY_COLUMNS} from conversation_send_queue where id = $1"
-                            ),
-                            &[&claim.entry_id],
-                        )
-                        .await
-                    {
-                        let owner_user_id: Option<Uuid> = updated.get("user_id");
-                        publish_send_queue_event(
-                            state,
-                            claim.project_id,
-                            claim.session_id,
-                            conversation_id,
-                            owner_user_id,
-                            "failed",
-                            entry_row_to_json(&updated),
-                        );
-                    }
-                }
-            }
+            Err(error) => end_refused_claim(state, &claim, &error).await,
         }
     }
 }

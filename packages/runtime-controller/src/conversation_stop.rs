@@ -1,6 +1,7 @@
 //! Human Stop cancels only the jobs visible in the caller's snapshot. It does
 //! not trigger a queue drain or turn a stopped plan into a new lead checkpoint.
-//! An active goal is paused so automatic continuation cannot restart the work.
+//! An active goal is paused so automatic continuation cannot restart the work,
+//! and the turn that waits in the queue to start it goes with it.
 //! Separately queued messages remain eligible for normal queue scheduling.
 use std::collections::BTreeSet;
 
@@ -74,6 +75,7 @@ pub(crate) async fn stop_conversation_jobs(
     crate::provider_requests::publish_canceled_provider_requests(&state, &paused);
     if let Some(conversation) = goal_update.as_ref() {
         crate::conversation_goals::state::publish_update(&state, conversation);
+        crate::send_queue::drop_outdated_goal_turns(&state, &*connection, conversation.id).await;
     }
 
     if let Some((conversation, cancellation)) = cancellation {

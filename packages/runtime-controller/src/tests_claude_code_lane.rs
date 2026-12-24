@@ -8622,3 +8622,6 @@ mod automatic_partner;
 
 #[path = "tests_shared_chat_goals.rs"]
 mod shared_chat_goals;
+
+#[path = "tests_goal_queue.rs"]
+mod goal_queue;
