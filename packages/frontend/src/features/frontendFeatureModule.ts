@@ -136,12 +136,15 @@ export interface FrontendTurnEnginePresentation {
    * places. `runtimes` are the space's status entries the viewer has, of which
    * only the viewer's own say anything about the engine. `metadata` is the
    * metadata that carries the controller's stamp: the run's, or until the page
-   * has it, its prompt's.
+   * has it, its prompt's. `signIns` are the viewer's own the engine runs turns
+   * on, as the chat watches them while a turn of theirs waits; without them
+   * the engine reads its own last list.
    */
   describeWaiting(
     owner: TurnEngineTurnOwner | null,
     runtimes: readonly ControllerRuntimeStatusEntry[],
     metadata?: Readonly<Record<string, unknown>> | null,
+    signIns?: readonly TurnEngineSignIn[] | null,
   ): string;
   /** The sentence the person whose turn failed reads. */
   describeTurnFailure(failure: TurnEngineFailureInput): string;
@@ -312,6 +315,11 @@ export interface TurnEngineSignIn {
   id: string;
   /** The name its owner gave it; Studio shows it only to them. */
   label: string;
+  /**
+   * Until when the controller runs no turn on it, since it reached its plan's
+   * limit (11.20), as an ISO time; absent while it has room.
+   */
+  limitResetsAt?: string;
 }
 
 /**

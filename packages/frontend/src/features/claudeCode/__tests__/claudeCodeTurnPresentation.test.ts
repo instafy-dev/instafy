@@ -204,6 +204,10 @@ function everyTurnSentence(): string[] {
 }
 
 describe("Claude Code turn wording", () => {
+  afterEach(() => {
+    setClaudeCodeLoginsLoaderForTests(null);
+  });
+
   it("has the design's sentence for every failure code", () => {
     expect(Object.keys(CLAUDE_CODE_FAILURE_SENTENCES).sort()).toEqual(Object.keys(EXPECTED).sort());
     for (const [code, sentence] of Object.entries(EXPECTED)) {
@@ -593,6 +597,72 @@ describe("Claude Code turn wording", () => {
     expect(claudeCodePlanLimitResetsAt([{ ...holding, status: "running", health: "idle" }], now, WORK)).toBe(at);
   });
 
+  // 11.20: the controller holds a login until the reset it recorded, whatever
+  // a computer attests. One forgets its own hold when Instafy Desktop
+  // restarts, and another of the person's never had it.
+  it("waits for the limit the controller recorded, also where a computer has the login ready", () => {
+    const now = Date.UTC(2026, 10, 19, 12, 0);
+    const recordedAt = Date.UTC(2026, 10, 19, 18, 0);
+    const owner = { isViewer: true, name: null };
+    const limitLine = (at: number) =>
+      `Waiting for your Claude plan's limit to reset at ${formatUsageLimitResetTime(at, now)}…`;
+    const work = { id: WORK, label: "Work", limitResetsAt: new Date(recordedAt).toISOString() };
+    const personal = { id: PERSONAL, label: "Personal" };
+    const logins = [personal, work];
+    const restarted = computer({ [WORK]: login(), [PERSONAL]: login() });
+
+    expect(claudeCodeWaitingLine(owner, [restarted], now, WORK, logins)).toBe(limitLine(recordedAt));
+    // So it does while no computer of theirs runs the space.
+    expect(claudeCodeWaitingLine(owner, [], now, WORK, logins)).toBe(limitLine(recordedAt));
+    // Once the limit has reset, or where another login is held, a computer is all it waits for.
+    expect(claudeCodeWaitingLine(owner, [restarted], recordedAt, WORK, logins)).toBe("Waiting for your computer…");
+    expect(claudeCodeWaitingLine(owner, [restarted], now, PERSONAL, logins)).toBe("Waiting for your computer…");
+    // As before with a list that names no reset, from an older controller, and before one loaded.
+    expect(claudeCodeWaitingLine(owner, [restarted], now, WORK, [personal, { id: WORK, label: "Work" }])).toBe(
+      "Waiting for your computer…",
+    );
+    expect(claudeCodeWaitingLine(owner, [restarted], now, WORK, null)).toBe("Waiting for your computer…");
+    // A teammate reads whose computer it waits for: nothing of a plan.
+    expect(claudeCodeWaitingLine({ isViewer: false, name: "Sam" }, [restarted], now, WORK, logins)).toBe(
+      "Waiting for Sam's computer…",
+    );
+
+    // A turn whose stamp names no login takes the first with room: only with
+    // none left does it wait for a reset.
+    expect(claudeCodeWaitingLine(owner, [restarted], now, null, logins)).toBe("Waiting for your computer…");
+    expect(claudeCodeWaitingLine(owner, [restarted], now, null, [work])).toBe(limitLine(recordedAt));
+  });
+
+  it("waits for the later of the controller's reset and the one its computers hold the login for", () => {
+    const now = Date.UTC(2026, 10, 19, 12, 0);
+    const heldAt = Date.UTC(2026, 10, 19, 14, 30);
+    const holding = computer({ [WORK]: heldLogin("2026-11-19T14:30:00Z") });
+    const until = (at: number) => [{ id: WORK, label: "Work", limitResetsAt: new Date(at).toISOString() }];
+    for (const [recordedAt, resetsAt] of [
+      [heldAt - 60_000, heldAt],
+      [heldAt, heldAt],
+      [heldAt + 60_000, heldAt + 60_000],
+    ] as const) {
+      expect(claudeCodePlanLimitResetsAt([holding], now, WORK, until(recordedAt))).toBe(resetsAt);
+    }
+    // One the controller cleared still holds here until this computer lets go.
+    expect(claudeCodePlanLimitResetsAt([holding], now, WORK, [{ id: WORK, label: "Work" }])).toBe(heldAt);
+  });
+
+  it("reads the person's logins as the chat gives them, else as last listed", () => {
+    const limitResetsAt = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
+    const ready = computer({ [WORK]: login() });
+    const owner = { isViewer: true, name: null };
+    const stamp = { aiAccessMode: "claude-code", claudeCode: { version: 1, loginId: WORK } };
+    const waiting = (signIns?: Parameters<typeof CLAUDE_CODE_TURN_PRESENTATION.describeWaiting>[3]) =>
+      CLAUDE_CODE_TURN_PRESENTATION.describeWaiting(owner, [ready], stamp, signIns);
+    expect(waiting([{ id: WORK, label: "Work", limitResetsAt }])).toContain("Waiting for your Claude plan's limit to reset at");
+    expect(waiting()).toBe("Waiting for your computer…");
+    setClaudeCodeLogins([{ id: WORK, label: "Work", createdAt: "2026-11-01T09:00:00Z", limitResetsAt }]);
+    expect(waiting()).toContain("Waiting for your Claude plan's limit to reset at");
+    expect(waiting(null)).toContain("Waiting for your Claude plan's limit to reset at");
+  });
+
   it("reads the stamp's login through the presentation, only as a UUID", () => {
     const later = new Date(Date.now() + 2 * 60 * 60_000);
     const laptop = computer({ [WORK]: heldLogin(later.toISOString()), [PERSONAL]: login() });
@@ -626,10 +696,6 @@ describe("Claude Code turn wording", () => {
   });
 
   describe("naming the login that ran a reply (11.19)", () => {
-    afterEach(() => {
-      setClaudeCodeLoginsLoaderForTests(null);
-    });
-
     const stamp = (loginId: string) => ({ aiAccessMode: "claude-code", claudeCode: { version: 1, loginId } });
     const TWO = [
       { id: PERSONAL, label: "Personal", createdAt: "2026-11-01T00:00:00Z" },

@@ -8,6 +8,7 @@ import {
   readClaudeCodeDesktopStatus,
   readThisComputerRuntime,
 } from "./claudeCodeDesktop";
+import { useClaudeCodeLoginsSnapshot } from "./claudeCodeLoginsStore";
 import {
   claudeCodePlanLimitResetsAt,
   claudeCodeRuntimeLogin,
@@ -82,6 +83,7 @@ export function ClaudeCodeWaitingNote({
   // The login the turn runs on, from the run's stamp (11.19): the line and
   // this note read the same login.
   const loginId = readClaudeCodeStampLoginId(runMetadata);
+  const logins = useClaudeCodeLoginsSnapshot();
   // Desktop starts and stops its runtime without telling Studio; the space's
   // runtimes change when it does, and a start from here ends. A start adds a
   // runtime, and a stop, or an exit, only changes the status of one that stays.
@@ -109,7 +111,7 @@ export function ClaudeCodeWaitingNote({
     };
   }, [projectId, loginId, runtimesKey, starting]);
 
-  if (!thisComputer || claudeCodePlanLimitResetsAt(runtimes, Date.now(), loginId) !== null) {
+  if (!thisComputer || claudeCodePlanLimitResetsAt(runtimes, Date.now(), loginId, logins) !== null) {
     return null;
   }
   const line = (text: string) => (

@@ -78,7 +78,7 @@ describe("ChatPanel's turn-engine wiring", () => {
     const lines = between(chatPanel, "const typingTurnLines = useMemo(", "const waitingTurn = ");
     // From the press of Send, as the typing row it words (chatPanelTypingRowWiring.test.ts).
     expect(lines).toMatch(
-      /typingRowPending\s*\? resolveTypingTurnLines\(\{\s*activeRuns: typingRowRuns,\s*conversationMessages: messages,\s*runs,\s*runtimes: runtimeStatuses,\s*severalAgents: hasMultipleTypingAgents,\s*viewer: \{ currentUserId, nameOf: \(userId\) => humanLabelByUserId\.get\(userId\) \},\s*\}\)\s*: \[\],/,
+      /typingRowPending\s*\? resolveTypingTurnLines\(\{\s*activeRuns: typingRowRuns,\s*conversationMessages: messages,\s*runs,\s*runtimes: runtimeStatuses,\s*severalAgents: hasMultipleTypingAgents,\s*viewer: \{ currentUserId, nameOf: \(userId\) => humanLabelByUserId\.get\(userId\), signIns: waitingTurnSignIns \},\s*\}\)\s*: \[\],/,
     );
     expect(callArguments(chatPanel, "resolveAgentWaitingActivityCopy")).toContain(
       "turnEngineStartingLine: hasMultipleTypingAgents ? null : typingTurnLines[0]?.line ?? null,",
@@ -105,6 +105,20 @@ describe("ChatPanel's turn-engine wiring", () => {
       expect(chatPanel.indexOf(name)).toBeGreaterThan(-1);
       expect(chatPanel.indexOf(name)).toBeLessThan(chatPanel.indexOf("const typingTurnLines"));
     }
+  });
+
+  // 5.3, 11.20: a limit the controller recorded holds a turn on every
+  // computer (useWaitingTurnSignIns.test.tsx), so the typing row and the
+  // turn's own row read the viewer's sign-ins, and read again when they change.
+  it("gives both rows of a waiting turn the viewer's own sign-ins", () => {
+    expect(chatPanel).toContain(
+      "const waitingTurnSignIns = useWaitingTurnSignIns({ activeRuns: typingRowRuns, runs, currentUserId });",
+    );
+    const lines = between(chatPanel, "const typingTurnLines = useMemo(", "const waitingTurn = ");
+    expect(lines).toMatch(/typingRowRuns,\s*waitingTurnSignIns,\s*\],/);
+    const rows = between(chatPanel, "const chatRuntimeActivityValue = useMemo(", "// After five minutes");
+    expect(rows).toMatch(/runtimeLimitRunIds,\s*waitingTurnSignIns,\s*\}\),/);
+    expect(rows).toMatch(/\[[^\]]*\bwaitingTurnSignIns\b[^\]]*\],/);
   });
 
   // 11.14: under a waiting turn of the viewer's own, what makes it run, as

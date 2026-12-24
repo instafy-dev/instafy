@@ -96,6 +96,13 @@ pub(crate) struct AgentLeaseResponse {
     /// at once. Older agents never ask and never see it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     waited: bool,
+    /// The Claude Code logins this runtime holds at their plan's limit that
+    /// their person asked to have tried again before it resets
+    /// (`claude_code_lane::logins_to_try_again`), with no jobs. The runtime
+    /// ends those holds. One that doesn't read this keeps them until their
+    /// resets, and polls at its own interval meanwhile.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    claude_code_try_again: Vec<Uuid>,
 }
 
 /// The longest a lease poll is held, well under the runtime agent's request
@@ -136,6 +143,7 @@ async fn hold_lease_poll<'a>(
     // A provider timer alone must never trigger that second early answer.
     // Real events still wake the poll immediately.
     let first_recheck = tokio::time::Instant::now() + hold.recheck;
+    let mut try_again = Vec::new();
     loop {
         let now = tokio::time::Instant::now();
         if now >= hold.deadline {
@@ -194,12 +202,17 @@ async fn hold_lease_poll<'a>(
         {
             LeasePoll::Validate(_) => break,
             LeasePoll::Idle(delay) => retry_in = delay,
+            LeasePoll::TryAgain(logins) => {
+                try_again = logins;
+                break;
+            }
         }
     }
     info!(project_id = %project_id, "agent lease held and returned no jobs");
     Ok(AgentLeaseResponse {
         jobs: Vec::new(),
         waited: true,
+        claude_code_try_again: try_again,
     })
 }
 
@@ -1235,6 +1248,16 @@ pub(crate) async fn agent_lease(
             return Ok(Json(AgentLeaseResponse {
                 jobs: Vec::new(),
                 waited: false,
+                claude_code_try_again: Vec::new(),
+            }));
+        }
+        LeasePoll::TryAgain(claude_code_try_again) => {
+            record_resources.await;
+            info!(project_id = %project_id, "agent lease returned no jobs");
+            return Ok(Json(AgentLeaseResponse {
+                jobs: Vec::new(),
+                waited: false,
+                claude_code_try_again,
             }));
         }
     };
@@ -1559,6 +1582,7 @@ pub(crate) async fn agent_lease(
     Ok(Json(AgentLeaseResponse {
         jobs,
         waited: false,
+        claude_code_try_again: Vec::new(),
     }))
 }
 
@@ -1700,6 +1724,10 @@ macro_rules! worker_retry_deadline {
 enum LeasePoll {
     /// An earlier recheck may be useful when the first retry hold ends.
     Idle(Option<std::time::Duration>),
+    /// Idle too, but the runtime is answered at once: its person asked for
+    /// these Claude Code logins, which it holds at their plan's limit, to be
+    /// tried again.
+    TryAgain(Vec<Uuid>),
     Validate(ReportingLock),
 }
 
@@ -1750,6 +1778,10 @@ enum LeasePoll {
 /// brings a deleted space back, so that refusal needs no lock, and a machine
 /// of a deleted space that keeps polling costs one read a poll, not a
 /// transaction.
+///
+/// An idle poll of a runtime that holds a Claude Code login at its plan's
+/// limit costs one more read, for whether that login's person asked to have it
+/// tried again (`claude_code_lane::logins_to_try_again`).
 async fn lease_poll_preflight(
     state: &AppState,
     client: &tokio_postgres::Client,
@@ -1874,13 +1906,22 @@ async fn lease_poll_preflight(
         token_matches
             && runtime_record_can_lease(&provider, &status, &capabilities, is_private_self_hosted)
     };
-    Ok(match (seen_recently, next_job_ms) {
-        (Some(true), None) if may_lease() => LeasePoll::Idle(None),
+    let retry_in = match (seen_recently, next_job_ms) {
+        (Some(true), None) if may_lease() => None,
         (Some(true), Some(ms)) if ms > 0.0 && may_lease() => {
-            LeasePoll::Idle(Some(std::time::Duration::from_millis(ms.ceil() as u64)))
+            Some(std::time::Duration::from_millis(ms.ceil() as u64))
         }
-        (Some(false), _) if may_lease() => LeasePoll::Validate(ReportingLock::Touch),
-        _ => LeasePoll::Validate(ReportingLock::Check),
+        (Some(false), _) if may_lease() => {
+            return Ok(LeasePoll::Validate(ReportingLock::Touch));
+        }
+        _ => return Ok(LeasePoll::Validate(ReportingLock::Check)),
+    };
+    let try_again =
+        crate::claude_code_lane::logins_to_try_again(client, runtime_id, &capabilities).await;
+    Ok(if try_again.is_empty() {
+        LeasePoll::Idle(retry_in)
+    } else {
+        LeasePoll::TryAgain(try_again)
     })
 }
 

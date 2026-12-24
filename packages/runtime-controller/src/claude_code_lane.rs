@@ -55,6 +55,7 @@ use uuid::Uuid;
 use crate::auth::RequestContext;
 use crate::config::{AppConfig, CLAUDE_CODE_LANE_MAX_PROMPT_CHARS};
 use crate::dispatch::DispatchPromptNormalized;
+use crate::typed_sql::typed;
 use crate::{internal_error, runtime, workspace, ApiError, AppState};
 
 type Refusal = (StatusCode, Json<ApiError>);
@@ -897,6 +898,84 @@ macro_rules! holds_a_lane_turn {
     };
 }
 pub(crate) use holds_a_lane_turn;
+
+/// The Claude Code logins `capabilities` attests as held at their Claude
+/// plan's limit (docs/Local-Engine-Turns.md 11.11).
+fn logins_held_at_their_limit(capabilities: &JsonValue) -> Vec<Uuid> {
+    capabilities
+        .get(CAPABILITY_KEY)
+        .and_then(|capability| capability.get(CAPABILITY_LOGINS_KEY))
+        .and_then(JsonValue::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, login)| {
+            login.get("reason").and_then(JsonValue::as_str) == Some(crate::sign_in_room::PLAN_LIMIT)
+        })
+        .filter_map(|(id, _)| Uuid::parse_str(id).ok())
+        .collect()
+}
+
+/// The Claude Code logins the runtime `runtime_id`, which attests
+/// `capabilities`, still holds at their plan's limit though their person asked
+/// for them to be tried again (docs/Local-Engine-Turns.md 11.11, 11.20). A
+/// runtime holds a login in memory from the turn that reached the limit to its
+/// reset, and says so in its capability, so no turn is leased to it on that
+/// login even once the controller's own record is gone. When the person clears
+/// that record before the reset (`claude_code_logins`' `clear-limit` route),
+/// the answer to the runtime's idle lease poll names the login
+/// (`agent::AgentLeaseResponse`), and the runtime probes it and registers again
+/// with what it finds.
+///
+/// Only the logins of the runtime's own person count, and none that the
+/// runtime still runs a turn on: one that reached the limit makes its runtime
+/// say so before its completion records it, which ends what the person asked.
+/// What they asked counts for an hour, which a computer that is on answers in
+/// seconds. Without an end, one press would also end any later hold the
+/// controller has no limit for, and each would cost the turns that wait.
+/// A runtime that holds no login costs no query, and a failed read names none:
+/// the next poll asks again.
+pub(crate) async fn logins_to_try_again(
+    client: &tokio_postgres::Client,
+    runtime_id: &Uuid,
+    capabilities: &JsonValue,
+) -> Vec<Uuid> {
+    let held = logins_held_at_their_limit(capabilities);
+    if held.is_empty() {
+        return Vec::new();
+    }
+    let Some(owner) = runtime::self_hosted_owner_user_id(capabilities) else {
+        return Vec::new();
+    };
+    match client
+        .query_typed(
+            "select login.id
+               from claude_code_logins login
+              where login.user_id = $1
+                and login.id = any($2)
+                and login.limit_cleared_at > now() - interval '1 hour'
+                and not exists (
+                    select 1 from agent_jobs lane_turn
+                     where lane_turn.engine = 'claude-code'
+                       and lane_turn.status = 'leased'
+                       and lane_turn.leased_by_runtime_id = $3
+                       and lane_turn.claude_code_login_id = login.id
+                )
+              order by login.created_at, login.id",
+            typed![&owner, &held, runtime_id],
+        )
+        .await
+    {
+        Ok(rows) => rows.iter().map(|row| row.get("id")).collect(),
+        Err(error) => {
+            tracing::warn!(
+                ?error,
+                %runtime_id,
+                "failed to read which Claude Code logins to try again"
+            );
+            Vec::new()
+        }
+    }
+}
 
 /// The refusal of a steer into a running lane turn, for everyone, its author
 /// included: nothing can deliver words into a running `claude -p`. Queueing a

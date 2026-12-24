@@ -735,9 +735,10 @@ export function useAgentJobThreadPreviewState({
   // is worded for whoever views it, by whose turn it is, as its reply's line
   // is: it waits for, and starts on, its person's computer, not a teammate's.
   const turnStarting = activityPhase === "starting" || activityPhase === "running";
-  // Whether the space's machine is still starting, as the typing row reads it
-  // (ChatPanel), so the turn's line and that row say the same word.
-  const { workspaceStarting } = useContext(ChatRuntimeActivityContext);
+  // Whether the space's machine is still starting, and the viewer's sign-ins
+  // while a turn of theirs waits, as the typing row reads them (ChatPanel), so
+  // the turn's line and that row say the same word.
+  const { workspaceStarting, waitingTurnSignIns } = useContext(ChatRuntimeActivityContext);
   const owningConversationMessages = owningConversation?.messages;
   const turnEngineOwnerOf = useRunFailureRetry()?.turnEngineOwnerOf;
   const turnRun = useMemo(
@@ -776,6 +777,7 @@ export function useAgentJobThreadPreviewState({
         promptMetadata: prompt?.metadata ?? null,
         owner: firstMessage ? turnEngineOwnerOf?.(firstMessage) ?? null : null,
         runtimes: runtimeStatuses,
+        signIns: waitingTurnSignIns,
       }) ?? (waitingForAnotherChat ? WAITING_FOR_ANOTHER_CHAT_LINE : null)
     );
   }, [
@@ -788,6 +790,7 @@ export function useAgentJobThreadPreviewState({
     turnRun,
     turnStarting,
     waitingForAnotherChat,
+    waitingTurnSignIns,
   ]);
   const activity = useMemo(() => {
     const options = {

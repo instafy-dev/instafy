@@ -990,7 +990,17 @@ its name, its folder on this computer ("Claude Code's usual folder" for the usua
 computer's runtime says of it: "Ready.", "Not signed in yet. In a terminal, run claude with
 CLAUDE_CONFIG_DIR set to this folder and sign in with /login." ("run claude and sign in with /login"
 for the usual folder), "Reached its Claude plan's limit. Ready again at {time}.", or the row's own
-sentence for the program. A login the person added on another computer shows "Not set up on this
+sentence for the program. The limit shows also while only the controller holds the login for it, as
+after Instafy Desktop restarted, since no turn runs on it before then on any computer. Beside it,
+**Try now** is for a plan that has room again before that, as after an upgrade or once the folder is
+signed in to another account: it reads "If this login works again, such as after an upgrade, try it
+now. Its waiting turns will run, and any that still reach the limit will stop and have to be sent
+again." The button reads "Trying…" until this computer, which can hold the login itself, has let go
+of it, a few seconds. When a turn reaches the limit again in the first 30 s or so, the row says "It
+was still at its limit when tried. Any other waiting turns run once it resets." Where this computer
+has not let go by then, it says "This computer hasn't tried it yet. It does once its current work
+ends, or when Instafy Desktop restarts." With one login set up here, the connection row says the
+limit and offers Try now too. A login the person added on another computer shows "Not set up on this
 computer" with **Set up on this computer**. **Add a login** opens a small form, a name (1-60
 characters, unique among the person's logins) and the folder (Claude Code's usual folder, or **Choose
 a folder…**, Desktop's native picker), and then Desktop's consent dialog for that login, which names

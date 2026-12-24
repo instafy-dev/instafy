@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 // Registers the application's turn engines, as the application does when it
 // builds its feature composition at startup (features/turnEngineRegistry.ts).
 import "../../../../features/applicationFrontendFeatureComposition";
+import type { ViewerSignIns } from "../../../../conversations/aiSignIns";
 import { isRunActivelyProgressing, STALE_QUEUED_RUN_TIMEOUT_MS } from "../../../../conversations/runLiveness";
 import { formatUsageLimitResetTime } from "../../../../conversations/usageLimitReset";
+import { registeredTurnEngines } from "../../../../features/turnEngineRegistry";
 import type { ControllerRuntimeStatusEntry } from "../../../../services/runtimeController/runtimes";
 import type { RunRecord } from "../../../../types";
 import type { ChatMessage } from "../../types";
@@ -107,6 +109,19 @@ function computerWith(held: Record<string, string>): ControllerRuntimeStatusEntr
   } as ControllerRuntimeStatusEntry;
 }
 
+/** Sam's logins as the chat lists them while a turn waits, those the controller recorded a limit for with its reset. */
+function loginsWith(limited: Record<string, string>): ViewerSignIns {
+  const signIns = Object.entries({ [WORK]: "Work", [PERSONAL]: "Personal" }).map(([id, label]) => ({
+    id,
+    label,
+    ...(limited[id] ? { limitResetsAt: limited[id] } : {}),
+  }));
+  return {
+    connections: null,
+    engines: registeredTurnEngines().filter((engine) => engine.signIns).map((engine) => ({ engine, signIns })),
+  };
+}
+
 /**
  * What ChatPanel's typing row reads for the chat's runs, and whose turn's note
  * it puts under it, with the inputs ChatPanel gives each piece
@@ -118,11 +133,13 @@ function typingRow(
   {
     viewer = SAM,
     runtimes = [],
+    signIns = null,
     workspaceStarting = false,
     runtimeLimit = null,
   }: {
     viewer?: string;
     runtimes?: ControllerRuntimeStatusEntry[];
+    signIns?: ViewerSignIns | null;
     workspaceStarting?: boolean;
     runtimeLimit?: AgentWaitingRuntimeLimit | null;
   } = {},
@@ -145,7 +162,7 @@ function typingRow(
     runs,
     runtimes,
     severalAgents,
-    viewer: { currentUserId: viewer, nameOf: (userId) => NAMES.get(userId) },
+    viewer: { currentUserId: viewer, nameOf: (userId) => NAMES.get(userId), signIns },
   });
   const waiting = resolveAgentWaitingActivityCopy({
     displayNames: lanes.agents.map((agent) => agent.displayName),
@@ -206,6 +223,19 @@ describe("the typing row with several agents' turns in the chat", () => {
     const held = claudeCodeTurn("run-claudy", "claudy", { login: WORK });
     expect(typingRow([held, codey], { runtimes: [computerWith({ [WORK]: resetsAt })] })?.label).toBe(
       `2 queued · Waiting for your Claude plan's limit to reset at ${formatUsageLimitResetTime(Date.parse(resetsAt), NOW)}… · Waiting for @claudy to finish…`,
+    );
+  });
+
+  // The controller holds a login at its limit on every computer, also one that
+  // has the login ready since it restarted (11.20).
+  it("says when a limit the controller recorded resets, by the login of the turn it words", () => {
+    const resetsAt = new Date(NOW + 45 * 60_000).toISOString();
+    const signIns = loginsWith({ [WORK]: resetsAt });
+    expect(typingRow([claudeCodeTurn("run-claudy", "claudy", { login: WORK }), codey], { signIns })?.label).toBe(
+      `2 queued · Waiting for your Claude plan's limit to reset at ${formatUsageLimitResetTime(Date.parse(resetsAt), NOW)}… · Waiting for @claudy to finish…`,
+    );
+    expect(typingRow([claudeCodeTurn("run-claudy", "claudy", { login: PERSONAL }), codey], { signIns })?.label).toBe(
+      "2 queued · Waiting for your computer… · Waiting for @claudy to finish…",
     );
   });
 

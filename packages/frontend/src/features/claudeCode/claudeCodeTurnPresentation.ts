@@ -1,6 +1,7 @@
 import type {
   FrontendTurnEnginePresentation,
   TurnEngineFailureInput,
+  TurnEngineSignIn,
   TurnEngineSpeakerSignIn,
   TurnEngineTurnOwner,
 } from "../frontendFeatureModule";
@@ -18,6 +19,7 @@ import { claudeCodeRuntimeIsHere, subscribeClaudeCodeRuntimesHere } from "./clau
 import {
   claudeCodeLoginLabel,
   claudeCodeLoginsSnapshot,
+  claudeCodeTurnLimitResetsAt,
   subscribeClaudeCodeLogins,
   type ClaudeCodeLogin,
 } from "./claudeCodeLoginsStore";
@@ -237,13 +239,16 @@ export function claudeCodeRuntimeLogin(
 }
 
 /**
- * When the viewer's own Claude Code holds their waiting turn until a Claude
- * plan's limit resets (11.11), as epoch ms: the earliest reset still ahead
- * that one of their computers running this space reports for the turn's
- * login (`loginId`, from the run's stamp, 11.19), or, for a turn whose stamp
- * names none, for any of their logins. Null when none does, or when one of
- * those computers has that login (or, without one, any login) ready, so the
- * turn waits only for its lease.
+ * When a Claude plan's limit that holds the viewer's waiting turn resets
+ * (11.11, 11.20), as epoch ms, or null when none does. Two things hold it, and
+ * it waits for the later:
+ * - the limit the controller recorded on the turn's login (`logins`, theirs as
+ *   last listed), on every computer, also one that has the login ready since
+ *   it restarted or never ran the turn that reached the limit;
+ * - their computers running this space: the earliest reset still ahead that
+ *   one of them reports for the turn's login (`loginId`, from the run's stamp,
+ *   11.19), or, for a turn whose stamp names none, for any of their logins,
+ *   unless one of them has that login (or, without one, any login) ready.
  *
  * Only a runtime that is up counts, since only one that is up takes a turn.
  * A stopped one stays in the space's status with what it last attested: a
@@ -254,7 +259,9 @@ export function claudeCodePlanLimitResetsAt(
   runtimes: readonly ControllerRuntimeStatusEntry[],
   now: number = Date.now(),
   loginId: string | null = null,
+  logins: readonly TurnEngineSignIn[] | null = claudeCodeLoginsSnapshot(),
 ): number | null {
+  const recorded = claudeCodeTurnLimitResetsAt(logins, loginId, now);
   let earliest: number | null = null;
   for (const entry of runtimes) {
     const capability = runtimeEntryIsReady(entry) ? entry.claudeCode : null;
@@ -266,7 +273,7 @@ export function claudeCodePlanLimitResetsAt(
       : Object.values(capability.logins);
     for (const login of attested) {
       if (login.ready) {
-        return null;
+        return recorded;
       }
       const resetsAt =
         login.reason === "plan_limit" && login.resetsAt ? Date.parse(login.resetsAt) : Number.NaN;
@@ -275,26 +282,28 @@ export function claudeCodePlanLimitResetsAt(
       }
     }
   }
-  return earliest;
+  return earliest === null ? recorded : Math.max(earliest, recorded ?? 0);
 }
 
 /**
  * What a Claude Code turn reads while it waits for a computer to take it
  * (its run is queued, 11.14), by viewer: its person waits for their own
- * computer, or for their Claude plan's limit while one of their computers
- * running the space holds the turn's login (`loginId`, from the run's stamp)
- * for it (11.11, 11.19), and everyone else for that person's computer.
+ * computer, or for their Claude plan's limit while the controller, or their
+ * computers running the space, hold the turn's login (`loginId`, from the
+ * run's stamp) for it ({@link claudeCodePlanLimitResetsAt}), and everyone else
+ * for that person's computer.
  */
 export function claudeCodeWaitingLine(
   owner: TurnEngineTurnOwner | null,
   runtimes: readonly ControllerRuntimeStatusEntry[] = [],
   now: number = Date.now(),
   loginId: string | null = null,
+  logins: readonly TurnEngineSignIn[] | null = claudeCodeLoginsSnapshot(),
 ): string {
   if (!owner?.isViewer) {
     return `Waiting for ${possessive(owner?.name ?? null)} computer…`;
   }
-  const resetsAt = claudeCodePlanLimitResetsAt(runtimes, now, loginId);
+  const resetsAt = claudeCodePlanLimitResetsAt(runtimes, now, loginId, logins);
   return resetsAt === null
     ? CLAUDE_CODE_WAITING_LINE
     : `Waiting for your Claude plan's limit to reset at ${formatUsageLimitResetTime(resetsAt, now)}…`;
@@ -487,7 +496,8 @@ export const CLAUDE_CODE_TURN_PRESENTATION: FrontendTurnEnginePresentation = Obj
     owner: TurnEngineTurnOwner | null,
     runtimes: readonly ControllerRuntimeStatusEntry[],
     metadata?: Readonly<Record<string, unknown>> | null,
-  ) => claudeCodeWaitingLine(owner, runtimes, Date.now(), readClaudeCodeStampLoginId(metadata)),
+    signIns?: readonly TurnEngineSignIn[] | null,
+  ) => claudeCodeWaitingLine(owner, runtimes, Date.now(), readClaudeCodeStampLoginId(metadata), signIns ?? undefined),
   describeTurnFailure: describeClaudeCodeTurnFailure,
   isPlanLimit: (metadata: Record<string, unknown>) => readClaudeCodeFailureCode(metadata) === "plan_limit",
   isLoginUnavailable: (metadata: Record<string, unknown>) => readClaudeCodeFailureCode(metadata) === "subscription_unusable",

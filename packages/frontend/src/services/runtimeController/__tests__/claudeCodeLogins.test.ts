@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  clearClaudeCodeLoginLimit,
   createClaudeCodeLogin,
   deleteClaudeCodeLogin,
   listClaudeCodeLogins,
@@ -83,6 +84,35 @@ describe("the person's Claude Code logins", () => {
     });
   });
 
+  // 11.20: while the controller holds a login at its Claude plan's limit, on every computer.
+  it("keeps until when the controller holds a login, and nothing that is no time", async () => {
+    const login = { label: "Work", createdAt: "2026-11-02T09:00:00Z" };
+    const limitResetsAt = "2026-12-23T18:00:00+00:00";
+    answer(200, {
+      logins: [
+        { ...login, id: WORK, limitResetsAt },
+        { ...login, id: PERSONAL, label: "Personal" },
+        { ...login, id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", label: "Odd", limitResetsAt: "soon" },
+        { ...login, id: "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee", label: "None", limitResetsAt: null },
+      ],
+    });
+    await expect(listClaudeCodeLogins()).resolves.toEqual({
+      success: true,
+      logins: [
+        { ...login, id: WORK, limitResetsAt },
+        { ...login, id: PERSONAL, label: "Personal" },
+        { ...login, id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", label: "Odd" },
+        { ...login, id: "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee", label: "None" },
+      ],
+    });
+    // Your AI's row lists again after a rename, and reads its answer meanwhile.
+    answer(200, { ...login, id: WORK, limitResetsAt });
+    await expect(renameClaudeCodeLogin(WORK, "Work")).resolves.toEqual({
+      success: true,
+      login: { ...login, id: WORK, limitResetsAt },
+    });
+  });
+
   it("reads an answer without a list as a failure", async () => {
     answer(200, { items: [] });
     await expect(listClaudeCodeLogins()).resolves.toMatchObject({ success: false, code: null });
@@ -129,6 +159,26 @@ describe("the person's Claude Code logins", () => {
     await expect(renameClaudeCodeLogin("../agents", "Work")).resolves.toMatchObject({ success: false });
     await expect(deleteClaudeCodeLogin("work")).resolves.toMatchObject({ success: false });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  // 11.20: Try now in Your AI, once the login's plan has room before its reset.
+  it("has one tried again before its limit resets, by its id alone", async () => {
+    answer(200, { id: WORK, label: "Work", createdAt: "2026-11-22T10:00:00Z" });
+    await expect(clearClaudeCodeLoginLimit(WORK)).resolves.toEqual({
+      success: true,
+      login: { id: WORK, label: "Work", createdAt: "2026-11-22T10:00:00Z" },
+    });
+    expect(sent()).toEqual({
+      url: `https://controller.test/me/claude-code-logins/${WORK}/clear-limit`,
+      method: "POST",
+      body: undefined,
+      authorization: "Bearer inert-session",
+    });
+
+    answer(404, { message: "Claude Code login not found", code: "not_found" });
+    await expect(clearClaudeCodeLoginLimit(PERSONAL)).resolves.toMatchObject({ success: false, code: "not_found" });
+    await expect(clearClaudeCodeLoginLimit("../agents")).resolves.toMatchObject({ success: false });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("takes a name as the controller does: trimmed, 1 to 60 characters, on one line", () => {

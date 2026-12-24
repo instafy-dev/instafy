@@ -10,6 +10,7 @@ import type {
 } from "../../../services/runtimeController/runtimes";
 import { ClaudeCodeWaitingNote } from "../ClaudeCodeWaitingNote";
 import { forgetClaudeCodeDesktopRefusalForTests } from "../claudeCodeDesktop";
+import { forgetClaudeCodeLogins, setClaudeCodeLogins } from "../claudeCodeLoginsStore";
 import { bannedWordIn } from "./claudeCodeBannedWords";
 
 // docs/Local-Engine-Turns.md 11.14: what a waiting Claude Code turn's row adds
@@ -92,6 +93,7 @@ describe("the note under a waiting Claude Code turn", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    forgetClaudeCodeLogins();
     delete (window as { instafyDesktop?: unknown }).instafyDesktop;
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
@@ -224,6 +226,41 @@ describe("the note under a waiting Claude Code turn", () => {
     await render({ runtimes: [entry({ logins: { [WORK]: held } }, STOPPED)] });
     expect(note()).toContain("Start this space on this computer to run it.");
     expect(startButton()).not.toBeNull();
+  });
+
+  // 11.20: the controller holds the login on every computer, also one that has
+  // it ready since Instafy Desktop restarted: starting or running the space
+  // here runs nothing before the reset, which the line names.
+  it("leaves a limit the controller recorded to the line, wherever the space runs", async () => {
+    const limited = (limitResetsAt?: string) =>
+      setClaudeCodeLogins([
+        { id: WORK, label: "Work", createdAt: "2026-11-01T09:00:00Z", ...(limitResetsAt ? { limitResetsAt } : {}) },
+      ]);
+    const ahead = new Date(Date.now() + 60 * 60_000).toISOString();
+    limited(ahead);
+    // Desktop doesn't run the space, runs it here with the login ready, or is on another computer.
+    await render({ runtimes: [entry({})] });
+    expect(container.innerHTML).toBe("");
+    desktopRuntime = { running: true, projectId: PROJECT_ID, runtimeId: RUNTIME_ID };
+    await render({ runtimes: [entry({})], starting: true });
+    expect(container.innerHTML).toBe("");
+    delete (window as { instafyDesktop?: unknown }).instafyDesktop;
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render({ runtimes: [entry({})], start: null });
+    expect(container.innerHTML).toBe("");
+
+    // The note comes back by itself once the list says the login has room.
+    await act(async () => limited());
+    expect(note()).toBe("It runs when Instafy Desktop on your Mac runs this space.");
+    // Another login's limit is not this turn's.
+    await act(async () =>
+      setClaudeCodeLogins([
+        { id: WORK, label: "Work", createdAt: "2026-11-01T09:00:00Z" },
+        { id: PERSONAL, label: "Personal", createdAt: "2026-11-02T09:00:00Z", limitResetsAt: ahead },
+      ]),
+    );
+    expect(note()).toBe("It runs when Instafy Desktop on your Mac runs this space.");
   });
 
   // 11.19: a computer runs a turn only on a login set up there.
