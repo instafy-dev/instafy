@@ -263,7 +263,7 @@ export function extractThreadRunStatus(message: ChatMessage): string | null {
  * finished, such as one a stop left queued past its resume window. Progress
  * updates carry `kind: "update"` and an `in_progress` outcome.
  */
-export function isFinalAgentOutcomeMessage(message: ChatMessage): boolean {
+export function isFinalAgentOutcomeMessage(message: Pick<ChatMessage, "metadata">): boolean {
   const metadata = message.metadata && isRecord(message.metadata) ? message.metadata : null;
   const read = (key: string) =>
     metadata && typeof metadata[key] === "string" ? (metadata[key] as string).trim().toLowerCase() : "";

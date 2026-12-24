@@ -768,7 +768,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const messageContext = useMessageContext(messageTargetActive && chatScrollHistoryVisit && activeConversationControllerId
     ? { userId: chatScrollHistoryVisit.userId, projectId: chatScrollHistoryVisit.projectId,
       conversationId: activeConversationControllerId, messageId: requestedMessageId!, visitKey: chatScrollHistoryVisit.key }
-    : null);
+    : null, recentMessages);
   const messages = messageTargetActive ? messageContext.messages : recentMessages;
   const unsavedWorkNotice = useUnsavedWorkNotice({ userId: currentUserId, messages });
   const hasMoreHistory = messageTargetActive ? messageContext.hasOlder : hasMoreRecentHistory;
