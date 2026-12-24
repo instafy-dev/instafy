@@ -235,7 +235,7 @@ export function StudioAccountMenu({
           if (applied) {
             showStatus("Restarting to apply the staged update.", "success", 3000);
           } else {
-            showStatus("No staged update was found.", "info", 2500);
+            showStatus("No staged update was found.", "warning", 2500);
           }
           return;
         }
@@ -255,7 +255,7 @@ export function StudioAccountMenu({
           } else if (result.reason === "already_active") {
             showStatus("Instafy is up to date.", "success", 2500);
           } else {
-            showStatus(nativeUpdateUnavailableMessage(result.reason), "info", 4500);
+            showStatus(nativeUpdateUnavailableMessage(result.reason), "warning", 4500);
           }
           return;
         }

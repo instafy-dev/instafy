@@ -283,7 +283,7 @@ describe("useChatSubmitFlow queued composer draft", () => {
       await act(async () => {
         await expect(resultRef.current?.submitMessage()).resolves.toBe(false);
       });
-      expect(options.showStatus).toHaveBeenCalledWith(expect.stringContaining("/learn collect"), "info", 5000);
+      expect(options.showStatus).toHaveBeenCalledWith(expect.stringContaining("/learn collect"), "warning", 5000);
       expect(options.performSubmit).not.toHaveBeenCalled();
       expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
       expect(options.enqueueChatSendQueueItem).not.toHaveBeenCalled();
@@ -303,7 +303,7 @@ describe("useChatSubmitFlow queued composer draft", () => {
       await act(async () => {
         await expect(resultRef.current?.submitMessage()).resolves.toBe(false);
       });
-      expect(options.showStatus).toHaveBeenCalledWith("Choose one agent for /learn.", "info", 4500);
+      expect(options.showStatus).toHaveBeenCalledWith("Choose one agent for /learn.", "warning", 4500);
       expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
       expect(options.performSubmit).not.toHaveBeenCalled();
       expect(options.clearComposerIfUnchanged).not.toHaveBeenCalled();

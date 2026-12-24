@@ -184,8 +184,18 @@ above the live page instead; see [Personal Browser](Personal-Browser.md).
 
 Short copy confirmations are passive, politely announced feedback without a tab
 stop. They never replace active errors, Undo actions or waiting approvals, and are
-suppressed instead of queued behind them. `statusBehavior` provides four lifetime
-presets for the shared status provider:
+suppressed instead of queued behind them.
+
+An `info` or `success` notice with nothing else is never shown. It is for progress
+the screen shows by itself, such as a machine that starts. Anything a person has to
+know needs more:
+
+- why a press did nothing ("Send or remove the images in your draft before editing
+  a queued message.") is a `warning`;
+- a failure is an `error`;
+- a result shown nowhere else gets one of the presets below.
+
+`statusBehavior` provides four lifetime presets for the shared status provider:
 
 - `acknowledgement`: a short, passive confirmation (2.2 seconds by default).
 - `informational`: visible reading time, paused while hovered, focused, clipped,

@@ -347,7 +347,7 @@ export function useRunFailureRetryActions({
       }
       const plan = retryPlan(failureMessage);
       if (!plan || plan.input) {
-        showStatus(plan?.input?.guidance ?? "Couldn't find the original message to send again.", "info", 4000);
+        showStatus(plan?.input?.guidance ?? "Couldn't find the original message to send again.", "warning", 4000);
         return;
       }
       const promptMessage = plan.prompt;
@@ -363,11 +363,11 @@ export function useRunFailureRetryActions({
       const browserContinuation = browserCard || handBack || isLetOctoContinuePrompt(promptMessage);
       if (browserContinuation && !resendBrowserRequest) {
         if (handBack) {
-          showStatus(HAND_BACK_NOT_SENT_AGAIN, "info", 6000);
+          showStatus(HAND_BACK_NOT_SENT_AGAIN, "warning", 6000);
         } else {
           showStatus(
             browserCard ? "Open the browser from Octo's message to try again." : "Open the browser to try again.",
-            "info",
+            "warning",
             4000,
           );
         }
@@ -388,7 +388,7 @@ export function useRunFailureRetryActions({
           } else if (handBack) {
             // The controller said no, in its own words, which the chat does
             // not show (browserHandBackSender): pressed again, it says no again.
-            showStatus(HAND_BACK_NOT_SENT_AGAIN, "info", 6000);
+            showStatus(HAND_BACK_NOT_SENT_AGAIN, "warning", 6000);
             withdrawRetry(failureMessage.id);
           }
         } else {

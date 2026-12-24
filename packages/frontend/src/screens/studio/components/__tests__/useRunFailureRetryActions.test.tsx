@@ -341,7 +341,7 @@ describe("useRunFailureRetryActions", () => {
         await latest?.requestRetry(failed);
       });
       expect(submit).not.toHaveBeenCalled();
-      expect(showStatus).toHaveBeenCalledWith("Open the browser from Octo's message to try again.", "info", 4000);
+      expect(showStatus).toHaveBeenCalledWith("Open the browser from Octo's message to try again.", "warning", 4000);
     });
   });
 
@@ -405,7 +405,7 @@ describe("useRunFailureRetryActions", () => {
       expect(submit).not.toHaveBeenCalled();
       expect(showStatus).toHaveBeenCalledExactlyOnceWith(
         "Octo can't try this again from here. Ask Octo to continue instead.",
-        "info",
+        "warning",
         6000,
       );
       expect(latest?.isRetrySuperseded?.(failed)).toBe(false);
@@ -445,7 +445,7 @@ describe("useRunFailureRetryActions", () => {
       expect(submit).not.toHaveBeenCalled();
       expect(showStatus).toHaveBeenCalledWith(
         "Octo can't try this again from here. Ask Octo to continue instead.",
-        "info",
+        "warning",
         6000,
       );
     });
@@ -505,7 +505,7 @@ describe("useRunFailureRetryActions", () => {
         await latest?.requestRetry(failed);
       });
       expect(submit).not.toHaveBeenCalled();
-      expect(showStatus).toHaveBeenCalledWith("Open the browser to try again.", "info", 4000);
+      expect(showStatus).toHaveBeenCalledWith("Open the browser to try again.", "warning", 4000);
     });
 
     it("reads a press stored before a reload, whose prompt metadata is nested", () => {
@@ -958,7 +958,7 @@ describe("useRunFailureRetryActions", () => {
     expect(submit).not.toHaveBeenCalled();
     expect(showStatus).toHaveBeenCalledWith(
       "Couldn't find the original message to send again.",
-      "info",
+      "warning",
       4000,
     );
   });

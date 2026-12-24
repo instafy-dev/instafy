@@ -609,7 +609,7 @@ export function CreditsPanel() {
       return;
     }
     if (selectedPlanIsCurrent) {
-      showStatus("You are already on this plan.", "info", 2500);
+      showStatus("You are already on this plan.", "warning", 2500);
       return;
     }
 

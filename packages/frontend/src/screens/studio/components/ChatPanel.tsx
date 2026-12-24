@@ -2712,7 +2712,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
   const reviewInProgress = useCallback(() => {
     if (!guardedReview(activeConversation?.reviewDraft)) return false;
-    showStatus("Finish or clear your draft first.", "info", 3500);
+    showStatus("Finish or clear your draft first.", "warning", 3500);
     return true;
   }, [activeConversation?.reviewDraft, showStatus]);
 
@@ -2731,7 +2731,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     canSelect: () => {
       if (reviewInProgress()) return false;
       if (editingQueuedItem || queueEditPending) {
-        showStatus("Finish or cancel the queued message edit before replying to a worker.");
+        showStatus("Finish or cancel the queued message edit before replying to a worker.", "warning");
         return false;
       }
       // A worker reply has its own recipient. Keep a restored stash saved and
@@ -2984,7 +2984,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       if (!ensureProjectWriteAccess()) return;
       if (workerQuestionReply.active || editingQueuedItem || queueEditPending || restoredMessageStash ||
         pendingReplyContextRef.current || imageAttachments.length || latestInputValueRef.current?.trim()) {
-        showStatus("Finish or stash your draft before starting another message.", "info", 3500);
+        showStatus("Finish or stash your draft before starting another message.", "warning", 3500);
       } else if (originalText || (handle && mentionableAgentHandles.includes(handle))) {
         const draft = originalText || `@${handle} `;
         latestInputValueRef.current = draft;
@@ -4409,7 +4409,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     (action: MessageSelectionReplyAction) => {
       if (workerQuestionReply.busy) return;
       if (!selectedMessage || !messageMenu?.selectedText) {
-        showStatus("Select text in a message first.", "info", 2500);
+        showStatus("Select text in a message first.", "warning", 2500);
         closeMessageMenu();
         return;
       }
@@ -4420,7 +4420,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         selectedText: messageMenu.selectedText,
       });
       if (!context) {
-        showStatus("Select text in a message first.", "info", 2500);
+        showStatus("Select text in a message first.", "warning", 2500);
         closeMessageMenu();
         return;
       }
@@ -4433,7 +4433,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       if (shouldStageSelectionReplyDraft(action)) {
         if (reviewInProgress()) return;
         if (workerQuestionReply.active || editingQueuedItem || restoredMessageStash) {
-          showStatus("Finish or cancel your current draft first.", "info", 3500);
+          showStatus("Finish or cancel your current draft first.", "warning", 3500);
           return;
         }
         pendingReplyContextRef.current = context;
@@ -5118,7 +5118,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         const beforeEntryId = desiredServerOrder[serverIndex + 1]?.id ?? null;
         void reorderServerSendQueueEntry(id, beforeEntryId).then((reordered) => {
           if (!reordered) {
-            showStatus("Couldn’t reorder the queue. The saved order was restored.");
+            showStatus("Couldn’t reorder the queue. The saved order was restored.", "warning");
           }
         });
         return;
@@ -5691,7 +5691,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }
     try {
       if (await browserHandoff.retryContinue(BROWSER_HUMAN_INPUT_CONTINUE_PROMPT, retryMetadata)) return true;
-      showStatus("Open the browser to try again.", "info", 4000);
+      showStatus("Open the browser to try again.", "warning", 4000);
     } catch (error) {
       showStatus(error instanceof Error && error.message ? error.message : "Unable to continue.", "error", 6000);
     }
@@ -5820,7 +5820,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       return false;
     }
     if (guardedReview(activeConversation?.reviewDraft)) {
-      showStatus("Clear the message options before stashing this draft.", "info", 4500);
+      showStatus("Clear the message options before stashing this draft.", "warning", 4500);
       return false;
     }
     if (!ensureProjectWriteAccess()) {
@@ -5829,7 +5829,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     if (imageAttachments.length > 0) {
       showStatus(
         "Stash currently supports text only. Remove image attachments first.",
-        "info",
+        "warning",
         4500,
       );
       focusInput();
@@ -5839,14 +5839,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     if (!conversationId || !activeConversationId) {
       showStatus(
         "Send the first message normally before stashing drafts in this conversation.",
-        "info",
+        "warning",
         4500,
       );
       return false;
     }
     const text = latestInputValueRef.current ?? "";
     if (!text.trim()) {
-      showStatus("Write something before stashing this draft.", "info", 3000);
+      showStatus("Write something before stashing this draft.", "warning", 3000);
       focusInput();
       return false;
     }
@@ -5947,7 +5947,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       if (restoreBlock === "attachments") {
         showStatus(
           "Remove image attachments before restoring a stashed draft.",
-          "info",
+          "warning",
           4000,
         );
         return;
@@ -5955,7 +5955,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       if (restoreBlock === "composer_text") {
         showStatus(
           "Stash or clear the current draft before restoring another one.",
-          "info",
+          "warning",
           4500,
         );
         focusInput();
@@ -7719,7 +7719,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           !assistantTurnPending && !messageTargetActive && !activeConversation?.nextDraft ? () => {
             if (!activeConversationId || !ensureProjectWriteAccess()) return;
             if (latestInputValueRef.current.trim() || activeConversation?.reviewDraft || pendingReplyContextRef.current || imageAttachments.length) {
-              showStatus("Finish or stash your current draft first.", "info", 3500);
+              showStatus("Finish or stash your current draft first.", "warning", 3500);
               return;
             }
             if (selectedHandoff.savedLater) showStatus("Saved later, possibly with newer edits.", "info", 3500);
@@ -7886,7 +7886,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           onEditQueuedMessage: (...args) => {
             if (reviewInProgress()) return;
             if (workerQuestionReply.active) {
-              showStatus("Finish or cancel your worker reply before editing a queued message.");
+              showStatus("Finish or cancel your worker reply before editing a queued message.", "warning");
               return;
             }
             return handleEditQueuedMessage(...args);
@@ -7901,7 +7901,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           busy: messageStashMutating,
           onRestore: (...args) => {
             if (workerQuestionReply.active) {
-              showStatus("Finish or cancel your worker reply before restoring a saved message.");
+              showStatus("Finish or cancel your worker reply before restoring a saved message.", "warning");
               return;
             }
             return handleRestoreMessageStash(...args);

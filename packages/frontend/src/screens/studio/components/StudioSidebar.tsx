@@ -925,7 +925,7 @@ export function StudioSidebar({
         resetWorkspaceSwitcher();
         runDestination(() => onOpenTeam(pendingOrgKey));
       } else {
-        showStatus("No spaces in this team yet — create one to get started.", "info", 3500);
+        showStatus("No spaces in this team yet — create one to get started.", "warning", 3500);
       }
       return;
     }

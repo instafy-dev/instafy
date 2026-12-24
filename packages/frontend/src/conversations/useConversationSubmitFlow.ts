@@ -967,7 +967,7 @@ export function useConversationSubmitFlow({
           const message = dispatched.errorMessage || "Couldn’t send this request. Check your connection and try again.";
           removeUnsentMessage(sourceConversationId, clientMessageId);
           // A manual retry has no composer of its own to show the refusal in.
-          if (submittedMetadata.retryOfMessageId) showStatus(message, "info", 6000);
+          if (submittedMetadata.retryOfMessageId) showStatus(message, "warning", 6000);
           throw new ReviewRefused(message);
         }
         if (dispatched.turnEngineRefusal) {

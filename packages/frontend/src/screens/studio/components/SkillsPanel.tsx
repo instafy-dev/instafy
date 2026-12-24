@@ -9,6 +9,7 @@ import { useRuntime } from "../../../runtime/useRuntime";
 import { controllerClient } from "../../../sdk/instafy";
 import type { ControllerRuntimeStatusEntry } from "../../../services/runtimeController/runtimes";
 import { useStudioGuardedNavigation } from "../../../navigation/StudioDraftNavigationGuard";
+import { statusBehavior } from "../../../status/statusBehavior";
 import { useStatus } from "../../../status/useStatus";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import { isRuntimeManagedSkill, runtimeSkillPacks, withoutRuntimeNote } from "./runtimeSkillPacks";
@@ -709,7 +710,9 @@ export function SkillsPanel() {
       if (!status) {
         throw new Error(result.reason ?? "Unable to install default skills.");
       }
-      showStatus(status.message, status.intent, status.duration);
+      showStatus(status.message, status.intent, status.duration, {
+        behavior: statusBehavior.informational,
+      });
       if (status.committed && typeof window !== "undefined") {
         window.dispatchEvent(
           new CustomEvent("instafy:workspace-commit", { detail: { projectId } }),

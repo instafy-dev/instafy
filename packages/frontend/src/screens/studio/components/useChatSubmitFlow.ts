@@ -490,11 +490,11 @@ export function useChatSubmitFlow({
     const personalBrowserActive = browserAllowed && (transport ? transport === "personal" : personalBrowserShown);
     const sharedBrowserActive = browserAllowed && (transport ? transport === "shared" : sharedBrowserShown);
     if ((override?.metadata?.agentReview && !review) || (review && !review.targetAgentId)) {
-      showStatus("Choose the agent again to keep your message options.", "info", 4500);
+      showStatus("Choose the agent again to keep your message options.", "warning", 4500);
       return false;
     }
     if (review && (personalBrowserActive || sharedBrowserActive)) {
-      showStatus("Switch back to chat to send this request.", "info", 4000);
+      showStatus("Switch back to chat to send this request.", "warning", 4000);
       return false;
     }
     // A programmatic send (an Undo chip, a retry, a site's Ask Octo) carries
@@ -542,36 +542,36 @@ export function useChatSubmitFlow({
 
     const learnCommand = parseLearnCommand(messageToSend);
     if (learnCommand === "invalid") {
-      showStatus("Use /learn to update space memory or /learn collect to show recent messages.", "info", 5000);
+      showStatus("Use /learn to update space memory or /learn collect to show recent messages.", "warning", 5000);
       focusInput();
       return false;
     }
     if (learnCommand && agentSelection.targetHandles.length !== 1) {
-      showStatus("Choose one agent for /learn.", "info", 4500);
+      showStatus("Choose one agent for /learn.", "warning", 4500);
       focusInput();
       return false;
     }
 
     const named = agentSelection.explicitMentionedHandles;
     if (review && !supportsReview) {
-      showStatus("These message options are unavailable. Reload your agents or clear the options.", "info", 4500);
+      showStatus("These message options are unavailable. Reload your agents or clear the options.", "warning", 4500);
       return false;
     }
     if (review && (requestedIntent !== "send" || sendingAttachment ||
         (isAssistantTyping && targetsOverlapActiveRuns(agentSelection.targetHandles)))) {
-      showStatus("Wait for this agent to finish, then send your draft.", "info", 4000);
+      showStatus("Wait for this agent to finish, then send your draft.", "warning", 4000);
       return false;
     }
     if (review && (named?.length !== 1 || agentSelection.targetHandles.length !== 1 ||
         messageToSend.match(/^@([a-z0-9_-]+)(?:\s|$)/i)?.[1]?.toLowerCase() !== named[0] ||
         agentSelection.targetHandles[0] !== named[0])) {
-      showStatus("Start with one agent’s @handle or clear the message options.", "info", 4500);
+      showStatus("Start with one agent’s @handle or clear the message options.", "warning", 4500);
       focusInput();
       return false;
     }
     const repeat = named?.length ? agentSteps(messageToSend, named).find((step) => step.repeatedTask) : null;
     if (repeat) {
-      showStatus(`Send the second task for @${repeat.handle} separately. Your draft is still here.`, "info", 4500);
+      showStatus(`Send the second task for @${repeat.handle} separately. Your draft is still here.`, "warning", 4500);
       focusInput();
       return false;
     }
@@ -846,7 +846,7 @@ export function useChatSubmitFlow({
       if (!activeConversationEntry?.controllerId) {
         showStatus(
           "Send the first message normally before using Queue or Steer.",
-          "info",
+          "warning",
           4500,
         );
         focusInput();
@@ -903,7 +903,7 @@ export function useChatSubmitFlow({
     ) {
       showStatus(
         "Wait for the current reply before sending a Personal Browser task. Personal Browser tasks are not queued yet.",
-        "info",
+        "warning",
         5000,
       );
       return false;
@@ -1102,7 +1102,7 @@ export function useChatSubmitFlow({
     });
     if (invitePromptRequest) {
       if (review) {
-        showStatus("Invite teammates separately, then send this draft to one agent.", "info", 4500);
+        showStatus("Invite teammates separately, then send this draft to one agent.", "warning", 4500);
         return false;
       }
       if (usePersonalBrowserRuntime) {
@@ -1258,13 +1258,13 @@ export function useChatSubmitFlow({
 
   const handleCancelActiveTerminalCommand = useCallback(async () => {
     if (!activeConversationId) {
-      showStatus("Open a conversation before cancelling terminal commands.", "info", 3500);
+      showStatus("Open a conversation before cancelling terminal commands.", "warning", 3500);
       return;
     }
 
     const controllerId = activeConversationEntry?.controllerId ?? null;
     if (!controllerId) {
-      showStatus("Run is still initializing. Try cancelling again in a moment.", "info", 3500);
+      showStatus("Run is still initializing. Try cancelling again in a moment.", "warning", 3500);
       return;
     }
 
@@ -1281,7 +1281,7 @@ export function useChatSubmitFlow({
         return;
       }
 
-      showStatus("No active run was available to cancel.", "info", 3500);
+      showStatus("No active run was available to cancel.", "warning", 3500);
     } catch (error) {
       console.warn("[chat] failed to interrupt active run", error);
       showStatus("Unable to cancel terminal command right now.", "error", 4500);

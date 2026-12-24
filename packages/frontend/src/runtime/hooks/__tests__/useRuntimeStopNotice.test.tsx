@@ -87,6 +87,19 @@ describe("useRuntimeStopNotice", () => {
     );
   });
 
+  it("says when a Boost picked in the out-of-memory notice applies", async () => {
+    await render(true);
+    await publishStop({ reason: "oom_killed" });
+    const [notice] = notices("runtime-oom-killed");
+    await act(async () => (notice?.[3] as { onAction: () => void }).onAction());
+
+    // Nothing else on the screen says so, and a notice that is only
+    // `success` never shows.
+    const [set] = notices("runtime-size-change");
+    expect(set?.[0]).toContain("It applies the next time the machine starts.");
+    expect((set?.[3] as { behavior?: unknown }).behavior).toBeDefined();
+  });
+
   it("holds the space again on a repeat of the same idle stop, without a second notice", async () => {
     await render(true);
     await publishStop({ reason: "idle" });

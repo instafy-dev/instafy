@@ -206,7 +206,7 @@ describe("useChatSendQueueActions", () => {
     await act(async () => result.current?.handleEditQueuedMessage("entry-1"));
     expect(options.removeServerSendQueueEntry).not.toHaveBeenCalled();
     expect(options.onInputChange).not.toHaveBeenCalled();
-    expect(options.showStatus).toHaveBeenCalledWith(expect.stringContaining("Update the controller"), "info", 5000);
+    expect(options.showStatus).toHaveBeenCalledWith(expect.stringContaining("Update the controller"), "warning", 5000);
   });
 
   it("offers recovery on returning after switching chats during a failed restore", async () => {
@@ -779,7 +779,7 @@ describe("useChatSendQueueActions", () => {
     expect(options.removeServerSendQueueEntry).toHaveBeenCalledWith("entry-1");
     expect(options.showStatus).toHaveBeenCalledWith(
       "Couldn't remove the queued message — it may have already been sent.",
-      "info",
+      "warning",
       5000,
     );
     expect(options.refreshServerSendQueue).toHaveBeenCalledTimes(1);
