@@ -49,6 +49,7 @@ export function resolveChatInputRequiresAi({
   const selection = resolvePromptAgentTargets(effectiveText, { useSticky: true });
   const localBuiltInCapabilityHandle = resolveChatLocalCapabilityHandle({
     activeConversationMessages,
+    carriesAttachments: hasImageAttachments,
     targetHandles: selection.targetHandles,
     prompt: effectiveText,
   });

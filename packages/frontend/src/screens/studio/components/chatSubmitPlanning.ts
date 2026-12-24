@@ -121,6 +121,7 @@ export function buildChatSubmitPlan({
     ? null
     : resolveChatLocalCapabilityHandle({
         activeConversationMessages,
+        carriesAttachments: imageAttachmentCount > 0,
         targetHandles: agentSelection.targetHandles,
         prompt: messageToSend,
       });

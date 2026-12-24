@@ -283,7 +283,11 @@ export async function runLocalCapabilityConversationFlow(
     });
   }
 
-  if (capabilityResult.error) {
+  // A space without the device: the reply in the chat says so in full, and the
+  // error only repeats it in ids.
+  const accessDenied =
+    isRecord(resultMetadata?.capability) && resultMetadata.capability.code === "provider_access_denied";
+  if (capabilityResult.error && !accessDenied) {
     options.onCapabilityError?.(capabilityResult.error);
   }
 

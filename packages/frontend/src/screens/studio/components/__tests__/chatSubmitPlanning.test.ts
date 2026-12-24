@@ -94,6 +94,25 @@ describe("buildChatSubmitPlan page targeting by words", () => {
   });
 });
 
+describe("buildChatSubmitPlan for words a camera takes", () => {
+  const plan = (imageAttachmentCount: number) => buildChatSubmitPlan({
+    activeConversationMessages: [],
+    browserTargetingEnabled: false,
+    browserSessionOpen: false,
+    hasHiddenBrowserSession: false,
+    imageAttachmentCount,
+    inputValue: "What do you see?",
+    pendingBrowserLaunchMode: null,
+    preferredBrowserPage: null,
+    resolvePromptAgentTargets: () => ({ ...assistantSelection, targetHandles: ["octo"] }),
+  });
+
+  it("needs no AI for the camera, and the AI once the message brings its own picture", () => {
+    expect(plan(0).messageRequiresAi).toBe(false);
+    expect(plan(1).messageRequiresAi).toBe(true);
+  });
+});
+
 describe("buildChatSubmitPlan for a press on a question's button", () => {
   const plan = (metadata?: Record<string, unknown>) => {
     const resolvePromptAgentTargets = vi.fn(() => ({ ...assistantSelection, targetHandles: ["octo"] }));

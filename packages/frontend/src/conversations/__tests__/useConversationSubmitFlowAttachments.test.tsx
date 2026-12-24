@@ -152,6 +152,19 @@ describe("chat attachments through the real submit flow", () => {
     expect(mocks.applyChanges).not.toHaveBeenCalled();
   });
 
+  it.each(["What do you see?", "Look at this!"])("sends a picture and %j to the agent, not to a camera", async (words) => {
+    await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
+    await act(async () => {
+      await flow.handleSubmit("conversation-local", words, sendOptions({ imageFiles: [image()] }));
+    });
+
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+    expect(mocks.sendMessage.mock.calls[0][0].metadata).toHaveProperty("attachments");
+    // A camera's reply is only recorded in the chat.
+    expect(mocks.recordMessage).not.toHaveBeenCalled();
+    expect(appendedMessages().map((message) => message.content)).toEqual([words]);
+  });
+
   it.each(["/learn", "/LEARN:collect 6", "/learn apply: 5", "/learn 3"])(
     "sends %s once in the chat that owns its history and attachment",
     async (command) => {

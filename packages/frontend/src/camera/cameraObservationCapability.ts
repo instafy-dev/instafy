@@ -1,4 +1,5 @@
 import type { CapabilityDefinition } from "@instafy/sdk/capabilities";
+import { plainRequest } from "../capabilities/plainRequest";
 import {
   CAMERA_OBSERVATION_ACTIONS,
   CAMERA_OBSERVATION_CAPABILITY_ID,
@@ -46,18 +47,22 @@ function resolveSeriesCount(normalizedPrompt: string) {
   return 1;
 }
 
+const CAMERA = "(?:(?:the|my|your|front|rear|back|external|usb|phone|phone's) )*(?:camera|webcam)";
+const PHOTO =
+  "(?:(?:a|an|another|one|more|some|few|couple|several|multiple|of|series|burst|new|quick|fresh|single|front|rear|back|external|usb|webcam|[1-5]) )*" +
+  "(?:photos?|pictures?|pics?|images?|selfies?)";
+// "My desk" is in front of a camera, "the login page" is not.
+const ON_A_SCREEN = "app|browser|chart|code|dashboard|design|error|form|homepage|page|project|screen|site|tab|terminal|ui|website";
+const PHOTO_SUBJECT =
+  `(?:me|us|this|that|it|(?:my|our|the|this|that) (?!(?:[\\w'-]+ )?(?:${ON_A_SCREEN})\\b)[\\w'-]+(?: [\\w'-]+)?)`;
+const CAPTURE_REQUESTS = [
+  `(?:(?:use|open) ${CAMERA} (?:to|and) )?(?:take|capture|snap|shoot) (?:(?:me|us) )?${PHOTO}(?: (?:with|from|using) ${CAMERA})?(?: of ${PHOTO_SUBJECT})?`,
+  `${PHOTO} (?:with|from) ${CAMERA}`,
+].map((request) => new RegExp(`^${request}$`, "u"));
+
 function isCameraCapturePrompt(normalizedPrompt: string) {
-  return (
-    /\b(take|capture|snap|shoot)\b[\w\s]*(photos?|pictures?|pics?|images?|selfies?)\b/u.test(
-      normalizedPrompt,
-    ) ||
-    /\b(use|open)\b[\w\s]*\bcamera\b[\w\s]*(photos?|pictures?|selfies?)\b/u.test(
-      normalizedPrompt,
-    ) ||
-    /\b(photos?|pictures?|selfies?)\b[\w\s]*\b(with|from)\b[\w\s]*\bcamera\b/u.test(
-      normalizedPrompt,
-    )
-  );
+  const request = plainRequest(normalizedPrompt);
+  return request !== null && CAPTURE_REQUESTS.some((pattern) => pattern.test(request));
 }
 
 function formatLensLabel(lens: CameraLensId) {
@@ -103,25 +108,23 @@ export interface ResolvedVisualQuestionPrompt {
 }
 
 /**
- * Visual-question patterns for the answer_visual_question action. They are
- * unanchored on purpose so lead-ins like "hey camera, what fruit is this?"
- * still match. Plain capture prompts ("take a photo") intentionally do NOT
- * match any of these.
+ * Visual questions for the answer_visual_question action. Each is the whole
+ * message but for its courtesies (plainRequest), such as "hey camera, what
+ * fruit is this?". Plain capture prompts ("take a photo") match none.
  *
- * Deliberately NO bare "what is this" / "what's this" patterns: those hijack
- * non-visual prompts ("what is this error in my logs?", "what's this setting
- * for?") into camera captures. A visual question must name a shown object
- * ("what fruit is this"), reference sight ("what do you see", "look at this",
- * "what am I holding"), or explicitly ask for identification of "this"
- * ("tell me what this is").
+ * What the person names is the agent's to look at: "look at this file", "what
+ * do you see in the logs?", "tell me what this is for". So is a bare "what is
+ * this", which asks about anything. A visual question names a shown object
+ * ("what fruit is this"), refers to sight ("what do you see", "look at this",
+ * "what am I holding"), or asks to identify "this" ("tell me what this is").
  */
-const VISUAL_QUESTION_PATTERNS: RegExp[] = [
-  /\bwhat\s+(?:kind\s+of\s+|sort\s+of\s+)?(?:fruit|food|object|thing|item)\s+is\s+(?:this|that|it)\b/u,
-  /\bwhat\s+(?:do|can)\s+you\s+see\b/u,
-  /\bwhat\s+am\s+i\s+(?:holding|showing)(?:\s+you)?\b/u,
-  /\blook\s+at\s+(?:this|that)\b/u,
-  /\btell\s+me\s+what\s+(?:this|that)\s+is\b/u,
-];
+const VISUAL_QUESTIONS = [
+  "what (?:(?:kind|sort) of )?(?:fruit|food|object|thing|item) is (?:this|that|it)",
+  `what (?:do|can) you see(?: in front of (?:you|me)| (?:in|through|with|from) ${CAMERA})?`,
+  "what am i (?:holding|showing)(?: you)?",
+  "(?:take a )?look at (?:this|that)",
+  "tell me what (?:this|that) is",
+].map((question) => new RegExp(`^${question}$`, "u"));
 
 export function resolveVisualQuestionPrompt(
   prompt: string,
@@ -130,7 +133,8 @@ export function resolveVisualQuestionPrompt(
   if (!normalizedPrompt) {
     return null;
   }
-  if (!VISUAL_QUESTION_PATTERNS.some((pattern) => pattern.test(normalizedPrompt))) {
+  const request = plainRequest(normalizedPrompt);
+  if (request === null || !VISUAL_QUESTIONS.some((pattern) => pattern.test(request))) {
     return null;
   }
   const question = stripLeadingMention(prompt).replace(/\s+/gu, " ").trim();
