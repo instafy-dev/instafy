@@ -356,7 +356,11 @@ export function useChatSubmitFlow({
   preferredBrowserPage: BrowserSessionPage | null;
   preferredRuntimeId: string | null;
   revealAiGatesForCurrentDraft: () => boolean;
-  requestRuntimeRecovery: () => void;
+  /**
+   * Asks for the machine the message needs. Without `hostedMachine` that is
+   * only one of the person's own: nothing of the message runs on a hosted one.
+   */
+  requestRuntimeRecovery: (needs: { hostedMachine: boolean }) => void;
   resolveGroupParticipationBeforeSubmit: (
     input: ConversationGroupParticipationPreflightInput,
   ) => Promise<ConversationGroupParticipationPreflightResult>;
@@ -1033,7 +1037,13 @@ export function useChatSubmitFlow({
       recoverRuntime: () => {
         // A late status check must not undo a Stop or start a workspace we left.
         if (scopeAtSend === recoveryScope.current && stopAtSend === manualStopHold(activeProjectId)) {
-          requestRuntimeRecovery();
+          // Turns on a turn engine such as Claude Code wait for their person's
+          // own computer, and the dispatch starts nothing for them either
+          // (docs/Local-Engine-Turns.md 5.3): a hosted machine would only idle
+          // there. Images are still uploaded to a machine, and a command runs on one.
+          requestRuntimeRecovery({
+            hostedMachine: messageNeedsAiAccess || carriedImages.length > 0 || Boolean(terminalRequest),
+          });
         }
       },
       resolveRuntimeAvailable,

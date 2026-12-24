@@ -14,6 +14,7 @@ import {
   CLAUDE_CODE_STEER_REFUSED,
   CLAUDE_CODE_TURN_PRESENTATION,
   CLAUDE_CODE_UNSUPPORTED_SENTENCES,
+  claudeCodeCannotRunInstafyCommand,
   claudeCodePlanLimitResetsAt,
   claudeCodeSpeakerLine,
   claudeCodeTeammateFailureSentence,
@@ -187,6 +188,7 @@ function everyTurnSentence(): string[] {
       (reason) => describeClaudeCodeSendRefusal({ code: "claude_code_turn_unsupported", details: { reason } }) ?? "",
     ),
     describeClaudeCodeSendRefusal({ code: "claude_code_turn_engine_unknown", details: null }) ?? "",
+    claudeCodeCannotRunInstafyCommand("/skills"),
     CLAUDE_CODE_STEER_REFUSED,
     claudeCodeWaitingLine({ isViewer: true, name: null }),
     claudeCodeWaitingLine({ isViewer: false, name: "Sam" }),
@@ -457,6 +459,21 @@ describe("Claude Code turn wording", () => {
         "write_scope",
       ],
     );
+  });
+
+  it("names one of Instafy's own commands, and leaves every other to Claude Code", () => {
+    const refusal = (text: string, reason = "command") =>
+      describeClaudeCodeSendRefusal({ code: "claude_code_turn_unsupported", details: { reason }, text });
+    const cannotRun = (command: string) =>
+      `Claude Code can't run ${command}. Ask an agent that uses another AI, or choose another AI for this agent in Your AI.`;
+    expect(refusal("/skills import https://github.com/acme/skills --start")).toBe(cannotRun("/skills"));
+    expect(refusal("  /SKILLS")).toBe(cannotRun("/skills"));
+    expect(refusal("/learn:collect 6")).toBe(cannotRun("/learn"));
+    for (const text of ["/compact", "/skillsets", "/", "/ skills", "", "see /skills"]) {
+      expect(refusal(text), text).toBe(CLAUDE_CODE_UNSUPPORTED_SENTENCES.command);
+    }
+    // Another reason keeps its own words, whatever the message starts with.
+    expect(refusal("/skills list", "attachments")).toBe(CLAUDE_CODE_UNSUPPORTED_SENTENCES.attachments);
   });
 
   // Version 1's refusals are gone (11.14): any other Claude Code code reads

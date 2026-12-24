@@ -60,14 +60,18 @@ interface ChatGettingStartedCardProps {
   onBrowseConnectors: () => void;
   installedSkillNames: ReadonlySet<string>;
   /**
-   * False for a member without write access. It drops every control whose
-   * press ends in a line being sent into the conversation: the skill chips
-   * and "More tools". The repo import sends nothing, so it stays.
+   * False for a member without write access, and while an agent here can't run
+   * a tool's setup, as on Claude Code. It drops every control whose press ends
+   * in a line being sent into the conversation: the skill chips and "More
+   * tools". The repo import sends nothing, so it stays.
    */
   showConnectTools: boolean;
   managedAiOffer: GettingStartedManagedAiOffer | null;
   selectedAi: "managed" | "connected" | null;
-  /** Label of the saved connection in use, once hydrated; null until then. */
+  /**
+   * Label of the saved connection in use, once hydrated; null until then. Or
+   * what the chat's agents run on instead of one, such as Claude Code.
+   */
   connectedAiLabel: string | null;
   aiViewState: GettingStartedAiViewState;
   canChangeAiChoice: boolean;

@@ -172,7 +172,10 @@ state-driven ensure would relaunch the machine seconds after every pause.
 Clicking into or typing in the chat composer (`#studio-chat-input`) clears
 the pause and the machine wakes automatically; Send and an explicit Start
 clear it too. Clicks and keys elsewhere (the space switcher, the Machines
-rail, shortcuts) do not, so leaving a space never starts its machine.
+rail, shortcuts) do not, so leaving a space never starts its machine. Nor
+does a message whose every agent runs on the person's own computer, as
+Claude Code's turns do, neither while it is written nor when it is sent
+([Waiting](Local-Engine-Turns.md#53-waiting)).
 
 ## Starting a machine on intent
 
@@ -182,7 +185,8 @@ time a space becomes the active one the frontend holds its auto-ensure
 (`markRestoredAwaitingIntent`, set in the project-change layout effect of
 `useHostedRuntimeProjectEffects.ts`). The hold lifts on the first intent in
 that space: clicking into or typing in the composer, Send, or an explicit
-Start, Reconnect or Try again. Focus reaching the composer on its own does not count.
+Start, Reconnect or Try again. Focus reaching the composer on its own does not count,
+and neither does a message that only the person's own computer runs, as above.
 An automatic start waits until the space's machines have been read, also when the intent came
 while the space's access was still being checked, so that it asks for the picked machine
 rather than for the space's own one by name. Send, Start, Reconnect and Try again read the list

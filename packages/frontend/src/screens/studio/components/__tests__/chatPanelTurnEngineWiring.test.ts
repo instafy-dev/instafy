@@ -162,6 +162,58 @@ describe("ChatPanel's turn-engine wiring", () => {
     );
   });
 
+  // 5.3: such a message waits for its person's own computer, so neither
+  // writing it nor sending it starts the space's hosted machine
+  // (useComposerIntentWake.test.tsx, useChatSubmitFlowTurnEngine.test.tsx).
+  it("starts no hosted machine for a message whose agents all run on a turn engine", () => {
+    expect(chatPanel).toContain(
+      "ownComputerOnly={!imageAttachments.length && targetsRunOnTurnEngines(composerTargetAgentHandles)}",
+    );
+    const recovery = between(chatPanel, "const requestRuntimeRecovery = useCallback(", "useChatSubmitFlow({");
+    // One of the person's own machines is still asked to reconnect.
+    expect(recovery).toContain(
+      "if (!runtimeControllerEnabled || (!hostedMachine && !currentRuntime?.isLikelyLocal)) {",
+    );
+    expect(recovery.indexOf("isLikelyLocal")).toBeLessThan(recovery.indexOf("ensureHostedRuntime()"));
+  });
+
+  // 11.6: the getting-started card asked for an AI connection in every new
+  // space, also of a person whose agents take none (gettingStartedAiChoices.test.ts).
+  it("names the turn engine on the getting-started card in place of asking for an AI", () => {
+    const card = between(chatPanel, "const plainMessageHandles = ", "const handleStartWithManagedAi");
+    // The agents a plain message reaches, which no mention in the draft changes.
+    expect(card).toMatch(
+      /const plainMessageHandles = useMemo\(\s*\(\) => resolvePromptAgentTargets\("", \{ useSticky: Boolean\(stickyRecipient\) \}\)\.targetHandles,/,
+    );
+    expect(card).toContain("const plainMessageOnTurnEngine = targetsRunOnTurnEngines(plainMessageHandles);");
+    expect(card).toContain("agentsOnTurnEngine: plainMessageOnTurnEngine,");
+    expect(card).toContain('agentsUnresolved: rosterLookup === "waiting",');
+    const label = between(chatPanel, "const gettingStartedConnectedAiLabel = useMemo(", "const spaceHasTeammates");
+    expect(label.indexOf("return engine.agentAi.label;")).toBeGreaterThan(-1);
+    expect(label.indexOf("return engine.agentAi.label;")).toBeLessThan(label.indexOf("resolveCredentialLabel("));
+    // Change AI leads to the settings of the agent whose AI the line names.
+    expect(between(chatPanel, "const handleChangeAiChoice = useCallback(", "const gettingStartedConnectedAiLabel")).toMatch(
+      /if \(plainMessageOnTurnEngine\) \{\s*openAgentProfileSettings\(plainMessageHandles\[0\]\);\s*return;/,
+    );
+  });
+
+  // 11.6: a tool's setup is a line of Instafy's own that a button sends, which
+  // the controller refuses for an agent on a turn engine. The card offered it
+  // first of all, and the sheet's Connect did nothing a person could see.
+  it("offers no tool setup that an agent here can't run, and the sheet says why", () => {
+    expect(chatPanel).toContain(
+      "const toolSetupBlocker = resolveToolSetupBlocker({ targetAgentHandles: plainMessageHandles, agentByHandle });",
+    );
+    expect(chatPanel).toContain("showConnectTools={!projectWriteDisabled && !toolSetupBlocker}");
+    const sheet = between(chatPanel, "<ConnectSheet", "<SkillsImportModal");
+    expect(sheet).toContain("setupBlocker={toolSetupBlocker}");
+    // To that agent's settings: Your AI opens on the connections, which on a
+    // phone name neither the agent nor its turn engine.
+    expect(sheet).toMatch(
+      /onChooseAi=\{\(\) => guardNavigation\(\(\) => \{\s*closeConnectSheet\(\);\s*if \(toolSetupBlocker\) \{\s*openAgentProfileSettings\(toolSetupBlocker\.handle\);/,
+    );
+  });
+
   // 11.6: the switch turns on @octo, whose turns take no AI connection while
   // its own AI is a turn engine. It read "Connect AI first." and opened the
   // connect prompt for a person who has no connection and needs none.

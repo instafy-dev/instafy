@@ -4,9 +4,17 @@ import { clearIdlePaused, clearRestoredAwaitingIntent } from "../idlePauseRegist
 /** The chat composer's editable root (ChatInput). */
 export const COMPOSER_INTENT_SELECTOR = "#studio-chat-input";
 
-function isInsideComposer(event: Event): boolean {
+/**
+ * On the composer while its message goes only to agents whose turns run on the
+ * person's own computer, as Claude Code's do (ChatComposerSurface).
+ */
+export const OWN_COMPUTER_COMPOSER_SELECTOR = "[data-own-computer-only]";
+
+/** Whether the person works in a composer whose message the space's machine runs. */
+function isMachineIntent(event: Event): boolean {
   const target = event.target;
-  return target instanceof Element && target.closest(COMPOSER_INTENT_SELECTOR) !== null;
+  const composer = target instanceof Element ? target.closest(COMPOSER_INTENT_SELECTOR) : null;
+  return composer !== null && composer.closest(OWN_COMPUTER_COMPOSER_SELECTOR) === null;
 }
 
 // A key that writes into the composer. Shortcuts pressed while it has focus
@@ -31,7 +39,9 @@ function isTypingKey(event: KeyboardEvent): boolean {
  * composer: clicking into it, or typing there. Nothing else counts. Clicks in
  * the navigation would start the machine of the space being left, and focus
  * alone can arrive without the person (a dialog handing focus back, the
- * window regaining focus, focus kept across a space switch).
+ * window regaining focus, focus kept across a space switch). Nor does a message
+ * that only the person's own computer runs: a hosted machine started for it
+ * would idle on the team's credits (docs/Local-Engine-Turns.md 5.3).
  */
 export function useComposerIntentWake(projectId: string | null) {
   useEffect(() => {
@@ -43,17 +53,17 @@ export function useComposerIntentWake(projectId: string | null) {
       clearIdlePaused(projectId);
     };
     const onPointerDown = (event: PointerEvent) => {
-      if (isInsideComposer(event)) {
+      if (isMachineIntent(event)) {
         wake();
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (isInsideComposer(event) && isTypingKey(event)) {
+      if (isMachineIntent(event) && isTypingKey(event)) {
         wake();
       }
     };
     const onInput = (event: Event) => {
-      if (isInsideComposer(event)) {
+      if (isMachineIntent(event)) {
         wake();
       }
     };

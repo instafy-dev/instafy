@@ -15,7 +15,7 @@ import { useComposerIntentWake } from "../useComposerIntentWake";
 
 const PROJECT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
-function Studio({ projectId }: { projectId: string | null }) {
+function Studio({ projectId, ownComputerOnly = false }: { projectId: string | null; ownComputerOnly?: boolean }) {
   useComposerIntentWake(projectId);
   return (
     <>
@@ -23,10 +23,12 @@ function Studio({ projectId }: { projectId: string | null }) {
         <button type="button" data-testid="space-switcher">Other space</button>
         <button type="button" data-testid="machines-rail">Machines</button>
       </nav>
-      <div id="studio-chat-input" contentEditable suppressContentEditableWarning tabIndex={0}>
-        <p>
-          <span data-testid="composer-text">draft</span>
-        </p>
+      <div data-own-computer-only={ownComputerOnly || undefined}>
+        <div id="studio-chat-input" contentEditable suppressContentEditableWarning tabIndex={0}>
+          <p>
+            <span data-testid="composer-text">draft</span>
+          </p>
+        </div>
       </div>
     </>
   );
@@ -138,6 +140,23 @@ describe("useComposerIntentWake", () => {
   ])("wakes on %s in the composer", (_label, trigger) => {
     trigger();
 
+    expect(isIdlePaused(PROJECT_ID)).toBe(false);
+    expect(isRestoredAwaitingIntent(PROJECT_ID)).toBe(false);
+  });
+
+  // One click into the box asked for a hosted machine for a person whose only
+  // agent runs on Claude Code on their own Mac.
+  it("does not wake for a message only the person's own computer runs, and does once it also goes elsewhere", async () => {
+    await act(async () => root.render(<Studio projectId={PROJECT_ID} ownComputerOnly />));
+    fire(element('[data-testid="composer-text"]'), pointerDown());
+    fire(composer(), keyDown("a"));
+    fire(composer(), new InputEvent("input", { bubbles: true, inputType: "insertText", data: "a" }));
+    expect(isIdlePaused(PROJECT_ID)).toBe(true);
+    expect(isRestoredAwaitingIntent(PROJECT_ID)).toBe(true);
+
+    // The draft now names an agent the space's machine runs.
+    await act(async () => root.render(<Studio projectId={PROJECT_ID} />));
+    fire(composer(), keyDown("a"));
     expect(isIdlePaused(PROJECT_ID)).toBe(false);
     expect(isRestoredAwaitingIntent(PROJECT_ID)).toBe(false);
   });

@@ -4,7 +4,7 @@ import { resolvePromptAgentSelection } from "../../../../conversations/assistant
 import type { FrontendTurnEngineContribution } from "../../../../features/frontendFeatureModule";
 import { registeredTurnEngines, registerTurnEngines } from "../../../../features/turnEngineRegistry";
 import { resolveChatComposerAffordances } from "../chatComposerAffordances";
-import { messageRunsOnTurnEngines, resolveChatInputRequiresAi } from "../chatInputAiIntent";
+import { messageRunsOnTurnEngines, resolveChatInputRequiresAi, resolveToolSetupBlocker } from "../chatInputAiIntent";
 import { resolveAiCredentialGateState } from "../credentialGateState";
 
 // An engine of the test's own: the rule reads the registry, so it holds for
@@ -67,6 +67,33 @@ describe("messageRunsOnTurnEngines", () => {
     ]);
     expect(messageRunsOnTurnEngines({ targetAgentHandles: ["unbuilt"], agentByHandle: others })).toBe(false);
     expect(messageRunsOnTurnEngines({ targetAgentHandles: ["both"], agentByHandle: others })).toBe(false);
+  });
+});
+
+// Pressing Connect sends one of Instafy's own commands, which the controller
+// refuses for the whole message once one of its agents runs on a turn engine.
+describe("resolveToolSetupBlocker", () => {
+  const agentByHandle = new Map<string, Agent & { displayName?: string | null }>([
+    ["octo", { ...onDefaultAi, displayName: "Octo" }],
+    ["claude", { ...onEngine, displayName: " Claude " }],
+    ["unnamed", { ...onEngine, displayName: null }],
+    ["reviewer", { ...onOwnConnection, displayName: "Reviewer" }],
+  ]);
+  const blocker = (...targetAgentHandles: string[]) => resolveToolSetupBlocker({ targetAgentHandles, agentByHandle });
+
+  it("names the agent and its AI", () => {
+    expect(blocker("claude")).toEqual({ handle: "claude", agentName: "Claude", aiLabel: "Own computer" });
+    expect(blocker("unnamed")).toEqual({ handle: "unnamed", agentName: "@unnamed", aiLabel: "Own computer" });
+  });
+
+  it("finds it among agents that could set the tool up", () => {
+    expect(blocker("octo", "reviewer", "claude")?.handle).toBe("claude");
+  });
+
+  it("leaves every other chat to connect tools", () => {
+    expect(blocker("octo")).toBeNull();
+    expect(blocker("octo", "reviewer", "someone-elses")).toBeNull();
+    expect(blocker()).toBeNull();
   });
 });
 

@@ -820,6 +820,12 @@ status line above **Start with a tool you already use** names what will answer (
 API key" or "Using Instafy AI · uses credits") followed by **Change AI**, which reopens the AI
 step for Instafy AI and opens the AI panel for a saved connection.
 
+A person whose agents run on their own Claude Code has no AI to connect, so the card skips that step
+and reads "Using Claude Code", with **Change AI** opening that agent's settings. It offers only
+**GitHub** there: Claude Code can't set up the other tools yet, which the connect sheet says when one
+is picked elsewhere, with **Choose another AI**
+([The agent's AI](Local-Engine-Turns.md#52-the-agents-ai)).
+
 Typing or sending with no AI connected shows one sentence in the chat, "Connect AI to send this.
 Your message is kept.", with a primary **Connect AI** that opens the Add AI connection modal and,
 while Instafy AI is available, **Use Instafy AI** ("Use Instafy AI (20 a day)" when there is a daily

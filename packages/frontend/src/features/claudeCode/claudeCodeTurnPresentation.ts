@@ -10,6 +10,7 @@ import type {
   ControllerRuntimeClaudeCodeLogin,
   ControllerRuntimeStatusEntry,
 } from "../../services/runtimeController/runtimes";
+import { leadingChatSlashCommand } from "../../conversations/slashCommands";
 import {
   formatUsageLimitResetTime,
   usageLimitResetTimeForReader,
@@ -183,6 +184,15 @@ export const CLAUDE_CODE_UNSUPPORTED_SENTENCES: Readonly<Record<ClaudeCodeUnsupp
   // words could be theirs (11.5).
   delegated: "Claude Code takes turns only from its own person, never from another agent's job.",
 });
+
+/**
+ * The same for one of Instafy's own commands, such as the `/skills` line that
+ * sets up a tool: the person picked it in Instafy, or a button wrote it, so to
+ * say it another way would not help.
+ */
+export function claudeCodeCannotRunInstafyCommand(command: string): string {
+  return `Claude Code can't run ${command}. Ask an agent that uses another AI, or choose another AI for this agent in Your AI.`;
+}
 
 // A refusal code or reason the controller may add later: never its raw text,
 // which can name the plumbing.
@@ -467,10 +477,18 @@ function isUnsupportedReason(value: unknown): value is ClaudeCodeUnsupportedReas
  * anything, because a turn it would start runs on Claude Code (11.4, 11.6),
  * or null for a code that is not Claude Code's.
  */
-export function describeClaudeCodeSendRefusal(refusal: { code: string; details: unknown }): string | null {
+export function describeClaudeCodeSendRefusal(refusal: {
+  code: string;
+  details: unknown;
+  text?: string;
+}): string | null {
   const code = refusal.code.trim();
   if (code === CLAUDE_CODE_TURN_UNSUPPORTED_CODE) {
     const reason = isRecord(refusal.details) ? refusal.details["reason"] : null;
+    const instafyCommand = reason === "command" ? leadingChatSlashCommand(refusal.text ?? "") : null;
+    if (instafyCommand) {
+      return claudeCodeCannotRunInstafyCommand(instafyCommand);
+    }
     return isUnsupportedReason(reason) ? CLAUDE_CODE_UNSUPPORTED_SENTENCES[reason] : OTHER_SEND_REFUSAL;
   }
   if (Object.prototype.hasOwnProperty.call(CLAUDE_CODE_SEND_REFUSAL_SENTENCES, code)) {

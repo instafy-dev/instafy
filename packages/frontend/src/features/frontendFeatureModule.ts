@@ -157,9 +157,9 @@ export interface FrontendTurnEnginePresentation {
   /**
    * The sentence for a send the controller refused with `code`, before it
    * recorded anything, because a turn it would start runs on this engine; null
-   * when the engine does not word that code.
+   * when the engine does not word that code. `text` is the message's own.
    */
-  describeSendRefusal(refusal: { code: string; details: unknown }): string | null;
+  describeSendRefusal(refusal: { code: string; details: unknown; text?: string }): string | null;
   /** The sentence for a refused Steer into one of the engine's turns, or null. */
   describeSteerRefusal(code: string): string | null;
   /**
