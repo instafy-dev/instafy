@@ -36,6 +36,7 @@ const {
   setDefault: setDefaultCredential,
   test: testMyCredential,
 } = controllerClient.credentials;
+const { remove: deleteMyAgent } = controllerClient.agents;
 
 /** A connection that a new one replaces. */
 export type CredentialReplaceTarget = {
@@ -65,6 +66,19 @@ async function selectFirstChatGpt(credentialId: string): Promise<{ success: true
   return result?.success
     ? { success: true }
     : { success: true, warning: CHATGPT_CONNECTION_DEFAULT_WARNING };
+}
+
+/**
+ * Takes back a connection whose check failed, and once it is gone the agent
+ * the controller made with it. That agent would otherwise stay on the default
+ * AI, one more for every mistyped key.
+ */
+async function discardConnection(created: { credentialId: string; agentId?: string | null }) {
+  const revoked = await revokeMyCredential(created.credentialId);
+  if (revoked.success && created.agentId) {
+    await deleteMyAgent(created.agentId).catch(() => undefined);
+  }
+  return revoked;
 }
 
 async function readJsonFile(file: File): Promise<unknown> {
@@ -132,8 +146,10 @@ export function useCredentialsConnectFlow({
   newConnectionDefault,
   offerFirstChatGptDefault = false,
 }: UseCredentialsConnectFlowOptions): UseCredentialsConnectFlowResult {
-  // Read when a connection is saved, like isCredentialDefault: the default
-  // can move while the modal is open.
+  // Both are read when they are needed: the default can move while the modal
+  // is open, and before a replacement is tried again.
+  const isCredentialDefaultRef = useRef(isCredentialDefault);
+  isCredentialDefaultRef.current = isCredentialDefault;
   const newConnectionDefaultRef = useRef(newConnectionDefault);
   newConnectionDefaultRef.current = newConnectionDefault;
   const newConnectionDefaultOption = useCallback((): { makeDefault?: boolean } => {
@@ -178,6 +194,7 @@ export function useCredentialsConnectFlow({
   // The name of the ChatGPT sign-in Sign in again replaces, which the
   // ChatGPT step shows while it offers only the device sign-in.
   const [signInAgainOf, setSignInAgainOf] = useState<string | null>(null);
+  const [replacingKey, setReplacingKey] = useState<CredentialsConnectModalProps["replacingKey"]>(null);
   const [apiKeyPendingProvider, setApiKeyPendingProvider] = useState<CredentialsConnectApiKeyProvider | null>(null);
   const [openaiApiKeyDraft, setOpenaiApiKeyDraft] = useState("");
   const [openaiLabelDraft, setOpenaiLabelDraft] = useState("");
@@ -296,6 +313,7 @@ export function useCredentialsConnectFlow({
   const closeConnectModal = useCallback(() => {
     replaceTargetRef.current = null;
     setSignInAgainOf(null);
+    setReplacingKey(null);
     if (connectInteractionBusy) {
       return;
     }
@@ -333,6 +351,7 @@ export function useCredentialsConnectFlow({
       setFirstDefault(offerFirstChatGptDefault && !options?.fromAgent ? true : undefined);
       replaceTargetRef.current = null;
       setSignInAgainOf(null);
+      setReplacingKey(null);
       setConnectModalOpen(true);
       setConnectModalStep(step);
       setShowAdvanced(false);
@@ -344,11 +363,14 @@ export function useCredentialsConnectFlow({
 
   const openConnectModalToReplace = useCallback(
     (credential: CredentialReplaceTarget, step: CredentialsConnectModalStep) => {
-      openConnectModalAtStep(step);
+      // Back returns to the connection's row: the chooser would add another.
+      openConnectModalAtStep(step, { returnOnBack: true });
       setFirstDefault(undefined);
       replaceTargetRef.current = credential;
       if (step === "codex") {
         setSignInAgainOf(credential.label);
+      } else {
+        setReplacingKey({ label: credential.label, savedLabel: savedLabelOf(credential) });
       }
     },
     [openConnectModalAtStep],
@@ -360,6 +382,7 @@ export function useCredentialsConnectFlow({
   const handleConnectModalStepChange = useCallback((step: CredentialsConnectModalStep) => {
     replaceTargetRef.current = null;
     setSignInAgainOf(null);
+    setReplacingKey(null);
     setConnectModalStep(step);
   }, []);
 
@@ -642,8 +665,12 @@ export function useCredentialsConnectFlow({
   // cleanup itself fails, keep the removal on the toast instead of sending the
   // user to AI Connections to finish it by hand.
   const reportUnverifiedCredential = useCallback(
-    async (credentialId: string, message: string, durationMs: number) => {
-      const revokeResult = await revokeMyCredential(credentialId);
+    async (
+      created: { credentialId: string; agentId?: string | null },
+      message: string,
+      durationMs: number,
+    ) => {
+      const revokeResult = await discardConnection(created);
       if (revokeResult.success) {
         showStatus(message, "error", durationMs);
         return;
@@ -656,7 +683,7 @@ export function useCredentialsConnectFlow({
           actionLabel: "Remove it",
           onAction: () => {
             void (async () => {
-              const retryResult = await revokeMyCredential(credentialId);
+              const retryResult = await discardConnection(created);
               if (!retryResult.success) {
                 showStatus(
                   retryResult.error ?? "Unable to remove the unverified connection.",
@@ -678,13 +705,15 @@ export function useCredentialsConnectFlow({
   );
 
   /**
-   * Retire the credential this connection replaced.
+   * Retire the credential this connection replaced, which hands its agents,
+   * their backups and the default to this one (`revokeMyCredential`).
    *
-   * Order matters and there is only one safe one: create (never default) →
-   * test → promote → revoke. `revoke_my_credential` sets is_default = false
-   * and promotes nothing, so retiring first — or retiring a credential that is
-   * currently the default without promoting — leaves the workspace with no
-   * default at all and drops chat into needs_default.
+   * Order matters and there is only one safe one: create (never default, with
+   * no agent of its own) → test → promote → revoke. The controller moves the
+   * default with the agents, but one from before `replacementId` takes this
+   * for a plain revoke, which promotes nothing: without promoting first, that
+   * leaves the workspace with no default at all and drops chat into
+   * needs_default.
    *
    * Promotion is decided HERE, from the live list, because the default can
    * move while the modal is open.
@@ -696,32 +725,47 @@ export function useCredentialsConnectFlow({
       if (!target) {
         return;
       }
-      // Only when the outgoing credential is the live default. A user on
-      // managed AI has zero defaults deliberately; promoting here would flip
-      // them into BYOC behind their back.
-      if (isCredentialDefault?.(target.id)) {
-        const promoted = await setDefaultCredential(replacementId).catch(() => null);
-        if (!promoted?.success) {
+      const finish = async (): Promise<void> => {
+        // Only when the outgoing credential is the live default. A user on
+        // managed AI has zero defaults deliberately; promoting here would flip
+        // them into BYOC behind their back.
+        const promoted = isCredentialDefaultRef.current?.(target.id)
+          ? await setDefaultCredential(replacementId).catch(() => null)
+          : { success: true };
+        const revoked = promoted?.success
+          ? await revokeMyCredential(target.id, { replacementId }).catch(() => null)
+          : null;
+        if (!revoked?.success) {
+          // Not "remove it below": that would leave its agents on the default.
           showStatus(
-            "Connected, but it could not be made the default. Choose it below, then remove the old one.",
+            `Connected, but "${target.label}" could not be replaced yet. Its agents still use it.`,
             "warning",
             7000,
+            {
+              actionLabel: "Try again",
+              onAction: () => {
+                void finish().then(async () => {
+                  await loadCredentials({ silent: true });
+                  notifyAiConfigChanged("connection_replaced");
+                });
+              },
+            },
           );
           return;
         }
-      }
-      const revoked = await revokeMyCredential(target.id).catch(() => null);
-      if (!revoked?.success) {
+        if (revoked.replaced) {
+          showStatus("Connection replaced.", "success", 3000);
+          return;
+        }
         showStatus(
-          `Connected, but "${target.label}" could not be removed. Remove it below.`,
+          "Connection replaced. Agents pinned to the old one now use the default. Their backups were cleared.",
           "warning",
-          7000,
+          6500,
         );
-        return;
-      }
-      showStatus("Connection replaced. Agents pinned to the old one now use the default.", "success", 4500);
+      };
+      await finish();
     },
-    [isCredentialDefault, showStatus],
+    [loadCredentials, notifyAiConfigChanged, showStatus],
   );
 
   const handleConnectApiKey = useCallback(
@@ -778,27 +822,28 @@ export function useCredentialsConnectFlow({
               : "Gemini");
 
       setApiKeyPendingProvider(provider);
-      let createdCredentialId: string | null = null;
+      let unverified: { credentialId: string; agentId?: string | null } | null = null;
       try {
         const replacing = replaceTargetRef.current !== null;
         const result = await createCodexCredential({
           authJson: { OPENAI_API_KEY: apiKey },
           label,
           provider,
-          // Explicit false while replacing: promotion is decided in
-          // finalizeCredentialReplacement, from the live default.
-          ...(replacing ? { makeDefault: false } : newConnectionDefaultOption()),
+          // While replacing it is neither the default nor given an agent: both
+          // come from the old one, in finalizeCredentialReplacement.
+          ...(replacing ? { makeDefault: false, makeAgent: false } : newConnectionDefaultOption()),
         });
         if (!result.success || !result.credentialId) {
           showStatus(result.error ?? "Unable to save credentials.", "error", 5000);
           return false;
         }
-        createdCredentialId = result.credentialId;
+        const created = { credentialId: result.credentialId, agentId: result.agentId };
+        unverified = created;
         const testResult = await testMyCredential(result.credentialId);
         if (!testResult.success) {
-          createdCredentialId = null;
+          unverified = null;
           await reportUnverifiedCredential(
-            result.credentialId,
+            created,
             describeFailedCredentialTest(testResult.error) ?? "Unable to test credential.",
             6500,
           );
@@ -810,9 +855,9 @@ export function useCredentialsConnectFlow({
           const detail = isRefusedCredentialTest(testResult.output ?? "")
             ? null
             : describeFailedCredentialTest(testResult.output);
-          createdCredentialId = null;
+          unverified = null;
           await reportUnverifiedCredential(
-            result.credentialId,
+            created,
             detail
               ? `Credential verification failed: ${detail}`
               : "Credential verification failed. Check the key and retry.",
@@ -821,7 +866,7 @@ export function useCredentialsConnectFlow({
           return false;
         }
 
-        createdCredentialId = null;
+        unverified = null;
         if (provider === "openai") {
           setOpenaiApiKeyDraft("");
           setOpenaiLabelDraft("");
@@ -845,8 +890,8 @@ export function useCredentialsConnectFlow({
         notifyAiConfigChanged(`${provider}_api_key_connected`);
         return true;
       } catch (error) {
-        if (createdCredentialId) {
-          await revokeMyCredential(createdCredentialId).catch(() => undefined);
+        if (unverified) {
+          await discardConnection(unverified).catch(() => undefined);
         }
         const message = error instanceof Error ? error.message : String(error);
         showStatus(`Unable to connect credential: ${message}`, "error", 5000);
@@ -888,6 +933,7 @@ export function useCredentialsConnectFlow({
       connectModalOpen,
       connectModalStep,
       signInAgainOf,
+      replacingKey,
       firstChatGptDefault: firstDefault === undefined
         ? undefined
         : { selected: firstDefault, onChange: setFirstDefault },

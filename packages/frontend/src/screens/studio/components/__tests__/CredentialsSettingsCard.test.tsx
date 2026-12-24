@@ -1284,6 +1284,33 @@ describe("CredentialsSettingsCard", () => {
     expect(document.querySelector('[role="menu"]')).toBeNull();
   });
 
+  it.each([
+    ["the default", true, "Instafy AI"],
+    ["another connection", false, "your default AI"],
+  ])("says what the agents on %s use once it is removed, before removing it", async (_case, isDefault, next) => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    mocks.revokeCredential.mockResolvedValue({ success: true });
+    mocks.listCredentials.mockResolvedValue({ success: true, credentials: [
+      { ...oldCredential, kind: "openai_api_key", label: "Spare key", isDefault, metadata: { provider: "openai" } },
+    ] });
+    try {
+      await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+      const remove = container.querySelector<HTMLButtonElement>('[aria-label="Remove Spare key"]')!;
+      await act(async () => { remove.click(); await flush(); });
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(
+        `Remove Spare key (OpenAI API key)?\n\nAgents that use it switch to ${next} and lose their backups. ` +
+          "Work running on it now will fail.",
+      );
+      expect(mocks.revokeCredential).not.toHaveBeenCalled();
+
+      confirm.mockReturnValue(true);
+      await act(async () => { remove.click(); await flush(); });
+      expect(mocks.revokeCredential).toHaveBeenCalledExactlyOnceWith("cred-old");
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
   it("closes the mobile action menu for testing and keeps progress and recovery in the row", async () => {
     let finishTest!: (result: { success: false; error: string }) => void;
     mocks.testCredential.mockReturnValue(new Promise((resolve) => { finishTest = resolve; }));

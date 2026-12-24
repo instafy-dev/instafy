@@ -88,6 +88,11 @@ export type CredentialsConnectModalProps = {
    * which replace nothing, stay off that step.
    */
   signInAgainOf?: string | null;
+  /**
+   * The connection whose API key Replace swaps for a new one, and the name
+   * the new one takes when none is typed (null: its provider's).
+   */
+  replacingKey?: { label: string; savedLabel: string | null } | null;
   firstChatGptDefault?: { selected: boolean; onChange: (selected: boolean) => void };
   hasCodexLogin?: boolean;
   connectPending: boolean;
@@ -136,6 +141,7 @@ export function CredentialsConnectModal({
   connectModalOpen,
   connectModalStep,
   signInAgainOf = null,
+  replacingKey = null,
   firstChatGptDefault,
   hasCodexLogin = false,
   connectPending,
@@ -221,6 +227,14 @@ export function CredentialsConnectModal({
     isChatGptDeviceCodeLoginDisabledError(deviceAuthError);
   // Sign in again offers only the device sign-in.
   const signingInAgain = signInAgainOf !== null;
+  const apiKeyProvider = connectModalStep === "picker" || connectModalStep === "codex"
+    ? null
+    : connectModalStep;
+  const dialogTitle = signingInAgain
+    ? "Sign in again"
+    : replacingKey
+      ? "Replace API key"
+      : "Add AI connection";
   const offerDesktopConnect = canUseDesktopConnect && !signingInAgain;
   const allowAuthJsonImport = !signingInAgain && (canUseDesktopConnect || isLikelyDesktopDevice());
   const modalBusy =
@@ -255,6 +269,12 @@ export function CredentialsConnectModal({
 
   const body = (
     <StudioDialogBody scrollable={isDesktop} className="space-y-3">
+      {replacingKey && apiKeyProvider ? (
+        <Text variant="caption" tone="muted" data-testid="credentials-replace-key-note">
+          Paste a new key to replace {replacingKey.label}. It keeps{" "}
+          {replacingKey.savedLabel ? "its name, " : ""}its agents and whether it is the default.
+        </Text>
+      ) : null}
       {connectModalStep === "picker" ? (
         <div className="space-y-2">
           <CredentialsConnectionChoices
@@ -480,7 +500,7 @@ export function CredentialsConnectModal({
                 id="credentials-openai-label"
                 value={openaiLabelDraft}
                 onChange={(event) => onOpenaiLabelDraftChange(event.target.value)}
-                placeholder="OpenAI"
+                placeholder={replacingKey?.savedLabel ?? "OpenAI"}
                 size="sm"
                 radius="xl"
                 autoComplete="off"
@@ -536,7 +556,7 @@ export function CredentialsConnectModal({
                 id="credentials-deepseek-label"
                 value={deepseekLabelDraft}
                 onChange={(event) => onDeepseekLabelDraftChange(event.target.value)}
-                placeholder="DeepSeek"
+                placeholder={replacingKey?.savedLabel ?? "DeepSeek"}
                 size="sm"
                 radius="xl"
                 autoComplete="off"
@@ -588,7 +608,7 @@ export function CredentialsConnectModal({
                 id="credentials-zai-label"
                 value={zaiLabelDraft}
                 onChange={(event) => onZaiLabelDraftChange(event.target.value)}
-                placeholder="z.ai"
+                placeholder={replacingKey?.savedLabel ?? "z.ai"}
                 size="sm"
                 radius="xl"
                 autoComplete="off"
@@ -650,9 +670,6 @@ export function CredentialsConnectModal({
     zai: zaiApiKeyDraft,
     gemini: geminiApiKeyDraft,
   };
-  const apiKeyProvider = connectModalStep === "picker" || connectModalStep === "codex"
-    ? null
-    : connectModalStep;
   const footer = apiKeyProvider ? (
     <StudioDialogFooter padding="default" divider className="flex justify-end">
       <Button
@@ -682,12 +699,12 @@ export function CredentialsConnectModal({
         onOpenChange={(open) => { if (!open) handleNativeBack(); }}
         closeDisabled={modalBusy}
         dismissLabel={connectModalStep === "picker" ? "Close" : "Back"}
-        dialogAriaLabel="Add AI connection"
+        dialogAriaLabel={dialogTitle}
         gutter="responsive"
         footer={footer}
         data-testid="credentials-connect-modal"
         header={<>
-          <Text as="h2" variant="subtitle" tone="primary">Add AI connection</Text>
+          <Text as="h2" variant="subtitle" tone="primary">{dialogTitle}</Text>
           <Text variant="caption" tone="muted">Saved to your profile for hosted runs.</Text>
         </>}
       >
@@ -707,13 +724,13 @@ export function CredentialsConnectModal({
       }}
       isDismissable={!modalBusy}
       isKeyboardDismissDisabled={modalBusy}
-      dialogAriaLabel="Add AI connection"
+      dialogAriaLabel={dialogTitle}
       data-testid="credentials-connect-modal"
       layout="editor"
       gutter="responsive"
     >
       <StudioDialogHeader
-        title="Add AI connection"
+        title={dialogTitle}
         description="Saved to your profile for hosted runs."
         leading={
           connectModalStep === "picker" ? null : (

@@ -891,6 +891,26 @@ that is why. A row that is no longer one of the person's live ChatGPT sign-ins, 
 in another tab, is none to replace: the controller saves nothing (422 `credential_replace_unknown`),
 and Studio shows its sentence, retires nothing and reloads the list.
 
+**Replace** is on every API key's row. Its dialog names the key it replaces, says what the new one
+keeps and suggests the name it takes unless another is typed, and Back returns to the row. The new
+key is saved beside the old one, not as the default and with no agent of its own (`makeAgent: false`
+on `POST /me/credentials/codex`), until it passes its test. Studio then makes it the default if the
+old one is, and removes the old one by naming the new one (`replacementId` on
+`DELETE /me/credentials/:id`): in the transaction that retires the old key, the controller gives the
+new one its agents, every backup entry that names it and, if it is still that, its place as the
+default. Both have to be live connections of the person's, two different ones of the same kind and
+provider, else it answers 400 and changes nothing. While that cannot be done the old key stays and
+its agents use it, which the toast says with **Try again**: removing the old key by hand would move
+them to the default. A controller from before this ignores both fields, so the new key gets an agent
+of its own and the old one's agents move to the default without their backups, which the toast says.
+
+A new key that fails its test leaves nothing behind: Studio removes the connection, and then the
+agent that was made with it.
+
+Removing a connection asks first. The question says that the agents that use it switch to the
+default AI, or to Instafy AI when it is the default itself, and lose their backups, and that work
+running on it will fail.
+
 An imported or uploaded login is the one Codex goes on using on the computer it came from, and
 either of the two can stop working when the other renews it. Reconnect uploads that shared login
 again, while Sign in again gives Instafy a sign-in of its own, so the row of a login that no longer
