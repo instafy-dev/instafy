@@ -5455,9 +5455,9 @@ struct AmbientDispatchGateInput<'a> {
 
 /// What the controller's own gate says of a message that names no agent, and
 /// what it read of the chat to say so (docs/Group-Conversation-Participation.md).
-/// None for one that goes straight to an agent: named in it, replied to, in a
-/// browser, or not a person's. `recorded` is the message's own row, when the
-/// chat holds it already.
+/// None for one that goes straight to an agent: named in it, in a browser, or
+/// not a person's. `recorded` is the message's own row, when the chat holds it
+/// already.
 async fn read_group_participation(
     transaction: &Transaction<'_>,
     context: &RequestContext,
@@ -5498,9 +5498,6 @@ async fn read_group_participation(
         &request.metadata,
     )
     .await?;
-    if reply_targets.reply_to_other_agent {
-        return Ok(None);
-    }
     let read = crate::group_participation::load_group_participation_context(
         transaction,
         conversation,

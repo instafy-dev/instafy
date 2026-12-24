@@ -922,27 +922,31 @@ const AGENT_JOB_THREAD_TIMELINE_TYPES = new Set([
 ]);
 
 /**
+ * What was said in the turn a synthesized `agent-job-thread:<jobId>` row
+ * presents, newest first. Empty for a message with a row of its own.
+ */
+export function agentJobThreadReplies(message: ChatMessage): ChatMessage[] {
+  const metadata = message.metadata && isRecord(message.metadata) ? message.metadata : null;
+  return [
+    ...readEarlierAttempts(message).flat(),
+    ...(Array.isArray(metadata?.threadMessages) ? (metadata.threadMessages as ChatMessage[]) : []),
+  ].reverse().filter((candidate) => {
+    if (!candidate || typeof candidate.id !== "string") return false;
+    if (candidate.role !== "assistant" && candidate.role !== "user") return false;
+    if (typeof candidate.content !== "string" || !candidate.content.trim()) return false;
+    const type = (getMessageType(candidate) ?? "").trim().toLowerCase();
+    return !type || !AGENT_JOB_THREAD_TIMELINE_TYPES.has(type);
+  });
+}
+
+/**
  * Source message ids a synthesized `agent-job-thread:<jobId>` row presents,
  * newest first. The row's own id is synthetic, so without these the replies
  * shown inside it were never acknowledged and their notification banner
  * appeared later for a reply that was already on screen.
  */
 export function agentJobThreadAcknowledgementIds(message: ChatMessage): string[] {
-  const metadata = message.metadata && isRecord(message.metadata) ? message.metadata : null;
-  const threadMessages = [
-    ...readEarlierAttempts(message).flat(),
-    ...(Array.isArray(metadata?.threadMessages) ? (metadata.threadMessages as ChatMessage[]) : []),
-  ];
-  const ids: string[] = [];
-  for (let index = threadMessages.length - 1; index >= 0; index -= 1) {
-    const candidate = threadMessages[index];
-    if (!candidate || typeof candidate.id !== "string") continue;
-    if (candidate.role !== "assistant" && candidate.role !== "user") continue;
-    if (typeof candidate.content !== "string" || !candidate.content.trim()) continue;
-    const type = (getMessageType(candidate) ?? "").trim().toLowerCase();
-    if (type && AGENT_JOB_THREAD_TIMELINE_TYPES.has(type)) continue;
-    ids.push(candidate.id);
-  }
+  const ids = agentJobThreadReplies(message).map((reply) => reply.id);
   // The notice of the Stop the row shows (foldStopNotices) is the chat's
   // newest message once the turn stopped: until it is read, Home lists the
   // chat as one with news, though its own row is gone.

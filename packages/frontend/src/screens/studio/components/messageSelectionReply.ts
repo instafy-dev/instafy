@@ -1,4 +1,6 @@
 import type { ChatMessage } from "../types";
+import { extractAgentIdentityFromMetadata } from "./chatAssistantIdentity";
+import { agentJobThreadReplies } from "./chatMessagePresentation";
 
 export type MessageSelectionReplyAction = "reply" | "summarize" | "explain_more";
 
@@ -139,6 +141,53 @@ export function shouldStageSelectionReplyDraft(action: MessageSelectionReplyActi
   return action === "reply";
 }
 
+const lettersAndDigits = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
+/**
+ * The saved message the selected words are in. An agent's turn with steps is
+ * one row in the chat, with an ID made up for it (`agent-job-thread:…`), so a
+ * quote that named the row led nowhere: "Open quoted source" could not load
+ * it, and nobody could tell that a reply to Octo was one.
+ */
+export function quotedMessage(row: ChatMessage, selectedText: string): ChatMessage {
+  const replies = agentJobThreadReplies(row);
+  // The page shows the words without their Markdown.
+  const words = lettersAndDigits(selectedText);
+  return replies.find((reply) => lettersAndDigits(reply.content).includes(words))
+    ?? replies.find((reply) => reply.role === "assistant")
+    ?? row;
+}
+
+/**
+ * What "Summarize" and "Explain more" send under the quote. They always ask an
+ * agent: the one whose words these are, else the one a message goes to now.
+ * It is named where the message would not reach it by itself: another agent
+ * would get it, or teammates are in the chat, where a message that names
+ * nobody is for them and agents only decide whether to join in.
+ */
+export function askAboutSelection({
+  action,
+  quoted,
+  currentAgents,
+  nameableAgents,
+  hasTeammates,
+}: {
+  action: Exclude<MessageSelectionReplyAction, "reply">;
+  /** The message the words are in (`quotedMessage`). */
+  quoted: ChatMessage;
+  /** Who a message that names nobody goes to. */
+  currentAgents: readonly string[];
+  /** The agents this person can use here. */
+  nameableAgents: readonly string[];
+  hasTeammates: boolean;
+}): string {
+  const request = action === "summarize" ? "Summarize" : "Explain more";
+  const current = currentAgents.length === 1 ? currentAgents[0]! : null;
+  const author = quoted.role === "assistant" ? extractAgentIdentityFromMetadata(quoted.metadata)?.handle : null;
+  const asked = author && nameableAgents.includes(author) ? author : current;
+  return asked && (hasTeammates || asked !== current) ? `@${asked} ${request}` : request;
+}
+
 export function buildMessageSelectionReplyContext({
   action,
   conversationId,
@@ -155,7 +204,8 @@ export function buildMessageSelectionReplyContext({
     return null;
   }
 
-  const sourceContent = message.content ?? "";
+  const source = quotedMessage(message, selectedText);
+  const sourceContent = source.content ?? "";
   const exactStart = sourceContent.indexOf(normalizedSelection);
   const textStart = exactStart >= 0 ? exactStart : null;
   const textEnd = textStart !== null ? textStart + normalizedSelection.length : null;
@@ -163,7 +213,7 @@ export function buildMessageSelectionReplyContext({
   return {
     kind: "message_selection",
     conversationId,
-    messageId: message.id,
+    messageId: source.id,
     action,
     selectedText: normalizedSelection,
     textStart,

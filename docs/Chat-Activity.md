@@ -110,6 +110,10 @@ from a message can also be expanded in place. Your instructions stay visible. A
 source button opens the original message when available. These shortcuts affect
 only the display. They never shorten what you send.
 
+**Explain more** and **Summarize selection**, in the menu of selected text, ask the agent whose
+words you selected. If you can't use that agent, or a person wrote the words, they ask the agent
+you are talking to. In a chat with teammates the message names the agent, so that it answers.
+
 Open an inline chat link to see that conversation. On a narrow chat, a count such as
 **+2** reveals the remaining links in a group. Use **View changes** next to code, or **More change actions → View technical changes**
 on a saved artifact, to inspect a diff without starting a review.

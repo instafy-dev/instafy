@@ -239,7 +239,6 @@ pub(crate) struct ArithmeticCoverage {
 pub(crate) struct GroupParticipationReplyTargets {
     pub(crate) reply_to_octo: bool,
     pub(crate) reply_to_human: bool,
-    pub(crate) reply_to_other_agent: bool,
 }
 
 /// The people in the chat, and the message before the current one. A message
@@ -1058,15 +1057,14 @@ fn classify_group_reply_target(role: &str, metadata: &JsonValue) -> GroupPartici
         .and_then(|agent| agent.get("handle"))
         .and_then(JsonValue::as_str)
         .map(|value| value.trim().trim_start_matches('@').to_ascii_lowercase());
+    // Another agent's words make the message nobody's in particular: the
+    // sender may not have that agent, and one they do have is named in it.
     match agent_handle.as_deref() {
         Some("octo") | None => GroupParticipationReplyTargets {
             reply_to_octo: true,
             ..GroupParticipationReplyTargets::default()
         },
-        Some(_) => GroupParticipationReplyTargets {
-            reply_to_other_agent: true,
-            ..GroupParticipationReplyTargets::default()
-        },
+        Some(_) => GroupParticipationReplyTargets::default(),
     }
 }
 
@@ -1695,10 +1693,7 @@ mod tests {
         );
         assert_eq!(
             classify_group_reply_target("assistant", &json!({ "agent": { "handle": "reviewer" } })),
-            GroupParticipationReplyTargets {
-                reply_to_other_agent: true,
-                ..GroupParticipationReplyTargets::default()
-            }
+            GroupParticipationReplyTargets::default()
         );
         assert_eq!(
             classify_group_reply_target("assistant", &json!({ "messageType": "runtime_alert" })),
