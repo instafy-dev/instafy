@@ -14,15 +14,15 @@ use std::time::Duration;
 
 /// A space with one public conversation its owner reads and one hosted
 /// runtime the turn ran on.
-struct Space {
+pub(super) struct Space {
     org_id: Uuid,
-    project_id: Uuid,
-    owner_user_id: Uuid,
-    conversation_id: Uuid,
+    pub(super) project_id: Uuid,
+    pub(super) owner_user_id: Uuid,
+    pub(super) conversation_id: Uuid,
     runtime_id: Uuid,
 }
 
-async fn insert_space(pool: &PgPool) -> anyhow::Result<Space> {
+pub(super) async fn insert_space(pool: &PgPool) -> anyhow::Result<Space> {
     let space = Space {
         org_id: Uuid::new_v4(),
         project_id: Uuid::new_v4(),
@@ -67,7 +67,7 @@ async fn insert_space(pool: &PgPool) -> anyhow::Result<Space> {
     Ok(space)
 }
 
-async fn remove_space(pool: &PgPool, space: &Space) -> anyhow::Result<()> {
+pub(super) async fn remove_space(pool: &PgPool, space: &Space) -> anyhow::Result<()> {
     cleanup_origin_project(pool, &space.project_id).await?;
     cleanup_org(pool, &space.org_id).await?;
     cleanup_test_user(pool, &space.owner_user_id).await
@@ -158,7 +158,7 @@ fn delivered_messages(seen: &[serde_json::Value]) -> Vec<String> {
         .collect()
 }
 
-async fn open_stream(
+pub(super) async fn open_stream(
     state: &AppState,
     query: &str,
     user_id: &Uuid,
@@ -180,7 +180,7 @@ async fn open_stream(
     Ok(response.into_body().into_data_stream())
 }
 
-fn burst_config(key_id: &str) -> AppConfig {
+pub(super) fn burst_config(key_id: &str) -> AppConfig {
     build_app_config(test_origin_private_key(), test_origin_public_key(), key_id)
 }
 
