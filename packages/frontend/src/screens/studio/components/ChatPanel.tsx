@@ -1336,8 +1336,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         ? false
         : canShareProject;
   const mentionableUsers = useMemo(
-    () => mergeMentionableMembers({ orgMembers, projectMembers, currentUserId }),
-    [currentUserId, orgMembers, projectMembers],
+    () => mergeMentionableMembers({ orgMembers, projectMembers, participants: conversationParticipants, currentUserId }),
+    [conversationParticipants, currentUserId, orgMembers, projectMembers],
   );
   const isPrivateChat = activeConversationEntry?.visibility === "private";
   const sessionCandidates = useMemo(() => previewSessionCandidates(
