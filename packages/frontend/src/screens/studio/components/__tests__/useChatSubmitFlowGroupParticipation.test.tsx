@@ -344,6 +344,42 @@ describe("useChatSubmitFlow group participation ordering", () => {
     expect(options.performSubmit).not.toHaveBeenCalled();
   });
 
+  // Asking an agent whether to join in is free until it speaks, so a message for
+  // teammates goes out whatever the sender's AI (docs/Group-Conversation-Participation.md).
+  it.each([
+    { sender: "without an AI connection", ai: { credentialsReady: false, outOfCredits: false } },
+    { sender: "out of credits", ai: { credentialsReady: true, outOfCredits: true } },
+  ])("sends a message for teammates from someone $sender, starting no machine", async ({ ai }) => {
+    const options = createOptions({
+      ...ai,
+      activeProjectId: "project-1",
+      isAssistantTyping: false,
+      resolveGroupParticipationBeforeSubmit: vi.fn(async ({ metadata }) => ({
+        mode: "dispatch" as const,
+        metadata: {
+          ...(metadata ?? {}),
+          groupParticipation: { decision: "respond", reason: "skill_mode_ambient" },
+        },
+      })),
+      targetsOverlapActiveRuns: vi.fn(() => false),
+      targetsWaitForBusyAgents: vi.fn(() => false),
+    });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+
+    const onNeedsAi = vi.fn();
+    await act(async () => {
+      await expect(resultRef.current?.submitMessage(undefined, { onNeedsAi })).resolves.toBe(true);
+    });
+
+    expect(options.performSubmit).toHaveBeenCalledTimes(1);
+    expect(onNeedsAi).not.toHaveBeenCalled();
+    expect(options.showCredentialsGate).not.toHaveBeenCalled();
+    expect(options.revealAiGatesForCurrentDraft).not.toHaveBeenCalled();
+    expect(options.openPanelTab).not.toHaveBeenCalled();
+    expect(options.requestRuntimeRecovery).not.toHaveBeenCalled();
+  });
+
   it.each([
     { chat: "original", imageFiles: [] },
     { chat: null, imageFiles: [new File(["photo"], "photo.jpg", { type: "image/jpeg" })] },
