@@ -3117,11 +3117,20 @@ async fn send_conversation_message(
     } else {
         None
     };
-    let client_send_id = body
+    let client_message_id = body
         .metadata
         .as_ref()
-        .and_then(extract_client_message_id_from_metadata)
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
+        .and_then(extract_client_message_id_from_metadata);
+    // A person's own message for the people in the chat goes out even when
+    // their agents have work there. What is left, asking those agents whether
+    // to join in, finds the message by its id.
+    let goes_out_while_agents_work = expected_lane_idle
+        && client_message_id.is_some()
+        && placement.is_none()
+        && research_agent_id.is_none()
+        && active_job.is_none()
+        && crate::auth::require_user_session(&context).is_ok();
+    let client_send_id = client_message_id.unwrap_or_else(|| Uuid::new_v4().to_string());
 
     let dispatch_request = build_dispatch_request_from_conversation(
         &conversation.project_id,
@@ -3140,6 +3149,7 @@ async fn send_conversation_message(
     request.research_agent_id = research_agent_id;
     request.research_partner = research_partner;
     request.expected_lane_idle = expected_lane_idle;
+    request.goes_out_while_agents_work = goes_out_while_agents_work;
     request.delegating_job = active_job.as_ref().map(ActiveJobAuthorization::lease);
     // From the caller's own credential, never `access_context`: a job token
     // acts as its subject there, but is no person typing.
@@ -3155,6 +3165,28 @@ async fn send_conversation_message(
     let mut timings = DispatchPhaseTimings::default();
     let response =
         match process_dispatch_prompt_timed(&state, &access_context, request, &mut timings).await {
+            Ok(response) if response.agents_to_ask_later => {
+                // Everyone has the message, so the send went through whatever
+                // becomes of asking its sender's agents.
+                let message = queued_message.unwrap_or_else(|| unreachable!());
+                if let Err((status, Json(api_error))) = crate::send_queue::ask_agents_later(
+                    &state,
+                    &context,
+                    conversation_id,
+                    &client_send_id,
+                    message,
+                )
+                .await
+                {
+                    tracing::warn!(
+                        %conversation_id,
+                        status = status.as_u16(),
+                        error = %api_error.message,
+                        "failed to queue asking busy agents about a delivered message"
+                    );
+                }
+                response
+            }
             Ok(response) => response,
             Err((StatusCode::CONFLICT, Json(api_error)))
                 if expected_lane_idle
@@ -3181,6 +3213,7 @@ async fn send_conversation_message(
                     job_ids: None,
                     status: "queued".to_string(),
                     conversation_id: Some(conversation_id),
+                    agents_to_ask_later: false,
                 }
             }
             Err(error) => return Err(error),

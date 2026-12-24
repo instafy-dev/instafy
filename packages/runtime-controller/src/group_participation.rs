@@ -96,6 +96,14 @@ const LOAD_PREVIOUS_USER_TURN_SQL: &str = "select message.id,
      ) prior_job on true
      where message.conversation_id = $1
        and message.role = 'user'
+       and (
+         $2::uuid is null
+         or (message.created_at, message.id) < (
+           select recorded.created_at, recorded.id
+           from conversation_messages recorded
+           where recorded.id = $2
+         )
+       )
      order by message.created_at desc, message.id desc
      limit 1";
 
@@ -228,11 +236,15 @@ pub(crate) struct GroupParticipationReplyTargets {
     pub(crate) reply_to_other_agent: bool,
 }
 
+/// The people in the chat, and the message before the current one. A message
+/// the chat holds already (`recorded_message_id`) is read in its own place:
+/// one that came after it is no question it answers.
 pub(crate) async fn load_group_participation_context(
     transaction: &tokio_postgres::Transaction<'_>,
     conversation: &crate::conversations::ConversationRecord,
     project: &crate::ProjectRecord,
     current_user_id: Option<Uuid>,
+    recorded_message_id: Option<Uuid>,
 ) -> Result<GroupParticipationContext, (StatusCode, Json<ApiError>)> {
     // A public project conversation can already be visible to another project or
     // org member before that person sends their first message, so those authorized
@@ -294,7 +306,10 @@ pub(crate) async fn load_group_participation_context(
         .get(0);
 
     let previous_user_turn = transaction
-        .query_opt(LOAD_PREVIOUS_USER_TURN_SQL, &[&conversation.id])
+        .query_opt(
+            LOAD_PREVIOUS_USER_TURN_SQL,
+            &[&conversation.id, &recorded_message_id],
+        )
         .await
         .map_err(|error| {
             internal_error(format!(
@@ -358,9 +373,14 @@ pub(crate) async fn resolve_group_participation(
     ensure_project_write_access(&transaction, &project, &context, conversation.session_id).await?;
     ensure_conversation_access(&transaction, &conversation, &context).await?;
 
-    let participation_context =
-        load_group_participation_context(&transaction, &conversation, &project, context.user_id)
-            .await?;
+    let participation_context = load_group_participation_context(
+        &transaction,
+        &conversation,
+        &project,
+        context.user_id,
+        None,
+    )
+    .await?;
 
     transaction.commit().await.map_err(|error| {
         internal_error(format!(

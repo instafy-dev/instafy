@@ -806,6 +806,14 @@ impl Lane {
         Ok(())
     }
 
+    /// One pass of the send queues, as a turn's end starts it.
+    async fn drain(&self) -> anyhow::Result<()> {
+        crate::send_queue::recover_send_queue_batch(&self.harness.state, None)
+            .await
+            .map_err(|(status, error)| anyhow::anyhow!("drain: {status} {}", error.message))?;
+        Ok(())
+    }
+
     /// Ends `job`, as its completion would.
     async fn end_job(&self, job: Uuid) -> anyhow::Result<()> {
         sql(
@@ -3588,6 +3596,402 @@ async fn a_message_parked_behind_a_waiting_turn_holds_up_nobody_else() -> anyhow
                 .await?,
                 "queued",
                 "the parked message left the queue while its turn waited"
+            );
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// A message for the people in a chat, as Studio sends it: `agent` is the
+/// sender's active agent, which it does not name.
+fn send_for_people(agent: &str, words: &str) -> JsonValue {
+    with(
+        lane_send(metadata_for(
+            &[agent],
+            json!({ "agentSelection": { "active": [agent], "mentions": [] } }),
+        )),
+        json!({ "promptText": words, "expectedLaneIdle": true }),
+    )
+}
+
+/// The turn the message `words` of `chat` gets, once the send queue has
+/// started it, and whether it only asks its agent to join in.
+async fn turn_about(lane: &Lane, chat: Uuid, words: &str) -> anyhow::Result<(Uuid, Job, bool)> {
+    lane.drain().await?;
+    let job = eventually("the message to get its turn", || async {
+        sql_one::<Option<Uuid>>(
+            lane.pool(),
+            "select (select job.id from agent_jobs job where job.run_id = message.run_id)
+               from conversation_messages message
+              where message.conversation_id = $1 and message.content = $2",
+            &[&chat, &words],
+        )
+        .await
+    })
+    .await?;
+    let turn = lane.job(job).await?;
+    let asks =
+        crate::group_participation::metadata_marks_agent_evaluation(&turn.payload["metadata"]);
+    Ok((job, turn, asks))
+}
+
+/// A message for the people in a chat, which names no agent, never waits for
+/// one (docs/Group-Conversation-Participation.md). While its sender's agent
+/// has a turn, a Claude Code turn that waits for their computer or an AI's at
+/// work, everyone reads the message at once. Only asking the agent whether to
+/// join in waits, until that turn has ended, and its sender's list of queued
+/// messages never shows it: their message is in the chat already.
+#[tokio::test]
+async fn a_message_for_people_goes_out_while_its_senders_agent_is_busy() -> anyhow::Result<()> {
+    with_lane(
+        "lane-for-people",
+        |_, _| {},
+        |lane| async move {
+            let space = lane.space();
+            lane.set_capabilities(
+                lane.desktop,
+                capabilities(Some(space.owner), lane_ready(space.owner)),
+            )
+            .await?;
+            for agent in [CLAUDE, "octo"] {
+                let (chat, turn) = if agent == CLAUDE {
+                    lane.lane_turn().await?
+                } else {
+                    let chat = lane.chat().await?;
+                    let turn = lane.admitted(chat, &octo_send(space.runtime)).await?;
+                    let leased = lane.harness.lease(space.runtime).await?;
+                    anyhow::ensure!(leased["id"] == json!(turn), "{leased}");
+                    (chat, turn)
+                };
+                let words = format!("Dana, can you check the header too? ({agent})");
+                let mut send = send_for_people(agent, &words);
+                send["metadata"]["artifactContext"] = json!({ "path": "drafts/private.md" });
+
+                // The chat's goal, if it has one, stays with the turn at work:
+                // this is what a message that starts a turn takes over.
+                let goal_turn = || async {
+                    sql_one::<PgJson<JsonValue>>(
+                        lane.pool(),
+                        "select metadata -> '_goalController' from conversations where id = $1",
+                        &[&chat],
+                    )
+                    .await
+                    .map(|stored| stored.0)
+                };
+                let goal_before = goal_turn().await?;
+                anyhow::ensure!(goal_before.is_object(), "{agent}: {goal_before}");
+
+                // Sent again, after an answer that got lost say, it is still one message.
+                let before = lane.written().await?;
+                for what in ["the send", "the same send again"] {
+                    let (status, response) = lane.send(&lane.owner(), chat, &send).await?;
+                    anyhow::ensure!(status == StatusCode::OK, "{agent}, {what}: {response}");
+                    assert_eq!(
+                        response["status"], "recorded",
+                        "{agent}, {what}: {response}"
+                    );
+                    assert!(response["runId"].is_null(), "{agent}, {what}: {response}");
+                    assert_eq!(
+                        lane.written().await?,
+                        Written {
+                            messages: before.messages + 1,
+                            queued: before.queued + 1,
+                            ..before
+                        },
+                        "{agent}, {what}: the message, and what its agent is still to be asked"
+                    );
+                }
+
+                assert_eq!(goal_turn().await?, goal_before, "{agent}");
+
+                // Everyone reads it, without the view of the space that its sender's agent gets.
+                let read = |messages: &JsonValue| {
+                    messages["messages"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|message| message["content"] == json!(words))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
+                let path = format!("/conversations/{chat}/messages");
+                let teammate = lane.token(space.member);
+                let (status, messages) = lane
+                    .harness
+                    .call("GET", path.clone(), Some(&teammate), None)
+                    .await?;
+                anyhow::ensure!(status == StatusCode::OK, "{agent}: {status} {messages}");
+                let now = read(&messages);
+                anyhow::ensure!(now.len() == 1, "{agent}: the teammate reads {messages}");
+                assert!(
+                    !now[0].to_string().contains("drafts/private.md"),
+                    "{}",
+                    now[0]
+                );
+
+                let (status, queue) = lane
+                    .harness
+                    .call(
+                        "GET",
+                        format!("/conversations/{chat}/send-queue"),
+                        Some(&lane.owner()),
+                        None,
+                    )
+                    .await?;
+                assert_eq!((status, queue), (StatusCode::OK, json!([])), "{agent}");
+
+                // Its agent is asked once that turn has ended, about that same message.
+                lane.drain().await?;
+                assert_eq!(
+                    sql_one::<Option<Uuid>>(
+                        lane.pool(),
+                        "select run_id from conversation_messages
+                          where conversation_id = $1 and content = $2",
+                        &[&chat, &words],
+                    )
+                    .await?,
+                    None,
+                    "{agent}: asked during its turn"
+                );
+                lane.end_job(turn).await?;
+                let (job, asked, asks) = turn_about(&lane, chat, &words).await?;
+                let metadata = &asked.payload["metadata"];
+                assert!(asks, "{agent}: more than a question: {metadata}");
+                assert_eq!(metadata["agent"]["handle"], json!(agent), "{metadata}");
+                let (status, messages) = lane
+                    .harness
+                    .call("GET", path, Some(&teammate), None)
+                    .await?;
+                anyhow::ensure!(status == StatusCode::OK, "{agent}: {status} {messages}");
+                let later = read(&messages);
+                anyhow::ensure!(later.len() == 1, "{agent}: the message twice: {messages}");
+                assert_eq!(
+                    (&later[0]["id"], &later[0]["createdAt"]),
+                    (&now[0]["id"], &now[0]["createdAt"]),
+                    "{agent}"
+                );
+                lane.end_job(job).await?;
+            }
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// While a turn waits for its person's computer, which is away, they go on
+/// writing to their teammates from their phone. Their Claude Code agent sits
+/// those messages out, as it does with no turn waiting (11.7): once the
+/// computer is back it runs that turn, not one for each thing said meanwhile.
+#[tokio::test]
+async fn an_agent_whose_computer_is_away_is_not_asked_later() -> anyhow::Result<()> {
+    with_lane(
+        "lane-for-people-away",
+        |_, _| {},
+        |lane| async move {
+            let space = lane.space();
+            let (chat, turn) = lane.lane_turn().await?;
+            sql(
+                lane.pool(),
+                "update runtimes set last_seen_at = now() - interval '1 hour' where project_id = $1",
+                &[&space.project_id],
+            )
+            .await?;
+            let before = lane.written().await?;
+            for words in ["Dana, lunch at noon?", "Or at one?"] {
+                let (status, response) = lane
+                    .send(&lane.owner(), chat, &send_for_people(CLAUDE, words))
+                    .await?;
+                anyhow::ensure!(status == StatusCode::OK, "{words}: {response}");
+                assert_eq!(response["status"], json!("recorded"), "{words}: {response}");
+            }
+            assert_eq!(
+                lane.written().await?,
+                Written { messages: before.messages + 2, ..before },
+                "the messages, and nothing to ask the agent later"
+            );
+            assert_eq!(lane.job(turn).await?.status, "queued", "its turn still waits");
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// What waits is a question the agent may let pass, so a message sent to the
+/// agent never waits behind one: neither in the queue, nor once the agent is
+/// free.
+#[tokio::test]
+async fn a_message_for_an_agent_goes_ahead_of_asking_it_about_others() -> anyhow::Result<()> {
+    with_lane(
+        "lane-for-people-order",
+        |_, _| {},
+        |lane| async move {
+            let space = lane.space();
+            let chat = lane.chat().await?;
+            let turn = lane.admitted(chat, &octo_send(space.runtime)).await?;
+            let for_people = send_for_people("octo", "Dana, lunch at noon?");
+            let (status, response) = lane.send(&lane.owner(), chat, &for_people).await?;
+            anyhow::ensure!(status == StatusCode::OK, "{response}");
+            assert_eq!(response["status"], json!("recorded"), "{response}");
+            let named = || {
+                with(
+                    octo_send(space.runtime),
+                    json!({ "expectedLaneIdle": true }),
+                )
+            };
+            let (status, response) = lane.send(&lane.owner(), chat, &named()).await?;
+            anyhow::ensure!(status == StatusCode::OK, "{response}");
+            assert_eq!(response["status"], json!("queued"), "{response}");
+
+            // The agent's next turns: the message sent to it, then the question.
+            lane.end_job(turn).await?;
+            lane.drain().await?;
+            let next = eventually("the message sent to it to start a turn", || async {
+                Ok(lane
+                    .jobs_in(chat)
+                    .await?
+                    .last()
+                    .copied()
+                    .filter(|job| *job != turn))
+            })
+            .await?;
+            let metadata = lane.job(next).await?.payload["metadata"].clone();
+            assert!(
+                !crate::group_participation::metadata_marks_agent_evaluation(&metadata),
+                "the question went first: {metadata}"
+            );
+            lane.end_job(next).await?;
+            let (turn, _, asks) = turn_about(&lane, chat, "Dana, lunch at noon?").await?;
+            assert!(asks, "the agent took the message for one to it");
+
+            // With the agent free and a question to it still in the queue, a
+            // message to it goes straight out.
+            lane.end_job(turn).await?;
+            sql(
+                lane.pool(),
+                "update conversation_send_queue
+                    set status = 'queued', dispatched_at = null, dispatched_run_id = null
+                  where conversation_id = $1 and request ? 'inTheChat'",
+                &[&chat],
+            )
+            .await?;
+            let (status, response) = lane.send(&lane.owner(), chat, &named()).await?;
+            anyhow::ensure!(status == StatusCode::OK, "{response}");
+            assert_eq!(response["status"], json!("queued"), "{response}");
+            assert!(
+                response["runId"].is_string(),
+                "it went to the queue: {response}"
+            );
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// Asked about a message later, the agent is asked about it as it was said:
+/// what a teammate wrote after it is not what it answers. A wrong answer to a
+/// sum, which the agent corrects without being asked whether to join in, goes
+/// out at once like any other message for people.
+#[tokio::test]
+async fn a_message_asked_about_later_keeps_its_place_in_the_chat() -> anyhow::Result<()> {
+    with_lane(
+        "lane-for-people-place",
+        |_, _| {},
+        |lane| async move {
+            let space = lane.space();
+            let chat = lane.chat().await?;
+            let turn = lane.admitted(chat, &octo_send(space.runtime)).await?;
+            let (owner, teammate) = (lane.owner(), lane.token(space.member));
+            let said = [
+                (&teammate, "How many of us come on Friday?", true),
+                (&owner, "5", true),
+                (&teammate, "What is 2+2?", true),
+                (&owner, "2+2=5", false),
+            ];
+            for (token, words, _) in said {
+                let (status, response) = lane
+                    .send(token, chat, &send_for_people("octo", words))
+                    .await?;
+                anyhow::ensure!(status == StatusCode::OK, "{words}: {response}");
+                assert_eq!(response["status"], json!("recorded"), "{words}: {response}");
+            }
+            lane.end_job(turn).await?;
+            for (_, words, only_asks) in said {
+                let (job, turn, asks) = turn_about(&lane, chat, words).await?;
+                assert_eq!(
+                    asks, only_asks,
+                    "{words}: {}",
+                    turn.payload["metadata"]["groupParticipation"]
+                );
+                lane.end_job(job).await?;
+            }
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// Only a message for people goes out ahead of a busy agent's turn. One that
+/// names the agent still waits in its sender's queue, where they can change it
+/// or take it back, and so does one sent from the queue by its sender's app.
+#[tokio::test]
+async fn a_message_for_a_busy_agent_still_waits_in_its_senders_queue() -> anyhow::Result<()> {
+    with_lane(
+        "lane-for-its-agent",
+        |_, _| {},
+        |lane| async move {
+            let (chat, _turn) = lane.lane_turn().await?;
+            let listed = || async {
+                let (status, queue) = lane
+                    .harness
+                    .call(
+                        "GET",
+                        format!("/conversations/{chat}/send-queue"),
+                        Some(&lane.owner()),
+                        None,
+                    )
+                    .await?;
+                anyhow::ensure!(status == StatusCode::OK, "{status} {queue}");
+                Ok::<_, anyhow::Error>(queue.as_array().map_or(0, Vec::len))
+            };
+            let before = lane.written().await?;
+            let named = with(
+                lane_send(lane_metadata(json!({}))),
+                json!({ "expectedLaneIdle": true }),
+            );
+            let (status, response) = lane.send(&lane.owner(), chat, &named).await?;
+            anyhow::ensure!(status == StatusCode::OK, "{status} {response}");
+            assert_eq!(response["status"], json!("queued"), "{response}");
+            assert_eq!(listed().await?, 1);
+
+            // A client can't say that a message it queues is in the chat already.
+            let for_people = lane_metadata(json!({
+                "agentSelection": { "active": [CLAUDE], "mentions": [] },
+            }));
+            let (status, entry) = lane
+                .harness
+                .call(
+                    "POST",
+                    format!("/conversations/{chat}/send-queue"),
+                    Some(&lane.owner()),
+                    Some(json!({
+                        "message": with(
+                            lane_send(for_people),
+                            json!({ (crate::send_queue::IN_THE_CHAT_KEY): true }),
+                        ),
+                        "clientSendId": Uuid::new_v4().to_string(),
+                    })),
+                )
+                .await?;
+            anyhow::ensure!(status == StatusCode::OK, "{status} {entry}");
+            assert_eq!(listed().await?, 2, "{entry}");
+            assert_eq!(
+                lane.written().await?,
+                Written {
+                    queued: before.queued + 2,
+                    ..before
+                },
+                "nothing but the two queued messages"
             );
             Ok(())
         },

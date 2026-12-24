@@ -157,6 +157,11 @@ pub(crate) struct DispatchPromptResponse {
     pub(crate) status: String,
     #[serde(rename = "conversationId")]
     pub(crate) conversation_id: Option<Uuid>,
+    /// The message is in the chat, and its sender's agents, which have work
+    /// there, are still to be asked whether to join in. For the message route
+    /// alone (`goes_out_while_agents_work`), which leaves that to the queue.
+    #[serde(skip)]
+    pub(crate) agents_to_ask_later: bool,
 }
 
 /// Where one dispatch spent its time, for the send route's `Server-Timing`
@@ -306,6 +311,11 @@ pub(crate) struct DispatchPromptNormalized {
     /// Optimistic admission fence used by interactive composer sends. Callers
     /// that intentionally allow overlapping work leave this false.
     pub(crate) expected_lane_idle: bool,
+    /// With `expected_lane_idle`: a message for the people in the chat is
+    /// written there even when its sender's agents have work. Set only by the
+    /// message route, which then queues what is left to ask them
+    /// (`agents_to_ask_later`).
+    pub(crate) goes_out_while_agents_work: bool,
     // Controller-only authority, never populated from request metadata.
     pub(crate) support_claim: Option<crate::automations::support::Claim>,
     /// Controller-private queue reservation ignored by that entry's own lane
@@ -2022,6 +2032,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
                         job_ids: None,
                         status: "queued".to_string(),
                         conversation_id: Some(conversation.id),
+                        agents_to_ask_later: false,
                     });
                 }
                 if conversations::is_controller_enforced_silent_group_message(&existing.metadata) {
@@ -2052,30 +2063,16 @@ pub(crate) async fn process_dispatch_prompt_timed(
         if request.placement.is_some() || request.research_agent_id.is_some() {
             return Err(crate::forbidden("This message cannot start an agent turn."));
         }
-        let user_message = if existing_recorded_message.is_some()
-            || should_suppress_dispatch_user_message(&request.metadata)
-        {
-            None
-        } else {
-            Some(
-                conversations::record_conversation_message_without_dispatch(
-                    &transaction,
-                    &project,
-                    &conversation,
-                    &request,
-                    context,
-                )
-                .await?,
-            )
-        };
-        transaction.commit().await.map_err(|error| {
-            internal_error(format!(
-                "failed to record a message that starts no turn: {error}"
-            ))
-        })?;
-        if let Some(message) = user_message.as_ref() {
-            conversations::publish_conversation_message_event(&state.events, message);
-        }
+        record_without_a_turn(
+            state,
+            transaction,
+            context,
+            &project,
+            &conversation,
+            &request,
+            existing_recorded_message.is_some(),
+        )
+        .await?;
         return Ok(recorded_dispatch_response(conversation.id));
     }
 
@@ -2122,7 +2119,10 @@ pub(crate) async fn process_dispatch_prompt_timed(
         let rows = transaction
             .query(
                 concat!(
-                    "select id, run_id, payload from agent_jobs
+                    "select id, run_id, payload,
+                        status = 'queued' and lease_attempts = 0 and engine is not null
+                          as waits_for_a_computer
+                 from agent_jobs
                  where conversation_id = $1
                    and status in ('queued','leased')
                    and not (
@@ -2150,6 +2150,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 ))
             })?;
         let mut active_turns: HashMap<String, Vec<crate::message_turns::BusyTurn>> = HashMap::new();
+        // This person's agents each of whose turns here waits for one of
+        // their computers, with the first of those turns.
+        let mut waiting_agents: HashMap<String, Uuid> = HashMap::new();
         let mut has_unknown_active_lane = false;
         for row in rows {
             let payload = row.get::<_, PgJson<JsonValue>>("payload").0;
@@ -2162,6 +2165,13 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 .and_then(JsonValue::as_str)
                 .and_then(normalize_agent_handle);
             if let Some(handle) = handle {
+                if row.get::<_, bool>("waits_for_a_computer") {
+                    if !active_turns.contains_key(&handle) {
+                        waiting_agents.insert(handle.clone(), row.get("id"));
+                    }
+                } else {
+                    waiting_agents.remove(&handle);
+                }
                 active_turns
                     .entry(handle)
                     .or_default()
@@ -2174,7 +2184,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
             }
         }
         // A teammate's entry that waits behind their own local-engine turn,
-        // itself waiting for their computer, holds up nobody else either.
+        // itself waiting for their computer, holds up nobody else either. Nor
+        // does one that only asks agents about a message the chat has already
+        // (crate::send_queue::IN_THE_CHAT_KEY).
         let reservation_rows = transaction
             .query(
                 "select request
@@ -2190,6 +2202,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
                      or (
                        $2::uuid is null
                        and status = 'queued'
+                       and not (request ? 'inTheChat')
                        and not (
                          user_id is distinct from $3
                          and exists (
@@ -2248,6 +2261,65 @@ pub(crate) async fn process_dispatch_prompt_timed(
         if let Some(waits) = waits {
             busy_agent_turns = waits;
         } else {
+            // A message for the people in the chat never waits for an agent:
+            // everyone reads it now, and its sender's agents are asked whether
+            // to join in once they are free
+            // (docs/Group-Conversation-Participation.md). What a turn brings
+            // with it, the chat's goal say, stays with the one that asks them.
+            let for_the_people = request.goes_out_while_agents_work
+                && hand_back_claim.is_none()
+                && automatic_retry_claim.is_none()
+                && read_group_participation(
+                    &transaction,
+                    context,
+                    &project,
+                    &conversation,
+                    &request,
+                    strict_browser_runtime_id.is_some(),
+                    existing_recorded_message.as_ref(),
+                )
+                .await?
+                .is_some_and(|(participation, _)| {
+                    participation.domain
+                        != crate::group_participation::GroupParticipationDomain::Direct
+                });
+            if for_the_people {
+                // An agent whose turn waits for a computer that is away sits
+                // the message out, as it would with no turn here
+                // (docs/Local-Engine-Turns.md 11.7).
+                let mut agents_to_ask_later = false;
+                for handle in &requested_handles {
+                    let sits_it_out = match (waiting_agents.get(handle), context.user_id) {
+                        (Some(turn), Some(person)) => {
+                            crate::claude_code_lane::waits_for_a_computer_that_is_away(
+                                state,
+                                &transaction,
+                                &project.id,
+                                person,
+                                *turn,
+                            )
+                            .await?
+                        }
+                        _ => false,
+                    };
+                    agents_to_ask_later |= !sits_it_out;
+                }
+                conversations::strip_silent_group_views(&mut request.metadata);
+                record_without_a_turn(
+                    state,
+                    transaction,
+                    context,
+                    &project,
+                    &conversation,
+                    &request,
+                    existing_recorded_message.is_some(),
+                )
+                .await?;
+                return Ok(DispatchPromptResponse {
+                    agents_to_ask_later,
+                    ..recorded_dispatch_response(conversation.id)
+                });
+            }
             return Err((
                 StatusCode::CONFLICT,
                 Json(ApiError::with_details(
@@ -2330,236 +2402,199 @@ pub(crate) async fn process_dispatch_prompt_timed(
     // the agent_evaluation marker; the agent's participation skill decides
     // whether to answer or decline via the swallowed NO_RESPONSE sentinel.
     let mut skill_mode_ambient_evaluation = false;
-    let verified_custom_agent_mention =
-        has_verified_custom_agent_mention(&transaction, context.user_id, &request.metadata).await?;
-    let enforce_ambient_participation =
-        should_enforce_ambient_group_participation(AmbientDispatchGateInput {
-            intent: &request.intent,
-            prompt_text: &request.prompt_text,
-            metadata: &request.metadata,
-            request_thread_kind: request.thread_kind.as_deref(),
-            conversation_thread_kind: conversation.thread_kind.as_deref(),
-            has_plan_seed: request.plan_seed.is_some(),
-            has_tool_limits: request.tool_limits.is_some(),
-            has_repo_request: request.repo.is_some(),
-            has_preview_request: request.requested_preview == Some(true),
-            execution_mode: &request.execution_mode,
-            strict_browser_target: strict_browser_runtime_id.is_some(),
-            authenticated_human: context.user_id.is_some() && !context.is_service_role,
-            verified_custom_agent_mention,
-        });
-    if enforce_ambient_participation {
-        let reply_targets = crate::group_participation::resolve_group_participation_reply_targets(
-            &transaction,
-            &conversation.id,
-            &request.metadata,
-        )
-        .await?;
-        if !reply_targets.reply_to_other_agent {
-            let participation_context =
-                crate::group_participation::load_group_participation_context(
+    if let Some((base_participation, participation_context)) = read_group_participation(
+        &transaction,
+        context,
+        &project,
+        &conversation,
+        &request,
+        strict_browser_runtime_id.is_some(),
+        existing_recorded_message.as_ref(),
+    )
+    .await?
+    {
+        let arithmetic_coverage = crate::group_participation::resolve_arithmetic_coverage(
+            &base_participation,
+            &participation_context,
+        );
+        let arithmetic_coverage = match arithmetic_coverage {
+            Some(coverage)
+                if coverage.action
+                    == crate::group_participation::ArithmeticCoverageAction::AwaitActiveOcto =>
+            {
+                crate::group_participation::revalidate_awaited_default_octo_job(
                     &transaction,
-                    &conversation,
-                    &project,
-                    context.user_id,
+                    &project.id,
+                    &conversation.id,
+                    coverage,
                 )
-                .await?;
-            let base_participation = crate::group_participation::classify_group_participation(
-                &request.prompt_text,
-                participation_context.participant_count,
-                false,
-                reply_targets.reply_to_octo,
-                reply_targets.reply_to_human,
-                crate::group_participation::extract_target_message_id(Some(&request.metadata)),
-                participation_context.previous_user_content.as_deref(),
-            );
-            let arithmetic_coverage = crate::group_participation::resolve_arithmetic_coverage(
-                &base_participation,
-                &participation_context,
-            );
-            let arithmetic_coverage = match arithmetic_coverage {
-                Some(coverage)
-                    if coverage.action
-                        == crate::group_participation::ArithmeticCoverageAction::AwaitActiveOcto =>
+                .await?
+            }
+            coverage => coverage,
+        };
+        let mut canceled_arithmetic_coverage = None;
+        let mut covered_refund_org_id = None;
+        let mut canceled_job_input_state_updates = Vec::new();
+        let mut participation = match arithmetic_coverage {
+            Some(coverage)
+                if coverage.action
+                    == crate::group_participation::ArithmeticCoverageAction::CancelActiveOcto =>
+            {
+                if let Some(canceled) = crate::group_participation::cancel_covered_default_octo_job(
+                    &transaction,
+                    &project.id,
+                    &conversation.id,
+                    coverage,
+                )
+                .await?
                 {
-                    crate::group_participation::revalidate_awaited_default_octo_job(
-                        &transaction,
-                        &project.id,
-                        &conversation.id,
+                    covered_refund_org_id = canceled.refunded_org_id;
+                    canceled_job_input_state_updates.extend(
+                        crate::send_intents::reject_unacknowledged_inputs_for_job(
+                            &transaction,
+                            &coverage.job_id,
+                            "agent job was canceled before input acknowledgement",
+                        )
+                        .await?,
+                    );
+                    canceled_arithmetic_coverage = Some(coverage);
+                    crate::group_participation::apply_arithmetic_coverage(
+                        base_participation,
                         coverage,
                     )
-                    .await?
-                }
-                coverage => coverage,
-            };
-            let mut canceled_arithmetic_coverage = None;
-            let mut covered_refund_org_id = None;
-            let mut canceled_job_input_state_updates = Vec::new();
-            let mut participation = match arithmetic_coverage {
-                Some(coverage)
-                    if coverage.action
-                        == crate::group_participation::ArithmeticCoverageAction::CancelActiveOcto =>
-                {
-                    if let Some(canceled) =
-                        crate::group_participation::cancel_covered_default_octo_job(
-                            &transaction,
-                            &project.id,
-                            &conversation.id,
-                            coverage,
-                        )
-                        .await?
-                    {
-                        covered_refund_org_id = canceled.refunded_org_id;
-                        canceled_job_input_state_updates.extend(
-                            crate::send_intents::reject_unacknowledged_inputs_for_job(
-                                &transaction,
-                                &coverage.job_id,
-                                "agent job was canceled before input acknowledgement",
-                            )
-                            .await?,
-                        );
-                        canceled_arithmetic_coverage = Some(coverage);
-                        crate::group_participation::apply_arithmetic_coverage(
-                            base_participation,
-                            coverage,
-                        )
-                    } else {
-                        base_participation
-                    }
-                }
-                Some(coverage) => crate::group_participation::apply_arithmetic_coverage(
-                    base_participation,
-                    coverage,
-                ),
-                None => base_participation,
-            };
-            // Ambient turns (reason skill_mode_ambient) dispatch as agent
-            // evaluations. A managed-AI turn while managed AI is hard-disabled
-            // and the sender has no credential cannot run an evaluation job;
-            // that fallback records the human's chat message without dispatch
-            // so it still lands instead of erroring.
-            let ambient_agent_evaluation =
-                participation.reason == crate::group_participation::SKILL_MODE_AMBIENT_REASON;
-            let dispatch_agent_evaluation = if ambient_agent_evaluation {
-                if !dispatch_requires_ai_access(&request.intent) || state.config.managed_ai_enabled
-                {
-                    true
                 } else {
-                    // With managed AI off, an evaluation needs an AI of the
-                    // sender's own: their default connection, or agents that
-                    // all run on their own Claude Code (crate::claude_code_lane).
-                    credentials::load_default_credential_id(&transaction, context.user_id)
-                        .await?
-                        .is_some()
-                        || match context.user_id {
-                            Some(user_id) => selects_only_claude_code_agents(
-                                &transaction,
-                                user_id,
-                                &request.metadata,
-                            )
-                            .await
-                            .map_err(|error| {
-                                internal_error(format!(
-                                    "failed to read the sender's Claude Code agents: {error}"
-                                ))
-                            })?,
-                            None => false,
-                        }
+                    base_participation
                 }
-            } else {
-                false
-            };
-            if dispatch_agent_evaluation {
-                crate::group_participation::inject_skill_mode_agent_evaluation_metadata(
-                    &mut request.metadata,
-                );
-                skill_mode_ambient_evaluation = true;
-            } else {
-                if ambient_agent_evaluation {
-                    // Record-only fallback: stamp the controller-silent marker
-                    // so idempotent retries recognize the delivered message.
-                    participation.decision =
-                        crate::group_participation::GroupParticipationDecision::Silent;
-                }
-                crate::group_participation::inject_group_participation_metadata(
-                    &mut request.metadata,
-                    &participation,
-                );
             }
-            if !dispatch_agent_evaluation
-                && participation.decision
-                    == crate::group_participation::GroupParticipationDecision::Silent
+            Some(coverage) => {
+                crate::group_participation::apply_arithmetic_coverage(base_participation, coverage)
+            }
+            None => base_participation,
+        };
+        // Ambient turns (reason skill_mode_ambient) dispatch as agent
+        // evaluations. A managed-AI turn while managed AI is hard-disabled
+        // and the sender has no credential cannot run an evaluation job;
+        // that fallback records the human's chat message without dispatch
+        // so it still lands instead of erroring.
+        let ambient_agent_evaluation =
+            participation.reason == crate::group_participation::SKILL_MODE_AMBIENT_REASON;
+        let dispatch_agent_evaluation = if ambient_agent_evaluation {
+            if !dispatch_requires_ai_access(&request.intent) || state.config.managed_ai_enabled {
+                true
+            } else {
+                // With managed AI off, an evaluation needs an AI of the
+                // sender's own: their default connection, or agents that
+                // all run on their own Claude Code (crate::claude_code_lane).
+                credentials::load_default_credential_id(&transaction, context.user_id)
+                    .await?
+                    .is_some()
+                    || match context.user_id {
+                        Some(user_id) => selects_only_claude_code_agents(
+                            &transaction,
+                            user_id,
+                            &request.metadata,
+                        )
+                        .await
+                        .map_err(|error| {
+                            internal_error(format!(
+                                "failed to read the sender's Claude Code agents: {error}"
+                            ))
+                        })?,
+                        None => false,
+                    }
+            }
+        } else {
+            false
+        };
+        if dispatch_agent_evaluation {
+            crate::group_participation::inject_skill_mode_agent_evaluation_metadata(
+                &mut request.metadata,
+            );
+            skill_mode_ambient_evaluation = true;
+        } else {
+            if ambient_agent_evaluation {
+                // Record-only fallback: stamp the controller-silent marker
+                // so idempotent retries recognize the delivered message.
+                participation.decision =
+                    crate::group_participation::GroupParticipationDecision::Silent;
+            }
+            crate::group_participation::inject_group_participation_metadata(
+                &mut request.metadata,
+                &participation,
+            );
+        }
+        if !dispatch_agent_evaluation
+            && participation.decision
+                == crate::group_participation::GroupParticipationDecision::Silent
+        {
+            if request.placement.is_some() {
+                return Err(bad_request("Mention an agent to start a placed turn."));
+            }
+            conversations::strip_silent_group_views(&mut request.metadata);
+            let (user_message, silenced_existing_message) = match existing_recorded_message.as_ref()
             {
-                if request.placement.is_some() {
-                    return Err(bad_request("Mention an agent to start a placed turn."));
-                }
-                conversations::strip_silent_group_views(&mut request.metadata);
-                let (user_message, silenced_existing_message) =
-                    match existing_recorded_message.as_ref() {
-                        Some(existing) => {
-                            let updated =
-                                conversations::persist_controller_enforced_group_participation(
-                                    &transaction,
-                                    existing,
-                                    &request.metadata,
-                                )
-                                .await?;
-                            (None, Some(updated))
-                        }
-                        None => (
-                            Some(
-                                conversations::record_conversation_message_without_dispatch(
-                                    &transaction,
-                                    &project,
-                                    &conversation,
-                                    &request,
-                                    context,
-                                )
-                                .await?,
-                            ),
-                            None,
-                        ),
-                    };
-                transaction.commit().await.map_err(|error| {
-                    internal_error(format!(
-                        "failed to finalize ambient human-only message: {error}"
-                    ))
-                })?;
-                crate::send_intents::publish_job_input_state_updates(
-                    state,
-                    &canceled_job_input_state_updates,
-                );
-                if let Some(message) = user_message.as_ref() {
-                    conversations::publish_conversation_message_event(&state.events, message);
-                }
-                if let Some(message) = silenced_existing_message.as_ref() {
-                    // Clients already hold this row from the record path and
-                    // upsert message_created events by id, so republishing the
-                    // updated record delivers the controller-silenced marker.
-                    // Push notifications went out when it was first recorded.
-                    conversations::publish_conversation_message_event(&state.events, message);
-                }
-                if let Some(coverage) = canceled_arithmetic_coverage {
-                    conversations::publish_job_run_cancellation_events(
-                        state,
-                        &mut *connection,
-                        project.id,
-                        conversation.id,
-                        &[(coverage.job_id, coverage.run_id)],
-                        crate::group_participation::HUMAN_ANSWER_CANCELLATION_REASON,
+                Some(existing) => {
+                    let updated = conversations::persist_controller_enforced_group_participation(
+                        &transaction,
+                        existing,
+                        &request.metadata,
                     )
-                    .await;
-                    crate::send_queue::spawn_send_queue_drain(state.clone(), conversation.id);
+                    .await?;
+                    (None, Some(updated))
                 }
-                if let Some(org_id) = covered_refund_org_id {
-                    crate::credits::spawn_credits_updated(
-                        state,
-                        org_id,
-                        crate::credits::CREDITS_UPDATED_LEDGER,
-                    );
-                }
-                return Ok(recorded_dispatch_response(conversation.id));
+                None => (
+                    Some(
+                        conversations::record_conversation_message_without_dispatch(
+                            &transaction,
+                            &project,
+                            &conversation,
+                            &request,
+                            context,
+                        )
+                        .await?,
+                    ),
+                    None,
+                ),
+            };
+            transaction.commit().await.map_err(|error| {
+                internal_error(format!(
+                    "failed to finalize ambient human-only message: {error}"
+                ))
+            })?;
+            crate::send_intents::publish_job_input_state_updates(
+                state,
+                &canceled_job_input_state_updates,
+            );
+            if let Some(message) = user_message.as_ref() {
+                conversations::publish_conversation_message_event(&state.events, message);
             }
+            if let Some(message) = silenced_existing_message.as_ref() {
+                // Clients already hold this row from the record path and
+                // upsert message_created events by id, so republishing the
+                // updated record delivers the controller-silenced marker.
+                // Push notifications went out when it was first recorded.
+                conversations::publish_conversation_message_event(&state.events, message);
+            }
+            if let Some(coverage) = canceled_arithmetic_coverage {
+                conversations::publish_job_run_cancellation_events(
+                    state,
+                    &mut *connection,
+                    project.id,
+                    conversation.id,
+                    &[(coverage.job_id, coverage.run_id)],
+                    crate::group_participation::HUMAN_ANSWER_CANCELLATION_REASON,
+                )
+                .await;
+                crate::send_queue::spawn_send_queue_drain(state.clone(), conversation.id);
+            }
+            if let Some(org_id) = covered_refund_org_id {
+                crate::credits::spawn_credits_updated(
+                    state,
+                    org_id,
+                    crate::credits::CREDITS_UPDATED_LEDGER,
+                );
+            }
+            return Ok(recorded_dispatch_response(conversation.id));
         }
     }
 
@@ -4945,6 +4980,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
         },
         status: "queued".to_string(),
         conversation_id: request.conversation_id,
+        agents_to_ask_later: false,
     })
 }
 
@@ -5075,6 +5111,7 @@ pub(crate) fn normalize_dispatch_request(
         runtime_display_name,
         prefer_runtime,
         expected_lane_idle: false,
+        goes_out_while_agents_work: false,
         support_claim: None,
         dispatch_queue_entry_id: None,
         goal_wakeup: None,
@@ -5410,6 +5447,111 @@ struct AmbientDispatchGateInput<'a> {
     verified_custom_agent_mention: bool,
 }
 
+/// What the controller's own gate says of a message that names no agent, and
+/// what it read of the chat to say so (docs/Group-Conversation-Participation.md).
+/// None for one that goes straight to an agent: named in it, replied to, in a
+/// browser, or not a person's. `recorded` is the message's own row, when the
+/// chat holds it already.
+async fn read_group_participation(
+    transaction: &Transaction<'_>,
+    context: &RequestContext,
+    project: &ProjectRecord,
+    conversation: &conversations::ConversationRecord,
+    request: &DispatchPromptNormalized,
+    strict_browser_target: bool,
+    recorded: Option<&conversations::ConversationMessageRow>,
+) -> Result<
+    Option<(
+        crate::group_participation::GroupParticipationResolution,
+        crate::group_participation::GroupParticipationContext,
+    )>,
+    (StatusCode, Json<ApiError>),
+> {
+    let verified_custom_agent_mention =
+        has_verified_custom_agent_mention(transaction, context.user_id, &request.metadata).await?;
+    if !should_enforce_ambient_group_participation(AmbientDispatchGateInput {
+        intent: &request.intent,
+        prompt_text: &request.prompt_text,
+        metadata: &request.metadata,
+        request_thread_kind: request.thread_kind.as_deref(),
+        conversation_thread_kind: conversation.thread_kind.as_deref(),
+        has_plan_seed: request.plan_seed.is_some(),
+        has_tool_limits: request.tool_limits.is_some(),
+        has_repo_request: request.repo.is_some(),
+        has_preview_request: request.requested_preview == Some(true),
+        execution_mode: &request.execution_mode,
+        strict_browser_target,
+        authenticated_human: context.user_id.is_some() && !context.is_service_role,
+        verified_custom_agent_mention,
+    }) {
+        return Ok(None);
+    }
+    let reply_targets = crate::group_participation::resolve_group_participation_reply_targets(
+        transaction,
+        &conversation.id,
+        &request.metadata,
+    )
+    .await?;
+    if reply_targets.reply_to_other_agent {
+        return Ok(None);
+    }
+    let read = crate::group_participation::load_group_participation_context(
+        transaction,
+        conversation,
+        project,
+        context.user_id,
+        recorded.map(|message| message.id),
+    )
+    .await?;
+    let participation = crate::group_participation::classify_group_participation(
+        &request.prompt_text,
+        read.participant_count,
+        false,
+        reply_targets.reply_to_octo,
+        reply_targets.reply_to_human,
+        crate::group_participation::extract_target_message_id(Some(&request.metadata)),
+        read.previous_user_content.as_deref(),
+    );
+    Ok(Some((participation, read)))
+}
+
+/// Writes a person's message in its chat without starting a turn, unless the
+/// chat holds it already, and shows it to everyone there. Nothing else of the
+/// dispatch follows, so it ends the transaction.
+async fn record_without_a_turn(
+    state: &AppState,
+    transaction: Transaction<'_>,
+    context: &RequestContext,
+    project: &ProjectRecord,
+    conversation: &conversations::ConversationRecord,
+    request: &DispatchPromptNormalized,
+    is_recorded: bool,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    let message = if is_recorded || should_suppress_dispatch_user_message(&request.metadata) {
+        None
+    } else {
+        Some(
+            conversations::record_conversation_message_without_dispatch(
+                &transaction,
+                project,
+                conversation,
+                request,
+                context,
+            )
+            .await?,
+        )
+    };
+    transaction.commit().await.map_err(|error| {
+        internal_error(format!(
+            "failed to record a message that starts no turn: {error}"
+        ))
+    })?;
+    if let Some(message) = message.as_ref() {
+        conversations::publish_conversation_message_event(&state.events, message);
+    }
+    Ok(())
+}
+
 fn should_enforce_ambient_group_participation(input: AmbientDispatchGateInput<'_>) -> bool {
     if !input.authenticated_human
         || input.intent != DEFAULT_PROMPT_INTENT
@@ -5616,6 +5758,7 @@ fn recorded_dispatch_response(conversation_id: Uuid) -> DispatchPromptResponse {
         job_ids: None,
         status: "recorded".to_string(),
         conversation_id: Some(conversation_id),
+        agents_to_ask_later: false,
     }
 }
 
