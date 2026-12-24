@@ -1,4 +1,5 @@
 import type { ChatMessage } from "../types";
+import { agentToAsk, type AskableAgents } from "./agentToAsk";
 import { extractAgentIdentityFromMetadata } from "./chatAssistantIdentity";
 import { agentJobThreadReplies } from "./chatMessagePresentation";
 
@@ -159,33 +160,24 @@ export function quotedMessage(row: ChatMessage, selectedText: string): ChatMessa
 }
 
 /**
- * What "Summarize" and "Explain more" send under the quote. They always ask an
- * agent: the one whose words these are, else the one a message goes to now.
- * It is named where the message would not reach it by itself: another agent
- * would get it, or teammates are in the chat, where a message that names
- * nobody is for them and agents only decide whether to join in.
+ * What "Summarize" and "Explain more" send under the quote. An agent's words
+ * always have an agent to ask (`agentToAsk`). A person's go to whoever a
+ * message goes to now, who can be the teammates alone.
  */
 export function askAboutSelection({
   action,
   quoted,
-  currentAgents,
-  nameableAgents,
-  hasTeammates,
+  ...agents
 }: {
   action: Exclude<MessageSelectionReplyAction, "reply">;
   /** The message the words are in (`quotedMessage`). */
   quoted: ChatMessage;
-  /** Who a message that names nobody goes to. */
-  currentAgents: readonly string[];
-  /** The agents this person can use here. */
-  nameableAgents: readonly string[];
-  hasTeammates: boolean;
-}): string {
+} & AskableAgents): string {
   const request = action === "summarize" ? "Summarize" : "Explain more";
-  const current = currentAgents.length === 1 ? currentAgents[0]! : null;
-  const author = quoted.role === "assistant" ? extractAgentIdentityFromMetadata(quoted.metadata)?.handle : null;
-  const asked = author && nameableAgents.includes(author) ? author : current;
-  return asked && (hasTeammates || asked !== current) ? `@${asked} ${request}` : request;
+  const personsWords = quoted.role !== "assistant";
+  if (personsWords && agents.currentAgents.length !== 1) return request;
+  const author = personsWords ? null : extractAgentIdentityFromMetadata(quoted.metadata)?.handle;
+  return `${agentToAsk(author, agents).mention}${request}`;
 }
 
 export function buildMessageSelectionReplyContext({

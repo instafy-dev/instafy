@@ -144,7 +144,8 @@ function stateAfter(question: ChoiceQuestion, text: string): ChoiceQuestionState
 // way. Nobody answered anything with them.
 const PROMPTS_NOBODY_WROTE = ["automation", "goalContinuation"];
 
-function isPersonsMessage(message: ChatMessage): boolean {
+/** Whether a person wrote this message, as far as its stamps tell. */
+export function isPersonsMessage(message: ChatMessage): boolean {
   return (
     message.role === "user" &&
     !isBrowserNoticePrompt(message) &&

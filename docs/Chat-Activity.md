@@ -111,8 +111,9 @@ source button opens the original message when available. These shortcuts affect
 only the display. They never shorten what you send.
 
 **Explain more** and **Summarize selection**, in the menu of selected text, ask the agent whose
-words you selected. If you can't use that agent, or a person wrote the words, they ask the agent
-you are talking to. In a chat with teammates the message names the agent, so that it answers.
+words you selected. If you can't use that agent, they ask the one you are talking to, or Octo when
+you are talking to none. For a person's words they ask the agent you are talking to. In a chat with
+teammates the message names the agent, so that it answers.
 
 Open an inline chat link to see that conversation. On a narrow chat, a count such as
 **+2** reveals the remaining links in a group. Use **View changes** next to code, or **More change actions → View technical changes**
@@ -629,8 +630,16 @@ save, refresh or stop pushes, so History then lists it under Unsaved work, as a 
 keeps the version it undid. The machine then reloads and pictures those files' sites (below). A
 failed save, and a turn whose Stop came after its model was done, keep the Undo that asks the
 agent, as does a file the space's history leaves out (tmp, dependencies), which stays as it is.
-"Ask the agent to undo it" sends a message in the person's name that names the change by its time,
-never by an id.
+"Ask the agent to undo it" sends a message in the person's name that names the change by its time
+(and its day, unless that is today), never by an id. It asks one agent: the one whose change it is
+when the person can use it, else the one they talk to in the chat, else Octo. The message starts
+with that agent's name where it would not reach that agent alone by itself: another one would get
+it, or teammates are in the chat, where a message that names nobody is for them
+(`agentToAsk.ts`, which the buttons on selected text go by too). An agent finds its own message by
+the id in the metadata. One that can't is also told what was asked for ("Please undo the change
+from your message at 8:47 AM, for “Write the notes page”"): an agent on Claude Code, which gets a
+message's words and nothing else, and one that undoes another agent's change ("from claude’s
+message").
 
 The chat's next turn does not save such a change with its own. A save takes whole files, so a turn
 that changed a file still holding a stopped turn's unsaved change used to save both, and nothing
