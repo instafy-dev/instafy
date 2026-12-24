@@ -185,11 +185,16 @@ struct BoundGoal {
 /// lock would also wait for every transaction that inserted a row referencing
 /// the conversation, so a teammate writing its message (that insert, then the
 /// same update) would deadlock with them.
+///
+/// `changes_it`: the job is about to change the goal. One whose agent was only
+/// asked whether to join in (`super::bind_dispatch`) takes the goal over with
+/// that change, while it is still whose it was when the agent was asked.
 async fn load_bound_goal(
     transaction: &Transaction<'_>,
     job_id: Uuid,
     payload: &Value,
     conversation_id: Uuid,
+    changes_it: bool,
 ) -> StateResult<Option<BoundGoal>> {
     let Some((revision, owner)) = binding(payload) else {
         return Ok(None);
@@ -216,9 +221,15 @@ async fn load_bound_goal(
     let source_payload: Value = row.get::<_, PgJson<Value>>("payload").0;
     let role: Option<String> = row.get("agent_role");
     let prompt_owner: Option<Uuid> = row.get("user_id");
-    let metadata: Value = row
+    let mut metadata: Value = row
         .get::<_, Option<Value>>("metadata")
         .unwrap_or_else(|| json!({}));
+    let current = uuid_at(&metadata, "/_goalController/revision");
+    if changes_it
+        && source_payload.pointer("/metadata/_controllerGoal/takesOver") == Some(&json!(current))
+    {
+        metadata["_goalController"] = json!({"revision": revision, "ownerUserId": owner});
+    }
     if binding(&source_payload) != Some((revision, owner))
         || prompt_owner != Some(owner)
         || role.as_deref() == Some("worker")
@@ -283,7 +294,8 @@ pub(crate) async fn apply_runtime_update(
     metadata: &Value,
     content: &str,
 ) -> StateResult<Option<ConversationRecord>> {
-    let Some(bound) = load_bound_goal(transaction, job_id, payload, conversation_id).await? else {
+    let Some(bound) = load_bound_goal(transaction, job_id, payload, conversation_id, true).await?
+    else {
         return Ok(None);
     };
     if bound.job_status != "leased" {
@@ -347,7 +359,8 @@ pub(crate) async fn settle_job(
     outcome: &str,
     goes_on_another_ai: bool,
 ) -> StateResult<Option<ConversationRecord>> {
-    let Some(bound) = load_bound_goal(transaction, job_id, payload, conversation_id).await? else {
+    let Some(bound) = load_bound_goal(transaction, job_id, payload, conversation_id, false).await?
+    else {
         return Ok(None);
     };
     let Some(mut goal) = bound.goal else {
@@ -506,8 +519,14 @@ pub(crate) async fn block_for_unstarted_team_lead(
         return Ok(None);
     };
     let payload: Value = row.get::<_, PgJson<Value>>("payload").0;
-    let Some(bound) =
-        load_bound_goal(transaction, planning_job_id, &payload, conversation_id).await?
+    let Some(bound) = load_bound_goal(
+        transaction,
+        planning_job_id,
+        &payload,
+        conversation_id,
+        false,
+    )
+    .await?
     else {
         return Ok(None);
     };

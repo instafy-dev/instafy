@@ -4766,7 +4766,6 @@ pub(crate) async fn agent_complete(
         crate::send_queue::spawn_send_queue_drain(state.clone(), conversation_id);
     }
 
-    let has_goal_binding = job_payload.pointer("/metadata/_controllerGoal").is_some();
     let settlement = CompletionSettlement {
         project_id,
         job_id: job_uuid,
@@ -4794,7 +4793,9 @@ pub(crate) async fn agent_complete(
         warn!(job_id = %job_uuid, ?error, "agent completion settlement did not finish");
     }
 
-    if has_goal_binding {
+    // The next step of the chat's goal follows its own turn, or waited for this
+    // one to end.
+    if run_conversation_id.is_some() {
         crate::conversation_goals::wake_after_completion(state.clone(), job_uuid);
     }
 

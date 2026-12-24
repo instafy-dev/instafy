@@ -98,7 +98,7 @@ async fn limit_of(lane: &Lane, sign_in: SignIn) -> anyhow::Result<Option<DateTim
 
 /// A send of [`WORDS`] to the sender's own `handle`, naming `runtime`, which a
 /// Codex turn is pinned to and a lane turn drops.
-fn send_to(handle: &str, runtime: Uuid) -> JsonValue {
+pub(super) fn send_to(handle: &str, runtime: Uuid) -> JsonValue {
     json!({
         "promptText": WORDS,
         "intent": "feature",
@@ -1633,7 +1633,7 @@ async fn a_turn_on_a_backup_of_another_provider_runs_that_backups_default_model(
 
 /// A new chat of the owner's with an active goal they saved themselves, so
 /// that it holds their own words.
-async fn goal_chat(lane: &Lane) -> anyhow::Result<Uuid> {
+pub(super) async fn goal_chat(lane: &Lane) -> anyhow::Result<Uuid> {
     let chat = lane.chat().await?;
     let (status, saved) = lane
         .harness
@@ -1673,7 +1673,7 @@ async fn unsaved_goal_chat(lane: &Lane) -> anyhow::Result<Uuid> {
 }
 
 /// The job of the goal's next step after `source`, once its wake-up sent it.
-async fn goals_next_step(lane: &Lane, source: Uuid) -> anyhow::Result<Uuid> {
+pub(super) async fn goals_next_step(lane: &Lane, source: Uuid) -> anyhow::Result<Uuid> {
     let run: Uuid = eventually("the goal's next step to be sent", || async {
         let row = lane
             .pool()
