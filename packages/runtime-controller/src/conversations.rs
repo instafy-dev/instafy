@@ -1213,6 +1213,10 @@ pub(crate) async fn update_conversation_metadata(
         None,
         payload,
     );
+    if metadata_value.get("instafyGoal").is_some() {
+        crate::send_queue::drop_outdated_goal_turns(&state, &*connection, updated.id).await;
+    }
+    drop(connection);
 
     Ok(Json(ProjectConversationPayload {
         id: updated.id,

@@ -233,6 +233,12 @@ question holds it until it is handed back to its worker or expires. If the final
 lead is refused, or a lost checkpoint is given up, while the planning job still
 holds the goal, the goal is blocked with the reason.
 
+A goal's turn that waits in the send queue for a busy agent goes with its goal.
+Once the goal is paused, cleared, set anew or stopped, the turn leaves its
+person's queue. One that was already on its way out is refused (`goal_changed`)
+and leaves the same way, not as a failed message. Taking the turn out of the
+queue pauses the goal, unless another turn works on it by then.
+
 A successful goal turn records one durable wakeup in
 `conversation_goal_continuations`, in the completion transaction. Completion
 normally wakes it immediately; a staggered 30-second sweep recovers interrupted
