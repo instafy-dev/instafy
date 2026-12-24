@@ -258,7 +258,7 @@ A terminal command is no AI turn: its targets run as for any agent. Nothing asks
 
 The lane's other refusals, outside the gate, follow D-G: 403 `claude_code_turn_takes_no_secrets` and `claude_code_turn_has_no_job_token` (2.5), 403 `claude_code_turn_starts_no_turns` (2.6), 409 `claude_code_turn_takes_no_input` (2.8) and 403 `claude_code_turn_has_no_proxy` (2.9). A team plan whose workers name a Claude Code agent is refused when it is made, by the same 422, and its planning turn ends with that refusal's text (RC/multi_agent_plan.rs).
 
-**Ambient evaluations.** In a group chat, an un-addressed message is dispatched to its sender's agents as evaluations (RC/dispatch.rs `should_enforce_ambient_group_participation`). A Claude Code target's evaluation runs only when one of its person's computers could take it now (`claude_code_lane::a_computer_is_ready`, the lease clause's runtime conditions plus `runtime_not_dispatch_ready_detail`). Otherwise its run is closed as `canceled`, with `metadata.claudeCodeSkipped: {"reason": "computer_away"}` and no job, as a managed participant on a private runtime is skipped, and the agent sits the message out (11.7).
+**Ambient evaluations.** In a group chat, an un-addressed message is dispatched to its sender's agents as evaluations (RC/dispatch.rs `should_enforce_ambient_group_participation`). A Claude Code target's evaluation runs only when one of its person's computers could take it now (`claude_code_lane::a_computer_is_ready`, the lease clause's runtime conditions plus `runtime_not_dispatch_ready_detail`). Otherwise its run is closed as `canceled`, with `metadata.claudeCodeSkipped: {"reason": "computer_away"}` and no job, as a managed participant on a private runtime is skipped, and the agent sits the message out (11.7). It sits out a message L1-L3 would refuse the same way, with that refusal's reason, such as `attachments` or `too_long`: the message is for the people in the chat, so it goes out.
 
 ### 2.3 What admission changes in the rest of dispatch
 
@@ -1723,7 +1723,7 @@ Hosted runtimes never lease one. The rest of 2.4 stays: a lane job is never batc
 
 **A turn that started runs once.** A lane job is leased once (`lease_attempts = 1`). A turn that is interrupted, because its runtime stopped, crashed or slept past its lease, fails as `claude_code_machine_stopped` or `run_once_interrupted` (2.9, 3.6), and nothing runs it again by itself: its partial work is in the folder and in its Claude Code session. A runtime stop now fails only the lane job that runtime leased. Waiting ones have no pin and keep waiting.
 
-**Evaluations do not wait** (D38). An ambient evaluation asks the agent whether to join in now. When none of the person's runtimes in the space could lease it at dispatch, by the lease clause's runtime conditions and `runtime_not_dispatch_ready_detail`, its run is closed without a job, as `skip_managed_ai_ambient_participant` closes a managed participant's, with `claudeCodeSkipped: {"reason": "computer_away"}` on the run, and the agent sits that message out.
+**Evaluations do not wait** (D38). An ambient evaluation asks the agent whether to join in now. When none of the person's runtimes in the space could lease it at dispatch, by the lease clause's runtime conditions and `runtime_not_dispatch_ready_detail`, its run is closed without a job, as `skip_managed_ai_ambient_participant` closes a managed participant's, with `claudeCodeSkipped: {"reason": "computer_away"}` on the run, and the agent sits that message out. An evaluation of a message Claude Code cannot take (11.4), a picture for a teammate say, never refuses that message either: the agent sits it out too, and `reason` is the refusal's. Named in the message, the agent is asked to answer, and the send is refused as ever.
 
 **No source piles up turns** (D39). An automation whose last run still waits for a computer skips its due run quietly and schedules its next one: the waiting run's own row already says that it waits. When a person's message in its thread found an agent busy (D61, 11.22), neither that agent's part nor a later one that waits for it makes it skip while the turn that agent already had has not ended: they wait for that turn, not for a computer, and a due run goes while a turn runs. A goal's wake-up needs the chat's agent idle (`expected_lane_idle`, RC/conversation_goals/mod.rs), so it never adds a turn behind one that waits. A message to an agent whose turn waits goes to the send queue, as for any busy agent, and drains when that turn ends. One that also names an idle agent goes out at once instead, and its part for the waiting agent waits behind that turn (D61, 11.22).
 
@@ -2005,7 +2005,7 @@ primary gets a second, read-only turn to check the combined result.
 
 Only a person's own message takes turns. These keep their own rules:
 - a team plan, whose workers keep their own scopes;
-- an evaluation, ambient or an automation's;
+- an evaluation, ambient or an automation's. An ambient one asks a chat's agents all at once, so where it asks several, each only reads (`read_only`), and one that joins in answers without changing files;
 - the service role;
 - an agent's job.
 

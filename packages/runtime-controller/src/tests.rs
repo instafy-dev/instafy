@@ -22035,7 +22035,9 @@ async fn skill_mode_multi_ai_ambient_turn_evaluates_every_agent_and_swallows_cus
         plan_seed: None,
         metadata: Some(json!({
             "clientMessageId": Uuid::new_v4().to_string(),
-            "agentSelection": { "active": ["octo", "reviewer"], "mentions": [] }
+            "agentSelection": { "active": ["octo", "reviewer"], "mentions": [] },
+            // What Studio sends with an ordinary message.
+            "writeIntent": true
         })),
         conversation_metadata: Some(json!({ "visibility": "public" })),
         parent_conversation_id: None,
@@ -22099,6 +22101,11 @@ async fn skill_mode_multi_ai_ambient_turn_evaluates_every_agent_and_swallows_cus
         assert_eq!(
             payload["metadata"]["groupParticipation"]["reason"],
             json!("skill_mode_ambient")
+        );
+        assert_eq!(
+            payload["metadata"]["writeScope"]["mode"],
+            json!("read_only"),
+            "agents asked at once answer without changing files, rather than stop to coordinate"
         );
         let participants = payload["metadata"]["groupAiParticipants"]
             .as_array()

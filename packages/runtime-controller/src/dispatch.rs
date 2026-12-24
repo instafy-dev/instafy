@@ -16,7 +16,8 @@ use tracing::{info, instrument, warn};
 use uuid::Uuid;
 
 use crate::agent_write_scopes::{
-    apply_agent_write_scope_metadata, build_agent_write_scope_plan, AgentWriteScopeAssignment,
+    apply_agent_write_scope_metadata, build_agent_write_scope_plan, evaluate_without_writing,
+    AgentWriteScopeAssignment,
 };
 use crate::ai_agents;
 use crate::ai_metering::job_record::{insert_platform_job_record, PlatformJobRecord};
@@ -1591,19 +1592,16 @@ async fn skip_managed_ai_ambient_participant(
     Ok(())
 }
 
-/// What a skipped Claude Code participant's run says (11.7).
-const CLAUDE_CODE_COMPUTER_AWAY_MESSAGE: &str =
-    "None of this person's computers could run Claude Code for this message, so their agent \
-     sat it out.";
-
 /// Close the already-inserted run of an ambient participant that is a Claude
-/// Code agent none of whose person's computers could take the evaluation now
-/// (crate::claude_code_lane, 11.7). It gets no job, and nothing is written to
-/// the conversation on the agent's behalf: the reason stays on the run.
+/// Code agent which can't take the evaluation, or none of whose person's
+/// computers could take it now (crate::claude_code_lane, 11.7). It gets no
+/// job, and nothing is written to the conversation on the agent's behalf: the
+/// reason stays on the run.
 async fn skip_claude_code_ambient_participant(
     transaction: &Transaction<'_>,
     project_id: &Uuid,
     run_id: &Uuid,
+    reason: &str,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
     let updated = transaction
         .execute(
@@ -1624,8 +1622,8 @@ async fn skip_claude_code_ambient_participant(
             &[
                 run_id,
                 project_id,
-                &CLAUDE_CODE_COMPUTER_AWAY_MESSAGE,
-                &crate::claude_code_lane::skipped_run_metadata(),
+                &crate::claude_code_lane::skipped_run_message(reason),
+                &crate::claude_code_lane::skipped_run_metadata(reason),
             ],
         )
         .await
@@ -2664,13 +2662,16 @@ pub(crate) async fn process_dispatch_prompt_timed(
         let uses_browser = strict_browser_runtime_id.is_some()
             || metadata_uses_personal_browser(&request.metadata)
             || metadata_uses_shared_browser(&request.metadata);
-        let scopes = build_agent_write_scope_plan(
+        let mut scopes = build_agent_write_scope_plan(
             &request.metadata,
             &request.prompt_text,
             &agent_handles,
             &prompt_segments,
             may_take_turns,
         );
+        if skill_mode_ambient_evaluation {
+            evaluate_without_writing(&mut scopes);
+        }
         for handle in &agent_handles {
             // The words a turn on Claude Code would get, as
             // `apply_agent_prompt_segment` gives them.
@@ -2768,8 +2769,12 @@ pub(crate) async fn process_dispatch_prompt_timed(
     // Each target that is a Claude Code agent passes L1-L3 here
     // (crate::claude_code_lane, docs/Local-Engine-Turns.md 11.6), before
     // anything is written: a target that cannot take this turn refuses the
-    // whole send, which never runs on another engine. A terminal command is
-    // no AI turn, and runs as it would for any agent.
+    // whole send, which never runs on another engine. An ambient evaluation
+    // only asks the agent whether to join in, so it never refuses its person's
+    // message to the others in the chat: the agent sits that one out (below,
+    // 11.7). A terminal command is no AI turn, and runs as it would for any
+    // agent.
+    let mut claude_code_refused: Vec<(String, String)> = Vec::new();
     if dispatch_requires_ai_access(&request.intent) {
         let uses_browser = strict_browser_runtime_id.is_some()
             || metadata_uses_personal_browser(&request.metadata)
@@ -2786,7 +2791,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     .unwrap_or(request.prompt_text.as_str()),
                 &message_handles,
             );
-            crate::claude_code_lane::check_target(
+            let checked = crate::claude_code_lane::check_target(
                 &state.config,
                 context,
                 &request,
@@ -2795,7 +2800,14 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     uses_browser,
                     prompt_text,
                 },
-            )?;
+            );
+            match checked {
+                Err(refusal) if skill_mode_ambient_evaluation => claude_code_refused.push((
+                    target.handle.clone(),
+                    crate::claude_code_lane::refusal_reason(&refusal),
+                )),
+                checked => checked?,
+            }
         }
     } else {
         for target in agent_targets.iter_mut() {
@@ -3112,7 +3124,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
         .iter()
         .map(|(_, target)| target.handle.clone())
         .collect();
-    let write_scope_plan = if let Some(split) = &split {
+    let mut write_scope_plan = if let Some(split) = &split {
         agent_handles_for_scope
             .into_iter()
             .map(|handle| (handle, split.work_scope()))
@@ -3126,6 +3138,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
             may_take_turns,
         )
     };
+    if skill_mode_ambient_evaluation {
+        evaluate_without_writing(&mut write_scope_plan);
+    }
     // Sharing a writable space serializes turns regardless of success.
     // "Then" also orders read-only work and needs the earlier results.
     let takes_turns = write_scope_plan
@@ -3142,13 +3157,20 @@ pub(crate) async fn process_dispatch_prompt_timed(
     // turn with the whole space when a message's agents take turns (11.22).
     // One that would own part of the space, or must coordinate its writes with
     // other agents writing at once, is refused before anything is written
-    // (crate::claude_code_lane).
+    // (crate::claude_code_lane), or sits an ambient evaluation out.
     for (_, target) in agent_runs.iter().filter(|(_, target)| target.claude_code) {
         if write_scope_plan
             .get(&target.handle)
             .is_some_and(|scope| !scope.is_unscoped_or_read_only())
         {
-            return Err(crate::claude_code_lane::cannot_share_a_write_scope());
+            let refusal = crate::claude_code_lane::cannot_share_a_write_scope();
+            if !skill_mode_ambient_evaluation {
+                return Err(refusal);
+            }
+            claude_code_refused.push((
+                target.handle.clone(),
+                crate::claude_code_lane::refusal_reason(&refusal),
+            ));
         }
     }
     let primary_run_id = agent_runs
@@ -3873,17 +3895,21 @@ pub(crate) async fn process_dispatch_prompt_timed(
     .await?;
 
     // An ambient evaluation asks an agent whether to join in now. A Claude
-    // Code agent none of whose person's computers could take it now, on the
-    // login its job would take, sits the message out: its run is closed, and
-    // it gets no job that would wait (crate::claude_code_lane,
-    // docs/Local-Engine-Turns.md 11.7, 11.19). Nor would a lease take it on a
-    // login with no room, chosen only because none of the agent's AIs has
-    // room (crate::sign_in_room, 11.20).
-    let mut claude_code_skipped_runs: Vec<Uuid> = Vec::new();
+    // Code agent that can't take it, or none of whose person's computers could
+    // take it now, on the login its job would take, sits the message out: its
+    // run is closed, and it gets no job that would wait
+    // (crate::claude_code_lane, docs/Local-Engine-Turns.md 11.7, 11.19). Nor
+    // would a lease take it on a login with no room, chosen only because none
+    // of the agent's AIs has room (crate::sign_in_room, 11.20).
+    let mut claude_code_skipped_runs: Vec<(Uuid, String)> = Vec::new();
     if skill_mode_ambient_evaluation {
         if let Some(person) = context.user_id {
             let mut ready_on: Vec<(Option<Uuid>, bool)> = Vec::new();
             for (run_id, target) in agent_runs.iter().filter(|(_, target)| target.claude_code) {
+                let refused = claude_code_refused
+                    .iter()
+                    .find(|(handle, _)| *handle == target.handle)
+                    .map(|(_, reason)| reason.clone());
                 let login = target.first_claude_code_login();
                 let known = ready_on
                     .iter()
@@ -3891,7 +3917,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     .map(|(_, ready)| *ready);
                 let room = target.sign_in.is_none_or(|chosen| chosen.room);
                 let ready = match known {
-                    _ if !room => false,
+                    _ if refused.is_some() || !room => false,
                     Some(ready) => ready,
                     None => {
                         let ready = crate::claude_code_lane::a_computer_is_ready(
@@ -3907,8 +3933,16 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     }
                 };
                 if !ready {
-                    skip_claude_code_ambient_participant(&transaction, &project.id, run_id).await?;
-                    claude_code_skipped_runs.push(*run_id);
+                    let reason = refused
+                        .unwrap_or_else(|| crate::claude_code_lane::COMPUTER_AWAY.to_string());
+                    skip_claude_code_ambient_participant(
+                        &transaction,
+                        &project.id,
+                        run_id,
+                        &reason,
+                    )
+                    .await?;
+                    claude_code_skipped_runs.push((*run_id, reason));
                 }
             }
         }
@@ -3938,7 +3972,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
         managed_ai_skipped_runs
             .iter()
             .any(|(skipped, _)| skipped == run_id)
-            || claude_code_skipped_runs.contains(run_id)
+            || claude_code_skipped_runs
+                .iter()
+                .any(|(skipped, _)| skipped == run_id)
     };
     let ambient_ai_participants = skill_mode_ambient_evaluation
         .then(|| {
@@ -4390,7 +4426,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
             }),
         );
     }
-    for run_id in claude_code_skipped_runs.iter() {
+    for (run_id, reason) in claude_code_skipped_runs.iter() {
         let (event_session, run_payload) =
             match runs::load_run_snapshot(&mut *connection, run_id).await {
                 Ok(Some(snapshot)) => (
@@ -4420,11 +4456,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 "outcome": "canceled",
                 "finalStatus": "canceled",
                 "runStatus": "canceled",
-                "summary": CLAUDE_CODE_COMPUTER_AWAY_MESSAGE,
+                "summary": crate::claude_code_lane::skipped_run_message(reason),
                 "errorMessage": null,
-                crate::claude_code_lane::SKIPPED_KEY: {
-                    "reason": crate::claude_code_lane::COMPUTER_AWAY,
-                },
+                crate::claude_code_lane::SKIPPED_KEY: { "reason": reason },
                 "run": run_payload,
             }),
         );
