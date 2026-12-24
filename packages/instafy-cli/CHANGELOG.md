@@ -1,5 +1,15 @@
 # @instafy/cli
 
+## 0.6.1
+
+### Patch Changes
+
+- 97d5555: Make `instafy bind try` enforce the live binder’s 4,096-byte parameter limit after applying defaults. Oversized requests exit with code 64 before running the handler or saving records.
+  
+  Send the correct boolean value when a bound site's checkbox uses the HTML `form` attribute to link to a form elsewhere on the page.
+- 17e92b1: Bound sites now catch up on actions completed while their first live connection opens. Retry failed record reads with `instafyBind.refresh()` and failed form downloads with `instafyBind.forms()` without resubmitting an action.
+- ad7cce7: Mix generated fields with your own HTML in a bound site. Add an empty `<div data-instafy-field="seat"></div>` to an action form to generate just that labeled control from its schema. Keep your own submit button and any fields you have customized.
+
 ## 0.6.0
 
 ### Minor Changes
