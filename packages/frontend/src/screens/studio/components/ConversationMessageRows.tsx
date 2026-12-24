@@ -444,6 +444,9 @@ export function ConversationMessageRows({
             ? activeAssistantAvatarMotion.motion
             : "idle";
         const isAgentJobThreadMessage = normalizedMessageType === "agent_job_thread";
+        // A chat opened at a turn's answer shows it in the turn's own row, as ever.
+        // Any other message it is opened at says who wrote it, and all its words.
+        const isOpenedMessage = message.id === targetedMessageId && !isAgentJobThreadMessage;
         const workflowSpineKey = workflowSpineKeys[messageIndex] ?? null;
         const previousWorkflowSpineKey = messageIndex > 0 ? workflowSpineKeys[messageIndex - 1] ?? null : null;
         const nextWorkflowSpineKey = workflowSpineKeys[messageIndex + 1] ?? null;
@@ -477,8 +480,8 @@ export function ConversationMessageRows({
           assistantHandleForMessage.length > 0 &&
           isSameSpeakerAsPrevious;
         const suppressDesktopAssistantAvatar = suppressOuterAssistantAvatar || isRepeatedAssistantSpeaker;
-        const usesAssistantAvatarRail = message.role === "assistant" && Boolean(workflowSpineKey) && message.id !== targetedMessageId;
-        const showSpeakerIdentity = message.id === targetedMessageId || shouldShowSpeakerIdentityForMessage(message);
+        const usesAssistantAvatarRail = message.role === "assistant" && Boolean(workflowSpineKey) && !isOpenedMessage;
+        const showSpeakerIdentity = isOpenedMessage || shouldShowSpeakerIdentityForMessage(message);
         const showRuntimeNoticeIdentity =
           message.role === "assistant" &&
           normalizedMessageType === "runtime_alert" &&
@@ -490,9 +493,9 @@ export function ConversationMessageRows({
         const quietSoloReply = identityLayout === "solo" && message.role === "assistant" &&
           ["", "message", "text", "assistant_message"].includes(normalizedMessageType) &&
           (messageRunStatus === null || ["completed", "success", "succeeded"].includes(messageRunStatus)) &&
-          message.id !== targetedMessageId && activeAssistantAvatarMotion?.messageId !== message.id;
+          !isOpenedMessage && activeAssistantAvatarMotion?.messageId !== message.id;
         const showInlineNarrowSpeakerIdentity =
-          (message.role === "assistant" && message.id === targetedMessageId) ||
+          (message.role === "assistant" && isOpenedMessage) ||
           showRuntimeNoticeIdentity ||
           (showSpeakerIdentity && !isSameSpeakerAsPrevious);
         const threadTerminalStatusMarker = showInlineNarrowSpeakerIdentity
@@ -514,7 +517,7 @@ export function ConversationMessageRows({
           message.role === "user" ? (
             <UserMessageBubble
               message={message}
-              repeatedQuote={isOwnUserMessage && message.id !== targetedMessageId
+              repeatedQuote={isOwnUserMessage && !isOpenedMessage
                 ? repeatedHandoffQuote(message, previousMessage) : undefined}
               projectId={projectId}
               runtimeId={runtimeId}
@@ -530,7 +533,7 @@ export function ConversationMessageRows({
                 <MessageContent isReplyDraft content={message.content} metadata={null} projectId={projectId} mentionableAgentHandles={mentionableAgentHandles} />
               </div>
             </NotchedMessageShell>
-          ) : message.id === targetedMessageId ? (
+          ) : isOpenedMessage ? (
             <div className="min-w-0 py-2" data-chat-message-id={message.id} data-testid="chat-matched-message-content">
               <MessageContent content={message.content} metadata={message.metadata} projectId={projectId} mentionableAgentHandles={mentionableAgentHandles} />
             </div>

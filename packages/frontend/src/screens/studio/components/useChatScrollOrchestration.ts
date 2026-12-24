@@ -95,6 +95,19 @@ function findMessageAnchorRow(node: HTMLDivElement, anchor: Pick<MessageScrollAn
   return null;
 }
 
+/**
+ * The row of the message a chat is opened at. The answer of an agent's turn
+ * has none of its own (messageContextPresentation.ts): its turn's row shows it.
+ */
+function findOpenedMessageRow(node: HTMLDivElement, messageId: string): HTMLElement | null {
+  const own = findMessageAnchorRow(node, { messageId });
+  if (own) return own;
+  for (const shown of node.querySelectorAll<HTMLElement>("[data-chat-message-ids]")) {
+    if (shown.dataset.chatMessageIds?.split(" ").includes(messageId)) return shown.closest<HTMLElement>(CHAT_SCROLL_MESSAGE_SELECTOR);
+  }
+  return null;
+}
+
 type ScrollToBottomOptions = {
   behavior?: "auto" | "smooth";
 };
@@ -614,13 +627,14 @@ export function useChatScrollController({
     if (targetMessageId) {
       cancelScrollAnimation();
       shouldAutoScrollRef.current = false;
-      const anchor = { messageId: targetMessageId, offset: readTranscriptTopInset(node) + 24 };
-      const row = findMessageAnchorRow(node, anchor);
-      if (!row || row.dataset.chatRowDeferred === "true") {
+      const row = findOpenedMessageRow(node, targetMessageId);
+      const rowId = row?.dataset.chatScrollMessageId;
+      if (!row || !rowId || row.dataset.chatRowDeferred === "true") {
         autoScrollPendingRef.current = true;
         restoringInitialHistoryRef.current = true;
         return;
       }
+      const anchor = { messageId: rowId, offset: readTranscriptTopInset(node) + 24 };
       restoringInitialHistoryRef.current = false;
       node.scrollTop = Math.max(0, Math.min(
         node.scrollTop + row.getBoundingClientRect().top - node.getBoundingClientRect().top - anchor.offset,
@@ -630,7 +644,7 @@ export function useChatScrollController({
       pendingMessageTargetRef.current = null;
       startHistoryScrollAnchor(node, anchor);
       saveCurrentConversationScrollSnapshot();
-      setHighlightedMessageId(targetMessageId);
+      setHighlightedMessageId(rowId);
       highlightTimerRef.current = setTimeout(() => setHighlightedMessageId(null), 3_000);
       // Selecting a search result unmounts its focused button. Give that empty
       // focus position a destination without overriding a control the reader

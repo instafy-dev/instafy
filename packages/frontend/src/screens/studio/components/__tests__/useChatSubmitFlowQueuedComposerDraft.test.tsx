@@ -92,6 +92,7 @@ function createOptions(overrides: Partial<HookOptions> = {}): HookOptions {
     inputValue: TYPED_DRAFT,
     interruptConversationRuns: vi.fn(async () => []),
     invitePrompt: null,
+    leaveOpenedMessage: vi.fn(),
     listConversationParticipants: vi.fn(async () => []),
     localTypingStateRef: { current: { isTyping: false, lastSentAt: 0 } },
     onMaybeAutoTitleConversation: vi.fn(),
@@ -529,6 +530,61 @@ describe("useChatSubmitFlow queued composer draft", () => {
       expect.objectContaining({ mode: "queue" }),
     );
     expect(composer.draft).toBe(TYPED_DRAFT);
+  });
+});
+
+// A chat opened at an old message shows a fixed stretch of itself, where nothing
+// sent ever comes: the box emptied, and the view stayed as it was.
+describe("useChatSubmitFlow in a chat opened at an old message", () => {
+  const IDLE = { isAssistantTyping: false } satisfies Partial<HookOptions>;
+  const NO_AI = { ...IDLE, credentialsReady: false } satisfies Partial<HookOptions>;
+  const UNDO = { message: "@octo Please undo the change", editorState: null, metadata: { undoOfMessageId: "change-1" } };
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  async function send(overrides: Partial<HookOptions>, ...args: Parameters<HookResult["submitMessage"]>) {
+    const options = createOptions(overrides);
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    await act(async () => { await resultRef.current!.submitMessage(...args); });
+    return options;
+  }
+
+  it.each<[string, Partial<HookOptions>, ...Parameters<HookResult["submitMessage"]>]>([
+    ["a typed message", IDLE],
+    ["a button's, such as Undo", IDLE, UNDO],
+    ["Try again", IDLE, { message: "Fix the header", editorState: null, metadata: { retryOfMessageId: "failure-1" } }],
+    ["one that waits for a busy agent", {}],
+    ["one added to the running reply", {}, undefined, { intent: "steer", expectedActiveJobId: "busy-job" }],
+    // The words stay in the box, and "Connect AI" shows at the chat's end.
+    ["a typed one that finds no AI", NO_AI],
+    ["a button's that finds no AI", NO_AI, UNDO],
+  ])("goes to the newest messages for %s", async (_sent, overrides, ...args) => {
+    const options = await send(overrides, ...args);
+    expect(options.leaveOpenedMessage).toHaveBeenCalledOnce();
+  });
+
+  it.each<[string, Partial<HookOptions>, ...Parameters<HookResult["submitMessage"]>]>([
+    ["the app's own retry", IDLE, { message: "Fix the header", editorState: null }, { automatic: true }],
+    ["a queued message going out by itself", IDLE,
+      { message: "Fix the header", editorState: null, metadata: { input: null } }, { allowWhileBusy: true }],
+    ["Enter in an empty box", { ...IDLE, inputValue: " " }],
+  ])("stays at the old message for %s", async (_sent, overrides, ...args) => {
+    const options = await send(overrides, ...args);
+    expect(options.leaveOpenedMessage).not.toHaveBeenCalled();
   });
 });
 

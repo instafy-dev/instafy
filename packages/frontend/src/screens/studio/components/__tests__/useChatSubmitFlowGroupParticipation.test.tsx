@@ -67,6 +67,7 @@ function createOptions(
     inputValue: "Taylor, should we choose option A?",
     interruptConversationRuns: vi.fn(async () => []),
     invitePrompt: null,
+    leaveOpenedMessage: vi.fn(),
     listConversationParticipants: vi.fn(async () => []),
     localTypingStateRef: { current: { isTyping: false, lastSentAt: 0 } },
     onMaybeAutoTitleConversation: vi.fn(),

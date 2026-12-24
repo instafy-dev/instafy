@@ -317,6 +317,25 @@ describe("ConversationMessageRows", () => {
     expect(container.querySelector('.chat-message-row time')).not.toBeNull();
   });
 
+  it("opens an answer in its turn's own row, drawn as it always is", async () => {
+    const answer = createMessage({ id: "answer", content: "All of them pass.", timestamp: 2,
+      metadata: { source: "agent", jobId: "job-1", outcome: "succeeded" } });
+    const turn = createMessage({ id: "agent-job-thread:job-1", timestamp: 1, messageType: "agent_job_thread",
+      metadata: { messageType: "agent_job_thread", jobId: "job-1", agent: { handle: "octo" }, threadMessages: [answer] } });
+    await renderSpeakerBoundaryMessages([turn]);
+    const asEver = container.querySelector('[data-testid="agent-job-thread-preview"]')?.textContent;
+    expect(asEver).toContain("All of them pass.");
+
+    await renderSpeakerBoundaryMessages([turn], turn.id);
+    const row = container.querySelector<HTMLElement>('[data-chat-message-target="true"]')!;
+    expect(row.getAttribute("data-chat-scroll-message-id")).toBe(turn.id);
+    expect(row.tabIndex).toBe(-1);
+    expect(row.querySelector('[data-testid="agent-job-thread-preview"]')?.textContent).toBe(asEver);
+    expect(container.querySelector('[data-testid="chat-matched-message-content"]')).toBeNull();
+    // The scroll finds the answer by the messages its turn's row says it shows.
+    expect(row.querySelector('[data-chat-message-ids~="answer"]')).not.toBeNull();
+  });
+
   it("keeps the search destination focusable after its temporary highlight clears", async () => {
     const target = createMessage({ id: "search-destination", content: "Matched history" });
     await renderSpeakerBoundaryMessages([target], target.id);

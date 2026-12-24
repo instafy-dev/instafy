@@ -67,8 +67,12 @@ already covers the complete selected scope and has its own result pagination.
 
 Each message result shows its chat, organization/space, role, date and a plain-text
 excerpt with highlighted matches. Selecting it opens a contiguous history window
-around that exact message and briefly highlights the message. Earlier and later
-history can be loaded from that window. It does not end inside an agent's turn:
+around that exact message and briefly highlights the message. The answer of an
+agent's turn is highlighted where the chat always shows it: in the turn's own row,
+with its steps, changed files and buttons. A step or a note, which that row keeps
+in **Details**, and a failure, which it words itself, get a highlighted row of
+their own. Earlier and later history can be loaded from that window. It does not
+end inside an agent's turn:
 Studio reads on, at most ten more pages, until each turn it shows has ended, so a
 finished turn shows its answer. A window that reaches the newest message follows
 the chat as it goes on. When result selection leaves keyboard
@@ -140,6 +144,12 @@ screen. Direct message links offer the same history controls without inventing a
 search to return to. These checkpoints live only in the current Studio session and are
 cleared on reload or account change. Results are fetched again when returning,
 so a checkpoint does not bypass authorization.
+
+What you send while reading an older window, typed or by a button such as **Undo**
+or **Retry**, also goes to the latest messages, where it shows. So does a message
+that finds no AI: **Connect AI** shows there, and typed words stay in the composer.
+Back returns to the search as it does after **Latest ↓**. What Studio sends by
+itself, such as a queued message or an automatic retry, leaves you where you are.
 
 When you scroll up while the assistant is writing, **Reply in progress ↓**
 appears in a clear row above the composer. A saved reply or a teammate's

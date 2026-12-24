@@ -32,7 +32,7 @@ describe("ChatPanel's wiring for a question with buttons", () => {
 
   it("goes to the chat's newest messages when an answer is pressed in a chat opened at a found message", () => {
     // That view shows a fixed stretch of the chat, where the sent answer never comes.
-    expect(chatPanel).toContain("if (messageTargetActive) returnToLatestMessages();\n      shouldAutoScrollRef.current = true;");
+    expect(chatPanel).toContain("leaveOpenedMessage();\n      shouldAutoScrollRef.current = true;");
   });
 
   it('shows "Connect AI" for a press that found none, whatever is in the message box', () => {
