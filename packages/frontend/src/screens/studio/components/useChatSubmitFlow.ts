@@ -665,10 +665,16 @@ export function useChatSubmitFlow({
       participationPreflight.mode === "controller_deferred";
     const participationControllerCoverage =
       participationPreflight.mode === "controller_coverage";
+    // A message for teammates that names no agent only asks the sender's own
+    // whether to join in, which is free until one speaks. So it goes out with
+    // no AI connection and no credits, and starts no machine for them
+    // (docs/Group-Conversation-Participation.md).
+    const asksWhetherToJoinIn = isSkillModeAmbientDispatchMetadata(participationPreflight.metadata);
     const participationNeutralizesLocalPreflight =
       participationRecordOnly ||
       participationControllerDeferred ||
-      participationControllerCoverage;
+      participationControllerCoverage ||
+      (asksWhetherToJoinIn && messageNeedsAiAccess && (!credentialsReady || outOfCredits));
     const participationBypassesBusySerialization =
       participationRecordOnly || participationControllerCoverage;
     const effectiveMessageRequiresAi = participationNeutralizesLocalPreflight
@@ -683,10 +689,9 @@ export function useChatSubmitFlow({
     const effectiveTargetAgentHandles = participationRecordOnly
       ? []
       : agentSelection.targetHandles;
-    // A message for teammates that names no agent only asks the sender's own
-    // whether to join in. One that can't take its attachments sits it out.
+    // An agent that is only asked whether to join in sits out what it can't take.
     const refusedAttachments = carriedImages.length > 0 && !participationNeutralizesLocalPreflight &&
-      !isSkillModeAmbientDispatchMetadata(participationPreflight.metadata)
+      !asksWhetherToJoinIn
       ? attachmentRefusal?.(effectiveTargetAgentHandles) ?? null
       : null;
     // Keep the user's text intact. This metadata follows the message through
