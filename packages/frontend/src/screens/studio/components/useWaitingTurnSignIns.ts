@@ -27,7 +27,7 @@ function isOwnTurnEngineRun(run: RunRecord, currentUserId: string | null): boole
  * listed for anyone without such a turn.
  */
 export function useWaitingTurnSignIns({ activeRuns, runs, currentUserId }: {
-  /** The chat's live runs. */
+  /** The turns the chat's typing row speaks for. */
   activeRuns: readonly RunRecord[];
   /** Every run the page has. */
   runs: Readonly<Record<string, RunRecord>> | null | undefined;
