@@ -137,7 +137,7 @@ describe("messageSelectionReply", () => {
     const by = (handle: string): ChatMessage => ({
       id: "quoted", role: "assistant", content: "It is live.", timestamp: 1_000, metadata: { agent: { handle } },
     });
-    const teammate = message("Is it live?");
+    const teammate: ChatMessage = { ...message("Is it live?"), role: "user" };
     const ask = (input: Partial<Parameters<typeof askAboutSelection>[0]>) =>
       askAboutSelection({
         action: "explain_more", quoted: by("octo"), currentAgents: ["octo"],
@@ -166,6 +166,11 @@ describe("messageSelectionReply", () => {
         expect(ask({ quoted, currentAgents: ["claude"] })).toBe("Explain more");
         expect(ask({ quoted, currentAgents: ["claude"], hasTeammates: true })).toBe("@claude Explain more");
       }
+    });
+
+    it("ask one agent about an agent's words, where none is on or several are", () => {
+      expect(ask({ quoted: by("reviewer"), currentAgents: [], hasTeammates: true })).toBe("@octo Explain more");
+      expect(ask({ quoted: by("reviewer"), currentAgents: ["claude", "octo"] })).toBe("@claude Explain more");
     });
 
     it("name nobody for a person's words where no agent is on, or several are", () => {

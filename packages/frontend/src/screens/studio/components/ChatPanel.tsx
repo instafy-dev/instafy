@@ -145,6 +145,7 @@ import {
   type LocationSharePrecision,
 } from "../../../location/requestCurrentLocation";
 import { type AgentDefaultAi, agentRunsOnInstafyAi, partnerMachineHint, resolveAgentTurnMachine } from "./agentMachine";
+import type { AskableAgents } from "./agentToAsk";
 import { setPendingAgentProfileTarget, setPendingNewAgentProfile } from "./agentProfileDeepLink";
 import { ChatBubbleRow } from "./ChatBubbleRow";
 import { AssistantSpeakerIdentityLabel } from "./AssistantSpeakerIdentityPill";
@@ -374,7 +375,9 @@ import {
 } from "./messageSelectionReply";
 import {
   createMessageUndoRequestHandler,
+  findUndoTarget,
   REQUEST_MESSAGE_UNDO_EVENT,
+  type UndoRequestContext,
 } from "./messageUndoRequest";
 import {
   collapseLifecycleMessages,
@@ -2888,9 +2891,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // sends it. The handler serializes rapid requests, and the standard submit
   // preflight queues the message when the assistant is busy; the intent is
   // never dropped and never double-sent.
+  const undoRequestContextRef = useRef<(messageId: string) => UndoRequestContext>(null!);
   useEffect(() => {
-    const handler = createMessageUndoRequestHandler(async ({ message, metadata }) =>
-      invokeSubmitMessage({ message, editorState: null, metadata }),
+    const handler = createMessageUndoRequestHandler(
+      async ({ message, metadata }) => invokeSubmitMessage({ message, editorState: null, metadata }),
+      (messageId) => undoRequestContextRef.current(messageId),
     );
     window.addEventListener(REQUEST_MESSAGE_UNDO_EVENT, handler);
     return () => window.removeEventListener(REQUEST_MESSAGE_UNDO_EVENT, handler);
@@ -4413,6 +4418,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }
   }, [selectedMessageTokenUsage, showStatus]);
 
+  const askableAgents = useCallback((): AskableAgents => ({
+    currentAgents: resolvePromptAgentTargets("", { updateSticky: false }).targetHandles,
+    nameableAgents: mentionableAgentHandles,
+    hasTeammates: !conversationHumanPeerContext.resolved || conversationHumanPeerContext.hasHumanPeer,
+  }), [conversationHumanPeerContext, mentionableAgentHandles, resolvePromptAgentTargets]);
   const handleSelectionReplyAction = useCallback(
     (action: MessageSelectionReplyAction) => {
       if (workerQuestionReply.busy) return;
@@ -4436,9 +4446,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       const instruction = action === "reply" ? null : askAboutSelection({
         action,
         quoted: quotedMessage(selectedMessage, messageMenu.selectedText),
-        currentAgents: resolvePromptAgentTargets("", { updateSticky: false }).targetHandles,
-        nameableAgents: mentionableAgentHandles,
-        hasTeammates: !conversationHumanPeerContext.resolved || conversationHumanPeerContext.hasHumanPeer,
+        ...askableAgents(),
       });
       const nextValue = formatSelectionReplyComposerText({ context, instruction });
       closeMessageMenu();
@@ -4466,14 +4474,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     [
       activeConversationControllerId,
       activeConversationId,
+      askableAgents,
       closeMessageMenu,
-      conversationHumanPeerContext,
       focusInput,
       invokeSubmitMessage,
-      mentionableAgentHandles,
       messageMenu?.selectedText,
       pendingReplyContextRef,
-      resolvePromptAgentTargets,
       reviewInProgress,
       editingQueuedItem,
       restoredMessageStash,
@@ -4652,6 +4658,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     { hasAttachments: attachmentsForAgents, signIns: routeSignIns },
   ), [availableAgents, availableCredentials, defaultAiCredential, agentDefaultAi, attachmentsForAgents, routeSignIns]);
   const refusalOfAttachments = useCallback((handles: readonly string[]) => attachmentRefusal(routes, handles), [routes]);
+  undoRequestContextRef.current = (messageId) => ({
+    ...findUndoTarget(messages, messageId),
+    ...askableAgents(),
+    agentId: (handle) => agentByHandle.get(handle)?.id,
+    readsOnlyTheWords: (handle) => routes.get(handle)?.engine === true,
+  });
   const mentionProfiles = useMemo(() => availableAgents.map((agent) => {
     const route = routes.get(agent.handle);
     return { ...agent, providerLabel: route?.backup ? `${route.provider} (backup)` : route?.provider };
