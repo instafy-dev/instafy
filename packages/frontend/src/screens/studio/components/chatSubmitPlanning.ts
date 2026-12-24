@@ -127,7 +127,6 @@ export function buildChatSubmitPlan({
       });
   const shouldDispatchLocalCapability = Boolean(localBuiltInCapabilityHandle);
   const messageRequiresRuntime =
-    imageAttachmentCount > 0 ||
     ((!shouldDispatchLocalCapability && hasAgentTarget) ||
       (!shouldDispatchLocalCapability && aiOverride) ||
       (!shouldDispatchLocalCapability && hasMentionedAgent)) ||

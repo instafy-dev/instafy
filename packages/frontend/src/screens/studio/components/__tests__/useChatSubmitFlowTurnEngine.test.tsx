@@ -241,18 +241,81 @@ describe("useChatSubmitFlow and a message to agents on a turn engine", () => {
     };
 
     expect(await machineAskedFor({})).toEqual({ hostedMachine: false });
-    // An agent on a connection, images to upload, and a command do need one.
+    // An agent on a connection and a command do need one.
     expect(await machineAskedFor({
       inputValue: "@claude and @octo, compare your notes",
       resolvePromptAgentTargets: vi.fn(() => selection(["claude", "octo"], true)),
     })).toEqual({ hostedMachine: true });
     expect(await machineAskedFor({
-      imageFiles: [new File(["x"], "screen.png", { type: "image/png" })],
-    })).toEqual({ hostedMachine: true });
-    expect(await machineAskedFor({
       inputValue: "/terminal ls",
       resolvePromptAgentTargets: vi.fn(() => selection(["claude"], false)),
     })).toEqual({ hostedMachine: true });
+  });
+
+  describe("that carries an image", () => {
+    const IMAGE = new File(["x"], "screen.png", { type: "image/png" });
+    const REFUSAL = "@claude runs on Claude Code, which can’t take attachments yet. Remove it or change AI.";
+    const attachmentRefusal = vi.fn((handles: readonly string[]) => handles.includes("claude") ? REFUSAL : null);
+
+    // It was uploaded, and the controller then refused the whole message. With
+    // no machine ready, a hosted one was started for it first.
+    it("is held back before anything is uploaded or started, and says what to change", async () => {
+      for (const runtimeReady of [true, false]) {
+        const options = createOptions({ attachmentRefusal, imageFiles: [IMAGE], runtimeReady });
+
+        const { sent } = await submit(options);
+
+        expect(sent).toBe(false);
+        expect(attachmentRefusal).toHaveBeenLastCalledWith(["claude"]);
+        expect(options.showStatus).toHaveBeenCalledExactlyOnceWith(REFUSAL, "warning", 5000);
+        expect(options.performSubmit).not.toHaveBeenCalled();
+        expect(options.fetchRuntimeStatus).not.toHaveBeenCalled();
+        expect(options.requestRuntimeRecovery).not.toHaveBeenCalled();
+        expect(options.clearComposerIfUnchanged).not.toHaveBeenCalled();
+      }
+    });
+
+    it("goes out to an agent that can take it", async () => {
+      const options = createOptions({
+        attachmentRefusal,
+        credentialsReady: true,
+        imageFiles: [IMAGE],
+        inputValue: "@octo what is wrong here?",
+        resolvePromptAgentTargets: vi.fn(() => selection(["octo"], true)),
+      });
+
+      const { sent } = await submit(options);
+
+      expect(sent).toBe(true);
+      expect(options.performSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ imageFiles: [IMAGE] }));
+    });
+
+    // It names no agent, so it is for the people there: the controller asks
+    // the agent only whether to join in, and one that can't sits it out.
+    it.each([
+      ["the controller asks the agent whether to join in", "dispatch", {
+        groupParticipation: { decision: "respond", reason: "skill_mode_ambient" },
+        groupParticipationPreflight: { status: "resolved" },
+      }],
+      ["the controller has yet to decide", "controller_deferred", {
+        groupParticipationPreflight: { status: "controller_deferred" },
+      }],
+      ["it is only recorded", "record_only", null],
+    ] as const)("goes out to teammates when %s", async (_label, mode, metadata) => {
+      const options = createOptions({
+        attachmentRefusal,
+        imageFiles: [IMAGE],
+        inputValue: "Look at this one",
+        resolveGroupParticipationBeforeSubmit: vi.fn(async () => ({ mode, metadata })),
+        resolvePromptAgentTargets: vi.fn(() => selection(["claude"], false)),
+      });
+
+      const { sent } = await submit(options);
+
+      expect(sent).toBe(true);
+      expect(options.showStatus).not.toHaveBeenCalled();
+      expect(options.performSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ imageFiles: [IMAGE] }));
+    });
   });
 
   it("holds every AI message to both gates for a caller that knows no agent's AI", async () => {

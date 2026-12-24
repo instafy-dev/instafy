@@ -76,6 +76,13 @@ it goes only with its space or its team, whose purge covers it.
   failed upload removes the ones that did succeed, shows plain copy (never Storage's own error
   text), and puts the draft back in the composer with its images still attached. The draft
   keeps its reply context and browser target.
+- No machine has to be ready for that. A message with images goes out while the space's
+  machine is asleep, just as one without them does, and an image sent only to people starts
+  no machine. Images never wait in a send queue, which holds words only: while an agent is
+  replying, Send says to wait for it.
+- An agent that can't take attachments, such as one on Claude Code
+  (`docs/Local-Engine-Turns.md` 11.4), is named above the composer as soon as one is
+  attached, and Send holds the message back before anything is uploaded.
 - A message shows a Storage image by downloading it with the session into an object URL that
   is revoked when the image goes away. It never creates a signed URL. Images download once
   they are near the screen, at most four at a time. The page keeps the downloaded bytes of

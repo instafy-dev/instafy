@@ -750,7 +750,7 @@ describe("useChatSubmitFlow and the images in the tray", () => {
 
     expect(options.showStatus).toHaveBeenCalledWith(
       "Wait for the current reply before sending images.",
-      "info",
+      "warning",
       4000,
     );
     expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
@@ -759,12 +759,9 @@ describe("useChatSubmitFlow and the images in the tray", () => {
     expect(composer.draft).toBe(TYPED_DRAFT);
   });
 
-  it.each([
-    ["queue", "Queue currently supports text only. Remove image attachments first."],
-    ["steer", "Steer currently supports text only. Remove image attachments first."],
-  ] as const)(
+  it.each(["queue", "steer"] as const)(
     "does not %s a restored stash without the image the person attached to it",
-    async (intent, refusal) => {
+    async (intent) => {
       const { composer, clearComposerAfterQueue, clearComposerIfUnchanged } = createComposer(TYPED_DRAFT);
       const options = createOptions({ imageFiles: [IMAGE], clearComposerAfterQueue, clearComposerIfUnchanged });
       const resultRef = await mount(options);
@@ -775,34 +772,47 @@ describe("useChatSubmitFlow and the images in the tray", () => {
         ).resolves.toBe(false);
       });
 
-      expect(options.showStatus).toHaveBeenCalledWith(refusal, "info", 4500);
+      expect(options.showStatus).toHaveBeenCalledWith(
+        "Wait for the current reply before sending images.",
+        "warning",
+        4000,
+      );
       expect(options.submitSendIntent).not.toHaveBeenCalled();
       expect(composer.draft).toBe(TYPED_DRAFT);
     },
   );
 
-  it("says why a restored stash with an image waits when the machine is not ready", async () => {
-    const { composer, clearComposerAfterQueue, clearComposerIfUnchanged } = createComposer(TYPED_DRAFT);
+  it.each([
+    ["a typed message", undefined, undefined],
+    ["a restored stash", RESTORED_STASH, FROM_COMPOSER],
+  ])("sends %s with its image while the machine is asleep, and starts it", async (_label, message, sendOptions) => {
+    const options = createOptions({ imageFiles: [IMAGE], isAssistantTyping: false, runtimeReady: false });
+    const resultRef = await mount(options);
+
+    await act(async () => {
+      await expect(resultRef.current?.submitMessage(message, sendOptions)).resolves.toBe(true);
+    });
+
+    expect(options.performSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ imageFiles: [IMAGE] }));
+    expect(options.requestRuntimeRecovery).toHaveBeenCalledTimes(1);
+    expect(options.showStatus).not.toHaveBeenCalled();
+  });
+
+  it("starts no machine for an image that only people get", async () => {
     const options = createOptions({
       imageFiles: [IMAGE],
       isAssistantTyping: false,
+      resolvePromptAgentTargets: vi.fn(() => NO_AGENT),
       runtimeReady: false,
-      clearComposerAfterQueue,
-      clearComposerIfUnchanged,
     });
     const resultRef = await mount(options);
 
     await act(async () => {
-      await expect(resultRef.current?.submitMessage(RESTORED_STASH, FROM_COMPOSER)).resolves.toBe(false);
+      await expect(resultRef.current?.submitMessage()).resolves.toBe(true);
     });
 
-    expect(options.showStatus).toHaveBeenCalledWith(
-      "This space's machine isn't ready yet. Send images once it is.",
-      "info",
-      4000,
-    );
-    expect(options.performSubmit).not.toHaveBeenCalled();
-    expect(composer.draft).toBe(TYPED_DRAFT);
+    expect(options.performSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ imageFiles: [IMAGE] }));
+    expect(options.requestRuntimeRecovery).not.toHaveBeenCalled();
   });
 
   it.each([
