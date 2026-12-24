@@ -37,6 +37,18 @@ describe("resolveChatInputRequiresAi", () => {
     ).toBe(true);
   });
 
+  it("gates words a camera takes once the message brings its own picture", () => {
+    const requiresAi = (hasImageAttachments: boolean) =>
+      resolveChatInputRequiresAi({
+        activeConversationMessages: [],
+        inputValue: "What do you see?",
+        hasImageAttachments,
+        resolvePromptAgentTargets: () => ({ targetHandles: ["octo"], explicitMentionedHandles: [] }),
+      });
+    expect(requiresAi(false)).toBe(false);
+    expect(requiresAi(true)).toBe(true);
+  });
+
   it("keeps image-only teammate sharing available when the assistant is off", () => {
     expect(
       resolveChatInputRequiresAi({

@@ -26,6 +26,10 @@ This is the short runbook for using and validating the first-party `Camera` exte
 7. From another Instafy client, ask for a photo:
    - `@octo capture a front selfie`
    - `@octo take a photo`
+
+   The camera takes a message only when the whole message is that request, or a question about what it sees, such as
+   `what do you see?`. Anything longer, or with a picture or file attached, goes to the agent: `look at this error: ...`.
+   Requests to `Simulated devices`, such as `@octo turn on the lamp`, follow the same rule.
 8. Take the photo on the selected device when the in-app camera opens, or allow Instafy Desktop to use its webcam.
 9. After success, the chat result should only show the captured-photo result and artifact summary. It should not keep showing `Waiting on <device>` or `<device> is capturing`.
 

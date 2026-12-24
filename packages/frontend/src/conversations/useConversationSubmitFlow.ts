@@ -905,6 +905,7 @@ export function useConversationSubmitFlow({
           ? resolveSingleLocalCapabilityHandleForPrompt({
             targetHandles: effectiveAgentSelection.targetHandles,
             prompt: trimmed,
+            carriesAttachments: attachmentFiles.length > 0,
             conversationMessages: sourceConversation.messages,
           })
         : null;

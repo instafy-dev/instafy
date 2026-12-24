@@ -22,6 +22,28 @@ describe("device toggle capability", () => {
     expect(resolveDeviceTogglePrompt("@octo hello")).toBeNull();
   });
 
+  it.each([
+    "turn on the lamp",
+    "Could you switch off the lights, please?",
+    "hey octo, toggle my desk lamp",
+    "activate the light",
+  ])("takes %j to the lamp", (prompt) => {
+    expect(resolveDeviceTogglePrompt(prompt)).toMatchObject({ deviceId: "desk_lamp" });
+  });
+
+  it.each([
+    "Add a light/dark theme toggle",
+    "add a toggle that switches between light and dark",
+    "toggle the light mode",
+    "turn on the light theme",
+    "make the background light and activate the menu on hover",
+    "the traffic light demo should toggle every second",
+    "add a switch to turn off the lights",
+    "make a smart home app that can turn on the lamp",
+  ])("leaves %j to the agent", (prompt) => {
+    expect(resolveDeviceTogglePrompt(prompt)).toBeNull();
+  });
+
   it("toggles simulated device state through the executor", () => {
     const executor = createDeviceToggleExecutor({});
 
