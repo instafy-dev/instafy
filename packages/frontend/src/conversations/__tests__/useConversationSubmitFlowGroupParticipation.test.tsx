@@ -224,6 +224,14 @@ describe("useConversationSubmitFlow", () => {
       });
       expect(sendPromptToControllerMock.mock.calls[0][4]).toMatchObject({ controllerId: CONTROLLER_ID });
     }
+    // Only a command that starts no turn needs a line to answer it, and that
+    // line is stored. "Goal started" stood above the command that asked for it,
+    // on the sender's page alone, until a reload.
+    const lines = appendMessages.mock.calls.flatMap(([, messages]) => messages)
+      .filter((message) => message.role === "assistant");
+    const stored = recordMessageToControllerMock.mock.calls.filter((call) => call[3] === "assistant");
+    expect(lines.map((line) => line.content)).toEqual(stored.map((call) => call[1]));
+    expect(lines).toHaveLength(shouldDispatch ? 0 : 1);
   });
 
   it("waits for the goal metadata write before starting its run", async () => {

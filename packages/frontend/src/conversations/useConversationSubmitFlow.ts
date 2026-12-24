@@ -489,7 +489,6 @@ export function useConversationSubmitFlow({
               return;
             }
             goalSaved = true;
-            appendMessages(sourceConversation.localId, [assistantMessage]);
             const conversationWithGoal = {
               ...sourceConversation,
               controllerId: controllerConversationId,
@@ -519,6 +518,11 @@ export function useConversationSubmitFlow({
                 options?.expectedLaneIdle ?? false,
               );
             } else {
+              // No turn answers this command, so a line does, and it is
+              // stored. A command that starts a turn is answered by that turn:
+              // a line this page added by its own clock stood above the
+              // command, which the controller dates, until a reload.
+              appendMessages(sourceConversation.localId, [assistantMessage]);
               await recordMessageToController(
                 sourceConversation.localId,
                 trimmed,

@@ -245,6 +245,12 @@ Routing determines what evidence the next step needs. Browser-control goals requ
 browser so the current page and permissions can be selected. Device grants retain
 their existing rule that only the person's own input starts a turn.
 
+A continuation is stored as a message in the name of the goal's owner, and its
+text is all the agent is told. Nobody said it, so Studio shows one quiet line in
+its place, "Continuing the goal: <objective>" (`automaticGoalStepLine`), which
+names nobody. There is no Retry under a stopped one, since Stop paused the goal
+and the goal bar resumes it. Try again under a failed one sends `/goal resume`.
+
 Stopping policy remains deliberately simple: an explicit terminal goal update,
 a failed or canceled run, the existing 100-continuation limit, or repeated final
 output. Tool activity is evidence of activity, not proof of quality. Skills and

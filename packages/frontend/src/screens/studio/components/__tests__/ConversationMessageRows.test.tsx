@@ -4,7 +4,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationState } from "../../../../conversations/conversationState";
-import { mergeAndSortMessages } from "../../../../conversations/conversationMessageUtils";
+import { mapControllerMessageToChat, mergeAndSortMessages } from "../../../../conversations/conversationMessageUtils";
+import { GOAL_STEP_OWNER, storedGoalStep } from "../../../../conversations/__tests__/storedGoalStepFixture";
 import * as runtimeMenu from "../../../../runtime/runtimeMenuShared";
 import type { ChatMessage } from "../../types";
 import { ConversationMessageRows } from "../ConversationMessageRows";
@@ -830,6 +831,28 @@ describe("ConversationMessageRows", () => {
       label: "Teammate",
       avatarSeed: "user-2",
     });
+  });
+
+  // In a chat with a goal, Dec 24: each of the goal's next steps was a bubble of
+  // its owner's, with the whole prompt Instafy wrote for the agent, for everyone.
+  it("reads a goal's next step as one quiet line, and starts the next speaker anew after it", async () => {
+    const before = createMessage({
+      id: "before", role: "user", authorId: GOAL_STEP_OWNER, content: "Lunch at noon?", timestamp: 1,
+    });
+    const step = { ...mapControllerMessageToChat(storedGoalStep()), timestamp: 2 };
+    const after = createMessage({
+      id: "after", role: "user", authorId: GOAL_STEP_OWNER, content: "One o'clock then.", timestamp: 3,
+    });
+    await renderSpeakerBoundaryMessages([before, step, after]);
+
+    const lines = [...container.querySelectorAll('[data-testid="chat-goal-step-notice"]')];
+    expect(lines.map((line) => line.textContent)).toEqual(["Continuing the goal: Tidy up the site header"]);
+    expect([...container.querySelectorAll('[data-testid="chat-bubble-user"]')].map((bubble) => bubble.textContent))
+      .toEqual(["Lunch at noon?", "One o'clock then."]);
+    expect(container.textContent).not.toContain("automatic goal continuation");
+    expect(container.textContent).not.toContain("goal_update");
+    // The line stands between two messages of one person: each names them.
+    expect(container.querySelectorAll('[data-testid="chat-human-speaker-label"]')).toHaveLength(2);
   });
 
   it("renders a human speaker marker for a user-authored long message", async () => {

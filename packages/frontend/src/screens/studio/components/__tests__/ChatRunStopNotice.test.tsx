@@ -408,7 +408,13 @@ describe("persisted run stop notice", () => {
     const answer: ChatMessage = {
       ...asked, content: "City: Porto", metadata: { runId: "run-1", userInputRequestId: "question-1" },
     };
-    for (const request of [siteAsk, answer]) {
+    // A goal's next step: the goal's own bar carries it on.
+    const goalStep: ChatMessage = {
+      ...asked, content: "Continuing the goal: Tidy up the site header", metadata: { runId: "run-1", prompt_metadata: {
+        goalContinuation: { goalId: "goal-1", turn: 1, source: "controller" },
+      } },
+    };
+    for (const request of [siteAsk, answer, goalStep]) {
       await render({ messages: [request, notice] });
       expect(controls!.canContinue(notice)).toBe(false);
       expect(container.querySelector('[data-testid="chat-run-stop-continue"]')).toBeNull();

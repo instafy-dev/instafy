@@ -4,6 +4,11 @@ import { readPromptAgentReview, readReviewSourceId, type AgentReview } from "../
 import { extractAtMentionHandles } from "../../../conversations/assistantMentions";
 import { carriedChoiceAnswer, isChoiceAnswer } from "../../../conversations/choiceAnswer";
 import {
+  automaticGoalStepGoalId,
+  isAutomaticGoalStep,
+  type ConversationGoal,
+} from "../../../conversations/conversationGoals";
+import {
   buildRunFailureRetryMetadata,
   isRunFailurePromptSharedWithOtherRuns,
   messageAgentHandle,
@@ -94,6 +99,7 @@ export function useRunFailureRetryActions({
   resolvePromptAgentTargets,
   humanLabelByUserId,
   runs,
+  goal,
 }: {
   messages: ChatMessage[];
   /** Sends waiting in the local and controller send queues. */
@@ -138,6 +144,8 @@ export function useRunFailureRetryActions({
    * its run names, also when no person wrote its prompt (an automation's).
    */
   runs?: Readonly<Record<string, RunRecord>> | null;
+  /** The chat's goal, which Try again under a failed step of it goes on with. */
+  goal?: Pick<ConversationGoal, "id" | "status"> | null;
 }): RunFailureRetryContextValue {
   const [pendingRetryKey, setPendingRetryKey] = useState<string | null>(null);
   const retryInFlightRef = useRef(false);
@@ -212,6 +220,14 @@ export function useRunFailureRetryActions({
     if (!prompt || !turnEngineOwnerOf(failure)?.isViewer ||
         (prompt.authorId && prompt.authorId !== currentUserId) ||
         (research ? automatic || recovery !== "draft" : recovery && recovery !== "retry")) return null;
+    // Nobody wrote a goal's next step, so there are no words to send again:
+    // Try again goes on with the goal, as the goal's own bar does, while the
+    // chat still has that goal and it is not over.
+    if (isAutomaticGoalStep(prompt)) {
+      if (automatic || !goal || goal.id !== automaticGoalStepGoalId(prompt) ||
+          goal.status === "completed" || goal.status === "canceled") return null;
+      return { prompt, text: "/goal resume", handle: undefined, input: null, review: undefined };
+    }
 
     const original = promptTargetAgentHandles(prompt);
     const handle = messageAgentHandle(failure) || (original.size === 1 ? [...original][0] : undefined);
@@ -261,7 +277,7 @@ export function useRunFailureRetryActions({
       draft: text,
     } : null;
     return { prompt, text, handle: automatic ? undefined : handle, input, review: retryReview };
-  }, [currentUserId, linkedPrompt, mentionableAgentHandles, messages, resolvePromptAgentTargets, turnEngineOwnerOf]);
+  }, [currentUserId, goal, linkedPrompt, mentionableAgentHandles, messages, resolvePromptAgentTargets, turnEngineOwnerOf]);
   const canRetryPrompt = useCallback((message: ChatMessage) => retryPlan(message)?.input === null, [retryPlan]);
   const retryInputOf = useCallback((message: ChatMessage) => retryPlan(message)?.input ?? null, [retryPlan]);
 

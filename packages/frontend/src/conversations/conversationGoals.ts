@@ -494,13 +494,15 @@ function extractMessageRunId(message: ChatMessage): string | null {
   return normalizeString(metadata?.runId ?? metadata?.run_id);
 }
 
-function extractPromptGoalId(message: ChatMessage): string | null {
+type PromptOf = Pick<ChatMessage, "role" | "metadata">;
+
+function extractPromptGoalId(message: PromptOf): string | null {
   const metadata = isRecord(message.metadata) ? message.metadata : null;
   const promptMetadata = resolvePromptMetadataRecord(metadata);
   return extractGoalMetadataId(promptMetadata?.goal) ?? extractGoalMetadataId(metadata?.goal);
 }
 
-function resolveGoalContinuationRecord(message: ChatMessage): Record<string, unknown> | null {
+function resolveGoalContinuationRecord(message: PromptOf): Record<string, unknown> | null {
   if (message.role !== "user") {
     return null;
   }
@@ -515,6 +517,36 @@ function resolveGoalContinuationRecord(message: ChatMessage): Record<string, unk
         : isRecord(promptMetadata?.goal_continuation)
           ? promptMetadata.goal_continuation
           : null;
+}
+
+/**
+ * A goal's next step, which the controller starts by itself: a prompt in the
+ * name of the person whose goal it is, in Instafy's words to the agent. The
+ * chat reads it as one line ({@link automaticGoalStepLine}), never as a
+ * message of theirs. To go on with a goal by hand (`/goal resume`, or the goal
+ * bar's button) is the person's own.
+ */
+export function isAutomaticGoalStep(message: PromptOf): boolean {
+  const continuation = resolveGoalContinuationRecord(message);
+  return continuation !== null && normalizeString(continuation.source) !== "manual_resume";
+}
+
+/** The goal an automatic step goes on with; null for any other message. */
+export function automaticGoalStepGoalId(message: PromptOf): string | null {
+  return isAutomaticGoalStep(message)
+    ? extractGoalMetadataId(resolveGoalContinuationRecord(message)) ?? extractPromptGoalId(message)
+    : null;
+}
+
+/** What the chat says for an automatic step, in place of what the agent was told; null for any other message. */
+export function automaticGoalStepLine(message: PromptOf): string | null {
+  if (!isAutomaticGoalStep(message)) {
+    return null;
+  }
+  const metadata = isRecord(message.metadata) ? message.metadata : null;
+  const goal = [resolvePromptMetadataRecord(metadata)?.goal, metadata?.goal].find(isRecord);
+  const objective = normalizeString(goal?.objective);
+  return objective ? `Continuing the goal: ${objective}` : "Continuing the goal";
 }
 
 function extractGoalContinuationTurn(message: ChatMessage): number | null {
