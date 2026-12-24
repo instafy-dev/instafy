@@ -7,7 +7,6 @@ import type { AgentJobThreadPreviewLayoutProps } from "./AgentJobThreadPreviewLa
 import { readTurnSave } from "./agentHandoffDraft";
 import {
   extractAgentJobId,
-  isAgentStatusMessage,
   newestTurnMessages,
   readHandBackRunId,
   readPendingHandBack,
@@ -36,6 +35,7 @@ import {
 import { resolveThreadPreviewSafeInsetPx } from "./threadPreviewGeometry";
 import { resolveSpineToneFromStatus } from "./ThreadSpine";
 import { readTurnStepsRecord, summarizeTurnActivity, THINKING_LINE, type TurnActivityPhase } from "./turnActivity";
+import { CARD_MESSAGE_TYPES, findTurnReply, isSucceededReply } from "./turnReply";
 import { skillSetupProgress } from "./skillSetupProgress";
 import { ChatRuntimeActivityContext } from "./chatRuntimeActivityContext";
 import { useTurnBrowserApproval } from "./turnBrowserApproval";
@@ -58,9 +58,6 @@ import { useWaitingForAnotherChat } from "./useWaitingForAnotherChat";
 const CHAT_SPINE_GUTTER_PX = 26;
 // Steps are the activity line's and Details'; they are never update rows.
 const STEP_MESSAGE_TYPES = new Set(["command_execution", "mcp_tool_call", "web_search", "file_change"]);
-// Cards ask the person for something or show what the turn made: they stay in
-// the turn's default view, never behind Details.
-const CARD_MESSAGE_TYPES = new Set([...THREAD_ACTION_CARD_TYPES, "multi_agent_plan"]);
 const CANCELLED_STATUSES = new Set(["canceled", "cancelled"]);
 
 type ConversationMessagesLike = { messages?: readonly ChatMessage[] } | null | undefined;
@@ -171,12 +168,6 @@ function isRequestRetry(message: ChatMessage): boolean {
 function answersReplacedByRetry(threadMessages: readonly ChatMessage[]): ChatMessage[] {
   const lastRetry = threadMessages.findLastIndex(isRequestRetry);
   return threadMessages.slice(0, Math.max(lastRetry, 0)).filter(isAnswerDraft);
-}
-
-/** A reply the turn ended with: not a failure, a stop or a status. */
-function isSucceededReply(message: ChatMessage): boolean {
-  const outcome = isRecord(message.metadata) ? message.metadata.outcome : null;
-  return typeof outcome === "string" && ["succeeded", "success"].includes(outcome.trim().toLowerCase());
 }
 
 function jobIdOf(message: ChatMessage): string | null {
@@ -576,61 +567,10 @@ export function useAgentJobThreadPreviewState({
     ? (resolveSpineToneFromStatus(runStatus.status) ?? "primary")
     : "neutral";
 
-  const finalSummaryMessage = useMemo(() => {
-    if (terminalProxyErrorMessage) {
-      return terminalProxyErrorMessage;
-    }
-    if (runMessages.length === 0) {
-      return null;
-    }
-    const excluded = new Set([
-      "command_execution",
-      "mcp_tool_call",
-      "todo_list",
-      "file_change",
-      "web_search",
-      "token_usage",
-      "runtime_switch",
-      "reasoning",
-    ]);
-    for (let index = runMessages.length - 1; index >= 0; index -= 1) {
-      const candidate = runMessages[index];
-      if (candidate.role !== "assistant") {
-        continue;
-      }
-      const content = candidate.content.trim();
-      if (!content) {
-        continue;
-      }
-      const type = messageType(candidate);
-      // A card is not the reply. Taken for one, the newest card of a running
-      // turn stayed hidden until the reply arrived and the turn ended on its
-      // raw text instead of the card.
-      if (type && (excluded.has(type) || CARD_MESSAGE_TYPES.has(type))) {
-        continue;
-      }
-      if (type === "status") {
-        const candidateMetadata = candidate.metadata && isRecord(candidate.metadata) ? candidate.metadata : null;
-        const outcome =
-          candidateMetadata && typeof candidateMetadata.outcome === "string"
-            ? candidateMetadata.outcome.trim().toLowerCase()
-            : "";
-        if (outcome === "in_progress") {
-          continue;
-        }
-        if (isAgentStatusMessage(candidate)) {
-          const normalized = normalizeAssistantStatusText(candidate.content).toLowerCase();
-          const looksLikeDrafting = normalized.includes("drafting response");
-          const looksLikeSummary = normalized.includes("response summary") && normalized.includes("prepar");
-          if (looksLikeDrafting || looksLikeSummary) {
-            continue;
-          }
-        }
-      }
-      return candidate;
-    }
-    return null;
-  }, [runMessages, terminalProxyErrorMessage]);
+  const finalSummaryMessage = useMemo(
+    () => terminalProxyErrorMessage ?? findTurnReply(runMessages),
+    [runMessages, terminalProxyErrorMessage],
+  );
 
   const [expandedUpdateIds, setExpandedUpdateIds] = useState<Record<string, boolean>>({});
   const [detailsOpen, setDetailsOpen] = useState(false);

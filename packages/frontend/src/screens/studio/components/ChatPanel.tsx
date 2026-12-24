@@ -358,7 +358,7 @@ import { ChatNewMessagesButton } from "./ChatNewMessagesButton";
 import { useConversationOnScreen } from "./useConversationOnScreen";
 import { useMessageContext } from "../../../conversations/useMessageContext";
 import { useStudioNavigation } from "../../../navigation/useStudioNavigation";
-import { revealCanonicalMessageTarget } from "./messageContextPresentation";
+import { openedMessageRowId, revealCanonicalMessageTarget } from "./messageContextPresentation";
 import { ChatScrollSnapshotBoundary } from "./ChatScrollSnapshotBoundary";
 import { artifactScrollVisit, chatScrollSnapshotKey, resolveChatScrollHistoryVisit } from "./chatScrollHistory";
 import {
@@ -791,6 +791,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     goToStudio({ kind: "conversation", projectId: activeProjectId, conversationId: activeConversationId,
       conversationControllerId: activeConversationControllerId }, { replace: true, searchOriginToken: searchReturn.originToken ?? undefined });
   }, [activeProjectId, activeConversationId, activeConversationControllerId, goToStudio, searchReturn.originToken]);
+  const leaveOpenedMessage = useCallback(() => {
+    if (messageTargetActive) returnToLatestMessages();
+  }, [messageTargetActive, returnToLatestMessages]);
   const {
     browserSessionOpen,
     browserSessionOpenedInPage,
@@ -3420,9 +3423,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
     return [...jobThreads, ...threadMessages];
   }, [activeConversation?.controllerId, collapsedConversationMessages, isAssistantTyping, previewThreads, messages, promptSendFailures]);
+  const openedMessageId = messageTargetActive ? requestedMessageId : null;
   const displayedMessages = useMemo(() => revealCanonicalMessageTarget(
-    groupedMessages, messages, messageTargetActive ? requestedMessageId : null,
-  ), [groupedMessages, messages, messageTargetActive, requestedMessageId]);
+    groupedMessages, messages, openedMessageId,
+  ), [groupedMessages, messages, openedMessageId]);
+  const openedRowId = useMemo(() => openedMessageRowId(displayedMessages, openedMessageId), [displayedMessages, openedMessageId]);
 
   useEffect(() => {
     if (autoRevealHistoryConversationRef.current !== activeConversationId) {
@@ -4493,7 +4498,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // found message goes to its newest ones, which are the ones that grow.
     onAnswer: () => {
       keepComposerTabOpen();
-      if (messageTargetActive) returnToLatestMessages();
+      leaveOpenedMessage();
       shouldAutoScrollRef.current = true;
       scrollToBottom();
     },
@@ -5328,6 +5333,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     inputValue,
     interruptConversationRuns: interruptControllerConversationRuns,
     invitePrompt,
+    leaveOpenedMessage,
     listConversationParticipants: listControllerConversationParticipants,
     localTypingStateRef,
     onMaybeAutoTitleConversation,
@@ -7367,7 +7373,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                 <ConversationMessageRows
                   identityLayout={chatTranscriptIdentityLayout}
                   scrollSnapshotKey={anchorSnapshotKey}
-                  targetedMessageId={messageTargetActive ? requestedMessageId : null}
+                  targetedMessageId={openedRowId}
                   highlightedMessageId={highlightedMessageId}
                   key="conversation-message-rows"
                   messages={visibleTranscriptMessages}

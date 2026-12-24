@@ -223,6 +223,7 @@ export function useChatSubmitFlow({
   inputValue,
   interruptConversationRuns,
   invitePrompt,
+  leaveOpenedMessage,
   listConversationParticipants,
   localTypingStateRef,
   onMaybeAutoTitleConversation,
@@ -325,6 +326,11 @@ export function useChatSubmitFlow({
     accessToken: null;
   }) => Promise<string[] | null>;
   invitePrompt: PendingConversationInvitePrompt | null;
+  /**
+   * Goes to the chat's newest messages when the chat is opened at an old one.
+   * That view shows a fixed stretch of the chat, where nothing sent ever comes.
+   */
+  leaveOpenedMessage: () => void;
   listConversationParticipants: (input: {
     conversationId: string;
     accessToken: null;
@@ -649,6 +655,10 @@ export function useChatSubmitFlow({
       (!messageNeedsAiAccess || (credentialsReady && !outOfCredits)) && !!activeConversationId;
     if (previous && !composerReleased) return false;
     inFlight.current = submission;
+    // What the person sends shows at the chat's end, and so does what holds it
+    // back ("Connect AI"). A resend or a queued message (`input: null`) that
+    // goes out by itself leaves them reading.
+    if (!automatic && baseSubmitMetadata.input !== null) leaveOpenedMessage();
     const jobId = composerReleased && steer ? options.expectedActiveJobId : null;
     setPendingSubmission(jobId
       ? { sendingIn: activeConversationId, intent: "steer", steer: { submission, jobId, draft: trimmed } }
@@ -1232,6 +1242,7 @@ export function useChatSubmitFlow({
     inputEditorState,
     inputValue,
     invitePrompt,
+    leaveOpenedMessage,
     listConversationParticipants,
     localTypingStateRef,
     onMaybeAutoTitleConversation,

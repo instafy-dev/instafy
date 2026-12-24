@@ -130,7 +130,8 @@ function ScrollHarness({
   );
 }
 
-type AnchorRow = { id: string; top: number; height: number };
+type AnchorRow = { id: string; top: number; height: number;
+  /** The messages a turn's row shows, which have no row of their own. */ shows?: string };
 
 function AnchorHarness({
   conversationId,
@@ -222,7 +223,7 @@ function AnchorHarness({
               const top = row.top - (controller.scrollContainerRef.current?.scrollTop ?? 0);
               return { top, bottom: top + row.height, height: row.height } as DOMRect;
             };
-          }} />
+          }}>{row.shows ? <div data-chat-message-ids={row.shows} /> : null}</div>
         ))}
       </div>
     </div>
@@ -506,6 +507,39 @@ describe("useChatScrollController", () => {
     await render([...olderRows, { id: "newer", top: 1000, height: 500 }], 1500);
     await act(async () => resizeCallback?.([], {} as ResizeObserver));
     expect(node.scrollTop).toBe(500);
+  });
+
+  it("opens an answer at its turn's row, which shows it", async () => {
+    const historyVisit = { ...visit("turn-target", "turn-target-visit"), messageId: "answer" };
+    let controller: ReturnType<typeof useChatScrollController> | null = null;
+    const rows = [
+      { id: "before", top: 0, height: 600 },
+      { id: "agent-job-thread:job-1", top: 600, height: 200, shows: "note answer" },
+      { id: "after", top: 800, height: 600 },
+    ];
+    const messages = ["before", "note", "answer", "after"].map((id) => createMessage(id));
+    await act(async () => root.render(<AnchorHarness conversationId="turn-target" historyVisit={historyVisit}
+      rows={rows} historyMessages={messages} scrollHeight={1400} onController={(value) => { controller = value; }} />));
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    expect(node.scrollTop).toBe(576);
+    expect(controller!.highlightedMessageId).toBe("agent-job-thread:job-1");
+    // It holds that row while the ones above settle, as it holds a message's own.
+    rows[1].top += 100;
+    await act(async () => resizeCallback?.([], {} as ResizeObserver));
+    expect(node.scrollTop).toBe(676);
+  });
+
+  it("opens what a turn keeps in Details at the row it gets of its own", async () => {
+    const historyVisit = { ...visit("note-target", "note-target-visit"), messageId: "note" };
+    let controller: ReturnType<typeof useChatScrollController> | null = null;
+    await act(async () => root.render(<AnchorHarness conversationId="note-target" historyVisit={historyVisit}
+      rows={[
+        { id: "agent-job-thread:job-1", top: 0, height: 600, shows: "note answer" },
+        { id: "note", top: 600, height: 200 },
+        { id: "after", top: 800, height: 600 },
+      ]} scrollHeight={1400} onController={(value) => { controller = value; }} />));
+    expect(container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!.scrollTop).toBe(576);
+    expect(controller!.highlightedMessageId).toBe("note");
   });
 
   it("focuses the revealed target without scrolling again after its search result unmounts", async () => {

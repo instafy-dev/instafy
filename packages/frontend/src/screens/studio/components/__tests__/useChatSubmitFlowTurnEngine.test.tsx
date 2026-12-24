@@ -69,6 +69,7 @@ function createOptions(overrides: Partial<HookOptions> = {}): HookOptions {
     inputValue: "@claude Hi! What is in this space?",
     interruptConversationRuns: vi.fn(async () => []),
     invitePrompt: null,
+    leaveOpenedMessage: vi.fn(),
     listConversationParticipants: vi.fn(async () => []),
     localTypingStateRef: { current: { isTyping: false, lastSentAt: 0 } },
     onMaybeAutoTitleConversation: vi.fn(),
