@@ -65,7 +65,10 @@ already covers the complete selected scope and has its own result pagination.
 Each message result shows its chat, organization/space, role, date and a plain-text
 excerpt with highlighted matches. Selecting it opens a contiguous history window
 around that exact message and briefly highlights the message. Earlier and later
-history can be loaded from that window. When result selection leaves keyboard
+history can be loaded from that window. It does not end inside an agent's turn:
+Studio reads on, at most ten more pages, until each turn it shows has ended, so a
+finished turn shows its answer. A window that reaches the newest message follows
+the chat as it goes on. When result selection leaves keyboard
 focus empty, the message becomes the focus destination; an already focused
 composer or other control is preserved. The temporary tint fades after three
 seconds, while keyboard focus remains visible until it moves. The outline has

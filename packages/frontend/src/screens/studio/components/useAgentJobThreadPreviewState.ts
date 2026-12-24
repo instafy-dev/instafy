@@ -65,9 +65,16 @@ const CANCELLED_STATUSES = new Set(["canceled", "cancelled"]);
 
 type ConversationMessagesLike = { messages?: readonly ChatMessage[] } | null | undefined;
 
-/** The chats a row reads its Stops from: the open chat, and the thread's own when it is another. */
-function conversationsToRead(active: ConversationMessagesLike, thread: ConversationMessagesLike): ConversationMessagesLike[] {
-  return thread && thread !== active ? [active, thread] : [active];
+/**
+ * Where a row reads its Stops from: the open chat, the thread's own when it is
+ * another, and the notice folded into the row itself. The first two keep only
+ * the chat's newest messages, so an older turn has just the last.
+ */
+function conversationsToRead(
+  active: ConversationMessagesLike, thread: ConversationMessagesLike, row: ChatMessage,
+): ConversationMessagesLike[] {
+  const held = readRowStopNotice(row);
+  return [active, ...(thread && thread !== active ? [thread] : []), ...(held ? [{ messages: [held] }] : [])];
 }
 
 /**
@@ -288,8 +295,8 @@ export function useAgentJobThreadPreviewState({
   const pendingRetryJobId = pendingRetry?.jobId ?? null;
   const retryStopped = useMemo(
     () => stoppedByAnyone({ runId: pendingRetryRunId, jobId: pendingRetryJobId }, runs,
-      conversationsToRead(activeConversation, threadConversation)),
-    [activeConversation, pendingRetryJobId, pendingRetryRunId, runs, threadConversation],
+      conversationsToRead(activeConversation, threadConversation, message)),
+    [activeConversation, message, pendingRetryJobId, pendingRetryRunId, runs, threadConversation],
   );
   // The row's run is its newest turn's: the reply a browser turn ended on
   // never ends the building turn that went on from it, nor stands for its
@@ -515,7 +522,7 @@ export function useAgentJobThreadPreviewState({
     if (retryStopped) {
       return true;
     }
-    const conversations = conversationsToRead(activeConversation, threadConversation);
+    const conversations = conversationsToRead(activeConversation, threadConversation, message);
     if (endedHandBackRunId && stoppedByAnyone({ runId: endedHandBackRunId, jobId: null }, runs, conversations)) {
       return true;
     }
@@ -532,6 +539,7 @@ export function useAgentJobThreadPreviewState({
     endedHandBackRunId,
     handBackPending,
     jobId,
+    message,
     pendingHandBackRunId,
     retryStopped,
     runStatus.phase,

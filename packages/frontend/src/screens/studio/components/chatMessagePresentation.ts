@@ -31,7 +31,7 @@ export function extractLocalCapabilityArtifact(message: ChatMessage) {
   return resolveLocalCapabilityArtifact(message);
 }
 
-export function extractAgentJobId(message: ChatMessage): string | null {
+export function extractAgentJobId(message: Pick<ChatMessage, "metadata">): string | null {
   if (!message.metadata || !isRecord(message.metadata)) {
     return null;
   }
@@ -351,7 +351,8 @@ export function collapseLifecycleMessages(messages: ChatMessage[]): ChatMessage[
       const details = extractMessageDetails(message.metadata);
       const itemId = details && typeof details.itemId === "string" ? details.itemId.trim() : "";
       if (itemId) {
-        const key = `${messageType}:${itemId}`;
+        // The ID is the model's own, and another turn may use it again.
+        const key = `${extractAgentJobId(message) ?? ""}:${messageType}:${itemId}`;
         if (seen.has(key)) {
           continue;
         }
