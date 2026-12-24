@@ -263,6 +263,14 @@ pub(crate) fn normalize_thread_kind(raw: &str) -> Option<String> {
     Some(normalized)
 }
 
+/// SQL for what the chat shows for a message `m` in a person's name: its
+/// `displayContent`, else its text. The text is what the agent gets, which for
+/// a `/goal` command is Instafy's.
+pub(crate) const SHOWN_CONTENT_SQL: &str = "coalesce(
+    nullif(btrim(m.metadata #>> '{prompt_metadata,displayContent}'), ''),
+    nullif(btrim(m.metadata ->> 'displayContent'), ''),
+    m.content)";
+
 pub(crate) fn build_conversation_last_message_preview(content: &str) -> String {
     let max_body_len = LAST_MESSAGE_PREVIEW_MAX_LEN.saturating_sub(1);
     let mut output = String::new();

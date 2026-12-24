@@ -13,7 +13,10 @@ change scope, move into results or close search.
 Results include chats, matching messages, known file names, settings and actions.
 Message search uses a case-insensitive literal substring of 2–200 characters. It
 searches persisted user and assistant text, including older history, and returns
-the newest matches first. It does not perform semantic search, search attachment
+the newest matches first. A message is found by, and quoted in, the words the
+chat shows for it: a `/goal` command by what the person typed, not by the
+instructions its agent gets. A goal's automatic steps, which nobody wrote, are
+left out. It does not perform semantic search, search attachment
 contents or index file contents. File-name discovery remains limited to paths
 known to the current workspace.
 

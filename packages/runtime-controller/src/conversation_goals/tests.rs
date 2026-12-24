@@ -928,6 +928,11 @@ async fn goal_scheduler_dispatches_once_across_crashes_before_and_after_dispatch
             let payload:Value=jobs[0].get("payload");
             assert_eq!(payload["metadata"]["_controllerGoal"]["revision"],json!(wake.goal_revision));
             assert_eq!(payload["metadata"]["goalContinuation"]["turn"],1);
+            // The step's message is in the person's name, so it carries the line
+            // the chat shows for it (Studio's `automaticGoalStepLine`).
+            let shown:String=db.query_one("select metadata #>> '{prompt_metadata,displayContent}' from conversation_messages where conversation_id=$1 and run_id=$2 and role='user'", &[&conversation,&successor_run]).await?.get(0);
+            assert_eq!(shown,"Continuing the goal: Verify the release checklist");
+            assert_eq!(payload["metadata"]["displayContent"],json!(shown));
             let successor:Uuid=jobs[0].get("id");
             drop(db);
 
