@@ -559,6 +559,36 @@ pub(crate) async fn a_computer_is_ready(
     }))
 }
 
+/// Whether the lane turn `job`, which waits for one of its person's
+/// computers, waits for one that is away: none of them could take it now, on
+/// the login its lease would give it ([`a_computer_is_ready`]). Its agent then
+/// sits out what is said in the chat meanwhile, as an idle one would (11.7).
+pub(crate) async fn waits_for_a_computer_that_is_away(
+    state: &AppState,
+    transaction: &Transaction<'_>,
+    project_id: &Uuid,
+    person: Uuid,
+    job: Uuid,
+) -> Result<bool, Refusal> {
+    let login = transaction
+        .query_opt(
+            concat!(
+                "select job_login.lane_login_id from agent_jobs aj ",
+                crate::claude_code_lane::lane_job_login!(),
+                " where aj.id = $1"
+            ),
+            &[&job],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to read a waiting turn's Claude Code login: {error}"
+            ))
+        })?
+        .and_then(|row| row.get::<_, Option<Uuid>>(0));
+    Ok(!a_computer_is_ready(state, transaction, project_id, person, login).await?)
+}
+
 /// The lease clause's runtime conditions over a runtime row, apart from
 /// readiness to take jobs: private self-hosted, its attested owner `person`
 /// and never the service runtime user, no Personal Browser, and an attested

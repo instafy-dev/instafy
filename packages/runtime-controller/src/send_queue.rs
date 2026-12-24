@@ -34,6 +34,17 @@ const SEND_QUEUE_CLAIM_RECLAIM_AFTER: Duration = Duration::from_secs(10 * 60);
 const SEND_QUEUE_RECOVERY_BATCH_SIZE: i64 = 20;
 const SEND_QUEUE_RETRY_GRACE: Duration = Duration::from_millis(100);
 
+/// Marks a queued message that everyone in the chat reads already: one for
+/// the people there, whose sender's agents had work when it was sent
+/// (docs/Group-Conversation-Participation.md). All that waits is asking those
+/// agents whether to join in, so no client is shown the entry, and nothing its
+/// person sends waits behind it. Only [`ask_agents_later`] sets it.
+pub(crate) const IN_THE_CHAT_KEY: &str = "inTheChat";
+
+fn is_in_the_chat(message: &JsonValue) -> bool {
+    message.get(IN_THE_CHAT_KEY) == Some(&JsonValue::Bool(true))
+}
+
 /// One expiry timer per conversation is enough inside a controller process.
 /// Cross-process duplicate recovery remains fenced by the database advisory
 /// claim lock.
@@ -207,6 +218,9 @@ fn publish_send_queue_event(
     action: &str,
     entry: JsonValue,
 ) {
+    if is_in_the_chat(&entry["message"]) {
+        return;
+    }
     let Some(target_user_id) = target_user_id else {
         // Legacy service-authored entries have no human audience. Never turn
         // an absent owner into a project-wide leak of a private prompt.
@@ -330,8 +344,33 @@ pub(crate) async fn enqueue_prompt_with_context(
         Some(client_send_id),
         message,
         None,
+        false,
     )
     .await
+}
+
+/// Asks the agents of a message everyone in the chat reads already whether to
+/// join in, once the work they have there is over ([`IN_THE_CHAT_KEY`]). The
+/// message's own id, `client_message_id`, is what joins the turn to it.
+pub(crate) async fn ask_agents_later(
+    state: &AppState,
+    context: &RequestContext,
+    conversation_id: Uuid,
+    client_message_id: &str,
+    message: JsonValue,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    let client_send_id = normalize_client_send_id(client_message_id)?;
+    enqueue_prompt_with_optional_client_id(
+        state,
+        context,
+        conversation_id,
+        Some(client_send_id),
+        message,
+        None,
+        true,
+    )
+    .await
+    .map(|_| ())
 }
 
 // Enqueue and edit restoration accept the same prompt envelope and target lanes.
@@ -353,6 +392,9 @@ async fn prepare_queue_message(
     // queued, and only the checked copy is stored: the drain re-checks it
     // without counting it again.
     let mut message_value = message_value;
+    if let Some(message) = message_value.as_object_mut() {
+        message.remove(IN_THE_CHAT_KEY);
+    }
     // A hand-back from a browser turn resumes an idle lane or is refused; it
     // never waits in the queue (crate::browser_hand_back).
     if let Some(metadata) = message_value.get_mut("metadata") {
@@ -407,10 +449,11 @@ async fn enqueue_prompt_with_optional_client_id(
     client_send_id: Option<String>,
     message_value: JsonValue,
     supplied_target_agent_handles: Option<&[String]>,
+    in_the_chat: bool,
 ) -> Result<SendQueueEnqueueOutcome, (StatusCode, Json<ApiError>)> {
     let owner_user_id = require_user_session(context)?;
     let access = authorize_conversation_with_context(state, context, conversation_id, true).await?;
-    let (message_value, handles, site_ask) = prepare_queue_message(
+    let (mut message_value, handles, site_ask) = prepare_queue_message(
         state,
         context,
         access.project_id,
@@ -418,6 +461,9 @@ async fn enqueue_prompt_with_optional_client_id(
         supplied_target_agent_handles,
     )
     .await?;
+    if in_the_chat {
+        message_value[IN_THE_CHAT_KEY] = json!(true);
+    }
 
     let mut connection = state
         .pool
@@ -483,8 +529,9 @@ async fn enqueue_prompt_with_optional_client_id(
         }
     }
 
-    // A retry of the same queued ask returned above without counting it twice.
-    if let Some(verified) = site_ask.as_ref() {
+    // A retry of the same queued ask returned above without counting it twice,
+    // and one whose message is in the chat was counted when that was sent.
+    if let Some(verified) = site_ask.as_ref().filter(|_| !in_the_chat) {
         crate::site_intent::charge_site_ask(state, verified).await?;
     }
     let row = transaction
@@ -555,6 +602,7 @@ pub(crate) async fn enqueue_send_queue_entry(
         client_send_id,
         body.message,
         Some(&body.target_agent_handles),
+        false,
     )
     .await?;
     Ok(Json(outcome.entry))
@@ -582,6 +630,7 @@ pub(crate) async fn list_send_queue(
                  where conversation_id = $1
                    and user_id = $2
                    and status in ('queued','failed')
+                   and not (request ? 'inTheChat')
                  order by queue_position asc, id asc"
             ),
             &[&conversation_id, &owner_user_id],
@@ -664,6 +713,7 @@ async fn reorder_owned_send_queue_entry(
              where conversation_id = $1
                and user_id = $2
                and status in ('queued','failed')
+               and not (request ? 'inTheChat')
              order by queue_position asc, id asc
              for update",
             &[&conversation_id, &owner_user_id],
@@ -723,6 +773,7 @@ async fn reorder_owned_send_queue_entry(
                  where conversation_id = $1
                    and user_id = $2
                    and status in ('queued','failed')
+                   and not (request ? 'inTheChat')
                  order by queue_position asc, id asc"
             ),
             &[&conversation_id, &owner_user_id],
@@ -1797,7 +1848,9 @@ async fn claim_next_send_queue_entry_with_reclaim_after(
     let mut candidate_id = None;
     if !has_untargeted_active {
         // Failed entries are owner-private dead letters and never invisible
-        // lane locks. FIFO applies among queued entries per canonical target.
+        // lane locks. FIFO applies among queued entries per canonical target,
+        // and among those for the chat's people, which come after every
+        // message sent to an agent (IN_THE_CHAT_KEY).
         let entries = transaction
             .query(
                 &format!(
@@ -1805,7 +1858,7 @@ async fn claim_next_send_queue_entry_with_reclaim_after(
                      from conversation_send_queue
                      where conversation_id = $1
                        and status = 'queued'
-                     order by queue_position asc, id asc"
+                     order by request ? 'inTheChat', queue_position asc, id asc"
                 ),
                 &[&conversation_id],
             )
