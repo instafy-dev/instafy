@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { goalTurnCommandText } from "../../../conversations/conversationGoals";
 import { withDefaultInteractiveWorkspaceExpectations } from "../../../conversations/conversationRuntimeExpectations";
 import type { SubmitConversationRuntimeOverride } from "../../../conversations/useConversation";
 import { CONTROLLER_RUNTIME_IDLE_TTL_SECONDS_DEFAULT } from "../../../services/runtimeController/core";
@@ -162,7 +163,7 @@ export function mapServerSendQueueEntryToQueuedItem(
   const restored = readQueuedComposerMetadata(metadata, promptText);
   return {
     id: entry.id,
-    message: restored.composer?.message ?? promptText,
+    message: restored.composer?.message ?? goalTurnCommandText(metadata) ?? promptText,
     editorState: restored.composer?.editorState ?? null,
     createdAt: Number.isFinite(createdAtMs) ? createdAtMs : Date.now(),
     targetAgentHandles: entry.targetAgentHandles,

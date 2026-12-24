@@ -164,3 +164,32 @@ describe("buildChatSubmitPlan for a press on a question's button", () => {
     expect(plan(choiceAnswerMetadata("octo")).messageRequiresAi).toBe(true);
   });
 });
+
+describe("buildChatSubmitPlan for /goal commands", () => {
+  const plan = (inputValue: string) => buildChatSubmitPlan({
+    activeConversationMessages: [],
+    browserTargetingEnabled: false,
+    browserSessionOpen: false,
+    hasHiddenBrowserSession: false,
+    imageAttachmentCount: 0,
+    inputValue,
+    pendingBrowserLaunchMode: null,
+    preferredBrowserPage: null,
+    resolvePromptAgentTargets: () => ({ ...assistantSelection, targetHandles: ["octo"] }),
+  });
+
+  it.each(["/goal", "/goal pause", "/goal clear", "/goal done all checked"])(
+    "needs neither AI nor a machine for %s, which starts no turn",
+    (words) => {
+      expect(plan(words)).toMatchObject({ messageRequiresAi: false, messageRequiresRuntime: false });
+    },
+  );
+
+  // "What do you see?" alone is for this device's camera. A goal never is.
+  it.each(["/goal Tidy up the header", "/goal resume", "/goal edit Tidy up the footer", "/goal What do you see?"])(
+    "needs both for %s",
+    (words) => {
+      expect(plan(words)).toMatchObject({ messageRequiresAi: true, messageRequiresRuntime: true });
+    },
+  );
+});

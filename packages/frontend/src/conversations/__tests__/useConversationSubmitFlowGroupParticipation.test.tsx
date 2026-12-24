@@ -234,6 +234,81 @@ describe("useConversationSubmitFlow", () => {
     expect(lines).toHaveLength(shouldDispatch ? 0 : 1);
   });
 
+  describe("which agent a goal goes to", () => {
+    const AGENTS = { agentHandles: ["octo", "claude", "spare-key"], goalAgentHandle: null as string | null };
+    const sentTo = () => sendPromptToControllerMock.mock.calls.at(-1)?.[2].agentSelection;
+    const talkingTo = () => flow!.stickyMentionedAgentByConversationRef.current;
+
+    // The controller gives a prompt that names nobody to @octo, so every goal
+    // was Octo's, whoever the chat was with.
+    it("goes to the agent an ordinary message here would reach", async () => {
+      await act(async () => { await flow!.handleSubmit("conversation-local", "/goal Check the pages", AGENTS); });
+      expect(sentTo()).toEqual({ active: ["octo"], mentions: [] });
+
+      talkingTo().set("conversation-local", "claude");
+      await act(async () => { await flow!.handleSubmit("conversation-local", "/goal Check the pages", AGENTS); });
+      expect(sentTo()).toEqual({ active: ["octo"], mentions: ["claude"] });
+    });
+
+    it("goes to the agent it names, who is then the one the chat is with", async () => {
+      await act(async () => {
+        await flow!.handleSubmit("conversation-local", "/goal @spare-key check the pages", AGENTS);
+      });
+      expect(sentTo()).toEqual({ active: ["octo"], mentions: ["spare-key"] });
+      expect(talkingTo().get("conversation-local")).toBe("spare-key");
+    });
+
+    it("goes to the agent whose own thread it is", async () => {
+      conversation.threadKind = "agent";
+      conversation.ownerAgent = { id: "agent-1", handle: "claude" };
+      await act(async () => { await flow!.handleSubmit("conversation-local", "/goal Check the pages", AGENTS); });
+      expect(sentTo()).toEqual({ active: ["claude"], mentions: ["claude"] });
+    });
+
+    it("goes on with the agent that had it, and leaves the one the chat is with", async () => {
+      conversation.activeGoal = { ...createConversationGoal("Check the pages", USER_ID), status: "paused" };
+      const withClaude = { ...AGENTS, goalAgentHandle: "claude" };
+      await act(async () => { await flow!.handleSubmit("conversation-local", "/goal resume", withClaude); });
+      expect(sentTo()).toEqual({ active: ["octo"], mentions: ["claude"] });
+      expect(talkingTo().has("conversation-local")).toBe(false);
+
+      // Someone else, when they say so, and a new goal is the chat's.
+      await act(async () => { await flow!.handleSubmit("conversation-local", "/goal resume @spare-key", withClaude); });
+      expect(sentTo()).toEqual({ active: ["octo"], mentions: ["spare-key"] });
+      talkingTo().clear();
+      await act(async () => { await flow!.handleSubmit("conversation-local", "/goal Check the footer", withClaude); });
+      expect(sentTo()).toEqual({ active: ["octo"], mentions: [] });
+    });
+
+    it("goes on with the chat's own agent once the one that had it is gone", async () => {
+      conversation.activeGoal = { ...createConversationGoal("Check the pages", USER_ID), status: "paused" };
+      await act(async () => {
+        await flow!.handleSubmit("conversation-local", "/goal resume", { ...AGENTS, goalAgentHandle: "deleted-agent" });
+      });
+      expect(sentTo()).toEqual({ active: ["octo"], mentions: [] });
+    });
+
+    it("names nobody for a command that starts no turn", async () => {
+      conversation.activeGoal = createConversationGoal("Check the pages", USER_ID);
+      talkingTo().set("conversation-local", "claude");
+      await act(async () => { await flow!.handleSubmit("conversation-local", "/goal pause", AGENTS); });
+      expect(recordMessageToControllerMock.mock.calls[0]?.[2]).not.toHaveProperty("agentSelection");
+      expect(talkingTo().get("conversation-local")).toBe("claude");
+    });
+  });
+
+  it("tells the turn that sets a blocked goal going what had stopped it", async () => {
+    conversation.activeGoal = {
+      ...createConversationGoal("Check the pages", USER_ID), status: "blocked", progressSummary: "The goal run failed.",
+    };
+    await act(async () => { await flow!.handleSubmit("conversation-local", "/goal resume"); });
+    const saved = updateMetadataMock.mock.calls[0][0].metadata.instafyGoal;
+    expect(saved).toMatchObject({ status: "active", progressSummary: null });
+    // The controller takes the turn only with the very goal that was saved.
+    expect(sendPromptToControllerMock.mock.calls[0][2].goal).toEqual(saved);
+    expect(sendPromptToControllerMock.mock.calls[0][1]).toContain("What stopped it before: The goal run failed.");
+  });
+
   it("waits for the goal metadata write before starting its run", async () => {
     let finishWrite!: () => void;
     updateMetadataMock.mockReturnValue(new Promise<boolean>((resolve) => { finishWrite = () => resolve(true); }));

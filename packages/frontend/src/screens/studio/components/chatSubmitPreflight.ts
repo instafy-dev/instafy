@@ -1,5 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 import { isChoiceAnswer } from "../../../conversations/choiceAnswer";
+import { parseGoalCommand } from "../../../conversations/conversationGoals";
 import { isLikelyInviteEmail, parseInviteCommandRequest } from "../../../conversations/inviteCommand";
 import { buildGithubImportFollowupMessageFromPayload } from "../../../conversations/githubImportFollowup";
 import {
@@ -456,8 +457,9 @@ export async function runChatSubmitPreflight(
   }
 
   // "Import https://github.com/…" imports at once when it is typed. On a
-  // question's button the same words are an answer, which the agent reads.
-  const githubImportResult = isChoiceAnswer(params.override?.metadata)
+  // question's button the same words are an answer, which the agent reads, and
+  // in a goal they are part of its work.
+  const githubImportResult = isChoiceAnswer(params.override?.metadata) || parseGoalCommand(params.messageToSend)
     ? null
     : await tryHandleGithubRepoImport(params);
   if (githubImportResult) {

@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from "react";
+import { goalTurnCommandText } from "../../../conversations/conversationGoals";
 import type { QueuedChatPrompt } from "./ChatSendQueue";
 import { buildCollapsedQueuedMessageSummary } from "./chatSendQueueSummary";
 import type { QueuedChatSendItem } from "./chatSendQueueStorage";
@@ -84,6 +85,8 @@ export function useChatSendQueuePresentation({
         isServerQueuedChatSendItem(item) && item.status === "failed"
           ? item.errorMessage ?? "Send failed. Use send now to retry, or remove it."
           : null,
+      // A goal's turn carries the saved goal, which an edit here would not change.
+      ...(goalTurnCommandText(item.metadata) ? { editable: false } : {}),
     }));
   }, [chatSendQueue, queuedTargetHandlesByItemId]);
 

@@ -60,6 +60,7 @@ type UseChatSubmitDispatchOptions = {
   isChatInputFocused: () => boolean;
   latestInputValueRef: MutableRefObject<string>;
   mentionableAgentHandles: string[];
+  goalAgentHandle?: string | null;
   onInputChange: (conversationId: string | null, value: string, editorState?: string | null) => void;
   onSubmit: (conversationId: string | null, input: string, options?: SubmitConversationOptions) => Promise<void>;
   scrollToBottom: () => void;
@@ -80,6 +81,7 @@ export function useChatSubmitDispatch({
   isChatInputFocused,
   latestInputValueRef,
   mentionableAgentHandles,
+  goalAgentHandle,
   onInputChange,
   onSubmit,
   scrollToBottom,
@@ -194,6 +196,7 @@ export function useChatSubmitDispatch({
                 ? () => removeSentImageAttachments(carriedImages) : undefined,
             editorState: payload.editorState,
             agentHandles: mentionableAgentHandles,
+            goalAgentHandle,
             metadata: payload.metadata ?? null,
             runtimeOverride: payload.runtimeOverride ?? null,
             expectedLaneIdle: payload.expectedLaneIdle,
@@ -241,6 +244,7 @@ export function useChatSubmitDispatch({
       clearAcceptedImageDraft,
       clearComposerIfUnchanged,
       focusInput,
+      goalAgentHandle,
       isChatInputFocused,
       latestInputValueRef,
       markImageAttachmentsSending,

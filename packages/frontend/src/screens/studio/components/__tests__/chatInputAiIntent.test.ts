@@ -49,6 +49,19 @@ describe("resolveChatInputRequiresAi", () => {
     expect(requiresAi(true)).toBe(true);
   });
 
+  it.each([
+    ["/goal", false], ["/goal pause", false], ["/goal clear", false], ["/goal done", false],
+    ["/goal Tidy up the header", true], ["/goal resume", true],
+    ["/goal What do you see?", true], ["/goal Fix https://github.com/octocat/Hello-World", true],
+  ])("knows whether %s needs AI (%s)", (inputValue, needsAi) => {
+    for (const hasImageAttachments of [false, true]) {
+      expect(resolveChatInputRequiresAi({
+        activeConversationMessages: [], inputValue, hasImageAttachments,
+        resolvePromptAgentTargets: () => ({ targetHandles: ["octo"], explicitMentionedHandles: [] }),
+      })).toBe(needsAi);
+    }
+  });
+
   it("keeps image-only teammate sharing available when the assistant is off", () => {
     expect(
       resolveChatInputRequiresAi({

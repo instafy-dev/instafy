@@ -77,7 +77,10 @@ import {
   buildGoalUnblockHelpPrompt,
   isAutomaticGoalStep,
   isNonRecoverableRunErrorMessage,
+  isPlainGoalResume,
+  latestGoalAgentHandle,
   normalizeConversationGoalProgressSummaryForDisplay,
+  parseGoalCommand,
 } from "../../../conversations/conversationGoals";
 import { ACTIVE_CONVERSATION_RUN_STATUSES, isRunActivelyProgressing } from "../../../conversations/runLiveness";
 import {
@@ -311,6 +314,7 @@ import { useChatMessageStashes } from "./useChatMessageStashes";
 import { useChatSubmitDispatch } from "./useChatSubmitDispatch";
 import { useChatSubmitFlow, type SubmitMessageFn } from "./useChatSubmitFlow";
 import { useChatVoiceComposerController } from "./useChatVoiceComposerController";
+import { useGoalBarCommands } from "./useGoalBarCommands";
 import { useChatGettingStartedState } from "./useChatGettingStartedState";
 import { mergeMentionableMembers, previewSessionCandidates } from "./mentionableMembers";
 import { sendWorkspaceFileStaleMerge } from "./workspaceFileStaleMerge";
@@ -1887,6 +1891,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     () => new Map(availableAgents.map((agent) => [agent.id, agent])),
     [availableAgents],
   );
+  const goalAgentHandle = useMemo(
+    () => latestGoalAgentHandle(activeConversationEntry?.activeGoal, Object.values(runs ?? {})),
+    [activeConversationEntry?.activeGoal, runs],
+  );
   const resolvePromptAgentTargets = useCallback(
     (
       prompt: string,
@@ -1907,7 +1915,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         extraAgentHandles,
         configuredAgentHandles: mentionableAgentHandles,
         stickyMentionedAgent,
-        answersAgentHandle: options?.answersAgentHandle,
+        answersAgentHandle: options?.answersAgentHandle ?? (isPlainGoalResume(prompt) ? goalAgentHandle : null),
       });
       if (options?.updateSticky && conversationKey) {
         if (selection.nextStickyMentionedAgent) {
@@ -1922,6 +1930,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       activeConversationId,
       assistantEnabled,
       extraAgentHandles,
+      goalAgentHandle,
       mentionableAgentHandles,
       stickyMentionedAgentByConversationRef,
     ],
@@ -2915,19 +2924,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     [ensureProjectWriteAccess, invokeSubmitMessage, workerQuestionReply],
   );
 
-  const submitGoalCommand = useCallback(
-    (command: "/goal pause" | "/goal resume" | "/goal clear") => {
-      void invokeSubmitMessage(
-        {
-          message: command,
-          editorState: null,
-        },
-        { allowWhileBusy: true },
-      );
-    },
-    [invokeSubmitMessage],
-  );
-
   const handleHelpUnblockGoal = useCallback(() => {
     const goal = activeConversationEntry?.activeGoal ?? null;
     if (!goal) {
@@ -3637,8 +3633,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // than risk steering a replacement run on the same agent lane.
   // Steering only delivers text to the running job. An attached resource
   // needs a separate turn so its identity travels with the message.
+  // A goal command is carried out by the send itself, not by the running job.
   const composerPrimaryActionMode = workerQuestionReply.active || guardedReview(activeConversation?.reviewDraft) ||
-    composerArtifact?.kind === "browser" || composerAwareness || parseLearnCommand(inputValue)
+    composerArtifact?.kind === "browser" || composerAwareness || parseLearnCommand(inputValue) || parseGoalCommand(inputValue)
     ? "send" : requireExpectedJobForSteer(candidateComposerPrimaryActionMode, expectedActiveJobId);
   composerPrimaryActionRef.current = {
     mode: composerPrimaryActionMode,
@@ -4966,6 +4963,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     isChatInputFocused,
     latestInputValueRef,
     mentionableAgentHandles,
+    goalAgentHandle,
     onInputChange,
     onSubmit,
     scrollToBottom,
@@ -5362,6 +5360,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     targetsWaitForBusyAgents,
   });
   submitMessageRef.current = submitMessage;
+  const goalBar = useGoalBarCommands({
+    conversationId: activeConversationId, submissionPending, submitMessage: invokeSubmitMessage,
+  });
   // Keep the local measurement across a permission refresh. Dictation replaces
   // the current draft from a snapshot, so wait for its final transcript too.
   const measurementDraft = artifactDraft && !sendingAttachment && !submissionPending &&
@@ -7918,9 +7919,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         }}
         activeGoal={activeConversationEntry?.activeGoal ?? null}
         activeGoalHealth={activeGoalHealth}
-        onPauseGoal={() => submitGoalCommand("/goal pause")}
-        onResumeGoal={() => submitGoalCommand("/goal resume")}
-        onClearGoal={() => submitGoalCommand("/goal clear")}
+        onPauseGoal={goalBar.pauseGoal}
+        onResumeGoal={goalBar.resumeGoal}
+        onClearGoal={goalBar.clearGoal}
         onHelpUnblockGoal={handleHelpUnblockGoal}
         goalDetailsCollapseToken={goalDetailsCollapseToken}
         nativeKeyboardOpen={nativeKeyboardOpen}

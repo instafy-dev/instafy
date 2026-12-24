@@ -53,6 +53,7 @@ import {
   activeGoalPromptMetadata,
   applyGoalCommand,
   createConversationGoalMetadataPatch,
+  isPlainGoalResume,
   parseGoalCommand,
   resolveGoalCommandDispatch,
 } from "./conversationGoals";
@@ -427,6 +428,54 @@ export function useConversationSubmitFlow({
         ) ?? conversation;
       const sourceConversationId = sourceConversation.localId;
 
+      // Whom a prompt is for: the agents it names, else the one the person is
+      // talking to, else the chat's own. The next prompt goes to whom this one
+      // names.
+      const selectPromptAgents = (answersAgentHandle: string | null) => {
+        const configuredAgentHandles =
+          options?.agentHandles
+            ?.map((handle) => handle.trim().toLowerCase())
+            .filter((handle) => handle.length > 0) ?? [];
+        const stickyMentionedAgent =
+          stickyMentionedAgentByConversationRef.current.get(sourceConversationId) ?? null;
+        const agentSelection = resolvePromptAgentSelection({
+          prompt: trimmed,
+          assistantEnabled: sourceConversation.assistantEnabled,
+          extraAgentHandles: sourceConversation.extraAgentHandles ?? [],
+          configuredAgentHandles,
+          stickyMentionedAgent,
+          answersAgentHandle,
+        });
+        const ownerAgentHandle =
+          sourceConversation.threadKind === "agent"
+            ? sourceConversation.ownerAgent?.handle ??
+              sourceConversation.extraAgentHandles[0] ??
+              null
+            : null;
+        if (agentSelection.nextStickyMentionedAgent) {
+          stickyMentionedAgentByConversationRef.current.set(
+            sourceConversationId,
+            agentSelection.nextStickyMentionedAgent,
+          );
+        } else {
+          stickyMentionedAgentByConversationRef.current.delete(sourceConversationId);
+        }
+        return {
+          agentSelection,
+          effectiveAgentSelection: ownerAgentHandle
+            ? {
+                ...agentSelection,
+                activeHandles: [ownerAgentHandle],
+                explicitMentionedHandles: [ownerAgentHandle],
+                mentionedHandles: [ownerAgentHandle],
+                targetHandles: [ownerAgentHandle],
+                nextStickyMentionedAgent: ownerAgentHandle,
+                usesDefaultAssistantOnly: ownerAgentHandle === getDefaultAssistantHandle(),
+              }
+            : agentSelection,
+        };
+      };
+
       const goalCommand = parseGoalCommand(trimmed);
       if (goalCommand) {
         const result = applyGoalCommand(
@@ -440,11 +489,28 @@ export function useConversationSubmitFlow({
         const goalCommandDispatch = resolveGoalCommandDispatch({
           command: goalCommand,
           goal: result.goal,
+          previousGoal: sourceConversation.activeGoal,
           messages: sourceConversation.messages,
         });
         const goalCommandDispatchInput = goalCommandDispatch?.input ?? null;
+        // The controller gives a prompt that names no agent to @octo, so its
+        // turn says whose it is, as an ordinary message's does. The goal's
+        // next steps stay with that agent.
+        const goalAgents = goalCommandDispatch
+          ? selectPromptAgents(
+              isPlainGoalResume(trimmed) ? options?.goalAgentHandle ?? null : null,
+            ).effectiveAgentSelection
+          : null;
         const goalUserMetadata = {
           ...submittedMetadata,
+          ...(goalAgents
+            ? {
+                agentSelection: {
+                  active: goalAgents.activeHandles,
+                  mentions: goalAgents.mentionedHandles,
+                },
+              }
+            : {}),
           client: buildConversationClientMetadata(chatClientSessionId, currentUserId),
           clientMessageId: generateUUID(),
           command: { type: "goal" },
@@ -664,49 +730,13 @@ export function useConversationSubmitFlow({
         ? getOpeningUserMessage({ ...sourceConversation, messages: [...sourceConversation.messages, userMessage] })
         : null;
 
-      const configuredAgentHandles =
-        options?.agentHandles
-          ?.map((handle) => handle.trim().toLowerCase())
-          .filter((handle) => handle.length > 0) ?? [];
-      const stickyMentionedAgent =
-        stickyMentionedAgentByConversationRef.current.get(sourceConversationId) ?? null;
-      const agentSelection = resolvePromptAgentSelection({
-        prompt: trimmed,
-        assistantEnabled: sourceConversation.assistantEnabled,
-        extraAgentHandles: sourceConversation.extraAgentHandles ?? [],
-        configuredAgentHandles,
-        stickyMentionedAgent,
-        answersAgentHandle: readChoiceAnswerAgentHandle(submittedMetadata),
-      });
+      const { agentSelection, effectiveAgentSelection } = selectPromptAgents(
+        readChoiceAnswerAgentHandle(submittedMetadata),
+      );
       const explicitTopLevelAgentHandles =
         sourceConversation.threadKind === "agent"
           ? []
           : agentSelection.explicitMentionedHandles.filter(isDedicatedAgentThreadHandle);
-      const ownerAgentHandle =
-        sourceConversation.threadKind === "agent"
-          ? sourceConversation.ownerAgent?.handle ??
-            sourceConversation.extraAgentHandles[0] ??
-            null
-          : null;
-      const effectiveAgentSelection = ownerAgentHandle
-        ? {
-            ...agentSelection,
-            activeHandles: [ownerAgentHandle],
-            explicitMentionedHandles: [ownerAgentHandle],
-            mentionedHandles: [ownerAgentHandle],
-            targetHandles: [ownerAgentHandle],
-            nextStickyMentionedAgent: ownerAgentHandle,
-            usesDefaultAssistantOnly: ownerAgentHandle === getDefaultAssistantHandle(),
-          }
-        : agentSelection;
-      if (agentSelection.nextStickyMentionedAgent) {
-        stickyMentionedAgentByConversationRef.current.set(
-          sourceConversationId,
-          agentSelection.nextStickyMentionedAgent,
-        );
-      } else {
-        stickyMentionedAgentByConversationRef.current.delete(sourceConversationId);
-      }
       // A message never starts a thread of an agent's own by its words:
       // skills and the model ask for one with a structured action.
       const topLevelAgentCollaborationMode =

@@ -209,6 +209,22 @@ explicit start or resume is admitted only against the saved goal snapshot; a
 delayed dispatch cannot overwrite a newer edit or pause. A failed initial dispatch shows an error without changing
 the saved goal or creating a continuation; retry or resume remains explicit.
 
+Studio carries out a `/goal` command at once, also while an agent works. The send
+queue and a steer only pass words on, so a command never goes into either. A
+command that starts a turn (a new goal, `edit`, `resume`) needs an agent with its
+AI and a machine, and takes no images. Its turn waits in the controller's send
+queue while that agent has another one, and the queue shows the command, not what
+the agent is told. Every other command changes only what is saved, so it needs
+none of these.
+
+A goal goes to whom an ordinary message would reach: the agents the command
+names, else the one the person is talking to, else the chat's own. The turn names
+them (`agentSelection`), and the goal's next steps stay with the agent that
+finished it. A plain `/goal resume`, which the goal bar sends, goes to the agent
+of the goal's latest turn (`latestGoalAgentHandle`). What a blocked or canceled
+goal said of its end is told to the turn that sets it going and cleared from the
+goal, so later steps don't take it for progress.
+
 The controller binds a user turn to a private goal revision. User edits, new
 user turns and Stop invalidate older continuations; Stop pauses the goal even
 between jobs. Runtime goal updates require the source job's authenticated owner

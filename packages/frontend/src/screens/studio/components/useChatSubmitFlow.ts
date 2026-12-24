@@ -5,6 +5,7 @@ import { agentSteps } from "../../../conversations/agentHandoff";
 import { guardedReview, readPromptAgentReview, readReviewSourceId, type AgentReview } from "../../../conversations/agentReview";
 import { rememberReviewer } from "./reviewerPreference";
 import { isChoiceAnswer } from "../../../conversations/choiceAnswer";
+import { goalCommandStartsTurn } from "../../../conversations/conversationGoals";
 import { parseLearnCommand } from "../../../conversations/learnCommand";
 import { readRunFailureRetryOf } from "../../../conversations/runFailurePresentation";
 import {
@@ -181,6 +182,7 @@ type ShowStatus = (
 
 type ConversationEntryLike = {
   controllerId?: string | null;
+  threadKind?: string | null;
   visibility?: string | null;
 } | null;
 
@@ -500,12 +502,13 @@ export function useChatSubmitFlow({
     // A programmatic send (an Undo chip, a retry, a site's Ask Octo) carries
     // its own text and no image: the images in the tray are for the person's
     // next message, and go with a send from the composer alone.
-    const carriedImages = !override || options?.fromComposer === true ? imageFiles : [];
+    const composerImages = !override || options?.fromComposer === true ? imageFiles : [];
     const {
       agentSelection,
       browserLaunchMode,
       browserPageTarget,
       dispatchedMessage,
+      goalCommand,
       messageRequiresAi,
       messageRequiresRuntime,
       messageToSend,
@@ -520,7 +523,7 @@ export function useChatSubmitFlow({
       browserTargetingEnabled: !skipBrowser && !personalBrowserActive && !automatic && !review,
       browserSessionOpen,
       hasHiddenBrowserSession,
-      imageAttachmentCount: carriedImages.length,
+      imageAttachmentCount: composerImages.length,
       inputValue,
       override,
       pendingBrowserLaunchMode,
@@ -551,6 +554,23 @@ export function useChatSubmitFlow({
       focusInput();
       return false;
     }
+
+    if (goalCommand && goalCommandStartsTurn(goalCommand)) {
+      // An agent's own thread is always that agent's.
+      if (agentSelection.targetHandles.length === 0 && activeConversationEntry?.threadKind !== "agent") {
+        const example = goalCommand.kind === "resume" ? "/goal resume @octo" : "/goal @octo fix the header";
+        showStatus(`No agent is in this chat. Name one, like ${example}.`, "warning", 6000);
+        focusInput();
+        return false;
+      }
+      if (composerImages.length > 0) {
+        showStatus("A goal can't take images yet. Send them in a message of their own first.", "warning", 5000);
+        focusInput();
+        return false;
+      }
+    }
+    // A command that only changes the goal leaves the tray for the next message.
+    const carriedImages = goalCommand ? [] : composerImages;
 
     const named = agentSelection.explicitMentionedHandles;
     if (review && !supportsReview) {
@@ -830,8 +850,11 @@ export function useChatSubmitFlow({
     };
     // Steering only delivers text. A learning command needs its own turn
     // even if the primary action was still Steer when Enter was pressed. What
-    // a steer can't carry to teammates is sent to them.
-    const effectiveIntent = requestedIntent !== "steer" ? requestedIntent
+    // a steer can't carry to teammates is sent to them. A goal command is
+    // carried out by Studio, which saves the goal: the queue and a running
+    // turn would only pass its words on.
+    const effectiveIntent = goalCommand ? "send"
+      : requestedIntent !== "steer" ? requestedIntent
       : participationRecordOnly || effectiveTargetAgentHandles.length === 0 ||
           (asksWhetherToJoinIn && (carriedImages.length > 0 || workspaceMetadata)) ? "send"
       : learnCommand || artifact?.kind === "browser" || workspaceMetadata ? "queue" : "steer";
@@ -1002,13 +1025,18 @@ export function useChatSubmitFlow({
       return runtimeAvailable;
     };
 
+    const bypassesBusySerialization = participationBypassesBusySerialization || goalCommand !== null;
+    // Whether the controller queues the turn itself when its agent is at work.
+    // A goal's always waits: Resume on the goal bar, pressed while the paused
+    // goal's last turn still runs, started a second one beside it.
+    const expectedLaneIdle = goalCommand !== null || (!allowWhileBusy && !participationBypassesBusySerialization);
     const preflight = await runChatSubmitPreflight({
       activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
       activeConversationId,
       activeConversationVisibility: activeConversationEntry?.visibility ?? null,
       activeOrgId,
       activeProjectId,
-      allowWhileBusy: allowWhileBusy || participationBypassesBusySerialization,
+      allowWhileBusy: allowWhileBusy || bypassesBusySerialization,
       appendMessages,
       attachedImageCount: carriedImages.length,
       attachmentRefusal: refusedAttachments,
@@ -1068,7 +1096,7 @@ export function useChatSubmitFlow({
       },
       resolveRuntimeAvailable,
       runtimeControllerEnabled,
-      sendingAttachment: participationBypassesBusySerialization ? false : sendingAttachment,
+      sendingAttachment: bypassesBusySerialization ? false : sendingAttachment,
       showCredentialsGate: () => {
         options?.onNeedsAi?.();
         showCredentialsGate();
@@ -1098,7 +1126,7 @@ export function useChatSubmitFlow({
       isPrivateConversation: activeConversationEntry?.visibility === "private",
       listConversationParticipants: listConversationParticipants,
       message: messageToSend,
-      expectedLaneIdle: !allowWhileBusy && !participationBypassesBusySerialization,
+      expectedLaneIdle,
     });
     if (invitePromptRequest) {
       if (review) {
@@ -1143,7 +1171,7 @@ export function useChatSubmitFlow({
       imageFiles: carriedImages,
       metadata: partner ? { ...submitMetadata, automaticPartner: partner } : submitMetadata,
       runtimeOverride: submitRuntimeOverride,
-      expectedLaneIdle: !allowWhileBusy && !participationBypassesBusySerialization,
+      expectedLaneIdle,
       automatic,
       ...(retry ? { preserveComposer: true } : {}),
       ...(followingAtSend && !shouldAutoScrollRef.current ? { preserveReadingPosition: true } : {}),
@@ -1163,6 +1191,7 @@ export function useChatSubmitFlow({
     return true;
   }, [
     activeConversationEntry?.controllerId,
+    activeConversationEntry?.threadKind,
     activeConversationEntry?.visibility,
     activeConversationId,
     activeConversationMessages,

@@ -1269,7 +1269,7 @@ function normalizedAgentHandle(value: unknown): string {
   return typeof value === "string" ? value.trim().replace(/^@+/, "").trim().toLowerCase() : "";
 }
 
-export function messageAgentHandle(message: ChatMessage): string {
+export function messageAgentHandle(message: Pick<ChatMessage, "metadata">): string {
   const metadata = isRecord(message.metadata) ? message.metadata : null;
   const direct = normalizedAgentHandle(metadata?.["agentHandle"] ?? metadata?.["agent_handle"]);
   if (AGENT_HANDLE.test(direct)) {

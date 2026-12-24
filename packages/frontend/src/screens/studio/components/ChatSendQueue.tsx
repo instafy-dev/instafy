@@ -30,6 +30,8 @@ export type QueuedChatPrompt = {
   targetHandles: string[];
   browserTargetLabel?: string | null;
   errorMessage?: string | null;
+  /** False when its words are not the person's own, so there is nothing to edit. */
+  editable?: boolean;
 };
 
 // React Aria positions overlays at z-index 100000. The drag preview is
@@ -311,7 +313,7 @@ function SortableQueuedChatPrompt({
                 <Send aria-hidden="true" className="h-4 w-4" />
               </IconButton>
             ) : null}
-            {onEdit ? (
+            {onEdit && item.editable !== false ? (
               <Button
                 aria-label={`Edit queued message ${index + 1}: ${accessibleMessage}`}
                 variant="ghost"
