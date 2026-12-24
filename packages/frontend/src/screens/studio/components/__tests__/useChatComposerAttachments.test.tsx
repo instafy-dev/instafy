@@ -8,6 +8,9 @@ import {
   formatAttachmentSize,
   useChatComposerAttachments,
 } from "../useChatComposerAttachments";
+import { Status } from "../../../../status/Status";
+import { StatusProvider } from "../../../../status/StatusProvider";
+import { useStatus } from "../../../../status/useStatus";
 import { StudioDraftsProvider } from "../../../../workspace/StudioDrafts";
 import { ChatAttachmentDraftsProvider } from "../ChatAttachmentDrafts";
 import { buildMessageSelectionReplyContext } from "../messageSelectionReply";
@@ -234,7 +237,7 @@ describe("useChatComposerAttachments", () => {
       new File(["image"], "valid.gif", { type: "image/gif" }),
     ]));
     expect(names()).toEqual(["exactly-20mb.jpg", "valid.png", "valid.webp", "valid.gif"]);
-    expect(showStatus).toHaveBeenCalledWith("Only PNG, JPEG, WebP and GIF images can be attached.", "info", 4000);
+    expect(showStatus).toHaveBeenCalledWith("Only PNG, JPEG, WebP and GIF images can be attached.", "warning", 4000);
     expect(showStatus).toHaveBeenCalledWith("Attachments must be 20 MB or smaller.", "error", 4000);
   });
 
@@ -245,7 +248,7 @@ describe("useChatComposerAttachments", () => {
     await act(async () => latest.handleComposerPaste(paste as never));
     expect(paste.preventDefault).toHaveBeenCalled();
     expect(names()).toEqual([]);
-    expect(showStatus).toHaveBeenCalledWith("Only PNG, JPEG, WebP and GIF images can be attached.", "info", 4000);
+    expect(showStatus).toHaveBeenCalledWith("Only PNG, JPEG, WebP and GIF images can be attached.", "warning", 4000);
 
     const drop = {
       dataTransfer: { types: ["Files"], files: [new File(["pdf"], "doc.pdf", { type: "application/pdf" })] },
@@ -255,7 +258,19 @@ describe("useChatComposerAttachments", () => {
     showStatus.mockReset();
     await act(async () => latest.handleComposerDrop(drop as never));
     expect(names()).toEqual([]);
-    expect(showStatus).toHaveBeenCalledWith("Only PNG, JPEG, WebP and GIF images can be attached.", "info", 4000);
+    expect(showStatus).toHaveBeenCalledWith("Only PNG, JPEG, WebP and GIF images can be attached.", "warning", 4000);
+  });
+
+  it("shows on the screen why a file was not added", async () => {
+    // Studio drops a notice that is only `info`, so the reason must be more.
+    function OnScreen() {
+      showStatus.mockImplementation(useStatus().showStatus);
+      return <><Probe draftKey="chat-a" /><Status /></>;
+    }
+    await act(async () => root.render(<StatusProvider><OnScreen /></StatusProvider>));
+    await act(async () => latest.attachImageFiles([new File(["text"], "notes.txt", { type: "text/plain" })]));
+    expect(names()).toEqual([]);
+    expect(document.body.textContent).toContain("Only PNG, JPEG, WebP and GIF images can be attached.");
   });
 
   it("adds nothing and says why when this server can't store attachments", async () => {

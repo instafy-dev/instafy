@@ -122,7 +122,7 @@ describe("Send page to Octo", () => {
     await render("chat-a", "This server can't store attachments.");
     expect(await press(read)).toBe(false);
     expect(read).not.toHaveBeenCalled();
-    expect(showStatus).toHaveBeenCalledWith("This server can't store attachments.", "info", 4000);
+    expect(showStatus).toHaveBeenCalledWith("This server can't store attachments.", "warning", 4000);
   });
 
   it("runs one send at a time and drops a read that finishes in another chat", async () => {
@@ -162,9 +162,9 @@ describe("Send page to Octo", () => {
   it("says why a page could not be sent in plain words", async () => {
     await render();
     expect(await press(async () => null)).toBe(false);
-    expect(showStatus).toHaveBeenLastCalledWith(SENT_PAGE_STATUS.unsupported, "info", 4500);
+    expect(showStatus).toHaveBeenLastCalledWith(SENT_PAGE_STATUS.unsupported, "warning", 4500);
     expect(await press(async () => ({ ...READ, url: "about:blank" }))).toBe(false);
-    expect(showStatus).toHaveBeenLastCalledWith(SENT_PAGE_STATUS.notWebPage, "info", 4000);
+    expect(showStatus).toHaveBeenLastCalledWith(SENT_PAGE_STATUS.notWebPage, "warning", 4000);
     expect(await press(async () => {
       throw new BrowserSessionPageCaptureError(503, "browser cdp rejected Runtime.evaluate: page text");
     })).toBe(false);

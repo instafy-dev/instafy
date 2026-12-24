@@ -157,11 +157,11 @@ export function useChatSendQueueActions({
       attachmentCount: currentComposerRef.current.imageAttachmentCount,
     });
     if (currentComposerRef.current.sendingAttachment || block === "attachments") {
-      showStatus("Send or remove the images in your draft before editing a queued message.", "info", 4500);
+      showStatus("Send or remove the images in your draft before editing a queued message.", "warning", 4500);
       return true;
     }
     if (block === "composer_text") {
-      showStatus("Stash, send, or clear your current draft before editing a queued message.", "info", 4500);
+      showStatus("Stash, send, or clear your current draft before editing a queued message.", "warning", 4500);
       focusInput({ force: true });
       return true;
     }
@@ -180,7 +180,7 @@ export function useChatSendQueueActions({
       }
       const itemTargetHandles = queuedTargetHandlesByItemId.get(item.id) ?? resolveQueuedItemTargets(item);
       if (!activeConversationControllerId) {
-        showStatus("Sync this conversation before interrupting a run.", "info", 4500);
+        showStatus("Sync this conversation before interrupting a run.", "warning", 4500);
         return;
       }
 
@@ -252,7 +252,7 @@ export function useChatSendQueueActions({
         return;
       }
       if (serverItem && !serverItem.updatedAt) {
-        showStatus("Update the controller before editing queued messages. Your draft and queue are unchanged.", "info", 5000);
+        showStatus("Update the controller before editing queued messages. Your draft and queue are unchanged.", "warning", 5000);
         return;
       }
       const targetAgentHandles = queuedTargetHandlesByItemId.get(item.id) ?? resolveQueuedItemTargets(item);
@@ -269,7 +269,7 @@ export function useChatSendQueueActions({
           // the old text while the user is changing it.
           const removed = await removeServerSendQueueEntry(serverItem.id);
           if (!removed) {
-            showStatus("Couldn't remove the queued message — it may have already been sent.", "info", 5000);
+            showStatus("Couldn't remove the queued message — it may have already been sent.", "warning", 5000);
             void refreshServerSendQueue();
             return;
           }
@@ -358,7 +358,7 @@ export function useChatSendQueueActions({
       return false;
     }
     if (currentComposerRef.current.imageAttachmentCount > 0 || currentComposerRef.current.sendingAttachment) {
-      showStatus("Remove the images before saving this queued text message.", "info", 4500);
+      showStatus("Remove the images before saving this queued text message.", "warning", 4500);
       return false;
     }
     const trimmed = inputValue.trim();
@@ -432,7 +432,7 @@ export function useChatSendQueueActions({
       return;
     }
     if (currentComposerRef.current.imageAttachmentCount > 0 || currentComposerRef.current.sendingAttachment) {
-      showStatus("Remove the images before sending this queued text message.", "info", 4500);
+      showStatus("Remove the images before sending this queued text message.", "warning", 4500);
       return;
     }
     const trimmed = inputValue.trim();

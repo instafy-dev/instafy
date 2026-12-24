@@ -63,7 +63,7 @@ export function useSendPageToOcto({
     async (viewer: SentPageViewer, read: () => Promise<SentPageRead | null>): Promise<boolean> => {
       if (pendingRef.current) return false;
       if (unavailableReason) {
-        showStatus(unavailableReason, "info", 4000);
+        showStatus(unavailableReason, "warning", 4000);
         return false;
       }
       const identity = identityRef.current;
@@ -73,12 +73,12 @@ export function useSendPageToOcto({
         const page = await read();
         if (!mountedRef.current || identityRef.current !== identity) return false;
         if (!page) {
-          showStatus(SENT_PAGE_STATUS.unsupported, "info", 4500);
+          showStatus(SENT_PAGE_STATUS.unsupported, "warning", 4500);
           return false;
         }
         const attachment = buildSentPageAttachment(page, viewer);
         if (!attachment) {
-          showStatus(SENT_PAGE_STATUS.notWebPage, "info", 4000);
+          showStatus(SENT_PAGE_STATUS.notWebPage, "warning", 4000);
           return false;
         }
         if (attachment.kind === "withheld") {

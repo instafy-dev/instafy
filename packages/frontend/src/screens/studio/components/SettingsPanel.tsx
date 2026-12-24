@@ -35,6 +35,7 @@ import {
   useScopedInviteLinkActions,
 } from "../../../org/useInviteActions";
 import { getOrgDisplayName, isPersonalOrgName } from "../../../org/orgNaming";
+import { statusBehavior } from "../../../status/statusBehavior";
 import { useStatus } from "../../../status/useStatus";
 import { ProfileEditor } from "../../../profile/ProfileEditor";
 import { NotificationPreferencesSettings } from "../../../notifications/NotificationPreferencesSettings";
@@ -1284,7 +1285,9 @@ export function SettingsPanel({ activeTab: fallbackTab, organizationId, onOrgani
       if (!status) {
         throw new Error(result.reason ?? "Unable to refresh project defaults.");
       }
-      showStatus(status.message, status.intent, status.duration);
+      showStatus(status.message, status.intent, status.duration, {
+        behavior: statusBehavior.informational,
+      });
       if (status.committed && typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("instafy:workspace-commit", { detail: { projectId } }));
       }

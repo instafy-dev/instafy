@@ -177,7 +177,7 @@ describe("shared Studio account controller", () => {
     expect(dialog.textContent).toContain("Update unavailable");
     expect(dialog.textContent).toContain(advice);
     await clickText("Check now");
-    expect(mocks.showStatus).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(advice), "info", 4500);
+    expect(mocks.showStatus).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(advice), "warning", 4500);
   });
 
   it("does not report staging when the download failed", async () => {

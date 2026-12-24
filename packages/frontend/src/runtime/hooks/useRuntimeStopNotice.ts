@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { statusBehavior } from "../../status/statusBehavior";
 import type { StatusContextValue } from "../../status/StatusProvider";
 import { markIdlePaused } from "../idlePauseRegistry";
 import { setRuntimeSizePreference } from "../runtimeSizePreference";
@@ -120,7 +121,7 @@ export function useRuntimeStopNotice({
                 "Boost set (4 CPU · 8 GB · 2× credits). It applies the next time the machine starts.",
                 "success",
                 6000,
-                { id: "runtime-size-change" },
+                { id: "runtime-size-change", behavior: statusBehavior.informational },
               );
             },
             forceVisible: true,
