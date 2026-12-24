@@ -21620,6 +21620,122 @@ async fn skill_mode_ambient_turn_dispatches_evaluation_and_swallows_decline() ->
     Ok(())
 }
 
+/// A reply goes straight to Octo when it quotes Octo. The words of another
+/// agent may be a teammate's agent's, which the sender cannot ask, and the
+/// message names nobody: it is for the chat, as any other.
+#[tokio::test]
+async fn only_a_quote_of_octo_sends_a_group_message_straight_to_octo() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping quoted reply test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let owner_user_id = Uuid::new_v4();
+    let other_user_id = Uuid::new_v4();
+    let org_id = Uuid::new_v4();
+    let project_id = Uuid::new_v4();
+    ensure_test_user(&pool, &owner_user_id).await?;
+    ensure_test_user(&pool, &other_user_id).await?;
+    seed_group_participation_project(
+        &pool,
+        &org_id,
+        &project_id,
+        &owner_user_id,
+        &other_user_id,
+        "Quoted reply test",
+    )
+    .await?;
+    let connection = pool.get().await?;
+    connection
+        .execute(
+            "insert into org_credit_ledger (org_id, project_id, delta, reason, metadata)
+             values ($1, $2, 20, 'test_seed', '{}'::jsonb)",
+            &[&org_id, &project_id],
+        )
+        .await?;
+    // Octo has an AI to answer on; no provider is started to use the key.
+    connection
+        .execute(
+            "insert into user_credentials (
+                 id, user_id, kind, label, nonce_b64, ciphertext_b64, metadata, is_default
+             ) values ($1, $2, 'openai_api_key', 'Quoted reply', 'test-nonce', 'test-ciphertext',
+                 '{}'::jsonb, true)",
+            &[&Uuid::new_v4(), &owner_user_id],
+        )
+        .await?;
+    let state = build_test_state(
+        pool.clone(),
+        build_app_config(
+            test_origin_private_key(),
+            test_origin_public_key(),
+            "quoted-reply",
+        ),
+    );
+
+    for (quoted, decision, reason) in [
+        ("octo", "respond", "reply_to_octo"),
+        ("reviewer", "agent_evaluation", "skill_mode_ambient"),
+    ] {
+        let conversation_id = Uuid::new_v4();
+        let quoted_message_id = Uuid::new_v4();
+        connection
+            .execute(
+                "insert into conversations (id, project_id, created_by, metadata, visibility)
+                 values ($1, $2, $3, '{}'::jsonb, 'public')",
+                &[&conversation_id, &project_id, &owner_user_id],
+            )
+            .await?;
+        connection
+            .execute(
+                "insert into conversation_messages (
+                     id, conversation_id, project_id, role, content, metadata
+                 ) values ($1, $2, $3, 'assistant', 'The blue version is live.', $4::jsonb)",
+                &[
+                    &quoted_message_id,
+                    &conversation_id,
+                    &project_id,
+                    &PgJson(json!({ "agent": { "handle": quoted } })),
+                ],
+            )
+            .await?;
+        let mut request = ambient_group_dispatch_request(&project_id, &conversation_id)?;
+        request.metadata["replyContext"] =
+            json!({ "kind": "message_selection", "messageId": quoted_message_id });
+        dispatch::process_dispatch_prompt(
+            &state,
+            &RequestContext {
+                user_id: Some(owner_user_id),
+                is_service_role: false,
+                scoped_claims: None,
+            },
+            request,
+        )
+        .await
+        .map_err(|error| controller_error("process quoted reply", error))?;
+
+        let metadata: PgJson<serde_json::Value> = connection
+            .query_one(
+                "select payload->'metadata' from agent_jobs where conversation_id = $1",
+                &[&conversation_id],
+            )
+            .await?
+            .get(0);
+        let participation = &metadata.0["groupParticipation"];
+        assert_eq!(
+            participation["decision"],
+            json!(decision),
+            "quoting @{quoted}"
+        );
+        assert_eq!(participation["reason"], json!(reason), "quoting @{quoted}");
+    }
+
+    drop(connection);
+    cleanup_origin_project(&pool, &project_id).await?;
+    cleanup_org(&pool, &org_id).await?;
+    cleanup_test_user(&pool, &owner_user_id).await?;
+    cleanup_test_user(&pool, &other_user_id).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn skill_mode_answered_evaluation_bills_on_first_visible_message() -> anyhow::Result<()> {
     let Some(pool) = setup_origin_test_pool().await? else {

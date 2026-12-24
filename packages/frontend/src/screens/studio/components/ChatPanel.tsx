@@ -362,10 +362,12 @@ import { revealCanonicalMessageTarget } from "./messageContextPresentation";
 import { ChatScrollSnapshotBoundary } from "./ChatScrollSnapshotBoundary";
 import { artifactScrollVisit, chatScrollSnapshotKey, resolveChatScrollHistoryVisit } from "./chatScrollHistory";
 import {
+  askAboutSelection,
   buildMessageSelectionReplyContext,
   formatSelectionReplyComposerText,
   getCurrentMessageSelection,
   getCurrentSelectedTextForMessage,
+  quotedMessage,
   shouldAttachPendingReplyContext,
   shouldStageSelectionReplyDraft,
   type MessageSelectionReplyAction,
@@ -4431,8 +4433,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         return;
       }
 
-      const instruction =
-        action === "summarize" ? "Summarize" : action === "explain_more" ? "Explain more" : null;
+      const instruction = action === "reply" ? null : askAboutSelection({
+        action,
+        quoted: quotedMessage(selectedMessage, messageMenu.selectedText),
+        currentAgents: resolvePromptAgentTargets("", { updateSticky: false }).targetHandles,
+        nameableAgents: mentionableAgentHandles,
+        hasTeammates: !conversationHumanPeerContext.resolved || conversationHumanPeerContext.hasHumanPeer,
+      });
       const nextValue = formatSelectionReplyComposerText({ context, instruction });
       closeMessageMenu();
 
@@ -4460,10 +4467,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       activeConversationControllerId,
       activeConversationId,
       closeMessageMenu,
+      conversationHumanPeerContext,
       focusInput,
       invokeSubmitMessage,
+      mentionableAgentHandles,
       messageMenu?.selectedText,
       pendingReplyContextRef,
+      resolvePromptAgentTargets,
       reviewInProgress,
       editingQueuedItem,
       restoredMessageStash,

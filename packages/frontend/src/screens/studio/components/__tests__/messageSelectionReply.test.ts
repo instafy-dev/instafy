@@ -1,12 +1,20 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it } from "vitest";
+import { resolveGroupParticipationReplyTargets } from "../../../../conversations/groupParticipation";
 import type { ChatMessage } from "../../types";
 import {
+  collapseLifecycleMessages,
+  shouldDisplayChatMessage,
+  synthesizeAgentJobThreadMessages,
+} from "../chatMessagePresentation";
+import {
+  askAboutSelection,
   buildMessageSelectionReplyContext,
   formatSelectionReplyComposerText,
   getCurrentSelectedTextForMessage,
   normalizeSelectedMessageText,
+  quotedMessage,
   shouldAttachPendingReplyContext,
   shouldStageSelectionReplyDraft,
 } from "../messageSelectionReply";
@@ -40,6 +48,45 @@ describe("messageSelectionReply", () => {
     });
     expect(context?.selectionHash).toMatch(/^[0-9a-f]{8}$/);
     expect(context?.sourceContentHash).toMatch(/^[0-9a-f]{8}$/);
+  });
+
+  describe("on an agent's turn, which the chat draws as one row", () => {
+    const said = (id: string, content: string, messageType?: string): ChatMessage => ({
+      id, role: "assistant", content, timestamp: 1_000, messageType,
+      metadata: { jobId: "job-1", agent: { handle: "octo" }, ...(messageType ? { messageType } : {}) },
+    });
+    const messages = [
+      said("step", "Command completed: npm test", "command_execution"),
+      said("plan", "I'll look at `README.md` first."),
+      said("answer", "Renamed the project in `README.md` and wrote **docs/notes.md**."),
+      said("usage", "Codex reported: input 6000", "token_usage"),
+    ];
+    const all = collapseLifecycleMessages(messages);
+    const row = synthesizeAgentJobThreadMessages(all, all.filter((each) => shouldDisplayChatMessage(each)))[0]!;
+    const quote = (selectedText: string) =>
+      buildMessageSelectionReplyContext({ action: "reply", conversationId: "chat", message: row, selectedText })!;
+
+    it("names the message the words are in, which can be looked up", () => {
+      expect(row.id).toBe("agent-job-thread:job-1");
+      // As the page gives them: no Markdown, and a line break around each chip.
+      expect(quote("Renamed the project in\nREADME.md\nand wrote\ndocs/\nnotes.md").messageId).toBe("answer");
+      expect(quote("look at README.md").messageId).toBe("plan");
+      expect(quote("Renamed the project in")).toMatchObject({ messageId: "answer", textStart: 0, textEnd: 22 });
+    });
+
+    it("names the turn's answer for words that are in none of its messages", () => {
+      expect(quote("Used 1 tool, edited 2 files").messageId).toBe("answer");
+    });
+
+    it("makes a reply to Octo one, in a chat with teammates", () => {
+      expect(resolveGroupParticipationReplyTargets({ replyContext: quote("wrote docs") }, messages, "octo"))
+        .toEqual({ replyToOcto: true, replyToHuman: false });
+    });
+
+    it("keeps a message of its own as it is", () => {
+      const own = message("Hello there.");
+      expect(quotedMessage(own, "Hello")).toBe(own);
+    });
   });
 
   it("collapses soft line breaks introduced by inline rendered chips", () => {
@@ -84,6 +131,47 @@ describe("messageSelectionReply", () => {
     const quote = formatSelectionReplyComposerText({ context });
     expect(shouldAttachPendingReplyContext(context, quote + "How often?")).toBe(true);
     expect(shouldAttachPendingReplyContext(context, "> Different quote\n\n" + selectedText)).toBe(false);
+  });
+
+  describe("Summarize and Explain more", () => {
+    const by = (handle: string): ChatMessage => ({
+      id: "quoted", role: "assistant", content: "It is live.", timestamp: 1_000, metadata: { agent: { handle } },
+    });
+    const teammate = message("Is it live?");
+    const ask = (input: Partial<Parameters<typeof askAboutSelection>[0]>) =>
+      askAboutSelection({
+        action: "explain_more", quoted: by("octo"), currentAgents: ["octo"],
+        nameableAgents: ["octo", "claude"], hasTeammates: false, ...input,
+      });
+
+    it("ask the agent a message goes to anyway without naming it", () => {
+      expect(ask({})).toBe("Explain more");
+      expect(ask({ quoted: teammate, action: "summarize" })).toBe("Summarize");
+    });
+
+    it("name the agent whose words these are when another one would get them", () => {
+      expect(ask({ quoted: by("claude") })).toBe("@claude Explain more");
+      expect(ask({ currentAgents: ["claude"], action: "summarize" })).toBe("@octo Summarize");
+      expect(ask({ quoted: by("claude"), currentAgents: ["octo", "claude"] })).toBe("@claude Explain more");
+    });
+
+    it("name an agent in a chat with teammates, where a message naming nobody is for them", () => {
+      expect(ask({ hasTeammates: true })).toBe("@octo Explain more");
+      expect(ask({ quoted: teammate, hasTeammates: true })).toBe("@octo Explain more");
+    });
+
+    it("ask the chat's own agent about the words of one the person can't use, or of none", () => {
+      const notice: ChatMessage = { id: "notice", role: "assistant", content: "Machine stopped.", timestamp: 1_000 };
+      for (const quoted of [by("reviewer"), notice]) {
+        expect(ask({ quoted, currentAgents: ["claude"] })).toBe("Explain more");
+        expect(ask({ quoted, currentAgents: ["claude"], hasTeammates: true })).toBe("@claude Explain more");
+      }
+    });
+
+    it("name nobody for a person's words where no agent is on, or several are", () => {
+      expect(ask({ quoted: teammate, currentAgents: [], hasTeammates: true })).toBe("Explain more");
+      expect(ask({ quoted: teammate, currentAgents: ["octo", "claude"], hasTeammates: true })).toBe("Explain more");
+    });
   });
 
   it("stages only manual selection replies in the composer", () => {

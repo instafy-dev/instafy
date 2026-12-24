@@ -308,7 +308,10 @@ describe("ConversationMessageRows", () => {
     const target = createMessage({ id: "matched-event", content: "Recovered the missing report", messageType: "status", timestamp: Date.UTC(2026, 8, 10, 12, 30),
       metadata: { messageType: "status", agent: { handle: "octo" } } });
     await renderSpeakerBoundaryMessages([target], target.id);
-    expect(container.querySelector('[data-testid="chat-matched-message-content"]')?.textContent).toContain("Recovered the missing report");
+    const matched = container.querySelector('[data-testid="chat-matched-message-content"]');
+    expect(matched?.textContent).toContain("Recovered the missing report");
+    // Known by its ID like any other row: its words can be quoted, and it counts as read.
+    expect(matched?.getAttribute("data-chat-message-id")).toBe(target.id);
     expect(container.querySelector('[data-chat-message-target="true"]')?.getAttribute("data-chat-scroll-message-id")).toBe(target.id);
     expect(container.querySelector(CHAT_SPEAKER_MARKER_SELECTOR)).not.toBeNull();
     expect(container.querySelector('.chat-message-row time')).not.toBeNull();

@@ -531,7 +531,7 @@ export function ConversationMessageRows({
               </div>
             </NotchedMessageShell>
           ) : message.id === targetedMessageId ? (
-            <div className="min-w-0 py-2" data-testid="chat-matched-message-content">
+            <div className="min-w-0 py-2" data-chat-message-id={message.id} data-testid="chat-matched-message-content">
               <MessageContent content={message.content} metadata={message.metadata} projectId={projectId} mentionableAgentHandles={mentionableAgentHandles} />
             </div>
           ) : (

@@ -25,6 +25,7 @@ import "./ChatReplyTable.css";
 import { formatSelectionReplyComposerText } from "./messageSelectionReply";
 import { requestAgentProfile } from "./agentProfileOpen";
 import { useConversationMessageMetadata } from "../../../conversations/ConversationMessageMetadata";
+import { isUUID } from "../../../utils/uuid";
 import {
   getDefaultAssistantMentionToken,
   listBuiltInAssistantHandles,
@@ -219,7 +220,8 @@ function extractSelectionReply(
   const messageId = readTrimmedString(replyContextValue.messageId ?? replyContextValue.message_id);
   const selectedText = readTrimmedString(replyContextValue.selectedText ?? replyContextValue.selected_text);
   return {
-    reference: conversationId && messageId ? {
+    // Only a saved message can be opened, and those have UUIDs.
+    reference: conversationId && isUUID(messageId) ? {
       kind: "message",
       raw: "",
       conversationId,
