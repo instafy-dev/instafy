@@ -8619,3 +8619,6 @@ mod dependencies;
 
 #[path = "tests_automatic_partner.rs"]
 mod automatic_partner;
+
+#[path = "tests_shared_chat_goals.rs"]
+mod shared_chat_goals;

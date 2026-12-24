@@ -2279,10 +2279,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     existing_recorded_message.as_ref(),
                 )
                 .await?
-                .is_some_and(|(participation, _)| {
-                    participation.domain
-                        != crate::group_participation::GroupParticipationDomain::Direct
-                });
+                .is_some_and(|(participation, _)| participation.is_for_people());
             if for_the_people {
                 // An agent whose turn waits for a computer that is away sits
                 // the message out, as it would with no turn here
@@ -2393,16 +2390,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
         );
     }
 
-    // Goal authority depends on authenticated ingress and verified system-turn
-    // provenance, not just the person whose access an internal send uses.
-    crate::conversation_goals::bind_dispatch(&transaction, context, &conversation, &mut request)
-        .await?;
-
-    // An ambient multi-human turn dispatches to the default agent stamped with
-    // the agent_evaluation marker; the agent's participation skill decides
-    // whether to answer or decline via the swallowed NO_RESPONSE sentinel.
-    let mut skill_mode_ambient_evaluation = false;
-    if let Some((base_participation, participation_context)) = read_group_participation(
+    let group_participation = read_group_participation(
         &transaction,
         context,
         &project,
@@ -2411,8 +2399,26 @@ pub(crate) async fn process_dispatch_prompt_timed(
         strict_browser_runtime_id.is_some(),
         existing_recorded_message.as_ref(),
     )
-    .await?
-    {
+    .await?;
+
+    // Goal authority depends on authenticated ingress and verified system-turn
+    // provenance, not just the person whose access an internal send uses.
+    crate::conversation_goals::bind_dispatch(
+        &transaction,
+        context,
+        &conversation,
+        &mut request,
+        group_participation
+            .as_ref()
+            .is_some_and(|(participation, _)| participation.is_for_people()),
+    )
+    .await?;
+
+    // An ambient multi-human turn dispatches to the default agent stamped with
+    // the agent_evaluation marker; the agent's participation skill decides
+    // whether to answer or decline via the swallowed NO_RESPONSE sentinel.
+    let mut skill_mode_ambient_evaluation = false;
+    if let Some((base_participation, participation_context)) = group_participation {
         let arithmetic_coverage = crate::group_participation::resolve_arithmetic_coverage(
             &base_participation,
             &participation_context,

@@ -179,6 +179,12 @@ pub(crate) struct GroupParticipationResolution {
 }
 
 impl GroupParticipationResolution {
+    /// The message is for the people in the chat. At most it asks its
+    /// sender's agents whether to join in.
+    pub(crate) fn is_for_people(&self) -> bool {
+        self.domain != GroupParticipationDomain::Direct
+    }
+
     pub(crate) fn new(
         decision: GroupParticipationDecision,
         domain: GroupParticipationDomain,

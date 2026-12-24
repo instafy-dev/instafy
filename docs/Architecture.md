@@ -209,13 +209,18 @@ explicit start or resume is admitted only against the saved goal snapshot; a
 delayed dispatch cannot overwrite a newer edit or pause. A failed initial dispatch shows an error without changing
 the saved goal or creating a continuation; retry or resume remains explicit.
 
-The controller binds a user turn to a private goal revision. User edits, new user
-turns and Stop invalidate older continuations; Stop pauses the goal even between
-jobs. Runtime goal updates require the source job's authenticated owner and exact
-revision. Only a fresh user turn may reactivate an inactive goal through a goal
-update; automatic continuations cannot resume themselves. Workers cannot change
-the parent goal. Verified automatic retries and browser hand-backs do not count
-as new user input. A final team checkpoint can
+The controller binds a user turn to a private goal revision. User edits, new
+user turns and Stop invalidate older continuations; Stop pauses the goal even
+between jobs. Runtime goal updates require the source job's authenticated owner
+and exact revision. Only a fresh user turn may reactivate an inactive goal
+through a goal update; automatic continuations cannot resume themselves. Workers
+cannot change the parent goal. A message for the people in the chat is no user
+turn here: it only asks its sender's agents whether to join in ([Group
+conversation participation](Group-Conversation-Participation.md)). It leaves the
+revision alone, and they aren't told of the goal. An agent that joins in and
+updates the goal takes it over for its person with that update, unless the
+revision has changed since the agent was asked. Verified automatic retries and
+browser hand-backs do not count as new user input. A final team checkpoint can
 inherit its planning job's binding; a planning receipt cannot continue the goal
 before that checkpoint. A team without an early checkpoint also holds the goal's
 next turn from the moment its workers end until its final checkpoint is queued,
@@ -231,11 +236,13 @@ holds the goal, the goal is blocked with the reason.
 A successful goal turn records one durable wakeup in
 `conversation_goal_continuations`, in the completion transaction. Completion
 normally wakes it immediately; a staggered 30-second sweep recovers interrupted
-work. Claims expire after five minutes. Ordinary dispatch rechecks conversation
-and project access, credits, current goal revision, pending user questions and
-queued work. It commits the successor and wakeup result together. Stable message
-IDs and claim tokens prevent replayed callbacks or controller restarts from
-creating duplicate turns. No controller pool connection is held across dispatch.
+work. A step that finds the chat busy runs once the turn it waited for
+completes, or with the sweep. Claims expire after five minutes. Ordinary
+dispatch rechecks conversation and project access, credits, current goal
+revision, pending user questions and queued work. It commits the successor and
+wakeup result together. Stable message IDs and claim tokens prevent replayed
+callbacks or controller restarts from creating duplicate turns. No controller
+pool connection is held across dispatch.
 
 A continuation retains the source's write scope, tool limits and runtime
 configuration, and selects its agent profile through normal dispatch. Current
