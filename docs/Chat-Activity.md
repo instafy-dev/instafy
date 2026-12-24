@@ -156,7 +156,7 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
 | A turn asked for Instafy's browser (`request_browser`) | the card, with its button, the site it is for and the reason, only while it needs the person. While Studio opens it by itself, `Opening Instafy's browser…` in its place, with no box. Once the browser opened for it, by Studio or by the person's press, the card leaves the chat, also after a reload: the continuation's one line ("Octo opened Instafy's browser for …", or "Opened Instafy's browser for …" after a press) and the browser turn's own line are the record. A card a newer card followed leaves too |
 | Done, no step but notes, a plan or a thread in Details | a neutral count, so Details opens: `Wrote 2 notes`, `Made a plan, wrote a note`, `Started a thread` (`detailsOnlySummary`; never the notes' own words; reasoning titles alone give no line, and a status the runtime wrote itself, such as a retry, is no note) |
 | Done, nothing of its own after a retry | `Took two tries` (`Took three tries`, …), so Details opens on the first try |
-| Stopped by the person | `Stopped · looked up 9 places`, or `Stopped`, in one row: who stopped it follows the line only when it was someone else (`Sam stopped this`), and the chat's newest stopped turn offers Retry (Continue for a browser hand-back). [Partial replies](Architecture.md#progressive-conversation-replies) remain readable under the line while cached. The controller's notice of the Stop has no row of its own, unless its turn has none (a turn stopped before it showed anything): then that row reads `Stopped` (`synthesizeAgentJobThreadMessages`, `ChatRunStopNotice.tsx`). A turn learns of a Stop within about a second (its next heartbeat), and a step it sent before then has run: an edit it made is kept, and its line names it once, `Stopped · read a page, edited a file`, with the files under it (View changes, Undo; Not saved when the turn never saved them) and a new picture on the card of a site it changed ([A stopped turn's changes](#a-stopped-turns-changes)) |
+| Stopped by the person | `Stopped · looked up 9 places`, or `Stopped`, in one row: who stopped it follows the line only when it was someone else (`Sam stopped this`), and the chat's newest stopped turn offers Retry (Continue for a browser hand-back). [Partial replies](Architecture.md#progressive-conversation-replies) remain readable under the line while cached. The controller's notice of the Stop has no row of its own, unless its turn has none (a turn stopped before it showed anything): then that row reads `Stopped`, or `Stopped @claude` in a chat that names its speakers, since it has no header to say whose turn it was (`synthesizeAgentJobThreadMessages`, `ChatRunStopNotice.tsx`). A turn learns of a Stop within about a second (its next heartbeat), and a step it sent before then has run: an edit it made is kept, and its line names it once, `Stopped · read a page, edited a file`, with the files under it (View changes, Undo; Not saved when the turn never saved them) and a new picture on the card of a site it changed ([A stopped turn's changes](#a-stopped-turns-changes)) |
 | No news for 45 seconds while not in flight | `Status unavailable` |
 
 - While the turn runs, the line changes only to a label that has lasted: each one it shows stays at
@@ -263,11 +263,14 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
     your computer…" for the turn's person, "Waiting for {Name}'s computer…" for everyone else,
     and "Waiting for the sender's computer…" when the chat can't tell whose turn it is. While the
     person's Claude plan's limit holds their turns, they read "Waiting for your Claude plan's
-    limit to reset at {time}…", in the reader's own clock. Under the person's own typing row, what
+    limit to reset at {time}…", in the reader's own clock. The typing row says so for as long as
+    the turn waits, hours or days. Under the person's own typing row, what
     makes it run: in Instafy Desktop "Start this space on this computer to run it." with a Start
     button, or "Set up Claude Code on this computer in Your AI to run it here."; anywhere else,
     Instafy Desktop on Windows and Linux included, "It runs when Instafy Desktop on your Mac runs
-    this space."
+    this space." With several agents' turns in the chat, the typing row counts them and adds what
+    the queued ones wait for, whatever their AI:
+    "2 queued · Waiting for your computer… · Waiting for @claudy to finish…".
   - Once a computer took it, until its first step, they read "Starting Claude Code on this
     computer…" for its person, "Starting Claude Code on {Name}'s computer…" for everyone else,
     and "Starting Claude Code…" when the chat can't tell whose turn it is.

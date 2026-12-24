@@ -29,11 +29,70 @@ function between(source: string, from: string, to: string): string {
 describe("ChatPanel's typing row before a turn's first step", () => {
   it("shows from the press of Send, while the send is still on its way", () => {
     expect(chatPanel).toContain("const assistantTurnPending = isAssistantTyping || Boolean(isAssistantDispatching);");
-    expect(between(chatPanel, "<ChatTypingRows", "/>")).toContain("isAssistantTyping={assistantTurnPending}");
+    expect(chatPanel).toContain("const typingRowPending = assistantTurnPending || typingRowOnlyTurn;");
+    expect(between(chatPanel, "<ChatTypingRows", "/>")).toContain("isAssistantTyping={typingRowPending}");
     // Its words and state are worked out for that window too.
     expect(between(chatPanel, "const typingIndicatorFallback = useMemo", "const typingAgentIdentity")).not.toMatch(
       /!isAssistantTyping\b/,
     );
+  });
+
+  // Such a turn is not stuck, however long the earlier one takes or its
+  // person's computer is off (docs/Local-Engine-Turns.md 11.7, 11.22): after
+  // five minutes the row dropped it while it was still queued.
+  // typingRowQueuedTurns.test.ts covers when the row shows for one, and what it
+  // reads.
+  it("goes on counting a turn that waits for an earlier one or for a computer, by every run the page has", () => {
+    // Every turn of the chat that has not ended, however long ago it was queued.
+    const openRuns = between(chatPanel, "const openConversationRuns = useMemo<RunRecord[]>(() => {", "}, [");
+    expect(openRuns.match(/ACTIVE_CONVERSATION_RUN_STATUSES\.has\(run\.status\)/g)).toHaveLength(2);
+    expect(openRuns).not.toContain("isRunActivelyProgressing");
+    expect(chatPanel).toMatch(
+      /const typingRowRuns = useMemo\(\s*\(\) => openConversationRuns\.filter\(\(run\) => countsInTypingRow\(run, \{ messages, runs \}\)\),\s*\[messages, openConversationRuns, runs\],\s*\);/,
+    );
+    expect(chatPanel).toContain(
+      "const typingRowOnlyTurn = hasTypingRowOnlyTurn(typingRowRuns, activeConversationRuns);",
+    );
+    // Its agents, words and state, and what covers it, go by the same runs.
+    expect(chatPanel).toContain("resolveTypingAgentLanes(typingRowRuns, availableAgentById)");
+    expect(chatPanel).toContain("const typingRowRun = typingRowRuns[0] ?? null;");
+    expect(chatPanel).toMatch(
+      /typingRowRun === activeConversationRun \? typingIndicatorState : \{ phase: "waiting", label: null \};/,
+    );
+    expect(chatPanel).toContain('const typingRowAgent = typingLanes.agentByRunId.get(typingRowRun?.id ?? "") ?? {');
+    expect(between(chatPanel, "const singleTypingStatus = resolveSingleAgentTypingStatus({", "});")).toMatch(
+      /state: typingRowState,\s*runStatus: typingRowRun\?\.status \?\? null,\s*agentName: typingRowAgent\.displayName,/,
+    );
+    expect(between(chatPanel, "const jobThreadTypingCoverage = useMemo(", "const isAssistantTypingCoveredByJobThreadPreview"))
+      .toMatch(/isAssistantTyping \|\| typingRowOnlyTurn\s*\? resolveJobThreadTypingCoverage\([^)]*\btypingRowRuns,/);
+    const row = between(chatPanel, "<ChatTypingRows", "/>");
+    for (const prop of ["handle", "avatarSeed", "id"]) expect(row).toContain(`={typingRowAgent.${prop}}`);
+    // The team's empty credit balance has a notice of its own, which says nothing of that turn.
+    expect(row).toMatch(/!typingRowOnlyTurn && showOutOfCreditsNotice \|\|/);
+  });
+
+  // It can wait for days, as while a teammate's computer is off, and it held up
+  // the chat for everyone in it. useConversationQueuedTurns.test.tsx covers
+  // isAssistantTyping, and with it images and automatic retries.
+  it("lets go of that turn after five minutes for everything but the row", () => {
+    expect(chatPanel).toMatch(
+      /const activeConversationRuns = useMemo\(\s*\(\) => openConversationRuns\.filter\(\(run\) => isRunActivelyProgressing\(run\)\),\s*\[openConversationRuns\],\s*\);/,
+    );
+    expect(chatPanel).toContain("const activeConversationRun = activeConversationRuns[0] ?? null;");
+    // A browser card opens by itself, and its turn is handed back to Octo, only with no turn on its way.
+    expect(between(chatPanel, "const activeConversationRunIds = useMemo(", "}, [")).toContain("of activeConversationRuns)");
+    // Both go to the chat's agent, not to the one whose turn waits: that one is busy, so the controller refuses them.
+    const agent = between(chatPanel, "const typingAgentIdentity = useMemo", "const typingAgentHandle =");
+    expect(agent).toContain("activeConversationRun?.metadata");
+    expect(agent).not.toContain("typingRow");
+    expect(chatPanel.match(/agentHandle: typingAgentHandle,/g)).toHaveLength(2);
+    // The check of a start that takes too long reads the state of a turn at work, not of the one behind it.
+    const state = between(chatPanel, "const typingIndicatorFallback = useMemo", "const typingAgentIdentity");
+    expect(state).not.toContain("typingRow");
+    expect(between(chatPanel, "resolveStaleStartingRecoveryKey({", "})")).toContain(
+      "typingPhase: typingIndicatorState?.phase ?? null,",
+    );
+    expect(chatPanel).toContain("const showOutOfCreditsNotice = outOfCredits && activeConversationRuns.length === 0;");
   });
 
   it("leaves everything that waits on a running turn on the run itself", () => {
@@ -73,7 +132,7 @@ describe("ChatPanel's typing row before a turn's first step", () => {
     const limitRuns = between(chatPanel, "runIdsWaitingOnRuntimeLimit({", "})");
     for (const input of ["runs,", "messages,", "runtimeStatuses,"]) expect(limitRuns).toContain(input);
     const rowLimit = between(chatPanel, "runtimeLimit: resolveTurnRuntimeLimit({", "}),");
-    for (const input of ["turnRuntimeReady,", "ensureLimit: runtimeEnsureLimit,", "activeRuns: activeConversationRuns,", "waitingRunIds: runtimeLimitRunIds,"]) {
+    for (const input of ["turnRuntimeReady,", "ensureLimit: runtimeEnsureLimit,", "activeRuns: typingRowRuns,", "waitingRunIds: runtimeLimitRunIds,"]) {
       expect(rowLimit).toContain(input);
     }
     // The limit's card keeps its size by the same runs.

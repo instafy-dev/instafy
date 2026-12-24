@@ -77,10 +77,8 @@ import {
   isNonRecoverableRunErrorMessage,
   normalizeConversationGoalProgressSummaryForDisplay,
 } from "../../../conversations/conversationGoals";
-import { isRunActivelyProgressing } from "../../../conversations/runLiveness";
+import { ACTIVE_CONVERSATION_RUN_STATUSES, isRunActivelyProgressing } from "../../../conversations/runLiveness";
 import {
-  newestTurnEngineStartingLine,
-  newestWaitingTurnEngine,
   readRunFailureRetryOf,
   showsTurnEngineSpeakerLine,
 } from "../../../conversations/runFailurePresentation";
@@ -202,13 +200,17 @@ import {
   shouldAssistantMessagesShareVisualGroup,
 } from "./assistantMessageGrouping";
 import {
+  countsInTypingRow,
+  hasTypingRowOnlyTurn,
   isTranscriptTailActiveTurnOutcome,
   resolveJobThreadTypingCoverage,
   resolveMultiAgentTypingStatus,
   resolveSingleAgentTypingStatus,
   resolveTranscriptTailKey,
   resolveTypingIndicatorState,
+  resolveTypingTurnLines,
   type TypingIndicatorPhase,
+  type TypingIndicatorState,
 } from "./typingIndicatorState";
 import {
   conflictForMerge,
@@ -2346,13 +2348,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     [agentByHandle, agentHandles],
   );
 
-  const activeConversationRuns = useMemo<RunRecord[]>(() => {
+  // The chat's turns that have not ended, newest first.
+  const openConversationRuns = useMemo<RunRecord[]>(() => {
     const controllerId = activeConversationEntry?.controllerId ?? null;
     if (!controllerId) {
       return [];
     }
 
-    const nowMs = Date.now();
     const byId = new Map<string, RunRecord>();
     const pendingRunIds = activeConversationEntry?.pendingRunIds ?? [];
     const hasNonRecoverableErrorForRun = (runId: string) =>
@@ -2362,7 +2364,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       if (
         !run ||
         run.conversationId !== controllerId ||
-        !isRunActivelyProgressing(run, nowMs) ||
+        !ACTIVE_CONVERSATION_RUN_STATUSES.has(run.status) ||
         hasNonRecoverableErrorForRun(run.id)
       ) {
         continue;
@@ -2373,7 +2375,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     for (const run of Object.values(runs ?? {})) {
       if (
         run.conversationId !== controllerId ||
-        !isRunActivelyProgressing(run, nowMs) ||
+        !ACTIVE_CONVERSATION_RUN_STATUSES.has(run.status) ||
         hasNonRecoverableErrorForRun(run.id)
       ) {
         continue;
@@ -2389,6 +2391,21 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     candidates.sort((left, right) => resolveRunSortTimestamp(right) - resolveRunSortTimestamp(left));
     return candidates;
   }, [activeConversationEntry?.controllerId, activeConversationEntry?.pendingRunIds, messages, runs]);
+  // Those the typing row speaks for. It goes on counting a turn that waits for
+  // an earlier one, or for its person's computer, however long that takes: that
+  // turn has no row of its own to say so (docs/Local-Engine-Turns.md 5.3, 11.22).
+  const typingRowRuns = useMemo(
+    () => openConversationRuns.filter((run) => countsInTypingRow(run, { messages, runs })),
+    [messages, openConversationRuns, runs],
+  );
+  // Those everything else counts as live. Such a turn leaves them after five
+  // minutes, as any queued one does and as isAssistantTyping lets go of it: it
+  // can wait for days, as while a person's computer is off, and must not hold
+  // up the chat for everyone in it (11.7).
+  const activeConversationRuns = useMemo(
+    () => openConversationRuns.filter((run) => isRunActivelyProgressing(run)),
+    [openConversationRuns],
+  );
   const resolvedIdentityLayout = useMemo(() => resolveChatTranscriptIdentityLayout({
     currentUserId,
     chatClientSessionId,
@@ -2408,10 +2425,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       !messageTargetActive && !jobThread,
     messages: recentMessages,
     runAgentIdentityByRunId,
-    runMetadata: activeConversationRuns.map(run => run.metadata),
+    // The typing row draws the agents of these.
+    runMetadata: typingRowRuns.map(run => run.metadata),
   }), [
     activeConversationEntry,
-    activeConversationRuns,
     chatClientSessionId,
     conversationHumanPeerContext,
     conversationRosterAgents,
@@ -2424,6 +2441,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     recentHistoryError,
     recentMessages,
     runAgentIdentityByRunId,
+    typingRowRuns,
   ]);
   const speakerLookup = !conversationHumanPeerContext.resolved ? "waiting"
     : resolvedIdentityLayout === "unresolved" ? rosterLookup : null;
@@ -3626,6 +3644,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // Dispatch reserves the agent's place while the controller accepts the
   // message. The send queue, Stop and stale-start checks wait for the run.
   const assistantTurnPending = isAssistantTyping || Boolean(isAssistantDispatching);
+  // The typing row also shows for a turn only it still counts.
+  const typingRowOnlyTurn = hasTypingRowOnlyTurn(typingRowRuns, activeConversationRuns);
+  const typingRowPending = assistantTurnPending || typingRowOnlyTurn;
   const typingIndicatorFallback = useMemo<{ phase: TypingIndicatorPhase; label: string | null } | null>(() => {
     if (!assistantTurnPending) {
       return null;
@@ -3801,8 +3822,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   });
   const recordBrowserApprovalSettled = turnBrowserApproval.value.recordSettled;
   const typingLanes = useMemo(
-    () => resolveTypingAgentLanes(activeConversationRuns, availableAgentById),
-    [activeConversationRuns, availableAgentById],
+    () => resolveTypingAgentLanes(typingRowRuns, availableAgentById),
+    [typingRowRuns, availableAgentById],
   );
   const typingAgents = useMemo<AssistantTypingAgent[]>(() => {
     if (typingLanes.agents.length > 0) {
@@ -3818,10 +3839,19 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }];
   }, [typingAgentAvatarSeed, typingAgentDisplayName, typingAgentHandle, typingAgentId, typingLanes]);
   const hasMultipleTypingAgents = typingAgents.length > 1;
-  const multiTypingStatus = useMemo(() => resolveMultiAgentTypingStatus(activeConversationRuns.map(run => ({
-    status: run.status,
-    displayName: typingLanes.agentByRunId.get(run.id)?.displayName ?? "Agent",
-  }))), [activeConversationRuns, typingLanes]);
+  // With one agent the row goes by its newest turn. One that only the row still
+  // counts is queued, and its agent and state are the row's alone: a browser
+  // card goes to typingAgentHandle, and the check of a start that takes too long
+  // reads typingIndicatorState.
+  const typingRowRun = typingRowRuns[0] ?? null;
+  const typingRowState: TypingIndicatorState | null =
+    typingRowRun === activeConversationRun ? typingIndicatorState : { phase: "waiting", label: null };
+  const typingRowAgent = typingLanes.agentByRunId.get(typingRowRun?.id ?? "") ?? {
+    id: typingAgentId,
+    handle: typingAgentHandle,
+    avatarSeed: typingAgentAvatarSeed,
+    displayName: typingAgentDisplayName,
+  };
   // What the row says of the turn goes by the turn's machine. With the viewer's
   // own computer up, a turn on Instafy AI still waits for a hosted machine, and
   // while the picked machine is off, another one that is up can have the turn.
@@ -3902,45 +3932,41 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     messages,
     agentDisplayName: hasMultipleTypingAgents ? null : typingAgentDisplayName,
   });
-  // A turn a turn engine runs words its own wait for a computer and its start
-  // (docs/Local-Engine-Turns.md 5.7, 11.14), as its run or, until the page has
-  // that run, its prompt says, for whoever views it: it waits for, and starts
-  // on, its person's computer, not a teammate's.
-  const typingTurnEngineStartingLine = useMemo(
+  // A turn that waits for an earlier one says so (docs/Local-Engine-Turns.md
+  // 11.22), and a turn a turn engine runs words its own wait for a computer and
+  // its start (5.7, 11.14), as its run or, until the page has that run, its
+  // prompt says, for whoever views it: it waits for, and starts on, its
+  // person's computer, not a teammate's. With several agents, the row says it
+  // of the queued turns, which have no row of their own to say it in.
+  const typingTurnLines = useMemo(
     () =>
-      assistantTurnPending && !hasMultipleTypingAgents
-        ? newestTurnEngineStartingLine({
+      typingRowPending
+        ? resolveTypingTurnLines({
+            activeRuns: typingRowRuns,
             conversationMessages: messages,
-            run: activeConversationRun,
-            viewer: { currentUserId, nameOf: (userId) => humanLabelByUserId.get(userId) },
+            runs,
             runtimes: runtimeStatuses,
+            severalAgents: hasMultipleTypingAgents,
+            viewer: { currentUserId, nameOf: (userId) => humanLabelByUserId.get(userId) },
           })
-        : null,
+        : [],
     [
-      activeConversationRun,
-      assistantTurnPending,
       currentUserId,
       hasMultipleTypingAgents,
       humanLabelByUserId,
       messages,
+      runs,
       runtimeStatuses,
+      typingRowPending,
+      typingRowRuns,
     ],
   );
-  // Under that line, while the turn waits and is the viewer's own: what makes
-  // it run, as its engine words it, such as starting this space here (11.14).
-  const waitingTurnEngine = useMemo(
-    () =>
-      assistantTurnPending && !hasMultipleTypingAgents
-        ? newestWaitingTurnEngine({
-            conversationMessages: messages,
-            run: activeConversationRun,
-            viewer: { currentUserId },
-          })
-        : null,
-    [activeConversationRun, assistantTurnPending, currentUserId, hasMultipleTypingAgents, messages],
-  );
-  const WaitingTurnNote = waitingTurnEngine?.owner?.isViewer
-    ? registeredTurnEngines().find((engine) => engine.id === waitingTurnEngine.engineId)?.WaitingNote ?? null
+  // Under that line, while the turn waits for a computer and is the viewer's
+  // own: what makes it run, as its engine words it, such as starting this
+  // space here (11.14).
+  const waitingTurn = typingTurnLines.find((turn) => turn.waitingEngine?.owner?.isViewer) ?? null;
+  const WaitingTurnNote = waitingTurn
+    ? registeredTurnEngines().find((engine) => engine.id === waitingTurn.waitingEngine?.engineId)?.WaitingNote ?? null
     : null;
   const spaceStartOnThisComputer = useStartSpaceOnThisComputer();
   const startSpaceHere = spaceStartOnThisComputer.start;
@@ -3959,25 +3985,25 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         startOnThisComputer={startWaitingTurnSpaceHere}
         starting={spaceStartOnThisComputer.starting}
         resolveControllerUrl={resolveTurnEngineControllerUrl}
-        runMetadata={activeConversationRun?.metadata ?? null}
+        runMetadata={waitingTurn?.run?.metadata ?? null}
       />
     ) : null;
   // A turn queued for a few seconds while another chat's turn is at work says
   // that it waits for it.
-  const waitingForAnotherChat = useWaitingForAnotherChat(activeConversationRun, runs);
+  const waitingForAnotherChat = useWaitingForAnotherChat(typingRowRun, runs);
   const waitingActivityCopy = resolveAgentWaitingActivityCopy({
     displayNames: hasMultipleTypingAgents
       ? typingAgents.map((agent) => agent.displayName)
-      : [typingAgentDisplayName],
+      : [typingRowAgent.displayName],
     workspaceStarting,
-    queued: activeConversationRun?.status === "queued",
+    queued: typingRowRun?.status === "queued",
     runtimeLimit: resolveTurnRuntimeLimit({
       turnRuntimeReady,
       ensureLimit: runtimeEnsureLimit,
-      activeRuns: activeConversationRuns,
+      activeRuns: typingRowRuns,
       waitingRunIds: runtimeLimitRunIds,
     }),
-    turnEngineStartingLine: typingTurnEngineStartingLine,
+    turnEngineStartingLine: hasMultipleTypingAgents ? null : typingTurnLines[0]?.line ?? null,
     waitingForAnotherChat,
   });
   const setupLabel = useMemo(
@@ -3986,24 +4012,28 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   );
   // A turn's own line takes over from the typing row at its first step.
   const singleTypingStatus = resolveSingleAgentTypingStatus({
-    state: typingIndicatorState,
-    runStatus: activeConversationRun?.status ?? null,
-    agentName: typingAgentDisplayName,
+    state: typingRowState,
+    runStatus: typingRowRun?.status ?? null,
+    agentName: typingRowAgent.displayName,
     waiting: waitingActivityCopy,
     setupLabel,
   });
-  const typingStatusLabel = hasMultipleTypingAgents
-    ? (workspaceStarting ? waitingActivityCopy.label : multiTypingStatus.label)
-    : singleTypingStatus.label;
+  const typingLaneName = (run: RunRecord | null) =>
+    typingLanes.agentByRunId.get(run?.id ?? "")?.displayName ?? "Agent";
+  const multiTypingStatus = resolveMultiAgentTypingStatus(
+    typingRowRuns.map((run) => ({ status: run.status, displayName: typingLaneName(run) })),
+    {
+      waits: typingTurnLines.map(({ run, line, turns }) => ({ displayName: typingLaneName(run), line, turns })),
+      starting: workspaceStarting ? waitingActivityCopy : null,
+    },
+  );
+  const typingStatusLabel = hasMultipleTypingAgents ? multiTypingStatus.label : singleTypingStatus.label;
   // Every typing label is one truncated line except the runtime-busy notice,
-  // which carries an instruction and is meant to wrap.
+  // which carries an instruction and is meant to wrap. With several agents,
+  // what another turn waits for can follow it.
   const typingStatusIsRuntimeBusyNotice =
-    waitingActivityCopy.isRuntimeBusyNotice === true && typingStatusLabel === waitingActivityCopy.label;
-  const typingStatusAriaLabel = hasMultipleTypingAgents
-    ? workspaceStarting
-      ? waitingActivityCopy.ariaLabel
-      : multiTypingStatus.ariaLabel
-    : singleTypingStatus.ariaLabel;
+    waitingActivityCopy.isRuntimeBusyNotice === true && typingStatusLabel.startsWith(waitingActivityCopy.label);
+  const typingStatusAriaLabel = hasMultipleTypingAgents ? multiTypingStatus.ariaLabel : singleTypingStatus.ariaLabel;
   const staleStartingRecoveryKey = useMemo(
     () =>
       resolveStaleStartingRecoveryKey({
@@ -4072,14 +4102,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   );
   const jobThreadTypingCoverage = useMemo(
     () =>
-      isAssistantTyping
+      isAssistantTyping || typingRowOnlyTurn
         ? resolveJobThreadTypingCoverage(
             displayedMessages[displayedMessages.length - 1],
-            activeConversationRuns,
+            typingRowRuns,
             messages,
           )
         : "none",
-    [activeConversationRuns, displayedMessages, isAssistantTyping, messages],
+    [displayedMessages, isAssistantTyping, messages, typingRowOnlyTurn, typingRowRuns],
   );
   const isAssistantTypingCoveredByJobThreadPreview = jobThreadTypingCoverage !== "none";
   const transcriptTailEndsActiveTurn = useMemo(
@@ -5298,7 +5328,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [measureScope, surfaceScope, measurementDraft]);
   // Dispatch is scoped to the current chat, including a chat that acquired
   // its first ID during submission. The attachment tray owns upload feedback.
-  const showingSend = (sendingMessage || isAssistantDispatching) && !isAssistantTyping && !activeConversationRun;
+  const showingSend = (sendingMessage || isAssistantDispatching) && !isAssistantTyping && !typingRowRun;
   const sendingFirstMessage = showingSend && !messageTargetActive && messages.length === 0 &&
     !activeConversationEntry?.hasRemoteMessages;
 
@@ -6152,7 +6182,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   );
   // The conversation's assistant switch, published for the participants panel:
   // same semantics as the composer chip's toggle: enabling with no AI connected
-  // routes through onboarding first; disabling also clears invited agents.
+  // routes through onboarding first, unless @octo needs none; disabling also
+  // clears invited agents.
   const participantsAssistant = useMemo(() => {
     const conversationId = activeConversationId;
     if (!conversationId) return null;
@@ -6162,7 +6193,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         : !defaultAiCredential
           ? "needs_default"
           : "ready";
-    const aiControlsReady = credentialsReady || aiSetupState === "ready";
+    // Enabling turns on @octo. While its own AI is a turn engine (Claude Code)
+    // it replies on the person's computer, on no AI connection of theirs
+    // (docs/Local-Engine-Turns.md 11.6), so there is nothing to connect first.
+    const aiControlsReady =
+      credentialsReady || aiSetupState === "ready" || targetsRunOnTurnEngines([getDefaultAssistantHandle()]);
     const enabled = assistantEnabled || extraAgentHandles.length > 0;
     return {
       enabled,
@@ -6198,6 +6233,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     onAssistantEnabledChange,
     onRemoveAgentHandle,
     openAiOnboarding,
+    targetsRunOnTurnEngines,
   ]);
   useEffect(() => {
     publishChatParticipants({
@@ -7344,21 +7380,21 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             <ChatTypingRows
               identityLayout={chatTranscriptIdentityLayout}
               peerTypingLabel={peerTypingLabel}
-              sendingMessage={showingSend && !typingStatusIsRuntimeBusyNotice && !typingTurnEngineStartingLine}
-              isAssistantTyping={assistantTurnPending}
+              sendingMessage={showingSend && !typingStatusIsRuntimeBusyNotice && typingTurnLines.length === 0}
+              isAssistantTyping={typingRowPending}
               isAssistantTypingCoveredByJobThreadPreview={isAssistantTypingCoveredByJobThreadPreview}
               typingAgents={typingAgents}
               hasMultipleTypingAgents={hasMultipleTypingAgents}
-              typingAgentHandle={typingAgentHandle}
-              typingAgentAvatarSeed={typingAgentAvatarSeed}
-              typingAgentId={typingAgentId}
+              typingAgentHandle={typingRowAgent.handle}
+              typingAgentAvatarSeed={typingRowAgent.avatarSeed}
+              typingAgentId={typingRowAgent.id}
               typingIndicatorState={hasMultipleTypingAgents
-                ? { phase: workspaceStarting ? "waiting" : multiTypingStatus.phase, label: null }
-                : typingIndicatorState}
+                ? { phase: multiTypingStatus.phase, label: null }
+                : typingRowState}
               typingStatusLabel={typingStatusLabel}
               typingStatusAriaLabel={typingStatusAriaLabel}
               suppressAssistantStatus={
-                showOutOfCreditsNotice || workspaceStartStall.showNotice || stoppedTurnNotice !== null ||
+                !typingRowOnlyTurn && showOutOfCreditsNotice || workspaceStartStall.showNotice || stoppedTurnNotice !== null ||
                 waitingForSavedHistory || replyDrafts.draftingRunActive || startupAlerts.suppressTyping ||
                 chatBrowserApprovalAsking || (showingSend && imageAttachments.some((attachment) => attachment.sending))
               }
@@ -7410,7 +7446,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             {stoppedTurnNotice ? <StoppedTurnRow text={stoppedTurnNotice} /> : null}
             {workspaceStartStall.showNotice ? (
               <WorkspaceStartStalledRow
-                agentDisplayName={hasMultipleTypingAgents ? null : typingAgentDisplayName}
+                agentDisplayName={hasMultipleTypingAgents ? null : typingRowAgent.displayName}
                 onRetry={workspaceStartStall.retry}
                 retryPending={workspaceStartStall.retryPending}
               />
@@ -7574,6 +7610,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     <WorkerQuestionReplyContext.Provider value={normalizedJobThread ? null : workerQuestionReply.host}>
     <ChatRunStopNoticeProvider value={{
       ...runStopNoticeContext, stoppedReplies: replyDrafts.stoppedReplies, projectId: activeProjectId,
+      namesSpeakers: chatTranscriptIdentityLayout === "participants",
     }}>
     <RunFailureRetryProvider value={runFailureRetryContextValue}>
     <ConversationFileContext.Provider value={openSurfaceFile}>
