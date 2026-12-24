@@ -7610,6 +7610,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     <WorkerQuestionReplyContext.Provider value={normalizedJobThread ? null : workerQuestionReply.host}>
     <ChatRunStopNoticeProvider value={{
       ...runStopNoticeContext, stoppedReplies: replyDrafts.stoppedReplies, projectId: activeProjectId,
+      namesSpeakers: chatTranscriptIdentityLayout === "participants",
     }}>
     <RunFailureRetryProvider value={runFailureRetryContextValue}>
     <ConversationFileContext.Provider value={openSurfaceFile}>
