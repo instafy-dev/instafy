@@ -56,7 +56,10 @@ member. A mention does not grant private access or enroll someone for future
 replies. Private **Invite and send** explicitly enrolls the selected teammate
 before sending.
 
-Human mentions use the composer picker's selected user IDs. The controller
+Human mentions use the composer picker's selected user IDs. The picker offers the
+organization's members, the project's members and the people already in the chat.
+A guest can't read the organization's members, and the project lists only its
+guests, so a guest finds the owner among the people in the chat. The controller
 accepts at most 32 UUIDs in message metadata `mentionedUserIds`, normalizes and
 deduplicates them, and preserves the same source key for human-only and agent
 dispatch messages. Plain text such as `@taylor` without a selected person is not

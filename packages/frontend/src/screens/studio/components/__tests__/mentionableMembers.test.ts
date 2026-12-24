@@ -28,6 +28,33 @@ describe("mergeMentionableMembers", () => {
     expect(result.length > 0).toBe(true);
   });
 
+  // A guest of one space can't read the org's members, and the project lists
+  // only its guests: @ offered them no one but Octo.
+  it("offers a guest the people in the chat, by the names the chat gives them", () => {
+    const inChat = { addedBy: null, createdAt: "2026-12-24T00:00:00Z" };
+    const result = mergeMentionableMembers({
+      orgMembers: null,
+      projectMembers: [member("guest", "Guest")],
+      participants: [
+        { ...inChat, userId: "owner", role: "owner" },
+        { ...inChat, userId: "guest", role: "member", displayName: "Guest" },
+        { ...inChat, userId: "olive", role: "member", displayName: "Olive" },
+      ],
+      currentUserId: "guest",
+    });
+    expect(result.map(({ userId, fullName }) => [userId, fullName])).toEqual([["olive", "Olive"], ["owner", "Owner"]]);
+  });
+
+  it("keeps what the directory knows of someone who is in the chat too", () => {
+    const result = mergeMentionableMembers({
+      orgMembers: [member("a", "Ada")],
+      projectMembers: [],
+      participants: [{ userId: "a", role: "member", addedBy: null, createdAt: "2026-12-24T00:00:00Z" }],
+      currentUserId: "me",
+    });
+    expect(result).toEqual([member("a", "Ada")]);
+  });
+
   it("yields nobody when the viewer is the only member anywhere", () => {
     const result = mergeMentionableMembers({
       orgMembers: [member("me", "Me")],
