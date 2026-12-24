@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::conversations::{
     ensure_conversation_access, load_conversation_record, map_conversation_message_row,
-    message_row_to_payload, ConversationMessagePayload,
+    message_row_to_payload, ConversationMessagePayload, SHOWN_CONTENT_SQL,
 };
 use crate::{
     auth::{authenticate_request, require_user_session},
@@ -152,7 +152,6 @@ fn decode_cursor(raw: &str, key: &str) -> Result<SearchCursor, (StatusCode, Json
 // Unlike a runtime capability, search requires an interactive user, or a granted turn searching
 // as its person (GRANTED_MATCHES), and grants no sandbox-session bypass.
 const AUTHORIZED_MATCHES: &str = r#"
-  from conversation_messages m
   join conversations c on c.id = m.conversation_id and c.project_id = m.project_id
   join projects p on p.id = c.project_id
   left join organizations o on o.id = p.org_id
@@ -170,6 +169,17 @@ const AUTHORIZED_MATCHES: &str = r#"
     and m.role in ('user', 'assistant')
     and lower(m.content) like lower($2) escape '\'
     and ($7::timestamptz is null or (m.created_at, m.id) < ($7, $8::uuid))
+"#;
+
+/// A message is found by what the chat shows for it (`shown.words`), on top of
+/// its text, which has the index: a `/goal` command by what the person typed,
+/// not by what its agent is told. A goal's next step, which nobody sent
+/// (Studio's `isAutomaticGoalStep`), is never found.
+const SHOWN_MATCHES: &str = r#"
+    and lower(shown.words) like lower($2) escape '\'
+    and (m.role <> 'user'
+      or jsonb_typeof(m.metadata #> '{prompt_metadata,goalContinuation}') is distinct from 'object'
+      or m.metadata #>> '{prompt_metadata,goalContinuation,source}' = 'manual_resume')
 "#;
 
 /// What a grant token's search reads beyond what its person may: only what
@@ -232,10 +242,12 @@ async fn search_messages(
       left(coalesce(p.name, 'Untitled space'), 200) as project_name, left(o.name, 200) as org_name,
       left(coalesce(nullif(btrim(c.metadata ->> 'title'), ''), 'Untitled chat'), 200) as conversation_title,
       m.role, m.created_at,
-      substring(m.content from greatest(1, strpos(lower(m.content), lower($10)) - 90) for $11) as snippet,
-      strpos(lower(m.content), lower($10)) > 91 as leading,
-      char_length(m.content) >= greatest(1, strpos(lower(m.content), lower($10)) - 90) + $11 as trailing
-      {AUTHORIZED_MATCHES} {granted_matches} order by m.created_at desc, m.id desc limit $9"#,
+      substring(shown.words from greatest(1, strpos(lower(shown.words), lower($10)) - 90) for $11) as snippet,
+      strpos(lower(shown.words), lower($10)) > 91 as leading,
+      char_length(shown.words) >= greatest(1, strpos(lower(shown.words), lower($10)) - 90) + $11 as trailing
+      from conversation_messages m
+      cross join lateral (select case m.role when 'user' then {SHOWN_CONTENT_SQL} else m.content end as words) shown
+      {AUTHORIZED_MATCHES} {SHOWN_MATCHES} {granted_matches} order by m.created_at desc, m.id desc limit $9"#,
         granted_matches = if granted.is_some() {
             GRANTED_MATCHES
         } else {

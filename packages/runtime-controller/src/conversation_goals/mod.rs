@@ -729,6 +729,10 @@ async fn prepare_request(app: &AppState, wake: &Wakeup) -> Result<Option<Value>,
     let mut next_metadata = continuation_metadata(&settings["metadata"]);
     next_metadata["goal"] = serde_json::to_value(&goal).expect("goal serializes");
     next_metadata["goalContinuation"] = json!({"goalId":goal.id,"triggerRunId":row.get::<_,Option<Uuid>>("run_id"),"turn":next_turn,"source":"controller"});
+    // The step is stored as a message in the owner's name, with the agent's
+    // instructions as its text. This is what the chat shows for it, as Studio
+    // says it (`automaticGoalStepLine`).
+    next_metadata["displayContent"] = json!(format!("Continuing the goal: {}", goal.objective));
     next_metadata["clientMessageId"] = json!(format!(
         "goal-continuation:{}:{}",
         goal.id, wake.source_job_id

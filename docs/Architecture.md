@@ -277,8 +277,11 @@ their existing rule that only the person's own input starts a turn.
 A continuation is stored as a message in the name of the goal's owner, and its
 text is all the agent is told. Nobody said it, so Studio shows one quiet line in
 its place, "Continuing the goal: <objective>" (`automaticGoalStepLine`), which
-names nobody. There is no Retry under a stopped one, since Stop paused the goal
-and the goal bar resumes it. Try again under a failed one sends `/goal resume`.
+names nobody. The message carries that line as its `displayContent`, for what
+quotes it elsewhere: the record of an Undo, a saved version's name. Message
+search never finds one. There is no Retry under a stopped one, since Stop paused
+the goal and the goal bar resumes it. Try again under a failed one sends
+`/goal resume`.
 
 Stopping policy remains deliberately simple: an explicit terminal goal update,
 a failed or canceled run, the existing 100-continuation limit, or repeated final
