@@ -113,6 +113,25 @@ describe("buildChatSubmitPlan for words a camera takes", () => {
   });
 });
 
+describe("buildChatSubmitPlan for a message with a picture", () => {
+  const needsMachine = (targetHandles: string[]) => buildChatSubmitPlan({
+    activeConversationMessages: [],
+    browserTargetingEnabled: false,
+    browserSessionOpen: false,
+    hasHiddenBrowserSession: false,
+    imageAttachmentCount: 1,
+    inputValue: "Look at this one",
+    pendingBrowserLaunchMode: null,
+    preferredBrowserPage: null,
+    resolvePromptAgentTargets: () => ({ ...assistantSelection, targetHandles }),
+  }).messageRequiresRuntime;
+
+  it("needs a machine for the agent that answers, never for the picture", () => {
+    expect(needsMachine(["octo"])).toBe(true);
+    expect(needsMachine([])).toBe(false);
+  });
+});
+
 describe("buildChatSubmitPlan for a press on a question's button", () => {
   const plan = (metadata?: Record<string, unknown>) => {
     const resolvePromptAgentTargets = vi.fn(() => ({ ...assistantSelection, targetHandles: ["octo"] }));

@@ -173,6 +173,13 @@ describe("resolveChatInputCanRunAmbientParticipationPreflight", () => {
     expect(resolveCandidate()).toBe(true);
   });
 
+  it("lets an image for the people there reach it too, with or without words", () => {
+    expect(resolveCandidate({ hasImageAttachments: true })).toBe(true);
+    expect(resolveCandidate({ hasImageAttachments: true, inputValue: "" })).toBe(true);
+    expect(resolveCandidate({ inputValue: "" })).toBe(false);
+    expect(resolveCandidate({ hasImageAttachments: true, inputValue: "@octo what is this?" })).toBe(false);
+  });
+
   it("keeps normal synchronous AI gates for a solo conversation", () => {
     expect(resolveCandidate({ conversationHasHumanPeer: false })).toBe(false);
   });
@@ -212,7 +219,6 @@ describe("resolveChatInputCanRunAmbientParticipationPreflight", () => {
     ["an unsynced conversation", { activeConversationControllerId: null }],
     ["an explicit Octo mention", { inputValue: "@octo answer this" }],
     ["a browser task", { hasBrowserTask: true }],
-    ["an image attachment", { hasImageAttachments: true }],
     ["a slash command", { inputValue: "/terminal pnpm test" }],
     ["a reply to Octo", { replyToOcto: true }],
     ["an agent thread", { threadKind: "agent" }],

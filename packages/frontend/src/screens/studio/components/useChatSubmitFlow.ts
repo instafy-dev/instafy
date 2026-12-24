@@ -7,10 +7,11 @@ import { rememberReviewer } from "./reviewerPreference";
 import { isChoiceAnswer } from "../../../conversations/choiceAnswer";
 import { parseLearnCommand } from "../../../conversations/learnCommand";
 import { readRunFailureRetryOf } from "../../../conversations/runFailurePresentation";
-import type {
-  ConversationGroupParticipationPreflightInput,
-  ConversationGroupParticipationPreflightResult,
-  ConversationHumanPeerPresence,
+import {
+  isSkillModeAmbientDispatchMetadata,
+  type ConversationGroupParticipationPreflightInput,
+  type ConversationGroupParticipationPreflightResult,
+  type ConversationHumanPeerPresence,
 } from "../../../conversations/groupParticipation";
 import type { SubmitConversationRuntimeOverride } from "../../../conversations/useConversation";
 import type { ControllerConversationParticipant } from "../../../services/runtimeController/conversations";
@@ -193,6 +194,7 @@ export function useChatSubmitFlow({
   activeOrgId,
   activeProjectId,
   appendMessages,
+  attachmentRefusal,
   broadcastTyping,
   clearComposerAfterQueue,
   clearComposerIfUnchanged,
@@ -409,6 +411,11 @@ export function useChatSubmitFlow({
     targetAgentHandles: string[];
     expectedActiveJobId: string | null;
   }) => Promise<boolean>;
+  /**
+   * Why one of these agents can't take the message's attachments (agentRoute
+   * attachmentRefusal), or null when each of them can.
+   */
+  attachmentRefusal?: (targetAgentHandles: readonly string[]) => string | null;
   targetsOverlapActiveRuns: (targetAgentHandles: string[]) => boolean;
   /**
    * Whether every one of these agents runs its turns on a turn engine such as
@@ -676,6 +683,12 @@ export function useChatSubmitFlow({
     const effectiveTargetAgentHandles = participationRecordOnly
       ? []
       : agentSelection.targetHandles;
+    // A message for teammates that names no agent only asks the sender's own
+    // whether to join in. One that can't take its attachments sits it out.
+    const refusedAttachments = carriedImages.length > 0 && !participationNeutralizesLocalPreflight &&
+      !isSkillModeAmbientDispatchMetadata(participationPreflight.metadata)
+      ? attachmentRefusal?.(effectiveTargetAgentHandles) ?? null
+      : null;
     // Keep the user's text intact. This metadata follows the message through
     // direct sends and the queue, including its original file revision.
     const workspaceMetadata = messageRequiresAi && !participationRecordOnly &&
@@ -812,13 +825,8 @@ export function useChatSubmitFlow({
 
     if (effectiveIntent === "queue" || effectiveIntent === "steer") {
       if (carriedImages.length > 0) {
-        showStatus(
-          effectiveIntent === "steer"
-            ? "Steer currently supports text only. Remove image attachments first."
-            : "Queue currently supports text only. Remove image attachments first.",
-          "info",
-          4500,
-        );
+        // Neither the queue nor a running reply takes images.
+        showStatus("Wait for the current reply before sending images.", "warning", 4000);
         focusInput();
         return false;
       }
@@ -990,6 +998,7 @@ export function useChatSubmitFlow({
       allowWhileBusy: allowWhileBusy || participationBypassesBusySerialization,
       appendMessages,
       attachedImageCount: carriedImages.length,
+      attachmentRefusal: refusedAttachments,
       // Clearing is conditional on the composer still holding the text that was
       // queued — the same match performSubmit and the steer path make. Passing
       // the live composer value instead would always match itself and so wipe
@@ -1040,10 +1049,8 @@ export function useChatSubmitFlow({
           // Turns on a turn engine such as Claude Code wait for their person's
           // own computer, and the dispatch starts nothing for them either
           // (docs/Local-Engine-Turns.md 5.3): a hosted machine would only idle
-          // there. Images are still uploaded to a machine, and a command runs on one.
-          requestRuntimeRecovery({
-            hostedMachine: messageNeedsAiAccess || carriedImages.length > 0 || Boolean(terminalRequest),
-          });
+          // there. A command still runs on one.
+          requestRuntimeRecovery({ hostedMachine: messageNeedsAiAccess || Boolean(terminalRequest) });
         }
       },
       resolveRuntimeAvailable,
@@ -1152,6 +1159,7 @@ export function useChatSubmitFlow({
     activeOrgId,
     activeProjectId,
     appendMessages,
+    attachmentRefusal,
     broadcastTyping,
     browserSessionOpen,
     clearComposerAfterQueue,

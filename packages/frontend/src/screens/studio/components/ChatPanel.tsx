@@ -398,7 +398,7 @@ import { preferredReviewers } from "./reviewerPreference";
 import { useComposerAgentOptions } from "./useComposerAgentOptions";
 import { useAutomaticPartner, type PartnerPicker } from "./useAutomaticPartner";
 import { useViewerSignIns } from "../../../conversations/aiSignIns";
-import { agentRoutes } from "./agentRoute";
+import { agentRoutes, attachmentRefusal } from "./agentRoute";
 import { latestHandoff, reviewRequest, selectedReplyHandoff } from "./agentHandoffDraft";
 import { guardedReview } from "../../../conversations/agentReview";
 import { useWorkerQuestionReply, WorkerQuestionReplyContext, WorkerQuestionReplyStrip } from "./WorkerQuestionReply";
@@ -4632,10 +4632,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   );
   const composingForAgents = Boolean(inputValue.trim() && (composerSelection.mentionedHandles.length || composerSelection.targetHandles.length > 1));
   const routeSignIns = useViewerSignIns(composingForAgents ? "all" : "off");
+  // An image in a message for teammates that names no agent is for them: the
+  // sender's own agent joins in only if it can take it.
+  const attachmentsForAgents = imageAttachments.length > 0 && !inputCanRunAmbientParticipationPreflight;
   const routes = useMemo(() => agentRoutes(
     availableAgents, availableCredentials, defaultAiCredential, agentDefaultAi, Date.now(),
-    { hasAttachments: imageAttachments.length > 0, signIns: routeSignIns },
-  ), [availableAgents, availableCredentials, defaultAiCredential, agentDefaultAi, imageAttachments.length, routeSignIns]);
+    { hasAttachments: attachmentsForAgents, signIns: routeSignIns },
+  ), [availableAgents, availableCredentials, defaultAiCredential, agentDefaultAi, attachmentsForAgents, routeSignIns]);
+  const refusalOfAttachments = useCallback((handles: readonly string[]) => attachmentRefusal(routes, handles), [routes]);
   const mentionProfiles = useMemo(() => availableAgents.map((agent) => {
     const route = routes.get(agent.handle);
     return { ...agent, providerLabel: route?.backup ? `${route.provider} (backup)` : route?.provider };
@@ -5350,6 +5354,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     shouldAutoScrollRef,
     skillSetupConversation,
     submitSendIntent,
+    attachmentRefusal: refusalOfAttachments,
     targetsOverlapActiveRuns,
     targetsRunOnTurnEngines,
     targetsWaitForBusyAgents,
@@ -7916,7 +7921,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         goalDetailsCollapseToken={goalDetailsCollapseToken}
         nativeKeyboardOpen={nativeKeyboardOpen}
         onboardingInputLocked={onboardingInputLocked}
-        ownComputerOnly={!imageAttachments.length && targetsRunOnTurnEngines(composerTargetAgentHandles)}
+        ownComputerOnly={targetsRunOnTurnEngines(composerTargetAgentHandles)}
         onDragOver={handleComposerDragOver}
         onDrop={handleComposerDrop}
         chatInputRef={chatInputRef}

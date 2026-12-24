@@ -179,16 +179,12 @@ export function resolveChatInputCanRunAmbientParticipationPreflight({
     options: { useSticky: boolean },
   ) => AmbientPromptAgentSelectionLike;
 }): boolean {
-  if (
-    !activeConversationControllerId ||
-    !conversationHasHumanPeer ||
-    hasImageAttachments
-  ) {
+  if (!activeConversationControllerId || !conversationHasHumanPeer) {
     return false;
   }
   const effectiveText = inputValue.trim();
   if (
-    !effectiveText ||
+    (!effectiveText && !hasImageAttachments) ||
     effectiveText.trimStart().startsWith("/") ||
     parseInviteCommandRequest(effectiveText) ||
     extractExplicitGithubRepoReference(effectiveText)

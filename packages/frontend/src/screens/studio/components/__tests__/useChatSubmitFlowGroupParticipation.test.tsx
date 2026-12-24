@@ -369,8 +369,8 @@ describe("useChatSubmitFlow group participation ordering", () => {
     let submit: Promise<boolean> | undefined;
     await act(async () => { submit = resultRef.current?.submitMessage(); });
     expect(resultRef.current?.sendingMessage).toBe(true);
-    // The text send releases the composer at dispatch. Images still need a ready machine.
-    expect(Boolean(finishSend)).toBe(imageFiles.length === 0);
+    // Neither the words nor the images wait for the machine check.
+    expect(Boolean(finishSend)).toBe(true);
     await render("other");
     expect(resultRef.current?.sendingMessage).toBe(false);
     await render(chat);

@@ -171,7 +171,8 @@ export function AgentRoutePreview({
     draft.trim() && quote && !draft.includes(quote) && !busy;
   const canJoin = nextDraft && canEdit && undo?.first === draft;
   const canRestore = nextDraft && canEdit && !draft.trim();
-  const showRoute = !!target && !!draft.trim();
+  // An attachment is part of the message before any words are.
+  const showRoute = !!target && (!!draft.trim() || active.some((route) => route.issue === "attachments"));
   const selected = menu?.target && routes.get(menu.target.handle);
   const leading = !multi && !!target && draft.match(/^@([a-z0-9_-]+)(?:\s|$)/i)?.[1]?.toLowerCase() === target;
   // Changing the first of two identical tags would address two people.

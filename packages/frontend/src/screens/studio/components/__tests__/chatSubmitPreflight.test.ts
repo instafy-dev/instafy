@@ -21,6 +21,7 @@ function createParams(overrides: Partial<Parameters<typeof runChatSubmitPrefligh
     allowWhileBusy: false,
     appendMessages: vi.fn(),
     attachedImageCount: 0,
+    attachmentRefusal: null,
     clearQueuedComposerDraft: vi.fn(),
     clearSubmittedComposerDraft: vi.fn(),
     consumeBrowserComposerTarget: vi.fn(),
@@ -134,23 +135,57 @@ describe("chatSubmitPreflight", () => {
     expect(params.queueCurrentMessage).not.toHaveBeenCalled();
   });
 
-  it("still waits for runtime recovery before sending image attachments", async () => {
-    const params = createParams({
-      attachedImageCount: 1,
-    });
+  it.each([
+    ["typed", undefined, "editor-state"],
+    ["restored from a stash", { message: "What is wrong here?", editorState: "stashed" }, "stashed"],
+  ])("sends a %s message's images while the machine is asleep, as it does its words", async (_label, override, editorState) => {
+    // The images wait in storage until a machine takes the turn
+    // (docs/Chat-Attachments.md), and the controller starts it.
+    const params = createParams({ attachedImageCount: 1, override });
 
-    await expect(runChatSubmitPreflight(params)).resolves.toEqual({
-      status: "handled",
-      submitted: false,
-    });
+    await expect(runChatSubmitPreflight(params)).resolves.toEqual({ status: "continue", editorState });
 
     expect(params.recoverRuntime).toHaveBeenCalledTimes(1);
+    expect(params.showStatus).not.toHaveBeenCalled();
+    expect(params.queueCurrentMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps images back while a reply runs, even on a machine that is asleep", async () => {
+    const params = createParams({ attachedImageCount: 1, isAssistantTyping: true });
+
+    await expect(runChatSubmitPreflight(params)).resolves.toEqual({ status: "handled", submitted: false });
+
     expect(params.showStatus).toHaveBeenCalledWith(
-      "This space's machine isn't ready yet. Send images once it is.",
-      "info",
+      "Wait for the current reply before sending images.",
+      "warning",
       4000,
     );
+  });
+
+  it("keeps images back without runtime control, where only words can wait", async () => {
+    const params = createParams({ attachedImageCount: 1, runtimeControllerEnabled: false });
+
+    await expect(runChatSubmitPreflight(params)).resolves.toEqual({ status: "handled", submitted: false });
+
+    expect(params.showStatus).toHaveBeenCalledWith(
+      "This space's machine isn't ready yet. Send images once it is.",
+      "warning",
+      4000,
+    );
+    expect(params.recoverRuntime).not.toHaveBeenCalled();
     expect(params.queueCurrentMessage).not.toHaveBeenCalled();
+  });
+
+  it("says that an agent can't take the images before a machine is looked for", async () => {
+    const attachmentRefusal = "@octo runs on Claude Code, which can’t take attachments yet. Remove it or change AI.";
+    const params = createParams({ attachedImageCount: 1, attachmentRefusal });
+
+    await expect(runChatSubmitPreflight(params)).resolves.toEqual({ status: "handled", submitted: false });
+
+    expect(params.showStatus).toHaveBeenCalledExactlyOnceWith(attachmentRefusal, "warning", 5000);
+    expect(params.focusInput).toHaveBeenCalledTimes(1);
+    expect(params.resolveRuntimeAvailable).not.toHaveBeenCalled();
+    expect(params.recoverRuntime).not.toHaveBeenCalled();
   });
 
   it("keeps the local browser queue fallback when runtime control is unavailable", async () => {
@@ -241,7 +276,7 @@ describe("chatSubmitPreflight", () => {
     await expect(runChatSubmitPreflight(params)).resolves.toEqual({ status: "handled", submitted: false });
     expect(params.showStatus).toHaveBeenCalledExactlyOnceWith(
       "Wait for your last message to finish sending.",
-      "info",
+      "warning",
       4000,
     );
   });

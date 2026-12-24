@@ -167,7 +167,7 @@ describe("ChatPanel's turn-engine wiring", () => {
   // (useComposerIntentWake.test.tsx, useChatSubmitFlowTurnEngine.test.tsx).
   it("starts no hosted machine for a message whose agents all run on a turn engine", () => {
     expect(chatPanel).toContain(
-      "ownComputerOnly={!imageAttachments.length && targetsRunOnTurnEngines(composerTargetAgentHandles)}",
+      "ownComputerOnly={targetsRunOnTurnEngines(composerTargetAgentHandles)}",
     );
     const recovery = between(chatPanel, "const requestRuntimeRecovery = useCallback(", "useChatSubmitFlow({");
     // One of the person's own machines is still asked to reconnect.
@@ -175,6 +175,23 @@ describe("ChatPanel's turn-engine wiring", () => {
       "if (!runtimeControllerEnabled || (!hostedMachine && !currentRuntime?.isLikelyLocal)) {",
     );
     expect(recovery.indexOf("isLikelyLocal")).toBeLessThan(recovery.indexOf("ensureHostedRuntime()"));
+  });
+
+  // 11.4: the controller refuses the whole message once one of its agents
+  // can't take its images, so the composer says so and Send holds it back
+  // (agentRoute.test.ts, useChatSubmitFlowTurnEngine.test.tsx). A message for
+  // teammates that names no agent goes out: such an agent sits it out.
+  it("holds back an image for an agent that can't take it, but not one for teammates", () => {
+    expect(chatPanel).toContain(
+      "const attachmentsForAgents = imageAttachments.length > 0 && !inputCanRunAmbientParticipationPreflight;",
+    );
+    expect(between(chatPanel, "const routes = useMemo(", "const refusalOfAttachments")).toContain(
+      "{ hasAttachments: attachmentsForAgents, signIns: routeSignIns }",
+    );
+    expect(chatPanel).toContain(
+      "const refusalOfAttachments = useCallback((handles: readonly string[]) => attachmentRefusal(routes, handles), [routes]);",
+    );
+    expect(callArguments(chatPanel, "useChatSubmitFlow")).toContain("attachmentRefusal: refusalOfAttachments,");
   });
 
   // 11.6: the getting-started card asked for an AI connection in every new
