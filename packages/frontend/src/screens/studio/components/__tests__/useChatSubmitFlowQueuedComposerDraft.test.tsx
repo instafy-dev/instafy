@@ -532,6 +532,138 @@ describe("useChatSubmitFlow queued composer draft", () => {
   });
 });
 
+describe("useChatSubmitFlow and /goal commands", () => {
+  const START = "/goal Tidy up the header";
+  const STEER = { intent: "steer", expectedActiveJobId: "busy-job" } as const;
+  const QUEUE = { intent: "queue" } as const;
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  async function send(overrides: Partial<HookOptions>, ...args: Parameters<HookResult["submitMessage"]>) {
+    const options = createOptions(overrides);
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    let sent: boolean | undefined;
+    await act(async () => { sent = await resultRef.current!.submitMessage(...args); });
+    return { options, sent };
+  }
+
+  function expectNotSentAsWords(options: HookOptions) {
+    expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
+    expect(options.enqueueChatSendQueueItem).not.toHaveBeenCalled();
+    expect(options.submitSendIntent).not.toHaveBeenCalled();
+  }
+
+  // While an agent worked, "/goal pause" waited in the send queue, or was
+  // steered into the running turn, as plain words: the goal went on.
+  it.each([
+    ["/goal pause", undefined], ["/goal pause", STEER], ["/goal pause", QUEUE],
+    ["/goal", STEER],
+    [START, undefined], [START, STEER], [START, QUEUE],
+  ] as const)("carries out %s at once while an agent works (%o)", async (inputValue, sendOptions) => {
+    const { options, sent } = await send({ inputValue }, undefined, sendOptions);
+    expect(sent).toBe(true);
+    expect(options.performSubmit).toHaveBeenCalledExactlyOnceWith(
+      // The turn it starts still waits for the running one, at the controller.
+      expect.objectContaining({ message: inputValue, expectedLaneIdle: true }),
+    );
+    expectNotSentAsWords(options);
+  });
+
+  it("has the turn Resume starts wait for the one still running", async () => {
+    // The goal bar's button. Its turn ran beside the paused goal's last one.
+    const { options } = await send({}, { message: "/goal resume", editorState: null }, { allowWhileBusy: true });
+    expect(options.performSubmit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: "/goal resume", expectedLaneIdle: true }),
+    );
+  });
+
+  it("does not hold a command for the last message's images", async () => {
+    const { options } = await send({ inputValue: "/goal pause", sendingAttachment: true });
+    expect(options.performSubmit).toHaveBeenCalledTimes(1);
+    expectNotSentAsWords(options);
+  });
+
+  it.each(["/goal", "/goal pause", "/goal clear", "/goal done"])(
+    "asks for no AI, credits, machine or browser before %s, which starts no turn",
+    async (inputValue) => {
+      const { options, sent } = await send({
+        inputValue, isAssistantTyping: false,
+        credentialsReady: false, outOfCredits: true, runtimeReady: false,
+        sharedBrowserActive: true, sharedBrowserRuntimeId: null,
+      });
+      expect(sent).toBe(true);
+      expect(options.performSubmit).toHaveBeenCalledTimes(1);
+      expect(options.showCredentialsGate).not.toHaveBeenCalled();
+      expect(options.openPanelTab).not.toHaveBeenCalled();
+      expect(options.requestRuntimeRecovery).not.toHaveBeenCalled();
+      expect(options.showStatus).not.toHaveBeenCalled();
+    },
+  );
+
+  it("still needs an AI to start a goal", async () => {
+    const { options, sent } = await send({ inputValue: START, isAssistantTyping: false, credentialsReady: false });
+    expect(sent).toBe(false);
+    expect(options.showCredentialsGate).toHaveBeenCalledTimes(1);
+    expect(options.performSubmit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [START, "No agent is in this chat. Name one, like /goal @octo fix the header."],
+    ["/goal resume", "No agent is in this chat. Name one, like /goal resume @octo."],
+  ])("asks for an agent before %s in a chat without one", async (inputValue, notice) => {
+    const nobody = () => ({ ...OCTO_SELECTION, activeHandles: [], targetHandles: [], usesDefaultAssistantOnly: false });
+    const { options, sent } = await send({ inputValue, resolvePromptAgentTargets: nobody });
+    expect(sent).toBe(false);
+    expect(options.showStatus).toHaveBeenCalledExactlyOnceWith(notice, "warning", 6000);
+    expect(options.performSubmit).not.toHaveBeenCalled();
+    expect(options.clearComposerIfUnchanged).not.toHaveBeenCalled();
+
+    const pause = await send({ inputValue: "/goal pause", resolvePromptAgentTargets: nobody });
+    expect(pause.sent).toBe(true);
+    // An agent's own thread needs no name: a goal there is that agent's.
+    const ownThread = await send({
+      inputValue, resolvePromptAgentTargets: nobody,
+      activeConversationEntry: { controllerId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", threadKind: "agent" },
+    });
+    expect(ownThread.sent).toBe(true);
+  });
+
+  it("keeps the images and the words when a goal can't take them", async () => {
+    const imageFiles = [new File(["png"], "mockup.png", { type: "image/png" })];
+    // They were dropped without a word, and the goal started without them.
+    const { options, sent } = await send({ inputValue: START, imageFiles, isAssistantTyping: false });
+    expect(sent).toBe(false);
+    expect(options.showStatus).toHaveBeenCalledExactlyOnceWith(
+      "A goal can't take images yet. Send them in a message of their own first.", "warning", 5000,
+    );
+    expect(options.performSubmit).not.toHaveBeenCalled();
+    expect(options.clearComposerIfUnchanged).not.toHaveBeenCalled();
+  });
+
+  it("leaves the images in the tray to a command that starts no turn, and to the goal bar", async () => {
+    const imageFiles = [new File(["png"], "mockup.png", { type: "image/png" })];
+    const typed = await send({ inputValue: "/goal pause", imageFiles });
+    expect(typed.options.performSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ imageFiles: [] }));
+    const pressed = await send({ imageFiles }, { message: "/goal resume", editorState: null }, { allowWhileBusy: true });
+    expect(pressed.options.performSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ imageFiles: [] }));
+    expect(pressed.options.showStatus).not.toHaveBeenCalled();
+  });
+});
+
 describe("useChatSubmitFlow and the images in the tray", () => {
   const IMAGE = new File(["png"], "screenshot.png", { type: "image/png" });
   // What ChatPanel sends for a restored stash: the composer's own draft, as an

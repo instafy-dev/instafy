@@ -448,6 +448,20 @@ describe("chatSubmitPreflight", () => {
     expect(params.showStatus).not.toHaveBeenCalled();
   });
 
+  it("imports nothing for a goal that talks about it", async () => {
+    const goal = "/goal Please import https://github.com/octocat/Hello-World and get its tests passing";
+    const params = createParams({
+      allowWhileBusy: true,
+      messageToSend: goal,
+      resolveRuntimeAvailable: vi.fn(async () => true),
+      trimmed: goal,
+    });
+
+    await expect(runChatSubmitPreflight(params)).resolves.toMatchObject({ status: "continue" });
+
+    expect(mocks.executeGithubProjectImport).not.toHaveBeenCalled();
+  });
+
   it("surfaces the local GitHub attachment error before AI credential gates", async () => {
     const prompt = "Import https://github.com/octocat/Hello-World";
     const params = createParams({

@@ -32,6 +32,8 @@ export interface SubmitConversationOptions {
   callerReportsAttachmentErrors?: boolean;
   editorState?: string | null;
   agentHandles?: string[];
+  /** The agent the chat's goal is with, whom a plain `/goal resume` goes on with (latestGoalAgentHandle). */
+  goalAgentHandle?: string | null;
   dispatchInput?: string | null;
   metadata?: Record<string, unknown> | null;
   runtimeOverride?: SubmitConversationRuntimeOverride | null;

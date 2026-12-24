@@ -11,9 +11,11 @@ import {
   countGoalContinuationTurns,
   createConversationGoal,
   extractConversationGoalFromMetadata,
+  goalCommandStartsTurn,
   hasNonRecoverableErrorForRun,
   isAutomaticGoalStep,
   isNonRecoverableRunErrorMessage,
+  latestGoalAgentHandle,
   normalizeConversationGoalProgressSummaryForDisplay,
   parseGoalCommand,
   resolveGoalCommandDispatch,
@@ -38,6 +40,21 @@ describe("conversationGoals", () => {
       objective: "finish the ESP32 check",
     });
     expect(parseGoalCommand("/goal pause")).toEqual({ kind: "pause" });
+  });
+
+  it.each([
+    ["/goal Tidy up the header", true],
+    ["/goal edit Tidy up the footer", true],
+    ["/goal resume", true],
+    ["/goal", false],
+    ["/goal edit", false],
+    ["/goal pause", false],
+    ["/goal clear", false],
+    ["/goal done all pages checked", false],
+    ["/goal block waiting for the logo", false],
+    ["/goal cancel", false],
+  ])("knows whether %s starts a turn (%s)", (words, starts) => {
+    expect(goalCommandStartsTurn(parseGoalCommand(words)!)).toBe(starts);
   });
 
   it("tells a goal's own next step from what a person sent", () => {
@@ -72,6 +89,37 @@ describe("conversationGoals", () => {
     );
     expect(completed.goal?.status).toBe("completed");
     expect(completed.goal?.progressSummary).toBe("validated");
+  });
+
+  it.each([
+    ["blocked", "/goal resume", "count to 3"],
+    ["blocked", "/goal edit count to 4", "count to 4"],
+    ["canceled", "/goal resume", "count to 3"],
+  ] as const)("leaves behind what stopped a %s goal once %s sets it going", (status, words, objective) => {
+    const stopped = {
+      ...createConversationGoal("count to 3", "u1"), status, progressSummary: "The goal run failed.",
+    };
+    const command = parseGoalCommand(words)!;
+    const { goal } = applyGoalCommand(stopped, command, "u1");
+    // The goal bar shows this line, and every later step got it as the latest
+    // progress, long after the goal was going again.
+    expect(goal).toMatchObject({ objective, status: "active", progressSummary: null });
+    // The turn that sets it going still has to know.
+    expect(resolveGoalCommandDispatch({ command, goal, previousGoal: stopped })?.input)
+      .toContain("What stopped it before: The goal run failed.");
+  });
+
+  it("keeps what a paused goal had got to", () => {
+    const paused = {
+      ...createConversationGoal("count to 3", "u1"),
+      status: "paused" as const,
+      progressSummary: "Counted to 2",
+    };
+    const command = { kind: "resume" } as const;
+    const { goal } = applyGoalCommand(paused, command, "u1");
+    expect(goal).toMatchObject({ status: "active", progressSummary: "Counted to 2" });
+    expect(resolveGoalCommandDispatch({ command, goal, previousGoal: paused })?.input)
+      .not.toContain("What stopped it before");
   });
 
   it("only sends active goals to the runtime prompt", () => {
@@ -144,6 +192,44 @@ describe("conversationGoals", () => {
     expect(dispatch?.input).toContain("Automatic goal loops can call you again");
     expect(dispatch?.input).toContain("do the next useful step in this turn and keep the goal active");
     expect(dispatch?.input).toContain("Do not block only because no evidence has been gathered yet");
+  });
+
+  describe("the agent a goal is with", () => {
+    const GOAL = { id: "goal-1" };
+    let second = 0;
+    const run = (handle: string, metadata: Record<string, unknown>, promptId: string | null = null) => ({
+      promptId, createdAt: `2026-12-24T05:00:${String(second += 1).padStart(2, "0")}Z`,
+      metadata: { goal: GOAL, agent: { id: `id-${handle}`, handle }, ...metadata } as Record<string, unknown>,
+    });
+    const start = (handle: string, metadata = {}, promptId?: string) =>
+      run(handle, { command: { type: "goal" }, ...metadata }, promptId);
+    const step = (handle: string, promptId?: string) =>
+      run(handle, { goalContinuation: { goalId: "goal-1", turn: 1, source: "controller" } }, promptId);
+
+    it("is the one its latest turn ran on, by its start or its steps", () => {
+      expect(latestGoalAgentHandle(GOAL, [start("claude")])).toBe("claude");
+      const [started, continued] = [start("claude"), step("spare-key")];
+      expect(latestGoalAgentHandle(GOAL, [continued, started])).toBe("spare-key");
+      expect(latestGoalAgentHandle(GOAL, [started, continued])).toBe("spare-key");
+    });
+
+    it("stays the same whatever else ran in the chat since", () => {
+      // A direct message carries the chat's goal too, a teammate's as well.
+      expect(latestGoalAgentHandle(GOAL, [step("claude"), run("octo", {})])).toBe("claude");
+      expect(latestGoalAgentHandle(GOAL, [step("claude"), start("octo", { goal: { id: "goal-2" } })])).toBe("claude");
+      expect(latestGoalAgentHandle(GOAL, [step("claude"), run("octo", { goal: null })])).toBe("claude");
+    });
+
+    it("is nobody's when its latest turn ran on several agents, or isn't there", () => {
+      expect(latestGoalAgentHandle(GOAL, [start("claude", {}, "both"), start("octo", {}, "both")])).toBeNull();
+      expect(latestGoalAgentHandle(GOAL, [
+        start("claude", {}, "both"), start("octo", {}, "both"), step("octo", "next"),
+      ])).toBe("octo");
+      expect(latestGoalAgentHandle(null, [start("claude")])).toBeNull();
+      expect(latestGoalAgentHandle(GOAL, [])).toBeNull();
+      expect(latestGoalAgentHandle(GOAL, [run("octo", {})])).toBeNull();
+      expect(latestGoalAgentHandle(GOAL, [{ ...start("claude"), metadata: null }])).toBeNull();
+    });
   });
 
   it("extracts persisted goals", () => {

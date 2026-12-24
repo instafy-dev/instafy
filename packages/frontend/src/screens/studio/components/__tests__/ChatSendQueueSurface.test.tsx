@@ -314,11 +314,13 @@ describe("a message queued behind a turn a person's Stop cut off", () => {
   function StoppedSpaceQueue({
     onSendQueuedMessageNow,
     onRemoveQueuedItem,
+    queued = entry,
   }: {
     onSendQueuedMessageNow: (id: string) => void;
     onRemoveQueuedItem: (id: string) => void;
+    queued?: ControllerSendQueueEntry;
   }) {
-    const chatSendQueue = [entry]
+    const chatSendQueue = [queued]
       .map(mapServerSendQueueEntryToQueuedItem)
       .filter((item): item is ServerQueuedChatSendItem => Boolean(item));
     const presentation = useChatSendQueuePresentation({
@@ -400,5 +402,40 @@ describe("a message queued behind a turn a person's Stop cut off", () => {
       remove?.click();
     });
     expect(onRemoveQueuedItem).toHaveBeenCalledWith("entry-1");
+    expect(container.querySelector('[data-testid="chat-send-queue-steer"]')).not.toBeNull();
+  });
+
+  it("shows a goal's waiting turn as the command that started it, with nothing to edit", async () => {
+    const goalTurn: ControllerSendQueueEntry = {
+      ...entry,
+      status: "queued",
+      errorMessage: null,
+      message: {
+        // What the agent is told. The row read all of it, with an Edit button.
+        promptText: "Start the active goal: Tidy up the header\n\nWork toward the goal now.",
+        metadata: {
+          command: { type: "goal" },
+          displayContent: "/goal Tidy up the header",
+          goal: { id: "goal-1", status: "active", objective: "Tidy up the header" },
+        },
+      },
+    };
+    const [onSendQueuedMessageNow, onRemoveQueuedItem] = [vi.fn(), vi.fn()];
+    await act(async () => {
+      root.render(
+        <StoppedSpaceQueue
+          queued={goalTurn}
+          onSendQueuedMessageNow={onSendQueuedMessageNow}
+          onRemoveQueuedItem={onRemoveQueuedItem}
+        />,
+      );
+    });
+
+    const row = container.querySelector('[data-testid="chat-send-queue-item"]');
+    expect(row?.textContent).toContain("/goal Tidy up the header");
+    expect(row?.textContent).not.toContain("Start the active goal");
+    expect(row?.querySelector('[data-testid="chat-send-queue-steer"]')).toBeNull();
+    expect(row?.querySelector('[data-testid="chat-send-queue-send-now"]')).not.toBeNull();
+    expect(row?.querySelector('[data-testid="chat-send-queue-remove"]')).not.toBeNull();
   });
 });

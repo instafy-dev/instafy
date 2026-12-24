@@ -1,4 +1,5 @@
 import { startsWithAssistantMention } from "../../../conversations/assistantMentions";
+import { goalCommandStartsTurn, parseGoalCommand } from "../../../conversations/conversationGoals";
 import { shouldResolveAmbientGroupParticipation } from "../../../conversations/groupParticipation";
 import { parseInviteCommandRequest } from "../../../conversations/inviteCommand";
 import { turnEngineAgentAiOf } from "../../../features/turnEngineRegistry";
@@ -35,19 +36,25 @@ export function resolveChatInputRequiresAi({
   if (!effectiveText && !hasImageAttachments) {
     return false;
   }
+  // Pausing or clearing a goal only changes what is saved. A goal that starts
+  // is an agent's to work on, whatever its words would do on their own.
+  const goalCommand = parseGoalCommand(effectiveText);
+  if (goalCommand && !goalCommandStartsTurn(goalCommand)) {
+    return false;
+  }
   // These commands are completed by the local/controller preflight before an
   // agent dispatch. Keep Send available for a brand-new teammate who has not
   // connected AI yet; the preflight can then import/invite or show its own
   // validation error without ever consuming an AI credential.
   if (
-    parseInviteCommandRequest(effectiveText) ||
-    extractExplicitGithubRepoReference(effectiveText)
+    !goalCommand &&
+    (parseInviteCommandRequest(effectiveText) || extractExplicitGithubRepoReference(effectiveText))
   ) {
     return false;
   }
   const aiOverride = startsWithAssistantMention(effectiveText);
   const selection = resolvePromptAgentTargets(effectiveText, { useSticky: true });
-  const localBuiltInCapabilityHandle = resolveChatLocalCapabilityHandle({
+  const localBuiltInCapabilityHandle = goalCommand ? null : resolveChatLocalCapabilityHandle({
     activeConversationMessages,
     carriesAttachments: hasImageAttachments,
     targetHandles: selection.targetHandles,
