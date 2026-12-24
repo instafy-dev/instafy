@@ -127,6 +127,46 @@ pub(super) async fn ensure_visible(
     .await
 }
 
+/// A chat's own event (a message, a new chat, a change to one) for someone who
+/// may read the chat but not a runtime the event names: the same event without
+/// the runtime. `None` for any other event.
+///
+/// A message sent from someone's own computer names it, and so does each step
+/// and reply of a turn there. Their teammates read those rows in the chat's
+/// history anyway, so withholding the event only kept them waiting for the
+/// next time their page read it.
+pub(super) fn chat_event_without_runtimes(event: &ControllerEvent) -> Option<ControllerEvent> {
+    let about_a_chat = matches!(
+        event.kind.as_str(),
+        "conversation.message_created" | "conversation.created" | "conversation.updated"
+    );
+    if !about_a_chat || event.conversation_id.is_none() {
+        return None;
+    }
+    let mut event = event.clone();
+    leave_out_runtimes(&mut event.data);
+    Some(event)
+}
+
+/// Removes every runtime `value` names: its id wherever it stands, the name
+/// beside that id, and the whole of a `runtimePreference`, which says nothing
+/// else.
+fn leave_out_runtimes(value: &mut JsonValue) {
+    match value {
+        JsonValue::Object(entries) => {
+            let is_id = |key: &str| runtime_id_key(key) || runtime_lease_id_key(key);
+            let names_one = entries.keys().any(|key| is_id(&normalize_key(key)));
+            entries.retain(|key, _| {
+                let key = normalize_key(key);
+                !is_id(&key) && key != "runtimepreference" && !(names_one && key == "displayname")
+            });
+            entries.values_mut().for_each(leave_out_runtimes);
+        }
+        JsonValue::Array(values) => values.iter_mut().for_each(leave_out_runtimes),
+        _ => {}
+    }
+}
+
 fn visibility_scope(kind: &str) -> Option<VisibilityScope> {
     if kind.starts_with("runtime.") {
         Some(VisibilityScope::Runtime)

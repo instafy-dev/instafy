@@ -120,6 +120,9 @@ pub(crate) mod controller_event_fanout_tests;
 #[path = "event_stream_burst_tests.rs"]
 mod event_stream_burst_tests;
 
+#[path = "shared_chat_event_tests.rs"]
+mod shared_chat_event_tests;
+
 struct TestOriginKeyPair {
     private_pem: String,
     public_pem: String,
