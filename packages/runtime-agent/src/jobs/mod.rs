@@ -20401,9 +20401,9 @@ fn browser_routing_snapshot_for_job(
 /// ([`browser_hand_back::carries_on_a_routed_card`]), less the routing step's summary line after
 /// them, and only when the chat's history holds those words as a message of theirs that still
 /// stands ([`conversation_context::persons_own_words`]): never a site's Ask Octo routed to the
-/// browser, whose words the page chose. No other message of the history gives one: it doesn't
-/// say who wrote each, and in a shared chat a teammate's address is not the person's OK. A card
-/// a turn wrote, a page or a tool names none.
+/// browser, whose words the page chose, nor a goal's next turn, which quotes Octo's replies. No
+/// other message of the history gives one: it doesn't say who wrote each, and in a shared chat a
+/// teammate's address is not the person's OK. A card a turn wrote, a page or a tool names none.
 pub(crate) fn persons_typed_addresses(payload: &JsonValue) -> Vec<String> {
     let routed = payload
         .get("metadata")
