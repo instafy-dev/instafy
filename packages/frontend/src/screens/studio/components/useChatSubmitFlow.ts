@@ -677,6 +677,12 @@ export function useChatSubmitFlow({
       (asksWhetherToJoinIn && messageNeedsAiAccess && (!credentialsReady || outOfCredits));
     const participationBypassesBusySerialization =
       participationRecordOnly || participationControllerCoverage;
+    // A message for teammates never waits for an agent at work: the controller
+    // shows it to everyone now, and asks the agent once it is free. One left to
+    // the controller's own check goes there too, but not with images, which
+    // can't be queued if it turns out to be for the agent.
+    const goesOutWhileAgentsWork =
+      asksWhetherToJoinIn || (participationControllerDeferred && carriedImages.length === 0);
     const effectiveMessageRequiresAi = participationNeutralizesLocalPreflight
       ? false
       : messageRequiresAi;
@@ -823,9 +829,11 @@ export function useChatSubmitFlow({
       }
     };
     // Steering only delivers text. A learning command needs its own turn
-    // even if the primary action was still Steer when Enter was pressed.
+    // even if the primary action was still Steer when Enter was pressed. What
+    // a steer can't carry to teammates is sent to them.
     const effectiveIntent = requestedIntent !== "steer" ? requestedIntent
-      : participationRecordOnly || effectiveTargetAgentHandles.length === 0 ? "send"
+      : participationRecordOnly || effectiveTargetAgentHandles.length === 0 ||
+          (asksWhetherToJoinIn && (carriedImages.length > 0 || workspaceMetadata)) ? "send"
       : learnCommand || artifact?.kind === "browser" || workspaceMetadata ? "queue" : "steer";
 
     if (effectiveIntent === "queue" || effectiveIntent === "steer") {
@@ -1037,7 +1045,7 @@ export function useChatSubmitFlow({
         return true;
       },
       inputEditorState,
-      isAssistantTyping,
+      isAssistantTyping: isAssistantTyping && !goesOutWhileAgentsWork,
       messageRequiresAi: effectiveMessageNeedsAiAccess,
       messageRequiresRuntime: effectiveMessageRequiresRuntime,
       messageToSend,

@@ -380,6 +380,73 @@ describe("useChatSubmitFlow group participation ordering", () => {
     expect(options.requestRuntimeRecovery).not.toHaveBeenCalled();
   });
 
+  // The sender's agent has work in the chat, but its teammates read the message
+  // now: the controller asks the agent once it is free. "Steer" is what Enter
+  // does then, which carries words to that agent only.
+  it.each([
+    { what: "words", imageFiles: [], options: undefined },
+    { what: "an image", imageFiles: [new File(["photo"], "photo.jpg", { type: "image/jpeg" })], options: undefined },
+    {
+      what: "an image, with Enter set to Steer",
+      imageFiles: [new File(["photo"], "photo.jpg", { type: "image/jpeg" })],
+      options: { intent: "steer" as const, expectedActiveJobId: "job-1" },
+    },
+  ])("sends teammates $what while an agent works", async ({ imageFiles, options: submitOptions }) => {
+    const options = createOptions({
+      activeProjectId: "project-1",
+      credentialsReady: true,
+      imageFiles,
+      outOfCredits: false,
+      runtimeReady: true,
+      resolveGroupParticipationBeforeSubmit: vi.fn(async ({ metadata }) => ({
+        mode: "dispatch" as const,
+        metadata: {
+          ...(metadata ?? {}),
+          groupParticipation: { decision: "respond", reason: "skill_mode_ambient" },
+        },
+      })),
+    });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+
+    await act(async () => {
+      await expect(resultRef.current?.submitMessage(undefined, submitOptions)).resolves.toBe(true);
+    });
+
+    expect(options.performSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedLaneIdle: true, imageFiles }),
+    );
+    expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
+    expect(options.enqueueChatSendQueueItem).not.toHaveBeenCalled();
+    expect(options.submitSendIntent).not.toHaveBeenCalled();
+    expect(options.showStatus).not.toHaveBeenCalled();
+  });
+
+  it("keeps a message for teammates behind one that is still being sent", async () => {
+    const options = createOptions({
+      credentialsReady: true,
+      outOfCredits: false,
+      runtimeReady: true,
+      resolveGroupParticipationBeforeSubmit: vi.fn(async ({ metadata }) => ({
+        mode: "dispatch" as const,
+        metadata: {
+          ...(metadata ?? {}),
+          groupParticipation: { decision: "respond", reason: "skill_mode_ambient" },
+        },
+      })),
+      sendingAttachment: true,
+    });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+
+    await act(async () => {
+      await expect(resultRef.current?.submitMessage()).resolves.toBe(false);
+    });
+
+    expect(options.performSubmit).not.toHaveBeenCalled();
+    expect(options.enqueueChatSendQueueItem).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     { chat: "original", imageFiles: [] },
     { chat: null, imageFiles: [new File(["photo"], "photo.jpg", { type: "image/jpeg" })] },
@@ -550,7 +617,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
     expect(options.performSubmit).toHaveBeenCalledTimes(1);
   });
 
-  it("queues a generic controller-deferred turn behind the active Octo run", async () => {
+  it("leaves a controller-deferred turn to the controller while Octo works", async () => {
     const resolveParticipation = vi.fn(async ({ metadata }) => ({
       mode: "controller_deferred" as const,
       metadata: {
@@ -567,21 +634,22 @@ describe("useChatSubmitFlow group participation ordering", () => {
     });
 
     await act(async () => {
-      await expect(resultRef.current?.submitMessage()).resolves.toBe(false);
+      await expect(resultRef.current?.submitMessage()).resolves.toBe(true);
     });
 
-    expect(options.enqueueServerSendQueueItem).toHaveBeenCalledWith(
+    // Refused as busy, it still waits in the send queue: the controller puts it there.
+    expect(options.performSubmit).toHaveBeenCalledWith(
       expect.objectContaining({
-        targetAgentHandles: ["octo"],
+        expectedLaneIdle: true,
         metadata: expect.objectContaining({
           groupParticipationPreflight: { status: "controller_deferred" },
         }),
       }),
     );
+    expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
     expect(options.enqueueChatSendQueueItem).not.toHaveBeenCalled();
     expect(options.requestRuntimeRecovery).not.toHaveBeenCalled();
     expect(options.openPanelTab).not.toHaveBeenCalled();
-    expect(options.performSubmit).not.toHaveBeenCalled();
   });
 
   it("dispatches a generic controller-deferred turn when no run is active", async () => {
