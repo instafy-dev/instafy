@@ -99,6 +99,7 @@ type HarnessProps = {
   isAssistantTyping?: boolean;
   autoRetryEnabled?: boolean;
   resendBrowserRequest?: (promptMessage: ChatMessage, retryMetadata: Record<string, unknown>) => Promise<boolean>;
+  goal?: Parameters<typeof useRunFailureRetryActions>[0]["goal"];
 };
 
 let latest: RunFailureRetryContextValue | null = null;
@@ -113,6 +114,7 @@ function Harness({
   isAssistantTyping = false,
   autoRetryEnabled,
   resendBrowserRequest,
+  goal,
 }: HarnessProps) {
   latest = useRunFailureRetryActions({
     messages,
@@ -126,6 +128,7 @@ function Harness({
     autoRetryEnabled,
     submit,
     resendBrowserRequest,
+    goal,
     showStatus,
   });
   return null;
@@ -518,6 +521,55 @@ describe("useRunFailureRetryActions", () => {
       // Typed by the person, or Octo's own words: not a press.
       expect(isLetOctoContinuePrompt(createMessage({ role: "user", content: LET_OCTO_CONTINUE }))).toBe(false);
       expect(isLetOctoContinuePrompt({ ...PRESSED, role: "assistant" })).toBe(false);
+    });
+  });
+
+  // The controller starts a goal's next step in its owner's name, in words of
+  // Instafy's own. Try again sent those as the person's message, in a chat
+  // whose goal the failure had already stopped.
+  describe("a failed step of a goal", () => {
+    const STEP = createMessage({
+      id: "step-1",
+      role: "user",
+      authorId: CURRENT_USER_ID,
+      content: "Continuing the goal: Tidy up the site header",
+      timestamp: 1,
+      metadata: {
+        runId: "run-step",
+        prompt_metadata: { goalContinuation: { goalId: "goal-1", turn: 2, source: "controller" } },
+      },
+    });
+    const failed = failure("failure-g", MISSING_FINAL_MESSAGE, 2, { jobId: "job-step", runId: "run-step" });
+
+    it.each(["blocked", "paused", "active"] as const)("goes on with a goal that is %s, never sending the step's words", async (status) => {
+      const submit = vi.fn<Submit>(async () => true);
+      await render({ messages: [STEP, failed], submit, goal: { id: "goal-1", status } });
+      expect(latest?.canRetryPrompt?.(failed)).toBe(true);
+
+      await act(async () => {
+        await latest?.requestRetry(failed);
+      });
+      expect(submit).toHaveBeenCalledExactlyOnceWith(
+        { message: "/goal resume", editorState: null, metadata: { retryOfMessageId: "failure-g" } },
+        expect.objectContaining({ automatic: false }),
+      );
+      expect(latest?.isRetrySuperseded?.(failed)).toBe(true);
+    });
+
+    it.each([
+      ["is done", { id: "goal-1", status: "completed" }],
+      ["was canceled", { id: "goal-1", status: "canceled" }],
+      ["was cleared", null],
+      ["made way for another", { id: "goal-2", status: "active" }],
+    ] as const)("offers no Try again once the goal %s", async (_state, goal) => {
+      const submit = vi.fn<Submit>(async () => true);
+      await render({ messages: [STEP, failed], submit, goal });
+      expect(latest?.canRetryPrompt?.(failed)).toBe(false);
+
+      await act(async () => {
+        await latest?.requestRetry(failed);
+      });
+      expect(submit).not.toHaveBeenCalled();
     });
   });
 

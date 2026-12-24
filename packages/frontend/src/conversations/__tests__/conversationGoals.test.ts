@@ -12,6 +12,7 @@ import {
   createConversationGoal,
   extractConversationGoalFromMetadata,
   hasNonRecoverableErrorForRun,
+  isAutomaticGoalStep,
   isNonRecoverableRunErrorMessage,
   normalizeConversationGoalProgressSummaryForDisplay,
   parseGoalCommand,
@@ -37,6 +38,20 @@ describe("conversationGoals", () => {
       objective: "finish the ESP32 check",
     });
     expect(parseGoalCommand("/goal pause")).toEqual({ kind: "pause" });
+  });
+
+  it("tells a goal's own next step from what a person sent", () => {
+    const sent = (goalContinuation: unknown, role: "user" | "assistant" = "user") => ({
+      role, metadata: { prompt_metadata: { goalContinuation } },
+    });
+    expect(isAutomaticGoalStep(sent({ goalId: "goal-1", turn: 2, source: "controller" }))).toBe(true);
+    // Studio sent these itself once, and named no source.
+    expect(isAutomaticGoalStep(sent({ triggerRunId: "run-1", turn: 2 }))).toBe(true);
+    expect(isAutomaticGoalStep(sent({ source: "manual_resume", turn: 2 }))).toBe(false);
+    expect(isAutomaticGoalStep(sent(null))).toBe(false);
+    expect(isAutomaticGoalStep(sent({ goalId: "goal-1", turn: 2, source: "controller" }, "assistant"))).toBe(false);
+    expect(isAutomaticGoalStep({ role: "user", metadata: { command: { type: "goal" } } })).toBe(false);
+    expect(isAutomaticGoalStep({ role: "user", metadata: null })).toBe(false);
   });
 
   it("applies goal lifecycle commands", () => {

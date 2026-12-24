@@ -13,13 +13,14 @@ import {
   useRef,
   useState,
 } from "react";
-import { Globe, MoreHoriz, WarningTriangle } from "iconoir-react";
+import { Archery, Globe, MoreHoriz, WarningTriangle } from "iconoir-react";
 import { AttachmentThumbnail } from "../../../components/AttachmentThumbnail";
 import { Button } from "../../../components/Button";
 import { OWN_MESSAGE_BUBBLE_CLASS } from "../../../components/messageStyles";
 import { Surface } from "../../../components/Surface";
 import { Text } from "../../../components/Text";
 import { getSkillImportMessageLabel } from "../../../conversations/conversationAutoTitle";
+import { isAutomaticGoalStep } from "../../../conversations/conversationGoals";
 import { useConversations } from "../../../conversations/ConversationsProvider";
 import { downloadChatAttachment, isChatAttachmentStoragePath } from "../../../lib/chatAttachments";
 import { writeClipboardText } from "../../../runtime/runtimeMenuShared";
@@ -484,6 +485,28 @@ export function BrowserRequestNoticeRow({ message }: { message: ChatMessage }) {
   );
 }
 
+/**
+ * A goal going on by itself: a muted one-line notice, "Continuing the goal:
+ * <objective>", with the goal bar's own mark, not a bubble of the person whose
+ * goal it is. A chat can hold a hundred of these, so a long objective is cut
+ * to the one line.
+ */
+export function GoalStepNoticeRow({ message }: { message: ChatMessage }) {
+  const line = message.content.trim();
+  return (
+    <div
+      data-chat-message-id={message.id}
+      data-testid="chat-goal-step-notice"
+      className="flex justify-center px-2 py-0.5"
+    >
+      <Text as="div" variant="caption" tone="muted" className="flex min-w-0 items-center gap-1.5">
+        <Archery className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 truncate" title={line}>{line}</span>
+      </Text>
+    </div>
+  );
+}
+
 export type UserMessageBubbleProps = {
   message: ChatMessage;
   repeatedQuote?: string;
@@ -509,6 +532,9 @@ export function UserMessageBubble({
 }: UserMessageBubbleProps) {
   if (isBrowserNoticePrompt(message)) {
     return isUnsentBrowserNoticePrompt(message) ? null : <BrowserRequestNoticeRow message={message} />;
+  }
+  if (isAutomaticGoalStep(message)) {
+    return <GoalStepNoticeRow message={message} />;
   }
   return (
     <PersonMessageBubble

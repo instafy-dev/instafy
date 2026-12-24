@@ -75,6 +75,7 @@ import { useConversationParticipants } from "../../../conversations/useConversat
 import {
   buildConversationGoalHealth,
   buildGoalUnblockHelpPrompt,
+  isAutomaticGoalStep,
   isNonRecoverableRunErrorMessage,
   normalizeConversationGoalProgressSummaryForDisplay,
 } from "../../../conversations/conversationGoals";
@@ -3011,6 +3012,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // by its run or its prompt.
     humanLabelByUserId,
     runs,
+    goal: activeConversationEntry?.activeGoal ?? null,
   });
   const runFailureRetryContextValue = useMemo(() => ({
     ...failureRetryActions,
@@ -7070,7 +7072,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                       : ASSISTANT_AVATAR_GUTTER_PLACEHOLDER
                   : null;
               const humanSpeakerIdentity =
-                message.role === "user" && !isOwnUserMessage && isGroupHead && humanIdentity ? (
+                message.role === "user" && !isOwnUserMessage && isGroupHead && humanIdentity &&
+                // Nobody said a goal's next step, so its line names nobody.
+                !isAutomaticGoalStep(message) ? (
                   <HumanSpeakerIdentityLabel
                     projectId={activeProjectId}
                     avatarSeed={humanIdentity.avatarSeed}

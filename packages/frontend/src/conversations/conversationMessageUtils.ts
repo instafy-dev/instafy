@@ -11,6 +11,7 @@ import type {
 } from "../screens/studio/types";
 import type { ControllerConversationMessage } from "../sdk/instafy";
 import { isRecord } from "../utils/isRecord";
+import { automaticGoalStepLine } from "./conversationGoals";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -1048,6 +1049,7 @@ export function mapControllerMessageToChat(message: ControllerConversationMessag
           promptMetadata?.["display_content"],
           promptMetadata?.["composerMessage"],
           promptMetadata?.["composer_message"],
+          automaticGoalStepLine({ role: message.role, metadata }),
         ]) ?? stripBrowserSessionDispatchPrelude(message.content) ?? message.content
       : message.content;
   return {

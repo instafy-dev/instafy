@@ -10,6 +10,7 @@ import {
   runtimeEntryIsLazyBrowserHost,
   runtimeEntryLooksLikeBrowserSession,
 } from "./browserSessionRuntimeEnsure";
+import { isAutomaticGoalStep } from "../../../conversations/conversationGoals";
 import { isBrowserNoticePrompt } from "./browserHandBack";
 import { browserRequestJobId } from "./browserRequest";
 import { getMessageType } from "./chatMessageMetadata";
@@ -456,7 +457,7 @@ export function browserAutoStartAddressesSeen(input: {
   input.messages.forEach((message, index) => {
     if (!isConversationalRow(message)) return;
     const own = message.role === "user" && Boolean(currentUserId) && message.authorId === currentUserId &&
-      !isBrowserNoticePrompt(message);
+      !isBrowserNoticePrompt(message) && !isAutomaticGoalStep(message);
     const earlierReply = message.role === "assistant" && index < input.cardIndex &&
       (!cardJobId || browserRequestJobId(message) !== cardJobId);
     if (!own && !earlierReply) return;

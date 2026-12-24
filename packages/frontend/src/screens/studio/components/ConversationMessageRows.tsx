@@ -1,3 +1,4 @@
+import { isAutomaticGoalStep } from "../../../conversations/conversationGoals";
 import { isReplyDraftMessage } from "../../../conversations/replyDrafts";
 import { showsTurnEngineSpeakerLine } from "../../../conversations/runFailurePresentation";
 import { useEffect, useMemo, type JSX, type MouseEvent as ReactMouseEvent } from "react";
@@ -25,6 +26,7 @@ import {
   AssistantMessageEntry,
   NotchedMessageShell,
   BrowserRequestNoticeRow,
+  GoalStepNoticeRow,
   extractChatAttachments,
   UserMessageBubble,
 } from "./ChatMessageEntries";
@@ -55,6 +57,16 @@ import { ChatTimeDivider } from "./ChatTimeDivider";
 import { buildChatTimeDividers } from "./chatTimeDividers";
 import { useChatTimelineClock } from "./useChatTimelineClock";
 import { isRecord } from "../../../utils/isRecord";
+
+/**
+ * The message beside one, for grouping a speaker's messages; null where a line
+ * across the chat stands between the two (a goal's next step, Instafy's browser
+ * opened). That line is nobody's bubble, though its prompt names a person.
+ */
+function neighborInGroup(neighbor: ChatMessage | undefined): ChatMessage | null {
+  if (!neighbor || isAutomaticGoalStep(neighbor)) return null;
+  return isBrowserNoticePrompt(neighbor) && !isUnsentBrowserNoticePrompt(neighbor) ? null : neighbor;
+}
 
 function stringField(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -321,6 +333,10 @@ export function ConversationMessageRows({
           }
           continue;
         }
+        if (isAutomaticGoalStep(message)) {
+          rows.push(<GoalStepNoticeRow key={message.id} message={message} />);
+          continue;
+        }
         const normalizedCurrentUserId = typeof currentUserId === "string" ? currentUserId.trim() : "";
         const humanIdentity =
           message.role === "user" ? resolveHumanChatIdentity(message, humanLabelByUserId) : null;
@@ -361,7 +377,7 @@ export function ConversationMessageRows({
               ? "user:self"
               : humanIdentity?.groupIdentity ?? "user:teammate";
         const groupKey = `${isLeftAligned ? "left" : "right"}:${groupIdentity}`;
-        const previousMessage = startsTimePeriod ? null : messages[messageIndex - 1] ?? null;
+        const previousMessage = startsTimePeriod ? null : neighborInGroup(messages[messageIndex - 1]);
         const previousIsOwnUserMessage = previousMessage
           ? isCurrentUserChatMessage(previousMessage, normalizedCurrentUserId, chatClientSessionId)
           : false;
@@ -390,7 +406,7 @@ export function ConversationMessageRows({
           );
         const isGroupHead = !(previousIsSameOwnUserGroup || previousIsSameLeftHumanGroup);
         let isGroupTail = true;
-        const nextMessage = messages[messageIndex + 1] ?? null;
+        const nextMessage = neighborInGroup(messages[messageIndex + 1]);
         if (nextMessage && !timeDividers.has(nextMessage.id)) {
           const nextIsOwnUserMessage = isCurrentUserChatMessage(
             nextMessage,
