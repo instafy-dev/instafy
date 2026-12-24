@@ -315,6 +315,7 @@ import { useChatSubmitDispatch } from "./useChatSubmitDispatch";
 import { useChatSubmitFlow, type SubmitMessageFn } from "./useChatSubmitFlow";
 import { useChatVoiceComposerController } from "./useChatVoiceComposerController";
 import { useGoalBarCommands } from "./useGoalBarCommands";
+import { usePressNeedsAi } from "./usePressNeedsAi";
 import { useChatGettingStartedState } from "./useChatGettingStartedState";
 import { mergeMentionableMembers, previewSessionCandidates } from "./mentionableMembers";
 import { sendWorkspaceFileStaleMerge } from "./workspaceFileStaleMerge";
@@ -2759,10 +2760,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     expectedActiveJobId: string | null;
   }>({ mode: "send", expectedActiveJobId: null });
   const sendIntentAttemptRef = useRef<{ key: string; clientSendId: string } | null>(null);
-  const invokeSubmitMessage = useCallback<SubmitMessageFn>(async (override, options) => {
+  const pinAiOnboardingToBottom = useCallback(() => {
+    shouldAutoScrollRef.current = true;
+    scrollToBottom();
+  }, [scrollToBottom, shouldAutoScrollRef]);
+  const { pressNeedsAi, watchSend } = usePressNeedsAi(activeConversationId, pinAiOnboardingToBottom);
+  const invokeSubmitMessage = useCallback<SubmitMessageFn>(async (override, sendOptions) => {
     if (!ensureProjectWriteAccess()) {
       return false;
     }
+    const options = watchSend(sendOptions, Boolean(override));
     const queuedEditSubmission = queuedEditSubmitRef.current(override);
     if (queuedEditSubmission) {
       return await queuedEditSubmission;
@@ -2871,7 +2878,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       }
     }
     return submitted;
-  }, [ensureProjectWriteAccess, imageAttachments.length, keepComposerTabOpen, pendingReplyContextRef, removeServerMessageStash, restoredMessageStash, restoredContext, showStatus]);
+  }, [ensureProjectWriteAccess, imageAttachments.length, keepComposerTabOpen, pendingReplyContextRef, removeServerMessageStash, restoredMessageStash, restoredContext, showStatus, watchSend]);
 
   // Conversational undo (#165): the Undo chip on an agent message dispatches a
   // window event; this panel owns the composer, so it turns the request into a
@@ -4582,10 +4589,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     ],
   );
 
-  const pinAiOnboardingToBottom = useCallback(() => {
-    shouldAutoScrollRef.current = true;
-    scrollToBottom();
-  }, [scrollToBottom, shouldAutoScrollRef]);
   const onGithubImportSuccessRef = useRef<() => void>(() => {});
 
   const {
@@ -4612,9 +4615,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     aiConnectWizardStorageKey,
     currentUserId,
     hasUser: Boolean(user),
-    // A press on a question's button that found no AI leaves the message box
-    // as it is, and the person still has to read why nothing was sent.
-    inputRequiresAi: inputNeedsAiAccess || answerNeedsAi,
+    // A press that found no AI leaves the message box as it is, and the person
+    // still has to read why nothing was sent.
+    inputRequiresAi: inputNeedsAiAccess || answerNeedsAi || pressNeedsAi,
     messages,
     pinAiOnboardingToBottom,
     refreshAvailableAgents,
@@ -4704,7 +4707,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     inputCanRunAmbientParticipationPreflight,
     inputValue,
     pinCredentialGateToBottom: pinAiOnboardingToBottom,
+    pressNeedsAi: answerNeedsAi || pressNeedsAi,
   });
+  const draftShowsAiGate = inputNeedsAiAccess && !deferAiGatesForAmbientParticipation;
   const {
     openConnectModal: openGettingStartedConnectModal,
     connectModalProps: gettingStartedConnectModalProps,
@@ -7408,7 +7413,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               workspaceGitSyncConflictDetails={workspaceGitSyncConflictDetails}
               workspaceGitSyncConflictDetectedAt={workspaceGitSyncConflict?.detectedAt ?? null}
               credentialGateStateForBubble={presentedCredentialGateStateForBubble}
-              credentialGateForAnswer={answerNeedsAi}
+              credentialGateFor={answerNeedsAi ? "answer" : pressNeedsAi && !draftShowsAiGate ? "press" : "message"}
               aiOnboardingOpen={aiOnboardingOpen}
               credentialGateDetail={credentialGateDetail}
               credentialsBusy={credentialsBusy}

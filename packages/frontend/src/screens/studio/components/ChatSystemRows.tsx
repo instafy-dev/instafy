@@ -2,7 +2,7 @@ import type { JSX } from "react";
 import type { ControllerCredentialListItem } from "../../../sdk/instafy";
 import { Button } from "../../../components/Button";
 import { Text } from "../../../components/Text";
-import { AiCredentialsStatusBubble, type AiCredentialsGateState } from "./AiCredentialsStatusBubble";
+import { AiCredentialsStatusBubble, type AiCredentialsGateFor, type AiCredentialsGateState } from "./AiCredentialsStatusBubble";
 import { NotificationsNudgeBubble } from "./NotificationsNudgeBubble";
 import { ActionRequestEntry } from "./ActionRequestEntry";
 import { ChatActionCard } from "./ChatActionCard";
@@ -304,7 +304,7 @@ export function ChatPostTranscriptAuxiliaryRows({
   workspaceGitSyncConflictDetails,
   workspaceGitSyncConflictDetectedAt,
   credentialGateStateForBubble,
-  credentialGateForAnswer,
+  credentialGateFor,
   aiOnboardingOpen,
   credentialGateDetail,
   credentialsBusy,
@@ -332,8 +332,8 @@ export function ChatPostTranscriptAuxiliaryRows({
   workspaceGitSyncConflictDetails: Record<string, unknown> | null;
   workspaceGitSyncConflictDetectedAt: number | null;
   credentialGateStateForBubble: AiCredentialsGateState | null;
-  /** A press on an answer to a question met the gate, not a message. */
-  credentialGateForAnswer: boolean;
+  /** What met the gate: the message in the box, or a button. */
+  credentialGateFor: AiCredentialsGateFor;
   aiOnboardingOpen: boolean;
   credentialGateDetail: string | null;
   credentialsBusy: boolean;
@@ -454,7 +454,7 @@ export function ChatPostTranscriptAuxiliaryRows({
             onChatWithoutAi={onChatWithoutAi}
             onConnectAi={onConnectAi}
             hasTeammates={hasTeammates}
-            forAnswer={credentialGateForAnswer}
+            gateFor={credentialGateFor}
             onClose={onCloseAiOnboarding}
             onRetry={() => void onRetryCredentials()}
           />

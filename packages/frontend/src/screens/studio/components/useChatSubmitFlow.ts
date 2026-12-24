@@ -1067,7 +1067,7 @@ export function useChatSubmitFlow({
           return false;
         }
         logAppWarn("Blocked assistant send because credits are exhausted.");
-        if (revealAiGatesForCurrentDraft()) {
+        if (!fromComposer || revealAiGatesForCurrentDraft()) {
           openPanelTab("credits", { activate: true });
         }
         return true;
@@ -1099,7 +1099,10 @@ export function useChatSubmitFlow({
       sendingAttachment: bypassesBusySerialization ? false : sendingAttachment,
       showCredentialsGate: () => {
         options?.onNeedsAi?.();
-        showCredentialsGate();
+        // A button's message says so itself, whatever draft is in the box.
+        if (fromComposer) {
+          showCredentialsGate();
+        }
       },
       showStatus,
       targetAgentHandles: effectiveTargetAgentHandles,
