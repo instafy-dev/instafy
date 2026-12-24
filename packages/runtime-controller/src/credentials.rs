@@ -77,6 +77,22 @@ struct CreateCodexCredentialBody {
     /// person's live ChatGPT sign-ins.
     #[serde(default)]
     replaces_credential_id: Option<String>,
+    /// `false` saves it with no agent of its own. Studio's Replace of an API
+    /// key asks for that: the new key is saved and tested first, and takes
+    /// over the old one's agents when that one is revoked
+    /// ([`RevokeCredentialQuery`]).
+    #[serde(default)]
+    make_agent: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RevokeCredentialQuery {
+    /// The connection that takes the revoked one's place (Studio's Replace of
+    /// an API key): another live one of the person's, of the same kind and
+    /// provider.
+    #[serde(default)]
+    replacement_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -114,6 +130,9 @@ struct MySessionResponse {
 pub(crate) enum NewCredentialLabel {
     /// The name the person gave it, if any.
     Given(Option<CredentialLabel>),
+    /// The same, for a connection that gets no agent of its own, since it is
+    /// to take over another's (`hand_over_credential`).
+    GivenWithoutAgent(Option<CredentialLabel>),
     /// A ChatGPT device sign-in's, decided in the transaction that saves it
     /// (`device_auth::chatgpt_sign_in`): the name of the sign-in it replaces
     /// when it takes that one's place, else the numbered "ChatGPT" default.
@@ -135,7 +154,7 @@ pub(crate) struct CreatedCredential {
     pub(crate) kind: String,
     pub(crate) is_default: bool,
     /// The agent made for it, by id and handle. None when it took a sign-in's
-    /// place, whose agents it took instead.
+    /// place, whose agents it took instead, or was saved without one.
     pub(crate) agent: Option<(Uuid, String)>,
     /// For a ChatGPT sign-in that named another to replace, what became of
     /// that one.
@@ -359,8 +378,11 @@ pub(crate) async fn insert_user_credential(
         .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
 
     lock_credential_choices(&transaction, user_id).await?;
+    let with_agent = !matches!(label, NewCredentialLabel::GivenWithoutAgent(_));
     let (label, replacement) = match label {
-        NewCredentialLabel::Given(label) => (label, None),
+        NewCredentialLabel::Given(label) | NewCredentialLabel::GivenWithoutAgent(label) => {
+            (label, None)
+        }
         NewCredentialLabel::ChatGptSignIn { replaces } => {
             let account_id = metadata.get("account_id").and_then(JsonValue::as_str);
             let sign_in = crate::device_auth::chatgpt_sign_in(
@@ -512,60 +534,13 @@ pub(crate) async fn insert_user_credential(
         // it gets no agent of its own, and retiring the old one, as a revoke
         // does, finds none left to unpin.
         Some((replaced_id, _)) => {
-            transaction
-                .execute(
-                    "update user_agents set credential_id = $3,
-                         reasoning_effort = nullif(reasoning_effort, 'persistent'), updated_at = now()
-                     where user_id = $1 and credential_id = $2 and deleted_at is null",
-                    &[&user_id, &replaced_id, &credential_id],
-                )
-                .await
-                .map_err(|error| {
-                    internal_error(format!(
-                        "failed to move agents to the replacement credential: {error}"
-                    ))
-                })?;
-            // And their backups on it: every entry that names the replaced
-            // sign-in names this one, where it stood (crate::sign_in_room).
-            transaction
-                .execute(
-                    "update user_agents
-                        set backup_ais = (
-                                select coalesce(
-                                    jsonb_agg(
-                                        case when backup.entry = jsonb_build_object('credentialId', $2::text)
-                                             then jsonb_build_object('credentialId', $3::text)
-                                             else backup.entry
-                                        end
-                                        order by backup.position
-                                    ),
-                                    '[]'::jsonb
-                                )
-                                  from jsonb_array_elements(user_agents.backup_ais)
-                                       with ordinality as backup(entry, position)
-                            ),
-                            updated_at = now()
-                      where user_id = $1
-                        and deleted_at is null
-                        and jsonb_typeof(backup_ais) = 'array'
-                        and backup_ais @> jsonb_build_array(jsonb_build_object('credentialId', $2::text))",
-                    &[
-                        &user_id,
-                        &replaced_id.to_string(),
-                        &credential_id.to_string(),
-                    ],
-                )
-                .await
-                .map_err(|error| {
-                    internal_error(format!(
-                        "failed to move backups to the replacement credential: {error}"
-                    ))
-                })?;
+            move_credential_agents(&transaction, &user_id, &replaced_id, &credential_id).await?;
             if !retire_user_credential(&transaction, &user_id, &replaced_id).await? {
                 return Err(internal_error("the replaced credential is no longer live"));
             }
             None
         }
+        None if !with_agent => None,
         None => Some(
             ai_agents::create_default_agent_for_credential(
                 &transaction,
@@ -594,6 +569,118 @@ pub(crate) async fn insert_user_credential(
         agent,
         replacement,
     })
+}
+
+/// Moves what the person's agents have on one connection to another: those on
+/// it go on with the other, and every entry that names it among an agent's
+/// backups names the other, where it stood (crate::sign_in_room).
+async fn move_credential_agents(
+    transaction: &Transaction<'_>,
+    user_id: &Uuid,
+    from: &Uuid,
+    to: &Uuid,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    transaction
+        .execute(
+            "update user_agents set credential_id = $3,
+                 reasoning_effort = nullif(reasoning_effort, 'persistent'), updated_at = now()
+             where user_id = $1 and credential_id = $2 and deleted_at is null",
+            &[user_id, from, to],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to move agents to the replacement credential: {error}"
+            ))
+        })?;
+    transaction
+        .execute(
+            "update user_agents
+                set backup_ais = (
+                        select coalesce(
+                            jsonb_agg(
+                                case when backup.entry = jsonb_build_object('credentialId', $2::text)
+                                     then jsonb_build_object('credentialId', $3::text)
+                                     else backup.entry
+                                end
+                                order by backup.position
+                            ),
+                            '[]'::jsonb
+                        )
+                          from jsonb_array_elements(user_agents.backup_ais)
+                               with ordinality as backup(entry, position)
+                    ),
+                    updated_at = now()
+              where user_id = $1
+                and deleted_at is null
+                and jsonb_typeof(backup_ais) = 'array'
+                and backup_ais @> jsonb_build_array(jsonb_build_object('credentialId', $2::text))",
+            &[user_id, &from.to_string(), &to.to_string()],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to move backups to the replacement credential: {error}"
+            ))
+        })?;
+    Ok(())
+}
+
+/// Hands what one of the person's live connections has to another that takes
+/// its place: the default, if it is that, and its agents and backup entries
+/// ([`move_credential_agents`]). The caller retires the first in the same
+/// transaction, which then finds no agent left to unpin.
+///
+/// Both must be of one kind and provider, since an agent keeps its own model:
+/// Studio replaces an API key with another key of the same provider. A
+/// ChatGPT sign-in's replacement is settled as it is saved instead, by its
+/// account (`insert_user_credential`).
+async fn hand_over_credential(
+    transaction: &Transaction<'_>,
+    user_id: &Uuid,
+    from: &Uuid,
+    to: &Uuid,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    lock_credential_choices(transaction, *user_id).await?;
+    let rows = transaction
+        .query(
+            "select id, kind, metadata, is_default from user_credentials
+             where user_id = $1 and id = any($2) and revoked_at is null
+             order by id for no key update",
+            &[user_id, &vec![*from, *to]],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to load credentials: {error}")))?;
+    let live = |id: &Uuid| rows.iter().find(|row| row.get::<_, Uuid>("id") == *id);
+    let ai = |row: &Row| {
+        let kind: String = row.get("kind");
+        let provider =
+            provider_for_credential(&kind, &row.get::<_, PgJson<JsonValue>>("metadata").0);
+        (kind, provider)
+    };
+    let Some(outgoing) = live(from) else {
+        return Err(not_found("credential not found"));
+    };
+    if from == to || is_managed_ai_credential_id(to) || live(to).map(ai) != Some(ai(outgoing)) {
+        return Err(bad_request(
+            "replacementId must be another of your live connections, of the same kind and provider",
+        ));
+    }
+    if outgoing.get("is_default") {
+        // Cleared first: the one-default index never holds two.
+        for (id, is_default) in [(from, false), (to, true)] {
+            transaction
+                .execute(
+                    "update user_credentials set is_default = $2, updated_at = now() where id = $1",
+                    &[id, &is_default],
+                )
+                .await
+                .map_err(|error| {
+                    internal_error(format!("failed to move the default credential: {error}"))
+                })?;
+        }
+    }
+    move_credential_agents(transaction, user_id, from, to).await
 }
 
 /// Retires one of the person's live connections: it is revoked and stops
@@ -2719,6 +2806,7 @@ async fn create_my_codex_credential(
             replaces: Uuid::parse_str(raw.trim())
                 .map_err(|_| crate::device_auth::credential_replace_unknown())?,
         },
+        None if body.make_agent == Some(false) => NewCredentialLabel::GivenWithoutAgent(label),
         None => NewCredentialLabel::Given(label),
     };
 
@@ -2990,15 +3078,27 @@ async fn clear_my_default_credential(
     })))
 }
 
+/// Revokes one of the person's live connections. Its agents fall back to the
+/// default and lose their backups, unless the request names the connection
+/// that takes its place, which then takes over the default, the agents and
+/// the backup entries (`hand_over_credential`). The answer says so
+/// (`replaced`), which a controller from before `replacementId` does not.
 async fn revoke_my_credential(
     State(state): State<AppState>,
     headers: HeaderMap,
     AxumPath(credential_id_raw): AxumPath<String>,
+    Query(query): Query<RevokeCredentialQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
     let context = authenticate_request(&state.config, &headers).await?;
     let user_id = require_user_session(&context)?;
     let credential_id = Uuid::from_str(credential_id_raw.trim())
         .map_err(|_| bad_request("credentialId must be a valid UUID"))?;
+    let replacement_id = query
+        .replacement_id
+        .as_deref()
+        .map(|raw| Uuid::from_str(raw.trim()))
+        .transpose()
+        .map_err(|_| bad_request("replacementId must be a valid UUID"))?;
     // Never a user credential, like every other selection by id. A row
     // stored under it before user_credentials_id_not_reserved existed cannot
     // be updated past that check, so revoking could not clear it either; the
@@ -3017,6 +3117,9 @@ async fn revoke_my_credential(
         .await
         .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
 
+    if let Some(replacement_id) = replacement_id.as_ref() {
+        hand_over_credential(&transaction, &user_id, &credential_id, replacement_id).await?;
+    }
     if !retire_user_credential(&transaction, &user_id, &credential_id).await? {
         return Err(not_found("credential not found"));
     }
@@ -3026,7 +3129,10 @@ async fn revoke_my_credential(
         .await
         .map_err(|error| internal_error(format!("failed to commit credential revoke: {error}")))?;
 
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(match replacement_id {
+        Some(_) => json!({ "ok": true, "replaced": true }),
+        None => json!({ "ok": true }),
+    }))
 }
 
 async fn get_internal_credential(

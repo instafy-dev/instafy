@@ -28,6 +28,7 @@ import {
   parseManagedAiAccess,
   parseSubscriptionUsage,
   renameMyCredential,
+  revokeMyCredential,
   setDefaultCredential,
   startDeviceAuth,
 } from "../credentials";
@@ -245,6 +246,18 @@ describe("createCodexCredential", () => {
     expect(sent(fetchMock, 2).body).toEqual({ authJson, label: "Browser upload" });
   });
 
+  it("asks for no agent only for a key that replaces another, and reads the one it was given", async () => {
+    const fetchMock = vi.fn(answer(200, { ...created, agentId: "agent-new", agentHandle: "openai" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const key = { OPENAI_API_KEY: "inert-key" };
+    expect((await createCodexCredential({ authJson: key })).agentId).toBe("agent-new");
+    expect(sent(fetchMock).body).toEqual({ authJson: key });
+
+    fetchMock.mockImplementation(answer(200, created));
+    expect((await createCodexCredential({ authJson: key, makeAgent: false })).agentId).toBeNull();
+    expect(sent(fetchMock, 1).body).toEqual({ authJson: key, makeAgent: false });
+  });
+
   it("reads whether the upload took the place of the sign-in it named", async () => {
     const read = async (extra: Record<string, unknown>) => {
       vi.stubGlobal("fetch", vi.fn(answer(200, { ...created, ...extra })));
@@ -334,5 +347,33 @@ describe("getDeviceAuthStatus", () => {
     // Nothing replaced, an older controller, or a reason it does not know.
     expect(await read({})).toEqual([null, null]);
     expect(await read({ replaced: false, reason: "solar_flare" })).toEqual([false, null]);
+  });
+});
+
+describe("revokeMyCredential", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("names the connection that takes the revoked one's place only when there is one", async () => {
+    const fetchMock = vi.fn(answer(200, { ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    // An older controller answers a replacement as it does any revoke.
+    expect(await revokeMyCredential("cred-old", { replacementId: " cred/new " })).toEqual({
+      success: true,
+      replaced: false,
+    });
+    expect(sent(fetchMock)).toMatchObject({
+      url: "http://controller.test/me/credentials/cred-old?replacementId=cred%2Fnew",
+      method: "DELETE",
+    });
+    await revokeMyCredential("cred-old");
+    expect(sent(fetchMock, 1).url).toBe("http://controller.test/me/credentials/cred-old");
+
+    fetchMock.mockImplementation(answer(200, { ok: true, replaced: true }));
+    expect(await revokeMyCredential("cred-old", { replacementId: "cred-new" })).toEqual({
+      success: true,
+      replaced: true,
+    });
   });
 });

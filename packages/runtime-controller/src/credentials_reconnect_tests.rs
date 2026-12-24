@@ -8,6 +8,13 @@
 //! another account, or of one that cannot be read, it is saved as a new
 //! connection beside it; and a connection that is not the person's own live
 //! ChatGPT sign-in is none to replace, so nothing is saved.
+//!
+//! Replace: an API key that takes another's place. It is saved and tested
+//! before the old one goes, so it is a connection of its own by then, saved
+//! with no agent (`makeAgent: false`). The revoke of the old key names it
+//! (`replacementId` on `DELETE /me/credentials/:id`) and hands it the old
+//! one's default, agents and backup entries. A plain revoke did that work
+//! before, and moved the agents to the default with their backups cleared.
 
 use axum::http::StatusCode;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64URL;
@@ -769,6 +776,215 @@ async fn an_upload_replaces_only_a_live_chatgpt_sign_in_of_the_person() -> anyho
     .await;
 
     let cleanup = delete_users(&pool, &[owner, teammate]).await;
+    match outcome {
+        Ok(result) => result.and(cleanup),
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+/// An API key of `provider`'s named `label`, to save as a connection.
+fn api_key(label: &str, provider: &str) -> Value {
+    json!({
+        "authJson": { "OPENAI_API_KEY": "inert-api-key" },
+        "provider": provider,
+        "label": label,
+        "makeDefault": false,
+    })
+}
+
+/// `DELETE /me/credentials/:id`, naming `replacement` when there is one.
+async fn revoke(
+    app: &axum::Router,
+    bearer: &str,
+    credential: &Uuid,
+    replacement: Option<&str>,
+) -> anyhow::Result<(StatusCode, Value)> {
+    let query = replacement
+        .map(|id| format!("?replacementId={id}"))
+        .unwrap_or_default();
+    call_router(
+        app,
+        Some(bearer),
+        "DELETE",
+        format!("/me/credentials/{credential}{query}"),
+        None,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_revoked_key_hands_its_agents_backups_and_default_to_the_key_that_replaces_it(
+) -> anyhow::Result<()> {
+    let pool = require_origin_test_pool("credential replace").await?;
+    let owner = Uuid::new_v4();
+
+    let outcome = std::panic::AssertUnwindSafe(async {
+        ensure_test_user(&pool, &owner).await?;
+        let config = test_config();
+        let bearer = bearer_for(&config, &owner)?;
+        let app = super::router().with_state(build_test_state(pool.clone(), config));
+
+        let mut first = api_key("Work key", "openai");
+        first["makeDefault"] = json!(true);
+        let old = connect(&app, &bearer, first).await?;
+        let other = connect(&app, &bearer, api_key("Other", "openai")).await?;
+        let spare = connect(&app, &bearer, api_key("Spare", "openai")).await?;
+        let drafter =
+            agent_on(&pool, &owner, &old, "drafter", &[SignIn::Credential(other)]).await?;
+        let reviewer = agent_on(
+            &pool,
+            &owner,
+            &other,
+            "reviewer",
+            &[SignIn::Credential(spare), SignIn::Credential(old)],
+        )
+        .await?;
+        let agents = agents_of(&pool, &owner).await?;
+
+        // The new key, which is not tested yet: beside the old one, not the
+        // default, and with no agent of its own.
+        let mut fresh = api_key("Work key", "openai");
+        fresh["makeAgent"] = json!(false);
+        let (status, saved) = upload(&app, &bearer, fresh).await?;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["agentId"], Value::Null, "{saved}");
+        assert_eq!(saved["isDefault"], json!(false), "{saved}");
+        let fresh: Uuid = saved["credentialId"].as_str().unwrap_or_default().parse()?;
+        assert_eq!(agents_of(&pool, &owner).await?, agents);
+        assert_eq!(
+            agents_on(&pool, &old).await?,
+            vec!["drafter".to_string(), "work-key".to_string()]
+        );
+
+        let (status, answer) = revoke(&app, &bearer, &old, Some(&fresh.to_string())).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer, json!({ "ok": true, "replaced": true }));
+
+        assert_eq!(live_connection(&app, &bearer, &old).await?, None);
+        assert_eq!(
+            live_connection(&app, &bearer, &fresh).await?,
+            Some((Some("Work key".to_string()), true))
+        );
+        assert_eq!(
+            agents_on(&pool, &fresh).await?,
+            vec!["drafter".to_string(), "work-key".to_string()]
+        );
+        assert_eq!(agents_of(&pool, &owner).await?, agents);
+        assert_eq!(
+            ai_of(&pool, &drafter).await?,
+            (Some(fresh), entries(&[SignIn::Credential(other)]))
+        );
+        assert_eq!(
+            ai_of(&pool, &reviewer).await?,
+            (
+                Some(other),
+                entries(&[SignIn::Credential(spare), SignIn::Credential(fresh)])
+            )
+        );
+
+        // One that is not the default takes no default with it, and a revoke
+        // that names nothing answers and clears as it always did.
+        let mut next = api_key("Other", "openai");
+        next["makeAgent"] = json!(false);
+        let next = connect(&app, &bearer, next).await?;
+        let (status, answer) = revoke(&app, &bearer, &other, Some(&next.to_string())).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            live_connection(&app, &bearer, &next).await?,
+            Some((Some("Other".to_string()), false))
+        );
+        let (status, answer) = revoke(&app, &bearer, &fresh, None).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer, json!({ "ok": true }));
+        assert_eq!(ai_of(&pool, &drafter).await?, (None, json!([])));
+        Ok::<(), anyhow::Error>(())
+    })
+    .catch_unwind()
+    .await;
+
+    let cleanup = delete_users(&pool, &[owner]).await;
+    match outcome {
+        Ok(result) => result.and(cleanup),
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+#[tokio::test]
+async fn a_key_is_replaced_only_by_another_live_one_of_the_person_and_the_same_provider(
+) -> anyhow::Result<()> {
+    let pool = require_origin_test_pool("credential replace refusals").await?;
+    let owner = Uuid::new_v4();
+    let stranger = Uuid::new_v4();
+
+    let outcome = std::panic::AssertUnwindSafe(async {
+        ensure_test_user(&pool, &owner).await?;
+        ensure_test_user(&pool, &stranger).await?;
+        let config = test_config();
+        let bearer = bearer_for(&config, &owner)?;
+        let strangers = bearer_for(&config, &stranger)?;
+        let app = super::router().with_state(build_test_state(pool.clone(), config));
+
+        let mut first = api_key("Work key", "openai");
+        first["makeDefault"] = json!(true);
+        let key = connect(&app, &bearer, first).await?;
+        let drafter = agent_on(&pool, &owner, &key, "drafter", &[]).await?;
+
+        let gone = connect(&app, &bearer, api_key("Gone", "openai")).await?;
+        let (status, answer) = revoke(&app, &bearer, &gone, None).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let gemini = connect(&app, &bearer, api_key("Gemini", "gemini")).await?;
+        let chatgpt = connect(
+            &app,
+            &bearer,
+            json!({
+                "authJson": auth_json_of(Some("acct_work")),
+                "label": "ChatGPT",
+                "makeDefault": false,
+            }),
+        )
+        .await?;
+        let theirs = connect(&app, &strangers, api_key("Theirs", "openai")).await?;
+
+        for (replacement, why) in [
+            (key.to_string(), "itself"),
+            (gone.to_string(), "a revoked one"),
+            (gemini.to_string(), "another provider's"),
+            (chatgpt.to_string(), "a ChatGPT sign-in"),
+            (theirs.to_string(), "another person's"),
+            (Uuid::new_v4().to_string(), "an unknown one"),
+            (
+                crate::config::managed_ai_credential_id().to_string(),
+                "Instafy AI's own",
+            ),
+            ("not-an-id".to_string(), "no id"),
+        ] {
+            let (status, answer) = revoke(&app, &bearer, &key, Some(&replacement)).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{why}: {answer}");
+            // Nothing moved, and the key is as it was.
+            assert_eq!(
+                live_connection(&app, &bearer, &key).await?,
+                Some((Some("Work key".to_string()), true)),
+                "{why}"
+            );
+            assert_eq!(ai_of(&pool, &drafter).await?.0, Some(key), "{why}");
+        }
+
+        // A key of another person's, or one already revoked, is not there to
+        // replace, whoever asks.
+        for (bearer, credential) in [(&strangers, &key), (&bearer, &gone)] {
+            let (status, answer) = revoke(&app, bearer, credential, Some(&key.to_string())).await?;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+        }
+        assert_eq!(
+            live_connection(&app, &strangers, &theirs).await?,
+            Some((Some("Theirs".to_string()), false))
+        );
+        Ok::<(), anyhow::Error>(())
+    })
+    .catch_unwind()
+    .await;
+
+    let cleanup = delete_users(&pool, &[owner, stranger]).await;
     match outcome {
         Ok(result) => result.and(cleanup),
         Err(panic) => std::panic::resume_unwind(panic),

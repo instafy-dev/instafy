@@ -309,8 +309,9 @@ function canReconnectCredentialInPlace(
 /**
  * Everything else is an API key, which cannot be re-uploaded — it is replaced:
  * a new key is entered, verified, promoted if the old one was the default, and
- * only then is the old one retired. The copy on the row derives from the same
- * two predicates as the buttons, so they cannot drift apart again.
+ * only then is the old one retired, which hands the new one its agents and
+ * their backups. The copy on the row derives from the same two predicates as
+ * the buttons, so they cannot drift apart again.
  */
 /** The API-key step a replacement for this credential should open on. */
 function connectStepForCredential(
@@ -755,8 +756,11 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         const kind = credential ? formatCredentialKind(credential) : "AI credential";
         const hint = credential ? resolveCredentialAccountHint(credential) : null;
         const detail = [kind, hint].filter(Boolean).join(" · ");
+        // The controller moves its agents to the default, which has no backups.
+        // Without a personal default, that is Instafy AI.
+        const next = credential?.isDefault ? "Instafy AI" : "your default AI";
         const confirmed = window.confirm(
-          `Remove ${label}${detail ? ` (${detail})` : ""}?\n\nAgents stop using it immediately — running work pinned to it will fail.`,
+          `Remove ${label}${detail ? ` (${detail})` : ""}?\n\nAgents that use it switch to ${next} and lose their backups. Work running on it now will fail.`,
         );
         if (!confirmed) {
           return;
