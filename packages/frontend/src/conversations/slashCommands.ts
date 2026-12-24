@@ -58,6 +58,12 @@ export const CHAT_SLASH_COMMANDS: ChatSlashCommandOption[] = [
   },
 ];
 
+/** The command from the list above that `text` starts with, such as `/skills`, or null. */
+export function leadingChatSlashCommand(text: string): string | null {
+  const word = /^\s*(\/[a-z]+)/i.exec(text)?.[1]?.toLowerCase();
+  return CHAT_SLASH_COMMANDS.find((option) => option.command === word)?.command ?? null;
+}
+
 export function filterChatSlashCommands(query: string | null): ChatSlashCommandOption[] {
   const lowered = (query ?? "").trim().toLowerCase();
   const normalized = lowered.replace(/^\//, "");

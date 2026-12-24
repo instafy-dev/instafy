@@ -40,11 +40,11 @@ const runtimeControllerEnabled = controllerClient.core.enabled;
  * turn engine that cannot take it (docs/Local-Engine-Turns.md 11.6), as that
  * engine words it, or null for any other error.
  */
-export function readTurnEngineSendRefusal(error: unknown): TurnEngineSendRefusal | null {
+export function readTurnEngineSendRefusal(error: unknown, text: string): TurnEngineSendRefusal | null {
   if (!(error instanceof ControllerApiError) || !error.code) {
     return null;
   }
-  const refusal = describeTurnEngineSendRefusal({ code: error.code, details: error.details });
+  const refusal = describeTurnEngineSendRefusal({ code: error.code, details: error.details, text });
   return refusal ? { ...refusal, code: error.code } : null;
 }
 const {
@@ -524,7 +524,7 @@ export function useConversationControllerDispatch({
             return { ok: false, errorMessage: error.message, managedAiRefused: true };
           }
         }
-        const turnEngineRefusal = readTurnEngineSendRefusal(error);
+        const turnEngineRefusal = readTurnEngineSendRefusal(error, prompt);
         if (metadata?.agentReview && !turnEngineRefusal && !budget.signal.aborted) {
           return { ok: false, errorMessage: "Couldn’t send this request. Check your connection and try again." };
         }

@@ -230,6 +230,31 @@ describe("useChatSubmitFlow and a message to agents on a turn engine", () => {
     expect(options.performSubmit).not.toHaveBeenCalled();
   });
 
+  // From a phone, with the Mac asleep, "@claude …" started the space's hosted
+  // machine: nothing of the message runs there, so it idled on the team's credits.
+  it("asks for no hosted machine for a message that only the person's own computer runs", async () => {
+    const machineAskedFor = async (overrides: Partial<HookOptions>) => {
+      const options = createOptions({ credentialsReady: true, runtimeReady: false, ...overrides });
+      await submit(options);
+      expect(options.requestRuntimeRecovery).toHaveBeenCalledTimes(1);
+      return vi.mocked(options.requestRuntimeRecovery).mock.calls[0]?.[0];
+    };
+
+    expect(await machineAskedFor({})).toEqual({ hostedMachine: false });
+    // An agent on a connection, images to upload, and a command do need one.
+    expect(await machineAskedFor({
+      inputValue: "@claude and @octo, compare your notes",
+      resolvePromptAgentTargets: vi.fn(() => selection(["claude", "octo"], true)),
+    })).toEqual({ hostedMachine: true });
+    expect(await machineAskedFor({
+      imageFiles: [new File(["x"], "screen.png", { type: "image/png" })],
+    })).toEqual({ hostedMachine: true });
+    expect(await machineAskedFor({
+      inputValue: "/terminal ls",
+      resolvePromptAgentTargets: vi.fn(() => selection(["claude"], false)),
+    })).toEqual({ hostedMachine: true });
+  });
+
   it("holds every AI message to both gates for a caller that knows no agent's AI", async () => {
     const options = createOptions({ targetsRunOnTurnEngines: undefined });
 

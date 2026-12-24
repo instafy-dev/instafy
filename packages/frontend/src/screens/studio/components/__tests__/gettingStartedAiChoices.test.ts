@@ -57,6 +57,46 @@ describe("resolveGettingStartedAiChoices", () => {
     },
   );
 
+  // A person whose Octo runs on Claude Code was told "Connect your own AI to
+  // start" in every new space, though a message there already ran.
+  it("has no AI left to choose while every agent a message reaches runs on a turn engine", () => {
+    const settled = {
+      managedAiOffer: null,
+      selectedAi: "connected",
+      canChangeAiChoice: true,
+      personalAiConnectionState: null,
+      viewState: "workspace",
+    };
+    expect(resolve({ agentsOnTurnEngine: true })).toEqual(settled);
+    // Whatever the AI connections come to, and before they are read at all.
+    expect(resolve({ agentsOnTurnEngine: true, credentialInventoryStatus: "needs_default" })).toEqual(settled);
+    expect(
+      resolve({ agentsOnTurnEngine: true, credentialInventoryStatus: "loading", requirementsResolved: false }),
+    ).toEqual(settled);
+    // A choice of Instafy AI made here earlier is not what replies now.
+    expect(resolve({ agentsOnTurnEngine: true, managedAiSelected: true })).toEqual(settled);
+    // Nobody signed in has no agents either.
+    expect(resolve({ agentsOnTurnEngine: true, hasUser: false })).toMatchObject({
+      selectedAi: null,
+      viewState: "resolving",
+    });
+  });
+
+  it("waits for the agents before it asks for an AI, and for nothing else", () => {
+    expect(resolve({ agentsUnresolved: true })).toMatchObject({
+      personalAiConnectionState: null,
+      viewState: "resolving",
+    });
+    expect(resolve({ agentsUnresolved: true, credentialInventoryStatus: "ready" })).toMatchObject({
+      selectedAi: "connected",
+      viewState: "workspace",
+    });
+    expect(resolve({ agentsUnresolved: true, managedAiSelected: true })).toMatchObject({
+      selectedAi: "managed",
+      viewState: "workspace",
+    });
+  });
+
   it("does not trust a persisted managed choice until cold credential checks resolve", () => {
     expect(
       resolve({

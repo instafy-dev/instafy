@@ -4,6 +4,7 @@ import type { ControllerRuntimeSkillPack } from "../../../../services/runtimeCon
 import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import type { ToolSetupBlocker } from "../chatInputAiIntent";
 import { ConnectSheet, POPULAR_MIN_AVAILABLE } from "../ConnectSheet";
 import { routeConnectorSelection } from "../connectorRouting";
 import {
@@ -41,6 +42,7 @@ type HarnessSpies = {
   onConnect: Mock;
   onSetUpAgain: Mock;
   onManageSkills: Mock;
+  onChooseAi: Mock;
   onRetry: Mock;
   onClose: Mock;
   openImportModal: Mock;
@@ -53,6 +55,7 @@ function spies(): HarnessSpies {
     onConnect: vi.fn(),
     onSetUpAgain: vi.fn(),
     onManageSkills: vi.fn(),
+    onChooseAi: vi.fn(),
     onRetry: vi.fn(),
     onClose: vi.fn(),
     openImportModal: vi.fn(),
@@ -69,6 +72,7 @@ function Harness({
   openKey,
   skillStates = new Map<string, ConnectorSkillState>(),
   checkingSkills = false,
+  setupBlocker,
   includedPacks,
   pending = false,
   spies: s,
@@ -77,6 +81,7 @@ function Harness({
   openKey: number;
   skillStates?: ReadonlyMap<string, ConnectorSkillState>;
   checkingSkills?: boolean;
+  setupBlocker?: ToolSetupBlocker | null;
   includedPacks?: ControllerRuntimeSkillPack[];
   pending?: boolean;
   spies: HarnessSpies;
@@ -117,8 +122,10 @@ function Harness({
       showBack={state?.openedFromBrowse ?? false}
       skillStates={skillStates}
       checkingSkills={checkingSkills}
+      setupBlocker={setupBlocker}
       includedPacks={includedPacks}
       onManageSkills={s.onManageSkills}
+      onChooseAi={s.onChooseAi}
       onRetry={s.onRetry}
       pending={pending}
       onSelect={route}
@@ -912,6 +919,41 @@ describe("ConnectSheet", () => {
       expect(s.onSetUpAgain).toHaveBeenCalledTimes(1);
       expect(s.onSetUpAgain).toHaveBeenCalledWith(slack);
       expect(s.onConnect).not.toHaveBeenCalled();
+    });
+
+    // Connect sent a line that the controller refused for an agent on Claude
+    // Code, and the sheet stayed open and said nothing about it.
+    it.each<[string, { state?: ConnectorSkillState; checking?: boolean }]>([
+      ["a new tool", {}],
+      ["files still being checked", { checking: true }],
+      ["files that can't be checked", { state: "unavailable" }],
+      ["an installed skill", { state: "installed" }],
+      ["a skill that is turned off", { state: "disabled" }],
+    ])("says the agent can't set up tools and leads to its AI instead of sending: %s", async (_name, { state, checking }) => {
+      const s = spies();
+      await render({
+        initial: notion,
+        setupBlocker: { handle: "octo", agentName: "Octo", aiLabel: "Claude Code" },
+        skillStates: state ? new Map([["notion", state]]) : undefined,
+        checkingSkills: checking,
+        spies: s,
+      });
+
+      expect(query('[role="dialog"]')?.getAttribute("aria-label")).toBe("Connect Notion");
+      expect(query('[data-testid="connect-confirm-blocked-line"]')?.textContent).toBe(
+        "Octo uses Claude Code, which can’t set up tools yet. Choose another AI for Octo in Your AI, then connect Notion.",
+      );
+      expect(query('[data-testid="connect-confirm-stage"]')?.textContent).not.toMatch(
+        /Installs|Installed in|Setup will ask|Checking|Couldn’t check|Turn on/,
+      );
+      expect(
+        queryAll<HTMLButtonElement>('[data-testid="connect-confirm-stage"] button').map((button) => button.textContent?.trim()),
+      ).toEqual(["Cancel", "Choose another AI"]);
+
+      await act(async () => query<HTMLButtonElement>('[data-testid="connect-choose-ai"]')?.click());
+      expect(s.onChooseAi).toHaveBeenCalledTimes(1);
+      expect(s.onConnect).not.toHaveBeenCalled();
+      expect(s.onSetUpAgain).not.toHaveBeenCalled();
     });
 
     it("disables only the sending control while a send is pending", async () => {

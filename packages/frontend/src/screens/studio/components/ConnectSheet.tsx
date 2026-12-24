@@ -19,6 +19,7 @@ import {
   type Connector,
   type SkillConnector,
 } from "./connectors";
+import type { ToolSetupBlocker } from "./chatInputAiIntent";
 import type { ConnectSheetStage } from "./useConnectSheetState";
 import type { ConnectorSkillState } from "./useInstalledSkillNames";
 
@@ -42,6 +43,8 @@ type ConnectSheetProps = {
   skillStates: ReadonlyMap<string, ConnectorSkillState>;
   includedPacks?: readonly ControllerRuntimeSkillPack[];
   checkingSkills: boolean;
+  /** The agent here that can't run a tool's setup: the confirm stage says so in its place. */
+  setupBlocker?: ToolSetupBlocker | null;
   pending: boolean;
   /** The host routes every choice, including the custom import footer. */
   onSelect: (connector: Connector) => void;
@@ -49,6 +52,8 @@ type ConnectSheetProps = {
   onConnect: (connector: SkillConnector) => void;
   onSetUpAgain: (connector: SkillConnector) => void;
   onManageSkills: () => void;
+  /** Opens the blocking agent's settings, where its AI is chosen. */
+  onChooseAi: () => void;
   onRetry: () => void;
   onClose: () => void;
 };
@@ -349,24 +354,28 @@ function ConfirmStage({
   connector,
   state,
   checkingSkills,
+  setupBlocker,
   showBack,
   pending,
   onBack,
   onConnect,
   onSetUpAgain,
   onManageSkills,
+  onChooseAi,
   onRetry,
   onClose,
 }: {
   connector: SkillConnector;
   state: ConnectorSkillState | undefined;
   checkingSkills: boolean;
+  setupBlocker: ToolSetupBlocker | null;
   showBack: boolean;
   pending: boolean;
   onBack: () => void;
   onConnect: (connector: SkillConnector) => void;
   onSetUpAgain: (connector: SkillConnector) => void;
   onManageSkills: () => void;
+  onChooseAi: () => void;
   onRetry: () => void;
   onClose: () => void;
 }) {
@@ -381,7 +390,13 @@ function ConfirmStage({
   }, [showBack]);
   return (
     <div ref={rootRef} tabIndex={-1} className={STAGE_ROOT_CLASS} data-testid="connect-confirm-stage">
-      {checkingSkills ? (
+      {setupBlocker ? (
+        // Before anything about the files: no answer about those changes it.
+        <Text as="p" variant="body" tone="secondary" data-testid="connect-confirm-blocked-line">
+          {setupBlocker.agentName} uses {setupBlocker.aiLabel}, which can’t set up tools yet. Choose
+          another AI for {setupBlocker.agentName} in Your AI, then connect {connector.name}.
+        </Text>
+      ) : checkingSkills ? (
         <Text as="p" variant="body" tone="secondary" role="status">Checking skill files…</Text>
       ) : state === "unavailable" ? (
         <Text as="p" variant="body" tone="secondary" role="status">
@@ -448,7 +463,11 @@ function ConfirmStage({
           >
             Cancel
           </Button>
-          {checkingSkills ? null : state === "unavailable" || state === "conflict" ? (
+          {setupBlocker ? (
+            <Button variant="primary" size="sm" radius="xl" onPress={onChooseAi} data-testid="connect-choose-ai">
+              Choose another AI
+            </Button>
+          ) : checkingSkills ? null : state === "unavailable" || state === "conflict" ? (
             <Button variant="primary" size="sm" radius="xl" onPress={onRetry} data-testid="connect-confirm-retry">
               Try again
             </Button>
@@ -498,12 +517,14 @@ export function ConnectSheet({
   skillStates,
   includedPacks = [],
   checkingSkills,
+  setupBlocker = null,
   pending,
   onSelect,
   onBack,
   onConnect,
   onSetUpAgain,
   onManageSkills,
+  onChooseAi,
   onRetry,
   onClose,
 }: ConnectSheetProps) {
@@ -525,7 +546,7 @@ export function ConnectSheet({
   };
 
   const confirming = stage === "confirm" && target !== null;
-  const state = target ? skillStates.get(target.skillName) : undefined;
+  const state = target && !setupBlocker ? skillStates.get(target.skillName) : undefined;
   const Mark = confirming && target ? target.mark : null;
   const title = confirming && target
     ? state === "conflict" || state === "unavailable"
@@ -565,12 +586,14 @@ export function ConnectSheet({
           connector={target}
           state={state}
           checkingSkills={checkingSkills}
+          setupBlocker={setupBlocker}
           showBack={showBack}
           pending={pending}
           onBack={handleBack}
           onConnect={onConnect}
           onSetUpAgain={onSetUpAgain}
           onManageSkills={onManageSkills}
+          onChooseAi={onChooseAi}
           onRetry={onRetry}
           onClose={onClose}
         />

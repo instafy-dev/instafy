@@ -79,15 +79,47 @@ export function messageRunsOnTurnEngines({
   agentByHandle,
 }: {
   targetAgentHandles: readonly string[];
-  agentByHandle: ReadonlyMap<string, { provider?: string | null; credentialId?: string | null }>;
+  agentByHandle: AgentAiByHandle;
 }): boolean {
   return (
     targetAgentHandles.length > 0 &&
-    targetAgentHandles.every((handle) => {
-      const agent = agentByHandle.get(handle);
-      return Boolean(agent && !agent.credentialId && turnEngineAgentAiOf(agent.provider));
-    })
+    targetAgentHandles.every((handle) => turnEngineAiOf(agentByHandle.get(handle)) !== null)
   );
+}
+
+type AgentAiByHandle = ReadonlyMap<
+  string,
+  { provider?: string | null; credentialId?: string | null; displayName?: string | null }
+>;
+
+function turnEngineAiOf(agent: { provider?: string | null; credentialId?: string | null } | undefined) {
+  return agent && !agent.credentialId ? turnEngineAgentAiOf(agent.provider) : null;
+}
+
+/** The agent that keeps a chat from setting up a tool, with its name and its AI in the words a person reads. */
+export type ToolSetupBlocker = { handle: string; agentName: string; aiLabel: string };
+
+/**
+ * The first of a message's agents whose turns run on a turn engine, or null.
+ * A tool's setup is one of Instafy's own commands, which no such engine runs,
+ * and the controller refuses the whole message once one of its agents can't
+ * take it (docs/Local-Engine-Turns.md 11.6), so one is enough to stop it.
+ */
+export function resolveToolSetupBlocker({
+  targetAgentHandles,
+  agentByHandle,
+}: {
+  targetAgentHandles: readonly string[];
+  agentByHandle: AgentAiByHandle;
+}): ToolSetupBlocker | null {
+  for (const handle of targetAgentHandles) {
+    const agent = agentByHandle.get(handle);
+    const engine = turnEngineAiOf(agent);
+    if (engine) {
+      return { handle, agentName: agent?.displayName?.trim() || `@${handle}`, aiLabel: engine.agentAi.label };
+    }
+  }
+  return null;
 }
 
 export function resolveChatInputHasBrowserTask({

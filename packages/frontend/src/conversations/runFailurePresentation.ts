@@ -334,6 +334,7 @@ export function newestWaitingTurnEngine(chat: {
 export function describeTurnEngineSendRefusal(refusal: {
   code: string;
   details: unknown;
+  text?: string;
 }): { engineId: string; sentence: string } | null {
   for (const engine of registeredTurnEngines()) {
     const sentence = engine.presentation?.describeSendRefusal(refusal) ?? null;

@@ -52,6 +52,7 @@ import {
   resolveChatInputCanRunAmbientParticipationPreflight,
   resolveChatInputHasBrowserTask,
   resolveChatInputRequiresAi,
+  resolveToolSetupBlocker,
 } from "./chatInputAiIntent";
 import { resolveGettingStartedAiChoices } from "./gettingStartedAiChoices";
 import { resolveComposerEnterAction } from "./chat-input/enterBehavior";
@@ -4841,6 +4842,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       cancelAnimationFrame(inner);
     };
   }, [connectSheetOpen, focusInput, surfaceScope, surfaces.artifactVersion]);
+  // The agents a message without a mention reaches here, whatever the draft
+  // says. A line that a button sends has none, such as a tool's setup.
+  const plainMessageHandles = useMemo(
+    () => resolvePromptAgentTargets("", { useSticky: Boolean(stickyRecipient) }).targetHandles,
+    [resolvePromptAgentTargets, stickyRecipient],
+  );
+  const plainMessageOnTurnEngine = targetsRunOnTurnEngines(plainMessageHandles);
+  const toolSetupBlocker = resolveToolSetupBlocker({ targetAgentHandles: plainMessageHandles, agentByHandle });
   const {
     managedAiOffer: gettingStartedManagedAiOffer,
     selectedAi: gettingStartedSelectedAi,
@@ -4855,6 +4864,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     credentialInventoryStatus,
     managedAi: credentialRequirements.managedAi,
     managedAiSelected: gettingStartedManagedAiSelected,
+    agentsOnTurnEngine: plainMessageOnTurnEngine,
+    agentsUnresolved: rosterLookup === "waiting",
   });
   const handleStartWithManagedAi = useCallback(() => {
     // Focus moves to the workspace step (the card handles it), not the composer,
@@ -4892,18 +4903,35 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     focusInput({ force: true });
   }, [credentialsReady, focusInput]);
   // "Change AI" on the card: the managed choice resets to the AI step; a saved
-  // credential is changed in the AI panel, where the connections live.
+  // credential is changed in the AI panel, where the connections live. An
+  // agent on a turn engine uses none of those: its own settings choose its AI.
   const handleChangeAiChoice = useCallback(() => {
+    if (plainMessageOnTurnEngine) {
+      openAgentProfileSettings(plainMessageHandles[0]);
+      return;
+    }
     if (gettingStartedSelectedAi === "connected") {
       openAiManager();
       return;
     }
     clearGettingStartedManagedAiSelection();
-  }, [clearGettingStartedManagedAiSelection, gettingStartedSelectedAi, openAiManager]);
-  const gettingStartedConnectedAiLabel = useMemo(
-    () => (defaultAiCredential ? resolveCredentialLabel(defaultAiCredential) : null),
-    [defaultAiCredential],
-  );
+  }, [
+    clearGettingStartedManagedAiSelection,
+    gettingStartedSelectedAi,
+    openAgentProfileSettings,
+    openAiManager,
+    plainMessageHandles,
+    plainMessageOnTurnEngine,
+  ]);
+  const gettingStartedConnectedAiLabel = useMemo(() => {
+    const engine = plainMessageOnTurnEngine
+      ? turnEngineAgentAiOf(agentByHandle.get(plainMessageHandles[0])?.provider)
+      : null;
+    if (engine) {
+      return engine.agentAi.label;
+    }
+    return defaultAiCredential ? resolveCredentialLabel(defaultAiCredential) : null;
+  }, [agentByHandle, defaultAiCredential, plainMessageHandles, plainMessageOnTurnEngine]);
   // Alone in a space, "turn the assistant off" has nobody to chat with. The
   // mentionable set is the source of truth: org and project members merged,
   // minus the viewer, so an org-shared space counts its teammates too.
@@ -5210,8 +5238,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     [activeConversationEntry?.controllerId, refreshServerSendQueue, showStatus],
   );
 
-  const requestRuntimeRecovery = useCallback(() => {
-    if (!runtimeControllerEnabled) {
+  const requestRuntimeRecovery = useCallback(({ hostedMachine }: { hostedMachine: boolean }) => {
+    if (!runtimeControllerEnabled || (!hostedMachine && !currentRuntime?.isLikelyLocal)) {
       return;
     }
     const now = Date.now();
@@ -7225,7 +7253,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                   onSelectConnector={handleSelectConnector}
                   onBrowseConnectors={openConnectBrowse}
                   installedSkillNames={installedSkills.names}
-                  showConnectTools={!projectWriteDisabled}
+                  showConnectTools={!projectWriteDisabled && !toolSetupBlocker}
                   managedAiOffer={gettingStartedManagedAiOffer}
                   selectedAi={gettingStartedSelectedAi}
                   connectedAiLabel={gettingStartedConnectedAiLabel}
@@ -7879,6 +7907,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         goalDetailsCollapseToken={goalDetailsCollapseToken}
         nativeKeyboardOpen={nativeKeyboardOpen}
         onboardingInputLocked={onboardingInputLocked}
+        ownComputerOnly={!imageAttachments.length && targetsRunOnTurnEngines(composerTargetAgentHandles)}
         onDragOver={handleComposerDragOver}
         onDrop={handleComposerDrop}
         chatInputRef={chatInputRef}
@@ -8031,6 +8060,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         skillStates={installedSkills.states}
         includedPacks={installedSkills.includedPacks}
         checkingSkills={installedSkills.loading}
+        setupBlocker={toolSetupBlocker}
         pending={skillImportModal.importPending}
         onSelect={handleSelectConnector}
         onBack={backConnectSheet}
@@ -8043,6 +8073,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           closeConnectSheet();
           requestUrlPush();
           openPanelTab("skills", { activate: true });
+        })}
+        onChooseAi={() => guardNavigation(() => {
+          closeConnectSheet();
+          if (toolSetupBlocker) {
+            openAgentProfileSettings(toolSetupBlocker.handle);
+          }
         })}
         onClose={closeConnectSheet}
       />
