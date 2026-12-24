@@ -37,18 +37,21 @@ describe("ChatPanel's typing row before a turn's first step", () => {
     );
   });
 
-  // Such a turn is not stuck, however long the earlier one takes
-  // (docs/Local-Engine-Turns.md 11.22): after five minutes the row dropped it
-  // while it was still queued. typingRowQueuedTurns.test.ts covers when the row
-  // shows for one, and what it reads.
-  it("goes on counting a turn that waits for an earlier one, by every run the page has", () => {
-    const rowRuns = between(chatPanel, "const typingRowRuns = useMemo<RunRecord[]>(() => {", "}, [");
-    expect(rowRuns.match(/isRunActivelyProgressing\([^)]*\)/g)).toEqual([
-      "isRunActivelyProgressing(run, nowMs, runs)",
-      "isRunActivelyProgressing(run, nowMs, runs)",
-    ]);
+  // Such a turn is not stuck, however long the earlier one takes or its
+  // person's computer is off (docs/Local-Engine-Turns.md 11.7, 11.22): after
+  // five minutes the row dropped it while it was still queued.
+  // typingRowQueuedTurns.test.ts covers when the row shows for one, and what it
+  // reads.
+  it("goes on counting a turn that waits for an earlier one or for a computer, by every run the page has", () => {
+    // Every turn of the chat that has not ended, however long ago it was queued.
+    const openRuns = between(chatPanel, "const openConversationRuns = useMemo<RunRecord[]>(() => {", "}, [");
+    expect(openRuns.match(/ACTIVE_CONVERSATION_RUN_STATUSES\.has\(run\.status\)/g)).toHaveLength(2);
+    expect(openRuns).not.toContain("isRunActivelyProgressing");
+    expect(chatPanel).toMatch(
+      /const typingRowRuns = useMemo\(\s*\(\) => openConversationRuns\.filter\(\(run\) => countsInTypingRow\(run, \{ messages, runs \}\)\),\s*\[messages, openConversationRuns, runs\],\s*\);/,
+    );
     expect(chatPanel).toContain(
-      "const typingRowOnlyTurn = hasTypingRowOnlyTurn(typingRowRuns, activeConversationRuns, messages);",
+      "const typingRowOnlyTurn = hasTypingRowOnlyTurn(typingRowRuns, activeConversationRuns);",
     );
     // Its agents, words and state, and what covers it, go by the same runs.
     expect(chatPanel).toContain("resolveTypingAgentLanes(typingRowRuns, availableAgentById)");
@@ -73,7 +76,7 @@ describe("ChatPanel's typing row before a turn's first step", () => {
   // isAssistantTyping, and with it images and automatic retries.
   it("lets go of that turn after five minutes for everything but the row", () => {
     expect(chatPanel).toMatch(
-      /const activeConversationRuns = useMemo\(\s*\(\) => typingRowRuns\.filter\(\(run\) => isRunActivelyProgressing\(run\)\),\s*\[typingRowRuns\],\s*\);/,
+      /const activeConversationRuns = useMemo\(\s*\(\) => openConversationRuns\.filter\(\(run\) => isRunActivelyProgressing\(run\)\),\s*\[openConversationRuns\],\s*\);/,
     );
     expect(chatPanel).toContain("const activeConversationRun = activeConversationRuns[0] ?? null;");
     // A browser card opens by itself, and its turn is handed back to Octo, only with no turn on its way.

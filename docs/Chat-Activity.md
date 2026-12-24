@@ -263,7 +263,8 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
     your computer…" for the turn's person, "Waiting for {Name}'s computer…" for everyone else,
     and "Waiting for the sender's computer…" when the chat can't tell whose turn it is. While the
     person's Claude plan's limit holds their turns, they read "Waiting for your Claude plan's
-    limit to reset at {time}…", in the reader's own clock. Under the person's own typing row, what
+    limit to reset at {time}…", in the reader's own clock. The typing row says so for as long as
+    the turn waits, hours or days. Under the person's own typing row, what
     makes it run: in Instafy Desktop "Start this space on this computer to run it." with a Start
     button, or "Set up Claude Code on this computer in Your AI to run it here."; anywhere else,
     Instafy Desktop on Windows and Linux included, "It runs when Instafy Desktop on your Mac runs

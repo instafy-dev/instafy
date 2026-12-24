@@ -77,7 +77,7 @@ import {
   isNonRecoverableRunErrorMessage,
   normalizeConversationGoalProgressSummaryForDisplay,
 } from "../../../conversations/conversationGoals";
-import { isRunActivelyProgressing } from "../../../conversations/runLiveness";
+import { ACTIVE_CONVERSATION_RUN_STATUSES, isRunActivelyProgressing } from "../../../conversations/runLiveness";
 import {
   readRunFailureRetryOf,
   showsTurnEngineSpeakerLine,
@@ -200,6 +200,7 @@ import {
   shouldAssistantMessagesShareVisualGroup,
 } from "./assistantMessageGrouping";
 import {
+  countsInTypingRow,
   hasTypingRowOnlyTurn,
   isTranscriptTailActiveTurnOutcome,
   resolveJobThreadTypingCoverage,
@@ -2347,16 +2348,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     [agentByHandle, agentHandles],
   );
 
-  // The chat's live turns as its typing row counts them. `runs` keeps one that
-  // waits for an earlier turn however long that takes: it has no row of its own
-  // to say that it waits (docs/Local-Engine-Turns.md 5.3, 11.22).
-  const typingRowRuns = useMemo<RunRecord[]>(() => {
+  // The chat's turns that have not ended, newest first.
+  const openConversationRuns = useMemo<RunRecord[]>(() => {
     const controllerId = activeConversationEntry?.controllerId ?? null;
     if (!controllerId) {
       return [];
     }
 
-    const nowMs = Date.now();
     const byId = new Map<string, RunRecord>();
     const pendingRunIds = activeConversationEntry?.pendingRunIds ?? [];
     const hasNonRecoverableErrorForRun = (runId: string) =>
@@ -2366,7 +2364,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       if (
         !run ||
         run.conversationId !== controllerId ||
-        !isRunActivelyProgressing(run, nowMs, runs) ||
+        !ACTIVE_CONVERSATION_RUN_STATUSES.has(run.status) ||
         hasNonRecoverableErrorForRun(run.id)
       ) {
         continue;
@@ -2377,7 +2375,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     for (const run of Object.values(runs ?? {})) {
       if (
         run.conversationId !== controllerId ||
-        !isRunActivelyProgressing(run, nowMs, runs) ||
+        !ACTIVE_CONVERSATION_RUN_STATUSES.has(run.status) ||
         hasNonRecoverableErrorForRun(run.id)
       ) {
         continue;
@@ -2393,13 +2391,20 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     candidates.sort((left, right) => resolveRunSortTimestamp(right) - resolveRunSortTimestamp(left));
     return candidates;
   }, [activeConversationEntry?.controllerId, activeConversationEntry?.pendingRunIds, messages, runs]);
-  // The chat's live turns as everything else counts them. Such a turn leaves
-  // them after five minutes, as any queued one does and as isAssistantTyping
-  // lets go of it: it can wait for days, as while a person's computer is off,
-  // and must not hold up the chat for everyone in it (11.7).
+  // Those the typing row speaks for. It goes on counting a turn that waits for
+  // an earlier one, or for its person's computer, however long that takes: that
+  // turn has no row of its own to say so (docs/Local-Engine-Turns.md 5.3, 11.22).
+  const typingRowRuns = useMemo(
+    () => openConversationRuns.filter((run) => countsInTypingRow(run, { messages, runs })),
+    [messages, openConversationRuns, runs],
+  );
+  // Those everything else counts as live. Such a turn leaves them after five
+  // minutes, as any queued one does and as isAssistantTyping lets go of it: it
+  // can wait for days, as while a person's computer is off, and must not hold
+  // up the chat for everyone in it (11.7).
   const activeConversationRuns = useMemo(
-    () => typingRowRuns.filter((run) => isRunActivelyProgressing(run)),
-    [typingRowRuns],
+    () => openConversationRuns.filter((run) => isRunActivelyProgressing(run)),
+    [openConversationRuns],
   );
   const resolvedIdentityLayout = useMemo(() => resolveChatTranscriptIdentityLayout({
     currentUserId,
@@ -3640,7 +3645,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // message. The send queue, Stop and stale-start checks wait for the run.
   const assistantTurnPending = isAssistantTyping || Boolean(isAssistantDispatching);
   // The typing row also shows for a turn only it still counts.
-  const typingRowOnlyTurn = hasTypingRowOnlyTurn(typingRowRuns, activeConversationRuns, messages);
+  const typingRowOnlyTurn = hasTypingRowOnlyTurn(typingRowRuns, activeConversationRuns);
   const typingRowPending = assistantTurnPending || typingRowOnlyTurn;
   const typingIndicatorFallback = useMemo<{ phase: TypingIndicatorPhase; label: string | null } | null>(() => {
     if (!assistantTurnPending) {

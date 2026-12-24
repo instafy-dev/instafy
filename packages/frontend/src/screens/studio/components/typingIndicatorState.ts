@@ -8,9 +8,11 @@ import {
 import {
   newestTurnEngineStartingLine,
   newestWaitingTurnEngine,
+  readControllerStampedTurnEngine,
   resolveRetryingStatusPresentation,
   type TurnEngineViewer,
 } from "../../../conversations/runFailurePresentation";
+import { isRunActivelyProgressing } from "../../../conversations/runLiveness";
 import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
 import type { ChatMessage } from "../types";
 import type { RunRecord } from "../../../types";
@@ -103,8 +105,7 @@ export type TypingTurnLine = {
  *
  * With one agent it is the chat's newest turn. While that one waits for turns
  * its agent hasn't started either, it is the first of those: what that one
- * waits for holds up both, also once five minutes have taken it out of the
- * live runs. With several, the row counts every turn
+ * waits for holds up both. With several, the row counts every turn
  * (resolveMultiAgentTypingStatus) and at most two queued ones add their line.
  * A turn at work is only counted: its start, on one computer, would seem to
  * speak for every agent.
@@ -115,7 +116,7 @@ export type TypingTurnLine = {
  *   any other reason, which this line would seem to give as well.
  */
 export function resolveTypingTurnLines({ activeRuns, conversationMessages, runs, runtimes, severalAgents, viewer }: {
-  /** The chat's live runs, newest first. */
+  /** The turns the row speaks for ({@link countsInTypingRow}), newest first. */
   activeRuns: readonly RunRecord[];
   conversationMessages: readonly ChatMessage[];
   /** Every run the page has, which tells whether an earlier turn has ended. */
@@ -143,7 +144,7 @@ export function resolveTypingTurnLines({ activeRuns, conversationMessages, runs,
   // those their ids decide: a refresh, which can list them in another order,
   // never changes which one is worded.
   const queuedAtMs = (run: RunRecord) => Date.parse(run.createdAt ?? "") || 0;
-  const queued = resolveTypingRuns(activeRuns, conversationMessages)
+  const queued = activeRuns
     .filter((run) => run.status === "queued")
     .sort((left, right) => queuedAtMs(right) - queuedAtMs(left) || left.id.localeCompare(right.id));
   const behind = queued.filter((run) => waitsForEarlierTurn(run, runs));
@@ -299,19 +300,39 @@ function resolveTypingRuns(activeRuns: readonly RunRecord[], messages: readonly 
 }
 
 /**
- * Whether the typing row speaks for a turn that only it still counts: one
- * queued for over five minutes that waits for an earlier turn, or waited for
- * one until under five minutes ago (runLiveness, docs/Local-Engine-Turns.md
- * 11.22). `rowRuns` are the row's, and `liveRuns` those of them that count for
- * everything that waits for a running reply. The row shows for such a turn
- * with nothing else of the chat running, and holds up none of that.
+ * Whether the typing row counts one of its chat's turns: any that is live
+ * (runLiveness), and one that waits for its person's computer, however long
+ * that takes. A plan's limit or a computer that is off can hold such a turn for
+ * hours, nothing gives it up (docs/Local-Engine-Turns.md 11.7), and it has no
+ * row of its own to say so. Never a silent evaluation, until it speaks.
  */
-export function hasTypingRowOnlyTurn(
-  rowRuns: readonly RunRecord[],
-  liveRuns: readonly RunRecord[],
-  messages: readonly ChatMessage[],
+export function countsInTypingRow(
+  run: RunRecord,
+  { messages, runs, nowMs = Date.now() }: {
+    messages: readonly ChatMessage[];
+    /** Every run the page has, which tells whether an earlier turn has ended. */
+    runs: Readonly<Record<string, RunRecord>> | null | undefined;
+    nowMs?: number;
+  },
 ): boolean {
-  return resolveTypingRuns(rowRuns, messages).some((run) => !liveRuns.includes(run));
+  if (shouldSuppressAgentEvaluationRunPresence({ runId: run.id, runMetadata: run.metadata, messages })) {
+    return false;
+  }
+  const waitsForComputer = run.status === "queued" && readControllerStampedTurnEngine(run.metadata) !== null;
+  return waitsForComputer || isRunActivelyProgressing(run, nowMs, runs);
+}
+
+/**
+ * Whether the typing row speaks for a turn that only it still counts
+ * ({@link countsInTypingRow}): one queued for over five minutes that waits for
+ * a computer or for an earlier turn, or waited for that turn until under five
+ * minutes ago (runLiveness, docs/Local-Engine-Turns.md 11.22). `rowRuns` are
+ * the row's, and `liveRuns` the chat's that count for everything that waits
+ * for a running reply. The row shows for such a turn with nothing else of the
+ * chat running, and holds up none of that.
+ */
+export function hasTypingRowOnlyTurn(rowRuns: readonly RunRecord[], liveRuns: readonly RunRecord[]): boolean {
+  return rowRuns.some((run) => !liveRuns.includes(run));
 }
 
 /**
