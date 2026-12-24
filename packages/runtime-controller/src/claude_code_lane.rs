@@ -113,10 +113,12 @@ const SELF_HOSTED_ACCESS_KEY: &str = "_instafySelfHostedAccess";
 pub(crate) const TURN_NOT_ALLOWED: &str = "claude_code_turn_not_allowed";
 /// L2, L3: a turn a Claude Code agent cannot take (11.4, 11.6).
 pub(crate) const TURN_UNSUPPORTED: &str = "claude_code_turn_unsupported";
-/// The run metadata key of an ambient evaluation that no computer of its
-/// person's could take when it was sent (11.7): `{"reason": "computer_away"}`.
+/// The run metadata key of an ambient evaluation that a Claude Code agent sat
+/// out (11.7): `{"reason": …}`, [`COMPUTER_AWAY`] or the reason L1-L3 refused
+/// its turn for ([`refusal_reason`]).
 pub(crate) const SKIPPED_KEY: &str = "claudeCodeSkipped";
-/// [`SKIPPED_KEY`]'s one reason.
+/// [`SKIPPED_KEY`]'s reason when no computer of its person's could take the
+/// evaluation when it was sent.
 pub(crate) const COMPUTER_AWAY: &str = "computer_away";
 
 /// A steer into a running lane turn: nothing can deliver words into a running
@@ -314,6 +316,16 @@ pub(crate) fn check_target(
     // L3.
     check_turn_shape(request, target.uses_browser)?;
     check_prompt_text(target.prompt_text)
+}
+
+/// The reason a refusal of [`check_target`]'s names.
+pub(crate) fn refusal_reason((_, Json(error)): &Refusal) -> String {
+    error
+        .details
+        .as_ref()
+        .and_then(|details| details["reason"].as_str())
+        .unwrap_or("unsupported")
+        .to_string()
 }
 
 /// Whether L1-L3 would refuse `request` on Claude Code for one of its targets
@@ -679,10 +691,20 @@ pub(crate) fn workspace_mode(execution_mode: &str) -> &'static str {
     }
 }
 
-/// The run metadata of an ambient evaluation no computer of its person's
-/// could take (11.7), which dispatch closes without a job.
-pub(crate) fn skipped_run_metadata() -> JsonValue {
-    json!({ SKIPPED_KEY: { "reason": COMPUTER_AWAY } })
+/// The run metadata of an ambient evaluation a Claude Code agent sat out for
+/// `reason` (11.7), which dispatch closes without a job.
+pub(crate) fn skipped_run_metadata(reason: &str) -> JsonValue {
+    json!({ SKIPPED_KEY: { "reason": reason } })
+}
+
+/// What such a run says.
+pub(crate) fn skipped_run_message(reason: &str) -> &'static str {
+    if reason == COMPUTER_AWAY {
+        "None of this person's computers could run Claude Code for this message, so their agent \
+         sat it out."
+    } else {
+        "Claude Code can't take this message, so this person's agent sat it out."
+    }
 }
 
 /// Whether a lane turn of `person`'s waits in `conversation_id`, queued for
@@ -1786,10 +1808,21 @@ mod tests {
 
     #[test]
     fn a_skipped_evaluations_run_names_its_reason() {
-        assert_eq!(
-            skipped_run_metadata(),
-            json!({ "claudeCodeSkipped": { "reason": "computer_away" } })
-        );
+        for (reason, says) in [
+            (COMPUTER_AWAY.to_string(), "computers"),
+            (
+                refusal_reason(&unsupported("attachments", "No pictures.")),
+                "can't take",
+            ),
+            (refusal_reason(&not_allowed()), "can't take"),
+        ] {
+            assert_eq!(
+                skipped_run_metadata(&reason),
+                json!({ "claudeCodeSkipped": { "reason": reason } })
+            );
+            assert!(skipped_run_message(&reason).contains(says), "{reason}");
+        }
+        assert_eq!(refusal_reason(&not_allowed()), "not_allowed");
     }
 
     /// Each refusal of the rest of a lane job's life has its status and code.

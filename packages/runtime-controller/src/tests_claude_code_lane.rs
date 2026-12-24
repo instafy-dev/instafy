@@ -3991,6 +3991,117 @@ async fn an_ambient_evaluation_sits_out_while_no_computer_of_its_persons_is_read
     .await
 }
 
+/// An ambient evaluation only asks an agent whether to join in, so one that
+/// Claude Code cannot take never refuses the message it is about, which is for
+/// the people in the chat (docs/Local-Engine-Turns.md 11.7): a picture for a
+/// teammate, or words too long for the lane, goes out, and the agent's run is
+/// closed as canceled, marked `claudeCodeSkipped` with the reason that turn
+/// would be refused for, and with no job. The chat's other agents are asked
+/// all the same, and where several are asked, none may change files.
+#[tokio::test]
+async fn an_ambient_evaluation_sits_out_a_message_claude_code_cannot_take() -> anyhow::Result<()> {
+    with_lane(
+        "lane-evaluation-unsupported",
+        |_, _| {},
+        |lane| async move {
+            let space = lane.space();
+            lane.set_capabilities(
+                lane.desktop,
+                capabilities(Some(space.owner), lane_ready(space.owner)),
+            )
+            .await?;
+            let ambient = |agents: &[&str], extra: JsonValue| {
+                lane_send(lane_metadata(with(
+                    json!({ "agentSelection": { "active": agents, "mentions": [] } }),
+                    extra,
+                )))
+            };
+            let attachments =
+                json!({ "attachments": [{ "kind": "image", "storagePath": "chat/a.png" }] });
+            let picture = ambient(&[CLAUDE], attachments.clone());
+            let long_words = with(
+                ambient(&[CLAUDE], json!({})),
+                json!({ "promptText": "a".repeat(crate::config::CLAUDE_CODE_LANE_MAX_PROMPT_CHARS + 1) }),
+            );
+            let part_of_the_space = lane_send(lane_metadata(json!({
+                "agentSelection": {
+                    "active": [CLAUDE],
+                    "mentions": [],
+                    "writeScopes": { "claude": ["src/"] },
+                },
+            })));
+            for (what, send, reason) in [
+                ("a picture", picture, "attachments"),
+                ("long words", long_words, "too_long"),
+                ("part of the space", part_of_the_space, "write_scope"),
+            ] {
+                let chat = lane.chat().await?;
+                let before = lane.written().await?;
+                let (status, response) = lane.send(&lane.owner(), chat, &send).await?;
+                anyhow::ensure!(status == StatusCode::OK, "{what}: {status} {response}");
+                let run = Uuid::parse_str(response["runId"].as_str().unwrap_or_default())
+                    .map_err(|_| anyhow::anyhow!("no run: {response}"))?;
+                assert_eq!(lane.run_status(run).await?, "canceled", "{what}");
+                let run_metadata = lane
+                    .metadata_of("select metadata from runs where id = $1", run)
+                    .await?;
+                assert_eq!(
+                    run_metadata[claude_code_lane::SKIPPED_KEY],
+                    json!({ "reason": reason }),
+                    "{what}: {run_metadata}"
+                );
+                assert_eq!(
+                    lane.written().await?,
+                    Written {
+                        prompts: before.prompts + 1,
+                        runs: before.runs + 1,
+                        messages: before.messages + 1,
+                        ..before
+                    },
+                    "{what}: the message and a closed run, and no job"
+                );
+            }
+
+            for (what, extra, on_claude_code) in
+                [("a picture", attachments, 0), ("words", json!({}), 1)]
+            {
+                let chat = lane.chat().await?;
+                let both = ambient(&[CLAUDE, "helper"], extra);
+                let (status, response) = lane.send(&lane.owner(), chat, &both).await?;
+                anyhow::ensure!(status == StatusCode::OK, "{what}: {status} {response}");
+                let mut jobs = Vec::new();
+                for id in lane.jobs_in(chat).await? {
+                    jobs.push(lane.job(id).await?);
+                }
+                let (claude_code, others): (Vec<Job>, Vec<Job>) =
+                    jobs.into_iter().partition(|job| job.engine.is_some());
+                assert_eq!(
+                    (claude_code.len(), others.len()),
+                    (on_claude_code, 1),
+                    "{what}: {response}"
+                );
+                for job in claude_code.iter().chain(&others) {
+                    let metadata = &job.payload["metadata"];
+                    assert!(
+                        crate::group_participation::metadata_marks_agent_evaluation(metadata),
+                        "{what}: {metadata}"
+                    );
+                    assert_eq!(
+                        metadata["writeScope"]["mode"], "read_only",
+                        "{what}: {metadata}"
+                    );
+                }
+                for job in &claude_code {
+                    let metadata = &job.payload["metadata"];
+                    assert_eq!(metadata["execution_mode"], "plan_only", "{metadata}");
+                }
+            }
+            Ok(())
+        },
+    )
+    .await
+}
+
 /// Lease (docs/Local-Engine-Turns.md 11.7, 11.19): a waiting lane turn is
 /// leased only by a computer in its space that is private self-hosted,
 /// attested as its person's own, with a `claudeCode` of version 2 ready on
