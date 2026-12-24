@@ -318,6 +318,32 @@ describe("useChatSubmitFlow and a message to agents on a turn engine", () => {
     });
   });
 
+  // The draft in the box may be for teammates, which needs no AI: its gate
+  // turning on would switch Send off (useAmbientCredentialGatePresentation).
+  it.each([
+    { what: "no AI", ai: { credentialsReady: false, outOfCredits: false } },
+    { what: "no credits", ai: { credentialsReady: true, outOfCredits: true } },
+  ])("leaves the gate of the draft in the box alone for a button's message with $what", async ({ ai }) => {
+    const options = createOptions({ ...ai, inputValue: "Lunch at noon?", targetsRunOnTurnEngines: undefined });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+
+    const onNeedsAi = vi.fn();
+    await act(async () => {
+      await expect(
+        resultRef.current?.submitMessage({ message: "Undo that change", editorState: null }, { onNeedsAi }),
+      ).resolves.toBe(false);
+    });
+
+    expect(options.revealAiGatesForCurrentDraft).not.toHaveBeenCalled();
+    expect(options.showCredentialsGate).not.toHaveBeenCalled();
+    expect(onNeedsAi).toHaveBeenCalledTimes(ai.credentialsReady ? 0 : 1);
+    if (ai.outOfCredits) {
+      expect(options.openPanelTab).toHaveBeenCalledWith("credits", { activate: true });
+    }
+    expect(options.performSubmit).not.toHaveBeenCalled();
+  });
+
   it("holds every AI message to both gates for a caller that knows no agent's AI", async () => {
     const options = createOptions({ targetsRunOnTurnEngines: undefined });
 

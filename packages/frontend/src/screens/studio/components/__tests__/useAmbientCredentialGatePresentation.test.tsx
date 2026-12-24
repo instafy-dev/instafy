@@ -72,6 +72,7 @@ describe("useAmbientCredentialGatePresentation", () => {
       inputCanRunAmbientParticipationPreflight: true,
       inputValue: "Taylor, what do you think?",
       pinCredentialGateToBottom,
+      pressNeedsAi: false,
     };
 
     await act(async () => {
@@ -105,6 +106,7 @@ describe("useAmbientCredentialGatePresentation", () => {
       inputCanRunAmbientParticipationPreflight: true,
       inputValue: "How does this API work?",
       pinCredentialGateToBottom: vi.fn(),
+      pressNeedsAi: false,
     };
 
     await act(async () => {
@@ -122,6 +124,29 @@ describe("useAmbientCredentialGatePresentation", () => {
     expect(resultRef.current?.deferAiGatesForAmbientParticipation).toBe(false);
   });
 
+  it("shows the gate for a button that found no AI, and leaves a draft for teammates as it is", async () => {
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    const options: HookOptions = {
+      activeConversationId: "conversation-1",
+      credentialGateState: "missing",
+      credentialGateStateForBubble: "missing",
+      inputCanRunAmbientParticipationPreflight: true,
+      inputValue: "Lunch at noon?",
+      pinCredentialGateToBottom: vi.fn(),
+      pressNeedsAi: true,
+    };
+
+    await act(async () => {
+      root.render(<Harness options={options} resultRef={resultRef} />);
+    });
+
+    expect(resultRef.current?.credentialGateState).toBe("missing");
+    expect(resultRef.current?.credentialGateStateForBubble).toBe("missing");
+    // The draft needs no AI until an agent speaks up, so Send stays on.
+    expect(resultRef.current?.deferAiGatesForAmbientParticipation).toBe(true);
+    expect(resolveOutOfCreditsSendDisabled(resultRef.current)).toBe(false);
+  });
+
   it("keeps an unchanged out-of-credits ambient draft revealed and disabled", async () => {
     const pinCredentialGateToBottom = vi.fn();
     const resultRef: MutableRefObject<HookResult | null> = { current: null };
@@ -132,6 +157,7 @@ describe("useAmbientCredentialGatePresentation", () => {
       inputCanRunAmbientParticipationPreflight: true,
       inputValue: "How does this API work?",
       pinCredentialGateToBottom,
+      pressNeedsAi: false,
     };
 
     await act(async () => {
@@ -175,6 +201,7 @@ describe("useAmbientCredentialGatePresentation", () => {
       inputCanRunAmbientParticipationPreflight: true,
       inputValue: "Ask Taylor for a decision",
       pinCredentialGateToBottom,
+      pressNeedsAi: false,
     };
 
     await act(async () => {

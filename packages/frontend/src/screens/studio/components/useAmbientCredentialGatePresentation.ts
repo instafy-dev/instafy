@@ -20,6 +20,7 @@ export function useAmbientCredentialGatePresentation({
   inputCanRunAmbientParticipationPreflight,
   inputValue,
   pinCredentialGateToBottom,
+  pressNeedsAi,
 }: {
   activeConversationId: string | null;
   credentialGateState: AiCredentialsGateState | null;
@@ -27,6 +28,11 @@ export function useAmbientCredentialGatePresentation({
   inputCanRunAmbientParticipationPreflight: boolean;
   inputValue: string;
   pinCredentialGateToBottom: () => void;
+  /**
+   * A button's message found no AI. The gate shows for it, while the draft in
+   * the box keeps its own: one for teammates can still be sent.
+   */
+  pressNeedsAi: boolean;
 }) {
   const currentDraftKey = buildAmbientAiGateDraftKey(
     activeConversationId,
@@ -38,6 +44,7 @@ export function useAmbientCredentialGatePresentation({
   const [revealedDraftKey, setRevealedDraftKey] = useState<string | null>(null);
   const shouldDeferAiGates =
     inputCanRunAmbientParticipationPreflight && revealedDraftKey !== currentDraftKey;
+  const hidesCredentialGate = shouldDeferAiGates && !pressNeedsAi;
 
   const revealAiGatesForCurrentDraft = useCallback(() => {
     // Participation can finish after the sender edits the draft or switches
@@ -60,8 +67,8 @@ export function useAmbientCredentialGatePresentation({
 
   return {
     deferAiGatesForAmbientParticipation: shouldDeferAiGates,
-    credentialGateState: shouldDeferAiGates ? null : credentialGateState,
-    credentialGateStateForBubble: shouldDeferAiGates
+    credentialGateState: hidesCredentialGate ? null : credentialGateState,
+    credentialGateStateForBubble: hidesCredentialGate
       ? null
       : credentialGateStateForBubble,
     revealAiGatesForCurrentDraft,

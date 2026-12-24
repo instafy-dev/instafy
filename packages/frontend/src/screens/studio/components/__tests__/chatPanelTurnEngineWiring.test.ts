@@ -150,7 +150,7 @@ describe("ChatPanel's turn-engine wiring", () => {
     );
     // The Connect AI bubble, the Send button, and the send itself.
     expect(callArguments(chatPanel, "useChatCredentialGate")).toContain(
-      "inputRequiresAi: inputNeedsAiAccess || answerNeedsAi,",
+      "inputRequiresAi: inputNeedsAiAccess || answerNeedsAi || pressNeedsAi,",
     );
     expect(callArguments(chatPanel, "resolveChatComposerAffordances")).toContain(
       "inputRequiresAi: inputNeedsAiAccess,",
