@@ -197,12 +197,11 @@ import { RunTraceRerunNotice } from "./PlanRerunNotice";
 import { useConversationPreviewThreads } from "./useConversationPreviewThreads";
 import { buildHumanLabelByUserId } from "./chatHumanLabels";
 import {
-  createChatSendQueueKey,
-  readChatSendQueue,
+  chatSendQueueKeys,
   type EditingQueuedChatItem,
   type QueuedChatSendItem,
-  writeChatSendQueue,
 } from "./chatSendQueueStorage";
+import { useChatLocalSendQueue } from "./useChatLocalSendQueue";
 import {
   shouldAssistantMessagesShareVisualGroup,
 } from "./assistantMessageGrouping";
@@ -1049,13 +1048,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     hasMoreHistory,
     smallViewport: compactBrowserViewport,
   });
-  const chatSendQueueKey = useMemo(() => {
-    if (!activeProjectId || !activeConversationId) {
+  const localQueueKeys = useMemo(() => {
+    if (!activeProjectId || !activeConversationId || !currentUserId) {
       return null;
     }
-    return createChatSendQueueKey(activeProjectId, activeConversationId);
-  }, [activeConversationId, activeProjectId]);
-  const [chatSendQueue, setChatSendQueue] = useState<QueuedChatSendItem[]>([]);
+    return chatSendQueueKeys(activeProjectId, activeConversationId, activeConversationControllerId, currentUserId);
+  }, [activeConversationControllerId, activeConversationId, activeProjectId, currentUserId]);
+  const [chatSendQueue, setChatSendQueue] = useChatLocalSendQueue(localQueueKeys);
   const [chatSendQueueExpanded, setChatSendQueueExpanded] = useState(false);
   const [editingQueuedItem, setEditingQueuedItem] = useState<EditingQueuedChatItem | null>(null);
   const runtimeRecoveryInFlightRef = useRef<Promise<boolean> | null>(null);
@@ -1066,22 +1065,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const autoRevealHistoryConversationRef = useRef<string | null>(null);
   const autoRevealHistoryAttemptRef = useRef(0);
   useEffect(() => {
-    if (!chatSendQueueKey) {
-      setChatSendQueue([]);
-      setEditingQueuedItem(null);
-      setChatSendQueueExpanded(false);
-      return;
-    }
-    setChatSendQueue(readChatSendQueue(chatSendQueueKey));
     setEditingQueuedItem(null);
     setChatSendQueueExpanded(false);
-  }, [chatSendQueueKey]);
-  useEffect(() => {
-    if (!chatSendQueueKey) {
-      return;
-    }
-    writeChatSendQueue(chatSendQueueKey, chatSendQueue);
-  }, [chatSendQueue, chatSendQueueKey]);
+  }, [activeConversationId, activeProjectId]);
   const {
     dispatchServerSendQueueEntryNow,
     enqueueServerSendQueueItem,
@@ -4996,6 +4982,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     reviewDraft: activeConversation?.reviewDraft,
     inputValue,
     clearInputEditor,
+    clearDraft: (id, draft) => setConversationDraft(id, "", null, { draft }),
     clearAcceptedImageDraft: (id, draft, draftEditorState) =>
       setConversationDraft(id, "", null, { draft, draftEditorState }),
     markImageAttachmentsSending,
@@ -5122,7 +5109,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       setChatSendQueue((previous) => [...previous, nextItem]);
       setChatSendQueueExpanded(false);
     },
-    [activeConversationId],
+    [activeConversationId, setChatSendQueue],
   );
 
   const removeChatSendQueueItem = useCallback(
@@ -5133,7 +5120,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       }
       setChatSendQueue((previous) => previous.filter((item) => item.id !== id));
     },
-    [removeServerSendQueueEntry, serverSendQueueItems],
+    [removeServerSendQueueEntry, serverSendQueueItems, setChatSendQueue],
   );
 
   const reorderChatSendQueueItem = useCallback(
@@ -5169,7 +5156,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         desiredOrder.filter((item) => !isServerQueuedChatSendItem(item)),
       );
     },
-    [combinedChatSendQueue, reorderServerSendQueueEntry, showStatus],
+    [combinedChatSendQueue, reorderServerSendQueueEntry, setChatSendQueue, showStatus],
   );
 
   const targetsOverlapActiveRuns = useCallback(

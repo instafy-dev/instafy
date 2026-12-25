@@ -10,6 +10,7 @@ import {
 import type { StatusIntent } from "../../../status/useStatus";
 import { withoutChoiceAnswer } from "../../../conversations/choiceAnswer";
 import { withUserMentionMetadata } from "../../../conversations/userMentions";
+import { generateUUID } from "../../../utils/uuid";
 import { queuedComposerDispatchMessage, queuedComposerEditorStateMatches } from "./chatSendQueueComposer";
 import type { ChatSubmitOverride } from "./chatSubmitPlanning";
 import { restoreEditedQueueItem, type EditingQueuedChatItem, type QueuedChatSendItem } from "./chatSendQueueStorage";
@@ -211,6 +212,7 @@ export function useChatSendQueueActions({
             browserLaunchMode: item.browserLaunchMode,
             metadata: item.metadata ?? null,
             runtimeOverride: item.runtimeOverride ?? null,
+            clientMessageId: item.clientMessageId ?? item.id,
           },
           { allowWhileBusy: true },
         );
@@ -390,6 +392,10 @@ export function useChatSendQueueActions({
       browserPageTarget: editingQueuedItem.item.browserPageTarget,
       browserLaunchMode: editingQueuedItem.item.browserLaunchMode,
       metadata,
+      // Other words are another message, which the controller would refuse
+      // under the id of one it may have already.
+      clientMessageId: trimmed === editingQueuedItem.item.message.trim()
+        ? editingQueuedItem.item.clientMessageId : generateUUID(),
       ...(editingQueuedItem.item.runtimeOverride
         ? { runtimeOverride: editingQueuedItem.item.runtimeOverride }
         : {}),
@@ -526,6 +532,7 @@ export function useChatSendQueueActions({
             browserLaunchMode: next.browserLaunchMode,
             metadata: { ...(next.metadata ?? {}), input: null },
             runtimeOverride: next.runtimeOverride ?? null,
+            clientMessageId: next.clientMessageId ?? next.id,
           },
           { allowWhileBusy: true },
         );

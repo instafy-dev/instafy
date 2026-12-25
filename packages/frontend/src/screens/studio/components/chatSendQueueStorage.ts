@@ -13,6 +13,8 @@ export type QueuedChatSendItem = {
   browserLaunchMode: "new_page" | null;
   metadata?: Record<string, unknown> | null;
   runtimeOverride?: SubmitConversationRuntimeOverride | null;
+  /** What it goes out under once its words were edited. Until then, its own `id`. */
+  clientMessageId?: string;
 };
 
 export type EditingQueuedChatItem = {
@@ -50,8 +52,20 @@ export function restoreEditedQueueItem(
   return remaining;
 }
 
-export function createChatSendQueueKey(projectId: string, conversationId: string): string {
-  return `${CHAT_SEND_QUEUE_STORAGE_PREFIX}:${projectId}:${conversationId}`;
+/**
+ * Where one person's queue in one chat is kept, so that whoever signs in next
+ * on this device never sends it. It goes by the chat's id on the server, since
+ * a chat made here can have another local one after a restart. (Once the server
+ * has lost the chat, what waited in it is not shown again.) The rest are places
+ * it may still be in, from before the chat had that id, and from before queues
+ * named their person. A local id is marked as one: a link opened too early
+ * leaves an empty chat whose local id is the linked chat's on the server.
+ */
+export function chatSendQueueKeys(
+  projectId: string, localId: string, controllerId: string | null, userId: string,
+): string[] {
+  const place = (...of: string[]) => [CHAT_SEND_QUEUE_STORAGE_PREFIX, projectId, ...of].join(":");
+  return [...(controllerId ? [place(controllerId, userId)] : []), place("local", localId, userId), place(localId)];
 }
 
 export function readChatSendQueue(key: string): QueuedChatSendItem[] {
@@ -143,6 +157,7 @@ export function readChatSendQueue(key: string): QueuedChatSendItem[] {
           browserLaunchMode,
           metadata,
           ...(runtimeOverride ? { runtimeOverride } : {}),
+          ...(typeof record.clientMessageId === "string" ? { clientMessageId: record.clientMessageId } : {}),
         };
       })
       .filter((entry): entry is QueuedChatSendItem => Boolean(entry));
@@ -151,17 +166,19 @@ export function readChatSendQueue(key: string): QueuedChatSendItem[] {
   }
 }
 
-export function writeChatSendQueue(key: string, items: QueuedChatSendItem[]) {
+/** Whether storage took it. */
+export function writeChatSendQueue(key: string, items: QueuedChatSendItem[]): boolean {
   if (typeof window === "undefined") {
-    return;
+    return false;
   }
   try {
     if (items.length === 0) {
       window.localStorage.removeItem(key);
-      return;
+    } else {
+      window.localStorage.setItem(key, JSON.stringify(items));
     }
-    window.localStorage.setItem(key, JSON.stringify(items));
+    return true;
   } catch {
-    // ignore storage failures
+    return false;
   }
 }

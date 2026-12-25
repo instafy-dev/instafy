@@ -1040,6 +1040,9 @@ that overlay without moving the input. The existing Edit, Send now, Remove and d
 reorder controls remain available. These are pending messages, not sent transcript bubbles.
 Each queued send has its own ID so repeating a prompt counts as a separate request even
 when Studio has to check whether the controller saved it.
+A message the controller could not queue waits on this device instead, for the person who wrote
+it and in its own chat, wherever they go meanwhile. It goes out when that chat is open, its agent
+free and its message box empty.
 Stashed drafts remain a separate, private collection.
 Escape closes the queue or stash overlay and returns focus to its trigger, unless focus has
 already moved elsewhere, for example into the composer to keep typing.

@@ -121,6 +121,8 @@ interface CreateConversationAction {
 }
 
 export type RecoveredDraft = Pick<ConversationState, "draft" | "draftEditorState">;
+/** What a chat's box must still hold to be changed: these words, or this very draft with its editor state. */
+export type ExpectedDraft = Pick<RecoveredDraft, "draft"> & Partial<RecoveredDraft>;
 
 // Use the latest draft in the original chat, even if its editor was unmounted.
 // Never slip a failed question into the next message someone sends.
@@ -136,7 +138,7 @@ export type ConversationsAction =
   | { type: "CLOSE"; id: string }
   | { type: "SET_LIFECYCLE"; id: string; status: ConversationLifecycleStatus }
   | { type: "RETIRE_INTERNAL"; id: string }
-  | { type: "SET_DRAFT"; id: string; draft: string; editorState: string | null; expected?: RecoveredDraft }
+  | { type: "SET_DRAFT"; id: string; draft: string; editorState: string | null; expected?: ExpectedDraft }
   | { type: "SET_REVIEW_DRAFT"; id: string; reviewDraft?: ConversationState["reviewDraft"] }
   | { type: "SET_NEXT_DRAFT"; id: string; nextDraft: string | undefined }
   | { type: "SET_ASSISTANT_ENABLED"; id: string; enabled: boolean }
@@ -587,7 +589,11 @@ export function conversationsReducer(
       // A slow image send can finish after an edit or a tab switch.
       if (action.expected) {
         const chat = state.conversations.find(entry => entry.localId === action.id);
-        if (!chat || chat.draft !== action.expected.draft || chat.draftEditorState !== action.expected.draftEditorState) {
+        const { draft, draftEditorState } = action.expected;
+        const holdsIt = draftEditorState === undefined
+          ? chat?.draft.trim() === draft.trim()
+          : chat?.draft === draft && chat.draftEditorState === draftEditorState;
+        if (!holdsIt) {
           return state;
         }
       }

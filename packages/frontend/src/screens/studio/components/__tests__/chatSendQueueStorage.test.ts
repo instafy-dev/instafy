@@ -2,7 +2,7 @@
 
 import { beforeEach, describe, expect, it } from "vitest";
 import {
-  createChatSendQueueKey,
+  chatSendQueueKeys,
   readChatSendQueue,
   restoreEditedQueueItem,
   writeChatSendQueue,
@@ -26,8 +26,16 @@ describe("chatSendQueueStorage", () => {
     expect(restoreEditedQueueItem(current.map(item), item("b"), ["a", "b", "c"]).map((entry) => entry.id)).toEqual(expected);
   });
 
+  it("never keeps two chats' messages in one place", () => {
+    // A link opened before its chat could be read leaves an empty chat behind,
+    // whose local id is the linked chat's on the server.
+    const leftBehind = chatSendQueueKeys("project-1", "server-c", null, "user-1");
+    const linked = chatSendQueueKeys("project-1", "conv-1", "server-c", "user-1");
+    expect(linked.filter((key) => leftBehind.includes(key))).toEqual([]);
+  });
+
   it("preserves an exact Shared Browser runtime override across reloads", () => {
-    const key = createChatSendQueueKey("project-1", "conversation-1");
+    const [key] = chatSendQueueKeys("project-1", "conversation-1", null, "user-1");
     const item: QueuedChatSendItem = {
       id: "queued-1",
       message: "Click the visible link",
@@ -47,6 +55,7 @@ describe("chatSendQueueStorage", () => {
         runtimeDisplayName: null,
         preferRuntime: true,
       },
+      clientMessageId: "edited-1",
     };
 
     writeChatSendQueue(key, [item]);

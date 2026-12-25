@@ -5,7 +5,14 @@ import { createRoot, type Root } from "react-dom/client";
 import type { MutableRefObject } from "react";
 import { $createLineBreakNode, $createParagraphNode, $createTextNode, $getRoot, createEditor } from "lexical";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { EditingQueuedChatItem, QueuedChatSendItem } from "../chatSendQueueStorage";
+import {
+  chatSendQueueKeys,
+  readChatSendQueue,
+  writeChatSendQueue,
+  type EditingQueuedChatItem,
+  type QueuedChatSendItem,
+} from "../chatSendQueueStorage";
+import { useChatLocalSendQueue } from "../useChatLocalSendQueue";
 import { useChatSendQueueActions } from "../useChatSendQueueActions";
 import type { ServerQueuedChatSendItem } from "../useChatServerSendQueue";
 import { buildServerSendQueuePromptBody, mapServerSendQueueEntryToQueuedItem } from "../useChatServerSendQueue";
@@ -317,9 +324,9 @@ describe("useChatSendQueueActions", () => {
     expect(options.setEditingQueuedItem).not.toHaveBeenCalled();
   });
 
-  it.each(["cancel", "save"])("restores the middle local item to its original position on %s", async (action) => {
+  it.each(["cancel", "save", "save the same words"])("restores the middle local item to its original position on %s", async (action) => {
     const a = createLocalItem({ id: "a", message: "First" });
-    const b = createLocalItem({ id: "b", message: "Middle" });
+    const b = createLocalItem({ id: "b", message: "Middle", clientMessageId: "edited-before" });
     const c = createLocalItem({ id: "c", message: "Third" });
     const added = createLocalItem({ id: "added", message: "Added during edit" });
     const options = createOptions({
@@ -329,12 +336,15 @@ describe("useChatSendQueueActions", () => {
       latestInputValueRef: { current: action === "save" ? "Updated middle" : b.message },
     });
     const result = await renderHook(options);
-    await act(async () => action === "save" ? result.current?.handleRequeueEditedMessage() : result.current?.handleCancelQueuedEdit());
+    await act(async () => action === "cancel" ? result.current?.handleCancelQueuedEdit() : result.current?.handleRequeueEditedMessage());
     const update = vi.mocked(options.setChatSendQueue).mock.calls[0][0];
     const queue = typeof update === "function" ? update([a, c, added]) : update;
     expect(queue.map((item) => item.id)).toEqual(["a", "b", "c", "added"]);
     expect(queue[1].message).toBe(action === "save" ? "Updated middle" : "Middle");
     expect(queue[1].createdAt).toBe(b.createdAt);
+    // Under its old id, the controller would refuse other words as a message it knows.
+    if (action === "save") expect(queue[1].clientMessageId).toMatch(/^[0-9a-f-]{36}$/);
+    else expect(queue[1].clientMessageId).toBe("edited-before");
   });
 
   it("routes the ordinary composer action to Save queue during an edit", async () => {
@@ -616,7 +626,7 @@ describe("useChatSendQueueActions", () => {
       preferRuntime: true,
     };
     const options = createOptions({
-      chatSendQueue: [createLocalItem({ runtimeOverride })],
+      chatSendQueue: [createLocalItem({ runtimeOverride, clientMessageId: "edited-1" })],
       isAssistantTyping: true,
     });
     const resultRef = await renderHook(options);
@@ -630,6 +640,7 @@ describe("useChatSendQueueActions", () => {
       expect.objectContaining({
         message: "Queued locally",
         runtimeOverride,
+        clientMessageId: "edited-1",
       }),
       { allowWhileBusy: true },
     );
@@ -690,6 +701,29 @@ describe("useChatSendQueueActions", () => {
     );
   });
 
+  it.each(["the same panel", "a panel of its own"])("sends what waits in a chat there and once, with another chat opened meanwhile in %s", async (where) => {
+    const queues: Record<string, string[]> = {
+      "chat-a": chatSendQueueKeys("project-1", "chat-a", null, "user-1"),
+      "chat-b": chatSendQueueKeys("project-1", "chat-b", null, "user-1"),
+    };
+    window.localStorage.clear();
+    writeChatSendQueue(queues["chat-a"][0], [createLocalItem()]);
+    let answer!: (sent: boolean) => void;
+    const submitMessage = vi.fn(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+    function Panel({ chat }: { chat: string }) {
+      const [chatSendQueue, setChatSendQueue] = useChatLocalSendQueue(queues[chat]);
+      useChatSendQueueActions(createOptions({ activeConversationId: chat, chatSendQueue, setChatSendQueue, submitMessage }));
+      return null;
+    }
+    const open = (chat: string) => act(async () => root.render(<Panel key={where === "the same panel" ? "" : chat} chat={chat} />));
+    await open("chat-a");
+    await open("chat-b");
+    await act(async () => answer(true));
+    expect(readChatSendQueue(queues["chat-a"][0])).toEqual([]);
+    await open("chat-a");
+    expect(submitMessage).toHaveBeenCalledTimes(1);
+  });
+
   it("drains a local fallback entry as no new typed message", async () => {
     const options = createOptions({
       chatSendQueue: [
@@ -704,6 +738,12 @@ describe("useChatSendQueueActions", () => {
 
     const payload = vi.mocked(options.submitMessage).mock.calls[0][0];
     expect(payload?.metadata).toEqual({ input: null, mentionedUserIds: ["user-1"] });
+    // One message, however often it is tried: under its own id, or a new one once its words were edited.
+    expect(payload?.clientMessageId).toBe("local-1");
+    const edited = createOptions({ chatSendQueue: [createLocalItem({ clientMessageId: "edited-1" })] });
+    await renderHook(edited);
+    await act(async () => { await Promise.resolve(); });
+    expect(vi.mocked(edited.submitMessage).mock.calls[0][0]?.clientMessageId).toBe("edited-1");
   });
 
   it("keeps local fallback entries behind the visible server queue", async () => {

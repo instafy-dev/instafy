@@ -546,7 +546,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
     let flow!: HookResult;
     function Composer() {
       const dispatch = useChatSubmitDispatch({
-        ...options, latestInputValueRef, clearInputEditor, onSubmit, onInputChange: vi.fn(),
+        ...options, latestInputValueRef, clearInputEditor, onSubmit, onInputChange: vi.fn(), clearDraft: vi.fn(),
         mentionableAgentHandles: [], removeSentImageAttachments: vi.fn(),
         setSendingAttachment: vi.fn(), isChatInputFocused: () => true,
       });
@@ -623,7 +623,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
           ...overrides,
         });
         flow = useChatSubmitFlow({ ...options, ...useChatSubmitDispatch({
-          ...options, latestInputValueRef, clearInputEditor: vi.fn(), onSubmit,
+          ...options, latestInputValueRef, clearInputEditor: vi.fn(), clearDraft: vi.fn(), onSubmit,
           onInputChange: (_chat, draft) => update(now => ({ ...now, draft })),
           mentionableAgentHandles: [], removeSentImageAttachments: vi.fn(),
           setSendingAttachment: vi.fn(), isChatInputFocused: () => true,
@@ -704,22 +704,22 @@ describe("useChatSubmitFlow group participation ordering", () => {
       expect(showStatus).toHaveBeenCalledTimes(comesBack);
     });
 
-    // The local queue is of whichever chat is open: the words went out in that one.
+    // Each chat has its queue on this device. The words went out in whichever chat was open.
     it.each([
-      { from: "its own chat", go: {}, queued: 1 },
-      { from: "another chat", go: { activeConversationId: "another" }, queued: 0 },
-      { from: "a closed panel", go: "close" as const, queued: 0 },
-    ])("waits in the local queue only from its own chat, when the server's fails ($from)", async ({ go, queued }) => {
-      const recoverDraft = vi.fn();
-      const enqueueChatSendQueueItem = vi.fn();
+      { from: "its own chat", go: {} },
+      { from: "another chat", go: { activeConversationId: "another" } },
+      { from: "a closed panel", go: "close" as const },
+    ])("waits in its own chat when the server's queue fails, with the person in $from by then", async ({ go }) => {
+      const recoverDraft = vi.fn(), waitsInItsChat = vi.fn(), waitsInTheOpenChat = vi.fn();
       const { render, settle } = await write(senders[2]!, "explicit_octo", {
-        recoverDraft, enqueueChatSendQueueItem, enqueueServerSendQueueItem: vi.fn(async () => false), runtimeReady: true,
+        recoverDraft, enqueueChatSendQueueItem: waitsInItsChat, enqueueServerSendQueueItem: vi.fn(async () => false), runtimeReady: true,
       });
       if (go === "close") await act(async () => root.render(null));
-      else await render(go);
+      else await render({ ...go, enqueueChatSendQueueItem: waitsInTheOpenChat });
       await settle();
-      expect(enqueueChatSendQueueItem).toHaveBeenCalledTimes(queued);
-      expect(recoverDraft).toHaveBeenCalledTimes(1 - queued);
+      expect(waitsInItsChat).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: "hi" }));
+      expect(waitsInTheOpenChat).not.toHaveBeenCalled();
+      expect(recoverDraft).not.toHaveBeenCalled();
     });
 
     it("stops saying that it goes to the running reply once it turns out to be for people", async () => {
