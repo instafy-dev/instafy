@@ -355,8 +355,9 @@ html.marketing-canvas body {
   background-color: var(--marketing-canvas);
 }
 
-/* Prevent iOS/WebKit from auto-zooming focused text-entry controls on mobile. */
-@media (max-width: 639px) {
+/* Prevent iOS/WebKit from auto-zooming focused text-entry controls on touch screens,
+   where a phone in landscape is wider than 639px. */
+@media (max-width: 639px), (pointer: coarse) {
   input:not([type="button"]):not([type="checkbox"]):not([type="color"]):not([type="file"]):not([type="hidden"]):not([type="image"]):not([type="radio"]):not([type="range"]):not([type="reset"]):not([type="submit"]),
   textarea,
   select,
