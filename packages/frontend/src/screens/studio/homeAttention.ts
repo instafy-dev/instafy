@@ -1,10 +1,14 @@
 import { getOrgDisplayName } from "../../org/orgNaming";
 import { spaceDisplayName } from "../../projects/spaceName";
 import type { ConversationState } from "../../conversations/ConversationsProvider";
+import { isTimelineMessage } from "../../conversations/conversationMessageUtils";
 import { withoutSilentRuns } from "../../conversations/groupParticipation";
 import type { NotificationInboxItem } from "../../sdk/instafy";
 import type { RunRecord } from "../../types";
 import { isHiddenByPresentation } from "./components/chatMessageMetadata";
+import { shouldDisplayChatMessage } from "./components/chatMessagePresentation";
+import { isPersonsMessage } from "./components/choiceQuestion";
+import type { ChatMessage } from "./types";
 
 export type HomeAttentionKind = "running" | "queued" | "reply";
 export type HomeFailureStatusLabel = "Run failed" | "Machine unavailable" | "Automation failed" | "Credits exhausted";
@@ -98,13 +102,21 @@ function formatRelativeTimestamp(raw: string | null | undefined): string | null 
   return `${diffDays}d ago`;
 }
 
-// The newest line the chat shows: a line kept out of the transcript (such as
-// the one an Undo leaves in the chat's history) is never its preview.
+/**
+ * The newest thing said in a chat, by a person or an agent. An agent's steps
+ * ("Tool call started: …") are not, nor is a prompt nobody wrote (a goal's next
+ * step, a scheduled run) or a line kept out of the transcript, such as the one
+ * an Undo leaves in the chat's history.
+ */
+export function newestWords(conversation: ConversationState): ChatMessage | null {
+  return conversation.messages.findLast((message) =>
+    message.content.trim().length > 0 && !isHiddenByPresentation(message) &&
+    (message.role === "user" ? isPersonsMessage(message) : !isTimelineMessage(message) && shouldDisplayChatMessage(message)),
+  ) ?? null;
+}
+
 function getConversationPreview(conversation: ConversationState): string | null {
-  const candidate = [...conversation.messages]
-    .reverse()
-    .find((message) => message.content.trim().length > 0 && !isHiddenByPresentation(message));
-  return candidate?.content.trim() ?? null;
+  return newestWords(conversation)?.content.trim() ?? null;
 }
 
 function normalizeConversationIdentity(value: string | null | undefined): string {

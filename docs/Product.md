@@ -731,6 +731,11 @@ chats that would read exactly the same (the same name, space and last update) sh
 counts the chats and opens the newest; the others stay in Chats. A row never calls an update new:
 only **Unread** lists what is unread.
 
+An unread chat's row quotes the newest thing said in it, with the face of the person or agent that
+said it, when the page has the chat. Where it does not, the row leaves the words out: a notification
+carries none, and an older reply is never quoted under a newer message's time. An agent's steps and
+a goal's or an automation's own prompts are not things said.
+
 Narrow panels initially show four unread rows with **View all**; wide panels show up to
 eight. Previews can wrap to two lines in narrow panels. When team filters are available,
 **All** consistently labels rows **Organization · Space**, even when the loaded page contains

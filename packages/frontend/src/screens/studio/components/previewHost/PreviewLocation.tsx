@@ -9,7 +9,7 @@ import { StudioDialogBody, StudioDialogHeader } from "../../../../components/ari
 import { StudioDialogModal } from "../../../../components/aria/StudioModal";
 import { StudioMenu, StudioMenuItem } from "../../../../components/aria/StudioMenu";
 import { StudioPopover } from "../../../../components/aria/StudioPopover";
-import { formatRelativeTimestamp } from "../../homeFeed";
+import { formatRelativeTimestamp } from "../../../../utils/time";
 import { locationPreviewStatus, setLocationStopped, useLocationSites, type LocationSiteMeta, type LocationSiteRecord, type LocationSiteStatus } from "./locationSites";
 import { PreviewFeedbackPlacement } from "./PreviewFeedbackPlacement";
 import { usePreviewFeedbackTimer } from "./usePreviewFeedbackTimer";

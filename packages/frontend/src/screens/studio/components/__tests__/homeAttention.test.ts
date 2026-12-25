@@ -193,6 +193,32 @@ describe("homeAttention", () => {
     expect(entries.map((entry) => entry.preview)).toEqual(["Added the section."]);
   });
 
+  it("previews what someone said, never an agent's step or a prompt nobody wrote", () => {
+    const at = Date.parse("2026-03-16T11:56:00Z");
+    const said: ChatMessage = { ...createMessage("said", "Which header do we keep?", at), role: "user", authorId: "dana" };
+    const step = (id: string, messageType: string, content: string): ChatMessage =>
+      ({ ...createMessage(id, content, at + 1000), messageType });
+    const goalStep: ChatMessage = {
+      ...createMessage("goal-step", "Continue working toward the goal below.", at + 500), role: "user",
+      metadata: { prompt_metadata: { goalContinuation: { turn: 2 } } },
+    };
+    const entries = buildHomeAttentionEntries({
+      currentSpaceName: "Alpha Space",
+      conversations: [createConversation("said", {
+        unreadCount: 1,
+        messages: [
+          said,
+          goalStep,
+          step("tool", "mcp_tool_call", "Tool call started: Read"),
+          step("words", "status", "I'll check both."),
+          step("usage", "token_usage", "Token usage: input 150"),
+        ],
+      })],
+      inboxItems: [],
+    });
+    expect(entries.map((entry) => entry.preview)).toEqual(["Which header do we keep?"]);
+  });
+
   it("derives the visible inbox without consuming replies from the active chat", () => {
     const inboxItems = [
       createInboxItem("controller-a"),
