@@ -6,6 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationState } from "../../../../conversations/conversationState";
 import { mapControllerMessageToChat, mergeAndSortMessages } from "../../../../conversations/conversationMessageUtils";
 import { GOAL_STEP_OWNER, storedGoalStep } from "../../../../conversations/__tests__/storedGoalStepFixture";
+import {
+  forgetPromptsSentFromThisPageForTests,
+  recordSendFailedForPromptSentFromThisPage,
+  rememberPromptSentFromThisPage,
+} from "../../../../conversations/sentPromptRegistry";
 import * as runtimeMenu from "../../../../runtime/runtimeMenuShared";
 import type { ChatMessage } from "../../types";
 import { ConversationMessageRows } from "../ConversationMessageRows";
@@ -876,6 +881,38 @@ describe("ConversationMessageRows", () => {
     expect(container.textContent).not.toContain("goal_update");
     // The line stands between two messages of one person: each names them.
     expect(container.querySelectorAll('[data-testid="chat-human-speaker-label"]')).toHaveLength(2);
+  });
+
+  // A chat opened at one of these lines looked for its row, found none, and
+  // never settled: it loaded nothing older. Search finds the browser's line.
+  it("gives a one-line notice a row a chat can be opened at", async () => {
+    const step = mapControllerMessageToChat(storedGoalStep());
+    const opened = createMessage({
+      id: "opened-browser", role: "user", authorId: GOAL_STEP_OWNER, timestamp: 2,
+      content: "Octo opened Instafy's browser for www.example.test",
+      metadata: { prompt_metadata: { browserRequestOf: "card-1", browserAutoStarted: true } },
+    });
+    for (const [message, line] of [
+      [step, "Continuing the goal: Tidy up the site header"],
+      [opened, "Octo opened Instafy's browser for www.example.test"],
+    ] as const) {
+      await renderSpeakerBoundaryMessages([message], message.id);
+      const row = container.querySelector<HTMLElement>(`[data-chat-scroll-message-id="${message.id}"]`);
+      expect(row?.textContent).toBe(line);
+      expect(row?.dataset.chatMessageTarget).toBe("true");
+      expect(container.querySelector('[data-testid="chat-bubble-user"]')).toBeNull();
+    }
+    // Also at one this page took for unsent, whose answer was lost.
+    rememberPromptSentFromThisPage(opened);
+    recordSendFailedForPromptSentFromThisPage(opened);
+    try {
+      await renderSpeakerBoundaryMessages([opened]);
+      expect(container.querySelector('[data-testid="chat-browser-request-notice"]')).toBeNull();
+      await renderSpeakerBoundaryMessages([opened], opened.id);
+      expect(container.querySelector(`[data-chat-scroll-message-id="${opened.id}"]`)).not.toBeNull();
+    } finally {
+      forgetPromptsSentFromThisPageForTests();
+    }
   });
 
   it("renders a human speaker marker for a user-authored long message", async () => {
