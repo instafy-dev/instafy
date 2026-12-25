@@ -104,10 +104,10 @@ describe("Studio search with the real navigation pickers", () => {
     expect(document.activeElement).toBe(originalInput);
     expect(container.querySelector('[data-testid="sidebar-space-button"]')).toBeNull();
 
-    await act(async () => remove("Search all orgs").click());
+    await act(async () => remove("Search all teams").click());
     expect(input()).toBe(originalInput);
     expect(originalInput.value).toBe("older message");
-    expect(originalInput.getAttribute("aria-label")).toContain("in all orgs");
+    expect(originalInput.getAttribute("aria-label")).toContain("in all teams");
     expect(document.activeElement).toBe(originalInput);
     expect(container.querySelector('button[aria-label="Choose team or space"]')).not.toBeNull();
     expect(document.querySelector('[data-testid="sidebar-team-menu"]')).toBeNull();
