@@ -1116,14 +1116,13 @@ fn build_chatgpt_payload(
         .or_else(|| global_reasoning_effort())
         .unwrap_or("medium");
 
+    // No reasoning summary: this lane's client gets no reasoning items
+    // (`chatgpt_relays_item`), so one would be written only to be dropped here.
     let mut payload = json!({
         "model": model,
         "instructions": instructions.trim(),
         "input": input_items,
-        "reasoning": {
-            "effort": reasoning_effort,
-            "summary": "auto"
-        },
+        "reasoning": { "effort": reasoning_effort },
         "store": false,
         "stream": true,
         "include": [],
@@ -2926,6 +2925,44 @@ mod tests {
             Some("low")
         );
         assert!(payload.get("max_output_tokens").is_none());
+    }
+
+    #[test]
+    fn a_reasoning_summary_is_asked_for_only_where_the_client_gets_it() {
+        let input = [json!({"role": "user", "content": [{"type": "input_text", "text": "Hi"}]})];
+        let chatgpt = build_chatgpt_payload(
+            "gpt-5.5",
+            "You are Codex.",
+            &input,
+            None,
+            None,
+            Some("low"),
+            false,
+            None,
+            None,
+            false,
+            None,
+            None,
+        );
+        assert_eq!(chatgpt["reasoning"], json!({"effort": "low"}));
+        let api_key = build_openai_payload(
+            "gpt-5.5",
+            "You are Codex.",
+            &input,
+            None,
+            None,
+            Some("low"),
+            false,
+            None,
+            None,
+            false,
+            None,
+            None,
+        );
+        assert_eq!(
+            api_key["reasoning"],
+            json!({"effort": "low", "summary": "auto"})
+        );
     }
 
     #[test]
