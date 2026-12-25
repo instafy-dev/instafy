@@ -2430,11 +2430,11 @@ async fn list_project_members(
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct HumanProfileResponse {
-    user_id: Uuid,
-    display_name: Option<String>,
-    avatar_url: Option<String>,
-    bio: Option<String>,
+pub(crate) struct HumanProfileResponse {
+    pub(crate) user_id: Uuid,
+    pub(crate) display_name: Option<String>,
+    pub(crate) avatar_url: Option<String>,
+    pub(crate) bio: Option<String>,
 }
 
 // Match the browser profile defaults' JavaScript trim()/\s normalization,
