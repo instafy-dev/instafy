@@ -43,6 +43,12 @@ type UseChatComposerLayoutStateOptions = {
   inputValue: string;
   isChatInputFocused: () => boolean;
   isHistoryLoading: boolean;
+  /** The last page of older messages failed, and its error shows above the rows. */
+  olderHistoryFailed: boolean;
+  /** Of a chat opened at a message: the window around it, and how the messages after it load. */
+  openedWindowKey: string | null;
+  newerHistoryLoading: boolean;
+  newerHistoryFailed: boolean;
   lastComposerScrollTopRef: MutableRefObject<number>;
   lastScrollHeightRef: MutableRefObject<number>;
   pinnedScrollTopRef: MutableRefObject<number | null>;
@@ -74,6 +80,10 @@ export function useChatComposerLayoutState({
   inputValue,
   isChatInputFocused,
   isHistoryLoading,
+  olderHistoryFailed,
+  openedWindowKey,
+  newerHistoryLoading,
+  newerHistoryFailed,
   lastComposerScrollTopRef,
   lastScrollHeightRef,
   pinnedScrollTopRef,
@@ -136,6 +146,17 @@ export function useChatComposerLayoutState({
     }
   });
 
+  // The transcript loads one way at a time. A reader who reaches the top while
+  // an opened message loads what came after it has nothing left to scroll there,
+  // so the messages before it are asked for once those are in.
+  const waitsAtTopRef = useRef(false);
+  useLayoutEffect(() => { waitsAtTopRef.current = false; }, [openedWindowKey]);
+  useEffect(() => {
+    if (newerHistoryLoading || !waitsAtTopRef.current) return;
+    waitsAtTopRef.current = false;
+    if (!newerHistoryFailed) requestOlderMessages();
+  }, [newerHistoryFailed, newerHistoryLoading, requestOlderMessages]);
+
   const handleScroll = useCallback(() => {
     const node = scrollContainerRef.current;
     if (!node || node.clientHeight <= 0 || autoScrollPendingRef.current) {
@@ -185,10 +206,13 @@ export function useChatComposerLayoutState({
         }
       }
     }
+    waitsAtTopRef.current = newerHistoryLoading && !fromPin && currentScrollTop <= HISTORY_PREFETCH_MIN_THRESHOLD_PX;
     if (
       hasMoreHistory &&
       !isHistoryLoading &&
       !fromPin &&
+      // The error of a failed page moves the rows: that is no ask to try again.
+      (!olderHistoryFailed || scrollDelta < 0) &&
       currentScrollTop <= getHistoryPrefetchThresholdPx(node.clientHeight, scrollDelta)
     ) {
       requestOlderMessages();
@@ -199,6 +223,8 @@ export function useChatComposerLayoutState({
     hasMoreHistory,
     isChatInputFocused,
     isHistoryLoading,
+    newerHistoryLoading,
+    olderHistoryFailed,
     lastComposerScrollTopRef,
     lastScrollHeightRef,
     pinnedScrollTopRef,

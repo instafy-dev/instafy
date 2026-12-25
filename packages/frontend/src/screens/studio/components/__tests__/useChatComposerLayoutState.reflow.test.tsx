@@ -18,8 +18,11 @@ let heightRef: MutableRefObject<number> | null = null;
 let pinnedRef: MutableRefObject<number | null> | null = null;
 const box = { width: 1152, height: 848, scrollHeight: 1578 };
 
-function Harness({ requestOlderMessages, mobile = false, inputValue = "" }: {
+function Harness({ requestOlderMessages, loading, failed, openedWindow = null, mobile = false, inputValue = "" }: {
   requestOlderMessages?: () => void;
+  loading?: "older" | "newer";
+  failed?: "older" | "newer";
+  openedWindow?: string | null;
   mobile?: boolean;
   inputValue?: string;
 }) {
@@ -48,13 +51,18 @@ function Harness({ requestOlderMessages, mobile = false, inputValue = "" }: {
     imageAttachmentCount: 0,
     inputValue,
     isChatInputFocused: () => document.activeElement?.tagName === "TEXTAREA",
-    isHistoryLoading: false,
+    isHistoryLoading: Boolean(loading),
+    olderHistoryFailed: failed === "older",
+    openedWindowKey: openedWindow,
+    newerHistoryLoading: loading === "newer",
+    newerHistoryFailed: failed === "newer",
     lastComposerScrollTopRef: lastTop,
     lastScrollHeightRef: lastHeight,
     pinnedScrollTopRef: pinned,
     queuedSummaryItemCount: 0,
     recordScrollPosition: () => {},
-    requestOlderMessages: requestOlderMessages ?? (() => {}),
+    // As ChatPanel has it, a new function whenever loading changes.
+    requestOlderMessages: () => requestOlderMessages?.(),
     rootRef,
     scrollContainerRef,
     sendingAttachment: false,
@@ -166,6 +174,64 @@ it("prefetches two screens ahead on the way up without loading on a bottom pin o
   expect(load).toHaveBeenCalledOnce();
   await scrollEvent(1250);
   expect(load).toHaveBeenCalledOnce();
+});
+
+// A chat opened at an old message goes on loading for the end of that turn. A
+// reader who scrolled up meanwhile was at the top when it was done, where
+// nothing scrolls any more, and the messages before never loaded.
+describe("useChatComposerLayoutState: scrolling up while an opened message loads on", () => {
+  const show = async (load: () => void, props: Omit<Parameters<typeof Harness>[0], "requestOlderMessages"> = {}) =>
+    act(async () => root.render(<Harness openedWindow="opened" {...props} requestOlderMessages={load} />));
+
+  beforeEach(() => Object.assign(box, { height: 700, scrollHeight: 4000 }));
+
+  it("asks for the messages before once, when what came after is in", async () => {
+    const load = vi.fn();
+    await show(load, { loading: "newer" });
+    for (const top of [2000, 0]) await scrollEvent(top);
+    expect(load).not.toHaveBeenCalled();
+    await show(load);
+    expect(load).toHaveBeenCalledOnce();
+    // The next page that way asks for nothing by itself.
+    await show(load, { loading: "newer" });
+    await show(load);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { what: "the reader went back down, also in a short window", tops: [900, 0, 700], after: {} },
+    { what: "what came after failed to load, whose Retry stays", tops: [900, 0], after: { failed: "newer" as const } },
+    { what: "the reader returned to the live chat", tops: [900, 0], after: { openedWindow: null } },
+    { what: "another message was opened", tops: [900, 0], after: { openedWindow: "another" } },
+  ])("asks for nothing when $what", async ({ tops, after }) => {
+    const load = vi.fn();
+    Object.assign(box, { scrollHeight: 1700 });
+    await show(load, { loading: "newer" });
+    for (const top of tops) await scrollEvent(top);
+    await show(load, after);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("asks once while a page of older messages is on its way", async () => {
+    const load = vi.fn();
+    await show(load, { loading: "older" });
+    for (const top of [2000, 0]) await scrollEvent(top);
+    await show(load);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  // Its error moved the rows, each move asked again, and so on without an end.
+  it("tries a failed page of older messages again only for a reader who scrolls up", async () => {
+    const load = vi.fn();
+    await show(load);
+    await scrollEvent(100);
+    load.mockClear();
+    await show(load, { failed: "older" });
+    for (const top of [100, 136, 136]) await scrollEvent(top);
+    expect(load).not.toHaveBeenCalled();
+    await scrollEvent(90);
+    expect(load).toHaveBeenCalledOnce();
+  });
 });
 
 describe("useChatComposerLayoutState: a reflow is not the reader scrolling", () => {
