@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import type { ChatMessage } from "../../screens/studio/types";
+import { mapControllerMessageToChat } from "../conversationMessageUtils";
 import {
   countNewUnreadAssistantMessages,
   countNewUnreadConversationMessages,
   isUnreadEligibleAssistantMessage,
   isUnreadEligibleConversationMessage,
 } from "../unreadCount";
+import { GOAL_STEP_OWNER, storedGoalStep } from "./storedGoalStepFixture";
 
 function createMessage(overrides: Partial<ChatMessage>): ChatMessage {
   return {
@@ -46,6 +48,27 @@ describe("isUnreadEligibleConversationMessage", () => {
         "current-user",
       ),
     ).toBe(false);
+  });
+
+  // Every step of a teammate's goal counted as a new message of theirs, up to a hundred for one goal.
+  it("leaves out a goal's own next step, but not a goal its owner goes on with by hand", () => {
+    const step = mapControllerMessageToChat(storedGoalStep());
+    expect(step).toMatchObject({ role: "user", authorId: GOAL_STEP_OWNER });
+    expect(isUnreadEligibleConversationMessage(step, "teammate")).toBe(false);
+    expect(countNewUnreadConversationMessages([], [step], "teammate")).toBe(0);
+
+    const byHand = mapControllerMessageToChat(storedGoalStep({
+      promptMetadata: { goalContinuation: { goalId: "goal-1", turn: 2, source: "manual_resume" } },
+    }));
+    expect(isUnreadEligibleConversationMessage(byHand, "teammate")).toBe(true);
+  });
+
+  it.each([
+    ["the turn that continues a browser card", { browserRequestOf: "job:1", browserAutoStarted: true }],
+    ["the turn that hands back what it found", { browserHandBack: { browserJobId: "1" } }],
+  ])("leaves out what Studio sent for Octo's browser: %s", (_what, prompt) => {
+    const message = createMessage({ role: "user", authorId: "teammate", content: "Octo went on", metadata: { prompt_metadata: prompt } });
+    expect(isUnreadEligibleConversationMessage(message, "current-user")).toBe(false);
   });
 
   it("does not treat a user message as unread when its ownership is unknown", () => {

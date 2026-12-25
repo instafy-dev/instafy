@@ -1,5 +1,7 @@
 import type { ChatMessage } from "../screens/studio/types";
+import { isBrowserNoticePrompt } from "../screens/studio/components/browserHandBack";
 import { isHiddenByPresentation } from "../screens/studio/components/chatMessageMetadata";
+import { isAutomaticGoalStep } from "./conversationGoals";
 import { isTimelineMessage } from "./conversationMessageUtils";
 
 // A line kept out of the transcript (`presentation.hidden`, such as the one an
@@ -15,7 +17,10 @@ export function isUnreadEligibleConversationMessage(
   if (isUnreadEligibleAssistantMessage(message)) {
     return true;
   }
-  if (message.role !== "user" || isHiddenByPresentation(message)) {
+  // A goal's next step, and what Studio sends for Octo's browser, are stored in
+  // a person's name, but nobody wrote them: the chat shows one quiet line in
+  // their place, or nothing. The controller's notifications leave them out too.
+  if (message.role !== "user" || isHiddenByPresentation(message) || isAutomaticGoalStep(message) || isBrowserNoticePrompt(message)) {
     return false;
   }
 

@@ -88,6 +88,12 @@ Home's feed and no unread reply in Home. The lead's reply carries the plan, and
 a helper's question to a person (an `action_request` with a
 `userInputRequestId`) still notifies.
 
+A message nobody wrote never notifies either. A [goal's](Architecture.md#conversation-goals)
+next step, the turn that continues a browser card and the one that hands back
+what it found are stored in a person's name, though the controller or Studio sent
+them. Studio's unread counts leave out the same ones (`unreadCount.ts`). A goal
+its person goes on with by hand is their own message and notifies.
+
 `notification_event_types` is the versioned registry. V1 events store an empty
 payload; display text comes from static templates, not source content. To add a
 category of product events, add a registry entry, its authorization rule and
