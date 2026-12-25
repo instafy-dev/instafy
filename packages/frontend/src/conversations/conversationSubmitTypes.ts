@@ -32,6 +32,8 @@ export interface SubmitConversationOptions {
   callerReportsAttachmentErrors?: boolean;
   editorState?: string | null;
   agentHandles?: string[];
+  /** Whom the send is for, where that was settled before it (resolvePromptAgentSelection). */
+  targetAgentHandles?: readonly string[];
   /** The agent the chat's goal is with, whom a plain `/goal resume` goes on with (latestGoalAgentHandle). */
   goalAgentHandle?: string | null;
   dispatchInput?: string | null;

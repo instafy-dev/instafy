@@ -851,6 +851,9 @@ pub(crate) const AGENT_EVALUATION_DECISION: &str = "agent_evaluation";
 pub(crate) const SKILL_MODE_AMBIENT_REASON: &str = "skill_mode_ambient";
 pub(crate) const AUTOMATION_NOTHING_TO_REPORT_REASON: &str = "automation_nothing_to_report";
 pub(crate) const AGENT_DECLINED_REASON: &str = "agent_declined";
+/// Why an agent nobody asked stayed out that did not decline: it can't work,
+/// as its chat had been told (crate::agent::before_speaking::fails_out_of_sight).
+pub(crate) const AGENT_FAILED_REASON: &str = "agent_failed";
 /// Exact bare token an agent emits as its whole answer to decline a marked
 /// evaluation turn.
 pub(crate) const DECLINE_SENTINEL: &str = "NO_RESPONSE";
@@ -858,8 +861,8 @@ pub(crate) const DECLINE_SENTINEL: &str = "NO_RESPONSE";
 /// in place of the decline word (docs/Automations.md).
 pub(crate) const NOTHING_TO_REPORT: &str = "Nothing to report.";
 /// What ends the turn of an agent nobody asked that let itself be seen, with a
-/// word or a changed file, and then declined after all
-/// (docs/Group-Conversation-Participation.md).
+/// word, a changed file or a failure it tries again after, and then declined
+/// after all (docs/Group-Conversation-Participation.md).
 pub(crate) const NOTHING_TO_ADD: &str = "Nothing to add.";
 /// `details.kind` of the hidden line that ends either in the conversation.
 pub(crate) const NOTHING_TO_REPORT_KIND: &str = "nothing_to_report";
@@ -876,13 +879,14 @@ fn agent_evaluation_marker_with_reason(reason: &str) -> JsonValue {
     })
 }
 
-/// Replaces the evaluation's marker once its agent declined. It keeps that
+/// Replaces the evaluation's marker once its agent stayed out, with why
+/// ([`AGENT_DECLINED_REASON`] or [`AGENT_FAILED_REASON`]). It keeps that
 /// marker's reason as `evaluationReason`, so what the turn still does is read
 /// as an automation's or a shared chat's.
-pub(crate) fn agent_declined_marker(evaluation_reason: Option<&str>) -> JsonValue {
+pub(crate) fn agent_stayed_out_marker(reason: &str, evaluation_reason: Option<&str>) -> JsonValue {
     let mut marker = serde_json::json!({
         "decision": "silent",
-        "reason": AGENT_DECLINED_REASON,
+        "reason": reason,
         "enforcedBy": "runtime-controller",
     });
     if let Some(reason) = evaluation_reason {
@@ -967,7 +971,7 @@ pub(crate) fn job_payload_marks_agent_declined(job_payload: &JsonValue) -> bool 
 }
 
 /// Why the controller lets a job's agent decide whether to answer: the reason
-/// on its evaluation marker, which a decline keeps ([`agent_declined_marker`]).
+/// on its evaluation marker, which a decline keeps ([`agent_stayed_out_marker`]).
 pub(crate) fn job_payload_evaluation_reason(job_payload: &JsonValue) -> Option<&str> {
     let metadata = job_payload.get("metadata")?;
     let key = if metadata_marks_agent_evaluation(metadata) {
@@ -2257,7 +2261,7 @@ mod tests {
                 "{evaluation}"
             );
             let declined = serde_json::json!({
-                "metadata": { "groupParticipation": super::agent_declined_marker(reason) }
+                "metadata": { "groupParticipation": super::agent_stayed_out_marker(super::AGENT_DECLINED_REASON, reason) }
             });
             assert!(super::job_payload_marks_agent_declined(&declined));
             assert_eq!(super::job_payload_evaluation_reason(&declined), reason);
@@ -2271,7 +2275,7 @@ mod tests {
         }
         // One recorded before declines kept it says neither.
         let declined = serde_json::json!({
-            "metadata": { "groupParticipation": super::agent_declined_marker(None) }
+            "metadata": { "groupParticipation": super::agent_stayed_out_marker(super::AGENT_DECLINED_REASON, None) }
         });
         assert!(super::job_payload_marks_agent_declined(&declined));
         assert!(!super::job_payload_marks_quiet_automation(&declined));

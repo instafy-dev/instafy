@@ -76,6 +76,9 @@ const AUTOMATIC_RETRY_ALIASES: [&str; 2] = [AUTOMATIC_RETRY_KEY, "automatic_retr
 /// Studio's marks on a resend it sent by itself.
 const RETRY_AUTOMATIC_KEY: &str = "retryAutomatic";
 const RETRY_OF_MESSAGE_ID_KEY: &str = "retryOfMessageId";
+/// Studio's mark on a stopped turn's words sent again, the Stop's notice
+/// (`CONTINUED_STOP_METADATA_KEY`).
+const CONTINUED_STOP_KEY: &str = "continuedStopMessageId";
 /// Nested copies of the message metadata a client could also fill in.
 const NESTED_METADATA_KEYS: [&str; 3] = ["prompt_metadata", "promptMetadata", "details"];
 const AUTOMATIC_RETRY_VERSION: u64 = 1;
@@ -261,6 +264,27 @@ pub(crate) fn automatic_retry_claim(metadata: &JsonValue) -> Option<Uuid> {
         .as_str()
         .map(str::trim)
         .and_then(|raw| Uuid::parse_str(raw).ok())
+}
+
+/// Whether a person's press on an agent's own turn sent its words again: Try
+/// again where it failed, Continue or Retry where someone stopped it. The
+/// press asks that agent, as naming it would. Instafy's own retry asks nobody.
+pub(crate) fn is_sent_again_by_hand(metadata: &JsonValue) -> bool {
+    let names_a_message = |key: &str| {
+        metadata
+            .get(key)
+            .and_then(JsonValue::as_str)
+            .is_some_and(|id| !id.trim().is_empty())
+    };
+    names_a_message(CONTINUED_STOP_KEY)
+        || (names_a_message(RETRY_OF_MESSAGE_ID_KEY)
+            && metadata.get(RETRY_AUTOMATIC_KEY) != Some(&JsonValue::Bool(true)))
+}
+
+/// Whether the job tries a failed turn again, whose card in the chat says
+/// "Trying again…" until this one's end is there.
+pub(crate) fn is_retry(job_payload: &JsonValue) -> bool {
+    job_payload["metadata"][RETRY_OF_MESSAGE_ID_KEY].is_string()
 }
 
 /// The rest of an automatic retry's checks, for conversation `$1`, the failed

@@ -174,6 +174,42 @@ describe("assistantMentions", () => {
     });
   });
 
+  describe("a prompt whose agents were settled before it was sent", () => {
+    const send = (input: Partial<Parameters<typeof resolvePromptAgentSelection>[0]>) =>
+      resolvePromptAgentSelection({
+        prompt: "And which candles?",
+        assistantEnabled: true,
+        extraAgentHandles: [],
+        configuredAgentHandles: ["sloth"],
+        stickyMentionedAgent: null,
+        ...input,
+      });
+
+    it("goes to them, as if its words named them, where it would go elsewhere now", () => {
+      // The person was talking to Sloth, which a reload forgets.
+      const toSloth = send({ targetAgentHandles: ["sloth"] });
+      expect(toSloth.explicitMentionedHandles).toEqual(["sloth"]);
+      expect(toSloth.mentionedHandles).toEqual(["sloth"]);
+      expect(toSloth.targetHandles).toEqual(["sloth"]);
+      expect(toSloth.nextStickyMentionedAgent).toBeNull();
+      // Of the two its words name, only one was stopped.
+      expect(send({ prompt: "@sloth draw it, @octo check it", targetAgentHandles: ["octo"] }).targetHandles).toEqual(["octo"]);
+    });
+
+    it("names nobody new where it goes to them anyway", () => {
+      const typed = send({});
+      expect(typed.explicitMentionedHandles).toEqual([]);
+      expect(send({ targetAgentHandles: ["octo"] })).toEqual(typed);
+      const toSloth = send({ stickyMentionedAgent: "sloth" });
+      expect(send({ stickyMentionedAgent: "sloth", targetAgentHandles: ["sloth"] })).toEqual(toSloth);
+    });
+
+    it("goes where the same words would when they can't be asked here any more", () => {
+      expect(send({ targetAgentHandles: ["retired"] })).toEqual(send({}));
+      expect(send({ targetAgentHandles: [] })).toEqual(send({}));
+    });
+  });
+
   it("routes follow-ups to last mentioned custom agent without pinned handles", () => {
     const first = resolvePromptAgentSelection({
       prompt: "@sloth how are you?",

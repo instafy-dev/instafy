@@ -2945,12 +2945,13 @@ pub(crate) async fn agent_message(
     if evaluating && speaks {
         if crate::group_participation::is_group_participation_decline_sentinel(content_trimmed) {
             if !run_has_answered(&transaction, &project_id, run_id).await? {
-                record_agent_evaluation_decline(
+                record_agent_stayed_out(
                     &transaction,
                     &project_id,
                     &job_uuid,
                     run_id,
                     &job_payload,
+                    crate::group_participation::AGENT_DECLINED_REASON,
                 )
                 .await?;
                 transaction.commit().await.map_err(|error| {
@@ -3325,17 +3326,20 @@ async fn run_has_assistant_message(
         })
 }
 
-/// Record a swallowed authenticated evaluation decline on the job payload
-/// (and run metadata) so the transcript shows that arbitration happened even
-/// though no assistant message was persisted.
-async fn record_agent_evaluation_decline(
+/// Record on the job payload (and run metadata) that an evaluation's agent
+/// stayed out, and why (`group_participation::agent_stayed_out_marker`): the
+/// transcript shows that arbitration happened even though no assistant message
+/// was persisted.
+pub(crate) async fn record_agent_stayed_out(
     transaction: &tokio_postgres::Transaction<'_>,
     project_id: &Uuid,
     job_id: &Uuid,
     run_id: Option<Uuid>,
     job_payload: &JsonValue,
+    reason: &str,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let marker = crate::group_participation::agent_declined_marker(
+    let marker = crate::group_participation::agent_stayed_out_marker(
+        reason,
         crate::group_participation::job_payload_evaluation_reason(job_payload),
     );
     let marker_param = PgJson(&marker);
@@ -3359,7 +3363,7 @@ async fn record_agent_evaluation_decline(
         .await
         .map_err(|error| {
             internal_error(format!(
-                "failed to record agent evaluation decline on job: {error}"
+                "failed to record on the job that its agent stayed out: {error}"
             ))
         })?;
     if let Some(run_uuid) = run_id {
@@ -3379,7 +3383,7 @@ async fn record_agent_evaluation_decline(
             .await
             .map_err(|error| {
                 internal_error(format!(
-                    "failed to record agent evaluation decline on run: {error}"
+                    "failed to record on the run that its agent stayed out: {error}"
                 ))
             })?;
     }
@@ -4287,17 +4291,24 @@ pub(crate) async fn agent_complete(
     let swallowed =
         silent_completion && !run_has_answered(&transaction, &project_id, run_id).await?;
     let nobody_asked = before_speaking::nobody_asked(&job_payload);
+    // Nor does the failure of an agent nobody asked, once the chat knows that
+    // this agent can't work, unless the turn left changed files behind.
+    let fails_out_of_sight = job_status == "failed"
+        && !crate::system_turns::artifacts_wrote_files(&artifacts_value)
+        && before_speaking::fails_out_of_sight(&transaction, &job_uuid, &job_payload).await?;
     // What a decline still leaves in the conversation: the line that ends a
     // turn people can see. An automation's quiet run has a thread of its own,
     // and an agent nobody asked may have said that it would look into
-    // something, or changed files, before it stayed out after all. Any other
-    // decline leaves no trace.
+    // something, or changed files, before it stayed out after all, or try a
+    // turn again whose failure the chat shows. Any other decline leaves no
+    // trace.
     let quiet_end = if !swallowed {
         None
     } else if crate::group_participation::job_payload_marks_quiet_automation(&job_payload) {
         Some(crate::group_participation::NOTHING_TO_REPORT)
     } else if nobody_asked
-        && (crate::system_turns::artifacts_wrote_files(&artifacts_value)
+        && (crate::system_turns::is_retry(&job_payload)
+            || crate::system_turns::artifacts_wrote_files(&artifacts_value)
             || match job_row_conversation_id {
                 Some(conversation_id) => {
                     before_speaking::has_spoken(
@@ -4552,7 +4563,7 @@ pub(crate) async fn agent_complete(
         // A turn that ends quietly where people can see it ends like any
         // other, with a line that is no message of its own
         // ([`end_quiet_run_with`]).
-        let posts_nothing = swallowed && quiet_end.is_none();
+        let posts_nothing = (swallowed && quiet_end.is_none()) || fails_out_of_sight;
         // A message the runtime sent straight to Instafy's browser ends with
         // its card alone: the card is the turn's answer, and Studio opens it
         // by itself. Such a turn posts no reply of its own, not even a blank
@@ -4684,13 +4695,18 @@ pub(crate) async fn agent_complete(
         // authenticated evaluation decline swallow must cover this path too:
         // a marked run completing with the bare sentinel (and no visible
         // answer streamed earlier) records the decline and posts no reply.
-        if swallowed {
-            record_agent_evaluation_decline(
+        if swallowed || fails_out_of_sight {
+            record_agent_stayed_out(
                 &transaction,
                 &project_id,
                 &job_uuid,
                 run_id,
                 &job_payload,
+                if swallowed {
+                    crate::group_participation::AGENT_DECLINED_REASON
+                } else {
+                    crate::group_participation::AGENT_FAILED_REASON
+                },
             )
             .await?;
         }
@@ -4956,7 +4972,7 @@ pub(crate) async fn agent_complete(
         billing_prompt_id: run_prompt_id.or(job_prompt_id),
         leased_runtime_id,
         job_payload,
-        silent: silent_completion,
+        silent: silent_completion || fails_out_of_sight,
         outcome: outcome_lower,
         run_succeeded: run_status == "success",
         summary,
@@ -4998,7 +5014,8 @@ struct CompletionSettlement {
     billing_prompt_id: Option<Uuid>,
     leased_runtime_id: Option<Uuid>,
     job_payload: JsonValue,
-    /// An explicit decline is silence, not activity: Home lists no row.
+    /// An explicit decline is silence, not activity: Home lists no row. Nor
+    /// does it for a failure kept out of the chat.
     silent: bool,
     outcome: String,
     run_succeeded: bool,

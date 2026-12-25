@@ -538,6 +538,8 @@ describe("isSilentRun", () => {
     ["queued", unasked, true],
     ["in_progress", unasked, true],
     ["success", declined("skill_mode_ambient"), true],
+    // It can't work, which its chat was told before.
+    ["failed", { groupParticipation: { decision: "silent", reason: "agent_failed", evaluationReason: "skill_mode_ambient" } }, true],
     // Stopped before it said anything, or never started.
     ["canceled", unasked, true],
     ["canceled", awayFromComputer, true],

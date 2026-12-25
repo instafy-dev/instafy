@@ -6,7 +6,8 @@
 //! nobody in the chat is to see that it looked. The steps it takes meanwhile
 //! are kept, as any turn's are, but held back from the chat. Its first words,
 //! its answer or its failure bring them out, and the turn is then shown as any
-//! other. If it declines, they stay where they are.
+//! other. If it declines, they stay where they are, and so they do if it fails
+//! once more in a chat that was told it can't work.
 
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value as JsonValue};
@@ -122,4 +123,60 @@ pub(super) async fn bring_out(
         .collect();
     steps.sort_by_key(|step| step.created_at);
     Ok(steps.split_off(steps.len().saturating_sub(MOST_SENT_OUT)))
+}
+
+/// Whether the failure of the job, of the turn it ran, stays out of the chat:
+/// nobody asked its agent, which has said nothing, and the chat was told in the
+/// last day that this agent can't work. It has completed no turn there since.
+///
+/// An agent whose AI is signed out or out of credits fails at once, and would
+/// answer every message people write to each other with the same failure and a
+/// notification to everyone. Asked by name, it always says why it failed, and
+/// so does a retry of a failure the chat shows.
+pub(crate) async fn fails_out_of_sight(
+    transaction: &Transaction<'_>,
+    job_id: &Uuid,
+    job_payload: &JsonValue,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    if !nobody_asked(job_payload) || crate::system_turns::is_retry(job_payload) {
+        return Ok(false);
+    }
+    transaction
+        .query_opt(
+            &format!(
+                "select exists (
+                     select 1 from conversation_messages told
+                      where told.conversation_id = job.conversation_id
+                        and told.created_at > now() - interval '1 day'
+                        and told.role = 'assistant'
+                        and told.created_by is null
+                        and told.metadata ->> 'outcome' = 'failed'
+                        and told.metadata #>> '{{agent,id}}'
+                            is not distinct from job.payload #>> '{{metadata,agent,id}}'
+                        and not exists (
+                            select 1 from agent_jobs worked
+                             where worked.conversation_id = job.conversation_id
+                               and worked.status = 'completed'
+                               and worked.completed_at > told.created_at
+                               and worked.payload #>> '{{metadata,agent,id}}'
+                                   is not distinct from job.payload #>> '{{metadata,agent,id}}'
+                        )
+                 ) and not exists (
+                     select 1 from conversation_messages
+                      where conversation_id = job.conversation_id
+                        and created_at >= job.created_at and run_id = job.run_id
+                        and {AGENT_SPEAKS_SQL}
+                 )
+                   from agent_jobs job
+                  where job.id = $1"
+            ),
+            &[job_id],
+        )
+        .await
+        .map(|row| row.is_some_and(|row| row.get(0)))
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to check whether a chat was told that an agent can't work: {error}"
+            ))
+        })
 }

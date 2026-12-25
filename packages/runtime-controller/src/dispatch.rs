@@ -5570,6 +5570,7 @@ fn should_enforce_ambient_group_participation(input: AmbientDispatchGateInput<'_
         || input.prompt_text.trim_start().starts_with('/')
         || prompt_contains_explicit_octo_mention(input.prompt_text)
         || metadata_marks_special_dispatch(input.metadata)
+        || crate::system_turns::is_sent_again_by_hand(input.metadata)
     {
         return false;
     }
@@ -8038,6 +8039,23 @@ mod tests {
                 "goalContinuation": { "turn": 2 }
             })
         ));
+        // A press on an agent's own turn asks that agent. Instafy's own retry
+        // asks nobody.
+        for (metadata, asks_whether_to_join_in) in [
+            (json!({ "retryOfMessageId": "failure" }), false),
+            (json!({ "continuedStopMessageId": "stop" }), false),
+            (
+                json!({ "retryOfMessageId": "failure", "retryAutomatic": true }),
+                true,
+            ),
+            (json!({ "retryOfMessageId": null }), true),
+        ] {
+            assert_eq!(
+                ambient_gate_for("Shall we bring candles?", "feature", &metadata),
+                asks_whether_to_join_in,
+                "{metadata}"
+            );
+        }
         assert!(!ambient_gate_for(
             "/goal start Ship the release",
             "feature",

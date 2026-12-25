@@ -20362,9 +20362,10 @@ async fn automation_silence_is_opt_in_success_only_and_keeps_runs_observable() -
                 .get("payload");
             assert_eq!(
                 declined_job.0["metadata"]["groupParticipation"],
-                crate::group_participation::agent_declined_marker(Some(
-                    crate::group_participation::AUTOMATION_NOTHING_TO_REPORT_REASON
-                )),
+                crate::group_participation::agent_stayed_out_marker(
+                    crate::group_participation::AGENT_DECLINED_REASON,
+                    Some(crate::group_participation::AUTOMATION_NOTHING_TO_REPORT_REASON)
+                ),
                 "streamed decline must be recorded on the job for {}",
                 case.name
             );
@@ -20374,9 +20375,10 @@ async fn automation_silence_is_opt_in_success_only_and_keeps_runs_observable() -
                 .get("metadata");
             assert_eq!(
                 declined_run.0["groupParticipation"],
-                crate::group_participation::agent_declined_marker(Some(
-                    crate::group_participation::AUTOMATION_NOTHING_TO_REPORT_REASON
-                )),
+                crate::group_participation::agent_stayed_out_marker(
+                    crate::group_participation::AGENT_DECLINED_REASON,
+                    Some(crate::group_participation::AUTOMATION_NOTHING_TO_REPORT_REASON)
+                ),
                 "streamed decline must be recorded on the run for {}",
                 case.name
             );

@@ -383,9 +383,10 @@ async fn a_quiet_run_stays_quiet_after_words_and_steps() -> anyhow::Result<()> {
                     &[&run.run_id],
                 )
                 .await?;
-            let declined = crate::group_participation::agent_declined_marker(Some(
-                crate::group_participation::AUTOMATION_NOTHING_TO_REPORT_REASON,
-            ));
+            let declined = crate::group_participation::agent_stayed_out_marker(
+                crate::group_participation::AGENT_DECLINED_REASON,
+                Some(crate::group_participation::AUTOMATION_NOTHING_TO_REPORT_REASON),
+            );
             assert_eq!(row.get::<_, String>("status"), "success");
             assert_eq!(
                 row.get::<_, Option<String>>("last_message").as_deref(),

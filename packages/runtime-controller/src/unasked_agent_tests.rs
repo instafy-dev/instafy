@@ -10,6 +10,8 @@ const QUESTION: &str = "Should we keep the blue version?";
 /// A turn that nobody asked for, in a chat with a teammate who has it open.
 struct UnaskedRun {
     run: QuietRun,
+    project_id: Uuid,
+    owner: Uuid,
     teammate: Uuid,
     /// The chat's row of the question.
     question_id: Uuid,
@@ -24,6 +26,116 @@ impl std::ops::Deref for UnaskedRun {
 }
 
 impl UnaskedRun {
+    /// The owner sends the question to the chat, with `metadata` of the
+    /// press that sent it, and the space's runtime takes the turn it starts.
+    async fn start(
+        state: &AppState,
+        project_id: Uuid,
+        owner: Uuid,
+        teammate: Uuid,
+        conversation_id: Uuid,
+        metadata: serde_json::Value,
+    ) -> anyhow::Result<Self> {
+        let pool = &state.pool;
+        let mut request = ambient_group_dispatch_request(&project_id, &conversation_id)?;
+        for (key, value) in metadata.as_object().unwrap() {
+            request.metadata[key.as_str()] = value.clone();
+        }
+        let run_id = dispatch::process_dispatch_prompt(
+            state,
+            &RequestContext {
+                user_id: Some(owner),
+                is_service_role: false,
+                scoped_claims: None,
+            },
+            request,
+        )
+        .await
+        .map_err(|error| controller_error("dispatch an unasked turn", error))?
+        .run_id
+        .expect("a queued run");
+        let row = pool
+            .get()
+            .await?
+            .query_one(
+                "select job.id, question.id
+                   from agent_jobs job
+                   join conversation_messages question
+                     on question.run_id = job.run_id and question.role = 'user'
+                  where job.run_id = $1",
+                &[&run_id],
+            )
+            .await?;
+        let (job_id, question_id) = (row.get(0), row.get(1));
+        Ok(Self {
+            run: QuietRun {
+                pool: pool.clone(),
+                state: state.clone(),
+                token: lease_job_to_space_runtime(pool, &state.config, &project_id, &job_id)
+                    .await?,
+                conversation_id,
+                job_id,
+                run_id,
+            },
+            project_id,
+            owner,
+            teammate,
+            question_id,
+            events: state.events.subscribe(),
+        })
+    }
+
+    /// The owner writes the same in the chat again, and the agent looks again.
+    async fn next(&self) -> anyhow::Result<Self> {
+        self.sent_again(json!({})).await
+    }
+
+    async fn sent_again(&self, metadata: serde_json::Value) -> anyhow::Result<Self> {
+        Self::start(
+            &self.state,
+            self.project_id,
+            self.owner,
+            self.teammate,
+            self.conversation_id,
+            metadata,
+        )
+        .await
+    }
+
+    /// The turn's failure in the chat.
+    async fn failure_id(&self) -> anyhow::Result<Uuid> {
+        Ok(self
+            .pool
+            .get()
+            .await?
+            .query_one(
+                "select id from conversation_messages
+                  where run_id = $1 and metadata ->> 'outcome' = 'failed'",
+                &[&self.run_id],
+            )
+            .await?
+            .get(0))
+    }
+
+    /// Makes the turn one of an agent that was asked by name.
+    async fn is_asked_for(&self) -> anyhow::Result<()> {
+        self.pool
+            .get()
+            .await?
+            .execute(
+                "update agent_jobs set payload = payload #- '{metadata,groupParticipation}'
+                  where id = $1",
+                &[&self.job_id],
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn fails(&self, why: &str) -> anyhow::Result<()> {
+        self.completes(json!({ "outcome": "failed", "error_message": why }))
+            .await
+    }
+
     /// The words of the turn's rows that open pages were sent since the last
     /// call, in the order they were sent.
     fn sent_to_pages(&mut self) -> Vec<String> {
@@ -204,55 +316,19 @@ where
                 test_origin_public_key(),
                 "unasked-agent",
             );
-            let state = build_test_state(pool.clone(), config.clone());
+            let state = build_test_state(pool.clone(), config);
             for variant in variants {
-                let conversation_id = Uuid::new_v4();
-                let run_id = dispatch::process_dispatch_prompt(
+                let run = UnaskedRun::start(
                     &state,
-                    &RequestContext {
-                        user_id: Some(owner),
-                        is_service_role: false,
-                        scoped_claims: None,
-                    },
-                    ambient_group_dispatch_request(&project_id, &conversation_id)?,
-                )
-                .await
-                .map_err(|error| controller_error("dispatch an unasked turn", error))?
-                .run_id
-                .expect("a queued run");
-                let row = pool
-                    .get()
-                    .await?
-                    .query_one(
-                        "select job.id, question.id
-                           from agent_jobs job
-                           join conversation_messages question
-                             on question.run_id = job.run_id and question.role = 'user'
-                          where job.run_id = $1",
-                        &[&run_id],
-                    )
-                    .await?;
-                let (job_id, question_id) = (row.get(0), row.get(1));
-                let token =
-                    lease_job_to_space_runtime(&pool, &config, &project_id, &job_id).await?;
-                let _open_page = state.events.watch_project(project_id);
-                body(
-                    UnaskedRun {
-                        events: state.events.subscribe(),
-                        run: QuietRun {
-                            pool: pool.clone(),
-                            state: state.clone(),
-                            token,
-                            conversation_id,
-                            job_id,
-                            run_id,
-                        },
-                        teammate,
-                        question_id,
-                    },
-                    variant.to_string(),
+                    project_id,
+                    owner,
+                    teammate,
+                    Uuid::new_v4(),
+                    json!({}),
                 )
                 .await?;
+                let _open_page = state.events.watch_project(project_id);
+                body(run, variant.to_string()).await?;
             }
             Ok(())
         },
@@ -335,8 +411,7 @@ async fn an_unasked_agents_answer_brings_out_its_steps() -> anyhow::Result<()> {
             );
 
             let end = if variant == "fails" {
-                run.completes(json!({ "outcome": "failed", "error_message": "The disk is full." }))
-                    .await?;
+                run.fails("The disk is full.").await?;
                 "The disk is full."
             } else {
                 const ANSWER: &str = "The blue one: it has the newer map.";
@@ -457,6 +532,203 @@ async fn an_unasked_agent_that_was_seen_ends_with_a_line() -> anyhow::Result<()>
     .await
 }
 
+/// Dec 24: with its AI signed out, an agent answered every message two people
+/// wrote to each other with the same failure, and told both of each. The chat
+/// is told once. What an agent that was seen, that was asked, that changed
+/// files or that has worked since ends on is always told.
+#[tokio::test]
+async fn an_unasked_agent_says_once_that_it_cannot_work() -> anyhow::Result<()> {
+    const WHY: &str = "Sign in to your AI again.";
+    with_unasked_runs(
+        "unasked-fails-again",
+        &[
+            "still can't work",
+            "stopped with its computer",
+            "says so",
+            "changes files",
+            "was asked",
+            "worked since",
+            "told yesterday",
+            "another agent",
+        ],
+        |first, variant| async move {
+            first.fails(WHY).await?;
+            assert_eq!(words(&first.page().await?), [QUESTION, WHY], "{variant}");
+            let update = |sql: &'static str| {
+                let (pool, run_id) = (first.pool.clone(), first.run_id);
+                async move { anyhow::Ok(pool.get().await?.execute(sql, &[&run_id]).await?) }
+            };
+            match variant.as_str() {
+                "worked since" => first.next().await?.ends_with("NO_RESPONSE").await?,
+                "told yesterday" => {
+                    update(
+                        "update conversation_messages set created_at = now() - interval '25 hours'
+                          where run_id = $1 and role = 'assistant'",
+                    )
+                    .await?;
+                }
+                "another agent" => {
+                    update(
+                        "update conversation_messages
+                            set metadata = jsonb_set(metadata, '{agent,id}', '\"another\"')
+                          where run_id = $1 and role = 'assistant'",
+                    )
+                    .await?;
+                }
+                _ => {}
+            }
+            let mut again = first.next().await?;
+            let before = again.page().await?.len();
+            let told = conversation_notification_rows(&again.pool, &again.conversation_id).await?;
+            let preview = again.chat_preview().await?;
+            again.takes_a_step("mcp_tool_call").await?;
+            match variant.as_str() {
+                "stopped with its computer" => {
+                    // Its lease ran out while the computer slept.
+                    again
+                        .pool
+                        .get()
+                        .await?
+                        .execute(
+                            "update agent_jobs set engine = 'claude-code',
+                                    lease_expires_at = now() - interval '1 second'
+                              where id = $1",
+                            &[&again.job_id],
+                        )
+                        .await?;
+                    crate::runtime::sweep_idle_activity(&again.state).await?;
+                }
+                "changes files" => {
+                    again
+                        .completes(json!({
+                            "outcome": "failed", "error_message": WHY,
+                            "artifacts": [{ "kind": "apply/files", "files": [{
+                                "path": "notes.md", "workspacePath": "notes.md",
+                                "changeType": "changed"
+                            }] }]
+                        }))
+                        .await?;
+                }
+                _ => {
+                    match variant.as_str() {
+                        "says so" => again.says("I'll look.", "commentary").await?,
+                        "was asked" => again.is_asked_for().await?,
+                        _ => {}
+                    }
+                    again.fails(WHY).await?;
+                }
+            }
+
+            let page = again.page().await?;
+            let now_told =
+                conversation_notification_rows(&again.pool, &again.conversation_id).await?;
+            let record = again
+                .pool
+                .get()
+                .await?
+                .query_one(
+                    "select r.status, r.metadata #> '{groupParticipation}', j.error_message
+                       from runs r join agent_jobs j on j.run_id = r.id where r.id = $1",
+                    &[&again.run_id],
+                )
+                .await?;
+            assert_eq!(record.get::<_, &str>(0), "failed", "{variant}");
+            if !["still can't work", "stopped with its computer"].contains(&variant.as_str()) {
+                assert_eq!(page.last().unwrap()["content"], json!(WHY), "{variant}");
+                assert!(page.len() > before, "{variant}: {page:?}");
+                assert!(now_told.len() > told.len(), "{variant}: {now_told:?}");
+                assert!(!again.home_rows().await?.is_empty(), "{variant}");
+                return Ok(());
+            }
+            assert_eq!(page.len(), before, "{variant}: {page:?}");
+            assert_eq!(again.sent_to_pages(), [""; 0], "{variant}");
+            assert_eq!(again.chat_preview().await?, preview, "{variant}");
+            assert_eq!(now_told, told, "{variant}");
+            assert_eq!(again.home_rows().await?, [], "{variant}");
+            // The run keeps why it ended, and that nobody was shown.
+            assert!(record.get::<_, Option<&str>>(2).is_some(), "{variant}");
+            assert_eq!(
+                record
+                    .get::<_, Option<PgJson<serde_json::Value>>>(1)
+                    .map(|marker| marker.0),
+                Some(json!({
+                    "decision": "silent", "reason": "agent_failed",
+                    "evaluationReason": "skill_mode_ambient",
+                    "enforcedBy": "runtime-controller"
+                })),
+                "{variant}"
+            );
+            // Asked by name, the agent says it again.
+            let asked = again.next().await?;
+            asked.is_asked_for().await?;
+            asked.fails(WHY).await?;
+            assert_eq!(
+                asked.page().await?.last().unwrap()["content"],
+                json!(WHY),
+                "{variant}"
+            );
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// Dec 25: an agent nobody asked had failed, its owner pressed "Retry @octo",
+/// and it then had nothing to add. The card said "Trying again…" for good, to
+/// everyone in the chat.
+#[tokio::test]
+async fn a_failure_tried_again_always_ends_in_the_chat() -> anyhow::Result<()> {
+    const WHY: &str = "The model is busy.";
+    with_unasked_runs(
+        "unasked-tried-again",
+        &["and declines", "and fails", "by the owner"],
+        |first, variant| async move {
+            first.fails(WHY).await?;
+            let by_the_owner = variant == "by the owner";
+            if by_the_owner {
+                // Who asks an agent needs an AI of their own.
+                first
+                    .pool
+                    .get()
+                    .await?
+                    .execute(
+                        "insert into user_credentials (
+                             id, user_id, kind, label, nonce_b64, ciphertext_b64, metadata, is_default
+                         ) values ($1, $2, 'openai_api_key', 'Retry test',
+                             'test-nonce', 'test-ciphertext', '{}'::jsonb, true)",
+                        &[&Uuid::new_v4(), &first.owner],
+                    )
+                    .await?;
+            }
+            let mut again = first
+                .sent_again(json!({
+                    "retryOfMessageId": first.failure_id().await?.to_string(),
+                    "retryAutomatic": !by_the_owner,
+                }))
+                .await?;
+            again.takes_a_step("mcp_tool_call").await?;
+            let step = ["mcp_tool_call in_progress", "mcp_tool_call completed"];
+            if by_the_owner {
+                // The press asked the agent: its turn is shown from the start.
+                assert_eq!(again.sent_to_pages(), step);
+                return Ok(());
+            }
+            // Instafy tried again by itself, which asked nobody.
+            assert_eq!(again.sent_to_pages(), [""; 0], "{variant}");
+            let end = if variant == "and declines" {
+                again.ends_with("NO_RESPONSE").await?;
+                crate::group_participation::NOTHING_TO_ADD
+            } else {
+                again.fails(WHY).await?;
+                WHY
+            };
+            assert_eq!(again.sent_to_pages(), [step[0], step[1], end], "{variant}");
+            Ok(())
+        },
+    )
+    .await
+}
+
 /// Home tells everyone who can open a chat which agents are at work in it. One
 /// nobody asked is among them from its first words on, and not once its turn
 /// has ended. One that was asked is from the start.
@@ -468,15 +740,7 @@ async fn home_shows_an_unasked_agent_at_work_once_it_speaks() -> anyhow::Result<
         |run, variant| async move {
             let asked = variant == "asked";
             if asked {
-                run.pool
-                    .get()
-                    .await?
-                    .execute(
-                        "update agent_jobs set payload = payload #- '{metadata,groupParticipation}'
-                          where id = $1",
-                        &[&run.job_id],
-                    )
-                    .await?;
+                run.is_asked_for().await?;
             }
             run.is_taken_up().await?;
             run.takes_a_step("mcp_tool_call").await?;

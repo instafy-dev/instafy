@@ -140,6 +140,13 @@ export function resolvePromptAgentSelection(input: {
    * it, and the agent the person is talking to stays as it was.
    */
   answersAgentHandle?: string | null;
+  /**
+   * Whom the prompt is for, where that was settled before it was sent: the
+   * agents whose turn it runs again, or whom a stashed draft was written to.
+   * Read now it could go elsewhere, as after a reload, which forgets whom the
+   * person was talking to. They are then addressed as if the prompt named them.
+   */
+  targetAgentHandles?: readonly string[] | null;
 }): ResolvedPromptAgentSelection {
   const defaultAssistantHandle = getDefaultAssistantHandle();
   const activeHandles = normalizeAgentHandles([
@@ -194,11 +201,15 @@ export function resolvePromptAgentSelection(input: {
   }
 
   const targetHandles = mentionedHandles.length > 0 ? mentionedHandles : activeHandles;
+  const settledHandles = normalizeAgentHandles(input.targetAgentHandles ?? []).filter((handle) =>
+    allowedMentionHandles.has(handle));
+  const goesElsewhere = settledHandles.length > 0 &&
+    (settledHandles.length !== targetHandles.length || !settledHandles.every((handle) => targetHandles.includes(handle)));
   return {
     activeHandles,
-    explicitMentionedHandles,
-    mentionedHandles,
-    targetHandles,
+    explicitMentionedHandles: goesElsewhere ? settledHandles : explicitMentionedHandles,
+    mentionedHandles: goesElsewhere ? settledHandles : mentionedHandles,
+    targetHandles: goesElsewhere ? settledHandles : targetHandles,
     nextStickyMentionedAgent,
     usesDefaultAssistantOnly,
   };

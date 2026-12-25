@@ -10,6 +10,7 @@ import { goalCommandStartsTurn } from "../../../conversations/conversationGoals"
 import { parseLearnCommand } from "../../../conversations/learnCommand";
 import { readRunFailureRetryOf } from "../../../conversations/runFailurePresentation";
 import {
+  isSentAgainByHand,
   isSkillModeAmbientDispatchMetadata,
   type ConversationGroupParticipationPreflightInput,
   type ConversationGroupParticipationPreflightResult,
@@ -1222,6 +1223,11 @@ export function useChatSubmitFlow({
       editorState,
       imageFiles: carriedImages,
       metadata: partner ? { ...submitMetadata, automaticPartner: partner } : submitMetadata,
+      // The agents a retry or a stashed draft is for. A stash that names
+      // someone in its words, which can be edited, goes to them.
+      ...(override?.targetAgentHandles &&
+          (isSentAgainByHand(submitMetadata) || agentSelection.explicitMentionedHandles.length === 0)
+        ? { targetAgentHandles: effectiveTargetAgentHandles } : {}),
       runtimeOverride: submitRuntimeOverride,
       expectedLaneIdle,
       automatic,
