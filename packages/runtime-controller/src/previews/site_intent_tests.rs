@@ -412,6 +412,51 @@ async fn a_queued_ask_is_checked_and_counted_when_it_is_queued() -> anyhow::Resu
     .await
 }
 
+/// An ask that names no agent, in a chat of several people, is in the chat at
+/// once also while Octo works there. What asks Octo about it later keeps only
+/// the checked copy too.
+#[tokio::test]
+async fn an_ask_octo_hears_of_later_keeps_its_checked_site_intent() -> anyhow::Result<()> {
+    run(|f| {
+        Box::pin(async move {
+            let job = f.job(None).await?;
+            let preview_id = f.open(&job).await?;
+            let metadata = json!({
+                "clientMessageId": Uuid::new_v4().to_string(),
+                "agentSelection": { "active": ["octo"], "mentions": [] },
+                "siteIntent": claim(&preview_id, "int_l_0000"),
+            });
+            let mut request = ask_request(&f, metadata.clone())?;
+            request.expected_lane_idle = true;
+            request.ask_agents_later = Some(json!({
+                "promptText": request.prompt_text,
+                "metadata": metadata,
+            }));
+            let response = process_dispatch_prompt(&f.state, &person(f.users[0]), request)
+                .await
+                .map_err(|(_, e)| anyhow::anyhow!(e.0.message))?;
+            assert_eq!(response.status, "recorded");
+            let stored: Value = f
+                .state
+                .pool
+                .get()
+                .await?
+                .query_one(
+                    "select request from conversation_send_queue where conversation_id = $1",
+                    &[&f.conversation],
+                )
+                .await?
+                .get::<_, PgJson<Value>>(0)
+                .0;
+            let site_intent = &stored["metadata"]["siteIntent"];
+            assert_eq!(site_intent["askId"], json!("int_l_0000"), "{stored}");
+            assert_eq!(site_intent["verified"], json!(true), "{stored}");
+            Ok(())
+        })
+    })
+    .await
+}
+
 #[tokio::test]
 async fn a_recorded_message_cannot_say_it_came_from_a_site() -> anyhow::Result<()> {
     run(|f| {

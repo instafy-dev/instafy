@@ -13,6 +13,7 @@ use serde_json::{json, Value as JsonValue};
 use tokio::sync::Mutex as TokioMutex;
 use tokio::time::MissedTickBehavior;
 use tokio_postgres::types::Json as PgJson;
+use tokio_postgres::Transaction;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -20,14 +21,16 @@ use crate::agent_write_scopes::normalize_agent_handle;
 use crate::auth::{authenticate_request, require_user_session, RequestContext};
 use crate::conversations::{
     build_dispatch_request_from_conversation, ensure_conversation_access,
-    inject_conversation_metadata, load_conversation_record, ConversationPromptBody,
+    extract_client_message_id_from_metadata, inject_conversation_metadata,
+    load_conversation_record, ConversationPromptBody, ConversationRecord,
 };
 use crate::dispatch::{
     ensure_project_prompt_access, normalize_dispatch_request, process_dispatch_prompt,
-    DispatchPromptResponse,
+    DispatchPromptNormalized, DispatchPromptResponse,
 };
 use crate::job_trigger::JobTrigger;
 use crate::state::ControllerEvent;
+use crate::typed_sql::typed;
 use crate::{bad_request, ensure_project_access, internal_error, not_found, ApiError, AppState};
 
 const SEND_QUEUE_CLAIM_RECLAIM_AFTER: Duration = Duration::from_secs(10 * 60);
@@ -348,33 +351,63 @@ pub(crate) async fn enqueue_prompt_with_context(
         Some(client_send_id),
         message,
         None,
-        false,
     )
     .await
 }
 
-/// Asks the agents of a message everyone in the chat reads already whether to
-/// join in, once the work they have there is over ([`IN_THE_CHAT_KEY`]). The
-/// message's own id, `client_message_id`, is what joins the turn to it.
+/// Queues asking the agents of a message for the people in the chat whether to
+/// join in, once the work they have there is over ([`IN_THE_CHAT_KEY`]). It
+/// goes in the transaction that writes the message, which everyone reads from
+/// then on: whatever ends the request next, a closed app or a restart, the
+/// question is stored too. The message's own id is what joins the turn to it,
+/// and what keeps one sent again from being asked about twice.
 pub(crate) async fn ask_agents_later(
-    state: &AppState,
+    transaction: &Transaction<'_>,
     context: &RequestContext,
-    conversation_id: Uuid,
-    client_message_id: &str,
-    message: JsonValue,
+    conversation: &ConversationRecord,
+    request: &DispatchPromptNormalized,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let client_send_id = normalize_client_send_id(client_message_id)?;
-    enqueue_prompt_with_optional_client_id(
-        state,
-        context,
-        conversation_id,
-        Some(client_send_id),
-        message,
-        None,
-        true,
-    )
-    .await
-    .map(|_| ())
+    let owner_user_id = require_user_session(context)?;
+    let (Some(mut message), Some(client_message_id)) = (
+        request.ask_agents_later.clone(),
+        extract_client_message_id_from_metadata(&request.metadata),
+    ) else {
+        return Ok(());
+    };
+    // The message goes out all the same with an id too long for the queue.
+    let Ok(client_send_id) = normalize_client_send_id(&client_message_id) else {
+        warn!(conversation_id = %conversation.id, "no agent is asked about a message whose id the queue can't keep");
+        return Ok(());
+    };
+    let handles = canonical_target_handles_from_value(&message)?;
+    message[IN_THE_CHAT_KEY] = json!(true);
+    // Of an ask from a site, the checked copy, as `prepare_queue_message` keeps.
+    if let Some(checked) = request.metadata.get(crate::site_intent::SITE_INTENT_KEY) {
+        crate::site_intent::take_site_intent_claim(&mut message["metadata"]);
+        message["metadata"][crate::site_intent::SITE_INTENT_KEY] = checked.clone();
+    }
+    transaction
+        .execute_typed(
+            "insert into conversation_send_queue (
+                 project_id, conversation_id, session_id, user_id,
+                 client_send_id, target_agent_handles, request
+             ) values ($1, $2, $3, $4, $5, $6, $7)
+             on conflict (conversation_id, user_id, client_send_id)
+                 where user_id is not null and client_send_id is not null
+                 do nothing",
+            typed![
+                &conversation.project_id,
+                &conversation.id,
+                &conversation.session_id,
+                &owner_user_id,
+                &client_send_id,
+                &handles,
+                &message
+            ],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to queue asking busy agents: {error}")))?;
+    Ok(())
 }
 
 // Enqueue and edit restoration accept the same prompt envelope and target lanes.
@@ -453,11 +486,10 @@ async fn enqueue_prompt_with_optional_client_id(
     client_send_id: Option<String>,
     message_value: JsonValue,
     supplied_target_agent_handles: Option<&[String]>,
-    in_the_chat: bool,
 ) -> Result<SendQueueEnqueueOutcome, (StatusCode, Json<ApiError>)> {
     let owner_user_id = require_user_session(context)?;
     let access = authorize_conversation_with_context(state, context, conversation_id, true).await?;
-    let (mut message_value, handles, site_ask) = prepare_queue_message(
+    let (message_value, handles, site_ask) = prepare_queue_message(
         state,
         context,
         access.project_id,
@@ -465,9 +497,6 @@ async fn enqueue_prompt_with_optional_client_id(
         supplied_target_agent_handles,
     )
     .await?;
-    if in_the_chat {
-        message_value[IN_THE_CHAT_KEY] = json!(true);
-    }
 
     let mut connection = state
         .pool
@@ -533,9 +562,8 @@ async fn enqueue_prompt_with_optional_client_id(
         }
     }
 
-    // A retry of the same queued ask returned above without counting it twice,
-    // and one whose message is in the chat was counted when that was sent.
-    if let Some(verified) = site_ask.as_ref().filter(|_| !in_the_chat) {
+    // A retry of the same queued ask returned above without counting it twice.
+    if let Some(verified) = site_ask.as_ref() {
         crate::site_intent::charge_site_ask(state, verified).await?;
     }
     let row = transaction
@@ -606,7 +634,6 @@ pub(crate) async fn enqueue_send_queue_entry(
         client_send_id,
         body.message,
         Some(&body.target_agent_handles),
-        false,
     )
     .await?;
     Ok(Json(outcome.entry))

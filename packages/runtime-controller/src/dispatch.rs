@@ -157,11 +157,6 @@ pub(crate) struct DispatchPromptResponse {
     pub(crate) status: String,
     #[serde(rename = "conversationId")]
     pub(crate) conversation_id: Option<Uuid>,
-    /// The message is in the chat, and its sender's agents, which have work
-    /// there, are still to be asked whether to join in. For the message route
-    /// alone (`goes_out_while_agents_work`), which leaves that to the queue.
-    #[serde(skip)]
-    pub(crate) agents_to_ask_later: bool,
 }
 
 /// Where one dispatch spent its time, for the send route's `Server-Timing`
@@ -311,11 +306,11 @@ pub(crate) struct DispatchPromptNormalized {
     /// Optimistic admission fence used by interactive composer sends. Callers
     /// that intentionally allow overlapping work leave this false.
     pub(crate) expected_lane_idle: bool,
-    /// With `expected_lane_idle`: a message for the people in the chat is
-    /// written there even when its sender's agents have work. Set only by the
-    /// message route, which then queues what is left to ask them
-    /// (`agents_to_ask_later`).
-    pub(crate) goes_out_while_agents_work: bool,
+    /// With `expected_lane_idle`: the message as it was sent. One for the
+    /// people in the chat is written there even when its sender's agents have
+    /// work, and what asks them later is queued along with it
+    /// (`crate::send_queue::ask_agents_later`). Set only by the message route.
+    pub(crate) ask_agents_later: Option<JsonValue>,
     // Controller-only authority, never populated from request metadata.
     pub(crate) support_claim: Option<crate::automations::support::Claim>,
     /// Controller-private queue reservation ignored by that entry's own lane
@@ -2032,7 +2027,6 @@ pub(crate) async fn process_dispatch_prompt_timed(
                         job_ids: None,
                         status: "queued".to_string(),
                         conversation_id: Some(conversation.id),
-                        agents_to_ask_later: false,
                     });
                 }
                 if conversations::is_controller_enforced_silent_group_message(&existing.metadata) {
@@ -2266,7 +2260,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
             // to join in once they are free
             // (docs/Group-Conversation-Participation.md). What a turn brings
             // with it, the chat's goal say, stays with the one that asks them.
-            let for_the_people = request.goes_out_while_agents_work
+            let for_the_people = request.ask_agents_later.is_some()
                 && hand_back_claim.is_none()
                 && automatic_retry_claim.is_none()
                 && read_group_participation(
@@ -2284,7 +2278,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 // An agent whose turn waits for a computer that is away sits
                 // the message out, as it would with no turn here
                 // (docs/Local-Engine-Turns.md 11.7).
-                let mut agents_to_ask_later = false;
+                let mut asks_later = false;
                 for handle in &requested_handles {
                     let sits_it_out = match (waiting_agents.get(handle), context.user_id) {
                         (Some(turn), Some(person)) => {
@@ -2299,9 +2293,18 @@ pub(crate) async fn process_dispatch_prompt_timed(
                         }
                         _ => false,
                     };
-                    agents_to_ask_later |= !sits_it_out;
+                    asks_later |= !sits_it_out;
                 }
                 conversations::strip_silent_group_views(&mut request.metadata);
+                if asks_later {
+                    crate::send_queue::ask_agents_later(
+                        &transaction,
+                        context,
+                        &conversation,
+                        &request,
+                    )
+                    .await?;
+                }
                 record_without_a_turn(
                     state,
                     transaction,
@@ -2312,10 +2315,11 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     existing_recorded_message.is_some(),
                 )
                 .await?;
-                return Ok(DispatchPromptResponse {
-                    agents_to_ask_later,
-                    ..recorded_dispatch_response(conversation.id)
-                });
+                if asks_later {
+                    // An agent may have finished while this was written.
+                    crate::send_queue::spawn_send_queue_drain(state.clone(), conversation.id);
+                }
+                return Ok(recorded_dispatch_response(conversation.id));
             }
             return Err((
                 StatusCode::CONFLICT,
@@ -4986,7 +4990,6 @@ pub(crate) async fn process_dispatch_prompt_timed(
         },
         status: "queued".to_string(),
         conversation_id: request.conversation_id,
-        agents_to_ask_later: false,
     })
 }
 
@@ -5117,7 +5120,7 @@ pub(crate) fn normalize_dispatch_request(
         runtime_display_name,
         prefer_runtime,
         expected_lane_idle: false,
-        goes_out_while_agents_work: false,
+        ask_agents_later: None,
         support_claim: None,
         dispatch_queue_entry_id: None,
         goal_wakeup: None,
@@ -5762,7 +5765,6 @@ fn recorded_dispatch_response(conversation_id: Uuid) -> DispatchPromptResponse {
         job_ids: None,
         status: "recorded".to_string(),
         conversation_id: Some(conversation_id),
-        agents_to_ask_later: false,
     }
 }
 
