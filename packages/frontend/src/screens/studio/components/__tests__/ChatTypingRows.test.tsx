@@ -89,6 +89,33 @@ describe("ChatTypingRows", () => {
     expect(typing()?.textContent).toContain("Thinking…");
   });
 
+  // A turn that waits for hours for a computer kept its line, but a message
+  // sent meanwhile left the box and showed nothing until the chat had it.
+  it("shows a send under the line of a turn that waits, which stays", async () => {
+    const row = (props: Partial<Parameters<typeof ChatTypingRows>[0]>) => act(async () => root.render(
+      <ChatTypingRows {...soloStatusProps} typingIndicatorState={{ phase: "waiting", label: null }}
+        typingStatusLabel="Waiting for your computer…" typingStatusNote={<button type="button">Start</button>}
+        keepStatusWhileSending {...props} />));
+    const line = () => container.querySelector('[data-testid="assistant-typing-indicator"]');
+    await row({});
+    const waiting = line();
+    expect(waiting?.textContent).toContain("Waiting for your computer…");
+    expect(container.querySelector('[data-testid="chat-message-sending"]')).toBeNull();
+    await row({ sendingMessage: true });
+    expect(line()).toBe(waiting);
+    expect(container.querySelector('[data-testid="assistant-typing-note"] button')).not.toBeNull();
+    const sending = container.querySelector('[data-testid="chat-message-sending"]');
+    expect(sending?.textContent).toBe("Sending…");
+    expect(waiting!.compareDocumentPosition(sending!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The newest row can take the line's place, as a stopped turn's does, but says nothing of the send.
+    await row({ sendingMessage: true, isAssistantTypingCoveredByJobThreadPreview: true });
+    expect(line()).toBeNull();
+    expect(container.querySelector('[data-testid="chat-message-sending"]')?.textContent).toBe("Sending…");
+    await row({});
+    expect(line()?.textContent).toContain("Waiting for your computer…");
+    expect(container.querySelector('[data-testid="chat-message-sending"]')).toBeNull();
+  });
+
   it.each([
     { label: "Thinking…", phase: "thinking" as const, wraps: false, motion: "thinking" },
     { label: "Checking the opening hours…", phase: "thinking" as const, wraps: false, motion: "thinking" },

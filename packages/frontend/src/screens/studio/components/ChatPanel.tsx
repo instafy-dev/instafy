@@ -5406,7 +5406,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [measureScope, surfaceScope, measurementDraft]);
   // Dispatch is scoped to the current chat, including a chat that acquired
   // its first ID during submission. The attachment tray owns upload feedback.
-  const showingSend = (sendingMessage || isAssistantDispatching) && !isAssistantTyping && !typingRowRun;
+  // A turn that only the typing row still counts says nothing of this message:
+  // its line stays, and the send shows under it.
+  const showingSend = (sendingMessage || isAssistantDispatching) && !isAssistantTyping &&
+    !typingRowRuns.some((run) => activeConversationRuns.includes(run));
+  const uploadingImages = imageAttachments.some((attachment) => attachment.sending);
   const sendingFirstMessage = showingSend && !messageTargetActive && messages.length === 0 &&
     !activeConversationEntry?.hasRemoteMessages;
 
@@ -7460,7 +7464,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             <ChatTypingRows
               identityLayout={chatTranscriptIdentityLayout}
               peerTypingLabel={peerTypingLabel}
-              sendingMessage={showingSend && !typingStatusIsRuntimeBusyNotice && typingTurnLines.length === 0}
+              sendingMessage={showingSend && !uploadingImages &&
+                (typingRowOnlyTurn || !typingStatusIsRuntimeBusyNotice && typingTurnLines.length === 0)}
+              keepStatusWhileSending={typingRowOnlyTurn}
               isAssistantTyping={typingRowPending}
               isAssistantTypingCoveredByJobThreadPreview={isAssistantTypingCoveredByJobThreadPreview}
               typingAgents={typingAgents}
@@ -7476,7 +7482,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               suppressAssistantStatus={
                 !typingRowOnlyTurn && showOutOfCreditsNotice || workspaceStartStall.showNotice || stoppedTurnNotice !== null ||
                 waitingForSavedHistory || replyDrafts.draftingRunActive || startupAlerts.suppressTyping ||
-                chatBrowserApprovalAsking || (showingSend && imageAttachments.some((attachment) => attachment.sending))
+                chatBrowserApprovalAsking || (showingSend && uploadingImages && !typingRowOnlyTurn)
               }
               isThinkingLabelExpanded={isThinkingLabelExpanded}
               onToggleThinkingLabel={() => setIsThinkingLabelExpanded((current) => !current)}

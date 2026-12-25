@@ -95,6 +95,22 @@ describe("ChatPanel's typing row before a turn's first step", () => {
     expect(chatPanel).toContain("const showOutOfCreditsNotice = outOfCredits && activeConversationRuns.length === 0;");
   });
 
+  // The row's words are of a turn that waits, for hours maybe: they say nothing
+  // of a message sent meanwhile, and nor does an agent that only decides
+  // whether to join in. ChatTypingRows.test.tsx covers how both lines show.
+  it("shows a send unless the row speaks for a turn that is live, and keeps a waiting turn's line above it", () => {
+    expect(chatPanel).toMatch(
+      /const showingSend = \(sendingMessage \|\| isAssistantDispatching\) && !isAssistantTyping &&\s*!typingRowRuns\.some\(\(run\) => activeConversationRuns\.includes\(run\)\);/,
+    );
+    const row = between(chatPanel, "<ChatTypingRows", "/>");
+    expect(row).toMatch(
+      /sendingMessage=\{showingSend && !uploadingImages &&\s*\(typingRowOnlyTurn \|\| !typingStatusIsRuntimeBusyNotice && typingTurnLines\.length === 0\)\}/,
+    );
+    expect(row).toContain("keepStatusWhileSending={typingRowOnlyTurn}");
+    // The tray shows an upload on its way. It takes the place of the send, never of the waiting turn's line.
+    expect(row).toContain("(showingSend && uploadingImages && !typingRowOnlyTurn)");
+  });
+
   it("leaves everything that waits on a running turn on the run itself", () => {
     // The stale-start check and the job thread's cover read the turn's run, not a send on its way.
     expect(between(chatPanel, "resolveStaleStartingRecoveryKey({", "})")).toMatch(/\bisAssistantTyping,/);
