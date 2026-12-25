@@ -7808,9 +7808,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         scrollbarInset={chatVisible ? chatScrollbarWidth : 0}
         composerRunStopController={runStop}
         replyContext={<>
-          {(sendingIntent || (sendingMessage && isAssistantTyping)) && (
+          {sendingIntent && (
             <div role="status" className="px-2 text-xs text-slate-600 dark:text-slate-300">
-              {sendingIntent === "queue" ? "Queuing message…" : sendingIntent ? "Sending to the current reply…" : "Sending…"}
+              {sendingIntent === "queue" ? "Queuing message…" : sendingIntent === "steer" ? "Sending to the current reply…" : "Sending…"}
             </div>
           )}
           {!chatVisible && credentialGateState && isManagedAiAllowanceUsedUp(credentialRequirements.managedAi) && (

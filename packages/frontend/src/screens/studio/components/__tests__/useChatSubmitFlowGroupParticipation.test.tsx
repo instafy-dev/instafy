@@ -587,13 +587,15 @@ describe("useChatSubmitFlow group participation ordering", () => {
       { busy, credentialsReady, outOfCredits }: (typeof senders)[number],
       reason: "skill_mode_ambient" | "explicit_octo" = "skill_mode_ambient",
       overrides: Partial<HookOptions> = {},
+      { onSubmit = vi.fn(async () => {}), ...sendOptions }: Parameters<HookResult["submitMessage"]>[1] & {
+        onSubmit?: () => Promise<void>;
+      } = {},
     ) {
-      let finish!: () => void;
+      let finish!: (mode?: "dispatch" | "record_only") => void;
       let flow!: HookResult;
       let setBox!: (update: (box: { draft: string; next?: string }) => { draft: string; next?: string }) => void;
       const seen = { box: { draft: "hi" } as { draft: string; next?: string }, gate: false };
       const pin = vi.fn();
-      const onSubmit = vi.fn(async () => {});
       const showStatus = vi.fn();
       const openPanelTab = vi.fn();
       function Composer() {
@@ -614,7 +616,8 @@ describe("useChatSubmitFlow group participation ordering", () => {
           revealAiGatesForCurrentDraft: gate.revealAiGatesForCurrentDraft,
           showCredentialsGate: gate.showCredentialsGate,
           resolveGroupParticipationBeforeSubmit: ({ metadata }) => new Promise(resolve => {
-            finish = () => resolve({ mode: "dispatch", metadata: { ...metadata, groupParticipation: { decision: "respond", reason } } });
+            finish = (mode = "dispatch") =>
+              resolve({ mode, metadata: { ...metadata, groupParticipation: { decision: "respond", reason } } });
           }),
           recoverDraft: (_chat, { draft }) => update(now => now.draft.trim() ? { ...now, next: draft } : { draft }),
           ...overrides,
@@ -633,9 +636,9 @@ describe("useChatSubmitFlow group participation ordering", () => {
       });
       await render();
       let send!: Promise<boolean>;
-      await act(async () => { send = flow.submitMessage(); });
+      await act(async () => { send = flow.submitMessage(undefined, sendOptions); });
       return {
-        render,
+        render, finish: (mode?: "record_only") => act(async () => finish(mode)),
         seen, pin, onSubmit, showStatus, openPanelTab, flow: () => flow,
         type: (text: string) => act(async () => setBox(box => ({ ...box, draft: box.draft + text }))),
         settle: () => act(async () => { finish(); await send; }),
@@ -645,7 +648,8 @@ describe("useChatSubmitFlow group participation ordering", () => {
     it.each(senders)("for $sender", async (sender) => {
       const { seen, flow, onSubmit, showStatus, type, settle } = await write(sender);
       expect(seen.box.draft).toBe("");
-      expect(flow().sendingMessage).toBe(true);
+      // The chat says "Sending…", or the box does while an agent works.
+      expect([flow().sendingMessage, flow().sendingIntent]).toEqual(sender.busy ? [false, "send"] : [true, undefined]);
       await type("how are you");
       await settle();
       expect(onSubmit).toHaveBeenCalledWith("conversation-local", "hi", expect.anything());
@@ -690,13 +694,45 @@ describe("useChatSubmitFlow group participation ordering", () => {
       { left: "the account", go: { currentUserId: "someone else" }, comesBack: 0 },
     ])("goes back to its chat when the person left $left meanwhile ($comesBack)", async ({ go, comesBack }) => {
       const recoverDraft = vi.fn();
-      const { render, settle } = await write(senders[0]!, "explicit_octo", { recoverDraft });
+      const { render, settle, showStatus } = await write(senders[0]!, "explicit_octo", { recoverDraft });
       if (go === "close") await act(async () => root.render(null));
       else await render(go);
       await settle();
       expect(recoverDraft.mock.calls).toEqual(
         Array(comesBack).fill(["conversation-local", { draft: "hi", draftEditorState: null }]),
       );
+      expect(showStatus).toHaveBeenCalledTimes(comesBack);
+    });
+
+    // The local queue is of whichever chat is open: the words went out in that one.
+    it.each([
+      { from: "its own chat", go: {}, queued: 1 },
+      { from: "another chat", go: { activeConversationId: "another" }, queued: 0 },
+      { from: "a closed panel", go: "close" as const, queued: 0 },
+    ])("waits in the local queue only from its own chat, when the server's fails ($from)", async ({ go, queued }) => {
+      const recoverDraft = vi.fn();
+      const enqueueChatSendQueueItem = vi.fn();
+      const { render, settle } = await write(senders[2]!, "explicit_octo", {
+        recoverDraft, enqueueChatSendQueueItem, enqueueServerSendQueueItem: vi.fn(async () => false), runtimeReady: true,
+      });
+      if (go === "close") await act(async () => root.render(null));
+      else await render(go);
+      await settle();
+      expect(enqueueChatSendQueueItem).toHaveBeenCalledTimes(queued);
+      expect(recoverDraft).toHaveBeenCalledTimes(1 - queued);
+    });
+
+    it("stops saying that it goes to the running reply once it turns out to be for people", async () => {
+      let sent!: () => void;
+      const { seen, flow, finish } = await write(senders[3]!, "skill_mode_ambient", {}, {
+        intent: "steer", expectedActiveJobId: "job", onSubmit: () => new Promise(resolve => { sent = resolve; }),
+      });
+      expect(seen.box.draft).toBe("");
+      expect(flow().sendingIntent).toBe("steer");
+      await finish("record_only");
+      expect(flow().sendingIntent).toBe("send");
+      await act(async () => sent());
+      expect(flow().sendingIntent).toBeUndefined();
     });
 
     it.each([

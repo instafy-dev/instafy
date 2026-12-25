@@ -450,11 +450,12 @@ export function useChatSubmitFlow({
   const inFlight = useRef<Submission | null>(null);
   const recoveryScope = useRef(0);
   useLayoutEffect(() => () => { recoveryScope.current += 1; }, [activeProjectId, currentUserId]);
-  const person = useRef(currentUserId);
-  person.current = currentUserId;
+  const latest = useRef({ currentUserId, activeConversationId });
+  latest.current = { currentUserId, activeConversationId };
   const [pendingSubmission, setPendingSubmission] = useState<{
     sendingIn?: string | null;
-    intent?: "queue" | "steer";
+    /** What is said over the box while an agent works. The chat itself says that an idle chat's message is on its way. */
+    intent?: "queue" | "steer" | "send";
     steer?: { submission: Submission; jobId: string; draft: string };
   } | null>(null);
   const pendingSteer = pendingSubmission?.sendingIn === activeConversationId ? pendingSubmission.steer : undefined;
@@ -678,20 +679,21 @@ export function useChatSubmitFlow({
     const jobId = composerReleased && steer ? options.expectedActiveJobId : null;
     setPendingSubmission(jobId
       ? { sendingIn: activeConversationId, intent: "steer", steer: { submission, jobId, draft: trimmed } }
-      : idleComposerSend || composerReleased ? { sendingIn: activeConversationId } : {});
+      : idleComposerSend ? { sendingIn: activeConversationId }
+      : composerReleased ? { sendingIn: activeConversationId, intent: "send" } : {});
     // Words that come back go to the chat they left, by its ID, wherever the
     // person is by then. Never to another account.
     const restore = () => {
-      if (composerReleased && activeConversationId && person.current === currentUserId) {
-        recoverDraft?.(activeConversationId, { draft: messageToSend, draftEditorState: submittedEditorState });
-      }
+      if (!composerReleased || !activeConversationId || latest.current.currentUserId !== currentUserId) return false;
+      recoverDraft?.(activeConversationId, { draft: messageToSend, draftEditorState: submittedEditorState });
+      return true;
     };
     // The AI gates show for the draft in the box, so the words go back first.
     // With another draft there, or the person elsewhere, a notice says it all.
     const gateShowsForDraft = (needs: string) => {
-      if (composerReleased) flushSync(restore);
+      const cameBack = composerReleased && flushSync(restore);
       const shows = revealAiGatesForCurrentDraft();
-      if (!shows && composerReleased) {
+      if (!shows && cameBack) {
         showStatus(`Your message needs ${needs}, so it wasn’t sent. It’s kept as a draft.`, "warning", 6000);
       }
       return shows;
@@ -896,6 +898,9 @@ export function useChatSubmitFlow({
       : participationRecordOnly || effectiveTargetAgentHandles.length === 0 ||
           (asksWhetherToJoinIn && (carriedImages.length > 0 || workspaceMetadata)) ? "send"
       : learnCommand || artifact?.kind === "browser" || workspaceMetadata ? "queue" : "steer";
+    if (jobId && effectiveIntent === "send") {
+      setPendingSubmission((pending) => pending && { ...pending, intent: "send" });
+    }
 
     if (effectiveIntent === "queue" || effectiveIntent === "steer") {
       if (carriedImages.length > 0) {
@@ -1010,6 +1015,12 @@ export function useChatSubmitFlow({
     };
 
     const queueCurrentMessage = (editorState: string | null) => {
+      // This queue is of the open chat. From anywhere else the words go back to their own.
+      if (composerReleased && (scopeAtSend !== recoveryScope.current ||
+          latest.current.activeConversationId !== activeConversationId)) {
+        restore();
+        return;
+      }
       enqueueChatSendQueueItem({
         message: messageToSend,
         editorState,
