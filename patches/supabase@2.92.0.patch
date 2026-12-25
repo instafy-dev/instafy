@@ -1,0 +1,50 @@
+diff --git a/scripts/postinstall.js b/scripts/postinstall.js
+index 517617f..0cefcaa 100755
+--- a/scripts/postinstall.js
++++ b/scripts/postinstall.js
+@@ -5,13 +5,13 @@
+ "use strict";
+ 
+ import binLinks from "bin-links";
++import { spawn } from "child_process";
+ import { createHash } from "crypto";
+ import fs from "fs";
+ import fetch from "node-fetch";
+ import { Agent } from "https";
+ import { HttpsProxyAgent } from "https-proxy-agent";
+ import path from "path";
+-import { extract } from "tar";
+ import zlib from "zlib";
+ 
+ // Mapping from Node's `process.arch` to Golang's `$GOARCH`
+@@ -134,7 +134,12 @@ async function main() {
+   // Then, decompress the binary -- we will first Un-GZip, then we will untar.
+   const ungz = zlib.createGunzip();
+   const binName = path.basename(binPath);
+-  const untar = extract({ cwd: binDir }, [binName]);
++  // Instafy: the system's tar reads the archive from stdin, so that no copy of
++  // the npm package "tar" is installed.
++  const untar = spawn("tar", ["-xf", "-", binName], {
++    cwd: binDir,
++    stdio: ["pipe", "inherit", "inherit"],
++  });
+ 
+   // Update the hash with the binary data as it's being downloaded.
+   resp.body
+@@ -160,12 +165,14 @@ async function main() {
+       console.info("Checksum verified.");
+     })
+     // Pipe the data to the untar stream.
+-    .pipe(untar);
++    .pipe(untar.stdin);
+ 
+   // Wait for the untar stream to finish.
+   await new Promise((resolve, reject) => {
+     untar.on("error", reject);
+-    untar.on("end", () => resolve());
++    untar.on("close", (code) =>
++      code === 0 ? resolve() : reject(new Error(`tar exited with ${code}`))
++    );
+   });
+ 
+   // Link the binaries in postinstall to support yarn

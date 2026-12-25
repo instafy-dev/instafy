@@ -115,6 +115,7 @@ WORKDIR /src
 COPY package.json package.json
 COPY pnpm-lock.yaml pnpm-lock.yaml
 COPY pnpm-workspace.yaml pnpm-workspace.yaml
+COPY patches patches
 COPY packages/instafy-cli/package.json packages/instafy-cli/package.json
 COPY packages/instafy-cli/tsconfig.json packages/instafy-cli/tsconfig.json
 COPY packages/instafy-cli/tsup.config.ts packages/instafy-cli/tsup.config.ts

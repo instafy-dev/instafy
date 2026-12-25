@@ -34,6 +34,7 @@ on:
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
+      - "patches/**"
       - "packages/instafy-cli/package.json"
       - "packages/instafy-bind/package.json"
       - "packages/browser-action-policy/package.json"

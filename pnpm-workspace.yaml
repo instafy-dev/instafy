@@ -2,14 +2,22 @@ packages:
   - packages/*
 
 allowBuilds:
-  '@tailwindcss/oxide': true
+  # Its install script only downloads the native binary that pnpm has already
+  # installed, and needs the npm package "tar" for it (see the tar overrides).
+  # Tailwind 4.1.15 dropped the script: delete this line and its override then.
+  '@tailwindcss/oxide': false
   electron: true
   esbuild: true
   protobufjs: true
   supabase: true
 
+# supabase 2.92.0 unpacks its binary with the system's tar instead of the npm
+# package "tar" (see the tar overrides). Supabase CLI 2.99.0 no longer needs
+# tar, so delete the patch and its override with that upgrade.
+patchedDependencies:
+  supabase@2.92.0: patches/supabase@2.92.0.patch
+
 onlyBuiltDependencies:
-  - '@tailwindcss/oxide'
   - electron
   - esbuild
   - supabase
@@ -20,13 +28,20 @@ onlyBuiltDependencies:
 # who pulls it. Verified with a residual scan: none of the Dependabot alerts
 # these close still match pnpm-lock.yaml.
 overrides:
-  # node-tar decompression DoS (alert #250, critical), then a PAX size that is
-  # not a number losing entries on extraction (GHSA-ph3c-p786-j4rp, high) —
-  # supabase pins 7.5.13, and @capacitor/cli, @tailwindcss/oxide, node-gyp and
-  # app-builder-lib share the copy; install and build tooling only. 7.5.24 is
-  # the last tar 7: the other node-tar advisories of 2026-12-01 and 12-02 are
-  # fixed only in tar 8, a new API that none of these parents asks for yet.
-  'tar@>=7.0.0 <7.5.24': '^7.5.24'
+  # node-tar: 18 advisories of December 2026 are fixed only in tar 8, whose
+  # streams work differently, so each parent is listed with how it uses tar.
+  # Install and packaging tools only.
+  # - @capacitor/cli and app-builder-lib call `extract({ file, cwd })`, which
+  #   tar 8 kept. Drop these two at @capacitor/cli 8.7.1 and electron-builder 27.
+  # - node-gyp 12 pipes a stream into tar; 13.2 is written for tar 8. Drop it once
+  #   @electron/rebuild asks for node-gyp 13 itself (4.2.1 does not).
+  # - supabase and @tailwindcss/oxide pipe a stream into tar in their install
+  #   scripts. The first is patched, the second does not run (see the top).
+  '@capacitor/cli>tar': '^8.1.10'
+  'app-builder-lib>tar': '^8.1.10'
+  '@electron/rebuild>node-gyp': '^13.2.0'
+  'supabase>tar': '-'
+  '@tailwindcss/oxide>tar': '-'
   # js-yaml merge-key DoS (#162, #244, #247, #273, #298) — reaches the desktop
   # main process through electron-updater, which parses our own latest-mac.yml.
   'js-yaml@>=4.0.0 <4.3.2': '^4.3.2'
