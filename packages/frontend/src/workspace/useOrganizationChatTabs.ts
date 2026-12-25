@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ConversationState } from "../conversations/conversationState";
+import { hasVisibleAssistantMessageForRun, readGroupParticipationAgentEvaluation } from "../conversations/groupParticipation";
 import { isRunActivelyProgressing } from "../conversations/runLiveness";
 import type { RunRecord } from "../types";
 import type { ProjectListItem } from "../projects/useProjects";
@@ -102,20 +103,20 @@ export function useOrganizationChatTabs({ userId, orgKey, projects, projectId, r
   const visible = useMemo(() => {
     const space = projects.find(item => item.id === projectId && (item.orgId ?? "personal") === orgKey);
     if (!space || !projectId) return [];
-    const running = new Set<string>();
     const now = Date.now();
-    for (const run of Object.values(runs ?? {})) {
-      if (run.conversationId && (!run.projectId || run.projectId === projectId) && run.runType === "prompt" &&
-          run.status !== "awaiting_approval" && isRunActivelyProgressing(run, now, runs)) {
-        running.add(run.conversationId);
-      }
-    }
+    const live = Object.values(runs ?? {}).filter(run => (!run.projectId || run.projectId === projectId) &&
+      run.runType === "prompt" && run.status !== "awaiting_approval" && isRunActivelyProgressing(run, now));
+    // As in the chat itself, an agent that may stay silent shows no sign until it speaks, nor
+    // does a run whose metadata, which would say so, has not arrived.
+    const replying = (chat: ConversationState) => live.some(run => run.conversationId === chat.controllerId &&
+      (hasVisibleAssistantMessageForRun(chat.messages, run.id) ||
+        (Boolean(run.metadata) && !readGroupParticipationAgentEvaluation(run.metadata))));
     return (currentState[projectId] ?? [])
       .filter(tab => tab.orgKey === orgKey)
       .map(tab => {
         // Keep draft status out of saved references and scope it to the loaded space.
         const chat = ready ? known.get(tab.conversationId) : undefined;
-        return { ...tab, spaceName: space.name, running: Boolean(chat?.controllerId && running.has(chat.controllerId)),
+        return { ...tab, spaceName: space.name, running: Boolean(chat?.controllerId && replying(chat)),
           dirty: Boolean(chat?.draft.trim() || chat?.nextDraft?.trim()) };
       });
   }, [currentState, known, orgKey, projectId, projects, ready, runs]);

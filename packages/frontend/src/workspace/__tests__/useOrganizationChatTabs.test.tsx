@@ -91,10 +91,11 @@ it("recovers from malformed session storage without trusting stored IDs or extra
   expect(ids()).toEqual([organizationChatId("a", "same")]); expect(JSON.stringify(result.tabs)).not.toContain("content");
 });
 
+const run = { id: "job", conversationId: "remote", projectId: "a", status: "in_progress", runType: "prompt",
+  sessionId: null, promptId: null, progress: 0, progressStage: null, previewUrl: null, lastMessage: null,
+  metadata: {}, createdAt: null, updatedAt: new Date().toISOString() } as const;
+
 it("derives tab activity from live runs in the current space without saving it", async () => {
-  const run = { id: "job", conversationId: "remote", projectId: "a", status: "in_progress", runType: "prompt",
-    sessionId: null, promptId: null, progress: 0, progressStage: null, previewUrl: null, lastMessage: null,
-    metadata: null, createdAt: null, updatedAt: new Date().toISOString() } as const;
   props.runs = { job: run };
   await render();
   expect(result.tabs[0].running).toBe(true);
@@ -107,4 +108,30 @@ it("derives tab activity from live runs in the current space without saving it",
     await render();
     expect(result.tabs[0].running).toBe(false);
   }
+});
+
+// A local test: a teammate's "Lunch at noon?" kept a background tab spinning for an agent that said nothing.
+it("shows no activity for an agent that may stay silent until it speaks", async () => {
+  const evaluation = { ...run, metadata: { groupParticipation: { decision: "agent_evaluation" } } };
+  for (const metadata of [evaluation.metadata, null]) {
+    props.runs = { job: { ...run, metadata } };
+    await render();
+    expect(result.tabs[0].running).toBe(false);
+  }
+  props.runs = { job: evaluation };
+  props.conversations = [{ ...chat(), messages: [{ id: "reply", role: "assistant", content: "Noon works.", timestamp: 0,
+    metadata: { runId: "job" } } as unknown as ReturnType<typeof chat>["messages"][number]] }];
+  await render();
+  expect(result.tabs[0].running).toBe(true);
+});
+
+it("stops showing a turn as active once it has waited behind another for five minutes", async () => {
+  const earlier = new Date(Date.now() - 6 * 60_000).toISOString();
+  props.runs = {
+    first: { ...run, id: "first", status: "queued", createdAt: earlier, updatedAt: earlier },
+    job: { ...run, status: "queued", createdAt: earlier, updatedAt: earlier,
+      metadata: { takesTurns: { version: 1, after: [{ runId: "first", agent: "claudy" }] } } },
+  };
+  await render();
+  expect(result.tabs[0].running).toBe(false);
 });
