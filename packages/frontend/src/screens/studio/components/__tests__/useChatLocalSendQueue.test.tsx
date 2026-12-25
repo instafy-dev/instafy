@@ -111,13 +111,18 @@ describe("useChatLocalSendQueue", () => {
     });
     await open(A);
     for (const waiting of ["answered", "recorded", "on its way"]) await add(setQueue, waiting);
+    // Two whose words were edited: one was answered since, of the other only what it was.
+    await act(async () => setQueue((previous) => [...previous,
+      { ...item("edited, then answered"), clientMessageId: "answered too" }, { ...item("answered"), message: "edited since", clientMessageId: "new" }]));
     await open(A, [
       message("aaaaaaaa-0000-4000-8000-000000000001", "answered", "run-1"),
       message("aaaaaaaa-0000-4000-8000-000000000002", "recorded"),
+      message("aaaaaaaa-0000-4000-8000-000000000003", "answered too", "run-3"),
       message("user-1798236186504", "on its way", "run-2"),
     ]);
-    expect(renders.at(-1)).toEqual(["recorded", "on its way"]);
-    expect(words(readChatSendQueue(A[0]))).toEqual(["recorded", "on its way"]);
+    // Not for one render: the automatic send would take it.
+    expect(renders.every((shown) => shown.join() === "recorded,on its way,edited since")).toBe(true);
+    expect(words(readChatSendQueue(A[0]))).toEqual(["recorded", "on its way", "edited since"]);
   });
 
   it("follows another window that sends from the same queue", async () => {

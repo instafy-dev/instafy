@@ -1041,8 +1041,8 @@ reorder controls remain available. These are pending messages, not sent transcri
 Each queued send has its own ID so repeating a prompt counts as a separate request even
 when Studio has to check whether the controller saved it.
 A message the controller could not queue waits on this device instead, for the person who wrote
-it and in its own chat, wherever they go meanwhile. It goes out when that chat is open, its agent
-free and its message box empty.
+it and in its own chat, wherever they go meanwhile. It goes out when that chat is open, no agent is
+at work there and its message box is empty.
 Stashed drafts remain a separate, private collection.
 Escape closes the queue or stash overlay and returns focus to its trigger, unless focus has
 already moved elsewhere, for example into the composer to keep typing.

@@ -14,7 +14,7 @@ import { generateUUID } from "../../../utils/uuid";
 import { queuedComposerDispatchMessage, queuedComposerEditorStateMatches } from "./chatSendQueueComposer";
 import type { ChatSubmitOverride } from "./chatSubmitPlanning";
 import {
-  queuedItemSentAs, restoreEditedQueueItem, type EditingQueuedChatItem, type QueuedChatSendItem,
+  queuedItemSentAs, restoreEditedQueueItem, withoutQueuedItemSentAs, type EditingQueuedChatItem, type QueuedChatSendItem,
 } from "./chatSendQueueStorage";
 import { resolveComposerDraftReplaceBlock } from "./messageStashLifecycle";
 import {
@@ -25,7 +25,7 @@ import {
 
 type SubmitMessageFn = (
   override?: ChatSubmitOverride,
-  options?: { allowWhileBusy?: boolean; expectIdle?: boolean; metadata?: Record<string, unknown> | null },
+  options?: { allowWhileBusy?: boolean; metadata?: Record<string, unknown> | null },
 ) => Promise<boolean>;
 
 // A press on a question's button goes to the agent that asked, whatever its
@@ -53,6 +53,8 @@ type ShowStatus = (message: string, intent?: StatusIntent, durationMs?: number) 
 type UseChatSendQueueActionsOptions = {
   activeConversationControllerId: string | null;
   activeConversationId: string | null;
+  /** The chat's messages from the controller are not here yet. */
+  chatHistoryLoading: boolean;
   chatSendQueue: QueuedChatSendItem[];
   dispatchServerSendQueueEntryNow: (entryId: string) => Promise<boolean>;
   editingQueuedItem: EditingQueuedChatItem | null;
@@ -89,6 +91,7 @@ type UseChatSendQueueActionsOptions = {
 export function useChatSendQueueActions({
   activeConversationControllerId,
   activeConversationId,
+  chatHistoryLoading,
   chatSendQueue,
   dispatchServerSendQueueEntryNow,
   editingQueuedItem,
@@ -219,7 +222,7 @@ export function useChatSendQueueActions({
           { allowWhileBusy: true },
         );
         if (ok) {
-          setChatSendQueue((previous) => previous.filter((entry) => entry.id !== queuedId));
+          setChatSendQueue((previous) => withoutQueuedItemSentAs(queuedItemSentAs(item), previous));
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -466,6 +469,8 @@ export function useChatSendQueueActions({
           browserLaunchMode: editingQueuedItem.item.browserLaunchMode,
           metadata,
           runtimeOverride: editingQueuedItem.item.runtimeOverride ?? null,
+          clientMessageId: trimmed === editingQueuedItem.item.message.trim()
+            ? queuedItemSentAs(editingQueuedItem.item) : undefined,
         },
         { allowWhileBusy: true },
       );
@@ -502,7 +507,8 @@ export function useChatSendQueueActions({
     if (chatSendQueueDrainRef.current || queuedEditMutationRef.current || queueEditPending || editingQueuedItem || !activeConversationId) {
       return;
     }
-    if (!serverQueueHydrated || serverSendQueueItems.length > 0) {
+    // The server may have the message already, in its queue or in the chat.
+    if (!serverQueueHydrated || serverSendQueueItems.length > 0 || chatHistoryLoading) {
       return;
     }
     if (invitePromptOpen || sendingAttachment) {
@@ -536,10 +542,10 @@ export function useChatSendQueueActions({
             runtimeOverride: next.runtimeOverride ?? null,
             clientMessageId: queuedItemSentAs(next),
           },
-          { allowWhileBusy: true, expectIdle: true },
+          { allowWhileBusy: true },
         );
         if (ok) {
-          setChatSendQueue((previous) => previous.filter((item) => item.id !== next.id));
+          setChatSendQueue((previous) => withoutQueuedItemSentAs(queuedItemSentAs(next), previous));
         }
       } finally {
         chatSendQueueDrainRef.current = false;
@@ -547,6 +553,7 @@ export function useChatSendQueueActions({
     })();
   }, [
     activeConversationId,
+    chatHistoryLoading,
     chatSendQueue,
     editingQueuedItem,
     hostedRuntimeEnsuring,

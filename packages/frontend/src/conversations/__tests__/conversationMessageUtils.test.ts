@@ -520,6 +520,17 @@ describe("mergeAndSortMessages", () => {
     expect(merged.map((message) => message.id)).toEqual([first.id, second.id]);
   });
 
+  it("keeps a message sent again where the controller has it, above its answer", () => {
+    const metadata = { clientMessageId: "waited-1" };
+    const stored = createMessage({
+      id: "aaaaaaaa-0000-4000-8000-000000000001", role: "user", content: "Pack the tent", timestamp: 1, metadata,
+    });
+    const answer = createMessage({ id: "aaaaaaaa-0000-4000-8000-000000000002", content: "Packed.", timestamp: 2 });
+    const sentAgain = createMessage({ id: "user-sent-again", role: "user", content: "Pack the tent", timestamp: 3, metadata });
+    const shown = mergeAndSortMessages([stored, answer, sentAgain]);
+    expect(shown.map(({ id, timestamp }) => [id, timestamp])).toEqual([[stored.id, 1], [answer.id, 2]]);
+  });
+
   it("reconciles a local capability assistant placeholder with the controller copy by client message id", () => {
     const local = createMessage({
       id: "local-assistant-placeholder",

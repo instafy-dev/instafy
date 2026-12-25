@@ -114,11 +114,12 @@ describe("ChatPanel chat attachments", () => {
     expect(body).toMatch(/setRestoredMessageStash\(current => current === restoredStash \? null : current\);\s*try \{\s*await removeServerMessageStash\(restoredStash\.id\);/);
   });
 
-  it("gives a failed send's restored draft its reply context back", () => {
+  it("gives a failed send's restored draft its reply context back, by the words it sent", () => {
+    // Not by the box here: the words come back in their own chat, which can be closed or open in a new tab by then.
     const start = chatPanel.indexOf("const invokeSubmitMessage = useCallback<SubmitMessageFn>");
     const body = chatPanel.slice(start, chatPanel.indexOf("return submitted;", start));
     expect(body).toMatch(
-      /!submitted &&\s*!automatic &&\s*pendingReplyContext &&\s*pendingReplyContextRef\.current === null &&\s*shouldAttachPendingReplyContext\(pendingReplyContext, latestInputValueRef\.current \?\? ""\)/,
+      /!submitted &&\s*!automatic &&\s*pendingReplyContext &&\s*pendingReplyContextRef\.current === null &&\s*shouldAttachPendingReplyContext\(pendingReplyContext, candidateMessage\)/,
     );
     expect(body).toContain("pendingReplyContextRef.current = pendingReplyContext;");
   });

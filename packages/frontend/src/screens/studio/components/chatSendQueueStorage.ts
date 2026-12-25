@@ -20,6 +20,10 @@ export type QueuedChatSendItem = {
 /** The client message id a queued message goes out under, the same for each try. */
 export const queuedItemSentAs = (item: QueuedChatSendItem): string => item.clientMessageId ?? item.id;
 
+/** What still waits once a message is out. Words edited since it left go out under an id of their own, so they stay. */
+export const withoutQueuedItemSentAs = (sentAs: string, items: QueuedChatSendItem[]): QueuedChatSendItem[] =>
+  items.filter((item) => queuedItemSentAs(item) !== sentAs);
+
 export type EditingQueuedChatItem = {
   item: QueuedChatSendItem;
   targetAgentHandles: string[];
@@ -56,14 +60,16 @@ export function restoreEditedQueueItem(
 }
 
 /**
- * Where one person's queue in one chat is kept, so that whoever signs in next
- * on this device never sends it. It goes by the chat's id on the server, since
- * a chat made here can have another local one after a restart. (Once the server
- * has lost the chat, what waited in it is not shown again.) The rest are places
- * it may still be in, from before the chat had that id, and from before queues
- * named their person: that one is still whoever's who opens the chat first. A
- * local id is marked as one, since a link opened too early leaves an empty chat
- * whose local id is the linked chat's on the server.
+ * The places one person's queue in one chat can be in, the one to write to
+ * first. They name the person, so whoever signs in next on this device never
+ * sends it.
+ * - By the chat's id on the server. A chat made here can have another local id
+ *   after a restart. (What waits in a chat the server has lost is not shown
+ *   again.)
+ * - By its local id, from before it was on the server. Marked as local, since a
+ *   link opened too early leaves an empty chat with the linked chat's id.
+ * - Where older versions kept it. That names no person: whoever opens the chat
+ *   first gets it.
  */
 export function chatSendQueueKeys(
   projectId: string, localId: string, controllerId: string | null, userId: string,

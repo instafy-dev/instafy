@@ -32,15 +32,18 @@ describe("useChatInvitePromptHandlers", () => {
     return null;
   }
 
-  it.each(["handleInvitePromptInviteAndSend", "handleInvitePromptSendWithout"] as const)("keeps the original artifact reference and the message's own ID through %s", async (answer) => {
-    const performSubmit = vi.fn().mockResolvedValue(true);
+  it.each([
+    ["handleInvitePromptInviteAndSend", true], ["handleInvitePromptSendWithout", true], ["handleInvitePromptInviteAndSend", false],
+  ] as const)("keeps the original artifact reference and the message's own ID through %s, and says when it is out (%s)", async (answer, sent) => {
+    const performSubmit = vi.fn().mockResolvedValue(sent);
+    const onWaitingMessageSent = vi.fn();
     const mention = queuedMentionComposer(" look");
     const workspaceMetadata = {
       artifactContext: { kind: "model", path: "cube.glb" },
       artifactAwareness: { mode: "auto", open: [{ kind: "file", path: "brief.md" }] },
     };
     await act(async () => root.render(
-      <Harness addConversationParticipant={vi.fn().mockResolvedValue([])} performSubmit={performSubmit} showStatus={vi.fn()} />,
+      <Harness addConversationParticipant={vi.fn().mockResolvedValue([])} performSubmit={performSubmit} onWaitingMessageSent={onWaitingMessageSent} showStatus={vi.fn()} />,
     ));
     await act(async () => {
       handlers!.openInvitePrompt({
@@ -53,6 +56,7 @@ describe("useChatInvitePromptHandlers", () => {
     await act(async () => { await handlers![answer](); });
     expect(performSubmit).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ metadata: workspaceMetadata, clientMessageId: "waited-1" }));
+    expect(onWaitingMessageSent.mock.calls).toEqual(sent ? [["waited-1"]] : []);
   });
 
   it("sends a message aimed at a browser page in the person's own words", async () => {
@@ -62,6 +66,7 @@ describe("useChatInvitePromptHandlers", () => {
         <Harness
           addConversationParticipant={vi.fn().mockResolvedValue([])}
           performSubmit={performSubmit}
+          onWaitingMessageSent={vi.fn()}
           showStatus={vi.fn()}
         />,
       );

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useSyncExternalStore, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore, type SetStateAction } from "react";
 import { isUuid, resolveClientMessageIdFromMetadata } from "../../../conversations/conversationMessageUtils";
 import type { ChatMessage } from "../types";
 import { queuedItemSentAs, readChatSendQueue, writeChatSendQueue, type QueuedChatSendItem } from "./chatSendQueueStorage";
@@ -48,10 +48,12 @@ function subscribe(listener: () => void) {
   };
 }
 
-/** The controller has stored the message (under an id of its own, a UUID) and started a turn on it. */
-function isAnswered(item: QueuedChatSendItem, messages: readonly ChatMessage[]): boolean {
-  return messages.some(({ id, metadata }) => isUuid(id) && Boolean(metadata?.runId ?? metadata?.run_id) &&
+/** Leaves out what the controller has stored (under an id of its own, a UUID) and started a turn on. */
+function withoutAnswered(items: QueuedChatSendItem[], messages: readonly ChatMessage[]): QueuedChatSendItem[] {
+  const waits = (item: QueuedChatSendItem) => !messages.some(({ id, metadata }) =>
+    isUuid(id) && Boolean(metadata?.runId ?? metadata?.run_id) &&
     resolveClientMessageIdFromMetadata(metadata ?? null) === queuedItemSentAs(item));
+  return items.every(waits) ? items : items.filter(waits);
 }
 
 /**
@@ -63,16 +65,15 @@ function isAnswered(item: QueuedChatSendItem, messages: readonly ChatMessage[]):
  * has opened another chat still changes the queue of its own.
  */
 export function useChatLocalSendQueue(keys: readonly string[] | null, messages: readonly ChatMessage[]) {
-  const queue = useSyncExternalStore(subscribe, () => (keys ? readQueue(keys) : NOTHING_QUEUED));
+  const kept = useSyncExternalStore(subscribe, () => (keys ? readQueue(keys) : NOTHING_QUEUED));
   const setQueue = useCallback((change: SetStateAction<QueuedChatSendItem[]>) => {
     if (keys) changeQueue(keys, change);
   }, [keys]);
   // The page that sent one can be gone before it hears so. Left waiting,
   // Send now would stop the turn that answers it.
+  const queue = useMemo(() => withoutAnswered(kept, messages), [kept, messages]);
   useEffect(() => {
-    if (queue.some((item) => isAnswered(item, messages))) {
-      setQueue((items) => items.filter((item) => !isAnswered(item, messages)));
-    }
-  }, [messages, queue, setQueue]);
+    if (queue !== kept) setQueue((items) => withoutAnswered(items, messages));
+  }, [kept, messages, queue, setQueue]);
   return [queue, setQueue] as const;
 }

@@ -88,6 +88,7 @@ function createOptions(overrides: Partial<HookOptions> = {}): HookOptions {
   return {
     activeConversationControllerId: "controller-conversation-1",
     activeConversationId: "conversation-local",
+    chatHistoryLoading: false,
     chatSendQueue: [],
     dispatchServerSendQueueEntryNow: vi.fn(async () => true),
     editingQueuedItem: null,
@@ -601,15 +602,17 @@ describe("useChatSendQueueActions", () => {
   it("sends a press the person rewrote as their own message, and an unchanged one as the press it is", async () => {
     const item = createLocalItem({ message: "Every hour", metadata: { choiceAnswer: { agentHandle: "octo" }, runId: "run-1" } });
     const editing: EditingQueuedChatItem = { item, targetAgentHandles: ["octo"] };
-    for (const [inputValue, metadata] of [
-      ["@maria can you do this instead?", { runId: "run-1" }],
-      ["Every hour ", { choiceAnswer: { agentHandle: "octo" }, runId: "run-1" }],
+    for (const [inputValue, metadata, clientMessageId] of [
+      ["@maria can you do this instead?", { runId: "run-1" }, undefined],
+      ["Every hour ", { choiceAnswer: { agentHandle: "octo" }, runId: "run-1" }, "local-1"],
     ] as const) {
       const options = createOptions({ editingQueuedItem: editing, inputValue, latestInputValueRef: { current: inputValue } });
       const result = await renderHook(options);
       await act(async () => result.current?.handleSendEditedMessageNow());
       expect(vi.mocked(options.submitMessage).mock.calls[0]?.[0]).toMatchObject({ message: inputValue.trim(), metadata });
       expect(vi.mocked(options.submitMessage).mock.calls[0]?.[0]?.metadata).toEqual(metadata);
+      // The same words are the same message, which may be out already.
+      expect(vi.mocked(options.submitMessage).mock.calls[0]?.[0]?.clientMessageId).toBe(clientMessageId);
 
       await act(async () => { await result.current?.handleRequeueEditedMessage(); });
       const restore = vi.mocked(options.setChatSendQueue).mock.calls.at(-1)?.[0];
@@ -697,7 +700,7 @@ describe("useChatSendQueueActions", () => {
 
     expect(options.submitMessage).toHaveBeenCalledWith(
       expect.objectContaining({ message: "Queued locally" }),
-      { allowWhileBusy: true, expectIdle: true },
+      { allowWhileBusy: true },
     );
   });
 
@@ -722,6 +725,23 @@ describe("useChatSendQueueActions", () => {
     expect(readChatSendQueue(queues["chat-a"][0])).toEqual([]);
     await open("chat-a");
     expect(submitMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["by itself", "with Send now"])("keeps words edited while what they were is on its way %s", async (how) => {
+    let answer!: (sent: boolean) => void;
+    const options = createOptions({
+      chatSendQueue: [createLocalItem()],
+      isAssistantTyping: how === "with Send now",
+      submitMessage: vi.fn(() => new Promise<boolean>((resolve) => { answer = resolve; })),
+    });
+    const resultRef = await renderHook(options);
+    if (how === "with Send now") await act(async () => { void resultRef.current?.handleSendQueuedMessageNow("local-1"); });
+    // The tab was left and opened again, so its new panel lets the person edit the message meanwhile.
+    const edited = createLocalItem({ message: "Queued locally, and more", clientMessageId: "edited-1" });
+    await act(async () => answer(true));
+    const settle = vi.mocked(options.setChatSendQueue).mock.calls.at(-1)?.[0];
+    expect(typeof settle === "function" && settle([createLocalItem()])).toEqual([]);
+    expect(typeof settle === "function" && settle([edited])).toEqual([edited]);
   });
 
   it("drains a local fallback entry as no new typed message", async () => {
@@ -760,11 +780,10 @@ describe("useChatSendQueueActions", () => {
     expect(options.submitMessage).not.toHaveBeenCalled();
   });
 
-  it("waits for server queue hydration before draining a local fallback", async () => {
-    const options = createOptions({
-      chatSendQueue: [createLocalItem()],
-      serverQueueHydrated: false,
-    });
+  it.each([
+    ["queue", { serverQueueHydrated: false }], ["chat history", { chatHistoryLoading: true }],
+  ])("waits for the server's %s, which may have the message, before draining a local fallback", async (_what, unknown) => {
+    const options = createOptions({ chatSendQueue: [createLocalItem()], ...unknown });
     const resultRef: MutableRefObject<HookResult | null> = { current: null };
     await act(async () => {
       root.render(<Harness options={options} resultRef={resultRef} />);
@@ -773,7 +792,7 @@ describe("useChatSendQueueActions", () => {
 
     await act(async () => {
       root.render(
-        <Harness options={{ ...options, serverQueueHydrated: true }} resultRef={resultRef} />,
+        <Harness options={{ ...options, serverQueueHydrated: true, chatHistoryLoading: false }} resultRef={resultRef} />,
       );
       await Promise.resolve();
     });

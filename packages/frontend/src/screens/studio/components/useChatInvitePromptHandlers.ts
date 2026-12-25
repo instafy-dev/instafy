@@ -31,6 +31,8 @@ type UseChatInvitePromptHandlersOptions = {
     accessToken: null;
   }) => Promise<ControllerConversationParticipant[] | null>;
   performSubmit: (payload: ChatSubmitDispatchPayload) => Promise<boolean>;
+  /** A message that waited to go out is out, under this client message id. */
+  onWaitingMessageSent: (clientMessageId: string) => void;
   showStatus: ShowStatus;
 };
 
@@ -41,6 +43,7 @@ function resolveInvitePromptDispatchMessage(prompt: PendingConversationInvitePro
 export function useChatInvitePromptHandlers({
   addConversationParticipant,
   performSubmit,
+  onWaitingMessageSent,
   showStatus,
 }: UseChatInvitePromptHandlersOptions) {
   const [invitePrompt, setInvitePrompt] = useState<PendingConversationInvitePrompt | null>(null);
@@ -50,6 +53,10 @@ export function useChatInvitePromptHandlers({
     setInvitePrompt(null);
     setInvitePromptBusy(false);
   }, []);
+
+  const send = useCallback(async (payload: ChatSubmitDispatchPayload) => {
+    if (await performSubmit(payload) && payload.clientMessageId) onWaitingMessageSent(payload.clientMessageId);
+  }, [onWaitingMessageSent, performSubmit]);
 
   const handleInvitePromptSendWithout = useCallback(async () => {
     if (!invitePrompt) {
@@ -67,7 +74,7 @@ export function useChatInvitePromptHandlers({
     }
     const dispatchedMessage = resolveInvitePromptDispatchMessage(invitePrompt, message);
     handleInvitePromptClose();
-    await performSubmit({
+    await send({
       message: dispatchedMessage,
       composerMessage: invitePrompt.message,
       editorState: transformed.editorState,
@@ -76,7 +83,7 @@ export function useChatInvitePromptHandlers({
       expectedLaneIdle: invitePrompt.expectedLaneIdle,
       clientMessageId: invitePrompt.clientMessageId,
     });
-  }, [handleInvitePromptClose, invitePrompt, performSubmit, showStatus]);
+  }, [handleInvitePromptClose, invitePrompt, send, showStatus]);
 
   const handleInvitePromptInviteAndSend = useCallback(async () => {
     if (!invitePrompt || invitePromptBusy) {
@@ -105,7 +112,7 @@ export function useChatInvitePromptHandlers({
         return;
       }
       handleInvitePromptClose();
-      await performSubmit({
+      await send({
         message: resolveInvitePromptDispatchMessage(invitePrompt, message),
         composerMessage: invitePrompt.message,
         editorState: invitePrompt.editorState ?? null,
@@ -122,7 +129,7 @@ export function useChatInvitePromptHandlers({
     handleInvitePromptClose,
     invitePrompt,
     invitePromptBusy,
-    performSubmit,
+    send,
     showStatus,
   ]);
 

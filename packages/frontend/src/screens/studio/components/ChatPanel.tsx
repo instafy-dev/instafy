@@ -200,6 +200,7 @@ import {
   chatSendQueueKeys,
   type EditingQueuedChatItem,
   type QueuedChatSendItem,
+  withoutQueuedItemSentAs,
 } from "./chatSendQueueStorage";
 import { useChatLocalSendQueue } from "./useChatLocalSendQueue";
 import {
@@ -2859,10 +2860,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       !automatic &&
       pendingReplyContext &&
       pendingReplyContextRef.current === null &&
-      shouldAttachPendingReplyContext(pendingReplyContext, latestInputValueRef.current ?? "")
+      shouldAttachPendingReplyContext(pendingReplyContext, candidateMessage)
     ) {
       // Clearing the composer for the send dropped the reply context; a send
-      // that failed put the quoted draft back, so it answers the same message.
+      // that failed put the quoted draft back, here or in a chat left since,
+      // so it answers the same message.
       pendingReplyContextRef.current = pendingReplyContext;
     }
     if (
@@ -5009,6 +5011,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   } = useChatInvitePromptHandlers({
     addConversationParticipant: addControllerConversationParticipant,
     performSubmit,
+    onWaitingMessageSent: (sentAs) => setChatSendQueue((items) => withoutQueuedItemSentAs(sentAs, items)),
     showStatus,
   });
 
@@ -6454,6 +6457,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   } = useChatSendQueueActions({
     activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
     activeConversationId,
+    chatHistoryLoading: isInitialRecentHistoryLoading,
     chatSendQueue,
     dispatchServerSendQueueEntryNow,
     editingQueuedItem,

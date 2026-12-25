@@ -59,8 +59,6 @@ export type SubmitMessageFn = (
   override?: ChatSubmitOverride,
   options?: {
     allowWhileBusy?: boolean;
-    /** It waited until its agent looked free. The controller queues it if another turn came first. */
-    expectIdle?: boolean;
     metadata?: Record<string, unknown> | null;
     intent?: "send" | "queue" | "steer";
     expectedActiveJobId?: string | null;
@@ -1075,8 +1073,7 @@ export function useChatSubmitFlow({
     // Whether the controller queues the turn itself when its agent is at work.
     // A goal's always waits: Resume on the goal bar, pressed while the paused
     // goal's last turn still runs, started a second one beside it.
-    const expectedLaneIdle = goalCommand !== null ||
-      ((!allowWhileBusy || options?.expectIdle === true) && !participationBypassesBusySerialization);
+    const expectedLaneIdle = goalCommand !== null || (!allowWhileBusy && !participationBypassesBusySerialization);
     const preflight = await runChatSubmitPreflight({
       activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
       activeConversationId,
