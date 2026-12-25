@@ -1,7 +1,7 @@
 import { isAutomaticGoalStep } from "../../../conversations/conversationGoals";
 import { isReplyDraftMessage } from "../../../conversations/replyDrafts";
 import { showsTurnEngineSpeakerLine } from "../../../conversations/runFailurePresentation";
-import { useEffect, useMemo, type JSX, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useMemo, type JSX, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import type { ChatMessage } from "../types";
 import { isCurrentUserChatMessage } from "./chatMessageDetailHelpers";
 import { repeatedHandoffQuote } from "./agentHandoffDraft";
@@ -322,19 +322,28 @@ export function ConversationMessageRows({
           lastAssistantHandle = null;
           rows.push(<ChatTimeDivider key={`time-divider:${message.id}`} timestamp={dividerTimestamp} now={timelineNow} messageId={message.id} />);
         }
+        // A one-line notice has a row of its own too, so that a chat can be
+        // opened at it and keep its place by it.
+        const pushNotice = (notice: ReactNode) => rows.push(
+          <DeferredChatMessageRow key={message.id} message={message} layoutKey="notice" eager eligible={false}
+            targeted={message.id === targetedMessageId} highlighted={message.id === highlightedMessageId}>
+            {notice}
+          </DeferredChatMessageRow>,
+        );
         // A continuation sent to Instafy's browser for a card reads as a
         // one-line notice, not as a message the person wrote. One whose
         // dispatch failed shows nothing; a card keeps its button with the
-        // error. A hand-back of what the browser found never comes here: its
-        // turn is part of the browser turn's row (routedBrowserFold.ts).
+        // error. A chat opened at one shows it all the same: it was stored. A
+        // hand-back of what the browser found never comes here: its turn is
+        // part of the browser turn's row (routedBrowserFold.ts).
         if (message.role === "user" && isBrowserNoticePrompt(message)) {
-          if (!isUnsentBrowserNoticePrompt(message)) {
-            rows.push(<BrowserRequestNoticeRow key={message.id} message={message} />);
+          if (!isUnsentBrowserNoticePrompt(message) || message.id === targetedMessageId) {
+            pushNotice(<BrowserRequestNoticeRow message={message} />);
           }
           continue;
         }
         if (isAutomaticGoalStep(message)) {
-          rows.push(<GoalStepNoticeRow key={message.id} message={message} />);
+          pushNotice(<GoalStepNoticeRow message={message} />);
           continue;
         }
         const normalizedCurrentUserId = typeof currentUserId === "string" ? currentUserId.trim() : "";
