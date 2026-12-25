@@ -80,7 +80,8 @@ in **Details**, and a failure, which it words itself, get a highlighted row of
 their own. Earlier and later history can be loaded from that window. It does not
 end inside an agent's turn:
 Studio reads on, at most ten more pages, until each turn it shows has ended, so a
-finished turn shows its answer. A window that reaches the newest message follows
+finished turn shows its answer. Scrolling up meanwhile loads earlier history once
+that is done. A window that reaches the newest message follows
 the chat as it goes on. When result selection leaves keyboard
 focus empty, the message becomes the focus destination; an already focused
 composer or other control is preserved. The temporary tint fades after three
