@@ -7,7 +7,6 @@ import { resolveAiFace } from "../../../utils/aiFace";
 import {
   buildHomeFeed,
   dayLabelFor,
-  formatRelativeTimestamp,
   getSpaceLabel,
   resolveConversationActor,
   type HomeFeedRecentConversation,
@@ -168,6 +167,26 @@ describe("buildHomeFeed", () => {
     const [inbox, localEvent] = model.needs;
     expect(inbox.actor).toEqual({ kind: "assistant", handle: null, avatarSeed: null });
     expect(localEvent.actor).toEqual({ kind: "agent", handle: "octo", avatarSeed: "seed-octo" });
+  });
+
+  it("shows the face of the person whose message is unread, not of the agent that answered before", () => {
+    const agents = localConversation();
+    const local = localConversation({
+      messages: [...agents.messages, { id: "m-c", role: "user", authorId: "dana", content: "Thanks!", timestamp: NOW - HOUR }],
+    });
+    const entry = (kind: "reply" | "running"): HomeAttentionEntry => ({
+      key: `${kind}-local-1`, title: local.title, subtitle: "", meta: null, preview: "Thanks!", kind,
+      source: "conversation", localConversationId: local.localId, testId: "t",
+    });
+    const actorOf = (kind: "reply" | "running") => {
+      const model = buildHomeFeed({
+        attentionEntries: [entry(kind)], recentConversations: [], projects: [personalProject], activeProject: personalProject,
+        conversations: [local], teamFilter: "all", lastSeenAt: null, now: NOW,
+      });
+      return [...model.needs, ...model.activity.flatMap((day) => day.events)][0].actor;
+    };
+    expect(actorOf("reply")).toEqual({ kind: "user", handle: null, avatarSeed: null, userId: "dana" });
+    expect(actorOf("running")).toEqual({ kind: "agent", handle: "octo", avatarSeed: "seed-octo" });
   });
 
   it("orders needs-you like a feed: work in flight first, then the newest reply across teams", () => {
@@ -806,14 +825,6 @@ describe("helpers", () => {
       expect(getSpaceLabel(value)).toBe("Untitled space");
     }
     expect(getSpaceLabel("  Books 2026 ")).toBe("Books 2026");
-  });
-
-  it("formats compact relative times", () => {
-    expect(formatRelativeTimestamp(NOW - 20 * 1000, NOW)).toBe("just now");
-    expect(formatRelativeTimestamp(NOW - 12 * 60 * 1000, NOW)).toBe("12m");
-    expect(formatRelativeTimestamp(NOW - 5 * HOUR, NOW)).toBe("5h");
-    expect(formatRelativeTimestamp(NOW - 3 * DAY, NOW)).toBe("3d");
-    expect(formatRelativeTimestamp(null, NOW)).toBeNull();
   });
 
   it("resolves the actor from the latest assistant message, then the owner agent", () => {

@@ -27,6 +27,7 @@ import { controllerClient, type NotificationInboxItem } from "../../../sdk/insta
 import { useStatus } from "../../../status/useStatus";
 import { DARK_DIVIDER_BORDER_CLASS, DARK_RAIL_HOVER_CLASS } from "../../../theme/darkSurfaces";
 import { SEMANTIC_TONE_CLASSES } from "../../../theme/semanticTones";
+import { formatRelativeTimestamp } from "../../../utils/time";
 import { isUUID } from "../../../utils/uuid";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import { buildHomeAttentionEntries, type HomeAttentionEntry } from "../homeAttention";
@@ -34,7 +35,6 @@ import {
   HOME_PERSONAL_TEAM_KEY,
   HOME_TEAM_FILTER_ALL,
   buildHomeFeed,
-  formatRelativeTimestamp,
   getSpaceLabel,
   teamKeyForOrgId,
   type HomeFeedEvent,
@@ -181,11 +181,7 @@ function EventIcon({ event }: { event: HomeFeedEvent }) {
     );
   }
   if (event.actor?.kind === "user") {
-    const actor = event.source.type === "activity" ? event.source.item.actor : null;
-    return (
-      <HumanAvatar userId={actor?.kind === "user" ? actor.userId : null}
-        displayName={event.actor.displayName} className="h-7 w-7 text-xxs" />
-    );
+    return <HumanAvatar userId={event.actor.userId} displayName={event.actor.displayName} className="h-7 w-7 text-xxs" />;
   }
   if (event.kind === "running") {
     return <Spinner size="xs" />;
@@ -643,8 +639,10 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
       event.kind !== "conversation"
         ? "Scheduled"
         : null;
+    // "There is a new reply in your conversation." says no more than the row does.
+    const saysNothing = event.kind === "run_failed" || event.notifications?.some((item) => item.body === event.preview);
     const rest =
-      [scheduled, updates, liveStatusFor(homeChatKey(event, conversations)), statusSubtitle(event, viewerUserId), event.kind === "run_failed" || event.source.type === "notification" ? null : usablePreview(event.preview)].filter(Boolean).join(" · ") ||
+      [scheduled, updates, liveStatusFor(homeChatKey(event, conversations)), statusSubtitle(event, viewerUserId), saysNothing ? null : usablePreview(event.preview)].filter(Boolean).join(" · ") ||
       null;
     return (
       <div key={event.key} className={[ROW_HOVER_CLASS, options.divider ? ROW_DIVIDER_CLASS : ""].filter(Boolean).join(" ")}>
