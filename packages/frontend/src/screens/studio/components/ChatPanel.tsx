@@ -1054,7 +1054,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }
     return chatSendQueueKeys(activeProjectId, activeConversationId, activeConversationControllerId, currentUserId);
   }, [activeConversationControllerId, activeConversationId, activeProjectId, currentUserId]);
-  const [chatSendQueue, setChatSendQueue] = useChatLocalSendQueue(localQueueKeys);
+  const [chatSendQueue, setChatSendQueue] = useChatLocalSendQueue(localQueueKeys, recentMessages);
   const [chatSendQueueExpanded, setChatSendQueueExpanded] = useState(false);
   const [editingQueuedItem, setEditingQueuedItem] = useState<EditingQueuedChatItem | null>(null);
   const runtimeRecoveryInFlightRef = useRef<Promise<boolean> | null>(null);
@@ -4983,6 +4983,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     inputValue,
     clearInputEditor,
     clearDraft: (id, draft) => setConversationDraft(id, "", null, { draft }),
+    recoverDraft,
     clearAcceptedImageDraft: (id, draft, draftEditorState) =>
       setConversationDraft(id, "", null, { draft, draftEditorState }),
     markImageAttachmentsSending,

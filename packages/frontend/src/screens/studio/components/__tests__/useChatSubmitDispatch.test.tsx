@@ -51,7 +51,7 @@ describe("useChatSubmitDispatch", () => {
       latestInputValueRef: { current: "Use this browser" },
       mentionableAgentHandles: ["octo"],
       goalAgentHandle: "claude",
-      clearDraft: vi.fn(),
+      clearDraft: vi.fn(), recoverDraft: vi.fn(),
       onInputChange: vi.fn(),
       onSubmit,
       scrollToBottom: vi.fn(),
@@ -100,7 +100,7 @@ describe("useChatSubmitDispatch", () => {
       activeConversationId: "chat", removeSentImageAttachments: vi.fn(),
       focusInput: vi.fn(), isChatInputFocused: () => true,
       latestInputValueRef: { current: "Hi" }, mentionableAgentHandles: [],
-      clearDraft: vi.fn(),
+      clearDraft: vi.fn(), recoverDraft: vi.fn(),
       onInputChange: vi.fn(), onSubmit: vi.fn(async () => {}),
       scrollToBottom: vi.fn(), setSendingAttachment: vi.fn(), shouldAutoScrollRef: { current: false },
     };
@@ -118,7 +118,7 @@ describe("useChatSubmitDispatch", () => {
       activeConversationId: "chat", removeSentImageAttachments: vi.fn(),
       focusInput: vi.fn(), isChatInputFocused: () => true,
       latestInputValueRef: { current: "Hi" }, mentionableAgentHandles: [],
-      onInputChange: vi.fn(), clearInputEditor: vi.fn(), clearDraft: vi.fn(), onSubmit: vi.fn(async () => {}),
+      onInputChange: vi.fn(), clearInputEditor: vi.fn(), clearDraft: vi.fn(), recoverDraft: vi.fn(), onSubmit: vi.fn(async () => {}),
       scrollToBottom: vi.fn(), setSendingAttachment: vi.fn(), shouldAutoScrollRef: { current: false },
     };
     const resultRef: MutableRefObject<HookResult | null> = { current: null };
@@ -141,7 +141,7 @@ describe("useChatSubmitDispatch", () => {
       activeConversationId: "chat", removeSentImageAttachments: vi.fn(),
       focusInput: vi.fn(), isChatInputFocused: () => true,
       latestInputValueRef: { current: "Hi" }, mentionableAgentHandles: [],
-      clearDraft: vi.fn(),
+      clearDraft: vi.fn(), recoverDraft: vi.fn(),
       onInputChange: vi.fn(), onSubmit: () => new Promise(resolve => { finish = resolve; }),
       scrollToBottom: vi.fn(), setSendingAttachment: vi.fn(), shouldAutoScrollRef: { current: false },
     };
@@ -176,7 +176,7 @@ describe("useChatSubmitDispatch", () => {
       isChatInputFocused: vi.fn(() => true),
       latestInputValueRef,
       mentionableAgentHandles: ["octo"],
-      clearDraft: vi.fn(),
+      clearDraft: vi.fn(), recoverDraft: vi.fn(),
       onInputChange: vi.fn(),
       onSubmit,
       scrollToBottom: vi.fn(),
@@ -223,7 +223,7 @@ describe("useChatSubmitDispatch", () => {
         isChatInputFocused: vi.fn(() => false),
         latestInputValueRef: { current: "What is in this screenshot?" },
         mentionableAgentHandles: ["octo"],
-        clearDraft: vi.fn(),
+        clearDraft: vi.fn(), recoverDraft: vi.fn(),
         onInputChange: vi.fn(),
         onSubmit: vi.fn(async () => {
           throw new ChatAttachmentUploadError("Couldn't reach storage. Check your connection and try again.");
@@ -289,7 +289,7 @@ describe("useChatSubmitDispatch", () => {
       );
     });
 
-    it("gives the draft back to the chat it was sent from after the person moved to another", async () => {
+    it.each(["another chat", "another tab"])("gives the draft back to the chat it was sent from after the person moved to %s", async where => {
       // A slow upload: the person sends in one chat, opens another, and the
       // upload fails there. The first chat's composer was emptied for the send.
       const latestInputValueRef = { current: "What is in this screenshot?" };
@@ -316,12 +316,13 @@ describe("useChatSubmitDispatch", () => {
           imageFiles: [image],
         });
       });
-      // The other chat has its own draft in the composer now.
-      latestInputValueRef.current = "Notes for the other chat";
+      // The other chat has its own draft in the composer now. A tab has its
+      // own panel, and the one left behind still knows the words it had.
+      const left = where === "another tab" ? "What is in this screenshot?" : "Notes for the other chat";
+      latestInputValueRef.current = left;
       await act(async () => {
-        root.render(
-          <Harness options={{ ...options, activeConversationId: "conversation-2" }} resultRef={resultRef} />,
-        );
+        root.render(where === "another tab" ? null
+          : <Harness options={{ ...options, activeConversationId: "conversation-2" }} resultRef={resultRef} />);
       });
       onInputChange.mockClear();
       await act(async () => {
@@ -329,13 +330,12 @@ describe("useChatSubmitDispatch", () => {
         await expect(sending).resolves.toBe(false);
       });
 
-      expect(onInputChange).toHaveBeenCalledExactlyOnceWith(
-        "conversation-1",
-        "What is in this screenshot?",
-        "{\"root\":{}}",
-      );
+      expect(options.recoverDraft).toHaveBeenCalledExactlyOnceWith("conversation-1", {
+        draft: "What is in this screenshot?", draftEditorState: "{\"root\":{}}",
+      });
       // The chat on screen keeps its own draft, and its tray is not touched.
-      expect(latestInputValueRef.current).toBe("Notes for the other chat");
+      expect(onInputChange).not.toHaveBeenCalled();
+      expect(latestInputValueRef.current).toBe(left);
       expect(removeSentImageAttachments).not.toHaveBeenCalled();
     });
 
@@ -359,7 +359,7 @@ describe("useChatSubmitDispatch", () => {
   it("restores a failed first send without losing the next draft", async () => {
     const latestInputValueRef = { current: "First question" };
     const options: HookOptions = {
-      activeConversationId: "chat", latestInputValueRef, clearDraft: vi.fn(), onInputChange: vi.fn(),
+      activeConversationId: "chat", latestInputValueRef, clearDraft: vi.fn(), recoverDraft: vi.fn(), onInputChange: vi.fn(),
       removeSentImageAttachments: vi.fn(), focusInput: vi.fn(), isChatInputFocused: () => false,
       mentionableAgentHandles: [], scrollToBottom: vi.fn(), setSendingAttachment: vi.fn(),
       shouldAutoScrollRef: { current: false },
@@ -385,7 +385,7 @@ describe("useChatSubmitDispatch", () => {
     const options: HookOptions = {
       activeConversationId: "chat", clearInputEditor: vi.fn(), focusInput: vi.fn(),
       isChatInputFocused: () => false, latestInputValueRef, mentionableAgentHandles: ["sky"],
-      clearDraft: vi.fn(),
+      clearDraft: vi.fn(), recoverDraft: vi.fn(),
       onInputChange: vi.fn(), removeSentImageAttachments: vi.fn(), scrollToBottom: vi.fn(),
       setSendingAttachment: vi.fn(), shouldAutoScrollRef: { current: false },
       onSubmit: vi.fn(async () => {}).mockRejectedValueOnce(new ReviewRefused("Choose another reviewer.")),
@@ -432,7 +432,7 @@ describe("useChatSubmitDispatch", () => {
         isChatInputFocused: vi.fn(() => false),
         latestInputValueRef,
         mentionableAgentHandles: ["octo"],
-        clearDraft: vi.fn(),
+        clearDraft: vi.fn(), recoverDraft: vi.fn(),
         onInputChange: vi.fn(),
         onSubmit: vi.fn(async () => {
           throw refused;
@@ -499,7 +499,7 @@ describe("useChatSubmitDispatch", () => {
         isChatInputFocused: vi.fn(() => false),
         latestInputValueRef: { current: "Look" },
         mentionableAgentHandles: ["octo"],
-        clearDraft: vi.fn(),
+        clearDraft: vi.fn(), recoverDraft: vi.fn(),
         onInputChange: vi.fn(),
         onSubmit,
         scrollToBottom: vi.fn(),
@@ -545,7 +545,7 @@ describe("useChatSubmitDispatch", () => {
         isChatInputFocused: () => false,
         latestInputValueRef: draft ?? { current: "" },
         mentionableAgentHandles: [],
-        clearDraft: vi.fn(),
+        clearDraft: vi.fn(), recoverDraft: vi.fn(),
         onInputChange: (_id, value) => { if (draft) draft.current = value; },
         onSubmit,
         scrollToBottom: vi.fn(),
@@ -643,7 +643,7 @@ describe("useChatSubmitDispatch", () => {
     it.each([true, false])("settles only the original image draft after a tab switch (refused %s)", async refused => {
       let finish!: () => void;
       const original: HookOptions = {
-        activeConversationId: "chat-a", latestInputValueRef: { current: "Resize" }, clearDraft: vi.fn(), onInputChange: vi.fn(),
+        activeConversationId: "chat-a", latestInputValueRef: { current: "Resize" }, clearDraft: vi.fn(), recoverDraft: vi.fn(), onInputChange: vi.fn(),
         clearAcceptedImageDraft: vi.fn(), removeSentImageAttachments: vi.fn(), focusInput: vi.fn(),
         isChatInputFocused: () => false, mentionableAgentHandles: [], scrollToBottom: vi.fn(),
         setSendingAttachment: vi.fn(), shouldAutoScrollRef: { current: false },

@@ -18,5 +18,9 @@ it("keeps a chat's waiting messages by its id on the server, which a restart doe
   expect(chatPanel).toContain(
     "chatSendQueueKeys(activeProjectId, activeConversationId, activeConversationControllerId, currentUserId)",
   );
-  expect(chatPanel).toContain("useChatLocalSendQueue(localQueueKeys)");
+});
+
+it("checks what waits against the chat's history, the only place a stored message is in after a reload", () => {
+  expect(chatPanel).toContain("messages: recentMessages,");
+  expect(chatPanel).toContain("useChatLocalSendQueue(localQueueKeys, recentMessages)");
 });

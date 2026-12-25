@@ -799,17 +799,19 @@ describe("useChatSubmitFlow and the images in the tray", () => {
   it("only requests text recovery for the composer, never for a local queue drain", async () => {
     const options = createOptions({ isAssistantTyping: false });
     const resultRef = await mount(options);
+    const waited = { message: "continue", editorState: null, clientMessageId: "waited-1" };
     await act(async () => {
       await resultRef.current!.submitMessage();
-      await resultRef.current!.submitMessage(
-        { message: "continue", editorState: null, clientMessageId: "waited-1" }, { allowWhileBusy: true },
-      );
+      await resultRef.current!.submitMessage(waited, { allowWhileBusy: true, expectIdle: true });
+      await resultRef.current!.submitMessage(waited, { allowWhileBusy: true });
     });
-    const [typed, queued] = vi.mocked(options.performSubmit).mock.calls;
+    const [typed, queued, sentNow] = vi.mocked(options.performSubmit).mock.calls;
     expect(typed[0].recoverDraft).toBe(true);
     expect(queued[0].recoverDraft).toBeFalsy();
     // The drain's message keeps the id it waited under. A typed one gets its own.
     expect([typed[0].clientMessageId, queued[0].clientMessageId]).toEqual([undefined, "waited-1"]);
+    // Another window can know less. Unless the person sends it now, the controller queues it behind a turn at work.
+    expect([queued[0].expectedLaneIdle, sentNow[0].expectedLaneIdle]).toEqual([true, false]);
   });
 
   it("does not start the machine for a programmatic send because of the tray's image", async () => {
@@ -1057,7 +1059,7 @@ describe("useChatSubmitFlow and the images in the tray", () => {
       await act(async () => {
         await expect(
           resultRef.current?.submitMessage(
-            { message: mention.message, editorState: mention.editorState, targetAgentHandles: ["octo"], metadata: workspaceMetadata },
+            { message: mention.message, editorState: mention.editorState, targetAgentHandles: ["octo"], metadata: workspaceMetadata, clientMessageId: "waited-1" },
             sendOptions,
           ),
         ).resolves.toBe(false);
@@ -1068,6 +1070,7 @@ describe("useChatSubmitFlow and the images in the tray", () => {
       expect(prompt.missingUsers.map((user) => user.userId)).toEqual([QUEUED_MENTION_USER_ID]);
       expect(prompt.imageFiles).toEqual(carried);
       expect(prompt.workspaceMetadata).toEqual(workspaceMetadata);
+      expect(prompt.clientMessageId).toBe("waited-1");
       expect(options.performSubmit).not.toHaveBeenCalled();
     },
   );

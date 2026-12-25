@@ -546,7 +546,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
     let flow!: HookResult;
     function Composer() {
       const dispatch = useChatSubmitDispatch({
-        ...options, latestInputValueRef, clearInputEditor, onSubmit, onInputChange: vi.fn(), clearDraft: vi.fn(),
+        ...options, latestInputValueRef, clearInputEditor, onSubmit, onInputChange: vi.fn(), clearDraft: vi.fn(), recoverDraft: vi.fn(),
         mentionableAgentHandles: [], removeSentImageAttachments: vi.fn(),
         setSendingAttachment: vi.fn(), isChatInputFocused: () => true,
       });
@@ -623,7 +623,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
           ...overrides,
         });
         flow = useChatSubmitFlow({ ...options, ...useChatSubmitDispatch({
-          ...options, latestInputValueRef, clearInputEditor: vi.fn(), clearDraft: vi.fn(), onSubmit,
+          ...options, latestInputValueRef, clearInputEditor: vi.fn(), clearDraft: vi.fn(), recoverDraft: vi.fn(), onSubmit,
           onInputChange: (_chat, draft) => update(now => ({ ...now, draft })),
           mentionableAgentHandles: [], removeSentImageAttachments: vi.fn(),
           setSendingAttachment: vi.fn(), isChatInputFocused: () => true,

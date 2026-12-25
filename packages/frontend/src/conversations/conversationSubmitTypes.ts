@@ -41,7 +41,7 @@ export interface SubmitConversationOptions {
   runtimeOverride?: SubmitConversationRuntimeOverride | null;
   expectedLaneIdle?: boolean;
   /**
-   * The message's own id, for one that is tried again until it is out. The
+   * The message's own id, for one that may be sent more than once. The
    * controller stores a message once per id. Defaults to a new one.
    */
   clientMessageId?: string;

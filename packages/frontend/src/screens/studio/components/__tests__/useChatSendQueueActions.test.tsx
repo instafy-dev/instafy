@@ -697,7 +697,7 @@ describe("useChatSendQueueActions", () => {
 
     expect(options.submitMessage).toHaveBeenCalledWith(
       expect.objectContaining({ message: "Queued locally" }),
-      { allowWhileBusy: true },
+      { allowWhileBusy: true, expectIdle: true },
     );
   });
 
@@ -711,7 +711,7 @@ describe("useChatSendQueueActions", () => {
     let answer!: (sent: boolean) => void;
     const submitMessage = vi.fn(() => new Promise<boolean>((resolve) => { answer = resolve; }));
     function Panel({ chat }: { chat: string }) {
-      const [chatSendQueue, setChatSendQueue] = useChatLocalSendQueue(queues[chat]);
+      const [chatSendQueue, setChatSendQueue] = useChatLocalSendQueue(queues[chat], []);
       useChatSendQueueActions(createOptions({ activeConversationId: chat, chatSendQueue, setChatSendQueue, submitMessage }));
       return null;
     }

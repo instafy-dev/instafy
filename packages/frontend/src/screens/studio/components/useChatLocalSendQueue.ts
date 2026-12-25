@@ -1,5 +1,7 @@
-import { useCallback, useSyncExternalStore, type SetStateAction } from "react";
-import { readChatSendQueue, writeChatSendQueue, type QueuedChatSendItem } from "./chatSendQueueStorage";
+import { useCallback, useEffect, useSyncExternalStore, type SetStateAction } from "react";
+import { isUuid, resolveClientMessageIdFromMetadata } from "../../../conversations/conversationMessageUtils";
+import type { ChatMessage } from "../types";
+import { queuedItemSentAs, readChatSendQueue, writeChatSendQueue, type QueuedChatSendItem } from "./chatSendQueueStorage";
 
 const NOTHING_QUEUED: QueuedChatSendItem[] = [];
 // Storage holds each chat's queue. This keeps its list the same object until
@@ -19,8 +21,9 @@ function readQueue(keys: readonly string[]): QueuedChatSendItem[] {
   const stored = readStored(keys);
   const last = known.get(keys.join());
   if (last?.stored === stored) return last.items;
-  // A window with an older version can put one back where it was.
-  const items = [...new Map(keys.flatMap(readChatSendQueue).map((item) => [item.id, item])).values()];
+  // A window with an older version can put one back where it was. The first copy is the newest.
+  const all = keys.flatMap(readChatSendQueue);
+  const items = all.filter((item, index) => all.findIndex((other) => other.id === item.id) === index);
   known.set(keys.join(), { stored, items });
   return items;
 }
@@ -45,17 +48,31 @@ function subscribe(listener: () => void) {
   };
 }
 
+/** The controller has stored the message (under an id of its own, a UUID) and started a turn on it. */
+function isAnswered(item: QueuedChatSendItem, messages: readonly ChatMessage[]): boolean {
+  return messages.some(({ id, metadata }) => isUuid(id) && Boolean(metadata?.runId ?? metadata?.run_id) &&
+    resolveClientMessageIdFromMetadata(metadata ?? null) === queuedItemSentAs(item));
+}
+
 /**
  * The messages that wait on this device to go out in one chat: what the
  * server's queue could not take. `keys` are its places (chatSendQueueKeys),
- * the same array until the chat changes. The setter is that chat's for good.
+ * the same array until the chat changes. `messages` are the chat's latest,
+ * with those from the controller. The setter is that chat's for good.
  * A send outlives the panel it was made in, so one that ends once the person
  * has opened another chat still changes the queue of its own.
  */
-export function useChatLocalSendQueue(keys: readonly string[] | null) {
+export function useChatLocalSendQueue(keys: readonly string[] | null, messages: readonly ChatMessage[]) {
   const queue = useSyncExternalStore(subscribe, () => (keys ? readQueue(keys) : NOTHING_QUEUED));
   const setQueue = useCallback((change: SetStateAction<QueuedChatSendItem[]>) => {
     if (keys) changeQueue(keys, change);
   }, [keys]);
+  // The page that sent one can be gone before it hears so. Left waiting,
+  // Send now would stop the turn that answers it.
+  useEffect(() => {
+    if (queue.some((item) => isAnswered(item, messages))) {
+      setQueue((items) => items.filter((item) => !isAnswered(item, messages)));
+    }
+  }, [messages, queue, setQueue]);
   return [queue, setQueue] as const;
 }

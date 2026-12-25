@@ -526,7 +526,8 @@ The controller is authoritative for explicit composer delivery intent:
   and attempts a drain immediately. Busy lanes retain FIFO ordering; an idle lane must not leave
   the entry stranded.
   A message Studio cannot hand over waits in the browser's storage, by person and chat. Each try to
-  send it from there carries the same client message id, so the controller stores it once.
+  send it from there carries the same client message id, so the controller stores it once. The
+  automatic try expects an idle lane, so the controller queues it behind a turn that came first.
 - A **steer** intent is bound to one expected active job. The controller persists an ordered job
   input and the owning runtime acknowledges it only after submitting the input to that same active
   model turn. Steering never aliases to conversation-wide cancellation. Only the person whose

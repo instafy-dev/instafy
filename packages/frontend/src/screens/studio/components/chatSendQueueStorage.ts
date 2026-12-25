@@ -17,6 +17,9 @@ export type QueuedChatSendItem = {
   clientMessageId?: string;
 };
 
+/** The client message id a queued message goes out under, the same for each try. */
+export const queuedItemSentAs = (item: QueuedChatSendItem): string => item.clientMessageId ?? item.id;
+
 export type EditingQueuedChatItem = {
   item: QueuedChatSendItem;
   targetAgentHandles: string[];
@@ -58,8 +61,9 @@ export function restoreEditedQueueItem(
  * a chat made here can have another local one after a restart. (Once the server
  * has lost the chat, what waited in it is not shown again.) The rest are places
  * it may still be in, from before the chat had that id, and from before queues
- * named their person. A local id is marked as one: a link opened too early
- * leaves an empty chat whose local id is the linked chat's on the server.
+ * named their person: that one is still whoever's who opens the chat first. A
+ * local id is marked as one, since a link opened too early leaves an empty chat
+ * whose local id is the linked chat's on the server.
  */
 export function chatSendQueueKeys(
   projectId: string, localId: string, controllerId: string | null, userId: string,

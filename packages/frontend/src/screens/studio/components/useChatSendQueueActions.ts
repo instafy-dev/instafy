@@ -13,7 +13,9 @@ import { withUserMentionMetadata } from "../../../conversations/userMentions";
 import { generateUUID } from "../../../utils/uuid";
 import { queuedComposerDispatchMessage, queuedComposerEditorStateMatches } from "./chatSendQueueComposer";
 import type { ChatSubmitOverride } from "./chatSubmitPlanning";
-import { restoreEditedQueueItem, type EditingQueuedChatItem, type QueuedChatSendItem } from "./chatSendQueueStorage";
+import {
+  queuedItemSentAs, restoreEditedQueueItem, type EditingQueuedChatItem, type QueuedChatSendItem,
+} from "./chatSendQueueStorage";
 import { resolveComposerDraftReplaceBlock } from "./messageStashLifecycle";
 import {
   isServerQueuedChatSendItem,
@@ -23,7 +25,7 @@ import {
 
 type SubmitMessageFn = (
   override?: ChatSubmitOverride,
-  options?: { allowWhileBusy?: boolean; metadata?: Record<string, unknown> | null },
+  options?: { allowWhileBusy?: boolean; expectIdle?: boolean; metadata?: Record<string, unknown> | null },
 ) => Promise<boolean>;
 
 // A press on a question's button goes to the agent that asked, whatever its
@@ -212,7 +214,7 @@ export function useChatSendQueueActions({
             browserLaunchMode: item.browserLaunchMode,
             metadata: item.metadata ?? null,
             runtimeOverride: item.runtimeOverride ?? null,
-            clientMessageId: item.clientMessageId ?? item.id,
+            clientMessageId: queuedItemSentAs(item),
           },
           { allowWhileBusy: true },
         );
@@ -532,9 +534,9 @@ export function useChatSendQueueActions({
             browserLaunchMode: next.browserLaunchMode,
             metadata: { ...(next.metadata ?? {}), input: null },
             runtimeOverride: next.runtimeOverride ?? null,
-            clientMessageId: next.clientMessageId ?? next.id,
+            clientMessageId: queuedItemSentAs(next),
           },
-          { allowWhileBusy: true },
+          { allowWhileBusy: true, expectIdle: true },
         );
         if (ok) {
           setChatSendQueue((previous) => previous.filter((item) => item.id !== next.id));

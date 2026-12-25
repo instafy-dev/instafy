@@ -16,6 +16,8 @@ export type PendingConversationInvitePrompt = {
   browserPageTarget: BrowserSessionPageTarget | null;
   browserLaunchMode: "new_page" | null;
   expectedLaneIdle: boolean;
+  /** That of a message that waited to go out (chatSendQueueStorage.ts queuedItemSentAs). */
+  clientMessageId?: string;
   workspaceMetadata?: { artifactContext?: unknown; artifactAwareness?: unknown };
 };
 
@@ -72,6 +74,7 @@ export function useChatInvitePromptHandlers({
       imageFiles: invitePrompt.imageFiles,
       metadata: invitePrompt.workspaceMetadata ?? undefined,
       expectedLaneIdle: invitePrompt.expectedLaneIdle,
+      clientMessageId: invitePrompt.clientMessageId,
     });
   }, [handleInvitePromptClose, invitePrompt, performSubmit, showStatus]);
 
@@ -109,6 +112,7 @@ export function useChatInvitePromptHandlers({
         imageFiles: invitePrompt.imageFiles ?? [],
         metadata: invitePrompt.workspaceMetadata ?? undefined,
         expectedLaneIdle: invitePrompt.expectedLaneIdle,
+        clientMessageId: invitePrompt.clientMessageId,
       });
     } finally {
       setInvitePromptBusy(false);

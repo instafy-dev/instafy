@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chatSendQueueKeys, readChatSendQueue, type QueuedChatSendItem } from "../chatSendQueueStorage";
 import { useChatLocalSendQueue } from "../useChatLocalSendQueue";
+import type { ChatMessage } from "../../types";
 
 const A = chatSendQueueKeys("project-1", "conv-a", "chat-a", "user-1");
 const B = chatSendQueueKeys("project-1", "conv-b", "chat-b", "user-1");
@@ -20,15 +21,15 @@ describe("useChatLocalSendQueue", () => {
   let renders: string[][];
   let setQueue: ReturnType<typeof useChatLocalSendQueue>[1];
 
-  function Panel({ keys }: { keys: string[] }) {
-    const [queue, set] = useChatLocalSendQueue(keys);
+  function Panel({ keys, messages }: { keys: string[]; messages: ChatMessage[] }) {
+    const [queue, set] = useChatLocalSendQueue(keys, messages);
     renders.push(words(queue));
     setQueue = set;
     return null;
   }
-  const open = (keys: string[]) => act(async () => {
+  const open = (keys: string[], messages: ChatMessage[] = []) => act(async () => {
     renders = [];
-    root.render(<Panel keys={keys} />);
+    root.render(<Panel keys={keys} messages={messages} />);
   });
   const add = (set: typeof setQueue, message: string) => act(async () => set((previous) => [...previous, item(message)]));
 
@@ -95,12 +96,28 @@ describe("useChatLocalSendQueue", () => {
     await open(chatSendQueueKeys("project-1", "conv-a", null, "user-1"));
     await add(setQueue, "sent as the chat was made");
     window.localStorage.setItem("instafy.chat.sendQueue.v1:project-1:conv-a",
-      JSON.stringify([item("from last week"), item("sent as the chat was made")]));
+      JSON.stringify([item("from last week"), { ...item("sent as the chat was made"), message: "as it was before an edit" }]));
     await open(A);
     expect(renders).toEqual([["sent as the chat was made", "from last week"]]);
     await act(async () => setQueue((previous) => previous.slice(1)));
     expect(renders.at(-1)).toEqual(["from last week"]);
     expect(A.map((key) => window.localStorage.getItem(key) !== null)).toEqual([true, false, false]);
+  });
+
+  it("lets go of a message the controller answers already, which a page that closed never heard", async () => {
+    const message = (id: string, clientMessageId: string, runId?: string): ChatMessage => ({
+      id, role: "user", content: clientMessageId, timestamp: 1, files: null,
+      metadata: { prompt_metadata: { clientMessageId }, ...(runId ? { runId } : {}) },
+    });
+    await open(A);
+    for (const waiting of ["answered", "recorded", "on its way"]) await add(setQueue, waiting);
+    await open(A, [
+      message("aaaaaaaa-0000-4000-8000-000000000001", "answered", "run-1"),
+      message("aaaaaaaa-0000-4000-8000-000000000002", "recorded"),
+      message("user-1798236186504", "on its way", "run-2"),
+    ]);
+    expect(renders.at(-1)).toEqual(["recorded", "on its way"]);
+    expect(words(readChatSendQueue(A[0]))).toEqual(["recorded", "on its way"]);
   });
 
   it("follows another window that sends from the same queue", async () => {
