@@ -4,6 +4,8 @@ Open a map and a document of addresses in the same conversation. Return to the m
 
 The context button beside the message field shows an icon for the current view. Wider composers also show its name. Open the menu to see which view **Automatic** follows and how many others are included. When you select a part, a place, lines of text or a specific version, the selection stays visible above the input.
 
+On touch screens, the view arrows move the tabs immediately. Opening a file from a chat message brings its tab and close button into view, even if the file was already open.
+
 ## What Instafy can use
 
 | View | Example | Context for the workspace agent |

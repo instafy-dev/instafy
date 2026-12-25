@@ -6,6 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { detectTouchLikeInput } from "../../hooks/useTouchLikeInput";
 
 export type HorizontalTabStripDirection = -1 | 1;
 
@@ -131,7 +132,10 @@ export function HorizontalTabStrip({
         minScrollDistancePx,
         Math.floor(node.clientWidth * scrollDistanceRatio),
       );
-      node.scrollBy({ left: direction * distance, behavior: "smooth" });
+      // After an animated arrow scroll, iOS Safari can paint the old tabs
+      // while hit testing the new ones when a chat link reveals a file.
+      const instant = detectTouchLikeInput() || window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+      node.scrollBy({ left: direction * distance, behavior: instant ? "instant" : "smooth" });
     },
     [minScrollDistancePx, scrollDistanceRatio],
   );
