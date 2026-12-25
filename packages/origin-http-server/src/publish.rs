@@ -46,7 +46,7 @@ use crate::restore_plan::{self, PathRoots, PlanError, RestoreInput};
 use crate::tree_merge::{changed_paths, overlay, three_way, tree_with_entries_from, tree_without};
 use crate::workspace_fs::WorkspaceDir;
 use crate::workspace_git::{
-    nul_list, temp_index_dir, GitIdentity, RunOpts, TreeEntry, WorkspaceGit,
+    nul_list, temp_index_dir, GitIdentity, Moved, RunOpts, TreeEntry, WorkspaceGit,
 };
 
 /// Local ref marking the last commit whose history was replayed onto an
@@ -1322,13 +1322,20 @@ impl<'a> Publisher<'a> {
     /// `(path, deleted)` for each changed, deleted or untracked path that is
     /// not ignored. An untracked directory (an embedded repository) is listed
     /// once, without a trailing slash.
+    ///
+    /// On Unix no status the server runs takes `index.lock`, this one
+    /// included (see `checkout_index.rs`), so the index keeps the stat data
+    /// it had: a command after it that takes a file for changed by its times
+    /// alone, as `read-tree -m -u` does, needs [`WorkspaceGit::refresh_index`]
+    /// first.
     pub(crate) fn status(&self) -> Result<Vec<(String, bool)>> {
         Ok(self.status_with(false)?.0)
     }
 
     /// [`Self::status`] that never takes `index.lock` (`GIT_OPTIONAL_LOCKS=0`,
-    /// so git does not refresh the index's stat data either): a rolling save
-    /// lists the folder while the agent's own git may be running.
+    /// so git does not refresh the index's stat data either), on every
+    /// system: a rolling save lists the folder while the agent's own git may
+    /// be running.
     pub(crate) fn status_without_locks(&self) -> Result<Vec<(String, bool)>> {
         Ok(self.status_with(true)?.0)
     }
@@ -1553,7 +1560,7 @@ impl<'a> Publisher<'a> {
             // Nothing local at all: follow main if it exists.
             if let Some(main) = main.as_deref() {
                 self.report.rev = Some(main.to_string());
-                self.report.checkout_moved = self.checkout_unborn(main)?;
+                self.report.checkout_moved = self.checkout_unborn(main);
             }
             return Ok(());
         };
@@ -2304,9 +2311,10 @@ impl<'a> Publisher<'a> {
     // ------------------------------------------------------------------
 
     /// Move the branch and work tree from `from` to `to` with
-    /// `reset --keep`, which refuses rather than overwrite a local edit. A
-    /// local copy identical to `to`'s version does not block the move. On
-    /// refusal the checkout stays where it is.
+    /// [`WorkspaceGit::move_branch`], which refuses rather than overwrite a
+    /// local edit. A local copy identical to `to`'s version does not block
+    /// the move. On refusal the checkout stays where it is, and so it does
+    /// when the move fails: a save that landed before this has not failed.
     fn move_checkout(&self, from: &str, to: &str) -> Result<bool> {
         if from == to {
             return Ok(true);
@@ -2314,40 +2322,37 @@ impl<'a> Publisher<'a> {
         if self.git.commit_id("HEAD")?.as_deref() != Some(from) {
             return Ok(false);
         }
-        // Index entries written without stat data (after a path-limited
-        // reset) look modified to `reset --keep` on older git until the
-        // index is refreshed. A non-zero exit only means some files differ.
-        let _ = self.git.run(&["update-index", "-q", "--refresh"])?;
         let changed = changed_paths(&self.git, from, to)?;
         if let Some(path) = self.in_the_way(from, to, &changed)? {
             warn!(%path, "moving the checkout would delete unsaved work; it stays behind main");
             return Ok(false);
         }
-        if self
-            .git
-            .run(&["reset", "-q", "--keep", to])?
-            .status
-            .success()
-        {
-            return Ok(true);
+        let mut moved = self.git.move_branch(Some(from), to);
+        if matches!(moved, Ok(Moved::Refused(_))) && !changed.is_empty() {
+            // What git cannot read is an edit like any other.
+            match self.stage_equal(from, to, &changed) {
+                Ok(true) => moved = self.git.move_branch(Some(from), to),
+                Ok(false) => {}
+                Err(error) => {
+                    warn!(error = %format!("{error:#}"), "cannot compare the folder with main");
+                }
+            }
         }
-        if changed.is_empty() {
-            return Ok(false);
+        match moved {
+            Ok(Moved::Yes) => {}
+            Ok(Moved::Refused(_) | Moved::Overtaken) => return Ok(false),
+            Err(error) => {
+                warn!(error = %format!("{error:#}"), "could not move the checkout");
+                return Ok(false);
+            }
         }
-        // What git cannot read is an edit like any other: the checkout stays, and
-        // a save that landed before this has not failed.
-        let staged = self
-            .stage_equal(from, to, &changed)
-            .unwrap_or_else(|error| {
-                warn!(error = %format!("{error:#}"), "cannot compare the folder with main");
-                false
-            });
-        Ok(staged
-            && self
-                .git
-                .run(&["reset", "-q", "--keep", to])?
-                .status
-                .success())
+        // What somebody staged before the move is an edit like any other
+        // after it. `HEAD`, not `to`: the agent may have committed since the
+        // branch moved, and cannot while this command holds the index.
+        if let Err(error) = self.git.ok(&["read-tree", "--reset", "HEAD"]) {
+            warn!(error = %format!("{error:#}"), "what was staged in the checkout stays staged");
+        }
+        Ok(true)
     }
 
     /// The first path with unsaved work that git would delete, some of it
@@ -2425,7 +2430,7 @@ impl<'a> Publisher<'a> {
                 same.push(path.clone());
             }
         }
-        // An ignored file is never in the way of `reset --keep`. Staged here by
+        // An ignored file is never in the way of the move. Staged here by
         // force, the next save would take what it holds by then.
         let ignored = crate::git::ignored_paths(&self.git, None, &same)?;
         same.retain(|path| !ignored.contains(path));
@@ -2453,14 +2458,16 @@ impl<'a> Publisher<'a> {
         Ok(true)
     }
 
-    /// Check out `main` on a branch with no commits yet.
-    fn checkout_unborn(&self, main: &str) -> Result<bool> {
-        let branch = self.config.git_branch.as_str();
-        Ok(self
-            .git
-            .run(&["checkout", "-q", "-B", branch, main])?
-            .status
-            .success())
+    /// Check out `main` on a branch with no commits yet. When that fails the
+    /// checkout stays as it is, as in [`Self::move_checkout`].
+    fn checkout_unborn(&self, main: &str) -> bool {
+        match self.git.first_checkout(&self.config.git_branch, main) {
+            Ok(moved) => matches!(moved, Moved::Yes),
+            Err(error) => {
+                warn!(error = %format!("{error:#}"), "could not check out the branch");
+                false
+            }
+        }
     }
 
     /// Give the work tree `source`'s version of `paths` (only the work tree:
@@ -3065,6 +3072,7 @@ impl<'a> Publisher<'a> {
                 ));
             }
             // Apply the inverse to the index and the files it touches only.
+            self.git.refresh_index();
             self.git
                 .ok(&["read-tree", "-m", "-u", &head, &inverse.tree])
                 .map_err(internal)?;
@@ -3253,6 +3261,7 @@ impl Publisher<'_> {
                     dirty,
                 ));
             }
+            self.git.refresh_index();
             self.git
                 .ok(&["read-tree", "-m", "-u", &head, &tree])
                 .map_err(internal)?;

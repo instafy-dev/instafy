@@ -22,7 +22,11 @@ use crate::push::{clear_push_hook, set_push_hook, PushHookAction};
 use crate::recovery::{
     LOCAL_RECOVERY_DISMISSED_ROOT, LOCAL_RECOVERY_PUSHED_ROOT, LOCAL_RECOVERY_ROOT,
 };
-use crate::test_support::{git_in, git_output, ig, install_script, install_shard_hook, GitWrapper};
+#[cfg(unix)]
+use crate::test_support::touch;
+use crate::test_support::{
+    git_in, git_output, ig, index_leftovers, install_script, install_shard_hook, GitWrapper,
+};
 use crate::workspace_git::GitIdentity;
 
 const README: &str = "one\ntwo\nthree\nfour\nfive\n";
@@ -2194,6 +2198,601 @@ fn a_save_goes_on_when_git_is_killed_while_it_reads_the_folder() {
             &["ls-tree", "-r", "--name-only", rev, "data", "web"],
         );
         assert_eq!(listed, expected, "{rev}");
+    }
+}
+
+/// A git that kills itself the first time it is asked for `command`, as one
+/// does that is killed while it writes the index: it leaves its lock, on the
+/// index it was given.
+#[cfg(unix)]
+fn killed_once(sc: &Scenario, command: &str) -> GitWrapper {
+    GitWrapper::install(
+        &sc.root,
+        &format!(
+            "case \" $* \" in *\" {command} \"*) [ -e '{0}' ] || {{
+               : > '{0}'
+               : > \"$GIT_INDEX_FILE.lock\"
+               kill -s KILL $$
+             }};; esac",
+            sc.root.join("killed").display(),
+        ),
+    )
+}
+
+/// A git that is killed while it writes the checkout's index leaves no lock
+/// behind and is asked again, so the save goes on and so do those after it. Its
+/// lock is on the copy of the index it was given. A lock on the checkout's own
+/// index that another process holds stays, and no git writes that index
+/// meanwhile.
+#[cfg(unix)]
+#[test]
+fn a_killed_git_leaves_no_lock_on_the_checkouts_index() {
+    let sc = Scenario::new(Options::default());
+    let lock = sc.ws.join(".instafy/.git/index.lock");
+    sc.write("a.txt", b"one\n");
+    {
+        let _killed = killed_once(&sc, "reset -q");
+        sc.publish(Selection::AllDirty);
+        assert!(sc.root.join("killed").exists());
+        let left = index_leftovers(&sc.ws);
+        assert!(left.is_empty(), "{left:?}");
+    }
+    assert_eq!(sc.remote_file("a.txt").as_deref(), Some("one\n"));
+    assert_eq!(sc.status(), "");
+
+    sc.write("a.txt", b"two\n");
+    fs::write(&lock, "another git's").unwrap();
+    let started = sc.root.join("started");
+    {
+        let _seen = GitWrapper::install(
+            &sc.root,
+            &format!(
+                "case \" $* \" in *\" reset -q \"*) : > '{}';; esac",
+                started.display()
+            ),
+        );
+        assert!(sc.try_publish(Selection::AllDirty).is_err());
+    }
+    assert!(!started.exists(), "git ran on an index in use");
+    assert_eq!(fs::read(&lock).unwrap(), b"another git's");
+}
+
+/// Whichever of its commands on the checkout's index is killed, a refresh
+/// still moves the checkout and a local commit of applied files is still
+/// made: the command runs once more, and no lock is left. A commit is not
+/// asked again, as it may have moved the branch: that apply fails, and
+/// leaves the branch and the index as they were.
+#[cfg(unix)]
+#[test]
+fn a_git_killed_once_stops_no_move_of_the_checkout_and_no_local_commit() {
+    for command in [
+        "update-index -q --refresh",
+        "read-tree -m -u",
+        "read-tree --reset",
+    ] {
+        let sc = Scenario::new(Options::default());
+        sc.push_other(&[("doc.md", Some(b"theirs\n"))], "theirs");
+        let _killed = killed_once(&sc, command);
+        assert!(refresh(&sc.ctx(true)).unwrap().checkout_moved, "{command}");
+        assert!(sc.root.join("killed").exists(), "{command}");
+        assert_eq!(sc.disk("doc.md").as_deref(), Some("theirs\n"), "{command}");
+        assert_eq!(sc.status(), "", "{command}");
+        let left = index_leftovers(&sc.ws);
+        assert!(left.is_empty(), "{command}: {left:?}");
+    }
+    let (applied, deleted) = (["applied.md".to_string()], ["logo.bin".to_string()]);
+    for command in [
+        "reset --mixed",
+        "add --force",
+        "rm -r",
+        "reset -q",
+        "commit",
+    ] {
+        let sc = Scenario::new(Options::default());
+        sc.write("applied.md", b"applied\n");
+        fs::remove_file(sc.ws.join("logo.bin")).unwrap();
+        let (head, index) = (
+            sc.head(),
+            fs::read(sc.ws.join(".instafy/.git/index")).unwrap(),
+        );
+        let _killed = killed_once(&sc, command);
+        let made = crate::git::commit_apply_locally(&sc.ws, &applied, &deleted, "an apply");
+        assert!(sc.root.join("killed").exists(), "{command}");
+        if command == "commit" {
+            assert!(made.is_err(), "{command}");
+            assert_eq!(sc.head(), head);
+            assert_eq!(fs::read(sc.ws.join(".instafy/.git/index")).unwrap(), index);
+        } else {
+            assert_eq!(made.unwrap(), Some(sc.head()), "{command}");
+            let files = ig(&sc.ws, &["ls-tree", "-r", "--name-only", "HEAD"]);
+            assert_eq!(files, "README.md\napplied.md\ndoc.md", "{command}");
+        }
+        let left = index_leftovers(&sc.ws);
+        assert!(left.is_empty(), "{command}: {left:?}");
+    }
+}
+
+/// A save has landed once its push has, whatever becomes of its own checkout.
+/// It is answered as published also when the refresh of the index before the
+/// move cannot do its work, since the index is a link or somebody removes the
+/// lock meanwhile, and when the move cannot put its index in place, or cannot
+/// move the branch then. A checkout that stays behind moves once nothing is in
+/// the way.
+#[cfg(unix)]
+#[test]
+fn a_save_that_landed_is_published_whatever_becomes_of_the_checkouts_index() {
+    let link = "[ -L .instafy/.git/index ] || {
+        mv .instafy/.git/index .instafy/.git/real; ln -s real .instafy/.git/index; }";
+    let removed = "git \"$@\" && rm -rf .instafy/.git/index.lock; exit";
+    let no_place = "rm .instafy/.git/index && mkdir .instafy/.git/index";
+    for (command, then, moved) in [
+        ("push", link, false),
+        ("update-index -q --refresh", removed, true),
+        ("read-tree -m -u", removed, false),
+        ("read-tree -m -u", no_place, false),
+        ("checkout --stdin", "exit 128", false),
+        ("read-tree --reset", removed, true),
+    ] {
+        let case = format!("{command}: {then}");
+        let sc = Scenario::new(Options::default());
+        sc.write("mine.md", b"mine\n");
+        sc.push_other(&[("theirs.md", Some(b"theirs\n"))], "theirs");
+        let wrapped = format!("case \" $* \" in *\" {command} \"*) {then};; esac");
+        let wrapper = GitWrapper::install(&sc.root, &wrapped);
+        let answer = sc.try_publish(Selection::Paths(vec!["mine.md".to_string()]));
+        let report = answer.unwrap_or_else(|error| panic!("{case}: {error:?}"));
+        assert_eq!(report.git_sync_status, SyncStatus::Published, "{case}");
+        assert_eq!(sc.remote_file("mine.md").as_deref(), Some("mine\n"));
+        assert_eq!(report.checkout_moved, moved, "{case}");
+
+        drop(wrapper);
+        let index = sc.ws.join(".instafy/.git/index");
+        if then == link {
+            fs::rename(index.with_file_name("real"), &index).unwrap();
+        } else if then == no_place {
+            // The index that git wrote waits in the server's lock.
+            fs::remove_dir(&index).unwrap();
+        }
+        assert!(refresh(&sc.ctx(true)).unwrap().checkout_moved, "{case}");
+        assert_eq!(sc.disk("theirs.md").as_deref(), Some("theirs\n"), "{case}");
+        assert_eq!(sc.status(), "", "{case}");
+        let left = index_leftovers(&sc.ws);
+        assert!(left.is_empty(), "{case}: {left:?}");
+    }
+}
+
+/// A first checkout whose index cannot go in place leaves the branch without a
+/// commit. The refresh that it is part of does not fail over it, and the next
+/// one checks the files out.
+#[cfg(unix)]
+#[test]
+fn a_first_checkout_whose_index_cannot_go_in_is_made_by_the_next_refresh() {
+    let sc = Scenario::new(Options {
+        empty: true,
+        ..Options::default()
+    });
+    sc.push_other(&[("theirs.md", Some(b"theirs\n"))], "theirs");
+    let index = sc.ws.join(".instafy/.git/index");
+    fs::create_dir(&index).unwrap();
+    assert!(!refresh(&sc.ctx(true)).unwrap().checkout_moved);
+    let unborn = ig(&sc.ws, &["for-each-ref", "refs/heads"]);
+    assert_eq!(unborn, "");
+    fs::remove_dir(&index).unwrap();
+    assert!(refresh(&sc.ctx(true)).unwrap().checkout_moved);
+    assert_eq!(sc.head(), sc.main());
+    assert_eq!(sc.disk("theirs.md").as_deref(), Some("theirs\n"));
+    assert_eq!(sc.status(), "");
+}
+
+/// A server that dies as its git ends leaves the new index in its lock. When
+/// somebody removes that lock by hand, the agent's next commit still holds its
+/// own change and no other, in a first checkout, after a refresh and after a
+/// start: the branch moves only once the index that belongs to it is in place.
+#[cfg(unix)]
+#[test]
+fn a_lock_removed_after_its_server_died_takes_back_nothing_of_others() {
+    let records = tempfile::tempdir().unwrap();
+    let died = records.path().join("died");
+    fs::create_dir(&died).unwrap();
+    // The folder as it is each time that a git which wrote the index ends.
+    let dying = GitWrapper::install(
+        records.path(),
+        &format!(
+            "case \"$GIT_INDEX_FILE\" in */index.lock/index)
+               git \"$@\"; code=$?
+               left=$(ls '{0}' | wc -l); cp -Rp . '{0}/'$((left)); exit $code;; esac",
+            died.display()
+        ),
+    );
+    let sc = Scenario::new(Options::default());
+    let theirs: &[u8] = b"one\ntheirs\n";
+    sc.push_other(
+        &[("README.md", Some(theirs)), ("theirs.md", Some(theirs))],
+        "theirs",
+    );
+    assert!(refresh(&sc.ctx(true)).unwrap().checkout_moved);
+    sc.push_other(&[("doc.md", None), ("logo.bin", Some(theirs))], "again");
+    ensure_git_checkout(&sc.config, None).unwrap();
+    assert_eq!(sc.head(), sc.main());
+    drop(dying);
+
+    let mut moving = 0;
+    for ws in fs::read_dir(&died).unwrap() {
+        let ws = ws.unwrap().path();
+        fs::remove_dir_all(ws.join(".instafy/.git/index.lock")).unwrap();
+        // The files have moved, and the index and the branch have not.
+        let status = ig(&ws, &["status", "--porcelain", "--untracked-files=all"]);
+        moving += usize::from(status.lines().any(|line| !line.contains(" .instafy/")));
+        write(&ws, "own.md", b"own\n");
+        ig(&ws, &["add", "own.md"]);
+        let agent = ["-c", "user.name=Ada", "-c", "user.email=ada@example.com"];
+        let commit = ["commit", "-q", "--no-gpg-sign", "-m", "an own change"];
+        ig(&ws, &[&agent[..], &commit[..]].concat());
+        let own = ["--root", "--no-commit-id", "--name-only", "HEAD"];
+        let changed = ig(&ws, &[&["diff-tree", "-r"][..], &own[..]].concat());
+        assert_eq!(changed, "own.md", "{ws:?}");
+    }
+    assert_eq!(moving, 3);
+}
+
+/// The agent adds a file and commits it.
+#[cfg(unix)]
+const OWN_COMMIT: &str = "echo own > own.md
+    git --git-dir .instafy/.git --work-tree . add own.md
+    git --git-dir .instafy/.git --work-tree . -c user.name=Ada \
+      -c user.email=ada@example.com commit -q --no-gpg-sign -m own";
+
+/// The agent commits while a refresh or a start moves the checkout, whose files
+/// and index have moved by then. When the branch has not, the commit stays on
+/// it, and the checkout stays behind. When the branch has, the commit is on top
+/// of it, and the index is left as it is. The next save publishes the commit
+/// with everything of both sides.
+#[cfg(unix)]
+#[test]
+fn a_commit_made_while_the_checkout_moves_is_kept() {
+    let (before, after) = (OWN_COMMIT, format!("git \"$@\"; {OWN_COMMIT}; exit"));
+    for (when, start, moved) in [
+        (before, false, false),
+        (before, true, false),
+        (&after, false, true),
+        (&after, true, true),
+    ] {
+        let sc = Scenario::new(Options::default());
+        let from = sc.head();
+        let to = sc.push_other(&[("doc.md", Some(b"theirs\n"))], "theirs");
+        {
+            let _meanwhile = GitWrapper::install(
+                &sc.root,
+                &format!("case \" $* \" in *\" checkout --stdin \"*) {when};; esac"),
+            );
+            if start {
+                ensure_git_checkout(&sc.config, None).unwrap();
+            } else {
+                assert_eq!(refresh(&sc.ctx(true)).unwrap().checkout_moved, moved);
+            }
+        }
+        let parent = ig(&sc.ws, &["rev-parse", "main^"]);
+        assert_eq!(parent, if moved { to } else { from }, "{when} {start}");
+        assert_eq!(sc.status(), "", "{when} {start}");
+
+        let report = sc.publish(Selection::None);
+        assert_eq!(report.git_sync_status, SyncStatus::Published);
+        assert!(report.checkout_moved, "{when} {start}");
+        for (path, content) in [("own.md", "own\n"), ("doc.md", "theirs\n")] {
+            assert_eq!(sc.remote_file(path).as_deref(), Some(content));
+            assert_eq!(sc.disk(path).as_deref(), Some(content));
+        }
+        assert_eq!(sc.remote_file("README.md").as_deref(), Some(README));
+        assert_eq!(sc.status(), "");
+    }
+}
+
+/// So is the first commit of a space, which the agent makes while a refresh or
+/// a start checks out the first one of `main` there.
+#[cfg(unix)]
+#[test]
+fn a_first_commit_made_while_main_is_checked_out_is_kept() {
+    for start in [false, true] {
+        let sc = Scenario::new(Options {
+            empty: true,
+            ..Options::default()
+        });
+        sc.push_other(&[("theirs.md", Some(b"theirs\n"))], "theirs");
+        {
+            let _meanwhile = GitWrapper::install(
+                &sc.root,
+                &format!("case \" $* \" in *\" checkout --stdin \"*) {OWN_COMMIT};; esac"),
+            );
+            if start {
+                ensure_git_checkout(&sc.config, None).unwrap();
+            } else {
+                assert!(!refresh(&sc.ctx(true)).unwrap().checkout_moved);
+            }
+        }
+        let commits = ig(&sc.ws, &["log", "--format=%s", "main"]);
+        assert_eq!(commits, "own", "{start}");
+
+        let report = sc.publish(Selection::None);
+        assert_eq!(report.git_sync_status, SyncStatus::Published, "{start}");
+        assert!(report.checkout_moved, "{start}");
+        for (path, content) in [("own.md", "own\n"), ("theirs.md", "theirs\n")] {
+            assert_eq!(sc.remote_file(path).as_deref(), Some(content), "{start}");
+            assert_eq!(sc.disk(path).as_deref(), Some(content), "{start}");
+        }
+        assert_eq!(sc.status(), "", "{start}");
+    }
+}
+
+/// A save that takes files by name stages copies of them on a temporary index,
+/// which only the server uses. A git that is killed there leaves its lock on
+/// that index and never touches the lock on the checkout's own, which another
+/// process holds here.
+#[cfg(unix)]
+#[test]
+fn a_git_killed_on_a_temporary_index_leaves_the_checkouts_lock_alone() {
+    let sc = Scenario::new(Options::default());
+    let lock = sc.ws.join(".instafy/.git/index.lock");
+    let seen = sc.root.join("seen");
+    sc.write("data/store.json", b"one\n");
+    fs::write(&lock, "another git's").unwrap();
+    {
+        let _killed = GitWrapper::install(
+            &sc.root,
+            &format!(
+                "case \" $* \" in *\" add -A \"*|*\" add --force \"*)
+                   echo \"$GIT_INDEX_FILE\" >> '{}'
+                   : > \"$GIT_INDEX_FILE.lock\"
+                   kill -s KILL $$;; esac",
+                seen.display()
+            ),
+        );
+        assert!(sc.try_publish(Selection::AllDirty).is_err());
+    }
+    let seen = fs::read_to_string(&seen).unwrap();
+    let own = sc.ws.join(".instafy/.git/index");
+    assert_eq!(seen.lines().count(), 2, "{seen}");
+    for index in seen.lines() {
+        assert!(
+            index.ends_with("/index") && Path::new(index) != own,
+            "{seen}"
+        );
+    }
+    assert_eq!(fs::read(&lock).unwrap(), b"another git's");
+    assert_eq!(index_leftovers(&sc.ws), ["index.lock"]);
+}
+
+/// A refresh moves the checkout to someone else's save of a file that has
+/// other times here and the same bytes: the move refreshes the index before
+/// it asks git, which would take such a file for an edit and refuse.
+#[cfg(unix)]
+#[test]
+fn a_file_with_other_times_and_the_same_bytes_stops_no_move_of_the_checkout() {
+    let sc = Scenario::new(Options::default());
+    sc.push_other(&[("doc.md", Some(b"theirs\n"))], "theirs");
+    touch(&sc.ws.join("doc.md"));
+    assert!(refresh(&sc.ctx(true)).unwrap().checkout_moved);
+    assert_eq!(sc.disk("doc.md").as_deref(), Some("theirs\n"));
+    assert_eq!(sc.status(), "");
+}
+
+/// What the agent staged beside the files that a refresh moves stays in the
+/// folder, and is staged no more.
+#[test]
+fn a_move_of_the_checkout_unstages_what_was_staged() {
+    let sc = Scenario::new(Options::default());
+    sc.push_other(&[("doc.md", Some(b"theirs\n"))], "theirs");
+    sc.write("README.md", b"edited\n");
+    sc.write("mine.md", b"mine\n");
+    ig(&sc.ws, &["add", "README.md", "mine.md"]);
+    assert!(refresh(&sc.ctx(true)).unwrap().checkout_moved);
+    assert_eq!(ig(&sc.ws, &["diff", "--cached", "--name-only"]), "");
+    assert_eq!(sc.disk("README.md").as_deref(), Some("edited\n"));
+    assert_eq!(sc.disk("mine.md").as_deref(), Some("mine\n"));
+}
+
+/// An Undo of a version and a restore of unsaved work go through when a file
+/// that they change has other times and the same bytes. No `status` of the
+/// server's takes the lock on the index to note the new times there, so both
+/// refresh the index before they change the folder.
+#[cfg(unix)]
+#[test]
+fn a_file_with_other_times_and_the_same_bytes_stops_no_undo_and_no_restore() {
+    let sc = Scenario::new(Options::default());
+    sc.write("README.md", b"one\ntwo\nthree\nfour\nfive\nadded\n");
+    let commit = sc.publish_paths(&["README.md"]).rev.unwrap();
+    touch(&sc.ws.join("README.md"));
+    let reverted = revert_commit(&sc.ctx(true), &commit, None, None).unwrap();
+    assert_eq!(reverted.git_sync_status, SyncStatus::Published);
+    assert_eq!(sc.disk("README.md").as_deref(), Some(README));
+    assert_eq!(sc.remote_file("README.md").as_deref(), Some(README));
+
+    let reference = recovery_ref_name(&sc, "20261005T120000Z-unsaved-0123456789ab");
+    let unsaved: &[u8] = b"alpha\nbeta\ngamma\ndelta\nunsaved\n";
+    push_to_ref(
+        &sc,
+        &[("doc.md", Some(unsaved))],
+        &[],
+        "Unsaved edits",
+        &reference,
+    );
+    touch(&sc.ws.join("doc.md"));
+    let restored = crate::publish::restore(
+        &sc.ctx(true),
+        crate::publish::RestoreRequest {
+            reference,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(restored.committed, "{restored:?}");
+    assert_eq!(fs::read(sc.ws.join("doc.md")).unwrap(), unsaved);
+    assert_eq!(sc.remote_file("doc.md").unwrap().as_bytes(), unsaved);
+    assert_eq!(sc.status(), "");
+}
+
+/// No git of the server's takes the lock on a checkout's own index: in a first
+/// checkout, a save, a refresh that moves the checkout, an Undo of a version,
+/// a restore of unsaved work, a local commit, a diff and a discard, every
+/// command that writes the index runs on a copy of it or on a temporary index,
+/// and every git is told to take no lock only to refresh an index.
+#[cfg(unix)]
+#[test]
+fn no_git_of_the_servers_takes_the_lock_on_the_checkouts_index() {
+    let records = tempfile::tempdir().unwrap();
+    let log = records.path().join("log");
+    let recording = GitWrapper::install(
+        records.path(),
+        &format!(
+            "printf '%s|%s|%s\\n' \"$GIT_INDEX_FILE\" \"$GIT_OPTIONAL_LOCKS\" \"$*\" >> '{}'",
+            log.display()
+        ),
+    );
+    // A first checkout.
+    let sc = Scenario::new(Options::default());
+    // A save.
+    sc.write("README.md", b"one\ntwo\nthree\nfour\nfive\nadded\n");
+    sc.write("new.md", b"new\n");
+    let saved = sc.publish(Selection::AllDirty).rev.unwrap();
+    // Someone else saves: a refresh moves the checkout, and so does a start.
+    sc.push_other(&[("logo.bin", Some(b"theirs"))], "theirs");
+    assert!(refresh(&sc.ctx(true)).unwrap().checkout_moved);
+    sc.push_other(&[("logo.bin", Some(b"theirs again"))], "theirs again");
+    ensure_git_checkout(&sc.config, None).unwrap();
+    assert_eq!(sc.disk("logo.bin").as_deref(), Some("theirs again"));
+    // An Undo of a version, and a restore of unsaved work.
+    revert_commit(&sc.ctx(true), &saved, None, None).unwrap();
+    let reference = recovery_ref_name(&sc, "20261005T120000Z-unsaved-0123456789ab");
+    let unsaved: &[u8] = b"alpha\nbeta\ngamma\ndelta\nunsaved\n";
+    push_to_ref(
+        &sc,
+        &[("doc.md", Some(unsaved))],
+        &[],
+        "Unsaved edits",
+        &reference,
+    );
+    let restore = crate::publish::RestoreRequest {
+        reference,
+        ..Default::default()
+    };
+    assert!(
+        crate::publish::restore(&sc.ctx(true), restore)
+            .unwrap()
+            .committed
+    );
+    // A local commit of files that were applied, a look at an edit, and a
+    // discard of it.
+    sc.write("applied.md", b"applied\n");
+    fs::remove_file(sc.ws.join("logo.bin")).unwrap();
+    let (applied, deleted) = (["applied.md".to_string()], ["logo.bin".to_string()]);
+    crate::git::commit_apply_locally(&sc.ws, &applied, &deleted, "an apply").unwrap();
+    sc.write("doc.md", b"an edit\n");
+    crate::git::list_dirty_files(&sc.ws, None).unwrap();
+    crate::git::diff_for_path(&sc.ws, "doc.md", None).unwrap();
+    crate::git::revert_paths(&sc.ws, &["doc.md".to_string()]).unwrap();
+    assert_eq!(fs::read(sc.ws.join("doc.md")).unwrap(), unsaved);
+    drop(recording);
+
+    let writers = [
+        "add",
+        "rm",
+        "mv",
+        "reset",
+        "checkout",
+        "switch",
+        "restore",
+        "read-tree",
+        "update-index",
+        "commit",
+        "merge",
+        "write-tree",
+        "apply",
+        "stash",
+        "pull",
+    ];
+    let mut commands = std::collections::BTreeSet::new();
+    let mut on_a_copy = std::collections::BTreeSet::new();
+    let log = fs::read_to_string(&log).unwrap();
+    for line in log.lines() {
+        let mut fields = line.splitn(3, '|');
+        let (index, locks) = (fields.next().unwrap(), fields.next().unwrap());
+        assert_eq!(locks, "0", "{line}");
+        assert!(line.contains(" -c diff.autoRefreshIndex=false "), "{line}");
+        let mut words = fields.next().unwrap().split(' ').peekable();
+        // The options before the command each take one value.
+        while words.peek().is_some_and(|word| word.starts_with('-')) {
+            words.nth(1);
+        }
+        let command = words.next().unwrap_or_default();
+        commands.insert(command);
+        if writers.contains(&command) {
+            assert!(
+                !index.is_empty() && !index.ends_with("/.instafy/.git/index"),
+                "it writes the checkout's own index: {line}"
+            );
+            // Only a command on the checkout's own index gets this setting.
+            if line.contains(" -c gc.auto=0 ") {
+                assert!(index.ends_with("/.instafy/.git/index.lock/index"), "{line}");
+                on_a_copy.insert(command);
+            }
+        }
+    }
+    assert!(commands.contains("status") && commands.contains("diff"));
+    let seen: Vec<&str> = on_a_copy.into_iter().collect();
+    assert_eq!(
+        seen,
+        [
+            "add",
+            "checkout",
+            "commit",
+            "read-tree",
+            "reset",
+            "rm",
+            "update-index",
+        ],
+        "{log}"
+    );
+}
+
+/// A start, a refresh and a save fast-forward the checkout only when its
+/// remote branch is ahead. With nothing to fast-forward they ask for no lock
+/// on the index, as git itself: a lock that another git takes meanwhile stops
+/// none of them, where the checkout is level with the remote branch, where
+/// it holds a commit of its own, and where both do.
+#[cfg(unix)]
+#[test]
+fn a_fast_forward_with_nothing_to_do_takes_no_lock_on_the_index() {
+    let sc = Scenario::new(Options::default());
+    let lock = sc.ws.join(".instafy/.git/index.lock");
+    let out = sc.root.join("checked-out");
+    for state in ["level", "ahead", "apart"] {
+        match state {
+            "ahead" => {
+                sc.write("own.md", b"own\n");
+                sc.agent_commit(&["own.md"], "a commit of its own");
+            }
+            "apart" => {
+                sc.push_other(&[("theirs.md", Some(b"theirs\n"))], "theirs");
+            }
+            _ => {}
+        }
+        let head = sc.head();
+        {
+            // Another git takes the lock once the branch is checked out,
+            // whichever command of the server's comes next.
+            let _taking = GitWrapper::install(
+                &sc.root,
+                &format!(
+                    "case \" $* \" in *\" checkout main \"*) : > '{0}';;
+                       *) [ ! -e '{0}' ] || printf theirs > .instafy/.git/index.lock;; esac",
+                    out.display()
+                ),
+            );
+            ensure_git_checkout(&sc.config, None).unwrap();
+        }
+        assert_eq!(fs::read(&lock).unwrap(), b"theirs", "{state}");
+        assert_eq!(sc.head(), head, "{state}");
+        fs::remove_file(&lock).unwrap();
+        fs::remove_file(&out).unwrap();
     }
 }
 
@@ -7472,8 +8071,8 @@ fn turn_refresh_fetches_again_after_a_fresh_or_incomplete_checkout() {
         token: None,
         can_write: false,
     };
-    // The fresh checkout uses checkout -B. The next one fails after its
-    // combined fetch, so the publisher must obtain a fresh snapshot itself.
+    // The fresh checkout goes through. The next one fails after its combined
+    // fetch, so the publisher must obtain a fresh snapshot itself.
     for _ in 0..2 {
         let report = crate::publish::refresh_workspace(&ctx).unwrap();
         assert_eq!(report.rev.as_deref(), Some(sc.main().as_str()));
@@ -9217,7 +9816,7 @@ fn with_branch_moves_failing<T>(sc: &Scenario, body: impl FnOnce() -> T) -> T {
     install_script(
         &wrapper,
         &format!(
-            "#!/bin/sh\nupdate=0\nhead=0\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    reset) echo 'reset broke' >&2; exit 1 ;;\n    update-ref) update=1 ;;\n    HEAD) head=1 ;;\n  esac\ndone\nif [ $update = 1 ] && [ $head = 1 ]; then echo 'branch move broke' >&2; exit 1; fi\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\nupdate=0\nhead=0\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    reset) echo 'reset broke' >&2; exit 1 ;;\n    update-ref) update=1 ;;\n    HEAD | 'instafy: move the checkout') head=1 ;;\n  esac\ndone\nif [ $update = 1 ] && [ $head = 1 ]; then echo 'branch move broke' >&2; exit 1; fi\nexec '{}' \"$@\"\n",
             real_git.display()
         ),
     );

@@ -22,11 +22,15 @@
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::process::{ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 
+#[cfg(unix)]
+use crate::checkout_index::{IndexRun, Start};
+#[cfg(unix)]
+use crate::git::point_at_index;
 use crate::git::{
     instafy_git_dir, is_network_git_command, pin_command_cwd, refresh_instafy_git_worktree_config,
     server_git_command, validate_instafy_git_layout,
@@ -73,12 +77,22 @@ pub(crate) struct RunOpts<'b> {
     pub stdin: Option<&'b [u8]>,
     /// Treat every pathspec as a literal path.
     pub literal_pathspecs: bool,
-    /// Run once: no wait-and-retry when a lock is held. For best-effort
-    /// housekeeping that must never hold up its caller.
+    /// Run once: no wait-and-retry when a lock is held or git was killed. For
+    /// best-effort housekeeping that must never hold up its caller, and where
+    /// the caller has another way.
     pub single_attempt: bool,
     /// Stop the command at this time, local ones too, as a network
     /// deadline stops a fetch ([`WorkspaceGit::with_network_deadline`]).
     pub deadline: Option<Instant>,
+}
+
+/// What came of [`WorkspaceGit::move_branch`].
+pub(crate) enum Moved {
+    Yes,
+    /// Git refused to change the files, with these words.
+    Refused(String),
+    /// Somebody committed to the branch meanwhile. It stays where it is.
+    Overtaken,
 }
 
 /// An identity for a commit's author or committer.
@@ -235,18 +249,33 @@ impl<'a> WorkspaceGit<'a> {
     pub(crate) fn run_opts(&self, args: &[&str], opts: &RunOpts<'_>) -> Result<Output> {
         let network = is_network_git_command(args);
         let mut attempts = 0usize;
+        let mut asked_again = false;
         loop {
-            let output = self.spawn(args, opts, network)?;
-            if output.status.success() || network || opts.single_attempt || attempts >= 4 {
+            let (output, again) = self.spawn(args, opts, network)?;
+            if output.status.success() || network || opts.single_attempt {
+                return Ok(output);
+            }
+            // A git that was killed before it changed the checkout's index is
+            // asked once more: what killed it, as a file cut short while git
+            // read it, is often over by then.
+            if again && !asked_again {
+                asked_again = true;
+                continue;
+            }
+            if attempts >= 4 {
                 return Ok(output);
             }
             // A git process the agent runs in the same checkout can hold the
             // index or a ref lock for a moment. Never remove a lock file; wait
-            // and retry a bounded number of times instead.
+            // and retry a bounded number of times instead. So too when somebody
+            // removed the server's lock on the index before git had its own in
+            // it.
             let stderr = String::from_utf8_lossy(&output.stderr);
             let busy = (stderr.contains(".lock") && stderr.contains("File exists"))
                 || stderr.contains("Another git process seems to be running")
-                || (stderr.contains("cannot lock ref") && stderr.contains("Unable to create"));
+                || (stderr.contains("Unable to create")
+                    && (stderr.contains("cannot lock ref")
+                        || stderr.contains("index.lock/index.lock")));
             if !busy {
                 return Ok(output);
             }
@@ -255,7 +284,10 @@ impl<'a> WorkspaceGit<'a> {
         }
     }
 
-    fn spawn(&self, args: &[&str], opts: &RunOpts<'_>, network: bool) -> Result<Output> {
+    /// Runs git once. With its output, whether it may be asked once more: it
+    /// was killed before it changed the checkout's index (see
+    /// `checkout_index.rs`).
+    fn spawn(&self, args: &[&str], opts: &RunOpts<'_>, network: bool) -> Result<(Output, bool)> {
         let deadline = match (self.network_deadline.filter(|_| network), opts.deadline) {
             (Some(network), Some(own)) => Some(network.min(own)),
             (network, own) => network.or(own),
@@ -380,6 +412,23 @@ impl<'a> WorkspaceGit<'a> {
         for (key, value) in &opts.env {
             command.env(key, value);
         }
+        // Last, so that nothing fails between taking the lock on a checkout's
+        // index and starting git.
+        #[cfg(unix)]
+        let index = match (opts.index_file, self.layout) {
+            (Some(index), _) => IndexRun::private(index, self.git_dir()),
+            (None, Layout::Checkout { root }) => {
+                match IndexRun::checkout(root, args).with_context(|| {
+                    format!("failed to prepare the index for git {}", describe(args))
+                })? {
+                    Start::Run(index) => index,
+                    Start::Busy(output) => return Ok((output, false)),
+                }
+            }
+            (None, Layout::Bare { .. }) => IndexRun::plain(),
+        };
+        #[cfg(unix)]
+        point_at_index(&mut command, &index);
         command.args(args);
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         command.stdin(if opts.stdin.is_some() {
@@ -388,55 +437,25 @@ impl<'a> WorkspaceGit<'a> {
             Stdio::null()
         });
 
-        let mut child = command
-            .spawn()
-            .with_context(|| format!("failed to start git {}", describe(args)))?;
-        let writer = match (opts.stdin, child.stdin.take()) {
-            (Some(input), Some(mut stdin)) => {
-                let input = input.to_vec();
-                // Write from another thread so a command that answers while
-                // it reads (cat-file --batch) never blocks on a full pipe.
-                Some(std::thread::spawn(move || {
-                    let _ = stdin.write_all(&input);
-                }))
-            }
-            _ => None,
+        let ended = match command.spawn() {
+            Ok(child) => wait(child, args, opts.stdin, deadline),
+            Err(error) => Ended {
+                output: Err(error)
+                    .with_context(|| format!("failed to start git {}", describe(args))),
+                status: None,
+                gone: true,
+            },
         };
-        let output = match deadline {
-            // Read the output on other threads so a full pipe never blocks
-            // the command, and kill it at the deadline.
-            Some(deadline) => {
-                let stdout = child.stdout.take().map(read_on_thread);
-                let stderr = child.stderr.take().map(read_on_thread);
-                let status = loop {
-                    if let Some(status) = child
-                        .try_wait()
-                        .with_context(|| format!("failed to run git {}", describe(args)))?
-                    {
-                        break status;
-                    }
-                    if Instant::now() >= deadline {
-                        terminate(&mut child);
-                        // A helper the command started can hold the pipes
-                        // open, so the readers are left to finish on their own.
-                        bail!("git {} ran out of time", describe(args));
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                };
-                Output {
-                    status,
-                    stdout: joined(stdout),
-                    stderr: joined(stderr),
-                }
-            }
-            None => child
-                .wait_with_output()
-                .with_context(|| format!("failed to run git {}", describe(args)))?,
-        };
-        if let Some(writer) = writer {
-            let _ = writer.join();
-        }
-        Ok(output)
+        #[cfg(unix)]
+        let again = settle(index, &ended);
+        let output = ended.output?;
+        #[cfg(unix)]
+        let again = again.with_context(|| {
+            format!("failed to put in place the index of git {}", describe(args))
+        })?;
+        #[cfg(not(unix))]
+        let again = false;
+        Ok((output, again))
     }
 
     /// Run git, require success, and return stdout.
@@ -548,6 +567,81 @@ impl<'a> WorkspaceGit<'a> {
 
     pub(crate) fn delete_ref(&self, reference: &str, old: &str) -> Result<()> {
         self.ok(&["update-ref", "-d", reference, old])
+    }
+
+    /// Has the checkout's index hold each file's times as the folder has them
+    /// now, so that a file whose times changed and whose bytes did not is not
+    /// taken for an edit by the command that follows. A non-zero exit only
+    /// means that some files differ, or that the index is in use. Whatever
+    /// keeps the index from being refreshed, the command that follows says
+    /// itself what is wrong.
+    pub(crate) fn refresh_index(&self) {
+        if let Err(error) = self.run(&["update-index", "-q", "--refresh"]) {
+            tracing::warn!(error = %format!("{error:#}"), "could not refresh the checkout's index");
+        }
+    }
+
+    /// Moves the branch that is checked out, with its files and its index,
+    /// from the commit `from` (`None`: it has none yet) to the commit `to`. An
+    /// edit that is in the way is never written over.
+    ///
+    /// The branch goes last, in a command of its own. A git that does it all,
+    /// as `reset --keep` does, has moved the branch before the server puts its
+    /// index in place (see `checkout_index.rs`): if the server died there and
+    /// somebody removed its lock, the agent's next commit would take back
+    /// everything that came with the move.
+    pub(crate) fn move_branch(&self, from: Option<&str>, to: &str) -> Result<Moved> {
+        if std::fs::symlink_metadata(self.git_dir().join("MERGE_HEAD")).is_ok() {
+            bail!("a merge is in progress in the checkout");
+        }
+        self.refresh_index();
+        let (base, refs) = match from {
+            Some(from) => (
+                from.to_string(),
+                format!("update ORIG_HEAD {from}\nupdate HEAD {to} {from}\n"),
+            ),
+            None => (
+                self.empty_tree()?,
+                format!("update HEAD {to} {}\n", zero_oid(to)),
+            ),
+        };
+        let args = ["read-tree", "-m", "-u", base.as_str(), to];
+        let output = self.run(&args)?;
+        if !output.status.success() {
+            return Ok(Moved::Refused(failure(&args, &output)));
+        }
+        let args = ["update-ref", "-m", "instafy: move the checkout", "--stdin"];
+        let output = self.run_opts(
+            &args,
+            &RunOpts {
+                stdin: Some(refs.as_bytes()),
+                ..RunOpts::default()
+            },
+        )?;
+        if output.status.success() {
+            return Ok(Moved::Yes);
+        }
+        if self.commit_id("HEAD")?.as_deref() != from {
+            return Ok(Moved::Overtaken);
+        }
+        bail!("{}", failure(&args, &output))
+    }
+
+    /// Checks out the commit `to` as the first one of `branch`. When the
+    /// checkout is on that branch this is a [`Self::move_branch`]. When it was
+    /// left elsewhere, git goes back to the branch in one command.
+    pub(crate) fn first_checkout(&self, branch: &str, to: &str) -> Result<Moved> {
+        let head = self.run(&["symbolic-ref", "-q", "HEAD"])?;
+        if String::from_utf8_lossy(&head.stdout).trim_end() == format!("refs/heads/{branch}") {
+            return self.move_branch(None, to);
+        }
+        let args = ["checkout", "-q", "-B", branch, to];
+        let output = self.run(&args)?;
+        Ok(if output.status.success() {
+            Moved::Yes
+        } else {
+            Moved::Refused(failure(&args, &output))
+        })
     }
 
     /// `(name, id)` for every ref under `prefix`.
@@ -1365,26 +1459,146 @@ fn move_object(from: &Path, to: &Path) -> Result<bool> {
 /// How long a command that ran out of time has to exit after SIGTERM.
 const TERMINATE_GRACE: Duration = Duration::from_secs(2);
 
+/// How a git process ended.
+#[cfg_attr(not(unix), allow(dead_code))]
+struct Ended {
+    /// Its output, or why there is none.
+    output: Result<Output>,
+    /// What it exited with, when it ran and that could be read.
+    status: Option<ExitStatus>,
+    /// Whether it is known not to run: it was reaped by this process, or it
+    /// never started. False when waiting for it failed.
+    gone: bool,
+}
+
+/// Settles what a command leaves of `index`, once its git is gone. A git that
+/// may still run keeps the server's lock, which then stays until nothing runs
+/// under it.
+#[cfg(unix)]
+fn settle(index: IndexRun, ended: &Ended) -> std::io::Result<bool> {
+    if !ended.gone {
+        return Ok(false);
+    }
+    index.settle(ended.status.as_ref())
+}
+
+/// Waits for `child`, a git that was just started, with `stdin` written to
+/// it, and stops it at `deadline`. It has been reaped when this returns,
+/// unless the wait itself failed.
+fn wait(
+    mut child: std::process::Child,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    deadline: Option<Instant>,
+) -> Ended {
+    let writer = match (stdin, child.stdin.take()) {
+        (Some(input), Some(mut stdin)) => {
+            let input = input.to_vec();
+            // Write from another thread so a command that answers while
+            // it reads (cat-file --batch) never blocks on a full pipe.
+            Some(std::thread::spawn(move || {
+                let _ = stdin.write_all(&input);
+            }))
+        }
+        _ => None,
+    };
+    let ended = match deadline {
+        // Read the output on other threads so a full pipe never blocks
+        // the command, and kill it at the deadline.
+        Some(deadline) => {
+            let stdout = child.stdout.take().map(read_on_thread);
+            let stderr = child.stderr.take().map(read_on_thread);
+            let status = loop {
+                let (stopped, status) = match child.try_wait() {
+                    Ok(Some(status)) => break status,
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(20));
+                        continue;
+                    }
+                    Ok(None) => (
+                        anyhow::anyhow!("git {} ran out of time", describe(args)),
+                        terminate(&mut child),
+                    ),
+                    Err(error) => {
+                        let status = stop_unknown(&mut child, &error);
+                        let stopped = anyhow::Error::new(error)
+                            .context(format!("failed to run git {}", describe(args)));
+                        (stopped, status)
+                    }
+                };
+                // A helper the command started can hold the pipes open, so
+                // the readers are left to finish on their own.
+                return Ended {
+                    gone: status.is_some(),
+                    status,
+                    output: Err(stopped),
+                };
+            };
+            Ended {
+                output: Ok(Output {
+                    status,
+                    stdout: joined(stdout),
+                    stderr: joined(stderr),
+                }),
+                status: Some(status),
+                gone: true,
+            }
+        }
+        None => match child.wait_with_output() {
+            Ok(output) => Ended {
+                status: Some(output.status),
+                output: Ok(output),
+                gone: true,
+            },
+            Err(error) => Ended {
+                output: Err(error).with_context(|| format!("failed to run git {}", describe(args))),
+                status: None,
+                gone: false,
+            },
+        },
+    };
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
+    ended
+}
+
+/// Stops a command whose state could not be read (`error`), and gives the
+/// status it ended with when that is known. When it is no child of this
+/// process any more, somebody else has reaped it: it runs no more, how it
+/// ended is not known, and its number may be another process's by now, so
+/// nothing is signalled.
+fn stop_unknown(child: &mut std::process::Child, error: &std::io::Error) -> Option<ExitStatus> {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error()) {
+        return None;
+    }
+    #[cfg(not(unix))]
+    let _ = error;
+    terminate(child)
+}
+
 /// Stop a command that ran out of time: SIGTERM first, so git removes the
 /// lock files it holds (a ref update killed outright leaves `*.lock` files
 /// behind that make every later fetch and save of the checkout fail), and
-/// SIGKILL only when it is still running after [`TERMINATE_GRACE`].
-fn terminate(child: &mut std::process::Child) {
+/// SIGKILL only when it is still running after [`TERMINATE_GRACE`]. It has
+/// been reaped when this returns with the status it ended with.
+fn terminate(child: &mut std::process::Child) -> Option<ExitStatus> {
     #[cfg(unix)]
     {
         let pid = rustix::process::Pid::from_child(child);
         if rustix::process::kill_process(pid, rustix::process::Signal::TERM).is_ok() {
             let grace = Instant::now() + TERMINATE_GRACE;
             while Instant::now() < grace {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    return;
+                if let Ok(Some(status)) = child.try_wait() {
+                    return Some(status);
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
     }
     let _ = child.kill();
-    let _ = child.wait();
+    child.wait().ok()
 }
 
 /// Read all of `pipe` on a thread of its own.
@@ -2389,6 +2603,83 @@ mod tests {
             )
             .unwrap_err();
         assert!(format!("{error:#}").contains("no time left"), "{error:#}");
+    }
+
+    /// Starts `script` as a stand-in for git.
+    #[cfg(unix)]
+    fn stand_in(script: &str) -> std::process::Command {
+        let mut command = std::process::Command::new("sh");
+        command
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    /// A git that somebody else reaped: how it ended cannot be read. It is
+    /// not taken for one that this process saw end, so nothing of its index
+    /// is settled.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_that_somebody_else_reaped_is_not_taken_for_gone() {
+        for deadline in [None, Some(Instant::now() + Duration::from_secs(60))] {
+            let child = stand_in("exit 0").spawn().unwrap();
+            let pid = rustix::process::Pid::from_child(&child);
+            let reaped = rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty());
+            assert!(reaped.unwrap().is_some());
+            let ended = wait(child, &["status"], None, deadline);
+            assert!(!ended.gone, "{deadline:?}");
+            assert!(ended.status.is_none(), "{deadline:?}");
+            let error = format!("{:#}", ended.output.unwrap_err());
+            assert!(error.contains("failed to run git"), "{error}");
+        }
+    }
+
+    /// Once somebody else has reaped a git, its number may be another
+    /// process's. Nothing is signalled then: here the number still belongs to
+    /// a program that runs on.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_that_is_no_child_any_more_is_not_signalled() {
+        let mut child = stand_in("read done").spawn().unwrap();
+        let gone = std::io::Error::from(rustix::io::Errno::CHILD);
+        assert!(stop_unknown(&mut child, &gone).is_none());
+        assert!(child.try_wait().unwrap().is_none());
+        drop(child.stdin.take());
+        child.wait().unwrap();
+    }
+
+    /// The server's lock on the index stays while the git it was taken for may
+    /// still run, and is given back once that is gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_is_given_back_only_when_its_git_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        crate::test_support::init_workspace_repo(&root);
+        let lock = root.join(".instafy/.git/index.lock");
+        for gone in [false, true] {
+            let Start::Run(index) = IndexRun::checkout(&root, &["add", "x"]).unwrap() else {
+                panic!("the index is in use");
+            };
+            let mut command = stand_in("read done");
+            point_at_index(&mut command, &index);
+            let mut child = command.spawn().unwrap();
+            if gone {
+                drop(child.stdin.take());
+                child.wait().unwrap();
+            }
+            let ended = Ended {
+                output: Err(anyhow::anyhow!("not read")),
+                status: None,
+                gone,
+            };
+            assert!(!settle(index, &ended).unwrap());
+            assert_eq!(lock.exists(), !gone);
+            drop(child.stdin.take());
+            child.wait().unwrap();
+        }
     }
 
     /// A wrapper around git that records each command line and the

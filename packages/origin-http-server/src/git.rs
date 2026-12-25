@@ -12,6 +12,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Output;
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,7 +27,7 @@ use crate::error::OriginError;
 use crate::paths::is_reserved_path;
 use crate::untrusted_git::list_untrusted_worktree_status;
 use crate::workspace_fs::{WorkspaceDir, WorkspaceEntryKind};
-use crate::workspace_git::copy_index;
+use crate::workspace_git::{copy_index, Moved, WorkspaceGit};
 
 // Git writes (e.g. remote config updates) are prone to transient lockfiles when multiple
 // HTTP requests hit the same workspace concurrently. Serialize git operations per workspace
@@ -184,6 +185,17 @@ pub(crate) fn server_git_command() -> Command {
             "-c",
             "push.recurseSubmodules=no",
         ]);
+    // On Unix no git of the server's takes a lock on an index only to refresh
+    // it (`checkout_index.rs`): `status` asks the variable, and `diff` only
+    // the setting. The gits that they and `checkout` start in a repository
+    // nested in the workspace, which is somebody else's, get both. With the
+    // setting a `diff` of the folder with `--name-only` or `--raw` also lists
+    // files that were only touched, and `--exit-code` can count them: a caller
+    // that needs one of those refreshes the index first.
+    #[cfg(unix)]
+    command
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args(["-c", "diff.autoRefreshIndex=false"]);
     // Without a transfer-speed floor a stalled fetch, push or ls-remote waits
     // forever while the caller holds the workspace locks. Only the HTTP
     // transport reads these settings, so local commands are unaffected. Git
@@ -259,6 +271,41 @@ pub(crate) fn pin_command_cwd(command: &mut Command, directory: &WorkspaceDir) -
     // sandbox.
     command.current_dir(directory.ambient_path());
     Ok(())
+}
+
+/// Has `command`, when it writes a checkout's index, write the copy that
+/// `run` holds for it, and keep the server's own lock on that index open.
+#[cfg(unix)]
+pub(crate) fn point_at_index(command: &mut Command, run: &crate::checkout_index::IndexRun) {
+    let Some((copy, lock)) = run.copy() else {
+        return;
+    };
+    // The maintenance that git starts by itself after a commit or a merge
+    // would run on, with a copy that is gone as its index.
+    command
+        .env("GIT_INDEX_FILE", copy)
+        .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"]);
+    inherit_fd(command, lock);
+}
+
+/// Lets the child of `command` inherit `descriptor`, which stays
+/// close-on-exec in this process, so that no other child gets it. A Rust
+/// program always has descriptors 0 to 2 open, so this is never one of the
+/// three that a child gets replaced.
+#[cfg(unix)]
+fn inherit_fd(command: &mut Command, descriptor: std::os::fd::BorrowedFd<'_>) {
+    let descriptor = std::os::fd::AsRawFd::as_raw_fd(&descriptor);
+    // SAFETY: the child-only hook performs one async-signal-safe `fcntl`
+    // syscall on a descriptor that the caller keeps open until the child has
+    // started. It allocates nothing and does not touch shared process state
+    // before exec.
+    unsafe {
+        command.pre_exec(move || {
+            let descriptor = std::os::fd::BorrowedFd::borrow_raw(descriptor);
+            rustix::io::fcntl_setfd(descriptor, rustix::io::FdFlags::empty())
+                .map_err(|error| std::io::Error::from_raw_os_error(error.raw_os_error()))
+        });
+    }
 }
 
 pub(crate) fn instafy_git_dir(workspace_root: &Path) -> PathBuf {
@@ -667,6 +714,17 @@ fn workspace_dir_empty(workspace_root: &Path) -> Result<bool> {
 }
 
 fn run_git(workspace_root: &Path, args: &[&str], bearer_token: Option<&str>) -> Result<Output> {
+    Ok(run_git_once(workspace_root, args, bearer_token)?.0)
+}
+
+/// Runs git once in the checkout. With its output, whether it may be asked
+/// once more: it was killed before it changed the checkout's index (see
+/// `checkout_index.rs`).
+fn run_git_once(
+    workspace_root: &Path,
+    args: &[&str],
+    bearer_token: Option<&str>,
+) -> Result<(Output, bool)> {
     validate_instafy_git_layout(workspace_root)?;
     refresh_instafy_git_worktree_config(workspace_root)?;
     let workspace = WorkspaceDir::open(workspace_root)
@@ -691,10 +749,41 @@ fn run_git(workspace_root: &Path, args: &[&str], bearer_token: Option<&str>) -> 
                 format!("Authorization: Bearer {token}"),
             );
     }
+    #[cfg(unix)]
+    let index = match crate::checkout_index::IndexRun::checkout(workspace_root, args)
+        .with_context(|| format!("failed to prepare the index for git command {:?}", args))?
+    {
+        crate::checkout_index::Start::Run(index) => index,
+        crate::checkout_index::Start::Busy(output) => return Ok((output, false)),
+    };
+    #[cfg(unix)]
+    point_at_index(&mut command, &index);
     command
         .args(args)
-        .output()
-        .with_context(|| format!("failed to run git command {:?}", args))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            // Git never started, so the server's lock goes at once.
+            #[cfg(unix)]
+            let _ = index.settle(None);
+            return Err(error).with_context(|| format!("failed to run git command {:?}", args));
+        }
+    };
+    // When the wait itself fails git may still run: nothing is settled then,
+    // and the lock stays until nothing runs under it.
+    let output = child
+        .wait_with_output()
+        .with_context(|| format!("failed to run git command {:?}", args))?;
+    #[cfg(unix)]
+    let again = index
+        .settle(Some(&output.status))
+        .with_context(|| format!("failed to put in place the index of git command {:?}", args))?;
+    #[cfg(not(unix))]
+    let again = false;
+    Ok((output, again))
 }
 
 fn run_git_ok(workspace_root: &Path, args: &[&str], bearer_token: Option<&str>) -> Result<Output> {
@@ -703,10 +792,18 @@ fn run_git_ok(workspace_root: &Path, args: &[&str], bearer_token: Option<&str>) 
 
     let mut lock_wait_attempts = 0usize;
     let mut http_attempts = 0usize;
+    let mut asked_again = false;
     loop {
-        let output = run_git(workspace_root, args, bearer_token)?;
+        let (output, again) = run_git_once(workspace_root, args, bearer_token)?;
         if output.status.success() {
             return Ok(output);
+        }
+        // A git that was killed before it changed the index is asked once
+        // more: what killed it, as a file cut short while git read it, is
+        // often over by then.
+        if again && !asked_again {
+            asked_again = true;
+            continue;
         }
 
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -960,12 +1057,23 @@ pub(crate) fn add_all(
         "--pathspec-file-nul",
     ];
     let list = crate::workspace_git::nul_list(paths);
-    let output = git.run_opts(&args, &by_name(index, Some(&list)))?;
+    // Once on a temporary index: nobody else locks it, so there is nothing to
+    // wait for, and what git refuses or is killed for goes in by name. On
+    // Unix a second run would find no lock of the first to wait for either
+    // (`checkout_index.rs`); elsewhere this keeps the command from waiting on
+    // the lock that its own killed git left.
+    let once = crate::workspace_git::RunOpts {
+        single_attempt: index.is_some(),
+        ..by_name(index, Some(&list))
+    };
+    let output = git.run_opts(&args, &once)?;
     if !output.status.success() {
         let refusal = crate::workspace_git::failure(&args, &output);
         tracing::info!(%refusal, "git refused a path, and maybe others with it");
         // On Linux git is killed when a program cuts a file short while git reads
         // it. A lock it left on a temporary index would stop every command after.
+        // On Unix that lock goes with the run itself (`checkout_index.rs`).
+        #[cfg(not(unix))]
         if let Some(index) = index {
             let _ = std::fs::remove_file(index.with_extension("lock"));
         }
@@ -1607,54 +1715,17 @@ fn ensure_git_checkout_with_fetch(
             let remote_branch_ref = format!("refs/remotes/{}", remote_branch);
             let (head, remote_tip) = checkout_tips(workspace_root, &remote_branch_ref)?;
 
-            // If the branch exists but is still "unborn" (no commits yet), and the remote
-            // branch now has commits, reset to the remote tip so later operations (rebase/push)
-            // have a valid HEAD.
-            if head.is_none() {
-                if remote_tip.is_some() {
-                    run_git_ok(
-                        workspace_root,
-                        &["checkout", "-B", &config.git_branch, &remote_branch],
-                        bearer_token,
-                    )
-                    .map_err(|error| OriginError::internal(error.to_string()))?;
+            match (head, remote_tip) {
+                // If the branch exists but is still "unborn" (no commits yet), and the remote
+                // branch now has commits, reset to the remote tip so later operations (rebase/push)
+                // have a valid HEAD.
+                (None, Some(tip)) => first_checkout(config, &tip)?,
+                // Equal tips need no checks and no move, which would rewrite ORIG_HEAD.
+                (Some(head), Some(tip)) if head != tip => {
+                    fast_forward(workspace_root, &head, &tip)
+                        .map_err(|error| OriginError::internal(error.to_string()))?;
                 }
-            } else if remote_tip.is_some()
-                // Equal tips need no merge checks or merge, which would rewrite ORIG_HEAD.
-                && remote_tip != head
-                && !has_tracked_worktree_changes(workspace_root, bearer_token)
-                    .map_err(|error| OriginError::internal(error.to_string()))?
-                && crate::publish::move_would_lose_files(
-                    &crate::workspace_git::WorkspaceGit::new(workspace_root, None),
-                    "HEAD",
-                    &remote_branch_ref,
-                )
-                .map_err(|error| OriginError::internal(error.to_string()))?
-                .is_none()
-            {
-                // Keep read/list calls in sync with remote updates (for example, external pushes).
-                // We only fast-forward when tracked workspace files are clean, and when that
-                // deletes no ignored file that took another path's place.
-                // Skip the unused diffstat, which can reread every changed blob.
-                let ff_merge = run_git(
-                    workspace_root,
-                    &["merge", "--ff-only", "--no-stat", &remote_branch],
-                    bearer_token,
-                )
-                .map_err(|error| OriginError::internal(error.to_string()))?;
-                if !ff_merge.status.success() {
-                    let stderr = String::from_utf8_lossy(&ff_merge.stderr).to_ascii_lowercase();
-                    // Ignore non-FF/diverged states here; write/sync paths handle conflicts explicitly.
-                    let ignorable = stderr.contains("not possible to fast-forward")
-                        || stderr.contains("refusing to merge unrelated histories")
-                        || stderr.contains("would be overwritten by merge");
-                    if !ignorable {
-                        return Err(OriginError::internal(format!(
-                            "git fast-forward merge failed: {}",
-                            String::from_utf8_lossy(&ff_merge.stderr).trim()
-                        )));
-                    }
-                }
+                _ => {}
             }
         } else {
             let remote_branch = format!("{}/{}", config.git_remote_name, config.git_branch);
@@ -1666,12 +1737,7 @@ fn ensure_git_checkout_with_fetch(
             .unwrap_or(false);
 
             if has_remote_branch {
-                run_git_ok(
-                    workspace_root,
-                    &["checkout", "-B", &config.git_branch, &remote_branch],
-                    bearer_token,
-                )
-                .map_err(|error| OriginError::internal(error.to_string()))?;
+                first_checkout(config, &remote_branch_ref)?;
             } else {
                 // Empty remotes can report success on fetch but have no branch tips yet.
                 // Keep the local branch "unborn" so /git/sync can push the first commit.
@@ -1750,20 +1816,7 @@ fn ensure_git_checkout_with_fetch(
         )
         .unwrap_or(false);
         if has_remote_branch {
-            // The protected config drops branch settings before the next Git
-            // command. Avoid writing an upstream only to remove it again.
-            run_git_ok(
-                workspace_root,
-                &[
-                    "checkout",
-                    "--no-track",
-                    "-B",
-                    &config.git_branch,
-                    &remote_branch,
-                ],
-                bearer_token,
-            )
-            .map_err(|error| OriginError::internal(error.to_string()))?;
+            first_checkout(config, &remote_branch_ref)?;
         } else {
             // Fresh + empty remote: leave the local branch unborn until first sync.
             run_git_ok(
@@ -1904,6 +1957,45 @@ fn checkout_author_matches(config: &ServerConfig) -> bool {
     let email = format!("user.email\n{}", config.git_author_email);
     let entries = output.split_terminator('\0');
     entries.clone().eq([&name, &email]) || entries.eq([&email, &name])
+}
+
+/// Checks out `remote`, the tip of the remote's branch, on the configured branch, which has no
+/// commits here yet. It gets no upstream: the protected config would drop that again before the
+/// next Git command.
+fn first_checkout(config: &ServerConfig, remote: &str) -> Result<(), OriginError> {
+    let git = WorkspaceGit::new(&config.workspace_root, None);
+    let moved = git.commit_id(remote).and_then(|tip| {
+        let tip = tip.with_context(|| format!("{remote} names no commit"))?;
+        git.first_checkout(&config.git_branch, &tip)
+    });
+    match moved {
+        Ok(Moved::Refused(why)) => Err(OriginError::internal(why)),
+        Ok(Moved::Yes | Moved::Overtaken) => Ok(()),
+        Err(error) => Err(OriginError::internal(error.to_string())),
+    }
+}
+
+/// Keeps read/list calls in sync with remote updates (for example, external pushes): moves the
+/// branch, at `head`, forward to the remote's `tip`. Only when it has no commits of its own, when
+/// tracked workspace files are clean, and when that deletes no ignored file that took another
+/// path's place. Write/sync paths handle all the rest explicitly.
+fn fast_forward(workspace_root: &Path, head: &str, tip: &str) -> Result<()> {
+    let git = WorkspaceGit::new(workspace_root, None);
+    if !git.is_ancestor(head, tip)?
+        || has_tracked_worktree_changes(workspace_root, None)?
+        || crate::publish::move_would_lose_files(&git, head, tip)?.is_some()
+    {
+        return Ok(());
+    }
+    if let Moved::Refused(why) = git.move_branch(Some(head), tip)? {
+        let text = why.to_ascii_lowercase();
+        if !text.contains("would be overwritten by merge")
+            && !text.contains("not uptodate. cannot merge")
+        {
+            anyhow::bail!("git fast-forward failed: {why}");
+        }
+    }
+    Ok(())
 }
 
 fn ensure_instafy_info_exclude(workspace_root: &Path) -> Result<()> {
@@ -2206,6 +2298,11 @@ struct GitIndexSnapshot {
 
 impl GitIndexSnapshot {
     fn capture(workspace_root: &Path) -> Result<Self, OriginError> {
+        // What the git of a server that died wrote of the index goes in place
+        // first. The next command would do that, and this snapshot, put back
+        // after it, would undo it.
+        #[cfg(unix)]
+        crate::checkout_index::recover_checkout(workspace_root);
         let git_dir = instafy_git_dir(workspace_root);
         let index_path = git_dir.join("index");
         let backup = NamedTempFile::new_in(&git_dir).map_err(|error| {
@@ -4025,6 +4122,198 @@ mod tests {
         Ok(())
     }
 
+    /// A git that is killed while it writes the index leaves no lock behind,
+    /// and the command runs once more. Its lock is on the copy of the index it
+    /// was given, never on the checkout's own.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_whose_git_was_killed_runs_again() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let workspace_dir = committed_workspace(sandbox.path())?;
+        let killed = sandbox.path().join("killed");
+        let _once = crate::test_support::GitWrapper::install(
+            sandbox.path(),
+            &format!(
+                "case \" $* \" in *\" checkout main \"*) [ -e '{0}' ] || {{
+                   printf '%s' \"$GIT_INDEX_FILE\" > '{0}'
+                   : > \"$GIT_INDEX_FILE.lock\"
+                   kill -s KILL $$
+                 }};; esac",
+                killed.display(),
+            ),
+        );
+        run_git_ok(&workspace_dir, &["checkout", "main"], None)?;
+        let index = fs::read_to_string(&killed)?;
+        assert!(index.ends_with("/index.lock/index"), "{index}");
+        let left = crate::test_support::index_leftovers(&workspace_dir);
+        assert!(left.is_empty(), "{left:?}");
+        Ok(())
+    }
+
+    /// Somebody removes the server's lock on the index before git has taken its
+    /// own in it: git says that it cannot, and is asked again.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_whose_lock_was_removed_runs_again() -> anyhow::Result<()> {
+        type Run = fn(&Path, &[&str]) -> anyhow::Result<()>;
+        let runners: [Run; 2] = [
+            |root, args| run_git_ok(root, args, None).map(|_| ()),
+            |root, args| WorkspaceGit::new(root, None).ok(args),
+        ];
+        for run in runners {
+            let sandbox = tempdir()?;
+            let workspace_dir = committed_workspace(sandbox.path())?;
+            fs::write(workspace_dir.join("new.md"), "new\n")?;
+            let removed = sandbox.path().join("removed");
+            let _once = crate::test_support::GitWrapper::install(
+                sandbox.path(),
+                &format!(
+                    "case \" $* \" in *\" add new.md \"*) [ -e '{0}' ] || {{
+                       : > '{0}'
+                       rm -rf .instafy/.git/index.lock
+                     }};; esac",
+                    removed.display(),
+                ),
+            );
+            run(&workspace_dir, &["add", "new.md"])?;
+            assert!(removed.exists());
+            let staged = run_git_ok(&workspace_dir, &["ls-files", "new.md"], None)?;
+            assert_eq!(staged.stdout, b"new.md\n");
+            let left = crate::test_support::index_leftovers(&workspace_dir);
+            assert!(left.is_empty(), "{left:?}");
+        }
+        Ok(())
+    }
+
+    /// A git that is killed each time it is asked is asked once more, and no
+    /// more than that: then the command fails, and no lock is left.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_whose_git_is_killed_each_time_is_asked_once_more_only() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let workspace_dir = committed_workspace(sandbox.path())?;
+        let asked = sandbox.path().join("asked");
+        let _killed = crate::test_support::GitWrapper::install(
+            sandbox.path(),
+            &format!(
+                "case \" $* \" in *\" checkout main \"*)
+                   echo asked >> '{}'
+                   : > \"$GIT_INDEX_FILE.lock\"
+                   kill -s KILL $$;; esac",
+                asked.display(),
+            ),
+        );
+        assert!(run_git_ok(&workspace_dir, &["checkout", "main"], None).is_err());
+        assert_eq!(fs::read_to_string(&asked)?.lines().count(), 2);
+        let left = crate::test_support::index_leftovers(&workspace_dir);
+        assert!(left.is_empty(), "{left:?}");
+        Ok(())
+    }
+
+    /// A command that takes no lock on the index and is killed leaves a lock
+    /// that another process took meanwhile where it is: it is not this
+    /// command's. A command that writes the index then finds it in use, and
+    /// git is not started for it.
+    #[cfg(unix)]
+    #[test]
+    fn a_killed_command_leaves_a_lock_it_did_not_take() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let workspace_dir = committed_workspace(sandbox.path())?;
+        let lock = workspace_dir.join(".instafy/.git/index.lock");
+        let reads: [&[&str]; 12] = [
+            &["status", "--porcelain", "--untracked-files=no"],
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--patch",
+                "HEAD",
+                "--",
+                "README.md",
+            ],
+            &["diff", "--cached", "--name-only", "-z"],
+            &[
+                "log",
+                "-1",
+                "--format=",
+                "--patch",
+                "HEAD",
+                "--",
+                "README.md",
+            ],
+            &[
+                "show",
+                "--no-ext-diff",
+                "--patch",
+                "HEAD",
+                "--",
+                "README.md",
+            ],
+            &["rev-parse", "HEAD"],
+            &["symbolic-ref", "--quiet", "--short", "HEAD"],
+            &["update-ref", "HEAD", "HEAD", "HEAD"],
+            &["config", "user.name", "Instafy Test"],
+            &["remote", "set-url", "origin", "nowhere"],
+            &["fetch", "--prune", "origin"],
+            &["ls-remote", "--heads", "origin", "refs/heads/main"],
+        ];
+        // Killed as when memory runs out, and the two that read the folder
+        // also as when a file is cut short under them.
+        let killed = reads.iter().map(|args| (args, "KILL"));
+        for (args, signal) in killed.chain(reads[..2].iter().map(|args| (args, "BUS"))) {
+            let _killed = crate::test_support::GitWrapper::install(
+                sandbox.path(),
+                &format!(
+                    "case \" $* \" in *\" {} \"*)
+                       printf theirs > .instafy/.git/index.lock
+                       kill -s {signal} $$;; esac",
+                    args[0]
+                ),
+            );
+            assert!(run_git_ok(&workspace_dir, args, None).is_err());
+            assert_eq!(fs::read(&lock)?, b"theirs", "{args:?} {signal}");
+            fs::remove_file(&lock)?;
+        }
+
+        fs::write(&lock, "theirs")?;
+        let started = sandbox.path().join("started");
+        let _noting = crate::test_support::GitWrapper::install(
+            sandbox.path(),
+            &format!(
+                "case \" $* \" in *\" checkout \"*) : > '{}';; esac",
+                started.display()
+            ),
+        );
+        let error = run_git_ok(&workspace_dir, &["checkout", "main"], None).unwrap_err();
+        assert!(error.to_string().contains("index.lock"), "{error}");
+        assert!(!started.exists(), "git ran on an index in use");
+        assert_eq!(fs::read(&lock)?, b"theirs");
+        Ok(())
+    }
+
+    /// A git that cannot be started ran nothing, so the lock that the server
+    /// took on the checkout's index for it goes at once: the server removes
+    /// it as its own, and does not leave it to be found as the lock of a
+    /// server that is gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_that_cannot_start_leaves_no_lock_on_the_index() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let workspace_dir = committed_workspace(sandbox.path())?;
+        // The repository's config is read by a git that starts, so that the
+        // next command begins with its own git.
+        run_git_ok(&workspace_dir, &["rev-parse", "HEAD"], None)?;
+        let found = crate::test_support::index_lock_recoveries();
+        let missing = Some(sandbox.path().join("no-such-git"));
+        GIT_PROGRAM_OVERRIDE.with(|program| *program.borrow_mut() = missing);
+        let answer = run_git_ok(&workspace_dir, &["checkout", "main"], None);
+        GIT_PROGRAM_OVERRIDE.with(|program| *program.borrow_mut() = None);
+        assert!(answer.is_err());
+        let left = crate::test_support::index_leftovers(&workspace_dir);
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(crate::test_support::index_lock_recoveries(), found);
+        Ok(())
+    }
+
     #[test]
     fn list_dirty_files_repairs_stale_worktree_and_ignores_instafy_git_metadata(
     ) -> anyhow::Result<()> {
@@ -5506,30 +5795,38 @@ mod tests {
     #[test]
     fn fresh_checkout_does_not_write_discarded_upstream_config() -> anyhow::Result<()> {
         let sandbox = tempdir()?;
-        // Inspect the checkout itself. The next Git command would already
+        // Inspect each command itself. The next Git command would already
         // have removed any branch configuration from the protected config.
         let _wrapper = crate::test_support::GitWrapper::install(
             sandbox.path(),
             r#"case " $* " in
-                *' checkout '*)
-                    before=$(cat .instafy/.git/config) || exit 1
+                *' init '* | *' remote '* | *' config '*) ;;
+                *)
+                    before=$(cat .instafy/.git/config 2>/dev/null)
                     git "$@" || exit $?
-                    after=$(cat .instafy/.git/config) || exit 1
+                    after=$(cat .instafy/.git/config 2>/dev/null)
                     test "$before" = "$after" || { echo "unexpected config rewrite" >&2; exit 1; }
                     exit 0 ;;
             esac"#,
         );
         let (workspace, config) = checked_out_workspace(sandbox.path())?;
-        assert_eq!(fs::read_to_string(workspace.join("README.md"))?, "hello\n");
-        assert_eq!(
-            super::git_stdout(&workspace, &["symbolic-ref", "HEAD"], None)?,
-            "refs/heads/main"
-        );
-        assert_eq!(
-            optional_head_rev(&workspace)?.unwrap(),
-            super::git_stdout(&workspace, &["rev-parse", "refs/remotes/origin/main"], None)?
-        );
-        assert!(super::checkout_author_matches(&config));
+        // Then as one that somebody left without the branch, on another.
+        for elsewhere in [false, true] {
+            if elsewhere {
+                run_git_ok(&workspace, &["branch", "-m", "main", "other"], None)?;
+                ensure_git_checkout(&config, None)?;
+            }
+            assert_eq!(fs::read_to_string(workspace.join("README.md"))?, "hello\n");
+            assert_eq!(
+                super::git_stdout(&workspace, &["symbolic-ref", "HEAD"], None)?,
+                "refs/heads/main"
+            );
+            assert_eq!(
+                optional_head_rev(&workspace)?.unwrap(),
+                super::git_stdout(&workspace, &["rev-parse", "refs/remotes/origin/main"], None)?
+            );
+            assert!(super::checkout_author_matches(&config));
+        }
         Ok(())
     }
 
@@ -5600,45 +5897,64 @@ mod tests {
         Ok(())
     }
 
+    /// What somebody writes to the folder while the checkout is about to
+    /// follow the remote is kept, and the checkout stays where it is. Anything
+    /// else that keeps it from following is an error.
     #[cfg(unix)]
     #[test]
-    fn checkout_fast_forward_omits_diffstat_but_propagates_merge_errors() -> anyhow::Result<()> {
+    fn checkout_fast_forward_keeps_new_edits_but_propagates_errors() -> anyhow::Result<()> {
         let sandbox = tempdir()?;
         let root = sandbox.path();
         let (workspace, config) = checked_out_workspace(root)?;
         let seed = root.join("seed");
         fs::write(seed.join("README.md"), "changed\n")?;
+        fs::write(seed.join("NEW.md"), "new\n")?;
+        run_git(&seed, &["add", "NEW.md"])?;
         run_git(&seed, &["commit", "-am", "move remote"])?;
         run_git(&seed, &["push", "origin", "main"])?;
+        let before = optional_head_rev(&workspace)?;
 
-        {
+        for (command, meanwhile, refusal) in [
+            (
+                "read-tree -m",
+                "echo 'test refusal' >&2; exit 128",
+                Some("test refusal"),
+            ),
+            (
+                "merge-base",
+                ": > .instafy/.git/MERGE_HEAD",
+                Some("a merge is in progress"),
+            ),
+            ("read-tree -m", "echo typed > README.md", None),
+            ("read-tree -m", "echo typed > NEW.md", None),
+        ] {
             let _wrapper = crate::test_support::GitWrapper::install(
                 root,
-                r#"case " $* " in
-                    *' merge --ff-only '*) echo 'test refusal' >&2; exit 128 ;;
-                esac"#,
+                &format!(r#"case " $* " in *' {command} '*) {meanwhile} ;; esac"#),
             );
-            let error = ensure_git_checkout(&config, None).unwrap_err();
-            assert!(error.to_string().contains("test refusal"));
-            assert_eq!(fs::read_to_string(workspace.join("README.md"))?, "hello\n");
+            let answer = ensure_git_checkout(&config, None).map_err(|error| error.to_string());
+            match refusal {
+                Some(text) => assert!(answer.unwrap_err().contains(text), "{meanwhile}"),
+                None => answer.unwrap(),
+            }
+            assert_eq!(optional_head_rev(&workspace)?, before, "{meanwhile}");
+            let read = |name| fs::read_to_string(workspace.join(name)).unwrap_or_default();
+            let typed = |name| meanwhile == format!("echo typed > {name}");
+            for (name, before) in [("README.md", "hello\n"), ("NEW.md", "")] {
+                let expected = if typed(name) { "typed\n" } else { before };
+                assert_eq!(read(name), expected, "{meanwhile}");
+            }
+            let _ = fs::remove_file(workspace.join(".instafy/.git/MERGE_HEAD"));
+            let _ = fs::remove_file(workspace.join("NEW.md"));
+            fs::write(workspace.join("README.md"), "hello\n")?;
         }
 
-        let log = root.join("merge.log");
-        let _wrapper = crate::test_support::GitWrapper::install(
-            root,
-            &format!(
-                r#"case " $* " in
-                    *' merge --ff-only '*) exec git "$@" > '{}' ;;
-                esac"#,
-                log.display()
-            ),
-        );
         ensure_git_checkout(&config, None)?;
         assert_eq!(
             fs::read_to_string(workspace.join("README.md"))?,
             "changed\n"
         );
-        assert!(!fs::read_to_string(log)?.contains("README.md"));
+        assert_eq!(fs::read_to_string(workspace.join("NEW.md"))?, "new\n");
         Ok(())
     }
 
@@ -5849,7 +6165,7 @@ mod tests {
         let remote_head = git_stdout(&updater_dir, &["rev-parse", "HEAD"])?;
         assert_eq!(workspace_head, remote_head);
 
-        // A no-op merge would overwrite the recovery point from the fast-forward.
+        // A move with nothing to do would overwrite the recovery point of the last one.
         let previous = super::git_stdout(&workspace_dir, &["rev-parse", "ORIG_HEAD"], None)?;
         assert_ne!(previous, workspace_head);
         ensure_git_checkout(&config, None)?;

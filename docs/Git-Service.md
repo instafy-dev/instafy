@@ -302,10 +302,10 @@ Browsers should not speak git for normal editing. The “phone UI” flow is:
 - When reusing a checkout, the origin checks the local remote URL after reducing the Git
   configuration to trusted settings. It skips rewriting a single exact match and repairs a
   missing or stale URL before fetching. The fetch still runs on every refresh. If the selected
-  branch already matches the fetched tip, it skips the merge and its safety scans. This
-  preserves local edits and the previous fast-forward's recovery point in `ORIG_HEAD`.
-  When a branch advances, the origin keeps the tracked and ignored file checks and
-  asks Git to omit the unused per-file change summary during the fast-forward.
+  branch already matches the fetched tip, or has commits of its own, it skips the move and its
+  safety scans. This preserves local edits and the previous move's recovery point in `ORIG_HEAD`.
+  When only the remote branch has advanced, the origin keeps the tracked and ignored file checks
+  and moves the checkout as [The index of a checkout](#the-index-of-a-checkout) describes.
 - Before a turn, an existing checkout fetches branch tips and recovery refs together
   under the workspace locks. The fetch still follows tags and updates `FETCH_HEAD`,
   which can now include recovery refs. Each turn gets a fresh view. A new checkout
@@ -389,6 +389,95 @@ only exact hosts: the hosted git service (`git.instafy.dev`), the configured con
 `ORIGIN_GIT_REMOTE_URL`, loopback and the local stack's single-label service names (`git-edge`, `git-shard`, `git-shard-<n>`).
 A dotted host that merely starts with one of those names is not answered. Name any other git host in
 `INSTAFY_GIT_HOSTS` (comma-separated).
+
+### The index of a checkout
+
+A workspace runtime or Desktop origin keeps its checkout's repository in `.instafy/.git`. The
+agent's and the person's own git (`instafy git ...`) use the same index, `.instafy/.git/index`,
+and take its lock, `.instafy/.git/index.lock`, without any lock of the origin's. Git writes no
+owner into that file, so a lock that a killed git left behind looks like one in use, and every
+command that writes the index fails until somebody removes it. On Linux git is killed when a
+program cuts a file short that git is reading (SIGBUS), as one does that writes it anew, and
+when memory runs out. The origin never removes a lock it cannot prove is its own. So on Unix no
+git that the origin starts takes that lock at all
+(`packages/origin-http-server/src/checkout_index.rs`):
+
+- **A command that writes the index** (`add`, `rm`, `reset`, `checkout`, `restore`, `read-tree`,
+  `update-index`, `commit`) runs on a copy of it. The origin takes the lock itself, by making a
+  folder at `index.lock`: any other git is refused there as by git's own lock, for as long as the
+  command runs. In the folder are `owner`, on which the origin and the git it starts hold an
+  `flock`, `copy`, the copy of the index with its modification time, and `index`, a second name
+  of that copy and git's `GIT_INDEX_FILE`. When git has exited, however it ended, the origin
+  renames the `index` that git put there over the checkout's, and removes the folder, with the
+  lock that a killed git left in it.
+- **A checkout that follows what others saved** gets the files and the index first
+  (`read-tree`), and its branch after that, in a command of its own (`update-ref`). Whatever
+  becomes of the two, the next commit made there takes back nothing that others saved. One that
+  the agent makes in between is kept, and the checkout stays behind until the next save. When the
+  origin dies between the two, what came with the move lies in the folder like an edit of the
+  person's until the next refresh or save finishes the move. If others have taken it back by then
+  it stays one, and a save of the whole folder publishes it again.
+- **A lock that is already there** means that the index is in use. Git is not started, and the
+  command gets the answer git itself gives then (`Unable to create '.../index.lock': File
+  exists.`). As when git says so, the origin then waits and asks again a few times, for about
+  0.75 seconds in all.
+- **A lock that an origin left when it died** is a folder too, and nobody holds the `flock` on its
+  `owner` once the git that it started is done as well. The next origin that starts there clears
+  it, and so does the next command that writes the index: what that git wrote goes in place of
+  the index first. What is no folder is never removed, changed or followed, be it a link, a pipe
+  or a lock of git's own, which is always a file.
+- **`status` and `diff`** only read, but would take the lock to note in the index the times of
+  files that they read again. Every git the origin starts is told not to, `status` by
+  `GIT_OPTIONAL_LOCKS=0` and `diff`, which does not ask that variable, by
+  `diff.autoRefreshIndex=false`, and so is the git that a `checkout` or a `diff` starts in a
+  repository nested in the folder, such as a submodule. A file whose times changed and whose
+  bytes did not is therefore read again by every `status` and `diff` until the whole index is
+  refreshed: with a remote when the origin starts or brings the checkout up to date, and by an
+  Undo of a version or a restore of unsaved work.
+- **A command that was killed before it changed the index**, by a signal git cannot clean up
+  after (any but INT, HUP, TERM, QUIT and PIPE), runs once more. A `commit` does not: it may
+  have moved the branch already.
+- **Temporary indexes.** The origin stages a save on an index of its own, in a folder it makes
+  for that one operation, and one git at a time uses it. The lock that a git left on such an index
+  when it was killed by one of those signals is that git's, and the origin removes it. It never
+  does so in the repository folder itself, where the checkout's own index is.
+
+What this does not cover:
+
+- A lock left by a git that the origin did not start: the agent's or the person's `instafy git`
+  or plain git, the runtime agent's own git commands, and a site backend's saves
+  (`instafy-bind`). The origin cannot tell such a lock from one in use and never removes it.
+  Saves answer that the index is in use until somebody removes `.instafy/.git/index.lock`.
+- A program that removes the origin's folder, as `rm -r` does and `rm -f` does not. What git
+  wrote in it is lost, and a command that runs then fails, or is asked again when git had not
+  begun. That leaves the branch ahead of the index only where it moves first: in the one
+  `checkout` with which an origin goes back to the space's branch from another branch or a
+  detached `HEAD`, and where the index follows a commit of the origin's own or a dismissal. The
+  next commit there would take those changes back, until `instafy git reset` or the next move of
+  the checkout has put the index right. Should such a program stop after it removed `index` and
+  before it removes `copy`, for as long as a whole git runs, that git begins from an empty index,
+  and what it writes goes in place.
+- A file in that folder that is neither the origin's nor git's, such as a `.DS_Store`. The folder
+  then stays: the origin works on in it, and any other git is refused until somebody removes it.
+- An older version of the origin, which does not clear a folder that a newer one left at
+  `index.lock` when it died. `rm -r` does.
+- Lock files of refs (`HEAD.lock`, `refs/heads/*.lock`, `packed-refs.lock`) that a killed git
+  left.
+- A file system without `flock`: there the commands run as git runs them, on the index itself,
+  and nothing is ever removed after them. An origin that dies just after it made the folder, to
+  find that out, leaves it there, and saves fail until somebody removes it.
+- The local commit that an apply makes. It sets the index aside and puts it back at its end
+  without the lock, so what another git stages in between is lost.
+- A turn folder ([Local-Engine Turns](Local-Engine-Turns.md)) that is cloned while the origin
+  holds the lock. The clone has that lock in it then, and the turn's git cannot write its index.
+- Windows, where git works on the index itself and takes the lock.
+
+On Unix the origin's commands that write a checkout's index also start none of git's automatic
+maintenance (`maintenance.auto=false`, `gc.auto=0`), while a `fetch` there does. So in a folder
+without a remote only the agent's or the person's own git starts it. Those commands refuse an
+index that is a link, or no regular file, instead of following it: a save with changes, a
+discard, an Undo and an apply fail then, and an origin with a remote does not start there. Only a
+save that has reached the remote by then is answered as published, and its checkout stays behind.
 
 ### Controller-only disposable repository cleanup
 
