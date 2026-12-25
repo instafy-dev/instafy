@@ -1055,9 +1055,9 @@ The workflow runs at 03:17 UTC every night, on manual dispatch, and on pull
 requests that change Dockerfiles, `docker/**`, `.dockerignore`, the files those
 builds pin, the Shared Browser smoke, any of the three publishers, or this
 workflow and its tests. The pinned files are every dependency manifest and
-lockfile a Dockerfile copies (the root `package.json`, `pnpm-lock.yaml` and
-`pnpm-workspace.yaml` and the CLI package manifests, whose production
-dependencies ship in the runtime image; the Rust `Cargo.toml`/`Cargo.lock`
+lockfile a Dockerfile copies (the root `package.json`, `pnpm-lock.yaml`,
+`pnpm-workspace.yaml` and `patches/`, and the CLI package manifests, whose
+production dependencies ship in the runtime image; the Rust `Cargo.toml`/`Cargo.lock`
 files; the browser helpers' Go modules), the `codex` submodule and
 `scripts/fetch-rusty-v8.sh`. Other source changes to the copied packages are
 left to the nightly run. Pull request runs get a read-only token and report
