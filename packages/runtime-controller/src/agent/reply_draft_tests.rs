@@ -311,6 +311,26 @@ async fn a_reply_draft_reaches_its_conversation_and_is_stored_nowhere() -> anyho
             let (status, _) = post_draft(&state, &bearer, draft(&ambient, 1, "Speculative speech")).await?;
             assert_eq!(status, StatusCode::OK);
             assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+            // Once it has said something its answer grows as any other, but it
+            // can still end on the decline word, which nobody sees being typed.
+            let spoke = pool.get().await?.query_one(
+                "insert into conversation_messages (id, conversation_id, project_id, run_id, role, content, metadata)
+                 values ($1, $2, $3, $4, 'assistant', 'Checking the versions first.', $5) returning id",
+                &[&Uuid::new_v4(), &conversation_id, &project_id, &run_id, &PgJson(json!({
+                    "messageType": "status", "kind": "update", "details": { "kind": "agent_message",
+                        "event": { "item": { "type": "agent_message", "phase": "commentary" } } }
+                }))],
+            ).await?.get::<_, Uuid>(0);
+            for (seq, text, shown) in [(2, "NO_RES", false), (3, "NO_RESPONSE", false), (4, "Two changed", true)] {
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                let (status, _) = post_draft(&state, &bearer, draft(&ambient, seq, text)).await?;
+                assert_eq!(status, StatusCode::OK);
+                match events.try_recv() {
+                    Ok(event) => assert!(shown && event.data["text"] == text, "{text}"),
+                    Err(error) => assert!(!shown && error == TryRecvError::Empty, "{text}"),
+                }
+            }
+            pool.get().await?.execute("delete from conversation_messages where id = $1", &[&spoke]).await?;
         }
 
         // A re-lease of the same job/runtime cannot accept an earlier attempt's

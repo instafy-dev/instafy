@@ -67,6 +67,20 @@ describe("threadPreviewRunData", () => {
     expect(resolved.at(-1)?.metadata?.status).toBe("success");
   });
 
+  it("never ends a thread on the word an agent declined with", () => {
+    // An older controller left it in the run's record.
+    const declined = { decision: "silent", reason: "agent_declined", enforcedBy: "runtime-controller" };
+    const ending = (metadata: Record<string, unknown>) =>
+      resolveThreadPreviewMessages({
+        threadMessages: [makeMessage()],
+        conversationControllerId: "thread-controller-1",
+        runs: { "run-1": makeRun({ lastMessage: "NO_RESPONSE", metadata }) },
+        jobId: "run-1",
+      }).at(-1)?.content;
+    expect(ending({ groupParticipation: declined, automation: { id: "automation-1" } })).toBe("Nothing to report.");
+    expect(ending({ groupParticipation: declined })).toBe("Completed.");
+  });
+
   it("does not duplicate a terminal summary that already exists in the thread messages", () => {
     const threadMessages = [
       makeMessage({

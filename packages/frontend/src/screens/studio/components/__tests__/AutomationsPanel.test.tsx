@@ -754,6 +754,17 @@ describe("automation activity and thread navigation", () => {
     expect(mocks.openConversationTab).not.toHaveBeenCalled();
   });
 
+  it("lists a weekly schedule's days in the week's order, however they are stored", async () => {
+    // The controller keeps them in the alphabet's order.
+    mocks.list.mockResolvedValue([{
+      ...automation, scheduleKind: "weekly", runAt: null, status: "active", lastRunAt: null,
+      byDay: ["fr", "mo", "su", "th", "tu"], byHour: 9, byMinute: 0, timezone: "Europe/Vienna",
+      nextRunAt: "2126-09-09T07:00:00Z", silentWhenNothingToReport: true,
+    }]);
+    await render();
+    expect(container.textContent).toContain("MO TU TH FR SU 09:00 (Europe/Vienna) · Any machine · Findings only");
+  });
+
   it("separates schedule completion from a completed turn whose summary still needs action", async () => {
     mocks.runs = { [completedRun.id]: completedRun };
     await render({ expectedStatus: "Turn completed" });

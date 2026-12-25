@@ -1,5 +1,6 @@
 import type { ControllerConversationParticipationResult } from "../services/runtimeController/conversations";
 import type { ChatMessage } from "../screens/studio/types";
+import type { RunRecord } from "../types";
 import { isTimelineMessage } from "./conversationMessageUtils";
 import type { ResolvedPromptAgentSelection } from "./assistantMentions";
 
@@ -158,6 +159,39 @@ export function readGroupParticipationAgentDeclined(
   );
 }
 
+/** Why the controller let an automation's agent decide whether to answer: it notifies only when there is something to report. */
+const AUTOMATION_NOTHING_TO_REPORT_REASON = "automation_nothing_to_report";
+
+/** What an automation's run with nothing to report says of itself (runtime-controller `NOTHING_TO_REPORT`). */
+export const NOTHING_TO_REPORT = "Nothing to report.";
+
+/**
+ * Whether the run is of an automation that notifies only when there is
+ * something to report, and there was nothing: its agent declined, which is no
+ * staying out of a chat. A decline keeps why its agent was let decide; one of
+ * an older controller, which did not, is known by the automation on the run.
+ */
+export function hadNothingToReport(metadata: Record<string, unknown> | null | undefined): boolean {
+  if (!readGroupParticipationAgentDeclined(metadata)) {
+    return false;
+  }
+  const evaluationReason = readRecord(metadata?.groupParticipation)?.evaluationReason;
+  return typeof evaluationReason === "string"
+    ? evaluationReason === AUTOMATION_NOTHING_TO_REPORT_REASON
+    : readRecord(metadata?.automation) !== null;
+}
+
+/**
+ * The run's last words, to show. Never the word its agent declined with, which
+ * an older controller left in the run's record.
+ */
+export function readRunLastMessage(run: Pick<RunRecord, "lastMessage" | "metadata">): string {
+  if (hadNothingToReport(run.metadata)) {
+    return NOTHING_TO_REPORT;
+  }
+  return readGroupParticipationAgentDeclined(run.metadata) ? "" : (run.lastMessage?.trim() ?? "");
+}
+
 export type GroupParticipationAgentEvaluation = {
   reason: string | null;
   enforcedBy: string | null;
@@ -253,7 +287,11 @@ export function hasVisibleAssistantMessageForRun(
  * "starting workspace/thinking" activity row for ANY viewer (including the
  * sender) until a visible assistant bubble for the run exists. Direct turns
  * never carry the agent_evaluation marker (server-stamped on the run) or the
- * submitter-local mark, so they keep full presence.
+ * submitter-local mark, so they keep full presence. So does a run of an
+ * automation that notifies only when there is something to report: nobody
+ * else's chat hears of it, and its own thread is where a person looks for what
+ * it does or waits for, such as their computer. It ends there with "Nothing to
+ * report." (docs/Automations.md).
  */
 export function shouldSuppressAgentEvaluationRunPresence(params: {
   runId: string;
@@ -263,8 +301,9 @@ export function shouldSuppressAgentEvaluationRunPresence(params: {
   pendingAgentEvaluationRunIds?: ReadonlySet<string> | null;
   messages: readonly ChatMessage[];
 }): boolean {
+  const evaluation = readGroupParticipationAgentEvaluation(params.runMetadata ?? null);
   const markedByRun =
-    readGroupParticipationAgentEvaluation(params.runMetadata ?? null) !== null;
+    evaluation !== null && evaluation.reason !== AUTOMATION_NOTHING_TO_REPORT_REASON;
   const markedLocally =
     params.pendingAgentEvaluationRunIds?.has(params.runId) ?? false;
   if (!markedByRun && !markedLocally) {

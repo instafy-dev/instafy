@@ -75,8 +75,10 @@ Invitations never grant project access, including in personal projects.
 
 For automation conversations, the owner receives the terminal automation event.
 Other authorized conversation participants receive visible assistant replies as
-`conversation.reply`. Quiet runs and telemetry remain suppressed; automation
-control failures still notify only the owner, without fanout to project members.
+`conversation.reply`. Quiet runs and telemetry remain suppressed, also when the
+agent spoke on its way to the decline, planned with a to-do list or took steps
+([Automations](Automations.md)); automation control failures still notify only
+the owner, without fanout to project members.
 
 A reply nobody sees in the conversation never notifies. Messages marked
 `presentation.hidden: true` (at the top level or under `details`) and a

@@ -163,7 +163,9 @@ function formatSchedule(automation: ControllerAutomation): string {
     return "Once";
   }
   if (automation.scheduleKind === "weekly") {
-    const dayLabel = automation.byDay.length > 0 ? automation.byDay.map((day) => day.toUpperCase()).join(" ") : "WEEKLY";
+    // The controller keeps the days in the alphabet's order.
+    const days = WEEK_DAYS.filter((day) => automation.byDay.includes(day.code));
+    const dayLabel = days.length > 0 ? days.map((day) => day.code.toUpperCase()).join(" ") : "WEEKLY";
     const hour = typeof automation.byHour === "number" ? automation.byHour : 9;
     const minute = typeof automation.byMinute === "number" ? automation.byMinute : 0;
     const padded = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;

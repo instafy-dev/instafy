@@ -157,9 +157,12 @@ pub(crate) async fn agent_reply_draft(
     }
     // An ambient evaluation is silent and free until durable speech commits its
     // participation/billing decision. A speculative draft must not bypass it.
+    // After words along the way it can still end on the decline word, which is
+    // never shown growing.
     if (crate::group_participation::job_payload_marks_agent_evaluation(&job_payload)
         || crate::group_participation::job_payload_marks_agent_declined(&job_payload))
-        && !run_has_visible_assistant_message(&transaction, &claims.project_id, run_id).await?
+        && (crate::group_participation::may_become_decline_sentinel(&text)
+            || !run_has_visible_assistant_message(&transaction, &claims.project_id, run_id).await?)
     {
         return Ok(Json(AgentMessageResponseBody { ok: true }));
     }

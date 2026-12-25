@@ -368,6 +368,12 @@ async fn message_search_http_reads_a_message_as_the_chat_shows_it() -> anyhow::R
         ("no shown words", "user", "Is the marquee done?", shown(" ")),
         // Only a message in the person's name shows other words than its text.
         ("a reply", "assistant", "The marquee is tidy.", shown("Tidied")),
+        ("a hidden line", "assistant", "Sam undid the marquee's change.", json!({
+            "presentation": { "hidden": true },
+        })),
+        ("hidden progress", "assistant", "Looking at the marquee", json!({
+            "messageType": "status", "details": { "presentation": { "hidden": true } },
+        })),
     ];
     let db = case.pool.get().await?;
     let mut names = std::collections::HashMap::new();

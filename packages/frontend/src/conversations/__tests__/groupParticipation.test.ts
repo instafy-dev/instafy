@@ -318,6 +318,23 @@ describe("agent evaluation presence suppression", () => {
     ).toBe(false);
   });
 
+  it("shows an automation at work, or waiting, in its own thread also when it may end with nothing to report", () => {
+    expect(
+      shouldSuppressAgentEvaluationRunPresence({
+        runId,
+        runMetadata: {
+          groupParticipation: {
+            decision: "agent_evaluation",
+            reason: "automation_nothing_to_report",
+            enforcedBy: "runtime-controller",
+          },
+          automation: { id: "automation-1", name: "Dependency check" },
+        },
+        messages: [],
+      }),
+    ).toBe(false);
+  });
+
   it("restores presence once the run streams a visible assistant message", () => {
     const messages = [
       {

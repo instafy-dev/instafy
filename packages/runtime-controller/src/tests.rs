@@ -97,6 +97,8 @@ mod org_accent_tests;
 mod participation_billing_tests;
 #[path = "project_identity_tests.rs"]
 mod project_identity_tests;
+#[path = "quiet_automation_tests.rs"]
+mod quiet_automation_tests;
 #[path = "research_budget_tests.rs"]
 mod research_budget_tests;
 #[path = "self_hosted_platform_lane_tests.rs"]
@@ -20358,7 +20360,9 @@ async fn automation_silence_is_opt_in_success_only_and_keeps_runs_observable() -
                 .get("payload");
             assert_eq!(
                 declined_job.0["metadata"]["groupParticipation"],
-                crate::group_participation::agent_declined_marker(),
+                crate::group_participation::agent_declined_marker(Some(
+                    crate::group_participation::AUTOMATION_NOTHING_TO_REPORT_REASON
+                )),
                 "streamed decline must be recorded on the job for {}",
                 case.name
             );
@@ -20368,7 +20372,9 @@ async fn automation_silence_is_opt_in_success_only_and_keeps_runs_observable() -
                 .get("metadata");
             assert_eq!(
                 declined_run.0["groupParticipation"],
-                crate::group_participation::agent_declined_marker(),
+                crate::group_participation::agent_declined_marker(Some(
+                    crate::group_participation::AUTOMATION_NOTHING_TO_REPORT_REASON
+                )),
                 "streamed decline must be recorded on the run for {}",
                 case.name
             );
@@ -20416,9 +20422,13 @@ async fn automation_silence_is_opt_in_success_only_and_keeps_runs_observable() -
         );
 
         let connection = pool.get().await?;
-        let assistant_contents: Vec<String> = connection
+        // A quiet run ends in its thread with a line kept out of the
+        // transcript (quiet_automation_tests), every other one with a message.
+        let results: Vec<(String, bool)> = connection
             .query(
-                "select content from conversation_messages
+                "select content,
+                        metadata #> '{presentation,hidden}' is not distinct from 'true'::jsonb
+                 from conversation_messages
                  where conversation_id = $1
                    and role = 'assistant'
                    and coalesce(metadata ->> 'kind', '') <> 'runtime_alert'
@@ -20428,29 +20438,24 @@ async fn automation_silence_is_opt_in_success_only_and_keeps_runs_observable() -
             )
             .await?
             .into_iter()
-            .map(|row| row.get("content"))
+            .map(|row| (row.get(0), row.get(1)))
             .collect();
-        match case.expected_content {
-            Some(expected) => {
-                assert_eq!(
-                    assistant_contents.len(),
-                    1,
-                    "{} must stay visible",
-                    case.name
-                );
-                assert!(
-                    assistant_contents[0].contains(expected),
-                    "unexpected message for {}: {:?}",
-                    case.name,
-                    assistant_contents
-                );
-            }
-            None => assert!(
-                assistant_contents.is_empty(),
-                "{} must not persist a completion message",
-                case.name
+        assert_eq!(results.len(), 1, "{}: {results:?}", case.name);
+        let (content, hidden) = &results[0];
+        assert!(
+            content.contains(
+                case.expected_content
+                    .unwrap_or(crate::group_participation::NOTHING_TO_REPORT)
             ),
-        }
+            "unexpected message for {}: {content}",
+            case.name
+        );
+        assert_eq!(
+            *hidden,
+            case.expected_content.is_none(),
+            "only a quiet run's line is hidden: {}",
+            case.name
+        );
 
         let job = connection
             .query_one(

@@ -2930,20 +2930,27 @@ pub(crate) async fn agent_message(
 
     let mut deferred_credit_org_id: Option<Uuid> = None;
     // CONTROLLER EVALUATION: marked runs arbitrate their own participation.
-    // A decline is the bare NO_RESPONSE sentinel as the run's first
-    // conversational output; the controller swallows it (never persisted or
-    // broadcast), records the decline on the job/run, and the job completes
-    // as a normal success. A NO_RESPONSE on a non-evaluation run, or after
-    // the run already streamed a visible assistant message, is persisted
+    // A decline is the bare NO_RESPONSE sentinel as the run's answer; the
+    // controller swallows it (never persisted or broadcast), records the
+    // decline on the job/run, and the job completes as a normal success. What
+    // the agent said along the way is no answer. A NO_RESPONSE on a
+    // non-evaluation run, or after the run already answered, is persisted
     // verbatim — a direct answer is never silently eaten.
-    if (crate::group_participation::job_payload_marks_agent_evaluation(&job_payload)
-        || crate::group_participation::job_payload_marks_agent_declined(&job_payload))
-        && agent_message_can_drive_evaluation(message_type.as_deref(), Some(&metadata_value))
-    {
+    let evaluating = crate::group_participation::job_payload_marks_agent_evaluation(&job_payload)
+        || crate::group_participation::job_payload_marks_agent_declined(&job_payload);
+    let speaks = agent_message_can_drive_evaluation(message_type.as_deref(), Some(&metadata_value));
+    let answers = speaks && !agent_message_is_said_along_the_way(&metadata_value);
+    if evaluating && speaks {
         if crate::group_participation::is_group_participation_decline_sentinel(content_trimmed) {
-            if !run_has_visible_assistant_message(&transaction, &project_id, run_id).await? {
-                record_agent_evaluation_decline(&transaction, &project_id, &job_uuid, run_id)
-                    .await?;
+            if !run_has_answered(&transaction, &project_id, run_id).await? {
+                record_agent_evaluation_decline(
+                    &transaction,
+                    &project_id,
+                    &job_uuid,
+                    run_id,
+                    &job_payload,
+                )
+                .await?;
                 transaction.commit().await.map_err(|error| {
                     internal_error(format!("failed to commit swallowed agent decline: {error}"))
                 })?;
@@ -2977,17 +2984,40 @@ pub(crate) async fn agent_message(
         }
     }
 
-    let message_row = record_agent_conversation_message(
-        &transaction,
-        &project_id,
-        &conversation_uuid,
-        session_id,
-        prompt_id,
-        run_id,
-        sanitize_postgres_text(content_trimmed),
-        metadata_value,
-    )
-    .await?;
+    let message_content = sanitize_postgres_text(content_trimmed);
+    let message_row = if evaluating && !answers {
+        // Such a turn may still end with nothing to say. Until it answers, its
+        // steps and its words along the way are no reply in Home, and the
+        // chat keeps the place and the preview it had before the turn.
+        let internal_conversation =
+            crate::conversations::is_internal_conversation(&transaction, &conversation_uuid)
+                .await?;
+        insert_agent_conversation_message(
+            &transaction,
+            &project_id,
+            &conversation_uuid,
+            session_id,
+            prompt_id,
+            run_id,
+            message_content,
+            metadata_value,
+            internal_conversation,
+            false,
+        )
+        .await?
+    } else {
+        record_agent_conversation_message(
+            &transaction,
+            &project_id,
+            &conversation_uuid,
+            session_id,
+            prompt_id,
+            run_id,
+            message_content,
+            metadata_value,
+        )
+        .await?
+    };
     // The job matched only as leased by the token's own runtime, so a plan
     // it posts always settles its parent behind that runtime's lease attempt.
     let multi_agent_plan_receipt_fence = Some(crate::multi_agent_plan::PlanningReceiptFence {
@@ -3118,6 +3148,17 @@ fn agent_message_can_drive_evaluation(
             .is_some_and(|kind| kind.eq_ignore_ascii_case("agent_message"))
 }
 
+/// Whether an agent's message is only what it says while it works ("I'll check
+/// the versions first."), which both engines give the phase `commentary`
+/// (runtime-agent `agent_message_phase_label`, `claude_code/events.rs`).
+/// Studio lists it in the turn's Details; the turn's answer is still to come.
+fn agent_message_is_said_along_the_way(metadata: &JsonValue) -> bool {
+    metadata
+        .pointer("/details/event/item/phase")
+        .and_then(JsonValue::as_str)
+        .is_some_and(|phase| phase.trim().eq_ignore_ascii_case("commentary"))
+}
+
 fn completion_is_successful_explicit_decline(
     outcome: &str,
     summary: Option<&str>,
@@ -3169,10 +3210,32 @@ fn select_completion_message_content<'a>(
     }
 }
 
+/// Whether the run's agent has said anything, on the way to its answer or as
+/// one.
 pub(crate) async fn run_has_visible_assistant_message(
     transaction: &tokio_postgres::Transaction<'_>,
     project_id: &Uuid,
     run_id: Option<Uuid>,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    run_has_assistant_message(transaction, project_id, run_id, true).await
+}
+
+/// Whether the run's agent has answered: what it said along the way
+/// ([`agent_message_is_said_along_the_way`]) is no answer, so an evaluation
+/// that says so much and then declines still declined.
+async fn run_has_answered(
+    transaction: &tokio_postgres::Transaction<'_>,
+    project_id: &Uuid,
+    run_id: Option<Uuid>,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    run_has_assistant_message(transaction, project_id, run_id, false).await
+}
+
+async fn run_has_assistant_message(
+    transaction: &tokio_postgres::Transaction<'_>,
+    project_id: &Uuid,
+    run_id: Option<Uuid>,
+    counts_words_along_the_way: bool,
 ) -> Result<bool, (StatusCode, Json<ApiError>)> {
     let Some(run_uuid) = run_id else {
         return Ok(false);
@@ -3205,8 +3268,11 @@ pub(crate) async fn run_has_visible_assistant_message(
                    and lower(coalesce(metadata #>> '{kind}', ''))
                        not in ('runtime_alert', 'run_cancellation', 'runtime_switch',
                                'agent_job_thread')
+                   and ($3::boolean
+                        or lower(btrim(coalesce(metadata #>> '{details,event,item,phase}', '')))
+                           <> 'commentary')
              )",
-            &[project_id, &run_uuid],
+            &[project_id, &run_uuid, &counts_words_along_the_way],
         )
         .await
         .map(|row| row.get::<_, bool>(0))
@@ -3226,8 +3292,11 @@ async fn record_agent_evaluation_decline(
     project_id: &Uuid,
     job_id: &Uuid,
     run_id: Option<Uuid>,
+    job_payload: &JsonValue,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let marker = crate::group_participation::agent_declined_marker();
+    let marker = crate::group_participation::agent_declined_marker(
+        crate::group_participation::job_payload_evaluation_reason(job_payload),
+    );
     let marker_param = PgJson(&marker);
     transaction
         .execute(
@@ -4164,6 +4233,28 @@ pub(crate) async fn agent_complete(
     let file_conflict =
         job_status == "completed" && crate::message_turns::file_conflict(&artifacts_value);
 
+    // A run that ended with "nothing to report" (the explicit decline an
+    // automation or evaluation uses) is silence, not activity: no ledger row.
+    let silent_completion = completion_is_successful_explicit_decline(
+        &outcome_lower,
+        summary.as_deref(),
+        error_message.as_deref(),
+        crate::group_participation::job_payload_marks_agent_evaluation(&job_payload),
+        crate::group_participation::job_payload_marks_agent_declined(&job_payload),
+    );
+    // It posts nothing either, unless its agent had already answered.
+    let swallowed =
+        silent_completion && !run_has_answered(&transaction, &project_id, run_id).await?;
+    let nothing_to_report =
+        swallowed && crate::group_participation::job_payload_marks_quiet_automation(&job_payload);
+    // The run keeps what it ended on in words a person can read, for the
+    // Automations page: the decline word is for the controller alone.
+    let run_last_message = if nothing_to_report {
+        Some(crate::group_participation::NOTHING_TO_REPORT)
+    } else {
+        summary_ref.filter(|_| !swallowed)
+    };
+
     if let Some(run_uuid) = run_id {
         // Mark the run as completed. We intentionally clear `progress_stage` so the frontend
         // doesn't interpret a stale "agent:leased" stage as an active/blocked run after completion.
@@ -4182,7 +4273,7 @@ pub(crate) async fn agent_complete(
                  where id = $1
                  returning session_id, conversation_id, prompt_id,
                     metadata #>> '{parallelDecision,role}' as evidence_role",
-                &[&run_uuid, &run_status, &summary_ref, &file_conflict],
+                &[&run_uuid, &run_status, &run_last_message, &file_conflict],
             )
             .await
             .map_err(|error| internal_error(format!("failed to update run: {error}")))?
@@ -4272,25 +4363,13 @@ pub(crate) async fn agent_complete(
             .0;
     }
 
-    // A run that ended with "nothing to report" (the explicit decline an
-    // automation or evaluation uses) is silence, not activity: no ledger row.
-    let silent_completion = completion_is_successful_explicit_decline(
-        &outcome_lower,
-        summary.as_deref(),
-        error_message.as_deref(),
-        crate::group_participation::job_payload_marks_agent_evaluation(&job_payload),
-        crate::group_participation::job_payload_marks_agent_declined(&job_payload),
-    );
-
     // Some turns cost nothing (crate::system_turns): a turn Instafy started by
     // itself (a hand-back, an automatic retry) that does not end with Octo's
     // reply and left nothing else, a card's browser turn that did nothing in
     // the browser beyond looking, and a failed turn that left the person
     // nothing. Such a turn
     // gets its reserve back, and its tokens are not billed. A decline is no
-    // reply only where it posts nothing, as it does below.
-    let swallowed = silent_completion
-        && !run_has_visible_assistant_message(&transaction, &project_id, run_id).await?;
+    // reply only where it posts nothing (`swallowed`).
     let costs_nothing = crate::system_turns::completion_refund_reason(
         &transaction,
         &project_id,
@@ -4341,7 +4420,11 @@ pub(crate) async fn agent_complete(
         lane,
         extract_provider_from_metadata(&proxy_metadata),
     );
-    let suggested_replies = extract_ui_suggested_replies(&proxy_metadata);
+    let suggested_replies = if nothing_to_report {
+        Vec::new()
+    } else {
+        extract_ui_suggested_replies(&proxy_metadata)
+    };
     // What Instafy AI's web searches in the turn cost (`ai/web-search-usage`). They ran, and
     // OpenAI billed them, whether or not the turn then finished: they are charged unless the turn
     // costs nothing (above), apart from its tokens, which a turn that ended in an error has no
@@ -4399,16 +4482,11 @@ pub(crate) async fn agent_complete(
     let mut usage_to_reconcile: Option<TurnUsage> = None;
     let mut token_usage_message: Option<ConversationMessageRow> = None;
     let mut assistant_message: Option<ConversationMessageRow> = None;
+    let mut quiet_run_line: Option<ConversationMessageRow> = None;
     if let Some(conversation_uuid) = run_conversation_id {
-        let explicit_successful_decline = completion_is_successful_explicit_decline(
-            &outcome_lower,
-            summary.as_deref(),
-            error_message.as_deref(),
-            crate::group_participation::job_payload_marks_agent_evaluation(&job_payload),
-            crate::group_participation::job_payload_marks_agent_declined(&job_payload),
-        );
-        let should_swallow_evaluation_decline = explicit_successful_decline
-            && !run_has_visible_assistant_message(&transaction, &project_id, run_id).await?;
+        // An automation's quiet run ends in its thread like any other, with a
+        // line that is no message of its own ([`end_quiet_run_with`]).
+        let posts_nothing = swallowed && !nothing_to_report;
         // A message the runtime sent straight to Instafy's browser ends with
         // its card alone: the card is the turn's answer, and Studio opens it
         // by itself. Such a turn posts no reply of its own, not even a blank
@@ -4426,7 +4504,7 @@ pub(crate) async fn agent_complete(
             .await?;
         // Both messages below land in this conversation: whether it is an
         // internal review anchor is read once for the two.
-        let internal_conversation = if should_swallow_evaluation_decline {
+        let internal_conversation = if posts_nothing {
             false
         } else {
             crate::conversations::is_internal_conversation(&transaction, &conversation_uuid).await?
@@ -4473,7 +4551,7 @@ pub(crate) async fn agent_complete(
                 usage_to_reconcile = Some(usage);
             }
 
-            if !should_swallow_evaluation_decline {
+            if !posts_nothing {
                 let usage_content = format!(
                     "Token usage — input: {}, cached: {}, output: {}",
                     usage.input_tokens, usage.cached_input_tokens, usage.output_tokens
@@ -4525,21 +4603,35 @@ pub(crate) async fn agent_complete(
         // completion summary rather than a streamed /agent/message, so the
         // authenticated evaluation decline swallow must cover this path too:
         // a marked run completing with the bare sentinel (and no visible
-        // answer streamed earlier) records the decline and posts nothing.
-        if should_swallow_evaluation_decline {
-            record_agent_evaluation_decline(&transaction, &project_id, &job_uuid, run_id).await?;
+        // answer streamed earlier) records the decline and posts no reply.
+        if swallowed {
+            record_agent_evaluation_decline(
+                &transaction,
+                &project_id,
+                &job_uuid,
+                run_id,
+                &job_payload,
+            )
+            .await?;
+        }
+        if posts_nothing {
+            // Nothing of the turn is in the conversation.
         } else if card_is_the_reply {
             // Its card is already in the conversation.
         } else {
             let authenticated_evaluation =
                 crate::group_participation::job_payload_marks_agent_evaluation(&job_payload)
                     || crate::group_participation::job_payload_marks_agent_declined(&job_payload);
-            let message_content = select_completion_message_content(
-                &outcome_lower,
-                summary.as_deref(),
-                error_message.as_deref(),
-                authenticated_evaluation,
-            )
+            let message_content = if nothing_to_report {
+                Some(crate::group_participation::NOTHING_TO_REPORT)
+            } else {
+                select_completion_message_content(
+                    &outcome_lower,
+                    summary.as_deref(),
+                    error_message.as_deref(),
+                    authenticated_evaluation,
+                )
+            }
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| {
                 format!("Agent job {} finished with status {}", job_uuid, run_status)
@@ -4627,6 +4719,9 @@ pub(crate) async fn agent_complete(
                 crate::message_credits::stamp(&transaction, &project_id, &mut message_metadata)
                     .await?;
             }
+            if nothing_to_report {
+                end_quiet_run_with(&mut message_metadata);
+            }
             // Its Home row is written with the settlement.
             let message_row = insert_agent_conversation_message(
                 &transaction,
@@ -4638,10 +4733,14 @@ pub(crate) async fn agent_complete(
                 message_content,
                 message_metadata,
                 internal_conversation,
-                true,
+                !nothing_to_report,
             )
             .await?;
-            assistant_message = Some(message_row);
+            if nothing_to_report {
+                quiet_run_line = Some(message_row);
+            } else {
+                assistant_message = Some(message_row);
+            }
         }
     }
 
@@ -4679,7 +4778,7 @@ pub(crate) async fn agent_complete(
         publish_conversation_message_event(&state.events, message);
     }
 
-    if let Some(message) = assistant_message.as_ref() {
+    if let Some(message) = assistant_message.as_ref().or(quiet_run_line.as_ref()) {
         publish_conversation_message_event(&state.events, message);
     }
     for message in &refreshed_failures {
@@ -6407,6 +6506,7 @@ pub(crate) async fn load_conversation_history_for_agent(
                      and coalesce(metadata #> '{{details,browserFindings}}',
                                   metadata #> '{{details,details,browserFindings}}') is null
                    )
+                   or coalesce(metadata #>> '{{details,kind}}', '') = 'nothing_to_report'
                  )
                )
                {granted_clause}
@@ -6601,6 +6701,19 @@ fn should_include_message_in_agent_history(
         .and_then(|map| map.get("outcome"))
         .and_then(JsonValue::as_str)
         .map(|value| value.trim().to_ascii_lowercase());
+
+    // The line that ends an automation's quiet run is Instafy's, for whoever
+    // opens the thread. The agent answered with the decline word, and one that
+    // read this line as its own earlier answer would give it again, in words
+    // that are posted and notify.
+    if metadata
+        .and_then(|map| map.get("details"))
+        .and_then(|details| details.get("kind"))
+        .and_then(JsonValue::as_str)
+        == Some(crate::group_participation::NOTHING_TO_REPORT_KIND)
+    {
+        return false;
+    }
 
     // A browser turn's findings note (runtime-agent `move_findings_into_details`) wears the
     // same stamp and is no progress: a later building turn reads that browser turn by it
@@ -7655,6 +7768,19 @@ fn build_agent_message_metadata(
     JsonValue::Object(map)
 }
 
+/// Turns the metadata of a completion's message into that of the line which
+/// ends an automation's quiet run in its thread: Studio shows it as the end of
+/// the turn, which without it goes on as if it were still running, or leaves
+/// the prompt alone with no sign of what became of it. It is kept out of the
+/// transcript, so it is no reply, notifies nobody and is never unread, and an
+/// agent never reads it as an answer it gave
+/// ([`should_include_message_in_agent_history`]).
+fn end_quiet_run_with(metadata: &mut JsonValue) {
+    metadata["messageType"] = json!("status");
+    metadata["presentation"] = json!({ "hidden": true });
+    metadata["details"] = json!({ "kind": crate::group_participation::NOTHING_TO_REPORT_KIND });
+}
+
 fn extract_ui_suggested_replies(metadata: &Option<JsonValue>) -> Vec<String> {
     const MAX_REPLIES: usize = 3;
     const MAX_REPLY_CHARS: usize = 160;
@@ -8274,6 +8400,33 @@ mod tests {
     }
 
     #[test]
+    fn only_marked_commentary_is_said_along_the_way() {
+        let said = |phase: JsonValue| {
+            build_agent_update_metadata(
+                &Uuid::nil(),
+                Some("status"),
+                Some(json!({ "kind": "agent_message", "event": {
+                    "type": "item.completed",
+                    "item": { "type": "agent_message", "phase": phase, "text": "Checking." }
+                }})),
+            )
+        };
+        assert!(agent_message_is_said_along_the_way(&said(json!(
+            "commentary"
+        ))));
+        // A model that names no phase may have answered with these words.
+        for phase in [json!("final_answer"), json!("partial_answer"), json!(null)] {
+            assert!(
+                !agent_message_is_said_along_the_way(&said(phase.clone())),
+                "{phase}"
+            );
+        }
+        assert!(!agent_message_is_said_along_the_way(
+            &build_agent_update_metadata(&Uuid::nil(), Some("action_request"), None)
+        ));
+    }
+
+    #[test]
     fn plain_text_final_status_can_drive_an_authenticated_evaluation() {
         assert!(agent_message_can_drive_evaluation(
             Some("status"),
@@ -8819,6 +8972,44 @@ mod tests {
             "assistant",
             &secret_card,
             Some("secret_request"),
+        ));
+    }
+
+    #[test]
+    fn agent_history_leaves_out_the_line_that_ends_a_quiet_run() {
+        let job_id = Uuid::parse_str("00000000-0000-0000-0000-000000000000").unwrap();
+        let mut line = build_agent_message_metadata(
+            "succeeded",
+            Some("codex-embedded"),
+            Some(1),
+            &JsonValue::Null,
+            None,
+            &job_id,
+            &[],
+        );
+        assert!(should_include_message_in_agent_history(
+            "assistant",
+            &line,
+            None
+        ));
+        end_quiet_run_with(&mut line);
+        assert_eq!(line["messageType"], json!("status"));
+        assert_eq!(line["outcome"], json!("succeeded"));
+        assert!(!should_include_message_in_agent_history(
+            "assistant",
+            &line,
+            Some("status"),
+        ));
+        // It is no reply either: not on Home, and not to the run it ends.
+        assert!(!agent_message_can_drive_evaluation(
+            Some("status"),
+            Some(&line)
+        ));
+        assert!(!crate::activity::is_visible_reply(
+            "assistant",
+            None,
+            crate::group_participation::NOTHING_TO_REPORT,
+            &line
         ));
     }
 

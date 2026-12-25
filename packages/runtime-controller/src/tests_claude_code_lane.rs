@@ -3865,24 +3865,34 @@ async fn a_message_for_an_agent_goes_ahead_of_asking_it_about_others() -> anyhow
             assert!(asks, "the agent took the message for one to it");
 
             // With the agent free and a question to it still in the queue, a
-            // message to it goes straight out.
+            // message to it goes straight out. The drain that gave the question
+            // its turn may still be on its last round and take it out again:
+            // the message then waits for that turn, which says nothing of who
+            // goes first, so this puts everything back and asks once more.
             lane.end_job(turn).await?;
-            sql(
-                lane.pool(),
-                "update conversation_send_queue
-                    set status = 'queued', dispatched_at = null, dispatched_run_id = null
-                  where conversation_id = $1 and request ? 'inTheChat'",
-                &[&chat],
-            )
-            .await?;
-            let (status, response) = lane.send(&lane.owner(), chat, &named()).await?;
-            anyhow::ensure!(status == StatusCode::OK, "{response}");
-            assert_eq!(response["status"], json!("queued"), "{response}");
-            assert!(
-                response["runId"].is_string(),
-                "it went to the queue: {response}"
-            );
-            Ok(())
+            eventually("a message to it to go ahead of the question", || async {
+                lane.end_jobs().await?;
+                sql(
+                    lane.pool(),
+                    "delete from conversation_send_queue
+                      where conversation_id = $1 and not request ? 'inTheChat'",
+                    &[&chat],
+                )
+                .await?;
+                sql(
+                    lane.pool(),
+                    "update conversation_send_queue
+                        set status = 'queued', dispatched_at = null, dispatched_run_id = null
+                      where conversation_id = $1",
+                    &[&chat],
+                )
+                .await?;
+                let (status, response) = lane.send(&lane.owner(), chat, &named()).await?;
+                anyhow::ensure!(status == StatusCode::OK, "{response}");
+                assert_eq!(response["status"], json!("queued"), "{response}");
+                Ok(response["runId"].is_string().then_some(()))
+            })
+            .await
         },
     )
     .await

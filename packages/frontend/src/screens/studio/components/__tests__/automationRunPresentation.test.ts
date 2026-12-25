@@ -54,6 +54,23 @@ describe("automation schedule and turn presentation", () => {
     expect(getAutomationRunPresentation(run({ status: "failed", lastMessage: "Everything succeeded" })).label).toBe("Turn failed");
   });
 
+  it("says a quiet run had nothing to report, never the word its agent declined with", () => {
+    const declined = { decision: "silent", reason: "agent_declined", enforcedBy: "runtime-controller" };
+    const automationRun = { automation: { id: automation.id } };
+    for (const quiet of [
+      run({
+        lastMessage: "Nothing to report.",
+        metadata: { ...automationRun, groupParticipation: { ...declined, evaluationReason: "automation_nothing_to_report" } },
+      }),
+      // As an older controller left it.
+      run({ lastMessage: "NO_RESPONSE", metadata: { ...automationRun, groupParticipation: declined } }),
+    ]) {
+      const result = getAutomationRunPresentation(quiet);
+      expect(result.label).toBe("Turn completed");
+      expect(result.summary).toBe("Nothing to report.");
+    }
+  });
+
   it("bounds excerpts without splitting Unicode characters", () => {
     expect(getAutomationRunPresentation(run({ lastMessage: "🙂".repeat(401) })).summary).toBe(`${"🙂".repeat(400)}…`);
   });
