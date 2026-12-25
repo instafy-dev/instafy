@@ -27,8 +27,6 @@ overrides:
   # the last tar 7: the other node-tar advisories of 2026-12-01 and 12-02 are
   # fixed only in tar 8, a new API that none of these parents asks for yet.
   'tar@>=7.0.0 <7.5.24': '^7.5.24'
-  # minimatch ReDoS (#178, #182, #185) — typescript-estree 6.x pins 9.0.3.
-  '@typescript-eslint/typescript-estree>minimatch': '^9.0.7'
   # js-yaml merge-key DoS (#162, #244, #247, #273, #298) — reaches the desktop
   # main process through electron-updater, which parses our own latest-mac.yml.
   'js-yaml@>=4.0.0 <4.3.2': '^4.3.2'
@@ -97,12 +95,15 @@ overrides:
   # never turns on rimraf's glob mode, so glob is loaded but never called. Drop
   # the entry once @capacitor/cli's rimraf requires glob >= 14.0.6 itself.
   'rimraf@6>glob': '^14.0.6'
-  # minimatch 11 quadratic pattern compile (GHSA-cf2h-pxjq-68xw, high), plus its
-  # escape() and pattern cache advisories (GHSA-c859-jr93-m5j4 and
-  # GHSA-hqmv-qgp3-jx75) — glob 14.0.6 still allows 11.0.5. That glob is the
-  # only thing that pulls minimatch 11, so it is loaded and never called too.
-  # Drop the entry once glob requires minimatch >= 11.0.8 itself.
-  'minimatch@>=11.0.0 <11.0.8': '^11.0.8'
+  # minimatch: ReDoS (#178, #182, #185), then denial of service while a pattern
+  # compiles (GHSA-cf2h-pxjq-68xw, high, and GHSA-g3hv-75wg-m249), escape()
+  # output that matches more or less than its input (GHSA-c859-jr93-m5j4) and
+  # the matcher cache (GHSA-hqmv-qgp3-jx75, GHSA-3924-r96c-gp9w). Only 11.0.10
+  # and later has every fix, and typescript-estree 6 and @electron/universal
+  # still ask for 9, app-builder-lib for 10 and glob 14.0.6 for 11.0.5. Lint and
+  # packaging tools only, on our own patterns. electron-builder made its v26 work
+  # with 11 and recommends an override like this one (electron-builder#10538).
+  'minimatch@>=9.0.0 <11.0.10': '^11.0.10'
   # cross-spawn command and argument injection on Windows, when cmd.exe runs a
   # batch file or a command that is not a plain program name
   # (GHSA-ghv9-86vm-4v8m, critical; GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f,
@@ -113,3 +114,25 @@ overrides:
   # 7.1.0 and 7.1.1 run a batch file found in PATH with %~dp0 set to the
   # current directory (moxystudio/node-cross-spawn#203).
   'cross-spawn@>=7.0.0 <7.1.2': '^7.1.2'
+  # http-cache-semantics can serve one client's cached response to another when
+  # the response says `Vary: *` (GHSA-f27v-pv5m-c5g6, high) — cacheable-request 7
+  # in got 11, with which electron-builder downloads Electron. Packaging only,
+  # and that download never turns got's cache on.
+  'http-cache-semantics@<4.3.0': '^4.3.0'
+  # semver quadratic range parsing (GHSA-rfgr-cjwv-66j6) — Babel, Changesets, lint
+  # and packaging tools, on ranges from our own manifests. electron-updater ships
+  # in Desktop, but only parses and compares versions, never a range. It and
+  # app-builder-lib ask for ~7.7.3, so the 7.x entry stays until both allow 7.8.6.
+  'semver@<5.7.3': '^5.7.3'
+  'semver@>=6.0.0 <6.3.2': '^6.3.2'
+  'semver@>=7.0.0 <7.8.6': '^7.8.6'
+  # esbuild's development server lets a request read any file on Windows
+  # (GHSA-g7r4-m6w7-qqqr, low) — tsup 8 asks for ^0.27.0. It only bundles and never
+  # starts that server. tsup 9 moves on by itself, but needs Node 22.18.
+  'tsup>esbuild': '^0.28.2'
+  # parse5 throws on two low surrogates in a row (GHSA-wp8c-jm64-5g84, high) —
+  # jsdom 26, which only runs our own markup in unit tests. parse5 8 is an ES
+  # module, which jsdom's require() can load from Node 20.19 on. jsdom 29 asks for
+  # parse5 8 itself, but also brings PointerEvent, which some frontend tests
+  # rely on jsdom not having; drop the entry when jsdom moves.
+  'jsdom>parse5': '^8.1.1'
