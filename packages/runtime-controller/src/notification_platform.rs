@@ -484,32 +484,69 @@ async fn read_conversation_messages(
     // arrived during loading, including a late commit with an older timestamp.
     // Authorization and mutation share one statement snapshot. Neither support
     // cursors nor another recipient's notification state are modified here.
+    //
+    // An automation's owner is told what a run came to in place of its answer,
+    // and everyone in a chat that a turn failed in place of its words
+    // (notification_conversation_reply, notification_run_terminal), so reading
+    // an agent's message reads what its run came to as well.
     let result = transaction
         .query_one(
             "with access as materialized (
            select notification_conversation_authorized($1, $2) as allowed
+         ), shown as materialized (
+           select m.id::text as id, m.project_id, m.created_at,
+                  case when lower(btrim(m.role)) = 'assistant' then m.run_id::text end as run,
+                  m.metadata #>> '{details,reason}' = 'automation_launch_failed' as not_started
+             from conversation_messages m
+             join conversations c on c.id = m.conversation_id and c.project_id = m.project_id
+            where m.conversation_id = $1 and m.id = any($3::uuid[])
+         ), told as materialized (
+           select e.id, e.category, e.occurred_at
+             from shown
+             join notification_events e on e.producer_key in (
+               'conversation.reply:' || shown.id,
+               'automation.completed:run:' || shown.run,
+               'automation.failed:run:' || shown.run,
+               'run.failed:' || shown.run)
+            where e.version = 1 and e.conversation_id = $1 and e.project_id = shown.project_id
          ), marked as (
            update notification_recipients r
               set seen_at = coalesce(r.seen_at, clock_timestamp()),
                   read_at = coalesce(r.read_at, clock_timestamp())
-             from notification_events e
-             join conversation_messages m on e.producer_key = 'conversation.reply:' || m.id::text
-             join conversations c on c.id = m.conversation_id and c.project_id = m.project_id
+             from told
             where (select allowed from access)
-              and r.user_id = $2 and r.event_id = e.id
-              and e.event_name = 'conversation.reply' and e.version = 1
-              and e.resource_type = 'conversation' and e.resource_id = $1
-              and e.conversation_id = $1 and e.project_id = m.project_id
-              and m.conversation_id = $1 and m.id = any($3::uuid[])
+              and r.user_id = $2 and r.event_id = told.id
            returning r.event_id
          )
-         select allowed, (select count(*) from marked) as marked_count from access",
+         select allowed, (select count(*) from marked) as marked_count,
+                greatest(
+                  (select max(occurred_at) from told where category = 'automations'),
+                  (select max(created_at) from shown where not_started)) as outcome_at
+           from access",
             &[&body.conversation_id, &user, &body.message_ids],
         )
         .await
         .map_err(|_| internal_error("Unable to mark conversation notifications read"))?;
     if !result.get::<_, bool>("allowed") {
         return Err(not_found("Conversation not found"));
+    }
+    // Home shows an automation once, with what its latest run came to. Reading
+    // that, or the notice of a run that could not start, leaves nothing to tell
+    // about the runs before it, which are further up in the same thread.
+    if let Some(outcome_at) = result.get::<_, Option<DateTime<Utc>>>("outcome_at") {
+        transaction
+            .execute(
+                "update notification_recipients r
+                    set seen_at = coalesce(r.seen_at, clock_timestamp()),
+                        read_at = clock_timestamp()
+                   from notification_events e
+                  where r.user_id = $2 and r.read_at is null and r.archived_at is null
+                    and e.id = r.event_id and e.category = 'automations'
+                    and e.conversation_id = $1 and e.occurred_at <= $3",
+                &[&body.conversation_id, &user, &outcome_at],
+            )
+            .await
+            .map_err(|_| internal_error("Unable to mark automation notifications read"))?;
     }
     if latest.is_some_and(|id| body.message_ids.contains(&id)) {
         transaction

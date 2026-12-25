@@ -330,6 +330,13 @@ including backdated messages, stay unread until displayed. This cancels their
 pending external delivery only after those specific messages are read; support
 cursors remain independent.
 
+An agent's message among them also reads what its run came to, which some people
+are told in place of the reply: an automation's owner (`automation.completed`,
+`automation.failed`), and everyone in a chat whose turn failed (`run.failed`).
+Home shows an automation in one row, so reading one outcome reads the earlier
+ones of that automation too, and so does reading the notice that a run could not
+start.
+
 Canonical targets contain UUIDs only. Support targets use
 `/studio?supportReportId=<report-id>`; conversations use
 `/studio?projectId=<project-id>&conversationControllerId=<conversation-id>`.

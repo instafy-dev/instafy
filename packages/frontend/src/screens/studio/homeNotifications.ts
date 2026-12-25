@@ -44,9 +44,10 @@ export function homeNotificationIsUnread(item: ProductNotification): boolean {
 /**
  * Whether this notification alone lists its row under Unread. A failed run
  * is shown in its chat as the turn's failure block and is read with the chat,
- * but reading a chat marks only its replies read, so its failure stayed unread
- * after the person had read it. The chat's own unread state (its inbox row, an
- * unread reply) lists it instead; a failure only names the row's status.
+ * but an older controller marks only the chat's replies read, so its failure
+ * stayed unread after the person had read it. The chat's own unread state (its
+ * inbox row, an unread reply) lists it instead; a failure only names the row's
+ * status.
  */
 export function homeNotificationMakesUnread(item: ProductNotification): boolean {
   return homeNotificationIsUnread(item) && item.eventName !== "run.failed";
