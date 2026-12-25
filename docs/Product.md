@@ -295,9 +295,18 @@ messages that mention a password, PIN, login, secret, token or key, or hold a kn
 a long run of letters and digits, stay **New chat**. When the person has a default AI credential
 of their own, the controller's model title then replaces that name once, unless someone renamed
 the chat meanwhile. Names come only from the opening message, never a later reply, so a chat whose
-earlier messages are not loaded stays **New chat** until they are. A chat this tab learns of from
-a single incoming message, or rebuilds from a saved draft, is not titled until the chat list has
-confirmed its title.
+earlier messages are not loaded stays **New chat** until they are. A chat this tab opens by its
+address, learns of from a single incoming message, or rebuilds from a saved draft, is not titled
+until the chat list has confirmed its title.
+
+**Chats** lists the space's 50 most recently active chats. An older one still opens, with its own
+name, agents and goal, from a search result, a link or a reload: the list request names it
+(`includeIds` on the controller's `GET /projects/:id/conversations`, at most 20), as it does for as
+long as that chat is on screen. When a chat is gone, or the person cannot read it, Studio says that
+it isn't available. Opened from inside its space, it leaves the chat on screen as it was. Opened by a
+link, or lost while on screen (deleted, or made private), it becomes a **New chat** in its place that
+keeps the unsent text, and stays private if it was. An address that still names the lost chat does not
+bring it back.
 
 ## Scoped search
 

@@ -134,6 +134,32 @@ pub(crate) struct ProjectConversationsQuery {
     pub(crate) root_conversation_id: Option<String>,
     #[serde(default, alias = "thread_kind")]
     pub(crate) thread_kind: Option<String>,
+    /// Comma-separated ids of conversations to return also when `limit` leaves
+    /// them out, such as an open chat older than the newest ones. The other
+    /// filters and the access checks apply to them as well, so one that is not
+    /// returned is not there for this caller.
+    #[serde(default, alias = "include_ids")]
+    pub(crate) include_ids: Option<String>,
+}
+
+/// The most conversations one list request can name in `includeIds`.
+const MAX_INCLUDED_CONVERSATIONS: usize = 20;
+
+fn parse_included_conversation_ids(
+    raw: Option<&str>,
+) -> Result<Vec<Uuid>, (StatusCode, Json<ApiError>)> {
+    let ids = raw
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(Uuid::from_str)
+        .collect::<Result<Vec<Uuid>, _>>()
+        .map_err(|_| bad_request("includeIds must be comma-separated UUIDs"))?;
+    if ids.len() > MAX_INCLUDED_CONVERSATIONS {
+        return Err(bad_request("includeIds names too many conversations"));
+    }
+    Ok(ids)
 }
 
 #[derive(Debug, Serialize)]
@@ -578,6 +604,7 @@ pub(crate) async fn list_project_conversations(
 
     let project_id = Uuid::from_str(project_id_raw.trim())
         .map_err(|_| bad_request("projectId must be a valid UUID"))?;
+    let included_ids = parse_included_conversation_ids(params.include_ids.as_deref())?;
 
     let mut connection = state
         .pool
@@ -743,20 +770,44 @@ pub(crate) async fn list_project_conversations(
         param_index += 1;
     }
 
-    let limit_param = param_index;
-    query_params.push(&limit);
-    let query = format!(
-        "{select}
-         where {}
-         order by c.updated_at desc, c.id desc
-         limit ${limit_param}",
-        where_clauses.join(" and ")
-    );
-
-    let rows = transaction
-        .query(&query, &query_params)
+    let filter = where_clauses.join(" and ");
+    let mut newest_params = query_params.clone();
+    newest_params.push(&limit);
+    let mut rows = transaction
+        .query(
+            &format!(
+                "{select}
+                 where {filter}
+                 order by c.updated_at desc, c.id desc
+                 limit ${param_index}"
+            ),
+            &newest_params,
+        )
         .await
         .map_err(|error| internal_error(format!("failed to list conversations: {error}")))?;
+
+    let left_out: Vec<Uuid> = included_ids
+        .into_iter()
+        .filter(|id| !rows.iter().any(|row| row.get::<_, Uuid>("id") == *id))
+        .collect();
+    if !left_out.is_empty() {
+        query_params.push(&left_out);
+        rows.extend(
+            transaction
+                .query(
+                    &format!(
+                        "{select}
+                         where {filter} and c.id = any(${param_index})
+                         order by c.updated_at desc, c.id desc"
+                    ),
+                    &query_params,
+                )
+                .await
+                .map_err(|error| {
+                    internal_error(format!("failed to list included conversations: {error}"))
+                })?,
+        );
+    }
 
     transaction.commit().await.map_err(|error| {
         internal_error(format!(
@@ -4823,6 +4874,10 @@ fn build_conversation_message_metadata(request: &DispatchPromptNormalized) -> Js
 
     JsonValue::Object(map)
 }
+
+#[cfg(test)]
+#[path = "conversation_list_tests.rs"]
+mod conversation_list_tests;
 
 #[cfg(test)]
 mod conversation_notification_metadata_tests {

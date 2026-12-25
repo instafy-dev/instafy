@@ -109,6 +109,20 @@ describe("conversation draft reloads", () => {
     expect(merged.conversations[1].remoteSummaryPending).toBeUndefined();
   });
 
+  it("keeps a private chat's draft private when only its address is known", () => {
+    const controllerId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const original = state();
+    original.conversations = [{ ...createInitialConversation({ localId: "saved-chat", controllerId }),
+      draft: "Between us", title: "Salaries", visibility: "private" }];
+    saveConversationDrafts("user-a", original);
+    // A reload: the address gives the chat's ID, and nothing else of it.
+    const reloaded = state();
+    reloaded.conversations = [{ ...createInitialConversation({ localId: "saved-chat", controllerId }), remoteSummaryPending: true }];
+    expect(restoreConversationDrafts("user-a", reloaded).conversations).toEqual([
+      expect.objectContaining({ controllerId, draft: "Between us", title: "Salaries", visibility: "private", remoteSummaryPending: true }),
+    ]);
+  });
+
   it("isolates accounts and spaces, and removes a sent or cleared draft", () => {
     const original = state(); original.conversations[0].draft = "Private draft";
     saveConversationDrafts("user-a", original);

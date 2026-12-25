@@ -92,6 +92,8 @@ interface ConversationsContextValue {
   remoteConversationHistoryResolved: boolean;
   remoteConversationHistoryError: string | null;
   retryRemoteConversationHistory: () => void;
+  /** Adds a chat this page does not hold, by its controller ID; resolves to whether this person can open it. */
+  findConversation: (controllerId: string) => Promise<boolean>;
   conversations: ConversationState[];
   activeConversationId: string | null;
   activeConversation: ConversationState | null;
@@ -270,6 +272,7 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
     remoteConversationHistoryResolved,
     remoteConversationHistoryError,
     retryRemoteConversationHistory,
+    findConversation,
   } = useConversationControllerSync({
     state,
     currentUserId,
@@ -563,6 +566,7 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
       remoteConversationHistoryResolved,
       remoteConversationHistoryError,
       retryRemoteConversationHistory,
+      findConversation,
       conversations: state.conversations,
       activeConversationId: state.activeId,
       activeConversation,
@@ -597,6 +601,7 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
       remoteConversationHistoryResolved,
       remoteConversationHistoryError,
       retryRemoteConversationHistory,
+      findConversation,
       state.conversations,
       state.activeId,
       activeConversation,

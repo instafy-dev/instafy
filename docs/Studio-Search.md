@@ -38,7 +38,9 @@ and ignore additional presses until that request settles.
 
 Selecting a chat in the **Chats** explorer opens or focuses its conversation
 workspace, including after the last tab was closed. Closing a tab keeps the chat
-and its draft available for reopening.
+and its draft available for reopening. A message or a chat found by search opens
+also when its chat is older than those that explorer lists
+([Product](Product.md)).
 
 The **Chats** drawer is for browsing and managing chats in the current space.
 The team/space breadcrumb supplies the scope on every screen size.
