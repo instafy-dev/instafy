@@ -462,3 +462,25 @@ saved-login refresh after a 401.
 - A controller-enforced tool profile and a structured result channel for the owner executor (see
   docs/Bound-Sites.md §5).
 - Durable hosting.
+
+## Updating a generated site
+
+The bundled `src/template.mjs` exposes `updateTemplate` to installed generators. The generator supplies the workspace
+root, an explicit site in it, its own source folder, a fixed list of relative files, a generator ID and a list of
+known version digests with the current one last. Keep the same file list across compatible versions. Keep data,
+assets and other authored output outside that list.
+
+At creation, save a private `.template.json` with `schema` 1, `generator`, `hashes` and `version`. Each hash is the
+lowercase SHA-256 of the exact copied file. The version is the same digest of UTF-8 JSON.stringify of the hashes
+object with keys inserted in default JS sort order. A site with missing or unknown provenance needs human review.
+The generator must explicitly recognize the source and baseline versions.
+
+1. Call with `action: "plan"`. Show the proposed updates, preserved files and conflicts. A plan writes nothing.
+2. After confirmation and a normal save, use `action: "apply"` with the returned `planId`. A stale review fails.
+   The updater checks the recorded page owner in Studio. Run it in the original chat with the generator installed.
+3. If interrupted, stop other edits and call `action: "recover"` with the same ID and generator to restore the
+   previous files. Review any later changes before retrying. Keep the private `.template-update/plan.json` until
+   recovery succeeds. Use ordinary version history to undo a completed update.
+
+The journal reserves one update at a time. Each replacement is verified separately. Concurrent external writes
+are unsupported. The operation does not guarantee atomic display of the whole page while files are changing.
