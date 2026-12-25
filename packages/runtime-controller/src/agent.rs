@@ -44,6 +44,8 @@ use crate::tokens::{
 };
 use crate::typed_sql::typed;
 
+#[path = "agent/before_speaking.rs"]
+pub(crate) mod before_speaking;
 #[path = "agent/planning_receipts.rs"]
 mod planning_receipts;
 #[path = "agent/proxy_token.rs"]
@@ -2886,7 +2888,7 @@ pub(crate) async fn agent_message(
         ),
         Some(&lease_metrics),
     );
-    let metadata_value = sanitize_json_for_postgres(metadata_value);
+    let mut metadata_value = sanitize_json_for_postgres(metadata_value);
     // A local-engine turn starts nothing after it: no team's plan, no
     // question that waits for an answer and no browser card or hand-back,
     // each of which would start a turn whose words Instafy wrote
@@ -2984,6 +2986,36 @@ pub(crate) async fn agent_message(
         }
     }
 
+    // An agent nobody asked is out of sight until it says something: its steps
+    // are held back until then, and its first words bring them out
+    // (`before_speaking`) and show it at work in Home's feed.
+    let mut brought_out = Vec::new();
+    let mut held_back = false;
+    if before_speaking::nobody_asked(&job_payload) {
+        let sent_at: DateTime<Utc> = row.get("created_at");
+        let has_spoken =
+            before_speaking::has_spoken(&transaction, &conversation_uuid, run_id, sent_at).await?;
+        if speaks || has_spoken {
+            brought_out =
+                before_speaking::bring_out(&transaction, &conversation_uuid, &job_uuid, sent_at)
+                    .await?;
+            if let Some(run_id) = run_id.filter(|_| !has_spoken) {
+                crate::activity::record_run_started(
+                    &transaction,
+                    &project_id,
+                    &run_id,
+                    Some(conversation_uuid),
+                    prompt_id,
+                    &job_payload,
+                )
+                .await;
+            }
+        } else {
+            before_speaking::hold_back(&mut metadata_value);
+            held_back = true;
+        }
+    }
+
     let message_content = sanitize_postgres_text(content_trimmed);
     let message_row = if evaluating && !answers {
         // Such a turn may still end with nothing to say. Until it answers, its
@@ -3050,7 +3082,12 @@ pub(crate) async fn agent_message(
         .await
         .map_err(|error| internal_error(format!("failed to commit agent message: {error}")))?;
 
-    publish_conversation_message_event(&state.events, &message_row);
+    for step in &brought_out {
+        publish_conversation_message_event(&state.events, step);
+    }
+    if !held_back {
+        publish_conversation_message_event(&state.events, &message_row);
+    }
     if let Some(conversation) = goal_update.as_ref() {
         crate::conversation_goals::state::publish_update(&state, conversation);
     }
@@ -3210,6 +3247,28 @@ fn select_completion_message_content<'a>(
     }
 }
 
+/// Which rows of `conversation_messages` are an agent saying something, on the
+/// way to its answer or as one. Tool/status telemetry and controller notices
+/// (runtime alerts, cancellations) are not the agent conversationally speaking.
+const AGENT_SPEAKS_SQL: &str = "role = 'assistant'
+    and created_by is null
+    and nullif(btrim(content), '') is not null
+    and metadata #> '{presentation,hidden}' is distinct from 'true'::jsonb
+    and metadata #> '{details,presentation,hidden}' is distinct from 'true'::jsonb
+    and (
+        lower(coalesce(metadata #>> '{messageType}', metadata #>> '{message_type}', ''))
+            not in ('command_execution', 'mcp_tool_call', 'web_search', 'file_change',
+                    'status', 'runtime_alert', 'run_cancellation', 'runtime_switch',
+                    'agent_job_thread', 'token_usage', 'reasoning',
+                    'learn_router', 'todo_list', 'browser_decision', 'error')
+        or (
+            lower(coalesce(metadata #>> '{messageType}', metadata #>> '{message_type}', '')) = 'status'
+            and lower(coalesce(metadata #>> '{details,kind}', '')) = 'agent_message'
+        )
+    )
+    and lower(coalesce(metadata #>> '{kind}', ''))
+        not in ('runtime_alert', 'run_cancellation', 'runtime_switch', 'agent_job_thread')";
+
 /// Whether the run's agent has said anything, on the way to its answer or as
 /// one.
 pub(crate) async fn run_has_visible_assistant_message(
@@ -3240,38 +3299,20 @@ async fn run_has_assistant_message(
     let Some(run_uuid) = run_id else {
         return Ok(false);
     };
-    // Tool/status telemetry and controller notices (runtime alerts,
-    // cancellations) are not the agent conversationally speaking.
     transaction
         .query_one(
-            "select exists (
-                 select 1
-                 from conversation_messages
-                 where project_id = $1
-                   and run_id = $2
-                   and role = 'assistant'
-                   and created_by is null
-                   and nullif(btrim(content), '') is not null
-                   and metadata #> '{presentation,hidden}' is distinct from 'true'::jsonb
-                   and metadata #> '{details,presentation,hidden}' is distinct from 'true'::jsonb
-                   and (
-                       lower(coalesce(metadata #>> '{messageType}', metadata #>> '{message_type}', ''))
-                           not in ('command_execution', 'mcp_tool_call', 'web_search', 'file_change',
-                                   'status', 'runtime_alert', 'run_cancellation', 'runtime_switch',
-                                   'agent_job_thread', 'token_usage', 'reasoning',
-                                   'learn_router', 'todo_list', 'browser_decision', 'error')
-                       or (
-                           lower(coalesce(metadata #>> '{messageType}', metadata #>> '{message_type}', '')) = 'status'
-                           and lower(coalesce(metadata #>> '{details,kind}', '')) = 'agent_message'
-                       )
-                   )
-                   and lower(coalesce(metadata #>> '{kind}', ''))
-                       not in ('runtime_alert', 'run_cancellation', 'runtime_switch',
-                               'agent_job_thread')
-                   and ($3::boolean
-                        or lower(btrim(coalesce(metadata #>> '{details,event,item,phase}', '')))
-                           <> 'commentary')
-             )",
+            &format!(
+                "select exists (
+                     select 1
+                     from conversation_messages
+                     where project_id = $1
+                       and run_id = $2
+                       and {AGENT_SPEAKS_SQL}
+                       and ($3::boolean
+                            or lower(btrim(coalesce(metadata #>> '{{details,event,item,phase}}', '')))
+                               <> 'commentary')
+                 )"
+            ),
             &[project_id, &run_uuid, &counts_words_along_the_way],
         )
         .await
@@ -4245,15 +4286,38 @@ pub(crate) async fn agent_complete(
     // It posts nothing either, unless its agent had already answered.
     let swallowed =
         silent_completion && !run_has_answered(&transaction, &project_id, run_id).await?;
-    let nothing_to_report =
-        swallowed && crate::group_participation::job_payload_marks_quiet_automation(&job_payload);
+    let nobody_asked = before_speaking::nobody_asked(&job_payload);
+    // What a decline still leaves in the conversation: the line that ends a
+    // turn people can see. An automation's quiet run has a thread of its own,
+    // and an agent nobody asked may have said that it would look into
+    // something, or changed files, before it stayed out after all. Any other
+    // decline leaves no trace.
+    let quiet_end = if !swallowed {
+        None
+    } else if crate::group_participation::job_payload_marks_quiet_automation(&job_payload) {
+        Some(crate::group_participation::NOTHING_TO_REPORT)
+    } else if nobody_asked
+        && (crate::system_turns::artifacts_wrote_files(&artifacts_value)
+            || match job_row_conversation_id {
+                Some(conversation_id) => {
+                    before_speaking::has_spoken(
+                        &transaction,
+                        &conversation_id,
+                        run_id,
+                        row.get("created_at"),
+                    )
+                    .await?
+                }
+                None => false,
+            })
+    {
+        Some(crate::group_participation::NOTHING_TO_ADD)
+    } else {
+        None
+    };
     // The run keeps what it ended on in words a person can read, for the
     // Automations page: the decline word is for the controller alone.
-    let run_last_message = if nothing_to_report {
-        Some(crate::group_participation::NOTHING_TO_REPORT)
-    } else {
-        summary_ref.filter(|_| !swallowed)
-    };
+    let run_last_message = quiet_end.or_else(|| summary_ref.filter(|_| !swallowed));
 
     if let Some(run_uuid) = run_id {
         // Mark the run as completed. We intentionally clear `progress_stage` so the frontend
@@ -4420,7 +4484,7 @@ pub(crate) async fn agent_complete(
         lane,
         extract_provider_from_metadata(&proxy_metadata),
     );
-    let suggested_replies = if nothing_to_report {
+    let suggested_replies = if quiet_end.is_some() {
         Vec::new()
     } else {
         extract_ui_suggested_replies(&proxy_metadata)
@@ -4483,10 +4547,12 @@ pub(crate) async fn agent_complete(
     let mut token_usage_message: Option<ConversationMessageRow> = None;
     let mut assistant_message: Option<ConversationMessageRow> = None;
     let mut quiet_run_line: Option<ConversationMessageRow> = None;
+    let mut brought_out = Vec::new();
     if let Some(conversation_uuid) = run_conversation_id {
-        // An automation's quiet run ends in its thread like any other, with a
-        // line that is no message of its own ([`end_quiet_run_with`]).
-        let posts_nothing = swallowed && !nothing_to_report;
+        // A turn that ends quietly where people can see it ends like any
+        // other, with a line that is no message of its own
+        // ([`end_quiet_run_with`]).
+        let posts_nothing = swallowed && quiet_end.is_none();
         // A message the runtime sent straight to Instafy's browser ends with
         // its card alone: the card is the turn's answer, and Studio opens it
         // by itself. Such a turn posts no reply of its own, not even a blank
@@ -4509,12 +4575,26 @@ pub(crate) async fn agent_complete(
         } else {
             crate::conversations::is_internal_conversation(&transaction, &conversation_uuid).await?
         };
+        // Its answer, its failure or that line is what the chat first sees of
+        // an agent nobody asked that said nothing before: the steps held back
+        // until now come out with it (`before_speaking`).
+        if nobody_asked && !posts_nothing {
+            brought_out = before_speaking::bring_out(
+                &transaction,
+                &conversation_uuid,
+                &job_uuid,
+                row.get("created_at"),
+            )
+            .await?;
+        }
 
         // A local-engine turn costs no Instafy credits: no usage is
         // reconciled whatever its artifacts hold. What Claude Code reported
         // it used is shown in Details, never billed and with no cost.
         if lane {
-            if let Some(reported) = crate::claude_code_lane::reported_usage(&artifacts_value) {
+            if let Some(reported) =
+                crate::claude_code_lane::reported_usage(&artifacts_value).filter(|_| !posts_nothing)
+            {
                 let usage_metadata = attach_lease_metrics_to_metadata(
                     merge_runtime_preference_from_job_payload(
                         build_agent_update_metadata(
@@ -4622,20 +4702,19 @@ pub(crate) async fn agent_complete(
             let authenticated_evaluation =
                 crate::group_participation::job_payload_marks_agent_evaluation(&job_payload)
                     || crate::group_participation::job_payload_marks_agent_declined(&job_payload);
-            let message_content = if nothing_to_report {
-                Some(crate::group_participation::NOTHING_TO_REPORT)
-            } else {
-                select_completion_message_content(
-                    &outcome_lower,
-                    summary.as_deref(),
-                    error_message.as_deref(),
-                    authenticated_evaluation,
-                )
-            }
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| {
-                format!("Agent job {} finished with status {}", job_uuid, run_status)
-            });
+            let message_content = quiet_end
+                .or_else(|| {
+                    select_completion_message_content(
+                        &outcome_lower,
+                        summary.as_deref(),
+                        error_message.as_deref(),
+                        authenticated_evaluation,
+                    )
+                })
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| {
+                    format!("Agent job {} finished with status {}", job_uuid, run_status)
+                });
             // Apply the runtime preference to the final assistant message as well.
             let message_metadata = attach_lease_metrics_to_metadata(
                 stamp_ai_access_mode_from_job_payload(
@@ -4719,7 +4798,7 @@ pub(crate) async fn agent_complete(
                 crate::message_credits::stamp(&transaction, &project_id, &mut message_metadata)
                     .await?;
             }
-            if nothing_to_report {
+            if quiet_end.is_some() {
                 end_quiet_run_with(&mut message_metadata);
             }
             // Its Home row is written with the settlement.
@@ -4733,10 +4812,10 @@ pub(crate) async fn agent_complete(
                 message_content,
                 message_metadata,
                 internal_conversation,
-                !nothing_to_report,
+                quiet_end.is_none(),
             )
             .await?;
-            if nothing_to_report {
+            if quiet_end.is_some() {
                 quiet_run_line = Some(message_row);
             } else {
                 assistant_message = Some(message_row);
@@ -4774,6 +4853,9 @@ pub(crate) async fn agent_complete(
         &state,
         &canceled_provider_requests,
     );
+    for step in &brought_out {
+        publish_conversation_message_event(&state.events, step);
+    }
     if let Some(message) = token_usage_message.as_ref() {
         publish_conversation_message_event(&state.events, message);
     }
@@ -4916,7 +4998,7 @@ struct CompletionSettlement {
     billing_prompt_id: Option<Uuid>,
     leased_runtime_id: Option<Uuid>,
     job_payload: JsonValue,
-    /// An explicit decline is silence, not activity: no Home row.
+    /// An explicit decline is silence, not activity: Home lists no row.
     silent: bool,
     outcome: String,
     run_succeeded: bool,
@@ -5090,18 +5172,31 @@ impl CompletionSettlement {
             .transaction()
             .await
             .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
-        if let (Some(run_id), false) = (self.run_id, self.silent) {
-            crate::activity::record_run_completed(
-                &transaction,
-                &self.project_id,
-                &run_id,
-                self.conversation_id,
-                self.prompt_id,
-                &self.job_payload,
-                self.run_succeeded,
-                self.summary.as_deref(),
-            )
-            .await;
+        match self.run_id {
+            Some(run_id) if self.silent => {
+                crate::activity::record_run_ended_quietly(
+                    &transaction,
+                    &self.project_id,
+                    &run_id,
+                    self.conversation_id,
+                    &self.job_payload,
+                )
+                .await;
+            }
+            Some(run_id) => {
+                crate::activity::record_run_completed(
+                    &transaction,
+                    &self.project_id,
+                    &run_id,
+                    self.conversation_id,
+                    self.prompt_id,
+                    &self.job_payload,
+                    self.run_succeeded,
+                    self.summary.as_deref(),
+                )
+                .await;
+            }
+            None => {}
         }
         if let Some(runtime_id) = self.leased_runtime_id {
             let event_payload = json!({
@@ -6251,16 +6346,19 @@ pub(crate) async fn lease_next_agent_job(
             .map_err(|error| {
                 internal_error(format!("failed to update run status on lease: {error}"))
             })?;
-        // Home's feed: the run is now in flight.
-        crate::activity::record_run_started(
-            transaction,
-            project_id,
-            &run_uuid,
-            conversation_id,
-            row.try_get("prompt_id").unwrap_or(None),
-            &payload,
-        )
-        .await;
+        // Home's feed: the run is now in flight. That of an agent nobody
+        // asked is there from its first words on (`agent_message`).
+        if !before_speaking::nobody_asked(&payload) {
+            crate::activity::record_run_started(
+                transaction,
+                project_id,
+                &run_uuid,
+                conversation_id,
+                row.try_get("prompt_id").unwrap_or(None),
+                &payload,
+            )
+            .await;
+        }
     }
 
     // No conversation history, hand-back keys or skill openers for a
@@ -7208,7 +7306,10 @@ fn merge_run_completion_metadata(
 /// itself addresses the agent by its own identity, states the full decline
 /// protocol, and lists the other AI participants (from the roster dispatch
 /// stamped as `groupAiParticipants`) that are also evaluating this turn.
-fn build_ambient_evaluation_preamble(metadata: &JsonValue) -> String {
+/// Claude Code (`lane`) loads none of a space's skills, so its instruction
+/// says how to decide, too: sent to one it doesn't have, it would go and look
+/// for it.
+fn build_ambient_evaluation_preamble(metadata: &JsonValue, lane: bool) -> String {
     let agent = metadata.get("agent").and_then(JsonValue::as_object);
     let self_handle = agent
         .and_then(|map| map.get("handle"))
@@ -7227,8 +7328,13 @@ fn build_ambient_evaluation_preamble(metadata: &JsonValue) -> String {
         (None, None) => "you".to_string(),
     };
 
+    let decide_first = if lane {
+        "First decide whether this turn is yours to answer, from the message alone, before any tool, file or other text. It is yours if it asks the room a factual or technical question, or leaves open a technical task that nobody was given. It is not yours if it is addressed to a person, if people are asked for a preference, an approval or a decision, or if it is small talk or unclear."
+    } else {
+        "Decide participation first per the instafy-group-participation skill."
+    };
     let mut preamble = format!(
-        "[Ambient group turn — nobody addressed {addressed} directly. Decide participation first per the instafy-group-participation skill. If this turn is not yours to answer, reply with exactly NO_RESPONSE and nothing else; statements about not answering (\"X should answer this\", \"I'll stay out\") are visible answers, not declines."
+        "[Ambient group turn — nobody addressed {addressed} directly. {decide_first} If this turn is not yours to answer, reply with exactly NO_RESPONSE and nothing else; statements about not answering (\"X should answer this\", \"I'll stay out\") are visible answers, not declines. If it is yours and takes work, first say in one short sentence what you will do: until you say something, nobody sees that you are at work."
     );
 
     let other_participants = metadata
@@ -7279,7 +7385,7 @@ fn build_ambient_evaluation_preamble(metadata: &JsonValue) -> String {
     preamble
 }
 
-fn build_agent_evaluation_preamble(metadata: &JsonValue) -> String {
+fn build_agent_evaluation_preamble(metadata: &JsonValue, lane: bool) -> String {
     let reason = metadata
         .get("groupParticipation")
         .and_then(|participation| participation.get("reason"))
@@ -7293,7 +7399,7 @@ fn build_agent_evaluation_preamble(metadata: &JsonValue) -> String {
         )
         .to_string();
     }
-    build_ambient_evaluation_preamble(metadata)
+    build_ambient_evaluation_preamble(metadata, lane)
 }
 
 pub(crate) fn build_agent_job_payload(
@@ -7377,7 +7483,7 @@ pub(crate) fn build_agent_job_payload(
         if crate::group_participation::metadata_marks_agent_evaluation(&request.metadata) {
             format!(
                 "{}\n\n{}",
-                build_agent_evaluation_preamble(&request.metadata),
+                build_agent_evaluation_preamble(&request.metadata, lane),
                 request.prompt_text
             )
         } else {
@@ -7769,12 +7875,12 @@ fn build_agent_message_metadata(
 }
 
 /// Turns the metadata of a completion's message into that of the line which
-/// ends an automation's quiet run in its thread: Studio shows it as the end of
-/// the turn, which without it goes on as if it were still running, or leaves
-/// the prompt alone with no sign of what became of it. It is kept out of the
-/// transcript, so it is no reply, notifies nobody and is never unread, and an
-/// agent never reads it as an answer it gave
-/// ([`should_include_message_in_agent_history`]).
+/// ends a turn that declined where people can see it, an automation's quiet
+/// run in its thread above all: Studio shows it as the end of the turn, which
+/// without it goes on as if it were still running, or leaves the prompt alone
+/// with no sign of what became of it. It is kept out of the transcript, so it
+/// is no reply, notifies nobody and is never unread, and an agent never reads
+/// it as an answer it gave ([`should_include_message_in_agent_history`]).
 fn end_quiet_run_with(metadata: &mut JsonValue) {
     metadata["messageType"] = json!("status");
     metadata["presentation"] = json!({ "hidden": true });
@@ -8452,11 +8558,40 @@ mod tests {
             }
         });
 
-        let preamble = build_agent_evaluation_preamble(&metadata);
+        let preamble = build_agent_evaluation_preamble(&metadata, false);
 
         assert!(preamble.contains("Scheduled automation run"));
         assert!(preamble.contains("nothing worth reporting"));
         assert!(preamble.contains("Never use NO_RESPONSE for an error"));
+        assert_eq!(preamble, build_agent_evaluation_preamble(&metadata, true));
+    }
+
+    #[test]
+    fn an_ambient_preamble_says_how_to_decide_where_no_skill_is_loaded() {
+        let metadata = json!({
+            "agent": { "handle": "claude", "displayName": "Claude" },
+            "groupParticipation": {
+                "decision": "agent_evaluation",
+                "reason": crate::group_participation::SKILL_MODE_AMBIENT_REASON,
+                "enforcedBy": "runtime-controller"
+            }
+        });
+        for (lane, decides_by) in [
+            (false, "per the instafy-group-participation skill."),
+            (true, "It is not yours if it is addressed to a person,"),
+        ] {
+            let preamble = build_agent_evaluation_preamble(&metadata, lane);
+            assert!(
+                preamble.starts_with(
+                    "[Ambient group turn — nobody addressed you (Claude, @claude) directly."
+                ),
+                "{preamble}"
+            );
+            assert!(preamble.contains(decides_by), "{preamble}");
+            assert_eq!(preamble.contains("skill"), !lane, "{preamble}");
+            assert!(preamble.contains("reply with exactly NO_RESPONSE and nothing else"));
+            assert!(preamble.contains("first say in one short sentence what you will do"));
+        }
     }
 
     /// The predicates of `sql`'s `where` clause in order, whitespace

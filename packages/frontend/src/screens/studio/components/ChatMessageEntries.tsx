@@ -22,7 +22,9 @@ import { Text } from "../../../components/Text";
 import { getSkillImportMessageLabel } from "../../../conversations/conversationAutoTitle";
 import { isAutomaticGoalStep } from "../../../conversations/conversationGoals";
 import { useConversations } from "../../../conversations/ConversationsProvider";
+import { withoutSilentRuns } from "../../../conversations/groupParticipation";
 import { downloadChatAttachment, isChatAttachmentStoragePath } from "../../../lib/chatAttachments";
+import { useOptionalRuntimeState } from "../../../runtime/RuntimeStateProvider";
 import { writeClipboardText } from "../../../runtime/runtimeMenuShared";
 import { controllerClient } from "../../../sdk/instafy";
 import { useStatus } from "../../../status/useStatus";
@@ -701,11 +703,12 @@ function AgentJobThreadPreviewEntry({
     hideThreadSpine,
   });
   const { conversations } = useConversations();
+  const runs = useOptionalRuntimeState()?.runs;
   const savedAgents = useContext(ViewerAgentsContext);
   const { openConversationTab, requestUrlPush } = useWorkspaceTabs();
   const branchThreads = useMemo(
-    () => buildAgentThreadBranchRows({ message, conversations, savedAgents }),
-    [conversations, message, savedAgents],
+    () => buildAgentThreadBranchRows({ message, conversations: withoutSilentRuns(conversations, runs), savedAgents }),
+    [conversations, message, runs, savedAgents],
   );
   const handleOpenBranchThread = useCallback(
     (threadLocalId: string) => {

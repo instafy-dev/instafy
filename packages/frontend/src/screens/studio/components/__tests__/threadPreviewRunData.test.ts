@@ -70,15 +70,47 @@ describe("threadPreviewRunData", () => {
   it("never ends a thread on the word an agent declined with", () => {
     // An older controller left it in the run's record.
     const declined = { decision: "silent", reason: "agent_declined", enforcedBy: "runtime-controller" };
-    const ending = (metadata: Record<string, unknown>) =>
-      resolveThreadPreviewMessages({
-        threadMessages: [makeMessage()],
-        conversationControllerId: "thread-controller-1",
-        runs: { "run-1": makeRun({ lastMessage: "NO_RESPONSE", metadata }) },
-        jobId: "run-1",
-      }).at(-1)?.content;
-    expect(ending({ groupParticipation: declined, automation: { id: "automation-1" } })).toBe("Nothing to report.");
-    expect(ending({ groupParticipation: declined })).toBe("Completed.");
+    const resolved = resolveThreadPreviewMessages({
+      threadMessages: [makeMessage()],
+      conversationControllerId: "thread-controller-1",
+      runs: {
+        "run-1": makeRun({
+          lastMessage: "NO_RESPONSE",
+          metadata: { groupParticipation: declined, automation: { id: "automation-1" } },
+        }),
+      },
+      jobId: "run-1",
+    });
+    expect(resolved.at(-1)?.content).toBe("Nothing to report.");
+  });
+
+  // Dec 25, found by reading: a thread two people write in ended on
+  // "Completed." after an agent had read their last message and kept out of it.
+  it("does not end a thread on a turn nobody asked for that said nothing", () => {
+    const evaluation = { decision: "agent_evaluation", reason: "skill_mode_ambient" };
+    const declined = { decision: "silent", reason: "agent_declined", evaluationReason: "skill_mode_ambient" };
+    const answer = makeMessage({
+      id: "answer", content: "It is the blue one.", messageType: null, metadata: { runId: "run-1" },
+    });
+    for (const silent of [
+      makeRun({ id: "run-2", lastMessage: null, metadata: { groupParticipation: declined } }),
+      makeRun({ id: "run-2", lastMessage: "NO_RESPONSE", metadata: { groupParticipation: declined } }),
+      makeRun({
+        id: "run-2",
+        status: "canceled",
+        lastMessage: null,
+        metadata: { groupParticipation: evaluation, claudeCodeSkipped: { reason: "computer_away" } },
+      }),
+    ]) {
+      silent.updatedAt = "2026-03-11T10:10:00.000Z";
+      const resolve = (threadMessages: ChatMessage[], runs: Record<string, RunRecord>) =>
+        resolveThreadPreviewMessages({
+          threadMessages, conversationControllerId: "thread-controller-1", runs, jobId: "thread:local",
+        });
+      expect(resolve([answer], { "run-2": silent })).toEqual([answer]);
+      // The turn before it still ends the thread.
+      expect(resolve([answer], { "run-1": makeRun({ lastMessage: "Done." }), "run-2": silent }).at(-1)?.content).toBe("Done.");
+    }
   });
 
   it("does not duplicate a terminal summary that already exists in the thread messages", () => {
@@ -192,6 +224,7 @@ describe("threadPreviewRunData", () => {
         "run-1": makeRun({ status: "success" }),
       },
       conversationControllerId: "thread-controller-1",
+      messages: [],
       matchesRunToJobId: (run, jobId) => run.id === jobId,
       nowMs: Date.parse("2026-03-11T10:05:00.000Z"),
     });
@@ -214,6 +247,7 @@ describe("threadPreviewRunData", () => {
         }),
       },
       conversationControllerId: "thread-controller-1",
+      messages: [],
       matchesRunToJobId: (run, jobId) => run.id === jobId,
       nowMs: Date.parse("2026-03-11T10:31:00.000Z"),
     });
@@ -231,10 +265,34 @@ describe("threadPreviewRunData", () => {
         "run-1": makeRun({ status: "in_progress" }),
       },
       conversationControllerId: "thread-controller-1",
+      messages: [],
       matchesRunToJobId: () => false,
       nowMs: Date.parse("2026-03-11T10:00:02.000Z"),
     });
 
     expect(result).toBe(true);
+  });
+
+  it("is not in flight for a turn nobody asked for until its agent says something", () => {
+    const inFlight = (messages: ChatMessage[]) =>
+      isThreadPreviewRunInFlight({
+        jobId: "thread:local-thread",
+        pendingRunIds: ["run-1"],
+        awaitingLeaseRunIds: [],
+        pendingRunSubmittedAt: {},
+        runs: {
+          "run-1": makeRun({
+            status: "in_progress",
+            metadata: { groupParticipation: { decision: "agent_evaluation", reason: "skill_mode_ambient" } },
+          }),
+        },
+        conversationControllerId: "thread-controller-1",
+        messages,
+        matchesRunToJobId: () => false,
+        nowMs: Date.parse("2026-03-11T10:00:06.000Z"),
+      });
+
+    expect(inFlight([])).toBe(false);
+    expect(inFlight([makeMessage({ messageType: null, content: "I'll look.", metadata: { runId: "run-1" } })])).toBe(true);
   });
 });

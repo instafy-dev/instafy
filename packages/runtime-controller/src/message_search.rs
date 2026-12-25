@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::agent::before_speaking::NOT_HELD_BACK_SQL;
 use crate::conversations::{
     ensure_conversation_access, load_conversation_record, map_conversation_message_row,
     message_row_to_payload, ConversationMessagePayload, SHOWN_CONTENT_SQL,
@@ -436,11 +437,11 @@ async fn message_context(
     if lifecycle_is_hidden(conversation.metadata.as_ref(), user_id) {
         return Err(not_found("message not found"));
     }
-    let anchor = transaction.query_opt("select * from conversation_messages where id = $1 and conversation_id = $2 and project_id = $3", &[&params.message_id, &conversation_id, &conversation.project_id]).await.map_err(|_| internal_error("message context unavailable"))?
+    let anchor = transaction.query_opt(&format!("select * from conversation_messages where id = $1 and conversation_id = $2 and project_id = $3 and {NOT_HELD_BACK_SQL}"), &[&params.message_id, &conversation_id, &conversation.project_id]).await.map_err(|_| internal_error("message context unavailable"))?
         .ok_or_else(|| not_found("message not found"))?;
     let created_at: DateTime<Utc> = anchor.get("created_at");
-    let older = transaction.query("select * from conversation_messages where conversation_id = $1 and project_id = $2 and (created_at,id) < ($3,$4) order by created_at desc,id desc limit $5", &[&conversation_id, &conversation.project_id, &created_at, &params.message_id, &(before + 1)]).await.map_err(|_| internal_error("message context unavailable"))?;
-    let newer = transaction.query("select * from conversation_messages where conversation_id = $1 and project_id = $2 and (created_at,id) > ($3,$4) order by created_at asc,id asc limit $5", &[&conversation_id, &conversation.project_id, &created_at, &params.message_id, &(after + 1)]).await.map_err(|_| internal_error("message context unavailable"))?;
+    let older = transaction.query(&format!("select * from conversation_messages where conversation_id = $1 and project_id = $2 and (created_at,id) < ($3,$4) and {NOT_HELD_BACK_SQL} order by created_at desc,id desc limit $5"), &[&conversation_id, &conversation.project_id, &created_at, &params.message_id, &(before + 1)]).await.map_err(|_| internal_error("message context unavailable"))?;
+    let newer = transaction.query(&format!("select * from conversation_messages where conversation_id = $1 and project_id = $2 and (created_at,id) > ($3,$4) and {NOT_HELD_BACK_SQL} order by created_at asc,id asc limit $5"), &[&conversation_id, &conversation.project_id, &created_at, &params.message_id, &(after + 1)]).await.map_err(|_| internal_error("message context unavailable"))?;
     let has_older = older.len() as i64 > before;
     let has_newer = newer.len() as i64 > after;
     let mut messages: Vec<_> = newer

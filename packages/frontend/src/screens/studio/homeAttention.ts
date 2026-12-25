@@ -1,7 +1,9 @@
 import { getOrgDisplayName } from "../../org/orgNaming";
 import { spaceDisplayName } from "../../projects/spaceName";
 import type { ConversationState } from "../../conversations/ConversationsProvider";
+import { withoutSilentRuns } from "../../conversations/groupParticipation";
 import type { NotificationInboxItem } from "../../sdk/instafy";
+import type { RunRecord } from "../../types";
 import { isHiddenByPresentation } from "./components/chatMessageMetadata";
 
 export type HomeAttentionKind = "running" | "queued" | "reply";
@@ -57,6 +59,8 @@ export type HomeAttentionEntry = HomeAttentionConversationEntry | HomeAttentionI
 
 interface BuildHomeAttentionEntriesOptions {
   conversations: ConversationState[];
+  /** The page's, by which a chat whose agents are only deciding whether to join in is not at work. */
+  runs?: Readonly<Record<string, RunRecord>> | null;
   inboxItems: NotificationInboxItem[];
   currentSpaceName: string;
   /** Local conversation currently rendered in a visible Chat surface. */
@@ -134,13 +138,15 @@ export function excludeVisibleConversationInboxItems(
 }
 
 export function buildHomeAttentionEntries({
-  conversations,
+  conversations: allConversations,
+  runs,
   inboxItems,
   currentSpaceName,
   visibleConversationLocalId,
   visibleConversationControllerId,
   limit,
 }: BuildHomeAttentionEntriesOptions): HomeAttentionEntry[] {
+  const conversations = withoutSilentRuns(allConversations, runs);
   const maxEntries = Math.min(limit ?? MAX_ATTENTION_ENTRIES, MAX_ATTENTION_ENTRIES);
   const items: HomeAttentionEntry[] = [];
   const seenConversationIds = new Set<string>();

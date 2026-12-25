@@ -589,7 +589,7 @@ function StudioLayoutInner() {
 
   const homeAttentionFeed = useMemo(() => buildHomeFeed({
     attentionEntries: buildHomeAttentionEntries({
-      conversations, inboxItems: visibleHomeAttentionInboxItems,
+      conversations, runs, inboxItems: visibleHomeAttentionInboxItems,
       currentSpaceName: (activeProjectName ?? "").trim() || NO_SPACE_OPEN_NAME,
       visibleConversationLocalId, visibleConversationControllerId,
     }),
@@ -602,7 +602,7 @@ function StudioLayoutInner() {
     activeProject: projectList.find(project => project.id === activeProjectId) ?? null,
     conversations, teamFilter: "all", lastSeenAt: null,
   }), [activeProjectId, activeProjectName, bugReportController.supportUnreadReports, conversations, notificationCenter.page.items, projectList,
-    visibleConversationControllerId, visibleConversationLocalId, visibleHomeAttentionInboxItems]);
+    runs, visibleConversationControllerId, visibleConversationLocalId, visibleHomeAttentionInboxItems]);
   const homeAttentionCount = homeAttentionFeed.needs.length;
   const { homeAttentionByProject, homeAttentionByOrg } = useMemo(() => {
     const byProject: Record<string, number> = {};

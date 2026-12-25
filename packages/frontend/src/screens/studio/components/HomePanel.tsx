@@ -22,6 +22,7 @@ import {
 } from "../../../projects/projectAccessEvents";
 import { useProjects } from "../../../projects/useProjects";
 import { useAuth } from "../../../providers/AuthProvider";
+import { useOptionalRuntimeState } from "../../../runtime/RuntimeStateProvider";
 import { controllerClient, type NotificationInboxItem } from "../../../sdk/instafy";
 import { useStatus } from "../../../status/useStatus";
 import { DARK_DIVIDER_BORDER_CLASS, DARK_RAIL_HOVER_CLASS } from "../../../theme/darkSurfaces";
@@ -255,6 +256,7 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
     markConversationRead,
     setConversationControllerId,
   } = useConversations();
+  const runs = useOptionalRuntimeState()?.runs;
   const { showStatus } = useStatus();
   const { conversationWorkspace, openConversationTab, requestUrlPush } = useWorkspaceTabs();
   const { userEmail, onStartNewProject, onStartNewConversation, onOpenOrgSettings } = useWorkspaceControls();
@@ -355,8 +357,8 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
   }, [refreshInbox]);
 
   const attentionEntries = useMemo(
-    () => buildHomeAttentionEntries({ conversations, inboxItems: sharedInboxItems, currentSpaceName }),
-    [conversations, currentSpaceName, sharedInboxItems],
+    () => buildHomeAttentionEntries({ conversations, runs, inboxItems: sharedInboxItems, currentSpaceName }),
+    [conversations, currentSpaceName, runs, sharedInboxItems],
   );
   const visibleAttentionEntries = attentionEntries;
 

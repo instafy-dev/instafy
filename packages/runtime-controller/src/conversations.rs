@@ -15,6 +15,7 @@ use crate::active_job_auth::{
     authorize_active_job_if_scoped, payload_plan_group_id, ActiveJobAuthorization,
     ActiveJobProjectAccess,
 };
+use crate::agent::before_speaking::NOT_HELD_BACK_SQL;
 use crate::auth::{authenticate_request, RequestContext};
 use crate::dispatch::{
     process_dispatch_prompt, process_dispatch_prompt_timed, DispatchPhaseTimings,
@@ -3436,7 +3437,8 @@ pub(crate) async fn list_conversation_messages(
             return Err(not_found("cursor message not found"));
         };
         let cursor_created_at: DateTime<Utc> = row.get("created_at");
-        let query = "select id,
+        let query = format!(
+            "select id,
                             conversation_id,
                             project_id,
                             session_id,
@@ -3450,11 +3452,13 @@ pub(crate) async fn list_conversation_messages(
                      from conversation_messages
                      where conversation_id = $1
                        and (created_at < $2 or (created_at = $2 and id < $3))
+                       and {NOT_HELD_BACK_SQL}
                      order by created_at desc, id desc
-                     limit $4";
+                     limit $4"
+        );
         let rows = transaction
             .query(
-                query,
+                &query,
                 &[
                     &conversation_id,
                     &cursor_created_at,
@@ -3469,7 +3473,8 @@ pub(crate) async fn list_conversation_messages(
         let has_more = rows.len() as i64 > limit;
         (rows, has_more)
     } else {
-        let query = "select id,
+        let query = format!(
+            "select id,
                             conversation_id,
                             project_id,
                             session_id,
@@ -3482,10 +3487,12 @@ pub(crate) async fn list_conversation_messages(
                             created_at
                      from conversation_messages
                      where conversation_id = $1
+                       and {NOT_HELD_BACK_SQL}
                      order by created_at desc, id desc
-                     limit $2";
+                     limit $2"
+        );
         let rows = transaction
-            .query(query, &[&conversation_id, &fetch_limit])
+            .query(&query, &[&conversation_id, &fetch_limit])
             .await
             .map_err(|error| {
                 internal_error(format!("failed to list conversation messages: {error}"))

@@ -1,5 +1,5 @@
 import { mergeAndSortMessages } from "../../../conversations/conversationMessageUtils";
-import { readRunLastMessage } from "../../../conversations/groupParticipation";
+import { isSilentRun, readRunLastMessage } from "../../../conversations/groupParticipation";
 import { isAwaitingLeaseRunStale, isRunActivelyProgressing } from "../../../conversations/runLiveness";
 import type { RunRecord } from "../../../types";
 import { extractControllerConversationNoticeStatus } from "./controllerConversationNotice";
@@ -125,9 +125,10 @@ function shouldMatchAnyRun(jobId: string): boolean {
   return !normalized || normalized.startsWith("thread:");
 }
 
-export function resolveLatestConversationRun(
+function resolveLatestConversationRun(
   runs: Record<string, RunRecord> | null | undefined,
   conversationControllerId: string | null | undefined,
+  messages: readonly ChatMessage[],
 ): RunRecord | null {
   const normalizedConversationId = typeof conversationControllerId === "string" ? conversationControllerId.trim() : "";
   if (!normalizedConversationId) {
@@ -136,7 +137,7 @@ export function resolveLatestConversationRun(
   let latestRun: RunRecord | null = null;
   let latestTimestamp = Number.NEGATIVE_INFINITY;
   for (const run of Object.values(runs ?? {})) {
-    if (run.conversationId !== normalizedConversationId) {
+    if (run.conversationId !== normalizedConversationId || isSilentRun(run, messages)) {
       continue;
     }
     const timestamp = resolveRunTimestamp(run);
@@ -154,7 +155,7 @@ export function resolveThreadPreviewMessages(params: {
   runs: Record<string, RunRecord> | null | undefined;
   jobId: string;
 }): ChatMessage[] {
-  const latestRun = resolveLatestConversationRun(params.runs, params.conversationControllerId);
+  const latestRun = resolveLatestConversationRun(params.runs, params.conversationControllerId, params.threadMessages);
   if (!latestRun || !THREAD_TERMINAL_RUN_STATUSES.has(latestRun.status)) {
     return params.threadMessages;
   }
@@ -190,6 +191,8 @@ export function isThreadPreviewRunInFlight(params: {
   pendingRunSubmittedAt: Record<string, number>;
   runs: Record<string, RunRecord> | null | undefined;
   conversationControllerId: string | null | undefined;
+  /** The conversation's, by which an agent that has said nothing yet stays out of sight. */
+  messages: readonly ChatMessage[];
   nowMs?: number;
   matchesRunToJobId: (run: RunRecord, jobId: string) => boolean;
 }): boolean {
@@ -202,6 +205,8 @@ export function isThreadPreviewRunInFlight(params: {
     matchAnyRun || pendingRunId.trim() === normalizedJobId;
   const activeRunMatchesJob = (run: RunRecord) =>
     matchAnyRun || params.matchesRunToJobId(run, normalizedJobId);
+  const isAtWork = (run: RunRecord) =>
+    isRunActivelyProgressing(run, nowMs, params.runs) && !isSilentRun(run, params.messages);
 
   if (normalizedJobId && params.pendingRunIds.some((pendingRunId) => pendingRunId === normalizedJobId)) {
     const directRun = params.runs?.[normalizedJobId];
@@ -211,7 +216,7 @@ export function isThreadPreviewRunInFlight(params: {
         !isAwaitingLeaseRunStale(params.pendingRunSubmittedAt[normalizedJobId], nowMs)
       );
     }
-    if (isRunActivelyProgressing(directRun, nowMs, params.runs)) {
+    if (isAtWork(directRun)) {
       return true;
     }
   }
@@ -221,7 +226,7 @@ export function isThreadPreviewRunInFlight(params: {
       continue;
     }
     const pendingRun = params.runs?.[pendingRunId];
-    if (pendingRun && isRunActivelyProgressing(pendingRun, nowMs, params.runs) && activeRunMatchesJob(pendingRun)) {
+    if (pendingRun && isAtWork(pendingRun) && activeRunMatchesJob(pendingRun)) {
       return true;
     }
     if (
@@ -242,7 +247,7 @@ export function isThreadPreviewRunInFlight(params: {
   return Object.values(params.runs ?? {}).some(
     (run) =>
       run.conversationId === normalizedConversationId &&
-      isRunActivelyProgressing(run, nowMs, params.runs) &&
+      isAtWork(run) &&
       activeRunMatchesJob(run),
   );
 }
