@@ -22,6 +22,7 @@ vi.mock("../../../../providers/AuthProvider", () => ({ useAuth: () => ({ user: {
 vi.mock("../../../../projects/useProjects", () => ({ useProjects: () => ({ activeProjectId: mocks.projectId }) }));
 vi.mock("../../../../status/useStatus", () => ({ useStatus: () => ({ showStatus: mocks.showStatus }) }));
 vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({ useWorkspaceTabs: () => ({ openConversationTab: vi.fn(), openPanelTab: vi.fn(), requestUrlPush: vi.fn() }) }));
+vi.mock("../../../../conversations/ConversationsProvider", () => ({ useConversations: () => ({ createConversation: vi.fn(), resolveConversationByController: () => null }) }));
 vi.mock("../../../../sdk/instafy", () => ({ controllerClient: {
   automations: { listForProject: mocks.listAutomations },
   secrets: { listForProject: mocks.listSecrets, revokeForProject: mocks.revokeSecret },

@@ -15,7 +15,8 @@ const mocks = vi.hoisted(() => ({
   proposal: vi.fn(), allowProposal: vi.fn(), revokeProposal: vi.fn(),
   connections: vi.fn(), revoke: vi.fn(), preview: vi.fn(), accept: vi.fn(),
   list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), stopJobs: vi.fn(), requirements: vi.fn(), agents: vi.fn(),
-  openConversationTab: vi.fn(), requestUrlPush: vi.fn(),
+  openConversationTab: vi.fn(), requestUrlPush: vi.fn(), createConversation: vi.fn(),
+  conversations: [] as Array<{ localId: string; controllerId: string | null; lifecycleStatus?: string }>,
   fetchRuns: vi.fn(), showStatus: vi.fn(), projectId: "project-a", userId: "user-a",
   runs: {} as Record<string, RunRecord>,
 }));
@@ -24,6 +25,10 @@ vi.mock("../../../../projects/useProjects", () => ({ useProjects: () => ({ activ
 vi.mock("../../../../runtime/RuntimeStateProvider", () => ({ useOptionalRuntimeState: () => ({ runs: mocks.runs }) }));
 vi.mock("../../../../status/useStatus", () => ({ useStatus: () => ({ showStatus: mocks.showStatus }) }));
 vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({ useWorkspaceTabs: () => ({ openConversationTab: mocks.openConversationTab, requestUrlPush: mocks.requestUrlPush }) }));
+vi.mock("../../../../conversations/ConversationsProvider", () => ({ useConversations: () => ({
+  createConversation: mocks.createConversation,
+  resolveConversationByController: (id: string) => mocks.conversations.find((chat) => chat.controllerId === id) ?? null,
+}) }));
 vi.mock("../../../../sdk/instafy", () => ({
   controllerClient: {
     automations: {
@@ -90,6 +95,7 @@ describe("automation activity and thread navigation", () => {
     vi.stubGlobal("CSS", { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, "\\$&") });
     vi.clearAllMocks();
     mocks.runs = {};
+    mocks.conversations = [{ localId: "conv-1", controllerId: "thread-a" }];
     mocks.projectId = "project-a";
     mocks.userId = "user-a";
     mocks.proposal.mockReset().mockResolvedValue(null);
@@ -706,24 +712,46 @@ describe("automation activity and thread navigation", () => {
     expect(container.querySelector('[data-testid="automation-name-input"]')).toBeNull();
   });
 
-  it("makes the thread directly reachable and requests URL navigation before activation", async () => {
+  // The controller names the thread by its own ID. A chat that a live message
+  // brought has another one here, by which its tab goes: the button did nothing.
+  it.each(["View thread", "Open thread"])("%s opens the thread by the ID this page knows it by", async (label) => {
     await render();
-    const button = container.querySelector<HTMLButtonElement>('[data-testid="automation-open-thread-automation-a"]');
-    expect(button?.textContent).toBe("View thread");
-    await act(async () => button!.click());
-    expect(mocks.openConversationTab).toHaveBeenCalledWith("thread-a");
+    if (label === "Open thread") {
+      await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Automation actions"]')!.click());
+    }
+    const press = label === "Open thread"
+      ? Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((node) => node.textContent === label)
+      : container.querySelector<HTMLButtonElement>('[data-testid="automation-open-thread-automation-a"]');
+    expect(press?.textContent).toBe(label);
+    await act(async () => press!.click());
+    expect(mocks.openConversationTab).toHaveBeenCalledTimes(1);
+    expect(mocks.openConversationTab).toHaveBeenCalledWith("conv-1", { fallbackConversation: mocks.conversations[0] });
+    expect(mocks.createConversation).not.toHaveBeenCalled();
+    // The panel in the address must not lead back here.
     expect(mocks.requestUrlPush).toHaveBeenCalledTimes(1);
     expect(mocks.requestUrlPush.mock.invocationCallOrder[0]).toBeLessThan(mocks.openConversationTab.mock.invocationCallOrder[0]);
   });
 
-  it("applies the same URL intent to the existing menu action", async () => {
+  it.each([["private", "private"], ["team", "public"]] as const)("opens the thread of a new automation before the chat list has it (%s results)", async (resultVisibility, visibility) => {
+    mocks.conversations = [];
+    mocks.list.mockResolvedValue([{ ...automation, resultVisibility }]);
+    const thread = { localId: "thread-a", controllerId: "thread-a" };
+    mocks.createConversation.mockReturnValue(thread);
     await render();
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Automation actions"]')!.click());
-    const item = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((node) => node.textContent === "Open thread");
-    expect(item).toBeDefined();
-    await act(async () => item!.click());
-    expect(mocks.openConversationTab).toHaveBeenCalledWith("thread-a");
-    expect(mocks.requestUrlPush.mock.invocationCallOrder[0]).toBeLessThan(mocks.openConversationTab.mock.invocationCallOrder[0]);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="automation-open-thread-automation-a"]')!.click());
+    expect(mocks.createConversation).toHaveBeenCalledWith({
+      localId: "thread-a", controllerId: "thread-a", title: "Check reports", visibility, threadKind: "automation", select: false,
+    });
+    expect(mocks.openConversationTab).toHaveBeenCalledWith("thread-a", { fallbackConversation: thread });
+  });
+
+  it("says where a deleted thread is instead of doing nothing", async () => {
+    mocks.conversations = [{ localId: "conv-1", controllerId: "thread-a", lifecycleStatus: "deleted" }];
+    await render();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="automation-open-thread-automation-a"]')!.click());
+    expect(mocks.showStatus).toHaveBeenCalledWith("This thread is in the Trash. Restore it in Chats to open it.", "warning", 5000);
+    expect(mocks.requestUrlPush).not.toHaveBeenCalled();
+    expect(mocks.openConversationTab).not.toHaveBeenCalled();
   });
 
   it("separates schedule completion from a completed turn whose summary still needs action", async () => {
