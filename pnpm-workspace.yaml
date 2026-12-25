@@ -33,7 +33,8 @@ overrides:
   # Install and packaging tools only.
   # - @capacitor/cli and app-builder-lib call `extract({ file, cwd })`, which
   #   tar 8 kept. Drop these two at @capacitor/cli 8.7.1 and electron-builder 27.
-  # - node-gyp 12 pipes a stream into tar; 13.2 is written for tar 8.
+  # - node-gyp 12 pipes a stream into tar; 13.2 is written for tar 8. Drop it once
+  #   @electron/rebuild asks for node-gyp 13 itself (4.2.1 does not).
   # - supabase and @tailwindcss/oxide pipe a stream into tar in their install
   #   scripts. The first is patched, the second does not run (see the top).
   '@capacitor/cli>tar': '^8.1.10'
